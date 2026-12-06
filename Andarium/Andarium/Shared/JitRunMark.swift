@@ -2,6 +2,7 @@
 
 import AndariumCore
 import SwiftUI
+import UIKit
 
 // What the running guest shows of its engine: a small "JIT" tag before the
 // CPU sparkline in Settings' Stats rows, and a small bolt in the CPU title's
@@ -53,21 +54,39 @@ struct JitBolt: View {
 
 /// Settings' tag, before the CPU sparkline: "JIT" on green on the JIT, and
 /// grey and struck through without it. It says its state in words to
-/// VoiceOver, since colour and a strike are not words.
+/// VoiceOver, since colour and a strike are not words. It is Caption 2, which
+/// is 11 pt at the default size, and its padding grows with the text, so the
+/// tag follows the text size as the row's title and figure do. The padding is
+/// scaled as a factor of 1: a metric of 1.5 pt is rounded to 1.67 pt, which
+/// would make the tag at the default size taller than it was drawn.
 struct JitTag: View {
     let jit: Bool
+    @ScaledMetric(relativeTo: .caption2) private var scale = 1.0
 
     var body: some View {
-        Text(verbatim: "JIT")
-            .font(.system(size: 11, weight: .bold, design: .rounded))
-            .strikethrough(!jit)
-            .foregroundStyle(jit ? Color.white : Color.secondary)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 1.5)
+        word
+            .padding(.horizontal, 5 * scale)
+            .padding(.vertical, 1.5 * scale)
             .background {
                 Capsule().fill(jit ? AnyShapeStyle(JitRunMark.onColor.gradient) : AnyShapeStyle(Color.secondary.opacity(0.18)))
             }
             .fixedSize()
             .accessibilityLabel(JitRunMark.spoken(jit))
+    }
+
+    /// The grey word is drawn in the secondary label's colour at full strength
+    /// and faded as one picture, so that the strike, drawn over the letters,
+    /// does not darken them where it crosses: a translucent colour drawn twice
+    /// over the same pixels is darker there.
+    @ViewBuilder private var word: some View {
+        let text = Text(verbatim: "JIT").font(.system(.caption2, design: .rounded, weight: .bold))
+        if jit {
+            text.foregroundStyle(Color.white)
+        } else {
+            text.strikethrough()
+                .foregroundStyle(Color(uiColor: UIColor.secondaryLabel.withAlphaComponent(1)))
+                .compositingGroup()
+                .opacity(0.6)
+        }
     }
 }

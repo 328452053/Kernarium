@@ -808,15 +808,17 @@ final class AppModel {
     /// Whether the running guest is on the JIT, for the views that say so
     /// (`JitRunMark`): nil where this build on this host has no JIT
     /// (`jitAvailable`) and while no run has launched, which draws and speaks
-    /// nothing.
-    var runOnJit: Bool? {
-        guard jitAvailable, let runEngine else { return nil }
-        return runEngine == .jit
-    }
+    /// nothing. It is kept with the engine, once at the start, and is not
+    /// computed from `jitAvailable`: that is read through Home's status, which
+    /// is written while the guest runs (a debugger attaching, the app coming
+    /// back to the front), and the views that say the engine must not redraw
+    /// for it.
+    private(set) var runOnJit: Bool?
     /// The start launched the runtime on `engine`, once, as it writes its start
     /// record.
     func runStarted(on engine: StartEngine) {
         runEngine = engine
+        runOnJit = jitAvailable ? engine == .jit : nil
     }
     /// The row's look for that state, where a runtime that cannot prepare
     /// JIT memory says so (it has nothing to be mended by).
@@ -2726,6 +2728,7 @@ final class AppModel {
     /// reason the failure screen reports.
     func runEnded(_ end: RunEnd, uptimeSeconds: Int?) {
         runEngine = nil
+        runOnJit = nil
         androidAppsRunEnded()
         abandonOperation()
         fileBrowser?.reset()

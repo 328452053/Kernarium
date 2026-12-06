@@ -3,6 +3,7 @@ import AndariumCore
 import AndariumCoreTestSupport
 import Foundation
 import GuestHostCore
+import Observation
 import SwiftUI
 import Testing
 import UIKit
@@ -111,6 +112,39 @@ struct JitRunMarkTests {
         jit.jit.debuggerAttached = false
         #expect(!jit.jit.nextStartUsesJit, "Home says the next start is not on the JIT")
         #expect(jit.runOnJit == true)
+    }
+
+    /// A change the observation reports: a test cannot capture a variable in
+    /// the `@Sendable` closure the tracking takes.
+    private final class Fired: @unchecked Sendable {
+        var yes = false
+    }
+
+    /// The views that say the engine read what the start stored, and nothing
+    /// of Home's status: that is written while the guest runs (a debugger
+    /// attaching, the app coming back to the front) and a view that read
+    /// `jitAvailable` through it would redraw for each write. The run's end
+    /// does reach them.
+    @Test func theViewsDoNotWatchHomesStatusWhileTheGuestRuns() {
+        let model = model()
+        model.runStarted(on: .jit)
+
+        let control = Fired()
+        withObservationTracking { _ = model.jitAvailable } onChange: { control.yes = true }
+        model.jit.debuggerAttached = true
+        #expect(control.yes, "a reader of the status is told of a write to it")
+
+        let views = Fired()
+        withObservationTracking { _ = model.runOnJit } onChange: { views.yes = true }
+        model.jit.debuggerAttached = false
+        model.jit.region = .prepared
+        model.jit.memoryFitsGuest = true
+        model.jit.debuggerAttached = true
+        #expect(!views.yes, "the views redrew for Home's status")
+        #expect(model.runOnJit == true)
+
+        model.runEnded(RunEnd(result: 0), uptimeSeconds: nil)
+        #expect(views.yes, "the run's end reaches the views")
     }
 
     // MARK: A start on the real runtime
@@ -322,6 +356,25 @@ struct JitRunMarkTests {
         let unavailable = model(jitAvailable: false)
         unavailable.runStarted(on: .jit)
         #expect(try await settings(unavailable) == unknown, "a build with no JIT reads as before")
+    }
+
+    /// The Settings tag is Caption 2, which is 11 pt at the default size: it is
+    /// as large there as it was when it was fixed at 11 pt, and it grows with
+    /// the text size as the row's own title and figure do.
+    @Test func theSettingsTagIsAsLargeAsBeforeAtTheDefaultSizeAndGrowsWithTheTextSize() {
+        func fitted(_ view: some View, _ size: DynamicTypeSize) -> CGSize {
+            UIHostingController(rootView: view.dynamicTypeSize(size)).sizeThatFits(in: CGSize(width: 600, height: 600))
+        }
+        let before = fitted(
+            Text(verbatim: "JIT").font(.system(size: 11, weight: .bold, design: .rounded))
+                .padding(.horizontal, 5).padding(.vertical, 1.5).fixedSize(),
+            .large)
+        for jit in [true, false] {
+            #expect(fitted(JitTag(jit: jit), .large) == before, "jit \(jit)")
+            let sizes = [DynamicTypeSize.large, .xxxLarge, .accessibility3].map { fitted(JitTag(jit: jit), $0) }
+            #expect(sizes[1].width > sizes[0].width && sizes[1].height > sizes[0].height, "jit \(jit): \(sizes)")
+            #expect(sizes[2].width > sizes[1].width && sizes[2].height > sizes[1].height, "jit \(jit): \(sizes)")
+        }
     }
 
     /// Where there is no JIT, neither the capsule nor the cover strip says
