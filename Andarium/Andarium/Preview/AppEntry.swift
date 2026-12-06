@@ -111,6 +111,9 @@ struct AppEntry {
     /// Seconds after which Home's wait for StikDebug ends as a timeout
     /// ("-jitWaitEnds 2"), on the screen that waits (`home-jit-waiting`).
     var jitWaitEnds: Int?
+    /// An address the application would open elsewhere ("-recordOpenedAddress YES") is shown in an alert
+    /// that names it instead, so a test reads where a button goes without the network.
+    var recordOpenedAddress = false
 
     static func fromArguments() -> AppEntry {
         let defaults = UserDefaults.standard
@@ -144,14 +147,15 @@ struct AppEntry {
             bluetoothLE: BluetoothLEAvailability(launchValue: defaults.string(forKey: "bluetoothLE")),
             setUpRefusal: defaults.string(forKey: "setUpRefusal").flatMap(Self.setUpRefusal(named:)),
             jitStart: defaults.string(forKey: "jitStart"),
-            jitWaitEnds: defaults.string(forKey: "jitWaitEnds").flatMap { Int($0) }
+            jitWaitEnds: defaults.string(forKey: "jitWaitEnds").flatMap { Int($0) },
+            recordOpenedAddress: defaults.bool(forKey: "recordOpenedAddress")
         )
     }
 
     /// What the screens of the capability notice say the mock installation was
     /// signed without (`-entitlements` states another).
     private static let screenEntitlements: [String: String] = [
-        "home-entitlements": "iml", "welcome-entitlements": "iml",
+        "home-entitlements": "iml", "welcome-entitlements": "iml", "failed-no-room": "iml",
     ]
 
     /// The mock device a screen is about (`-device` states another): a Mac whose
@@ -655,6 +659,15 @@ struct AppEntry {
                     result: -101,
                     memoryRefusedMiB: model.guest?.memoryMiB ?? Limits.defaultMemoryRangeMiB.lowerBound),
                 uptimeSeconds: nil)
+        case "failed-no-room":
+            // What a start ends with where the installation leaves the process no room for any virtual machine:
+            // the guest's memory is zero, and the loader's refusal names no size. The words depend on what
+            // the installation was signed without (`-entitlements`).
+            model.guest?.memoryMiB = 0
+            model.fail(
+                RunEnd(
+                    result: -1, startFailure: MemoryRefusal.reason(memoryMiB: 0, ceilingMiB: 0), memoryRefusedMiB: 0),
+                uptimeSeconds: nil)
         case "stopped":
             // What Stop on the slow-start notice leaves: the run ended by the person.
             model.fail(RunEnd(result: -5, stoppedByUser: true), uptimeSeconds: 203)
@@ -681,6 +694,7 @@ struct AppEntry {
             )
             if let statsVramMiB { model.session.readout.vramUsedBytes = UInt64(statsVramMiB) * Limits.bytesPerMiB }
         }
+        if recordOpenedAddress { OpenedAddressProbe.install(on: model) }
         if systemMicrophone { useSystemMicrophone(in: model) }
         if systemLocation { useSystemLocation(in: model) }
         if systemCamera { useSystemCamera(in: model) }

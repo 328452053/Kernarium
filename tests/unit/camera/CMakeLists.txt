@@ -18,12 +18,12 @@ uml_add_unit_test(NAME camera-background-video COMMAND uml_camera_background_vid
 
 # The picture helpers of darwin/platform (camera.hpp's neighbours).
 add_executable(uml_camera_transform_tests camera_transform_tests.cpp)
-target_link_libraries(uml_camera_transform_tests PRIVATE UML::Nv12Transform)
+target_link_libraries(uml_camera_transform_tests PRIVATE UML::CameraSupport)
 uml_add_unit_test(NAME camera-frame-transform COMMAND uml_camera_transform_tests
     LABELS "device;camera")
 
 add_executable(uml_camera_dng_tests camera_dng_tests.cpp)
-target_link_libraries(uml_camera_dng_tests PRIVATE UML::DngColor)
+target_link_libraries(uml_camera_dng_tests PRIVATE UML::CameraSupport)
 uml_add_unit_test(NAME camera-dng-color COMMAND uml_camera_dng_tests
     LABELS "device;camera")
 
@@ -68,14 +68,14 @@ uml_add_unit_test(NAME camera-key-path-observer COMMAND uml_camera_key_path_obse
 # Which photo size a camera is asked for, on tables of the shape the platform
 # lists per format (no camera is opened).
 add_executable(uml_camera_photo_dimensions_tests camera_photo_dimensions_tests.cpp)
-target_link_libraries(uml_camera_photo_dimensions_tests PRIVATE UML::PhotoDimensions)
+target_link_libraries(uml_camera_photo_dimensions_tests PRIVATE UML::CameraSupport)
 uml_add_unit_test(NAME camera-photo-dimensions COMMAND uml_camera_photo_dimensions_tests
     LABELS "device;camera")
 
 # Which video stabilization a camera is asked for, over what its format supports
 # (no camera is opened).
 add_executable(uml_camera_video_stabilization_tests camera_video_stabilization_tests.cpp)
-target_link_libraries(uml_camera_video_stabilization_tests PRIVATE UML::VideoStabilization)
+target_link_libraries(uml_camera_video_stabilization_tests PRIVATE UML::CameraSupport)
 uml_add_unit_test(NAME camera-video-stabilization COMMAND uml_camera_video_stabilization_tests
     LABELS "device;camera")
 
@@ -83,7 +83,7 @@ uml_add_unit_test(NAME camera-video-stabilization COMMAND uml_camera_video_stabi
 # session's admit and resize transactions on a fake session, and the invariants
 # over seeded generated format tables.
 add_executable(uml_camera_capture_model_tests camera_capture_model_tests.cpp)
-target_link_libraries(uml_camera_capture_model_tests PRIVATE UML::PhotoDimensions UML::VideoStabilization)
+target_link_libraries(uml_camera_capture_model_tests PRIVATE UML::CameraSupport)
 uml_add_unit_test(NAME camera-capture-model COMMAND uml_camera_capture_model_tests
     LABELS "device;camera")
 

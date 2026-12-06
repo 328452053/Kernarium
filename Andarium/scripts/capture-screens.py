@@ -507,6 +507,9 @@ SHOTS: list[Shot] = [
     feedback("feedback-home-filled", "feedback-home-filled", "Feedback that is not a bug, from Home: a suggestion with a photo; Send is ready."),
     # End: a clean power-off returns to Home; only a failed run keeps an end screen
     s("end-failed", "End", "failed", "The screen after the guest stopped unexpectedly."),
+    s("end-no-room-iml", "End", "failed-no-room", "The screen after a start the host refused for memory where this copy was installed without Increased Memory Limit: the card's title, the text that says to install Andarium again with the capability, its How to fix button, and the report block naming the capability.", "-entitlements", "iml"),
+    s("end-no-room-eva", "End", "failed-no-room", "The same refusal where the copy was installed without Extended Virtual Addressing.", "-entitlements", "eva"),
+    s("end-memory-iml", "End", "failed-memory", "A start refused for a size that a smaller one would start, on a copy installed without Increased Memory Limit: the text offers both ways, installing again and lowering the memory.", "-entitlements", "iml"),
     s("end-stopped", "End", "stopped", "The screen after Stop on the slow-start notice: it says the person stopped the virtual machine and that Andarium must be closed in the App Switcher and opened again to start it; no fault mark, the report block starts Virtual machine ended.", dark=True),
 ]
 
