@@ -28,6 +28,11 @@ void set_traced_probe(bool (*probe)() noexcept) noexcept;
 void set_blessing(void (*bless)(void *executable, std::size_t bytes) noexcept)
 	noexcept;
 
+/* Records both freshly mapped ranges before the debugger is asked. */
+void set_region_mapped(
+	void (*mapped)(void *executable, void *writable, std::size_t bytes) noexcept)
+	noexcept;
+
 /* Where, in each run of the check's stub, a check probe is called. */
 enum class CheckPoint {
 	/* The check's fault handlers are installed and nothing is armed: a fault

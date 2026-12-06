@@ -5,6 +5,7 @@
 #include "cpu/jit_memory/executable_memory_testing.hpp"
 #include "require.hpp"
 
+#include <mach/mach.h>
 #include <sys/mman.h>
 
 #include <array>
@@ -32,6 +33,39 @@ constexpr std::uintptr_t tib = std::uintptr_t{1} << 40U;
 
 bool traced = true;
 int protection_result = -1;
+vm_address_t failed_executable = 0;
+vm_address_t failed_writable = 0;
+vm_size_t failed_size = 0;
+
+struct Mapping {
+	vm_address_t address;
+	kern_return_t result;
+	unsigned user_wires;
+};
+
+[[nodiscard]] Mapping mapping_at_or_after(vm_address_t address)
+{
+	natural_t depth = 0;
+	for (;;) {
+		vm_size_t length = 0;
+		vm_region_submap_info_data_64_t info{};
+		mach_msg_type_number_t count = VM_REGION_SUBMAP_INFO_COUNT_64;
+		const auto result = vm_region_recurse_64(mach_task_self(), &address,
+			&length, &depth, reinterpret_cast<vm_region_recurse_info_t>(&info),
+			&count);
+		if (result != KERN_SUCCESS || !info.is_submap)
+			return {address, result, info.user_wired_count};
+		++depth;
+	}
+}
+
+void require_unmapped(vm_address_t start)
+{
+	const auto map = mapping_at_or_after(start);
+	require(map.result == KERN_INVALID_ADDRESS ||
+			(map.result == KERN_SUCCESS && map.address >= start + failed_size),
+		"a failed preparation left a mapping in the process");
+}
 
 [[nodiscard]] std::uint32_t call(const void *code)
 {
@@ -79,6 +113,12 @@ void invalid_region_sizes_are_refused()
 void a_debugger_that_advanced_the_breakpoint_and_left_can_be_replaced()
 {
 	jit_memory::testing::set_traced_probe([]() noexcept { return traced; });
+	jit_memory::testing::set_region_mapped([](void *executable, void *writable,
+						   std::size_t size) noexcept {
+		failed_executable = reinterpret_cast<vm_address_t>(executable);
+		failed_writable = reinterpret_cast<vm_address_t>(writable);
+		failed_size = size;
+	});
 	jit_memory::testing::set_blessing([](void *executable, std::size_t size) noexcept {
 		/* The debugger appeared to answer but the last page cannot run. */
 		protection_result = mprotect(
@@ -86,12 +126,26 @@ void a_debugger_that_advanced_the_breakpoint_and_left_can_be_replaced()
 			granule, PROT_READ);
 		traced = false;
 	});
+	jit_memory::testing::set_check_probe([](jit_memory::testing::CheckPoint point) noexcept {
+		if (point != jit_memory::testing::CheckPoint::guard_up)
+			return;
+		const auto map = mapping_at_or_after(failed_writable);
+		require(map.result == KERN_SUCCESS && map.address <= failed_writable,
+			"the alias was missing before the execution check");
+		require(map.user_wires == 0, "the alias was wired before checking the lost debugger's pages");
+	});
 	const auto answer = jit_memory::prepare_debugger_region(100 * kib);
+	jit_memory::testing::set_check_probe(nullptr);
+	jit_memory::testing::set_region_mapped(nullptr);
 	require(protection_result == 0, "the last page was still executable");
 	require(answer == jit_memory::RegionStatus::no_debugger,
 		"a lost debugger with unusable pages spent preparation");
 	require(!jit_memory::available() && jit_memory::prepared_region_bytes() == 0,
 		"the failed region was published");
+	require(failed_executable != 0 && failed_writable != 0 && failed_size == 112 * kib,
+		"the failed mapping addresses were not captured");
+	require_unmapped(failed_executable);
+	require_unmapped(failed_writable);
 
 	/* The next debugger leaves too, after preparing usable pages. */
 	traced = true;

@@ -300,6 +300,7 @@ constexpr std::uint32_t request_word = 0xd43e01a0U;
 std::atomic<bool> test_sends_requests{false};
 std::atomic<bool (*)() noexcept> test_traced_probe{nullptr};
 std::atomic<void (*)(void *, std::size_t) noexcept> test_blessing{nullptr};
+std::atomic<void (*)(void *, void *, std::size_t) noexcept> test_region_mapped{nullptr};
 std::atomic<void (*)(testing::CheckPoint) noexcept> test_check_probe{nullptr};
 std::atomic<bool> test_refuses_retirement{false};
 std::atomic<bool> test_unwires_on_retirement{false};
@@ -686,8 +687,8 @@ public:
 			note("the debugger did not detach");
 			return RegionStatus::failed;
 		}
-		if (mlock(writable, size) != 0) {
-			note("the region could not be wired", true);
+		const bool debugger_gone = detached == Reply::no_debugger;
+		if (!debugger_gone && !wire(writable, size)) {
 			give_back(executable, writable, size);
 			return RegionStatus::failed;
 		}
@@ -696,13 +697,16 @@ public:
 			give_back(executable, writable, size);
 			return RegionStatus::failed;
 		}
-		if (!check(executable, writable, size)) {
-			note("the prepared pages did not run code");
+		/* A lost debugger may have advanced the breakpoint before
+		 * writing the pages. Check before faulting in the entire region,
+		 * and again once it is wired so the pages cannot be reclaimed. */
+		bool runnable = check(executable, writable, size);
+		if (debugger_gone && runnable)
+			runnable = wire(writable, size) && check(executable, writable, size);
+		if (!runnable) {
 			give_back(executable, writable, size);
-			/* The debugger can advance the prepare breakpoint before
-			 * writing the pages. If it left before the detach request,
-			 * nothing can still write into this region. */
-			if (detached == Reply::no_debugger) {
+			/* Nothing can still write into a departed debugger's region. */
+			if (debugger_gone) {
 				spent_ = false;
 				return RegionStatus::no_debugger;
 			}
@@ -889,7 +893,19 @@ private:
 		}
 		executable = reinterpret_cast<std::byte *>(address);
 		writable = reinterpret_cast<std::byte *>(alias_address);
+#if UML_JIT_MEMORY_REGION_TEST
+		if (const auto mapped = test_region_mapped.load())
+			mapped(executable, writable, size);
+#endif
 		return true;
+	}
+
+	[[nodiscard]] static bool wire(std::byte *writable, std::size_t size) noexcept
+	{
+		if (mlock(writable, size) == 0)
+			return true;
+		note("the region could not be wired", true);
+		return false;
 	}
 
 	/* Writes `mov w0, #value; ret` through the alias at the first and the last
@@ -906,8 +922,10 @@ private:
 			words[0] = 0x52800000U | (value << 5U);
 			words[1] = 0xd65f03c0U;
 			sys_icache_invalidate(executable + offset, 8);
-			if (!runs(executable + offset, value))
+			if (!runs(executable + offset, value)) {
+				note("the prepared pages did not run code");
 				return false;
+			}
 			++value;
 		}
 		return true;
@@ -1037,6 +1055,11 @@ void set_traced_probe(bool (*probe)() noexcept) noexcept
 void set_blessing(void (*bless)(void *, std::size_t) noexcept) noexcept
 {
 	test_blessing.store(bless);
+}
+
+void set_region_mapped(void (*mapped)(void *, void *, std::size_t) noexcept) noexcept
+{
+	test_region_mapped.store(mapped);
 }
 
 void set_check_probe(void (*probe)(CheckPoint) noexcept) noexcept
