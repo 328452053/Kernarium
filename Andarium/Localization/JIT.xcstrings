@@ -117,6 +117,64 @@
         }
       }
     },
+    "JIT off" : {
+      "comment" : "VoiceOver, in Settings' CPU row after its title and on the statistics capsule after the CPU figure: this session runs without JIT. JIT is a name and stays as it is.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT desactivado"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JITオフ"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT未打开"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT未開啟"
+          }
+        }
+      }
+    },
+    "JIT on" : {
+      "comment" : "VoiceOver, in Settings' CPU row after its title and on the statistics capsule after the CPU figure: this session runs on JIT. JIT is a name and stays as it is.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT activado"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JITオン"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT已打开"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT已開啟"
+          }
+        }
+      }
+    },
     "Opens the JIT notes on GitHub." : {
       "comment" : "VoiceOver hint of Home's JIT status while JIT is off: the row opens the project's wiki page about JIT. JIT and GitHub are names.",
       "localizations" : {

@@ -798,6 +798,28 @@ final class AppModel {
     /// What Home says now: the process's status with the guest as it is and
     /// whether the memory that was prepared holds it.
     var jitStatus: JitStatus { jitCoordinator.currentStatus }
+    /// The engine the running guest's start decided on: the one its start
+    /// record names and the runtime was told. It is what this run runs on,
+    /// kept for the run and cleared when it ends; Home's status (`jitStatus`)
+    /// is for the next start and changes while the guest runs, as when a
+    /// debugger attaches. Android's own Restart boots in place inside the same
+    /// start and keeps it. nil while no run has launched the runtime.
+    private(set) var runEngine: StartEngine?
+    /// Whether the running guest is on the JIT, for the views that say so
+    /// (`JitRunMark`): nil where this build on this host has no JIT
+    /// (`jitAvailable`) and while no run has launched, which draws and speaks
+    /// nothing. It is kept with the engine, once at the start, and is not
+    /// computed from `jitAvailable`: that is read through Home's status, which
+    /// is written while the guest runs (a debugger attaching, the app coming
+    /// back to the front), and the views that say the engine must not redraw
+    /// for it.
+    private(set) var runOnJit: Bool?
+    /// The start launched the runtime on `engine`, once, as it writes its start
+    /// record.
+    func runStarted(on engine: StartEngine) {
+        runEngine = engine
+        runOnJit = jitAvailable ? engine == .jit : nil
+    }
     /// The row's look for that state, where a runtime that cannot prepare
     /// JIT memory says so (it has nothing to be mended by).
     var jitLook: JitStatusLook {
@@ -2705,6 +2727,8 @@ final class AppModel {
     /// The runtime's run returned: the guest powered off, or stopped for a
     /// reason the failure screen reports.
     func runEnded(_ end: RunEnd, uptimeSeconds: Int?) {
+        runEngine = nil
+        runOnJit = nil
         androidAppsRunEnded()
         abandonOperation()
         fileBrowser?.reset()
