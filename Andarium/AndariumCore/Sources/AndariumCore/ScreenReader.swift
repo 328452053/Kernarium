@@ -181,19 +181,24 @@ public enum ScreenReader {
     /// when none is left), and ends with the report of `stateCommand`. Turning
     /// off takes out TalkBack and `services` and no other service: `services`
     /// is the other screen reader in use, or TalkBack's own. Turning on a
-    /// service other than TalkBack's first checks that its package is
-    /// installed and ends with `notInstalledStatus` where it is not: Android
-    /// would keep a component of no package in the list, out of its own page's
-    /// reach. A change that turns on such a service ends with the report
-    /// repeated until the service is bound (`report(settling:)`). It fails when
-    /// the lookup of the user, the read, any write or the delete does.
+    /// service other than TalkBack's first lists the packages of its name and
+    /// ends with `notInstalledStatus` where the listing, which succeeded, has no
+    /// line for the package: Android would keep a component of no package in the
+    /// list, out of its own page's reach. A listing that fails fails the
+    /// change, and nothing is said of the package. A change that turns on such
+    /// a service ends with the report repeated until the service is bound
+    /// (`report(settling:)`). It fails when the lookup of the user, the read,
+    /// any write or the delete does.
     public static func changeCommand(turningOn on: Bool, services named: [String]) -> String {
         let known = (services + named.filter { !services.contains($0) }).map(shellQuoted).joined(separator: "|")
         let others = named.filter { !services.contains($0) }
         var packages: [String] = []
         for service in others where !packages.contains(package(of: service)) { packages.append(package(of: service)) }
         let installed = on
-            ? packages.map { "[ -n \"$(pm path --user $user \(shellQuoted($0)) 2>/dev/null)\" ] || exit \(notInstalledStatus); " }.joined()
+            ? packages.map {
+                "out=$(pm list packages --user $user \(shellQuoted($0))) || exit 1; "
+                    + "printf '%s\\n' \"$out\" | grep -qFx \(shellQuoted("package:" + $0)) || exit \(notInstalledStatus); "
+            }.joined()
             : ""
         let adding = on ? installed + named.map { ##"list="${list:+$list:}""## + shellQuoted($0) + "; " }.joined() : ""
         let validate = #"case "$s" in */*/*|/*|*/|*[!A-Za-z0-9_./\$]*) exit 1;; */*) ;; *) exit 1;; esac"#
@@ -355,9 +360,10 @@ public struct ScreenReaderState: Equatable, Sendable {
     /// The other screen reader in use, as its components (one package's): the
     /// ones `recorded` names while they are turned on; else, while a reader is
     /// on and no TalkBack runs beside it, the services not among `notReaders`
-    /// where they are all of one package, or the only other service where it is
-    /// one of them (a service that was seen not to explore by touch and now
-    /// does is the reader). Empty where it cannot be told: none is on,
+    /// where they are all of one package, or, where every other service was
+    /// seen not to explore by touch and they are all of one package, those
+    /// (a service that was seen not to explore by touch and now does is the
+    /// reader). Empty where it cannot be told: none is on,
     /// TalkBack is the one, or services of several packages could be the
     /// reader and none is the recorded one.
     public func readerInUse(recorded: [String], notReaders: [String] = []) -> [String] {
@@ -366,7 +372,7 @@ public struct ScreenReaderState: Equatable, Sendable {
         if !remembered.isEmpty { return remembered }
         guard otherReaderIsOn, !talkBackIsOn else { return [] }
         let unknown = others.filter { !notReaders.contains($0) }
-        let candidates = unknown.isEmpty && others.count == 1 ? others : unknown
+        let candidates = unknown.isEmpty && Set(others.map(ScreenReader.package(of:))).count == 1 ? others : unknown
         return Set(candidates.map(ScreenReader.package(of:))).count == 1 ? candidates : []
     }
 

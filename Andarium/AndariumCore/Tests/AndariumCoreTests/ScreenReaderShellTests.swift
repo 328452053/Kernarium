@@ -128,6 +128,11 @@ struct ScreenReaderShellTests {
         /// Whether a command wrote or deleted anything.
         var wrote: Bool { log.contains { $0.contains(" put ") || $0.contains(" delete ") } }
         var log: [String] { (read("log") ?? "").split(separator: "\n").map(String.init) }
+        /// The package manager's questions about a reader's package: the report's
+        /// own, about TalkBack, is not one.
+        var packageChecks: [String] {
+            log.filter { $0.hasPrefix("pm list packages") && !$0.hasSuffix(" talkback") }
+        }
 
         private func read(_ name: String) -> String? {
             try? String(contentsOf: directory.appendingPathComponent(name), encoding: .utf8)
@@ -378,13 +383,36 @@ struct ScreenReaderShellTests {
         let pair = try FakeAndroid(packages: ["com.android.talkback", "com.example.reader"])
         let both = try pair.run(ScreenReader.changeCommand(turningOn: true, services: [reader, second, other]))
         #expect(both.exitCode == ScreenReader.notInstalledStatus && !pair.wrote)
-        #expect(pair.log.filter { $0.hasPrefix("pm path") }.count == 2)
+        #expect(pair.packageChecks.count == 2)
         // TalkBack's own is not asked of the package manager, and neither is a
         // change that turns services off.
         let talk = try FakeAndroid(packages: [])
         _ = try talk.run(ScreenReader.changeCommand(turningOn: true, services: [talkBack]))
         _ = try talk.run(ScreenReader.changeCommand(turningOn: false, services: [reader]))
-        #expect(talk.log.allSatisfy { !$0.hasPrefix("pm path") })
+        #expect(talk.packageChecks.isEmpty)
+    }
+
+    @Test func aPackageListingThatFailsIsAFailureAndNotAPackageGone() throws {
+        // Only a listing that succeeded and has no line for the package says
+        // it is gone: the guest's record of the reader is kept on any other
+        // answer (`ScreenReaderRefusal.notInstalled`).
+        let guest = try FakeAndroid(packages: installed)
+        try guest.set(services: [switchAccess])
+        try guest.fail("fail-pm")
+        let result = try guest.run(ScreenReader.changeCommand(turningOn: true, services: [reader]))
+        #expect(result.exitCode == 1 && result.exitCode != ScreenReader.notInstalledStatus)
+        #expect(guest.services == switchAccess && !guest.wrote)
+        #expect(guest.packageChecks == ["pm list packages --user 0 com.example.reader"])
+        // The same guest, its package manager well: the reader is turned on,
+        // and a package of a name that only contains the reader's is no reader's.
+        let well = try FakeAndroid(packages: ["com.android.talkback", "com.example.reader.extra"])
+        try well.set(services: [switchAccess])
+        #expect(try well.run(ScreenReader.changeCommand(turningOn: true, services: [reader])).exitCode
+                == ScreenReader.notInstalledStatus)
+        let present = try FakeAndroid(packages: installed)
+        try present.set(services: [switchAccess])
+        #expect(try present.run(ScreenReader.changeCommand(turningOn: true, services: [reader])).exitCode == 0)
+        #expect(present.services == "\(switchAccess):\(reader)")
     }
 
     @Test func theServicesOfOneReaderAreTurnedOnAndOffTogether() throws {

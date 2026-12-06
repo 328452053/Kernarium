@@ -313,6 +313,23 @@ struct ScreenReaderTests {
         #expect(state([reader, switchAccess, second]).readerInUse(recorded: []).isEmpty)
     }
 
+    @Test func aReaderWhoseComponentsWereBothLearnedAsNoReaderIsTheReaderAgain() throws {
+        // Both were seen once not to explore by touch (a reader that binds
+        // late), and now they do: they are of one package, so they are one
+        // reader, and the switch can turn them off.
+        let second = "com.example.reader/com.example.reader.SecondService"
+        let state = ScreenReaderState(
+            installedService: talkBack, enabledServices: [reader, second], touchExploration: true)
+        #expect(state.readerInUse(recorded: [], notReaders: [reader, second]) == [reader, second])
+        #expect(!state.readerIsUnknown(recorded: [], notReaders: [reader, second]))
+        // Learned services of two packages are still ambiguous, and so is one
+        // that is learned beside a service that is not.
+        let two = ScreenReaderState(
+            installedService: talkBack, enabledServices: [reader, switchAccess], touchExploration: true)
+        #expect(two.readerInUse(recorded: [], notReaders: [reader, switchAccess]).isEmpty)
+        #expect(two.readerInUse(recorded: [], notReaders: [reader]) == [switchAccess])
+    }
+
     // MARK: A guest's error text
 
     @Test func aGuestsErrorTextIsBoundedAndHasNoControls() {

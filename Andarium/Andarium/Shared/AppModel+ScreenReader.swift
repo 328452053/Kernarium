@@ -37,10 +37,17 @@ extension AppModel {
     /// What the guest remembers of its screen reader.
     var screenReaderChoices: ScreenReaderChoices { guest?.screenReader ?? ScreenReaderChoices() }
 
-    /// The question the card asks: about the reader the guest last used where
-    /// it has one on record, else about TalkBack.
+    /// The reader a turn-on starts: the one the guest has on record, unless it
+    /// did not bind when it was last turned on in this session; then TalkBack,
+    /// where the system has it, and the record stays.
+    private var screenReaderToTurnOn: [String] {
+        session.reader.recordedMissed ? [] : screenReaderChoices.lastReaders
+    }
+
+    /// The question the card asks: about what Turn On will start, the reader
+    /// the guest last used where it has one, else TalkBack.
     var screenReaderCardTitle: String {
-        ScreenReaderWords.askTitle(offeringOwnReader: !screenReaderChoices.lastReaders.isEmpty)
+        ScreenReaderWords.askTitle(offeringOwnReader: !screenReaderToTurnOn.isEmpty)
     }
 
     /// What Settings shows under the switch.
@@ -86,7 +93,17 @@ extension AppModel {
     /// one, where there was one.
     private func rememberScreenReader(_ state: ScreenReaderState, previous: ScreenReaderState? = nil) {
         guard let choices = guest?.screenReader else { return }
-        let noticed = choices.noticing(state, previous: previous)
+        let reader = session.reader
+        var noticed = choices.noticing(state, previous: previous)
+        if reader.recordedMissed {
+            // The reader that did not bind is not forgotten for the TalkBack
+            // that was turned on in its place; it is told again once it runs by
+            // itself.
+            if noticed.lastReaders.isEmpty { noticed.lastReaders = choices.lastReaders }
+            if state.otherReaderIsOn, !state.talkBackIsOn, choices.lastReaders.contains(where: state.enabledServices.contains) {
+                reader.recordedMissed = false
+            }
+        }
         if noticed != choices { guest?.screenReader = noticed }
     }
 
@@ -143,7 +160,8 @@ extension AppModel {
 
     /// Turns the screen reader on or off, and VoiceOver says how it ended. On
     /// turns on the other screen reader the guest last used, or TalkBack where
-    /// it had none; off turns off the one in use, and a second one that was
+    /// it had none or where that reader did not bind in this session (the
+    /// record stays); off turns off the one in use, and a second one that was
     /// on beside it (TalkBack and another reader, say), one change after the
     /// other. The list the services join or leave is read in the same command
     /// that writes it. A reader whose package is gone is forgotten: from the
@@ -168,8 +186,11 @@ extension AppModel {
         // The services the change is about: the ones to turn on, or the other
         // screen reader to turn off beside TalkBack.
         var services = talkBack
+        // The reader this turn-on starts: the recorded one, or TalkBack where
+        // it missed (`screenReaderToTurnOn`).
+        let record = screenReaderToTurnOn
         if on {
-            if !choices.lastReaders.isEmpty { services = choices.lastReaders }
+            if !record.isEmpty { services = record }
         } else {
             let inUse = state.readerInUse(recorded: choices.lastReaders, notReaders: choices.notReaders)
             if !inUse.isEmpty { services = inUse }
@@ -201,13 +222,22 @@ extension AppModel {
                     after = try await writeScreenReader(on, talkBack, from: state, driver: driver, standIn: standIn)
                 }
                 // Another reader that was on beside the one taken out is
-                // taken out too, so that the switch ends off.
+                // taken out too, so that the switch ends off. One that is not
+                // on record is told from one reading, which a service that has
+                // just lost TalkBack's company may still show exploring by
+                // touch: it is read again first, and nothing is recorded of a
+                // guess.
                 var steps = 1
                 while !on, steps < 3, after.isOn, after.isConsistent {
                     guard session === current, !Task.isCancelled else { return }
-                    rememberScreenReader(after)
-                    let remaining = screenReaderChoices
-                    let next = after.readerInUse(recorded: remaining.lastReaders, notReaders: remaining.notReaders)
+                    let known = screenReaderChoices
+                    var next = after.readerInUse(recorded: known.lastReaders, notReaders: known.notReaders)
+                    if !next.isEmpty, !next.allSatisfy(known.lastReaders.contains) {
+                        guard let fresh = await readScreenReader(driver: driver, standIn: standIn) else { break }
+                        guard session === current, !Task.isCancelled else { return }
+                        after = fresh
+                        next = fresh.readerInUse(recorded: known.lastReaders, notReaders: known.notReaders)
+                    }
                     guard !next.isEmpty, next.allSatisfy({ !removed.contains($0) }) else { break }
                     after = try await writeScreenReader(on, next, from: after, driver: driver, standIn: standIn)
                     removed += next
@@ -224,11 +254,17 @@ extension AppModel {
                 // half-made change is not one.
                 guard (after.isOn == on || leftOn), after.isConsistent else {
                     reader.finishChange(after)
+                    // The reader on record did not bind: the next turn-on is
+                    // TalkBack's, so that a person who cannot see is not left
+                    // asking for it.
+                    if on, !record.isEmpty, removed == record, !after.isOn { reader.recordedMissed = true }
                     failScreenReader(reader, turningOn: on, reason: ScreenReaderWords.notReady)
                     return
                 }
                 reader.finishChange(after)
-                rememberScreenReader(after)
+                // What a turn-on made is the reader in use, or TalkBack; a turn-off
+                // leaves nothing to learn that a later reading would not.
+                if on { rememberScreenReader(after) }
                 if on {
                     // The way back is said with the news, once. While the run's
                     // start sentence is spoken it is not said over it: the
@@ -249,6 +285,15 @@ extension AppModel {
                 await refreshScreenReader()
             }
         }
+    }
+
+    /// A fresh read of Android's state, through the runtime or, in the
+    /// preview, the mock guest.
+    private func readScreenReader(
+        driver: (any RuntimeDriver)?, standIn: (any ScreenReaderStandIn)?
+    ) async -> ScreenReaderState? {
+        if let driver { return await driver.readScreenReader() }
+        return await standIn?.read()
     }
 
     /// One change of the guest's list, through the runtime or, in the

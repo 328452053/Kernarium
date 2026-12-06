@@ -439,10 +439,11 @@ authorized via `android_adb_public_key`.
   the guest) holds the reader last in use and the services seen to be no
   reader, so the switch turns off the reader in use and turns on that one again
   or TalkBack, and leaves a reader it cannot tell from other services to
-  Android's own settings; a reader whose package is gone is never written.
-  Under VoiceOver with no reader on, a card offers to turn one on for this run
-  or for this guest, and during Android's setup the display's hint says setup
-  needs the built-in reader
+  Android's own settings; a reader whose package is gone is never written, and
+  one that does not bind is replaced by TalkBack for the rest of the session
+  without being forgotten. Under VoiceOver with no reader on, a card offers to
+  turn one on; declining holds for this run or for this guest. During Android's
+  setup the display's hint says setup needs the built-in reader
   ([Android README](../android/lineage-24/README.md#accessibility)).
 - **Create bug report and Install APK.** Bug reports append container-scrubbed
   session and MetricKit records under `andarium/` (`BugReportAttachments`).

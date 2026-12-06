@@ -30,6 +30,33 @@ struct ScreenReaderCardPlaceTests {
         version: "17", release: "r2", kernel: "Linux 6.18", architecture: "arm64, 4 KiB pages", appVersion: "1")
     private static let reader = "com.example.reader/com.example.reader.Service"
 
+    private static func model() -> AppModel {
+        AppModel(
+            guest: Guest.fresh(on: host), host: host, system: system, capabilities: .device, createRequirementBytes: 1)
+    }
+
+    /// Every accessibility node under `root`, as VoiceOver's focus and actions
+    /// reach them: the views' own, then the elements they hold.
+    private static func nodes(in root: UIView) -> [NSObject] {
+        var found: [NSObject] = []
+        func walk(_ node: NSObject, depth: Int) {
+            guard depth < 12 else { return }
+            found.append(node)
+            let count = node.accessibilityElementCount()
+            if count != NSNotFound, count > 0 {
+                for index in 0..<count {
+                    if let child = node.accessibilityElement(at: index) as? NSObject { walk(child, depth: depth + 1) }
+                }
+            }
+        }
+        func walkViews(_ view: UIView) {
+            walk(view, depth: 0)
+            for subview in view.subviews { walkViews(subview) }
+        }
+        walkViews(root)
+        return found
+    }
+
     static let setups: [Setup] = FoldSessionHostingTests.Pose.allCases.flatMap { pose in
         [false, true].flatMap { regular in [false, true].map { Setup(pose: pose, regular: regular, recorded: $0) } }
     }
@@ -37,9 +64,7 @@ struct ScreenReaderCardPlaceTests {
     @Test(arguments: setups)
     func theCardLiesInsideItsPlaceAtTheLargestOrdinaryTextSize(_ setup: Setup) async throws {
         for size in [DynamicTypeSize.large, .xxxLarge] {
-            let model = AppModel(
-                guest: Guest.fresh(on: Self.host), host: Self.host, system: Self.system, capabilities: .device,
-                createRequirementBytes: 1)
+            let model = Self.model()
             model.fold = setup.pose.reading
             if setup.recorded {
                 model.guest?.screenReader = ScreenReaderChoices(lastReaders: [Self.reader])
@@ -77,5 +102,33 @@ struct ScreenReaderCardPlaceTests {
                         "\(setup), \(size): \(text.label) is at \(text.frame), outside \(place)")
             }
         }
+    }
+
+    @Test func theAccessibilityEscapeActionOfTheCardAnswersAsNotNow() async throws {
+        let model = Self.model()
+        model.session.reader.card = .ask
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let container = UIViewController()
+        lease.window.rootViewController = container
+        let host = UIHostingController(rootView: ScreenReaderCard(card: .ask).environment(model))
+        container.addChild(host)
+        container.view.addSubview(host.view)
+        host.view.frame = lease.window.bounds
+        host.didMove(toParent: container)
+        defer {
+            host.willMove(toParent: nil)
+            host.view.removeFromSuperview()
+            host.removeFromParent()
+        }
+        try await Task.sleep(for: .milliseconds(700))
+        host.view.layoutIfNeeded()
+        // VoiceOver's two-finger scrub is performed on the element in focus
+        // or the first one above it that takes it: the card's own.
+        let handled = Self.nodes(in: host.view).first { $0.accessibilityPerformEscape() }
+        #expect(handled != nil, "no node of the card performs the escape action")
+        #expect(model.session.reader.card == nil)
+        #expect(model.session.reader.declined)
+        #expect(model.screenReaderChoices.cardDeclined == false)
     }
 }

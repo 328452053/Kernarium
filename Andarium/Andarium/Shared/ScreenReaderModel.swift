@@ -110,6 +110,10 @@ final class ScreenReaderSession {
     @ObservationIgnored private var answered = false
     /// The card that says the image has none has been shown in this session.
     var toldMissing = false
+    /// The reader on record was turned on in this session and did not bind: the
+    /// next turn-on is TalkBack's, which the record does not stop and does not
+    /// lose, until that reader is seen in use by itself.
+    var recordedMissed = false
     /// How many Settings sheets watch the state.
     var settingsOpen = 0
     /// The sentence that says what the run is, announced as the run began, is
