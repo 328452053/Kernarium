@@ -28,9 +28,9 @@ struct ScreenReaderAdapterTests {
         }
     }
 
-    private func report(enabled: [String] = [], setting: String = "0") -> String {
-        "pm=0\nsg=0\nag=0\npackage:com.android.talkback\nservices=\(enabled.joined(separator: ":"))\n"
-            + "accessibility=\(setting)\nend=1\n"
+    private func report(enabled: [String] = [], setting: String = "0", touch: String = "0") -> String {
+        "pm=0\nsg=0\nag=0\ntg=0\nug=0\npackage:com.android.talkback\nservices=\(enabled.joined(separator: ":"))\n"
+            + "accessibility=\(setting)\ntouch=\(touch)\nsetup=1\nboot=1\nend=1\n"
     }
 
     private let noAnswer = AdbFailure(.io(EIO), activity: .screenReader).message
@@ -76,9 +76,10 @@ struct ScreenReaderAdapterTests {
     // MARK: Changing
 
     @Test func aChangeAsksTheGuestForTheServiceItWasGiven() async throws {
-        let guest = Guest(exit: 0, stdout: report(enabled: [talkBack], setting: "1"))
+        let guest = Guest(exit: 0, stdout: report(enabled: [talkBack], setting: "1", touch: "1"))
         let state = try await ScreenReaderAdapter.change(true, service: talkBack) { try await guest.shell($0, $1) }
-        #expect(state == ScreenReaderState(installedService: talkBack, enabledServices: [talkBack], accessibilitySetting: true))
+        #expect(state == ScreenReaderState(
+            installedService: talkBack, enabledServices: [talkBack], accessibilitySetting: true, touchExploration: true))
         #expect(guest.commands == [ScreenReader.changeCommand(turningOn: true, service: talkBack)])
         #expect(guest.limits == [.seconds(30)])
     }
@@ -126,11 +127,22 @@ struct ScreenReaderAdapterTests {
     // MARK: Reading
 
     @Test func aReadAnswersOnlyWithTheReport() async throws {
-        let good = Guest(exit: 0, stdout: report(enabled: [talkBack], setting: "1"))
+        let good = Guest(exit: 0, stdout: report(enabled: [talkBack], setting: "1", touch: "1"))
         let state = await ScreenReaderAdapter.read { try await good.shell($0, $1) }
-        #expect(state == ScreenReaderState(installedService: talkBack, enabledServices: [talkBack], accessibilitySetting: true))
+        #expect(state == ScreenReaderState(
+            installedService: talkBack, enabledServices: [talkBack], accessibilitySetting: true, touchExploration: true))
         #expect(good.commands == [ScreenReader.stateCommand])
         #expect(good.limits == [.seconds(15)])
+    }
+
+    @Test func aReadCarriesWhatAndroidSaysOfTouchExploration() async throws {
+        let other = "com.example.reader/com.example.reader.ReaderService"
+        let exploring = Guest(exit: 0, stdout: report(enabled: [other], setting: "1", touch: "1"))
+        let on = try #require(await ScreenReaderAdapter.read { try await exploring.shell($0, $1) })
+        #expect(on.isOn && on.otherReaderIsOn)
+        let not = Guest(exit: 0, stdout: report(enabled: [other], setting: "1", touch: "0"))
+        let off = try #require(await ScreenReaderAdapter.read { try await not.shell($0, $1) })
+        #expect(!off.isOn)
     }
 
     @Test func aReadThatFailedAnswersNothing() async throws {
