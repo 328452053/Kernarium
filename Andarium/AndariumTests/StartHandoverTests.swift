@@ -100,7 +100,9 @@ struct StartHandoverTests {
         #expect(rig.model.phase == .home)
         // A start asked for while the stopped one's preparation still writes the files.
         rig.model.start(.normal)
+        #expect(rig.model.startTimeline?.seconds[.layout] == nil)
         layOut(rig.runtime)
+        #expect(rig.model.startTimeline?.seconds[.layout] != nil)
         try? await Task.sleep(for: .milliseconds(400))
         #expect(hold.entered == 1 && hold.mostInHand == 1, "a second preparation began beside the first")
         // The first ends, and the second goes on after it: the same files, one at a time.
