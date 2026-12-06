@@ -3824,19 +3824,21 @@ void cas_outcomes_and_permissions(const LibraryImage &image)
 }
 
 /* A naturally misaligned CAS inside one 16-byte granule: the engine faults
- * it under the baseline profile (no FEAT_LSE2) and performs it under the
- * profile the runtime probes. Rewritten code leaves such an
- * access to the engine, so it ends as the engine does under either. */
+ * it with FEAT_LSE alone and performs it with FEAT_LSE2. Rewritten code
+ * leaves the access to the engine under either profile. */
 [[gnu::noinline]]
 void misaligned_cas_follows_the_profile(const LibraryImage &image)
 {
 	const auto bias = Fixture::bias;
 	const auto probed = ::uml::platform::apple::probed_host_capabilities();
+	require(probed.has(::uml::cpu::ArmFeature::lse));
 	for (const bool lse2 : {false, true}) {
 		if (lse2 && !probed.has(::uml::cpu::ArmFeature::lse2))
 			continue;
-		const ::uml::cpu::HostCapabilitiesScope scope{
-			lse2 ? probed : ::uml::cpu::baseline_host_capabilities()};
+		auto profile = probed;
+		profile.supported.set(static_cast<std::size_t>(
+			::uml::cpu::ArmFeature::lse2), lse2);
+		const ::uml::cpu::HostCapabilitiesScope scope{profile};
 		Fixture ref{4570 + (lse2 ? 2UL : 0UL), image};
 		Fixture got{4571 + (lse2 ? 2UL : 0UL), image};
 		SplitMix rng{91};
