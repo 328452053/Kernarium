@@ -86,13 +86,7 @@ endforeach()
 
 file(GLOB _top_level RELATIVE "${PREFIX}" "${PREFIX}/*")
 list(SORT _top_level)
-set(_expected_top_level Frameworks include lib share)
-# Older prefixes remain usable by the host. Application packaging requires
-# the dSYMs that new builds publish, and any supplied symbols must match.
-if(IS_DIRECTORY "${PREFIX}/dSYMs")
-    list(APPEND _expected_top_level dSYMs)
-    list(SORT _expected_top_level)
-endif()
+set(_expected_top_level Frameworks dSYMs include lib share)
 if(NOT _top_level STREQUAL _expected_top_level)
     message(FATAL_ERROR "Unexpected Apple GPU top-level payload: ${_top_level}")
 endif()
@@ -119,52 +113,50 @@ if(NOT _frameworks STREQUAL _expected_frameworks)
     message(FATAL_ERROR "Unexpected Apple GPU frameworks: ${_frameworks}")
 endif()
 
-if(IS_DIRECTORY "${PREFIX}/dSYMs")
-    file(GLOB _symbols RELATIVE "${PREFIX}/dSYMs" "${PREFIX}/dSYMs/*")
-    set(_expected_symbols)
-    foreach(_framework IN LISTS _expected_frameworks)
-        list(APPEND _expected_symbols "${_framework}.dSYM")
-        get_filename_component(_name "${_framework}" NAME_WE)
-        foreach(_kind IN ITEMS binary symbols)
-            if(_kind STREQUAL "binary")
-                set(_path "${PREFIX}/Frameworks/${_framework}/${_name}")
-            else()
-                set(_path "${PREFIX}/dSYMs/${_framework}.dSYM")
-            endif()
-            execute_process(COMMAND xcrun dwarfdump --uuid "${_path}"
-                RESULT_VARIABLE _uuid_status OUTPUT_VARIABLE _uuid_output
-                ERROR_QUIET TIMEOUT 30)
-            if(NOT _uuid_status EQUAL 0 OR NOT _uuid_output MATCHES
-               "UUID: ([0-9A-Fa-f-]+) \\(arm64\\)")
-                message(FATAL_ERROR "Missing debug symbol UUID: ${_path}")
-            endif()
-            set(_uuid_${_kind} "${CMAKE_MATCH_1}")
-        endforeach()
-        if(NOT _uuid_binary STREQUAL _uuid_symbols)
-            message(FATAL_ERROR "${_framework} debug symbol UUID does not match")
+file(GLOB _symbols RELATIVE "${PREFIX}/dSYMs" "${PREFIX}/dSYMs/*")
+set(_expected_symbols)
+foreach(_framework IN LISTS _expected_frameworks)
+    list(APPEND _expected_symbols "${_framework}.dSYM")
+    get_filename_component(_name "${_framework}" NAME_WE)
+    foreach(_kind IN ITEMS binary symbols)
+        if(_kind STREQUAL "binary")
+            set(_path "${PREFIX}/Frameworks/${_framework}/${_name}")
+        else()
+            set(_path "${PREFIX}/dSYMs/${_framework}.dSYM")
         endif()
-        # dsymutil exits 0 for a binary built without debug information and
-        # writes a dSYM with the binary's UUID and no compile unit, so the UUID
-        # alone does not show that the symbols are any use.
-        execute_process(COMMAND xcrun otool -l
-            "${PREFIX}/dSYMs/${_framework}.dSYM/Contents/Resources/DWARF/${_name}"
-            RESULT_VARIABLE _sections_status OUTPUT_VARIABLE _sections_output
-            ERROR_QUIET TIMEOUT 60)
-        if(NOT _sections_status EQUAL 0)
-            message(FATAL_ERROR "Cannot read the debug symbols of ${_framework}")
+        execute_process(COMMAND xcrun dwarfdump --uuid "${_path}"
+            RESULT_VARIABLE _uuid_status OUTPUT_VARIABLE _uuid_output
+            ERROR_QUIET TIMEOUT 30)
+        if(NOT _uuid_status EQUAL 0 OR NOT _uuid_output MATCHES
+           "UUID: ([0-9A-Fa-f-]+) \\(arm64\\)")
+            message(FATAL_ERROR "Missing debug symbol UUID: ${_path}")
         endif()
-        if(NOT _sections_output MATCHES
-           "sectname __debug_info\n[ ]*segname __DWARF\n[ ]*addr 0x[0-9A-Fa-f]+\n[ ]*size 0x([0-9A-Fa-f]+)\n"
-           OR NOT "${CMAKE_MATCH_1}" MATCHES "[1-9A-Fa-f]")
-            message(FATAL_ERROR
-                "${_framework} debug symbols carry no debug information")
-        endif()
+        set(_uuid_${_kind} "${CMAKE_MATCH_1}")
     endforeach()
-    list(SORT _symbols)
-    list(SORT _expected_symbols)
-    if(NOT _symbols STREQUAL _expected_symbols)
-        message(FATAL_ERROR "Unexpected Apple GPU debug symbols: ${_symbols}")
+    if(NOT _uuid_binary STREQUAL _uuid_symbols)
+        message(FATAL_ERROR "${_framework} debug symbol UUID does not match")
     endif()
+    # dsymutil exits 0 for a binary built without debug information and
+    # writes a dSYM with the binary's UUID and no compile unit, so the UUID
+    # alone does not show that the symbols are any use.
+    execute_process(COMMAND xcrun otool -l
+        "${PREFIX}/dSYMs/${_framework}.dSYM/Contents/Resources/DWARF/${_name}"
+        RESULT_VARIABLE _sections_status OUTPUT_VARIABLE _sections_output
+        ERROR_QUIET TIMEOUT 60)
+    if(NOT _sections_status EQUAL 0)
+        message(FATAL_ERROR "Cannot read the debug symbols of ${_framework}")
+    endif()
+    if(NOT _sections_output MATCHES
+       "sectname __debug_info\n[ ]*segname __DWARF\n[ ]*addr 0x[0-9A-Fa-f]+\n[ ]*size 0x([0-9A-Fa-f]+)\n"
+       OR NOT "${CMAKE_MATCH_1}" MATCHES "[1-9A-Fa-f]")
+        message(FATAL_ERROR
+            "${_framework} debug symbols carry no debug information")
+    endif()
+endforeach()
+list(SORT _symbols)
+list(SORT _expected_symbols)
+if(NOT _symbols STREQUAL _expected_symbols)
+    message(FATAL_ERROR "Unexpected Apple GPU debug symbols: ${_symbols}")
 endif()
 
 file(GLOB_RECURSE _library_files LIST_DIRECTORIES false

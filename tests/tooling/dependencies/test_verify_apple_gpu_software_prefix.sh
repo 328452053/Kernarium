@@ -31,6 +31,16 @@ simulator_clang()
 		-target arm64-apple-ios26.0-simulator "$@"
 }
 
+# Move Clang's debug companions out of the frameworks into the prefix layout.
+install_symbols()
+{
+	binary_path="$1/Frameworks/$2.framework/$2"
+	symbols="$1/dSYMs/$2.framework.dSYM"
+	mkdir -p "$1/dSYMs"
+	rm -rf -- "$symbols"
+	mv "$binary_path.dSYM" "$symbols"
+}
+
 # make_framework PREFIX FRAMEWORK SOURCE [CLANG-ARGUMENT...]
 make_framework()
 {
@@ -40,9 +50,10 @@ make_framework()
 	shift 3
 	binary="$prefix/Frameworks/$framework.framework/$framework"
 	mkdir -p "$(dirname -- "$binary")"
-	simulator_clang -dynamiclib "$source" "$@" \
+	simulator_clang -g -dynamiclib "$source" "$@" \
 		-Wl,-install_name,"@rpath/$framework.framework/$framework" \
 		-o "$binary"
+	install_symbols "$prefix" "$framework"
 	cat >"$(dirname -- "$binary")/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -316,9 +327,10 @@ expect_cmake_diagnostic "Apple GPU build receipt is incomplete" verify "$CASE_PR
 CASE_PREFIX="$TEST_ROOT/device-binary"
 copy_fixture "$CASE_PREFIX"
 xcrun --sdk iphoneos clang -arch arm64 -target arm64-apple-ios26.0 \
-	-dynamiclib "$TEST_ROOT/gallium.c" \
+	-g -dynamiclib "$TEST_ROOT/gallium.c" \
 	-Wl,-install_name,@rpath/MesaGallium.framework/MesaGallium \
 	-o "$CASE_PREFIX/Frameworks/MesaGallium.framework/MesaGallium"
+install_symbols "$CASE_PREFIX" MesaGallium
 expect_failure "device-platform MesaGallium in the Simulator prefix" \
 	verify "$CASE_PREFIX"
 
@@ -327,9 +339,10 @@ CASE_PREFIX="$TEST_ROOT/macos-floor-binary"
 copy_fixture "$CASE_PREFIX"
 xcrun --sdk iphonesimulator clang -arch arm64 \
 	-target arm64-apple-ios27.0-simulator \
-	-dynamiclib "$TEST_ROOT/gallium.c" \
+	-g -dynamiclib "$TEST_ROOT/gallium.c" \
 	-Wl,-install_name,@rpath/MesaGallium.framework/MesaGallium \
 	-o "$CASE_PREFIX/Frameworks/MesaGallium.framework/MesaGallium"
+install_symbols "$CASE_PREFIX" MesaGallium
 expect_failure "Simulator MesaGallium built for iOS 27.0" \
 	verify "$CASE_PREFIX"
 

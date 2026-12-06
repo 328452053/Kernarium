@@ -97,8 +97,9 @@ matrix and patch set (`--platform ios-simulator` selects the software variant).
 Device and macOS verification require `gl_provider=zink-kosmickrisp` and
 `vk_provider=venus-kosmickrisp`; the Simulator requires
 `vk_provider=venus-lavapipe`, a lavapipe without ray tracing that exports only
-its loader entry points. Verification rejects a second Vulkan provider, an
-ambient loader, `dlopen`/`dlsym` imports in the renderer or KosmicKrisp,
+its loader entry points. Every prefix carries a matching dSYM with debug
+information for each framework. Verification rejects a second Vulkan
+provider, an ambient loader, `dlopen`/`dlsym` imports in the renderer or KosmicKrisp,
 duplicate frameworks, or flat-namespace / undefined-library imports
 (`Andarium/scripts/check-release-archive.py` enforces the same on archives).
 
