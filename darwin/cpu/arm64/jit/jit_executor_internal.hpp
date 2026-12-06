@@ -352,10 +352,9 @@ private:
    * dead, and its cached block is dropped at its next lookup. */
   void v2_prepare_dispatch(unsigned long generation, std::uint64_t code_changes);
   void v2_sync_links(unsigned long generation, std::uint64_t code_changes);
-  /* Restores the patches of every link context that legacy has given to
+  /* Restores the patches of every link context the executor has given to
    * another address space since the last look (not the selected one, which
-   * v2_sync_links brings up to date), and drops its tags and entries: its
-   * owner is gone, as the legacy records of it are. */
+   * v2_sync_links brings up to date), and drops its old tags and entries. */
   void v2_forget_displaced_contexts() noexcept;
   [[nodiscard]] bool v2_unit_dead(const CompiledBlock &block) const noexcept;
   void v2_prepare_entry(CpuState &cpu, unsigned long generation,
@@ -577,7 +576,6 @@ private:
       std::size_t &executed);
 #endif
   bool aot_selected_{};
-  /* The options selected the second A64 backend (cpu/arm64/jit/v2). */
   CpuState *current_cpu_{};
   std::uint32_t floating_point_syndrome_{};
 #if UML_JIT_RUNTIME_DIAGNOSTICS

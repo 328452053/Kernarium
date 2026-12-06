@@ -10,18 +10,16 @@
 namespace uml::cpu::arm64::jit::v2 {
 
 /*
- * FEAT_MOPS CPY, CPYF and SET, as the legacy backend executes them and
- * through the same helper (uml_arm64_jit_execute_mops), so that the choices
- * the two backends share (option B: the prologue formats the registers, the
- * main stage transfers nothing, the epilogue transfers what remains in
- * regions of one page, restartably) are made in one place. A valid prologue
- * and epilogue end their unit in the terminal exit of that helper, and the
- * main stage is no code. A prologue followed by the main stage and epilogue
+ * FEAT_MOPS CPY, CPYF and SET use option B. The prologue formats the
+ * registers, the main stage transfers nothing, and the epilogue transfers
+ * what remains one page at a time with precise restart. A standalone
+ * prologue or epilogue ends its unit at the terminal helper, and the main
+ * stage emits no code. A prologue followed by the main stage and epilogue
  * of the same operation, three words that differ in their stage alone, is
  * one helper call that retires the three (or the two before the epilogue's
  * fault, which restarts alone), and a unit that would end inside such a
- * sequence by its length ends before the prologue instead. The reserved and
- * unallocated words are the legacy backend's.
+ * sequence by its length ends before the prologue instead. Reserved and
+ * unallocated entry words exit as illegal instructions.
  */
 enum class MopsStage : std::uint8_t {
 	prologue,

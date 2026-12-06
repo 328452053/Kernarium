@@ -57,7 +57,7 @@ struct JitExecutorDiagnosticsOptions final {
 	bool v2_links{true};
 	/* Called by the v2 backend just before it reads the history of code
 	 * changes to bring a link context up to date: after the dispatch's own
-	 * read for the legacy links, which another vCPU's publication may
+	 * read for the shared link context, which another vCPU's publication may
 	 * follow. A test makes that publication here. */
 	void (*before_v2_history_read)(void *){};
 	void *before_v2_history_read_context{};
@@ -135,7 +135,7 @@ struct JitCacheValidationDiagnostics final {
 	std::uint64_t v2_tracked_dispatches{};
 	/* What the units' memory accesses did: the units entered that hold a
 	 * load or store, the TLB misses that took the refill, and the accesses
-	 * that left through the terminal exit to the legacy helper (a fault, a
+	 * that left through the terminal semantic exit (a fault, a
 	 * page crossing, a misaligned SP). The accesses that hit are not
 	 * counted. */
 	std::uint64_t v2_memory_units{};

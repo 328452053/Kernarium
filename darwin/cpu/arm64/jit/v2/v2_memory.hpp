@@ -17,12 +17,11 @@ namespace uml::cpu::arm64::jit::v2 {
  * literal, and the SIMD structure loads and stores (LD1-LD4, ST1-ST4, to a
  * lane and replicating), the ordered loads and stores (LDAR, STLR, LDAPR,
  * LDAPUR, STLUR) and the single-copy atomic read-modify-writes and
- * compare-and-swaps of FEAT_LSE, each behind the legacy backend's alignment
+ * compare-and-swaps of FEAT_LSE, each behind an alignment
  * guard (an access that is not naturally aligned, or through a misaligned
  * SP, is the helper's whatever the TLB holds), and DC ZVA, the store of a
- * 64-byte block of zeros. Every other word of the load/store classes
- * (prefetches, exclusive forms) is not lowered, and the legacy backend runs
- * it.
+ * 64-byte block of zeros. The compiler handles prefetch and exclusive
+ * forms separately.
  *
  * The access is a probe of the TLB with the address in scratch0 and, on a
  * hit, the access itself through the delta the entry holds (v2_memory.cpp).
@@ -80,9 +79,8 @@ struct MemoryForm final {
 	std::uint32_t access{};
 };
 
-/* The form of `word` when v2 lowers it. A predicate here is strict: reserved
- * and unpredictable allocations are not lowered, so that the legacy backend
- * reports them as it does. */
+/* The form of `word` when v2 lowers it. The predicates reject reserved
+ * and unpredictable allocations. */
 [[nodiscard]] std::optional<MemoryForm> decode_memory(
 	std::uint32_t word) noexcept;
 

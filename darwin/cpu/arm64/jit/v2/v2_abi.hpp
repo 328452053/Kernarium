@@ -30,11 +30,10 @@ using Event = ::uml::cpu::EngineEvent;
 }
 
 /* Which helper of the semantic path the cold exit of a memory access runs
- * when the unit cannot go on inline: the cold action the legacy decoder
- * assigns to the opcode. `fatal` is no helper: the site a stub that no
- * record names is given. */
+ * when the unit cannot go on inline. `fatal` is the default for a stub
+ * without a site record. */
 enum class Helper : std::uint8_t {
-	/* The legacy backend's cold action for the word: an ordinary access
+	/* The cold action for the word: an ordinary access
 	 * (a misaligned SP base is the alignment fault), a pair, a structure,
 	 * an ordered load or store (LDAR, STLR), the semantic memory helper of
 	 * the forms that raise their own alignment fault (LDAPR, LDAPUR,
@@ -220,8 +219,7 @@ enum class ExitKind : std::uint8_t {
 	end,
 	/* SVC: the instruction after it. */
 	system_call,
-	/* BRK, and a word that is not an instruction: the word itself, counted
-	 * as the legacy backend counts them. */
+	/* BRK retires at its PC. An illegal instruction does not retire. */
 	breakpoint,
 	illegal,
 	/* A data or alignment fault: the faulting word, not retired. */
@@ -265,8 +263,7 @@ struct ExitRow final {
 	case ExitKind::breakpoint:
 		return {Event::breakpoint, Resume::instruction, true};
 	case ExitKind::illegal:
-		/* The instruction is not one: it is reported at its PC, and it
-		 * retires nothing, as the legacy backend leaves it. */
+		/* Report the illegal instruction at its PC with zero retirement. */
 		return {Event::illegal_instruction, Resume::instruction, false};
 	case ExitKind::fault:
 		return {Event::memory_fault, Resume::instruction, false};

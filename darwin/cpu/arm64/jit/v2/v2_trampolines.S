@@ -36,8 +36,7 @@
  * (and then only: without them the guest's vectors are in CpuState). FPCR
  * and FPSR are the guest's when its FP environment is live in the host's
  * registers, which CpuState::gadget_fp_active says whatever the flags do (an
- * AOT step, a legacy block or a dispatch that needed no environment leaves it
- * live): the bridge then saves the pair and installs the host's before any
+ * earlier entry may leave it live): the bridge then saves the pair and installs the host's before any
  * C++ runs, and the call is made on the host's own. The bridge calls the
  * context's refill function, restores what it saved, and resumes the unit at
  * the label it returns, with x26 still the address and x28 the delta from it

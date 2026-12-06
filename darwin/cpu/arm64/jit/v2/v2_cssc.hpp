@@ -12,8 +12,7 @@ namespace uml::cpu::arm64::jit::v2 {
  * FEAT_CSSC's integer words: CTZ, CNT and ABS, and SMAX, UMAX, SMIN and UMIN
  * in their register and immediate forms. Where the host implements the
  * extension the word is the host's own, with its registers substituted (the
- * data-processing lowering). Where it does not, the word is lowered here, as
- * the legacy backend lowers it without the extension: CTZ as a bit reversal
+ * data-processing lowering). Otherwise use base A64 instructions: CTZ as a bit reversal
  * and a count of leading zeros, ABS as the sign-mask exclusive-or and
  * subtract, CNT as the byte-wise sum of the bit counts in integer registers
  * (no vector register is touched, and a unit holds none), and the four

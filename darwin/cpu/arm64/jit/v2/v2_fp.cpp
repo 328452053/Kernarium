@@ -436,12 +436,8 @@ using Form = std::optional<FpForm>;
 	return false;
 }
 
-/* The legacy decoder's chain (JitCompiler::emit_instruction, from its first
- * floating-point class to its last), in its order, because the classes
- * overlap and the first that recognizes a word owns it: a word the legacy
- * decoder rejects, or has no native form for, ends the chain with no form,
- * and a class that the legacy emitters lower as the host's own word ends it
- * with one. */
+/* The encoding classes overlap. The first matching class decides whether
+ * the word has an allocated, supported native form. */
 [[nodiscard]] static std::optional<FpForm> decode_form(
 	std::uint32_t w, const HostCapabilities &host) noexcept
 {

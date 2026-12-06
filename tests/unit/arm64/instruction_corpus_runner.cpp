@@ -1128,13 +1128,12 @@ struct V2Counts final {
   std::uint64_t units_entered{};
   /* What the units' memory accesses did, as the runtime counted it: units
    * entered that hold a load or store, the TLB misses that took the refill
-   * and the accesses that took the terminal exit to the legacy helper. */
+   * and the accesses that took the terminal semantic exit. */
   std::uint64_t memory_units{};
   std::uint64_t refills{};
   std::uint64_t terminals{};
   /* The units compiled that are a fused exclusive run, and the entries into
-   * them, a cache hit included: a run the executor gave to the legacy
-   * backend (a tracked variant, a single instruction) is not an entry. */
+   * them, including cache hits. */
   std::uint64_t exclusive_runs{};
   std::uint64_t exclusive_run_entries{};
   /* The links between units, as the dispatcher made them: the sites it
@@ -1786,10 +1785,8 @@ struct Options final {
   std::vector<std::uint32_t> ordinals;
   bool run_gadgets{true};
   bool run_jit{true};
-  /* The v2 backend's lane (--engine jit-v2): it runs every case against the
-   * gadget and legacy lanes it is compared with, on the default
-   * configuration: the words v2 lowers, and the legacy backend's blocks for
-   * every other. */
+  /* Run v2 with ownership diagnostics and compare with the gadget result
+   * when available. Both lanes check the instruction pack. */
   bool run_jit_v2{};
   /* With jit-v2 (--hold-reservation): a reservation is held on another
    * virtual CPU for the whole run, so a unit with stores runs as the v2
@@ -1876,8 +1873,7 @@ struct V2OtherWords final {
 /* The plain accesses the jit-v2 lane pins: one case for each form v2 lowers,
  * whose one access has a mapped page and fits it. The lane fails unless the
  * runtime counted a unit with a memory access entered for each, and no
- * terminal exit and no tracked handoff of either kind: the access was v2's
- * own, and the legacy backend's helper did not run it. A pinned exclusive
+ * terminal exit: the unit completed the access inline. A pinned exclusive
  * run is told by the runtime's count of the entries into a fused run
  * instead. `record` is the name of
  * the pack's record up to the producer's file, `name` the case's own, and
@@ -2024,11 +2020,8 @@ struct Counts final {
   std::size_t cases{};
   std::size_t gadgets{};
   std::size_t jit{};
-  /* The v2 lane. By the lowering predicate over the pack's words (v2::lowers,
-   * not observed): the cases it ran; of them, those whose first word v2
-   * lowers and those whose first word the legacy backend runs; the program
-   * words it lowers and does not; and the cases that hold no word v2 lowers,
-   * which its executor hands to the legacy backend from the first word. */
+  /* Classify entry words and program words statically with v2::lowers.
+   * Dispatch ownership is counted separately below. */
   std::size_t jit_v2{};
   std::size_t v2_entry_lowered{};
   std::size_t v2_entry_handed{};
@@ -2037,11 +2030,8 @@ struct Counts final {
   V2MemoryWords v2_memory;
   V2OtherWords v2_other;
   std::size_t v2_cases_without_lowered_words{};
-  /* As the executor counted it, over the cases it ran. Of the cases whose
-   * first word v2 lowers: those where it entered a unit, those where it
-   * handed the entry to the legacy backend by design (an SME mode, a single
-   * step, a floating-point trap), and those where it entered none and gave
-   * no such reason, which fail the lane. */
+  /* Count unit entry from the executor diagnostics. A case must enter a
+   * unit unless its first instruction fetch faults. */
   V2Counts v2_observed;
   std::size_t v2_entry_entered{};
   std::size_t v2_not_run{};
@@ -2625,10 +2615,9 @@ private:
         last = std::move(outcome);
       } while (lost_attempt && attempts < exclusive_attempts);
       if (!failure.has_value() && last.has_value()) {
-        /* The v2 lane's outcome must be the others': a case that loses a
-         * store-exclusive may not (it runs on the legacy backend either
-         * way), SME state is compared with the pack's alone, and a case with
-         * a validator names results (a host counter) that differ by run. */
+        /* Compare the v2 and gadget outcomes when both are deterministic.
+         * SME state, exclusive losses and validator-controlled host
+         * counters have their own checks against the pack. */
         if (lane == Lane::jit_v2 && !lost.has_value() && record.svl == 0U &&
             test_case.validator == no_validator) {
           {
@@ -3251,7 +3240,7 @@ void usage() {
       "                     runs as a tracked unit; fails if none was entered\n"
       "  --monitor-in-step  with --hold-reservation: put each case's monitor\n"
       "                     in step with the slot of a granule the case\n"
-      "                     writes; check that both JIT lanes advance\n"
+      "                     writes; check that the JIT advances\n"
       "                     the slot, and that v2 ran a seeded case\n"
       "  --assume-host-feature TOKEN\n"
       "                     translate as if the host had feature TOKEN\n"

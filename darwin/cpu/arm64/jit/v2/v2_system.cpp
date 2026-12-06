@@ -115,7 +115,7 @@ constexpr std::uint32_t dc_civac = 0xd50b'7e20U;
 constexpr std::uint32_t ic_ivau = 0xd50b'7520U;
 
 /* DCZID_EL0 holds a 64-byte block (the log2 of its words), and CTR_EL0 the
- * cache geometry the guest is told (the legacy backend's constants). */
+ * guest-visible cache geometry. */
 constexpr std::uint64_t dczid_value = 4;
 constexpr std::uint64_t ctr_value = 0x8444'8004U;
 
@@ -223,7 +223,7 @@ std::optional<SystemForm> decode_system(std::uint32_t word, std::uint8_t sme_mod
 		return form;
 	}
 	/* DSB, DMB and ISB with any option, and SB. The reserved SB options and
-	 * DSB nXS are not lowered, and the legacy backend reports them. */
+	 * DSB nXS exit as illegal instructions. */
 	if ((word & 0xffff'f0ffU) == dsb_base || (word & 0xffff'f0ffU) == dmb_base ||
 	    word == sb_word) {
 		form.kind = Kind::barrier;
@@ -242,8 +242,7 @@ std::optional<SystemForm> decode_system(std::uint32_t word, std::uint8_t sme_mod
 		return form;
 	}
 	/* MSR DAIFSet and DAIFClr take any immediate; MSR DIT, #imm needs the
-	 * host's FEAT_DIT, as the register forms do, and is the legacy backend's
-	 * (which reports it) without. */
+	 * host's FEAT_DIT, as the register forms do. */
 	if ((word & immediate_mask) == msr_daif_set ||
 	    (word & immediate_mask) == msr_daif_clear) {
 		form.kind = (word & immediate_mask) == msr_daif_set ? Kind::daif_set
@@ -531,8 +530,7 @@ void lower_system(UnitBuilder &unit, std::uint32_t word, const SystemForm &form,
 		return;
 	case Kind::clear_exclusive:
 		/* The host's monitor, and the software monitor with every field an
-		 * exclusive load fills, as the legacy backend clears them. The
-		 * unit leaves unlinked: the dispatcher ends the vCPU's reservation
+		 * exclusive load fills. The unit leaves unlinked: the dispatcher ends the vCPU's reservation
 		 * before the code after the CLREX runs. */
 		unit.emit(clrex_host);
 		load_cpu(unit);
@@ -588,8 +586,7 @@ void lower_system(UnitBuilder &unit, std::uint32_t word, const SystemForm &form,
 	case Kind::svcr_write:
 	case Kind::code_synchronize: {
 		/* The unit leaves for the helper that publishes the code change
-		 * (v2_runtime.cpp), as the legacy backend's block ends at the
-		 * word to do. No refill ever resumes the stub. */
+		 * (v2_runtime.cpp). No refill resumes the stub. */
 		const auto leave = unit.emit_forward(encode::branch,
 						     FixupKind::branch26);
 		SiteRecord site;

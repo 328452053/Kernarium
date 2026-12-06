@@ -39,12 +39,9 @@ struct FpForm final {
 	bool correct_subnormal_flags{};
 };
 
-/* The form of `word` when v2 lowers it. The decision is the legacy backend's
- * (jit_compiler_decode.cpp, in its order, with the emitters' own checks of
- * the host's features), kept for every word the host runs as itself; a word
- * the legacy backend does not lower natively, or lowers with more than its
- * own registers renamed, is not lowered, and neither is a word whose
- * allocation the virtual CPU does not implement. */
+/* The native form of `word`, when the encoding and its features are
+ * available to the virtual CPU. Decode also records the register fields
+ * and any fixups the lowering uses. */
 [[nodiscard]] std::optional<FpForm> decode_fp(
 	std::uint32_t word, const ::uml::cpu::HostCapabilities &host) noexcept;
 

@@ -206,8 +206,7 @@ inline constexpr std::uint16_t dupm = form_of(0x05c0'0000U);
 /* Whether an SVE row's words can raise a floating-point exception: the SVE
  * floating-point groups (bits 31:25 = 0110010). The other SVE words named
  * for floating point (FABS, FNEG, FCPY, FDUP) raise none, and ZA's
- * floating-point forms raise none either (arm64-jit-sme-codegen checks
- * this against the evidence table's form names). */
+ * floating-point forms raise none either. */
 [[nodiscard]] constexpr bool sve_raises_fp_exceptions(
     std::uint32_t word) noexcept {
   return (word & 0xfe00'0000U) == 0x6400'0000U;
@@ -393,7 +392,7 @@ static_assert(!fp_simd_word(0xd53b'4400U)); // mrs x0, fpcr
 
 /* A register-only word an SM=1 translation runs natively: the
  * guest word with its general-register fields re-encoded to host
- * registers, and what it needs around it (jit_compiler_sme.cpp). */
+ * registers, and the entry and lowering requirements. */
 struct StreamingWord final {
   struct Gpr final {
     std::uint8_t low;

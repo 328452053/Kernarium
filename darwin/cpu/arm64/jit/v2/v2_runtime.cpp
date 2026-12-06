@@ -262,7 +262,7 @@ std::uint64_t terminal(::uml::cpu::arm64::CpuState *cpu, ::uml::memory::Tlb *tlb
 	case Helper::exclusive:
 		/* The helper takes the reservation gate, which a unit's store
 		 * publication must not hold: the dispatcher runs the word after
-		 * the unit's publication, as it does for the legacy backend. */
+		 * the unit's publication ends. */
 		context->deferred_exclusive = site->instruction;
 		return pack_jit_result(Event::continued, 0);
 	case Helper::structure:
@@ -271,10 +271,10 @@ std::uint64_t terminal(::uml::cpu::arm64::CpuState *cpu, ::uml::memory::Tlb *tlb
 							    site->instruction);
 	case Helper::fault:
 		/* The translation that failed recorded the address and the
-		 * access, as the legacy backend's own cold exit leaves them. */
+		 * access. */
 		return pack_jit_result(Event::memory_fault, 0);
 	case Helper::code_synchronize: {
-		/* IC IVAU as the legacy backend runs it: the address is the
+		/* For IC IVAU, the address is the
 		 * register's, with the top byte dropped where the guest ignores
 		 * it and zero for the zero register, the PC is the next
 		 * instruction's, and the word counts as retired. An address the
@@ -296,7 +296,7 @@ std::uint64_t terminal(::uml::cpu::arm64::CpuState *cpu, ::uml::memory::Tlb *tlb
 		return pack_jit_result(Event::continued, 1);
 	}
 	case Helper::mops:
-		/* The legacy backend's helper, for the stage alone: the prologue
+		/* Execute the stage in isolation: the prologue
 		 * formats the registers, the epilogue transfers and restarts. */
 		return uml_arm64_jit_execute_mops(cpu, tlb, site->instruction, 1U);
 	case Helper::mops_sequence:

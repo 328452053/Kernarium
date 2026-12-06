@@ -176,7 +176,7 @@ struct ContextEntries final {
 	/* The terminal exit's helper: the semantic helper of the site's
 	 * instruction, run on CpuState once the thunk has stored the state, with
 	 * the PC at the instruction; a misaligned SP of an ordinary access is the
-	 * alignment fault, as the legacy decoder gives it. Returns
+	 * alignment fault. Returns
 	 * pack_jit_result(event, retired) for the instruction alone. */
 	std::uint64_t (*terminal)(::uml::cpu::arm64::CpuState *,
 				  ::uml::memory::Tlb *, const MemSite *,

@@ -24,8 +24,7 @@ namespace {
 
 namespace v2 = ::uml::cpu::arm64::jit::v2;
 
-/* A dispatch enters a unit with the chain budget of the legacy backend, so a
- * unit (at most 64 instructions) can never fail its first charge. */
+/* The dispatch budget covers the first charge of a full 64-instruction unit. */
 static_assert(v2::dispatch_budget ==
               static_cast<std::int64_t>(maximum_chain_instructions));
 static_assert(v2::maximum_unit_instructions == maximum_block_instructions);
@@ -499,15 +498,14 @@ void JitExecutor::Implementation::v2_sync_links(unsigned long generation,
   context.code_changes = code_changes;
 }
 
-/* Legacy gives a link context to another address space (or wipes it) with
- * no knowledge of v2, in a run that may enter no v2 unit at all (a series of
+/* The shared link context may change without entering an A64 unit (a series of
  * AOT entries, a single step, a trapping FP environment, a PC that faults).
  * The patches and entries the context's old owner made in it must be gone
  * before any unit is entered: the owner, back in another context, finds its
  * units in the cache, and a unit that two contexts list is retired through
  * the wrong list. So every dispatch that follows a change in the executor's
  * contexts (its link epoch moved) compares each context's owner with the
- * one legacy holds now. */
+ * executor's current owner. */
 void JitExecutor::Implementation::v2_forget_displaced_contexts() noexcept {
   auto &links = *v2_context_->links;
   if (links.reconciled_epoch == next_link_epoch_)
@@ -727,9 +725,8 @@ void JitExecutor::Implementation::v2_note_exit(CpuState &cpu,
 /* A unit that holds SIMD or FP words runs with the guest's vectors in
  * q0-q31, which the trampoline loads from CpuState: the lazily loaded image
  * is made current first, and the guest's FP environment is live in the
- * host's registers where a word of the unit reads FPCR or writes FPSR, as a
- * legacy block's is (the dispatch's restore commits it at the end of the
- * run). The flags say which of the two the dispatch set up: a unit entered by
+ * host's registers where a word of the unit reads FPCR or writes FPSR. The
+ * flags say which of the two the dispatch set up: a unit entered by
  * a link or an indirect hit tests them at its entry, and leaves before it ran
  * anything when they are not what it needs.
  *
@@ -740,8 +737,7 @@ void JitExecutor::Implementation::v2_note_exit(CpuState &cpu,
  * loaded: a unit with no SIMD&FP word never loads the deferred image of a
  * thread that has none, and the window ends with the run, a change of vCPU
  * and the cache. The environment is advertised when the guest's pair is
- * already physically installed (gadget_fp_active: the previous unit's, an
- * ahead-of-time step's, a legacy block's), but only with the vectors, which
+ * already physically installed (gadget_fp_active), but only with the vectors, which
  * the entry test of a unit that needs it relies on (the flag implies loaded
  * vectors), and never in the AArch32 engine's Standard mode (a32_fp_standard,
  * which the guest's FPCR does not describe). */
@@ -814,7 +810,7 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
   v2_context_->site = nullptr;
   v2_context_->indirect_miss = 0;
   /* A unit of the tracked key writes the range of each store it makes at the
-   * store's index (the legacy tracked variant's array), and the dispatch
+   * store's index, and the dispatch
    * drains them before anything that reads the reservation. */
   const bool track_stores =
       (translation_key_mode(block.key) & translation_mode_tracked) != 0U;
@@ -868,8 +864,7 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
   measurement_.v2_probe_hits_frame += v2_context_->probe_hits >> 16U;
   v2_context_->probe_hits = 0;
   /* A miss is counted where the unit left, not where the dispatcher trains:
-   * one that ends elsewhere (the unit it led to is declined and legacy runs it,
-   * a fetch fault) is a miss all the same. */
+   * a miss still counts when fetching or translating the target fails. */
   if (v2_context_->indirect_miss != 0U)
     ++measurement_.v2_indirect_misses;
   /* An exit that is no link site, indirect miss or charge that failed (a
@@ -1010,9 +1005,8 @@ JitExecutor::Implementation::place_v2_single(
   if (!unit.ok())
     return unit.exhausted() ? V2Status::builder_full
                             : V2Status::lowering_failed;
-  /* The arena holds only the unit about to run, as it holds the legacy
-   * single translation, so a reset cannot discard code that is still
-   * executing. Its slabs begin with the thunk copy that a unit branches to;
+  /* The arena holds only the unit about to run, so a reset cannot discard
+   * code that is still executing. Its slabs begin with the thunk copy that a unit branches to;
    * they are on only while the unit is placed, as the AArch32 engine stores
    * its own single instruction in this arena. */
 #if UML_JIT_MEASUREMENT
@@ -1245,8 +1239,7 @@ void JitExecutor::Implementation::note_v2_status(V2Status status) noexcept {
   /* The unit has no store, and the tracked budget fails the charge of every
    * unit with one that a link or an indirect hit would enter, which leaves
    * before it ran anything, for the next dispatch to run tracked. Nothing
-   * this dispatch runs stores, so it holds no publication, as a legacy block
-   * with no store holds none, and chains as such a block does. */
+   * this dispatch runs stores, so it holds no publication. */
   if (store_free_tracked)
     event = enter_v2_unit(cpu, block, generation, code_changes, one_block,
                           !one_block, executed);
