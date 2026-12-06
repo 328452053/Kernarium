@@ -91,6 +91,46 @@ enum WaitStops: CaseIterable {
 struct JitCoordinatorTests {
     // MARK: The preparation
 
+    @Test func launchAndPreparingEachWaitForTheirOwnFrame() async {
+        let rig = Rig()
+        rig.driver.attached = true
+        let firstFrame = AsyncStream<Void>.makeStream()
+        let preparingFrame = AsyncStream<Void>.makeStream()
+        var frames: [JitRegion] = []
+        rig.coordinator.deferLaunchPreparation { [weak coordinator = rig.coordinator] in
+            guard let region = coordinator?.status.region else { return }
+            frames.append(region)
+            switch region {
+            case .unprepared: for await _ in firstFrame.stream {}
+            case .preparing: for await _ in preparingFrame.stream {}
+            default: Issue.record("Unexpected region state at the frame wait")
+            }
+        } prepare: { [weak coordinator = rig.coordinator] in
+            coordinator?.prepareIfAttached(standard: shape)
+        }
+
+        // Activation and Home can ask before the first screen has rendered.
+        rig.coordinator.prepareIfAttached(standard: shape)
+        #expect(!rig.coordinator.requestInFlight)
+        let appeared = Task { await rig.coordinator.firstScreenAppeared() }
+        for _ in 0..<100 where frames.isEmpty { await Task.yield() }
+        #expect(frames == [.unprepared])
+        #expect(rig.coordinator.status.region == .unprepared)
+        #expect(rig.driver.asked.isEmpty)
+        firstFrame.continuation.finish()
+        await appeared.value
+
+        for _ in 0..<100 where frames.count < 2 { await Task.yield() }
+        #expect(frames == [.unprepared, .preparing(shape)])
+        #expect(rig.coordinator.status.region == .preparing(shape))
+        #expect(rig.coordinator.requestInFlight)
+        #expect(rig.driver.asked.isEmpty)
+        preparingFrame.continuation.finish()
+        await rig.coordinator.waitForJit()
+        #expect(rig.driver.asked.count == 1)
+        #expect(rig.coordinator.currentStatus.state == .active)
+    }
+
     @Test func nothingIsAskedOfADebuggerThatIsNotAttached() async {
         let rig = Rig()
         rig.coordinator.prepareIfAttached(standard: shape)

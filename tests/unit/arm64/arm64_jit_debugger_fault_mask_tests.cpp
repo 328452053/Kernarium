@@ -135,6 +135,10 @@ void a_failed_check_changes_no_threads_mask()
 	require(status.load() == static_cast<int>(jit_memory::RegionStatus::failed),
 		"a region whose pages cannot run code was prepared");
 	require(!jit_memory::available(), "a failed region is available");
+	hooks::set_blessing(nullptr);
+	require(jit_memory::prepare_debugger_region(100 * kib) ==
+			jit_memory::RegionStatus::failed,
+		"a debugger that answered both requests left a retryable failure");
 
 	require(checker_mask_after.load() == word_of(work_queue_mask()),
 		"the checking thread's own mask changed");

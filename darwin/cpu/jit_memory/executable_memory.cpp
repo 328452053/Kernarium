@@ -446,6 +446,8 @@ struct Answer final {
 [[nodiscard]] Reply ask_debugger(std::uint64_t command, std::uint64_t address,
 	std::uint64_t length) noexcept
 {
+	if (!traced())
+		return Reply::no_debugger;
 #if UML_JIT_MEMORY_REGION_TEST
 	if (!test_sends_requests.load()) {
 		const auto bless = test_blessing.load();
@@ -454,8 +456,6 @@ struct Answer final {
 		return Reply::answered;
 	}
 #endif
-	if (!traced())
-		return Reply::no_debugger;
 	if (!arm_trap_guard())
 		return Reply::unanswered;
 	try {
@@ -668,8 +668,8 @@ public:
 			give_back(executable, writable, size);
 			return RegionStatus::no_debugger;
 		}
-		/* From a request the debugger is involved: whatever happens, this
-		 * process does not try again. */
+		/* A debugger is involved. Only a confirmed departure that leaves
+		 * the region unusable lets this process try again. */
 		spent_ = true;
 		if (prepared != Reply::answered) {
 			/* A debugger that answers late still writes into the
@@ -699,6 +699,13 @@ public:
 		if (!check(executable, writable, size)) {
 			note("the prepared pages did not run code");
 			give_back(executable, writable, size);
+			/* The debugger can advance the prepare breakpoint before
+			 * writing the pages. If it left before the detach request,
+			 * nothing can still write into this region. */
+			if (detached == Reply::no_debugger) {
+				spent_ = false;
+				return RegionStatus::no_debugger;
+			}
 			return RegionStatus::failed;
 		}
 		/* No thread holds an address of the alias before the region is ready,

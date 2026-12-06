@@ -12,7 +12,8 @@
  * so that the breakpoint runs in a process no debugger services. */
 namespace uml::cpu::jit_memory::testing {
 
-/* Whether a request executes `brk #0xf00d` (true) or is answered at once. */
+/* Whether a request to an attached debugger executes `brk #0xf00d` (true)
+ * or is answered at once. */
 void send_real_requests(bool send) noexcept;
 
 /* The function that answers "is a debugger attached" in place of P_TRACED; none

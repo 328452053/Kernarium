@@ -188,10 +188,11 @@ struct RootView: View {
         .sendFeedbackFromBootSheet(model)
         #endif
         .task {
+            await model.jitCoordinator.firstScreenAppeared()
             // The launch's automation work happens once per model: a scene
             // that connects again must not create, erase or start the guest
             // a second time.
-            guard !model.launchApplied else { return }
+            guard !Task.isCancelled, !model.launchApplied else { return }
             model.launchApplied = true
             await entry.applyDeferred(to: model)
         }

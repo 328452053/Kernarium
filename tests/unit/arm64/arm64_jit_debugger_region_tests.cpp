@@ -5,6 +5,8 @@
 #include "cpu/jit_memory/executable_memory_testing.hpp"
 #include "require.hpp"
 
+#include <sys/mman.h>
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -27,6 +29,9 @@ using uml::testing::require;
 constexpr std::size_t kib = 1024U;
 constexpr std::size_t granule = 16U * kib;
 constexpr std::uintptr_t tib = std::uintptr_t{1} << 40U;
+
+bool traced = true;
+int protection_result = -1;
 
 [[nodiscard]] std::uint32_t call(const void *code)
 {
@@ -51,7 +56,7 @@ void nothing_is_available_before_a_region_is_prepared()
 	require(jit_memory::debugger_route(), "the variant has no route");
 }
 
-void a_region_is_prepared_once_and_only_grows_by_a_new_process()
+void invalid_region_sizes_are_refused()
 {
 	require(jit_memory::prepare_debugger_region(0) ==
 			jit_memory::RegionStatus::failed,
@@ -69,9 +74,39 @@ void a_region_is_prepared_once_and_only_grows_by_a_new_process()
 	require(jit_memory::prepared_region_bytes() == 0,
 		"a request with no debugger retained a region");
 	jit_memory::testing::set_traced_probe(nullptr);
+}
+
+void a_debugger_that_advanced_the_breakpoint_and_left_can_be_replaced()
+{
+	jit_memory::testing::set_traced_probe([]() noexcept { return traced; });
+	jit_memory::testing::set_blessing([](void *executable, std::size_t size) noexcept {
+		/* The debugger appeared to answer but the last page cannot run. */
+		protection_result = mprotect(
+			static_cast<std::byte *>(executable) + size - granule,
+			granule, PROT_READ);
+		traced = false;
+	});
+	const auto answer = jit_memory::prepare_debugger_region(100 * kib);
+	require(protection_result == 0, "the last page was still executable");
+	require(answer == jit_memory::RegionStatus::no_debugger,
+		"a lost debugger with unusable pages spent preparation");
+	require(!jit_memory::available() && jit_memory::prepared_region_bytes() == 0,
+		"the failed region was published");
+
+	/* The next debugger leaves too, after preparing usable pages. */
+	traced = true;
+	jit_memory::testing::set_blessing([](void *, std::size_t) noexcept {
+		traced = false;
+	});
 	require(jit_memory::prepare_debugger_region(100 * kib) ==
 			jit_memory::RegionStatus::ready,
-		"the region was not prepared");
+		"a later debugger did not prepare the region");
+	jit_memory::testing::set_blessing(nullptr);
+	jit_memory::testing::set_traced_probe(nullptr);
+}
+
+void a_prepared_region_only_grows_by_a_new_process()
+{
 	require(jit_memory::available(), "JIT memory after the region");
 	require(jit_memory::prepared_region_bytes() == 112 * kib,
 		"the region is not whole granules");
@@ -191,7 +226,9 @@ int main()
 {
 	try {
 		nothing_is_available_before_a_region_is_prepared();
-		a_region_is_prepared_once_and_only_grows_by_a_new_process();
+		invalid_region_sizes_are_refused();
+		a_debugger_that_advanced_the_breakpoint_and_left_can_be_replaced();
+		a_prepared_region_only_grows_by_a_new_process();
 		allocation_serves_whole_granules_lowest_first();
 		code_written_through_the_alias_runs_from_the_executable_mapping();
 		the_arena_writes_through_the_alias();

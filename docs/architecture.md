@@ -152,6 +152,8 @@ prepares one wired RX region via an attached debugger (`prepare_debugger_region`
 once per process from the first guest's JIT cache budget, and retires
 writable-alias PTEs (`retire_written_pages`) so pages are charged once in the
 footprint. The debugger-prepared region never exceeds 400 MiB.
+A debugger that leaves without preparing usable pages can be replaced in the
+same process.
 `jit_matches_prepared` checks whether a guest configuration matches
 the prepared region; starts that cannot use JIT fall back cleanly to gadgets
 (Andarium selects explicitly via `use_jit`, ignoring

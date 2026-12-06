@@ -99,6 +99,8 @@ public final class JitCoordinator {
     /// The request to the debugger that is under way, which a start that comes
     /// while it runs waits for.
     @ObservationIgnored private var jitWork: Task<Void, Never>?
+    @ObservationIgnored private var waitForFrame: (@MainActor () async -> Void)?
+    @ObservationIgnored private var launchPreparation: (@MainActor () -> Void)?
     /// The guest the application offers, which the memory is prepared for
     /// while there is none.
     @ObservationIgnored private var jitStandard: JitShape?
@@ -325,6 +327,28 @@ public final class JitCoordinator {
 
     // MARK: The preparation
 
+    /// Installs the application's display-frame wait and defers its launch
+    /// request until the first screen has had a frame. Activation and Home
+    /// callbacks can arrive before then.
+    public func deferLaunchPreparation(
+        waitForFrame: @escaping @MainActor () async -> Void,
+        prepare: @escaping @MainActor () -> Void
+    ) {
+        guard status.available else { return }
+        self.waitForFrame = waitForFrame
+        launchPreparation = prepare
+    }
+
+    /// Called when the root screen appears, or when a start reaches the
+    /// screen before the launch wait completes. Only one call prepares.
+    public func firstScreenAppeared() async {
+        guard launchPreparation != nil else { return }
+        await waitForFrame?()
+        guard !Task.isCancelled, let prepare = launchPreparation else { return }
+        launchPreparation = nil
+        prepare()
+    }
+
     /// Asks the debugger attached to the application for what the JIT needs,
     /// as often as it is called and once for each answer that a retry could
     /// change: the memory is prepared for the guest (`standard` while there is
@@ -336,14 +360,15 @@ public final class JitCoordinator {
     /// does not wait for it, and a start that comes while it runs waits for
     /// it.
     ///
-    /// An application calls it when it opens, when it becomes the active one
-    /// with Home showing, when Home's JIT card appears, and at a start:
+    /// An application calls it after its first frame, when it becomes the
+    /// active one with Home showing, and when Home's JIT card appears:
     /// StikDebug spins until it is served and the system ends it within a
     /// minute, and it may attach to the application after it opened. It is
     /// never called for Home while the guest runs: the engine cannot change
     /// mid-run, and the request stops every thread until the debugger serves
     /// it.
     public func prepareIfAttached(standard: JitShape? = nil, replacingGuest: Bool = false) {
+        guard launchPreparation == nil else { return }
         if let standard { jitStandard = standard }
         guard let shape = (replacingGuest ? nil : guestShape) ?? jitStandard else { return }
         askDebugger(for: shape)
@@ -353,7 +378,7 @@ public final class JitCoordinator {
     /// that is under way, or the one this call starts, or nil for nothing.
     @discardableResult
     public func askDebugger(for shape: JitShape) -> Task<Void, Never>? {
-        guard status.available, let driver else { return nil }
+        guard launchPreparation == nil, status.available, let driver else { return nil }
         if let jitWork { return jitWork }
         refresh()
         guard let request = status.request(for: shape) else { return nil }
@@ -365,7 +390,9 @@ public final class JitCoordinator {
             clearRememberedChoice()
             startQuestion?.update(reason: .stillPreparing)
         }
+        let waitForFrame = waitForFrame
         let work = Task { [weak self] in
+            if case .prepare = request { await waitForFrame?() }
             let answer = await driver.prepareJit(wanted: request.wantsJit, shape: shape)
             self?.requestEnded(request, answer: answer, shape: shape)
         }
@@ -459,7 +486,8 @@ public final class JitCoordinator {
         _ shape: JitShape, start: AskingStart, deadline: TimeInterval?,
         isCurrent: @MainActor () -> Bool, present: @MainActor (JitQuestion) -> Void
     ) async -> AskingStartResult {
-        guard !Task.isCancelled, !start.stopped else { return .stopped }
+        await firstScreenAppeared()
+        guard !Task.isCancelled, !start.stopped, isCurrent() else { return .stopped }
         let timedOut = await waitForStartPreparation(shape, start: start, deadline: deadline, isCurrent: isCurrent)
         guard !Task.isCancelled, !start.stopped, isCurrent() else { return .stopped }
 
@@ -635,6 +663,7 @@ public final class JitCoordinator {
     /// whether the guest boots on the JIT, and says it in the ticket too.
     @discardableResult
     private func decideStart(_ shape: JitShape, ticket: StartTicket?) async -> Bool {
+        await firstScreenAppeared()
         guard status.available else {
             // Where the JIT is not offered the start still says so when the
             // application asks for the sentence.
