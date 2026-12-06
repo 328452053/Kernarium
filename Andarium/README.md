@@ -231,7 +231,8 @@ controls are gated on runtime `Capabilities`.
   such an installation ends on the failure screen under the same notice: its
   title and How to fix button, a text that points at the button to install
   again (`EntitlementNotice.explaining`), and a report line that names the
-  capability.
+  capability. The failure screen's column scrolls where the text size makes
+  it taller than the screen.
 - **Storage and updates.** Guest data lives in `Library/Guest/` (kept free of
   spaces for UBD kernel arguments, `DiskPath`). The runtime creates and only
   grows `data.img`; pending resizes apply at the next start (`Lifecycle.start`).
