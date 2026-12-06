@@ -539,31 +539,16 @@ Verify new screens under Xcode's Accented Pseudolanguage.
 ## Automation
 
 Harness launches (`xcrun devicectl device process launch` with `DEVICECTL_CHILD_`
-variables) drive state without UI interaction. `Live/LaunchEnvironment.swift`
-is the reference for every `ANDARIUM_*` and `KERNARIUM_*` variable and its
-values (`Shared/ConsoleReport.swift` owns console report lines).
+variables) drive state without UI interaction. The harness controls are in
+[LaunchEnvironment.swift](Andarium/Live/LaunchEnvironment.swift), and
+[ConsoleReport.swift](Andarium/Shared/ConsoleReport.swift) owns console report
+lines. See [Kernarium's automation runs](../Kernarium/README.md#automation-runs)
+for runtime overrides specific to the Android automation build.
 
-Key groups:
-
-- **Runtime & device overrides:** `KERNARIUM_*` variables (plus
-  `KERNARIUM_ANDROID_ADB_AUTH` in `--android-automation` builds,
-  [`Kernarium/README.md`](../Kernarium/README.md#automation-runs)),
-  `KERNARIUM_DISPLAY_SCALE`, `ANDARIUM_START`, `ANDARIUM_ERASE`,
-  `ANDARIUM_STATS`, `ANDARIUM_SCREEN_AREA`, `ANDARIUM_FOLLOW_ORIENTATION`,
-  `ANDARIUM_THERMAL_STATE`, `ANDARIUM_HEAT_LIMIT`, `ANDARIUM_HIGH_REFRESH`.
-- **Feature & policy switches:** `ANDARIUM_AOT=0|1`, `ANDARIUM_JIT=0|1`,
-  `ANDARIUM_JIT_DEBUGGER=0|1`, `ANDARIUM_BACKGROUND_MODES=off`,
-  `ANDARIUM_BACKGROUND_QOS`, `ANDARIUM_AUDIO_CUSHION_MS`, `ANDARIUM_HAPTICS=0`
-  (also silences app UI haptics; `TEST_RUNNER_ANDARIUM_HAPTICS=0` in hosted
-  tests), `ANDARIUM_BLUETOOTH_LE=on`, `ANDARIUM_BLUETOOTH_REPORT_SECONDS`
-  (Debug only), `ANDARIUM_COMPASS_READOUT=1`.
-- **UI probes & isolated instances:** `ANDARIUM_INPUT_PROBE=1|unregistered`
-  (with optional `ANDARIUM_INPUT_PROBE_TIP=1`, `ANDARIUM_OLD_APPS_PROBE`,
-  `ANDARIUM_ANDROID_APPS_PROBE=1`) opens a guestless probe session;
-  `ANDARIUM_GUEST_INSTANCE=<name>` isolates guest data under
-  `Library/TestGuests/<name>` and honors `free-space-mib` / `space-answer`
-  files for low-space pause testing. `run_ios_device_android.py --engine jit`
-  pairs with `tests/integration/support/ios_jit_debugger.py`.
+UI probes can open a guestless session. Harness instances isolate guest data
+under `Library/TestGuests/` and support low-space pause testing. The device
+[Android runner](../tests/perf/run_ios_device_android.py) pairs with the
+[JIT debugger](../tests/integration/support/ios_jit_debugger.py).
 
 On Apple silicon Macs, launch via `xcodebuild test -scheme Andarium -destination
 'platform=macOS,variant=Designed for iPad'
