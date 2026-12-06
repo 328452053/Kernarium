@@ -173,6 +173,38 @@ struct JitCoordinatorTests {
         #expect(rig.driver.asked.count == 1 && rig.driver.asked.first?.shape == shape)
     }
 
+    @Test func aDebuggerLostDuringThePreparingFrameIsNeverAsked() async {
+        let rig = Rig()
+        rig.driver.attached = true
+        rig.driver.answer = .noDebugger
+        var waits = 0
+        rig.coordinator.deferLaunchPreparation(standard: shape) { [driver = rig.driver] in
+            await JitFrameWait.wait { _ in
+                waits += 1
+                // Neither wait receives a tick. Disconnect only after the
+                // first deadline, once preparation has subscribed.
+                if waits == 2 { driver.attached = false }
+                return nil
+            }
+        } prepare: { [weak coordinator = rig.coordinator] in
+            coordinator?.prepareIfAttached()
+        }
+        await rig.coordinator.firstScreenAppeared()
+        #expect(rig.coordinator.status.region == .preparing(shape))
+
+        var reason: JitQuestion.Reason?
+        let result = await rig.coordinator.decideStartAsking(shape) { question in
+            reason = question.reason
+            question.answer(.stop)
+        }
+        #expect(waits == 2)
+        #expect(reason == .noDebugger)
+        #expect(result == .stopped)
+        #expect(rig.driver.asked.isEmpty)
+        #expect(rig.coordinator.lastPrepareAnswer == .noDebugger)
+        #expect(!rig.coordinator.requestInFlight)
+    }
+
     @Test func stopCancelsAnEarlyStartsFrameWait() async {
         let rig = Rig()
         rig.driver.attached = true

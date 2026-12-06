@@ -404,7 +404,13 @@ public final class JitCoordinator {
         }
         let waitForFrame = waitForFrame
         let work = Task { [weak self] in
-            if case .prepare = request { await waitForFrame?() }
+            if case .prepare = request {
+                await waitForFrame?()
+                guard driver.jitDebuggerAttached() else {
+                    self?.requestEnded(request, answer: .noDebugger, shape: shape)
+                    return
+                }
+            }
             let answer = await driver.prepareJit(wanted: request.wantsJit, shape: shape)
             self?.requestEnded(request, answer: answer, shape: shape)
         }
