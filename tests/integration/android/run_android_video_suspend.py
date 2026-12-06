@@ -35,6 +35,10 @@ is reached through the shared adb server, always named with ``-s``.
 The runner is opt-in: it needs the macos-android17 executable, an installed
 release, and an adb client.
 usage: run_android_video_suspend.py --emulator uml-darwin-android17 [--release DIR] [--instance DIR]
+
+The --screenrecord-color row uses the same guest and video player to check a
+640x360 screen recording of colour bars. It needs ffmpeg with libx264 and
+ffprobe on PATH. Pass --proof-image --release DIR for an unsigned proof image.
 """
 
 from __future__ import annotations
@@ -45,6 +49,7 @@ import argparse
 import functools
 import hashlib
 import importlib.util
+import json
 import os
 import pathlib
 import re
@@ -90,6 +95,20 @@ CLOSE_SECONDS = 30
 SLEEP_SECONDS = 20
 CLIP = "/sdcard/Movies/clip.mp4"
 RECORDING = "/sdcard/Movies/rec.mp4"
+DISPLAY_SIZE = (1280, 720)
+SD_SIZE = (640, 360)
+COLOR_PATCHES = (
+    (191, 191, 191), (191, 0, 0), (0, 191, 0), (0, 0, 191),
+    (0, 191, 191), (191, 0, 191), (191, 191, 0), (64, 64, 64),
+    (0, 0, 0), (255, 255, 255), (128, 128, 128), (204, 153, 128),
+)
+# Boxes inside the swatches and clear of the player's controls at DISPLAY_SIZE.
+COLOR_BOXES = (
+    (20, 185, 300, 232), (340, 185, 620, 232), (660, 185, 940, 232), (980, 185, 1260, 232),
+    (20, 250, 300, 470), (330, 250, 520, 300), (760, 250, 950, 300), (980, 250, 1260, 470),
+    (160, 488, 310, 548), (330, 488, 630, 548), (650, 488, 950, 548), (970, 488, 1150, 548),
+)
+SIGILL = re.compile(r"\bSIGILL\b|\billegal instruction\b", re.IGNORECASE)
 RECORDING_STATUS = "/sdcard/rec.out"
 SCROLL_MARK = "swipe 360"
 SCROLL = (f"while :; do input {SCROLL_MARK} 1000 360 300 1500; input {SCROLL_MARK} 300 360 1000 1500; done")
@@ -351,6 +370,10 @@ def make_clip(guest: Guest) -> int:
         guest.shell(f"screenrecord --time-limit {CLIP_SECONDS} {CLIP}", timeout=CLIP_SECONDS + 60)
     finally:
         stop_scrolling(guest)
+    return index_clip(guest)
+
+
+def index_clip(guest: Guest) -> int:
     guest.shell("content call --uri content://media/ --method scan_volume --arg external_primary")
     found: list[int] = []
 
@@ -367,11 +390,15 @@ def make_clip(guest: Guest) -> int:
     return found[0]
 
 
-def play(guest: Guest, media_id: int) -> None:
+def start_player(guest: Guest, media_id: int) -> None:
     guest.shell("input keyevent KEYCODE_WAKEUP")
     guest.shell("wm dismiss-keyguard")
     guest.shell("am start -a android.intent.action.VIEW "
                 f"-d content://media/external/video/media/{media_id} -t video/mp4")
+
+
+def play(guest: Guest, media_id: int) -> None:
+    start_player(guest, media_id)
     wait_for("the player shows a moving picture", MOVING_SECONDS,
              lambda: None if guest.moving() else "the picture is still", guest)
 
@@ -465,6 +492,120 @@ def run_checks(guest: Guest) -> None:
     guest.shell("echo guest-answers")
 
 
+# ---- The size-based encoder colour default.
+
+def media_tool(executable: str, *arguments: str) -> bytes:
+    result = subprocess.run([executable, "-v", "error", *arguments], stdin=subprocess.DEVNULL,
+                            capture_output=True, timeout=60)
+    if result.returncode:
+        raise Failure(f"{executable} exited {result.returncode}: {result.stderr.decode(errors='replace')}")
+    return result.stdout
+
+
+def make_color_bars(ffmpeg: str, private: pathlib.Path) -> pathlib.Path:
+    width, height = DISPLAY_SIZE
+    image = private / "bars.ppm"
+    with image.open("wb") as stream:
+        stream.write(f"P6\n{width} {height}\n255\n".encode())
+        for offset in range(0, len(COLOR_PATCHES), 4):
+            row = b"".join(bytes(rgb) * (width // 4) for rgb in COLOR_PATCHES[offset:offset + 4])
+            stream.write(row * (height // 3))
+    clip = private / "clip.mp4"
+    media_tool(ffmpeg, "-loop", "1", "-framerate", "30", "-i", str(image), "-t", "30",
+               "-vf", "scale=out_color_matrix=bt709:out_range=tv:flags=accurate_rnd+full_chroma_int,"
+               "format=yuv420p,setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv",
+               "-c:v", "libx264", "-profile:v", "high", "-preset", "veryfast",
+               "-qp", "4", "-g", "30", "-bf", "0", "-threads", "2", str(clip))
+    return clip
+
+
+def patch_means(ffmpeg: str, picture: pathlib.Path, size: tuple[int, int],
+                at: str | None = None) -> list[tuple[int, ...]]:
+    width, height = size
+    display_width, display_height = DISPLAY_SIZE
+    rgb = media_tool(ffmpeg, *(("-ss", at) if at is not None else ()), "-i", str(picture),
+                     "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-")
+    if len(rgb) != width * height * 3:
+        raise Failure(f"{picture.name}: expected one {width}x{height} RGB frame, got {len(rgb)} bytes")
+    means = []
+    for x0, y0, x1, y1 in COLOR_BOXES:
+        left, right = x0 * width // display_width, x1 * width // display_width
+        top, bottom = y0 * height // display_height, y1 * height // display_height
+        count = (right - left) * (bottom - top)
+        channels = []
+        for channel in range(3):
+            total = 0
+            for y in range(top, bottom):
+                start = (y * width + left) * 3 + channel
+                end = start + (right - left) * 3
+                total += sum(rgb[start:end:3])
+            channels.append(round(total / count))
+        means.append(tuple(channels))
+    return means
+
+
+def check_recorded_color(ffmpeg: str, ffprobe: str, recording: pathlib.Path,
+                         reference: list[tuple[int, ...]]) -> None:
+    expected = dict(codec_name="h264", width=SD_SIZE[0], height=SD_SIZE[1], color_space="smpte170m",
+                    color_primaries="smpte170m", color_transfer="bt709", color_range="tv")
+    metadata = json.loads(media_tool(ffprobe, "-select_streams", "v:0", "-show_entries",
+                                     f"stream={','.join(expected)}", "-of", "json", str(recording)))
+    if metadata.get("streams") != [expected]:
+        raise Failure(f"expected SD AVC with limited BT.601 tags, got {metadata.get('streams')}")
+
+    actual = patch_means(ffmpeg, recording, SD_SIZE, at="2")
+    worst = 0
+    for index, (patch, want) in enumerate(zip(actual, reference, strict=True), 1):
+        delta = max(abs(a - b) for a, b in zip(patch, want, strict=True))
+        worst = max(worst, delta)
+        print(f"  patch {index:2}: recording {patch} screen {want} delta {delta}")
+    if worst > 3:
+        raise Failure(f"screenrecord maximum RGB error {worst} exceeds 3 code values")
+    print(f"screenrecord maximum RGB error {worst} across {len(actual)} patches")
+
+
+def run_color_check(guest: Guest, private: pathlib.Path, ffmpeg: str, ffprobe: str) -> None:
+    clip = make_color_bars(ffmpeg, private)
+    guest.shell("mkdir -p /sdcard/Movies")
+    push = guest.adb_run("push", str(clip), CLIP)
+    if push.returncode:
+        raise Failure(f"adb push failed: {push.stdout.decode(errors='replace')}")
+    start_player(guest, index_clip(guest))
+    screenshot = private / "screen.png"
+    reference = []
+
+    def bars_visible() -> str | None:
+        shot = guest.adb_run("exec-out", "screencap", "-p", timeout=15)
+        if shot.returncode:
+            return "screencap failed"
+        screenshot.write_bytes(shot.stdout)
+        reference[:] = patch_means(ffmpeg, screenshot, DISPLAY_SIZE)
+        # Verify the bars are displayed even if recording and reference would
+        # otherwise agree on a blank screen. The display converts BT.709 to sRGB.
+        expected = [(198, 198, 198), (198, 0, 0), (0, 198, 0), (0, 0, 198),
+                    (0, 198, 198), (198, 0, 198), (198, 198, 0), (79, 79, 79),
+                    (0, 0, 0), (255, 255, 255), (140, 140, 140), (209, 163, 140)]
+        if any(abs(a - b) > 3 for patch, want in zip(reference, expected, strict=True)
+               for a, b in zip(patch, want, strict=True)):
+            return f"colour bars not visible: {reference}"
+        return None
+
+    wait_for("the colour bars are visible", 18, bars_visible, guest)
+    before = len(guest.closes())
+    guest.shell("screenrecord --size 640x360 --time-limit 5 --bit-rate 20000000 " + RECORDING, timeout=40)
+    wait_for("the hardware encoder closes", CLOSE_SECONDS,
+             lambda: None if any(close[0] for close in guest.closes()[before:]) else "no encoder stream closed",
+             guest)
+    closes = [close for close in guest.closes()[before:] if close[0]]
+    if len(closes) != 1 or closes[0][1] != "destroy" or "errors=0" not in closes[0][2]:
+        raise Failure(f"screenrecord did not close one hardware encoder cleanly: {closes}")
+    recording = private / "rec.mp4"
+    pull = guest.adb_run("pull", RECORDING, str(recording))
+    if pull.returncode:
+        raise Failure(f"adb pull failed: {pull.stdout.decode(errors='replace')}")
+    check_recorded_color(ffmpeg, ffprobe, recording, reference)
+
+
 # ---- Starting and stopping the guest.
 
 def start_guest(options: argparse.Namespace, adb: str, private: pathlib.Path) -> Guest:
@@ -479,15 +620,21 @@ def start_guest(options: argparse.Namespace, adb: str, private: pathlib.Path) ->
         "--display", "offscreen",
         "--audio-output", "null",
         "--engine", "gadgets",
+        *(["--width", str(DISPLAY_SIZE[0]), "--height", str(DISPLAY_SIZE[1])]
+          if options.screenrecord_color else []),
     ])
     emulator = boot_android.resolve_executable(boot_options.emulator)
     release = boot_android.release_path(boot_options.release)
-    identity = boot_android.android_instance.read_release(release)
-    decision = boot_android.plan_start(boot_options, identity, instance)
-    boot_android.android_instance.apply(instance, identity, decision)
+    identity = None
+    if options.proof_image:
+        instance.mkdir()
+    else:
+        identity = boot_android.android_instance.read_release(release)
+        decision = boot_android.plan_start(boot_options, identity, instance)
+        boot_android.android_instance.apply(instance, identity, decision)
     command = boot_android.emulator_command(
         boot_options, release, instance / boot_android.android_instance.DATA_DISK, emulator,
-        boot_android.data_capacity(boot_options, identity))
+        None if identity is None else boot_android.data_capacity(boot_options, identity))
     log = private / "emulator.log"
     activity = private / "video.log"
     environment = {**os.environ, "UML_VIDEO_ACTIVITY_LOG": str(activity), "TMPDIR": str(private),
@@ -505,7 +652,8 @@ def start_guest(options: argparse.Namespace, adb: str, private: pathlib.Path) ->
         if not boot_android.wait_for_boot_completed(adb, serial, process, options.boot_timeout):
             raise Failure("Android did not reach sys.boot_completed")
         # A pending update counts as applied from here, as for the launcher; a fresh guest skips its wizard.
-        boot_android.android_instance.booted(instance, identity)
+        if identity is not None:
+            boot_android.android_instance.booted(instance, identity)
         if not options.instance:
             boot_android.provision_guest(adb, serial)
         print(f"booted; settling for {SETTLE_SECONDS} s")
@@ -523,6 +671,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--emulator", type=pathlib.Path,
                         help="the macos-android17 uml-darwin-android17 (the launcher's default)")
     parser.add_argument("--release", type=pathlib.Path, help="installed Android release (default: accepted)")
+    parser.add_argument("--proof-image", action="store_true",
+                        help="boot an unsigned proof image named by --release on a fresh instance")
+    parser.add_argument("--screenrecord-color", action="store_true",
+                        help="check a 640x360 recording against the colours displayed by the player")
     parser.add_argument("--instance", type=pathlib.Path,
                         help="an existing instance to boot; the default is a fresh one that is removed "
                         "at the end")
@@ -538,7 +690,16 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main() -> int:
-    options = build_parser().parse_args()
+    parser = build_parser()
+    options = parser.parse_args()
+    if options.proof_image and (options.release is None or options.instance is not None):
+        parser.error("--proof-image requires --release and a fresh instance")
+    if options.screenrecord_color and options.instance is not None:
+        parser.error("--screenrecord-color requires a fresh instance")
+    if options.screenrecord_color:
+        ffmpeg, ffprobe = shutil.which("ffmpeg"), shutil.which("ffprobe")
+        if ffmpeg is None or ffprobe is None:
+            parser.error("--screenrecord-color requires ffmpeg and ffprobe on PATH")
     if options.cpus <= 0 or options.boot_timeout <= 0:
         print("counts and timeouts must be positive", file=sys.stderr)
         return 2
@@ -548,7 +709,17 @@ def main() -> int:
     guest: Guest | None = None
     try:
         guest = start_guest(options, str(adb), private)
-        run_checks(guest)
+        if options.screenrecord_color:
+            try:
+                run_color_check(guest, private, ffmpeg, ffprobe)
+            finally:
+                if SIGILL.search(guest.log.read_text(errors="replace")):
+                    raise Failure("guest illegal instruction in the emulator log")
+                if guest.process.poll() is None:
+                    if SIGILL.search(guest.shell("logcat -d -b crash", timeout=30)):
+                        raise Failure("guest illegal instruction in the Android crash log")
+        else:
+            run_checks(guest)
         print("PASS")
         return 0
     except (Failure, boot_android.LauncherError, subprocess.TimeoutExpired, OSError) as problem:
