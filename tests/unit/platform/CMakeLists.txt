@@ -69,6 +69,10 @@ uml_add_unit_test(NAME platform-video-encoder
     COMMAND uml_video_encoder_tests ${PROJECT_SOURCE_DIR}/tests/support/video
     LABELS video TIMEOUT 600)
 
+uml_add_unit_test(NAME platform-video-encoder-packed-rgb-color
+    COMMAND uml_video_encoder_tests ${PROJECT_SOURCE_DIR}/tests/support/video --packed-rgb-color
+    LABELS video TIMEOUT 600)
+
 # Losing the hardware session: the encoder's test variant fails sessions on
 # demand, as the system does when it revokes the hardware.
 add_executable(uml_video_encoder_recovery_tests video_encoder_recovery_tests.cpp)
@@ -108,11 +112,13 @@ uml_add_unit_test(NAME platform-video-encoder-cache
 # The system limits hardware encoder sessions across every process, so the tests
 # that hold them (one holds all it can get) run one at a time.
 set_tests_properties(platform-video-encoder platform-video-encoder-recovery
-    platform-video-encoder-cache PROPERTIES RESOURCE_LOCK video-encoder-hardware)
+    platform-video-encoder-cache platform-video-encoder-packed-rgb-color
+    PROPERTIES RESOURCE_LOCK video-encoder-hardware)
 # A host that left a probe of the discovery unanswered in every discovery the
 # test asked for cannot validate those codecs; the test says so and is skipped,
 # not passed.
-set_tests_properties(platform-video-encoder PROPERTIES SKIP_RETURN_CODE 77)
+set_tests_properties(platform-video-encoder platform-video-encoder-packed-rgb-color
+    PROPERTIES SKIP_RETURN_CODE 77)
 
 # The platform's run routing; the transaction tests use its test variant.
 add_executable(uml_run_routing_tests
