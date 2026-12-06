@@ -478,10 +478,10 @@ void a_unit_with_ordered_and_atomic_stores_is_tracked_while_a_reservation_is_hel
 	require(direct.v2.data != fresh.data());
 }
 
-/* A reservation the program made itself, by a load-exclusive the legacy
- * backend runs: the ordered and atomic stores after it, to the reserved
- * address, leave the store-exclusive the status the legacy backend gives. */
-void an_ordered_or_atomic_store_to_the_reserved_address_is_the_legacy_backends()
+/* Each ordered or atomic write to the reserved address must invalidate
+ * the load-exclusive's reservation. A subsequent read-only access to a
+ * fresh reservation must leave it intact. */
+void an_ordered_or_atomic_store_invalidates_the_reservation()
 {
 	const std::array<std::uint32_t, 4> stores{
 		0xc89f'fc23,  // stlr x3, [x1]
@@ -489,12 +489,12 @@ void an_ordered_or_atomic_store_to_the_reserved_address_is_the_legacy_backends()
 		0xf823'8025,  // swp x3, x5, [x1]
 		0xc8a3'7c24,  // cas x3, x4, [x1]
 	};
-	for (const auto store : stores) {
+	for (std::size_t i = 0; i < stores.size(); ++i) {
 		const std::vector<std::uint32_t> words{
 			0xc85f'7c20,  // ldxr x0, [x1]
 			0x1400'0001,  // b .+4
-			store,
-			0xc805'7c24,  // stxr w5, x4, [x1]
+			stores[i],
+			0xc807'7c28,  // stxr w7, x8, [x1]
 			0xc85f'7c20,  // ldxr x0, [x1]
 			0x1400'0001,  // b .+4
 			0xc8df'fc26,  // ldar x6, [x1]
@@ -504,7 +504,21 @@ void an_ordered_or_atomic_store_to_the_reserved_address_is_the_legacy_backends()
 		Machine machine{next_generation++, words};
 		auto executor = make_executor();
 		auto cpu = ordered_state();
+		machine.put_data64(0x100, 11);
+		cpu.registers[3] = i == 3 ? 11 : 13;
+		cpu.registers[4] = 93;
+		cpu.registers[8] = 77;
 		const auto result = run(executor, machine, cpu);
+		constexpr std::array<std::uint64_t, 4> expected{13, 24, 13, 93};
+		if (cpu.registers[7] != 1 || cpu.registers[0] != expected[i] ||
+		    cpu.registers[6] != expected[i])
+			std::fprintf(stderr, "store %08x: first STXR status %llu, "
+				"LDXR value %llu, LDAR value %llu\n", stores[i],
+				static_cast<unsigned long long>(cpu.registers[7]),
+				static_cast<unsigned long long>(cpu.registers[0]),
+				static_cast<unsigned long long>(cpu.registers[6]));
+		require(cpu.registers[7] == 1);
+		require(cpu.registers[0] == expected[i] && cpu.registers[6] == expected[i]);
 		/* The second STXR has only seen an intervening load. */
 		require(cpu.registers[5] == 0);
 		std::uint64_t stored{};
@@ -540,7 +554,7 @@ int main(int argc, char **argv)
 	ROW(a_misaligned_atomic_runs_the_legacy_helper_after_the_unit);
 	ROW(an_ordered_or_atomic_access_to_an_unmapped_page_faults_at_its_word);
 	ROW(a_unit_with_ordered_and_atomic_stores_is_tracked_while_a_reservation_is_held);
-	ROW(an_ordered_or_atomic_store_to_the_reserved_address_is_the_legacy_backends);
+	ROW(an_ordered_or_atomic_store_invalidates_the_reservation);
 	if (rows_run == 0) {
 		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);
 		return 1;
