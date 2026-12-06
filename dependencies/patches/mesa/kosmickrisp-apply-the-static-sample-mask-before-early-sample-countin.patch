@@ -100,7 +100,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  create mode 100644 src/kosmickrisp/vulkan/tests/test_early_sample_mask_count.cpp
 
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
-index bfb486396acd18508abf0d1eae6623729b73e11b..a9e96d87296ef9eacf8f47590efe2c50543cee8b 100644
+index 6a0ec042b1ca2c50e0aab23f6d614e929c815ae2..05de93987b95165948361a652913c67846d7fc1c 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 @@ -57,6 +57,13 @@ struct kk_root_descriptor_table {
@@ -346,10 +346,10 @@ index 757ec8f8ada68f76942a6289928b15c1c1ee404c..6a3e034a695ce0a68f0d33686d1cb13d
  
        struct {
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 436bd05750dea7f9c43f9a41e9cd481994813f8c..3dcc7b3caea73bb1b71a9ddfd049c502fdf8abb8 100644
+index c3c1a0cdaac10fe066f3c309af0cc518ca57485d..567917ad01a215f4d55efddf28ea60d372e30823 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -675,6 +675,20 @@ if with_tests
+@@ -698,6 +698,20 @@ if with_tests
        env : ['MESA_SHADER_CACHE_DISABLE=true'],
        timeout : 120,
      )
