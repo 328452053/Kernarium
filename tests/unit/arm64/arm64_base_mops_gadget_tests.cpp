@@ -215,4 +215,5 @@ int main()
 {
 	translation_specialization();
 	std::puts("arm64-base-mops-gadget: specialization passed");
+	return 0;
 }
