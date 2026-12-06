@@ -36,13 +36,9 @@ make_framework()
 	binary="$prefix/Frameworks/$framework.framework/$framework"
 	mkdir -p "$(dirname -- "$binary")"
 	xcrun --sdk macosx clang -arch arm64 -mmacosx-version-min=27.0 \
-		-g -dynamiclib "$source" "$@" \
+		-dynamiclib "$source" "$@" \
 		-Wl,-install_name,"${INSTALL_NAME:-@rpath/$framework.framework/$framework}" \
 		-o "$binary"
-	local_symbols="$prefix/dSYMs/$framework.framework.dSYM"
-	mkdir -p "$prefix/dSYMs"
-	rm -rf -- "$local_symbols"
-	mv "$binary.dSYM" "$local_symbols"
 	cat >"$(dirname -- "$binary")/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -190,18 +186,35 @@ EOF
 
 verify "$BASE_PREFIX" >/dev/null
 
-CASE_PREFIX="$TEST_ROOT/no-symbols"
+# Symbols are optional for older host prefixes, but a prefix that supplies
+# them must carry one matching dSYM for every dynamic framework.
+CASE_PREFIX="$TEST_ROOT/with-symbols"
 copy_fixture "$CASE_PREFIX"
-rm -r "$CASE_PREFIX/dSYMs"
-expect_cmake_diagnostic "Unexpected Apple GPU top-level payload" verify "$CASE_PREFIX"
-
+mkdir -p "$CASE_PREFIX/dSYMs"
+for framework in KosmicKrisp MesaGallium MesaEGL; do
+	case $framework in
+	KosmicKrisp) source=kosmickrisp; dependency= ;;
+	MesaGallium) source=mesa-gallium; dependency=KosmicKrisp ;;
+	MesaEGL) source=mesa-egl; dependency=MesaGallium ;;
+	esac
+	xcrun --sdk macosx clang -arch arm64 -mmacosx-version-min=27.0 -g \
+		-c "$TEST_ROOT/$source.c" -o "$TEST_ROOT/$framework.debug.o"
+	set --
+	if [ -n "$dependency" ]; then
+		set -- "$CASE_PREFIX/Frameworks/$dependency.framework/$dependency"
+	fi
+	make_framework "$CASE_PREFIX" "$framework" "$TEST_ROOT/$framework.debug.o" "$@"
+	xcrun dsymutil "$CASE_PREFIX/Frameworks/$framework.framework/$framework" \
+		-o "$CASE_PREFIX/dSYMs/$framework.framework.dSYM"
+done
+verify "$CASE_PREFIX" >/dev/null
 # A framework linked from objects built without -g still gets a dSYM from
 # dsymutil, which exits 0 and keeps the UUID: the symbols are empty.
-copy_fixture "$TEST_ROOT/empty-symbols"
+cp -R "$CASE_PREFIX" "$TEST_ROOT/empty-symbols"
 xcrun --sdk macosx clang -arch arm64 -mmacosx-version-min=27.0 \
-	-dynamiclib "$TEST_ROOT/kosmickrisp.c" \
-	-Wl,-install_name,@rpath/KosmicKrisp.framework/KosmicKrisp \
-	-o "$TEST_ROOT/empty-symbols/Frameworks/KosmicKrisp.framework/KosmicKrisp"
+	-c "$TEST_ROOT/kosmickrisp.c" -o "$TEST_ROOT/KosmicKrisp.nodebug.o"
+make_framework "$TEST_ROOT/empty-symbols" KosmicKrisp \
+	"$TEST_ROOT/KosmicKrisp.nodebug.o"
 rm -rf "$TEST_ROOT/empty-symbols/dSYMs/KosmicKrisp.framework.dSYM"
 xcrun dsymutil \
 	"$TEST_ROOT/empty-symbols/Frameworks/KosmicKrisp.framework/KosmicKrisp" \
@@ -214,15 +227,13 @@ KOSMICKRISP_SYMBOLS=$TEST_ROOT/empty-symbols/dSYMs/KosmicKrisp.framework.dSYM
 	fail "the empty-symbols fixture lost its matching UUID"
 expect_cmake_diagnostic "KosmicKrisp.framework debug symbols carry no debug information" \
 	verify "$TEST_ROOT/empty-symbols"
-copy_fixture "$TEST_ROOT/mismatched-symbols"
+cp -R "$CASE_PREFIX" "$TEST_ROOT/mismatched-symbols"
 rm -rf "$TEST_ROOT/mismatched-symbols/dSYMs/MesaEGL.framework.dSYM"
-cp -R "$BASE_PREFIX/dSYMs/MesaGallium.framework.dSYM" \
+cp -R "$CASE_PREFIX/dSYMs/MesaGallium.framework.dSYM" \
 	"$TEST_ROOT/mismatched-symbols/dSYMs/MesaEGL.framework.dSYM"
 expect_cmake_diagnostic "MesaEGL.framework debug symbol UUID does not match" \
 	verify "$TEST_ROOT/mismatched-symbols"
-CASE_PREFIX="$TEST_ROOT/missing-symbols"
-copy_fixture "$CASE_PREFIX"
-rm -r "$CASE_PREFIX/dSYMs/KosmicKrisp.framework.dSYM"
+rm -rf "$CASE_PREFIX/dSYMs/KosmicKrisp.framework.dSYM"
 expect_cmake_diagnostic "Missing debug symbol UUID" verify "$CASE_PREFIX"
 
 expect_failure "wrong platform" verify "$BASE_PREFIX" ios-simulator
