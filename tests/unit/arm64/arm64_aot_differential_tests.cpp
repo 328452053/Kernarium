@@ -5699,17 +5699,14 @@ void a_step_is_resolved_in_the_call_that_found_it(const LibraryImage &image)
 	require(same_block(want, have));
 }
 
-/* The AOT entry advances the guest to a load before the JIT step allocates
- * its refill site table. A one-shot failure lets placement retry. If the
- * table still cannot be placed, the preallocated one-word path performs the
- * load. Both paths must report the same fault and preserve the entry's
- * retirement and guest state. */
+/* The AOT entry advances the guest to a load before the step allocates.
+ * The JIT recovers and reports the read fault. The gadget step can throw;
+ * the entry loop must still finish its step accounting and publish the
+ * retirement and guest state from before the load. */
 [[gnu::noinline]]
 void a_step_that_cannot_be_built_keeps_the_count_of_its_entry(
 	const LibraryImage &image)
 {
-	if (!g_jit_executor)
-		return;
 	const auto bias = Fixture::bias;
 	auto c = loop_case(91, bias, stepfail_at, arena_base(bias));
 	c.kinds.assign(arena_pages + stack_pages, 2);
@@ -5726,6 +5723,7 @@ void a_step_that_cannot_be_built_keeps_the_count_of_its_entry(
 		EngineEvent event;
 		std::size_t executed;
 		std::size_t allocations;
+		std::uint64_t steps_run;
 		std::uint64_t fault_address;
 		::uml::memory::Access fault_access;
 		bool fault_alignment;
@@ -5763,6 +5761,7 @@ void a_step_that_cannot_be_built_keeps_the_count_of_its_entry(
 		std::size_t executed = 0;
 		auto event = EngineEvent::continued;
 		bool threw = false;
+		const auto steps_before = aot::stats().steps_run;
 		if (failing == Failing::one)
 			uml::testing::fail_after_allocations(allowed);
 		else if (failing == Failing::every)
@@ -5787,6 +5786,7 @@ void a_step_that_cannot_be_built_keeps_the_count_of_its_entry(
 		arm64::restore_native_fp_environment(cpu);
 		cpu.access_fp_state();
 		return Run{threw, injected, event, executed, allocations,
+			aot::stats().steps_run - steps_before,
 			fault_address, fault_access, fault_alignment,
 			snapshot_of(cpu, hash_bytes(f.arena.snapshot()))};
 	};
@@ -5801,17 +5801,54 @@ void a_step_that_cannot_be_built_keeps_the_count_of_its_entry(
 		!control.fault_alignment);
 	require(st.enters >= 1 && st.steps >= 1);
 	require(control.executed >= 1 && control.allocations > 0);
+#if AOT_TEST_COUNT_RETIRED
+	require(control.executed == 1);
+#endif
+	require(control.steps_run == 1);
 
 	for (const auto failing : {Failing::one, Failing::every}) {
-		for (std::size_t allowed = 0; allowed <= control.allocations; ++allowed) {
+		std::size_t advanced_throws = 0;
+		/* The gadget control can initialize process-wide tables on first use.
+		 * Test every successive allocation until the step completes without
+		 * reaching the injection, with a finite bound on the search. */
+		const auto allocation_limit = g_jit_executor ? control.allocations : 512U;
+		bool finished = false;
+		for (std::size_t allowed = 0; allowed <= allocation_limit; ++allowed) {
 			const auto out = run(failing, allowed);
-			require(out.injected == (allowed < control.allocations));
+			if (g_jit_executor)
+				require(out.injected == (allowed < control.allocations));
+			if (!g_jit_executor && out.threw) {
+				require(out.injected);
+				if (out.state.pc == start_pc) {
+					require(out.executed == 0 && out.state.x[0] == 40);
+					continue;
+				}
+				++advanced_throws;
+				require(out.executed == control.executed);
+				require(out.steps_run == control.steps_run);
+				require(out.state == control.state);
+				continue;
+			}
 			require(!out.threw && out.event == control.event);
 			require(out.executed == control.executed);
 			require(out.fault_address == control.fault_address &&
 				out.fault_access == control.fault_access &&
 				out.fault_alignment == control.fault_alignment);
 			require(out.state == control.state);
+			if (!out.injected) {
+				finished = true;
+				break;
+			}
+		}
+		require(finished);
+		if (!g_jit_executor) {
+			require(advanced_throws > 0);
+			std::fprintf(stderr, "AOT gadget step allocation (%s): %zu "
+				"throws preserved %zu retired and %llu counted steps\n",
+				failing == Failing::one ? "one-shot" : "persistent",
+				advanced_throws, control.executed,
+				static_cast<unsigned long long>(control.steps_run));
+			continue;
 		}
 		std::fprintf(stderr, "AOT step allocation recovery (%s): %zu "
 			"failure positions preserve the read fault and %zu retired\n",
@@ -8418,10 +8455,9 @@ int main(int argc, char **argv)
 		AOT_ROW(a_series_of_entries_is_cut_off_at_its_cap(image));
 		AOT_ROW(a_ring_that_wraps_retires_the_live_instances_it_overlaps(image));
 		AOT_ROW(a_system_call_retires_what_the_executor_alone_retires(image));
+		AOT_ROW(a_step_that_cannot_be_built_keeps_the_count_of_its_entry(image));
 		if (g_jit_executor) {
 			AOT_ROW(a_step_is_resolved_in_the_call_that_found_it(image));
-			AOT_ROW(a_step_that_cannot_be_built_keeps_the_count_of_its_entry(
-				image));
 			AOT_ROW(a_step_runs_one_block_whatever_its_links_say(image));
 			AOT_ROW(an_unfused_reservation_is_broken_by_a_store_of_rewritten_code(
 				image));
