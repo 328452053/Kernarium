@@ -66,6 +66,11 @@ comparison.
 
 ## Guest-visible model
 
+- Both x86-64 engines advertise LAHF/SAHF in long mode, XSAVEOPT, PREFETCHW
+  and PREFETCHWT1 through the shared [CPUID table](../cpuid_features.hpp).
+  Linux reports PREFETCHW as `3dnowprefetch` and has no flag name for
+  PREFETCHWT1. VAES, VPCLMULQDQ and RDTSCP execute without their CPUID
+  bits set. RDTSCP still raises `#GP` when guest timestamp reads are disabled.
 - System instructions match CPL 3 on Linux with UMIP (privileged forms raise
   `#GP` before memory access; `RDPID`/`RDTSCP` report CPU 0, node 0).
   `CMPXCHG16B` raises `#GP(0)` when unaligned.
@@ -103,8 +108,10 @@ candidate instructions exit to `execute_checked` (`exception_checks.hpp`) and
 instructions that can change enabled masks exit the block so linked code never
 runs past them unchecked. Known deviations from x86:
 
-- Partly mapped `FXSAVE`/`XSAVE`/`XSAVEOPT`/`XRSTOR` reports the first
-  inaccessible byte or operand base rather than the extent's end.
+- Both engines zero the saved x87 opcode, instruction and data pointers, and
+  their selectors.
+- A partly mapped `XRSTOR` reports the first inaccessible byte or the operand
+  base rather than the end of the read extent.
 - Misaligned aligned-SSE forms (e.g. `MOVAPS`) do not raise `#GP`.
 - The gadget engine checks `#AC` only on an instruction's first access; the JIT
   checks every access.

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
 Date: Fri, 9 Oct 2026 23:32:48 +0900
-Subject: [PATCH] x86: XSAVE and XRSTOR select components by RFBM
+Subject: [PATCH] x86: honor RFBM and delegate embedded state saves
 
 RFBM, the requested-feature bitmap, is EAX masked by XCR0. XRSTOR
 loaded the x87, SSE and AVX components by XSTATE_BV alone: it ignored
@@ -24,15 +24,43 @@ Embedded, XRSTOR reads the legacy area and the header, and the AVX
 state only when RFBM selects it, before it loads any of them, and
 raises #GP(0) for a reserved bit in the image's MXCSR when RFBM selects
 SSE or AVX, before it changes anything.
+
+When embedded, FXSAVE, XSAVE and XSAVEOPT use the host save helper.
+The helper checks the whole selected write footprint before storing
+any bytes. Standalone saves keep the inline path described above.
 ---
- .../Core/OpcodeDispatcher/Vector.cpp          | 93 +++++++++++++------
- 1 file changed, 67 insertions(+), 26 deletions(-)
+ .../Core/OpcodeDispatcher/Vector.cpp          | 103 +++++++++++++-----
+ 1 file changed, 77 insertions(+), 26 deletions(-)
 
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
-index a948656022b91b77192c8a4a613a5544560e7434..0a91e420f47add60c2f5d8bc4f751dc9d82929f8 100644
+index a948656022b91b77192c8a4a613a5544560e7434..e3202fbc65115dc049f630af7134d9fb80419a5d 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
-@@ -3368,20 +3368,24 @@ void OpDispatchBuilder::XSaveOpImpl(OpcodeArgs) {
+@@ -3309,6 +3309,11 @@ void OpDispatchBuilder::AVXVFCMPOp(OpcodeArgs, IR::OpSize ElementSize) {
+ }
+ 
+ void OpDispatchBuilder::FXSaveOp(OpcodeArgs) {
++  if (CTX->Embedded) {
++    // The host checks the selected image footprint before its first store.
++    EmbedderSegmentOp(Op);
++    return;
++  }
+   // The check ends its block, and a value cannot live across blocks.
+   EmbedderRequireAlignment(Op, MakeSegmentAddress(Op, Op->Dest), 16);
+   Ref Mem = MakeSegmentAddress(Op, Op->Dest);
+@@ -3321,6 +3326,11 @@ void OpDispatchBuilder::FXSaveOp(OpcodeArgs) {
+ }
+ 
+ void OpDispatchBuilder::XSaveOp(OpcodeArgs) {
++  if (CTX->Embedded) {
++    // The host checks the selected image footprint before its first store.
++    EmbedderSegmentOp(Op);
++    return;
++  }
+   XSaveOpImpl(Op);
+ }
+ 
+@@ -3368,20 +3378,24 @@ void OpDispatchBuilder::XSaveOpImpl(OpcodeArgs) {
  
    // We need to save MXCSR and MXCSR_MASK if either SSE or AVX are requested to be saved
    {
@@ -63,7 +91,7 @@ index a948656022b91b77192c8a4a613a5544560e7434..0a91e420f47add60c2f5d8bc4f751dc9
    }
  }
  
-@@ -3547,24 +3551,51 @@ void OpDispatchBuilder::XRstorOpImpl(OpcodeArgs) {
+@@ -3547,24 +3561,51 @@ void OpDispatchBuilder::XRstorOpImpl(OpcodeArgs) {
    EmbedderRequireAlignment(Op, XSaveBase(Op), 64);
    EmbedderAlignmentCheck(XSaveBase(Op), 1, true);
    if (CTX->Embedded) {
@@ -123,7 +151,7 @@ index a948656022b91b77192c8a4a613a5544560e7434..0a91e420f47add60c2f5d8bc4f751dc9
      auto CondJump_ = CondJump(BitFlag, CondClass::NEQ);
  
      auto RestoreBlock = CreateNewCodeBlockAfter(GetCurrentBlock());
-@@ -3577,6 +3608,7 @@ void OpDispatchBuilder::XRstorOpImpl(OpcodeArgs) {
+@@ -3577,6 +3618,7 @@ void OpDispatchBuilder::XRstorOpImpl(OpcodeArgs) {
      auto ExitBlock = CreateNewCodeBlockAfter(DefaultBlock);
      SetJumpTarget(RestoreExitJump, ExitBlock);
      SetFalseJumpTarget(CondJump_, DefaultBlock);
@@ -131,7 +159,7 @@ index a948656022b91b77192c8a4a613a5544560e7434..0a91e420f47add60c2f5d8bc4f751dc9
      SetCurrentCodeBlock(DefaultBlock);
      StartNewBlock();
      { default_fn(); }
-@@ -3588,28 +3620,37 @@ void OpDispatchBuilder::XRstorOpImpl(OpcodeArgs) {
+@@ -3588,28 +3630,37 @@ void OpDispatchBuilder::XRstorOpImpl(OpcodeArgs) {
  
    // x87
    {

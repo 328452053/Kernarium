@@ -12,8 +12,8 @@ namespace uml::test::x86_64_cpuid {
 
 using cpu::x86_64::CpuidResult;
 
-/* Recorded at 3cdd0e6d before the gadget and JIT shared storage.
- * Keep this independent of the production table and brand string. */
+/* The guest's default CPUID. Keep this independent of the production
+ * table and brand string. */
 [[nodiscard]] constexpr CpuidResult baseline(std::uint32_t leaf,
 	std::uint32_t subleaf) noexcept
 {
@@ -22,18 +22,20 @@ using cpu::x86_64::CpuidResult;
 	case 1: return {0x000306c3, 0x00000800, 0x7ed83203, 0x07888111};
 	case 7:
 		if (subleaf == 0)
-			return {1, 0x218c0329, 0x00400000, 0x00000010};
+			return {1, 0x218c0329, 0x00400001, 0x00000010};
 		if (subleaf == 1)
 			return {0x10, 0, 0, 0};
 		return {};
 	case 13:
 		if (subleaf == 0)
 			return {7, 832, 832, 0};
+		if (subleaf == 1)
+			return {1, 0, 0, 0};
 		if (subleaf == 2)
 			return {256, 576, 0, 0};
 		return {};
 	case 0x80000000U: return {0x80000008U, 0, 0, 0};
-	case 0x80000001U: return {0, 0, 0x20, 0x20100800};
+	case 0x80000001U: return {0, 0, 0x121, 0x20100800};
 	case 0x80000002U: return {0x6e72654b, 0x75697261, 0x6956206d, 0x61757472};
 	case 0x80000003U: return {0x5043206c, 0x55, 0, 0};
 	default: return {};
@@ -64,8 +66,11 @@ inline constexpr std::string_view profile{};
 	std::uint32_t subleaf) noexcept
 {
 	auto result = baseline(leaf, subleaf);
+	if (profile.empty())
+		return result;
 	// Independent coordinates for every single-feature selection.
 	if (leaf == 7 && subleaf == 0) {
+		result.ecx &= ~0x1U;
 		result.ecx |= selected("vaes") ? 0x200 : 0;
 		result.ecx |= selected("vpclmulqdq") ? 0x400 : 0;
 		result.ecx |= selected("prefetchwt1") ? 0x1 : 0;
@@ -74,8 +79,9 @@ inline constexpr std::string_view profile{};
 	if (leaf == 7 && subleaf == 1)
 		result.edx |= selected("avx_ne_convert") ? 0x20 : 0;
 	if (leaf == 13 && subleaf == 1)
-		result.eax |= selected("xsaveopt") ? 0x1 : 0;
+		result.eax = selected("xsaveopt") ? 0x1 : 0;
 	if (leaf == 0x80000001U) {
+		result.ecx &= ~0x101U;
 		result.ecx |= selected("lahf_lm") ? 0x1 : 0;
 		result.ecx |= selected("prefetchw") ? 0x100 : 0;
 		result.ecx |= selected("sse4a") ? 0x40 : 0;

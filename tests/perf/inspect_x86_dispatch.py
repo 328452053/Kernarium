@@ -14,6 +14,9 @@ import tempfile
 import time
 
 
+MAX_ELF_BYTES = 256 * 1024 * 1024
+
+
 def address_range(value):
     try:
         first, last = (int(part, 16) for part in value.split(":"))
@@ -74,15 +77,22 @@ def objdump(tool, elf, *arguments):
 
 
 def snapshot_elf(source_path, snapshot, expected_sha256):
-    with source_path.open("rb") as source, snapshot.open("xb") as copy:
+    with source_path.open("rb") as source:
+        if os.fstat(source.fileno()).st_size > MAX_ELF_BYTES:
+            raise ValueError("ELF exceeds 256 MiB")
         header = source.read(64)
         if header[:7] != b"\x7fELF\x02\x01\x01" or header[18:20] != b"\x3e\x00":
             raise ValueError("expected a little-endian x86-64 ELF")
         digest = hashlib.sha256(header)
-        copy.write(header)
-        for block in iter(lambda: source.read(1024 * 1024), b""):
-            digest.update(block)
-            copy.write(block)
+        size = len(header)
+        with snapshot.open("xb") as copy:
+            copy.write(header)
+            for block in iter(lambda: source.read(1024 * 1024), b""):
+                size += len(block)
+                if size > MAX_ELF_BYTES:
+                    raise ValueError("ELF exceeds 256 MiB")
+                digest.update(block)
+                copy.write(block)
     if digest.hexdigest() != expected_sha256.lower():
         raise ValueError("ELF digest mismatch")
     return digest.hexdigest()

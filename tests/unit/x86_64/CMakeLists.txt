@@ -17,8 +17,13 @@ uml_add_unit_test(
     NAME x86-64-cpuid-archive-baseline
     COMMAND uml_x86_64_cpuid_archive_tests
     LABELS cpu;x86-64)
+uml_add_unit_test(
+    NAME x86-64-cpuid-kernel-capability-words
+    COMMAND uml_x86_64_cpuid_archive_tests
+        "${PROJECT_SOURCE_DIR}/kernel/mainline-6.18/slices/x86_64/patches/series/arm64-describe-the-emulated-x86-CPU-in-proc-cpuinfo.patch"
+    LABELS cpu;x86-64)
 
-# uml_add_x86_64_test_binary(<target> <source> [GADGETS] [JIT] [REGION]
+# uml_add_x86_64_test_binary(<target> <source> [GADGETS] [JIT] [REGION] [TEST_CLOCK]
 #     [UNPREPARED] [RUNNER] [LIBRARIES <libraries>...]
 #     [DEFINITIONS <definitions>...] [DEPENDS <targets>...])
 #
@@ -32,10 +37,13 @@ uml_add_unit_test(
 # and is written only through its alias. UNPREPARED, with REGION, leaves the
 # preparation to the test, which makes the process's one region itself.
 function(uml_add_x86_64_test_binary TARGET SOURCE)
-    cmake_parse_arguments(PARSE_ARGV 2 _x86 "GADGETS;JIT;REGION;UNPREPARED;RUNNER" ""
+    cmake_parse_arguments(PARSE_ARGV 2 _x86 "GADGETS;JIT;REGION;UNPREPARED;RUNNER;TEST_CLOCK" ""
         "LIBRARIES;DEFINITIONS;DEPENDS")
     add_executable(${TARGET} ${SOURCE})
     target_link_libraries(${TARGET} PRIVATE uml_x86_64_target ${_unit_cpuid})
+    if(NOT _x86_TEST_CLOCK)
+        target_link_libraries(${TARGET} PRIVATE uml_x86_64_timestamp)
+    endif()
     if(_x86_GADGETS)
         target_link_libraries(${TARGET} PRIVATE uml_x86_64_gadgets)
     endif()
@@ -142,6 +150,12 @@ uml_add_unit_test(
     NAME x86-64-gadget-alias
     COMMAND uml_x86_64_gadget_alias_tests
     LABELS cpu;x86-64)
+foreach(_save_case IN ITEMS save-alias save-data)
+    uml_add_unit_test(
+        NAME x86-64-gadget-${_save_case}
+        COMMAND uml_x86_64_gadget_alias_tests ${_save_case}
+        LABELS cpu;x86-64)
+endforeach()
 
 # The guest code sampler as the product has it: off unless its variable is
 # set, and the sample of a known loop and the page it ran from.
@@ -283,6 +297,14 @@ uml_add_unit_test(
 # change of it or an access past it stops the test, and every write goes
 # through the alias.
 if(TARGET uml_x86_64_jit)
+    uml_add_x86_64_test_binary(uml_x86_64_timestamp_tests
+        x86_64_timestamp_tests.cpp GADGETS JIT TEST_CLOCK)
+    foreach(_timestamp_frequency IN ITEMS 24000000 1000000000)
+        uml_add_unit_test(
+            NAME x86-64-timestamp-units-${_timestamp_frequency}
+            COMMAND uml_x86_64_timestamp_tests ${_timestamp_frequency}
+            LABELS cpu;x86-64)
+    endforeach()
     set(_exclusions "${CMAKE_CURRENT_SOURCE_DIR}/jit_corpus_exclusions.tsv")
     foreach(_route IN ITEMS ordinary region)
     if(_route STREQUAL "region")
@@ -445,6 +467,12 @@ if(TARGET uml_x86_64_jit)
         COMMAND uml_x86_64_jit_alias_tests${_t}
         LABELS cpu;x86-64
         TIMEOUT 300)
+    foreach(_save_case IN ITEMS save-alias save-data)
+        uml_add_unit_test(
+            NAME x86-64-jit-${_save_case}${_n}
+            COMMAND uml_x86_64_jit_alias_tests${_t} ${_save_case}
+            LABELS cpu;x86-64)
+    endforeach()
     # The lookup cache's first level grows under indirect branches that keep
     # missing it, and a branch to guest address 0 afterwards is the guest's
     # fault.

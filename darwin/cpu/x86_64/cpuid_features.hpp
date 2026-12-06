@@ -15,18 +15,19 @@ struct CpuidFeature final {
 	std::uint32_t subleaf;
 	std::uint32_t CpuidResult::*word;
 	std::uint32_t mask;
+	bool default_enabled{};
 };
 
-/* These experimental bits start clear. Adding an instruction to CPUID is
- * separate from proving that both engines can execute it. */
+/* Test profiles can select these bits individually. Production enables only
+ * the instruction features qualified on both engines. */
 inline constexpr CpuidFeature proposed_cpuid_features[] = {
 	{"vaes",          7, 0, &CpuidResult::ecx, 1U << 9},
 	{"vpclmulqdq",    7, 0, &CpuidResult::ecx, 1U << 10},
-	{"lahf_lm",       0x8000'0001U, 0, &CpuidResult::ecx, 1U << 0},
-	{"xsaveopt",      13, 1, &CpuidResult::eax, 1U << 0},
+	{"lahf_lm",       0x8000'0001U, 0, &CpuidResult::ecx, 1U << 0, true},
+	{"xsaveopt",      13, 1, &CpuidResult::eax, 1U << 0, true},
 	{"rdtscp",        0x8000'0001U, 0, &CpuidResult::edx, 1U << 27},
-	{"prefetchw",     0x8000'0001U, 0, &CpuidResult::ecx, 1U << 8},
-	{"prefetchwt1",   7, 0, &CpuidResult::ecx, 1U << 0},
+	{"prefetchw",     0x8000'0001U, 0, &CpuidResult::ecx, 1U << 8, true},
+	{"prefetchwt1",   7, 0, &CpuidResult::ecx, 1U << 0, true},
 	{"serialize",    7, 0, &CpuidResult::edx, 1U << 14},
 	{"avx_ne_convert", 7, 1, &CpuidResult::edx, 1U << 5},
 	{"clzero",        0x8000'0008U, 0, &CpuidResult::ebx, 1U << 0},

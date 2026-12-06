@@ -142,6 +142,7 @@ ALLOWED_FEX_FEATURES = frozenset(
         "BMI2",
         "MOVBE",
         "AES",
+        "AES256",
         "PCLMUL",
         "XSAVE",
         "FSGSBASE",
@@ -155,7 +156,6 @@ EXCLUDED_FEX_FEATURES = {
     "EMMI": "obsolete AMD multimedia extension",
     "SHA": "post-AVX2 SHA extension",
     "SHA512": "SHA-512 extension outside the guest profile",
-    "AES256": "post-AVX2 vector AES extension",
     "AVX_IFMA": "AVX-IFMA extension outside the guest profile",
     "AVX_NE_CONVERT": "AVX-NE-CONVERT extension outside the guest profile",
     "AVX_VNNI_INT8": "AVX-VNNI-INT8 extension outside the guest profile",
@@ -1527,7 +1527,7 @@ def write_outputs(
     ]
     provenance = {
         "schema": 1,
-        "profile": "x86-64-v3 plus AES, PCLMUL, XSAVE, FSGSBASE, ADX, and AVX-VNNI",
+        "profile": "x86-64-v3 plus AES, VAES, PCLMUL, XSAVE, FSGSBASE, ADX, and AVX-VNNI",
         "inputs": identities,
         "records": len(records),
         "cases": sum(record.case_count for record in records),
