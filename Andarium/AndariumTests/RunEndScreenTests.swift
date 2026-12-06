@@ -63,7 +63,8 @@ struct RunEndScreenTests {
         let words = EndWords(end, leastOfferedMiB: 0, entitlements: Self.neitherCapability)
         #expect(words.headline == "Installed without Increased Memory Limit")
         #expect(
-            words.advice == "The virtual machine can’t start with this installation. Install Andarium again with this capability.")
+            words.advice
+                == "The virtual machine couldn’t get enough memory to start. See How to fix to install Andarium again with this capability.")
         #expect(words.fix == .increasedMemoryLimit)
         let space = EndWords(end, leastOfferedMiB: 0, entitlements: Self.noExtendedVirtualAddressing)
         #expect(space.headline == "Installed without Extended Virtual Addressing")
@@ -89,9 +90,9 @@ struct RunEndScreenTests {
         let end = LiveRuntime.runEnd(result: refusal, memoryMiB: 2560, stoppedByUser: false)
         let words = EndWords(end, leastOfferedMiB: 1536, entitlements: Self.neitherCapability)
         #expect(words.headline == "Installed without Increased Memory Limit")
-        #expect(words.advice.hasPrefix("This installation couldn’t give the virtual machine 2.5 GiB of memory."))
-        #expect(words.advice.contains("Install Andarium again with this capability"))
-        #expect(words.advice.contains("lower the memory with Edit under Virtual machine"))
+        #expect(words.advice.hasPrefix("The virtual machine couldn’t get 2.5 GiB of memory."))
+        #expect(words.advice.contains("See How to fix to install Andarium again with this capability."))
+        #expect(words.advice.hasSuffix("lower memory with Edit under Virtual machine."))
         #expect(words.fix == .increasedMemoryLimit)
         // At the least size the ruler offers there is nothing to lower.
         let least = EndWords(end, leastOfferedMiB: 2560, entitlements: Self.neitherCapability)

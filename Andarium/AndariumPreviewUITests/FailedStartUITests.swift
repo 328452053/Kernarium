@@ -33,7 +33,7 @@ final class FailedStartUITests: XCTestCase {
         let app = launch("failed-no-room")
         XCTAssertTrue(app.staticTexts["Installed without Increased Memory Limit"].waitForExistence(timeout: 20))
         XCTAssertTrue(
-            app.staticTexts["The virtual machine can’t start with this installation. Install Andarium again with this capability."]
+            app.staticTexts["The virtual machine couldn’t get enough memory to start. See How to fix to install Andarium again with this capability."]
                 .exists)
         XCTAssertTrue(howToFix(app).exists, "no How to fix")
         XCTAssertTrue(app.buttons["How to fix"].exists)
@@ -67,8 +67,10 @@ final class FailedStartUITests: XCTestCase {
     func testARefusedSizeOffersInstallingAgainAndLoweringTheMemory() {
         let app = launch("failed-memory", ["-entitlements", "iml"])
         XCTAssertTrue(app.staticTexts["Installed without Increased Memory Limit"].waitForExistence(timeout: 20))
-        XCTAssertTrue(text(app, containing: "Install Andarium again with this capability, or close it").exists)
-        XCTAssertTrue(text(app, containing: "lower the memory with Edit under Virtual machine").exists)
+        XCTAssertTrue(text(app, containing: "See How to fix to install Andarium again with this capability. Or close Andarium").exists)
+        XCTAssertTrue(text(app, containing: "lower memory with Edit under Virtual machine").exists)
+        // The figure keeps its unit: a no-break space joins 2.5 and GiB, as on the Home card.
+        XCTAssertTrue(text(app, containing: "couldn’t get 2.5\u{00A0}GiB of memory").exists, "the size can split across lines")
         XCTAssertTrue(howToFix(app).exists)
     }
 

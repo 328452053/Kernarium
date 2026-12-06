@@ -45,10 +45,10 @@ private enum Say {
     static func refusalText(canLowerMemory: Bool, in language: String) -> String {
         canLowerMemory
             ? resource(
-                "This installation couldn’t give the virtual machine \("2.5 GiB") of memory. Install Andarium again with this capability, or close it in the App Switcher, reopen it and lower the memory with Edit under Virtual machine.",
+                "The virtual machine couldn’t get \("2.5 GiB") of memory. See How to fix to install Andarium again with this capability. Or close Andarium in the App Switcher, reopen it and lower memory with Edit under Virtual machine.",
                 in: language)
             : resource(
-                "The virtual machine can’t start with this installation. Install Andarium again with this capability.",
+                "The virtual machine couldn’t get enough memory to start. See How to fix to install Andarium again with this capability.",
                 in: language)
     }
 
@@ -253,21 +253,24 @@ struct RefusedStartNoticeTests {
         }
     }
 
-    @Test(arguments: ["en", "zh-Hans"])
-    func theTextSaysTheInstallationAndNeverTheDevice(language: String) {
+    /// The text points at the button below it by the button's own label, in every language, and blames neither
+    /// the device nor a "guest".
+    @Test(arguments: Say.languages)
+    func theTextPointsAtTheButtonAndNeverBlamesTheDevice(language: String) {
+        let device = ["en": "device", "ja": "デバイス", "zh-Hans": "设备", "zh-Hant": "裝置", "es": "dispositivo"]
         for notice in [EntitlementNotice.increasedMemoryLimit, .extendedVirtualAddressing] {
             for canLower in [false, true] {
                 let text = notice.refusalText(refusedMiB: 2560, canLowerMemory: canLower)
                 #expect(text == Say.refusalText(canLowerMemory: canLower, in: "en"))
                 let said = Say.refusalText(canLowerMemory: canLower, in: language)
-                switch language {
-                case "en":
-                    #expect(said.contains("installation") && !said.localizedCaseInsensitiveContains("device"), "\(said)")
-                default:
+                #expect(said.contains(Say.label(in: language)), "\(language) does not name \(Say.label(in: language)): \(said)")
+                #expect(!said.localizedCaseInsensitiveContains(device[language]!), "\(said)")
+                if language != "en" {
                     #expect(said != Say.refusalText(canLowerMemory: canLower, in: "en"), "\(language) is not translated")
-                    #expect(!said.contains("设备"), "\(said)")
                 }
                 #expect(!said.localizedCaseInsensitiveContains("guest") && !said.contains("VM"))
+                // The refused size is named only where a smaller one is offered.
+                #expect(said.contains("2.5 GiB") == canLower, "\(language) \(canLower): \(said)")
             }
         }
     }
@@ -276,15 +279,15 @@ struct RefusedStartNoticeTests {
     @Test func theSizeIsNamedOnlyWhereASmallerOneIsOffered() {
         let notice = EntitlementNotice.increasedMemoryLimit
         #expect(notice.refusalText(refusedMiB: 2560, canLowerMemory: true).contains("2.5 GiB"))
-        #expect(notice.refusalText(refusedMiB: 2560, canLowerMemory: true).contains("lower the memory"))
+        #expect(notice.refusalText(refusedMiB: 2560, canLowerMemory: true).contains("lower memory with Edit under Virtual machine"))
         let none = notice.refusalText(refusedMiB: 0, canLowerMemory: false)
         #expect(!none.contains("GiB") && !none.contains("MiB") && !none.contains("lower"))
-        #expect(none == "The virtual machine can’t start with this installation. Install Andarium again with this capability.")
+        #expect(none == "The virtual machine couldn’t get enough memory to start. See How to fix to install Andarium again with this capability.")
     }
 
     /// The failure screen's report says which capability the copy lacks where it is the cause, in Apple's
     /// English name in every language, and says what it always said where nothing is missing.
-    @Test(arguments: ["en", "zh-Hans"])
+    @Test(arguments: Say.languages)
     func theReportNamesTheCapabilityInPlaceOfTheLoadersReason(language: String) {
         let system = SystemInfo(
             version: "17", release: "20261201-los24-r33", kernel: "Linux 6.18.60", architecture: "arm64, 4 KiB pages",
@@ -310,6 +313,9 @@ struct RefusedStartNoticeTests {
             #expect(lines[2].contains(name))
             #expect(!report.contains("no room"))
             #expect(Say.refusalReason(notice, in: language).contains(name))
+            if language != "en" {
+                #expect(Say.refusalReason(notice, in: language) != Say.refusalReason(notice, in: "en"), "\(language)")
+            }
             if language == "en" { #expect(Say.refusalReason(notice, in: "en") == notice.refusalReason) }
         }
         // Nothing missing: the loader's own reason, as before, with the size line unchanged.

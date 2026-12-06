@@ -75,18 +75,19 @@ extension EntitlementNotice {
     }
 
     /// What the failure screen says under the title (`title`), which names the
-    /// capability: the installation is the cause. Where a smaller size is
-    /// offered (`canLowerMemory`) lowering the memory from `refusedMiB` is the
-    /// other way to a start.
+    /// capability: it says what was refused, points at the button ("How to fix",
+    /// `buttonLabel`) to install Andarium again with the capability, and, where
+    /// a smaller size is offered (`canLowerMemory`), names lowering the memory
+    /// from `refusedMiB` as the other way to a start.
     public func refusalText(refusedMiB: Int, canLowerMemory: Bool) -> String {
         canLowerMemory
             ? String(
                 localized:
-                    "This installation couldn’t give the virtual machine \(Formats.size(mib: refusedMiB)) of memory. Install Andarium again with this capability, or close it in the App Switcher, reopen it and lower the memory with Edit under Virtual machine.",
+                    "The virtual machine couldn’t get \(Formats.size(mib: refusedMiB)) of memory. See How to fix to install Andarium again with this capability. Or close Andarium in the App Switcher, reopen it and lower memory with Edit under Virtual machine.",
                 bundle: .module)
             : String(
                 localized:
-                    "The virtual machine can’t start with this installation. Install Andarium again with this capability.",
+                    "The virtual machine couldn’t get enough memory to start. See How to fix to install Andarium again with this capability.",
                 bundle: .module)
     }
 

@@ -229,8 +229,8 @@ controls are gated on runtime `Capabilities`.
   insufficient address space for a VM) display a persistent `EntitlementNotice`
   card linking to sideloading setup. A start the host refuses for memory on
   such an installation ends on the failure screen under the same notice: its
-  title and How to fix button, a text that says to install again
-  (`EntitlementNotice.explaining`), and a report line that names the
+  title and How to fix button, a text that points at the button to install
+  again (`EntitlementNotice.explaining`), and a report line that names the
   capability.
 - **Storage and updates.** Guest data lives in `Library/Guest/` (kept free of
   spaces for UBD kernel arguments, `DiskPath`). The runtime creates and only
@@ -526,7 +526,8 @@ Extended Virtual Addressing), the unit "dpi" and the label "Root" stay English
 in every language (`required` in `Localization/english-only.json`; the check
 fails a value that translates them, or holds one only inside a longer word);
 logs, bug reports and technical identifiers stay English.
-Cards/alerts pass `String.keepingTogether` (`LineBreaksTests`).
+Cards/alerts and the failure screen's headline and text pass
+`String.keepingTogether` (`LineBreaksTests`).
 
 Validation gate: `scripts/localization.py check` and, after building `Andarium`
 and `AndariumPreview` with `SWIFT_EMIT_LOC_STRINGS=YES
