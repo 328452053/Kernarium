@@ -20,6 +20,8 @@ through the tiered engine (`x86-64-tier-switch-corpus`) against
   FSGSBASE, ADX and AVX-VNNI. `excluded.tsv` records every omitted, rejected,
   invalid, or duplicate producer input; an included illegal instruction is
   always a test failure.
+- The VAES, VPCLMULQDQ and RDTSCP cases exercise those instructions with
+  their CPUID bits clear in the default guest model.
 - `manifest.tsv`, `coverage.tsv`, `provenance.json`, and upstream licence
   notices stay beside `source/`.
 - FEX and native-Intel records are bit-exact. K-only NaN payload/sign choices

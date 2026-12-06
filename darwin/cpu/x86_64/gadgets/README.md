@@ -66,6 +66,11 @@ comparison.
 
 ## Guest-visible model
 
+- Both x86-64 engines advertise LAHF/SAHF in long mode, XSAVEOPT, PREFETCHW
+  and PREFETCHWT1 through the shared [CPUID table](../cpuid_features.hpp).
+  Linux reports PREFETCHW as `3dnowprefetch` and has no flag name for
+  PREFETCHWT1. VAES, VPCLMULQDQ and RDTSCP execute without their CPUID
+  bits set. RDTSCP still raises `#GP` when guest timestamp reads are disabled.
 - System instructions match CPL 3 on Linux with UMIP (privileged forms raise
   `#GP` before memory access; `RDPID`/`RDTSCP` report CPU 0, node 0).
   `CMPXCHG16B` raises `#GP(0)` when unaligned.

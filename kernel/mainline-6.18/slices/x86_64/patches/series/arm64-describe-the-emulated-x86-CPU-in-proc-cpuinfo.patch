@@ -30,9 +30,8 @@ CPUID leaf 7 subleaf 1 EAX bit 4 is AVX-VNNI, which the host now
 reports and both x86 engines execute, so the emulated CPU's capability
 word 12 carries it and /proc/cpuinfo lists avx_vnni.
 
-Mirror the XSAVEOPT, VAES, VPCLMULQDQ, PREFETCHWT1, LAHF_LM, PREFETCHW
-and RDTSCP bits. Linux calls PREFETCHW 3dnowprefetch and has no flag
-name for PREFETCHWT1. The saved-state layout is unchanged.
+Mirror XSAVEOPT, PREFETCHWT1, LAHF_LM and PREFETCHW. Linux calls
+PREFETCHW 3dnowprefetch and has no flag name for PREFETCHWT1.
 
 Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
@@ -86,7 +85,7 @@ index e60afe7d2769b4eff2b235a90018a2a91076a75a..aebeb60d6df01013937cacf77c263fb8
  
  obj-$(CONFIG_BLK_DEV_INITRD) += initrd.o
 diff --git a/arch/um/kernel/um_arch.c b/arch/um/kernel/um_arch.c
-index a350b79721d49850c56f2e1f4868323504cf54c7..8302cc076f4137e1d458014f7db4695b347e7a12 100644
+index a350b79721d49850c56f2e1f4868323504cf54c7..82c828fc3de960c5e6490cd1b011693721b9d02d 100644
 --- a/arch/um/kernel/um_arch.c
 +++ b/arch/um/kernel/um_arch.c
 @@ -88,7 +88,7 @@ static const char * __maybe_unused uml_cpu_model_name(void)
@@ -149,10 +148,10 @@ index a350b79721d49850c56f2e1f4868323504cf54c7..8302cc076f4137e1d458014f7db4695b
 +	capability[UML_X86_CAPABILITY_7_1_EAX] = 0x00000010;
 +	capability[UML_X86_CAPABILITY_0D_1_EAX] = 0x00000001;
 +	/* Includes unnamed bit 0 (PREFETCHWT1). */
-+	capability[UML_X86_CAPABILITY_7_ECX] = 0x00400601;
++	capability[UML_X86_CAPABILITY_7_ECX] = 0x00400001;
 +	capability[UML_X86_CAPABILITY_7_EDX] = 0x00000010;
 +	capability[UML_X86_CAPABILITY_8000_0001_ECX] = 0x00000121;
-+	capability[UML_X86_CAPABILITY_8000_0001_EDX] = 0x28100800;
++	capability[UML_X86_CAPABILITY_8000_0001_EDX] = 0x20100800;
 +	/* CPUID leaf 1 EBX 0x00000800 reports the CLFLUSH line as eight
 +	 * eight-byte units, so the cache line this CPU describes is 64 bytes. */
 +	boot_cpu_data.cache_alignment = 64;
