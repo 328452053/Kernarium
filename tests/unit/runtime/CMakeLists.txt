@@ -266,6 +266,25 @@ uml_add_unit_test(
 set_tests_properties(runtime-thread-fence
     runtime-thread-fence-registry-overflow PROPERTIES RUN_SERIAL TRUE)
 
+add_executable(uml_runtime_kernel_thread_claim_tests kernel_thread_claim_tests.cpp)
+target_link_libraries(uml_runtime_kernel_thread_claim_tests PRIVATE
+    UML::RuntimeThreadFence)
+uml_add_unit_test(
+    NAME runtime-kernel-thread-claim-held-wait
+    COMMAND uml_runtime_kernel_thread_claim_tests held-wait
+    TIMEOUT 30)
+uml_add_unit_test(
+    NAME runtime-kernel-thread-claim-reclaimed-slot
+    COMMAND uml_runtime_kernel_thread_claim_tests reclaimed-slot
+    TIMEOUT 30)
+uml_add_unit_test(
+    NAME runtime-kernel-thread-claim-freeing-slot
+    COMMAND uml_runtime_kernel_thread_claim_tests freeing-slot
+    TIMEOUT 30)
+set_tests_properties(runtime-kernel-thread-claim-held-wait
+    runtime-kernel-thread-claim-reclaimed-slot
+    runtime-kernel-thread-claim-freeing-slot PROPERTIES RUN_SERIAL TRUE)
+
 # The session record's checkpoint thread is held by the fence, and keeps its
 # cadence.
 add_executable(uml_runtime_session_record_fence_tests
