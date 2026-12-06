@@ -606,6 +606,22 @@ def run_color_check(guest: Guest, private: pathlib.Path, ffmpeg: str, ffprobe: s
     check_recorded_color(ffmpeg, ffprobe, recording, reference)
 
 
+def check_color_crashes(guest: Guest, *, primary_failed: bool) -> None:
+    logs = [("emulator log", lambda: guest.log.read_text(errors="replace"))]
+    if guest.process.poll() is None:
+        logs.append(("Android crash log", lambda: guest.shell("logcat -d -b crash", timeout=30)))
+    for name, read in logs:
+        try:
+            contents = read()
+        except (Failure, subprocess.TimeoutExpired, OSError) as problem:
+            if not primary_failed:
+                raise
+            print(f"{name} unavailable: {problem}", file=sys.stderr)
+            continue
+        if SIGILL.search(contents):
+            raise Failure(f"guest illegal instruction in the {name}")
+
+
 # ---- Starting and stopping the guest.
 
 def start_guest(options: argparse.Namespace, adb: str, private: pathlib.Path, *,
@@ -714,11 +730,7 @@ def main() -> int:
             try:
                 run_color_check(guest, private, ffmpeg, ffprobe)
             finally:
-                if SIGILL.search(guest.log.read_text(errors="replace")):
-                    raise Failure("guest illegal instruction in the emulator log")
-                if guest.process.poll() is None:
-                    if SIGILL.search(guest.shell("logcat -d -b crash", timeout=30)):
-                        raise Failure("guest illegal instruction in the Android crash log")
+                check_color_crashes(guest, primary_failed=sys.exc_info()[0] is not None)
         else:
             run_checks(guest)
         print("PASS")

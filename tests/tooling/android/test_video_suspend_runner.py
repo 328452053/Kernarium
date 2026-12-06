@@ -385,6 +385,28 @@ class StartGuestTests(unittest.TestCase):
         self.assertTrue((self.directory / "instance").is_dir())
 
 
+class ScreenrecordCrashTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.guest = mock.Mock()
+        self.guest.process.poll.return_value = None
+        self.guest.log.read_text.return_value = ""
+
+    def test_an_unavailable_crash_log_preserves_the_recording_failure(self) -> None:
+        self.guest.shell.side_effect = subprocess.TimeoutExpired("logcat", 30)
+        with contextlib.redirect_stderr(io.StringIO()) as stderr:
+            with self.assertRaisesRegex(runner.Failure, "recording failed"):
+                try:
+                    raise runner.Failure("recording failed")
+                finally:
+                    runner.check_color_crashes(self.guest, primary_failed=True)
+        self.assertIn("Android crash log unavailable", stderr.getvalue())
+
+    def test_an_illegal_instruction_overrides_a_recording_failure(self) -> None:
+        self.guest.shell.return_value = "Fatal signal 4 (SIGILL)"
+        with self.assertRaisesRegex(runner.Failure, "guest illegal instruction"):
+            runner.check_color_crashes(self.guest, primary_failed=True)
+
+
 class SharedReaderTests(unittest.TestCase):
     def test_the_log_is_read_from_the_mark_and_a_missing_log_is_empty(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
