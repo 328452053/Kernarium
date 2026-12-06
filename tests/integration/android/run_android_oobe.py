@@ -39,6 +39,9 @@ a fresh instance, and checks the contract in android/lineage-24/README.md:
 Neither guest may have a wizard crash in its crash buffer: the helper's disable
 landing while the wizard binds kills the process with a NameNotFoundException.
 
+With --locale-speech-probe, boot an unsigned proof image and inspect all
+language and region rows through UiAutomation, including their LocaleSpans.
+
 The flow is the contract of release r18 and later: a release that still shows
 LineageOS's other pages, or the closing page, fails at the first page that is
 not in the list.
@@ -52,11 +55,13 @@ from __future__ import annotations
 __import__("sys").dont_write_bytecode = True
 
 import argparse
+import json
 import os
 import pathlib
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -69,6 +74,7 @@ LAUNCHER = REPOSITORY / "tools" / "boot_android.py"
 sys.path.insert(0, str(REPOSITORY / "tools"))
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
 import android_provision  # noqa: E402
+from android_instance import DATA_DISK, IDENTITY_FILE  # noqa: E402
 import slot_ports  # noqa: E402
 
 DEFAULT_ADB_PORT = 5576
@@ -102,6 +108,10 @@ DRAWER_ICON_ID = f"{LAUNCHER_PACKAGE}:id/icon"
 DRAWER_SEARCH_ID = f"{LAUNCHER_PACKAGE}:id/search_container_all_apps"
 LAUNCHER_LOAD_SECONDS = 60
 UI_DUMP = "/data/local/tmp/andarium-oobe-ui.xml"
+LOCALE_SPEECH_DEX = "/data/local/tmp/andarium-locale-speech.dex"
+LOCALE_SPEECH_RESULT = re.compile(
+    r"LOCALE (SPEECH|STRUCTURE) PASS: ([1-9]\d*) language rows, ([1-9]\d*) region rows in ([1-9]\d*) lists")
+LOCALE_SPEECH_UI = "en-US"
 BOUNDS = re.compile(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]")
 RESUMED = re.compile(r"ResumedActivity: ActivityRecord\{\S+ u\d+ (\S+) t\d+\}")
 # A wizard process that died of an uncaught exception is a `Process:` line of the crash buffer.
@@ -762,16 +772,40 @@ def launch(options: argparse.Namespace, scratch: pathlib.Path, name: str, adb: s
            extra: list[str]) -> tuple[subprocess.Popen, pathlib.Path]:
     serial_port = options.adb_port
     log_path = scratch / f"{name}-launcher.log"
-    command = [sys.executable, str(LAUNCHER), "--instance", str(scratch / f"{name}-instance"),
+    instance = scratch / f"{name}-instance"
+    command = [sys.executable, str(LAUNCHER), "--instance", str(instance),
                "--adb", adb, "--adb-port", str(serial_port), "--display", "offscreen",
                "--cpus", str(options.cpus), "--boot-timeout", str(options.boot_timeout), *extra]
-    for name in ("width", "height", "dpi"):
-        if getattr(options, name):
-            command += [f"--{name}", str(getattr(options, name))]
+    for axis in ("width", "height", "dpi"):
+        if getattr(options, axis):
+            command += [f"--{axis}", str(getattr(options, axis))]
     if options.release:
         command += ["--release", str(options.release)]
     if options.emulator:
         command += ["--emulator", str(options.emulator)]
+    if options.locale_speech_probe is not None:
+        # Unsigned proofs have their own manifest format. Boot directly with a
+        # new instance, leaving installed-release selection to the normal path.
+        release = options.release.resolve()
+        manifest = json.loads((release / "release-manifest.json").read_text())
+        if not isinstance(manifest, dict) or manifest.get("acceptance") != "unsigned-proof":
+            raise Failure("locale speech requires an unsigned proof image")
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                listener.bind(("127.0.0.1", serial_port))
+            except OSError as error:
+                raise Failure(f"ADB forwarding port {serial_port} is unavailable: {error}") from error
+        instance.mkdir()
+        emulator = options.emulator or REPOSITORY / ".build/presets/macos-android17/bin/uml-darwin-android17"
+        command = [str(emulator), f"--android-release={release}", f"--android-data-disk={instance / DATA_DISK}",
+                   f"--android-identity={instance / IDENTITY_FILE}", f"--net-forward=tcp:127.0.0.1:{serial_port}-5555",
+                   "--gpu", "--gpu-display=offscreen", "--audio-output=null", "--execution-engine=gadgets",
+                   f"ncpus={options.cpus}"]
+        for axis in ("width", "height", "dpi"):
+            value = getattr(options, axis)
+            if value:
+                command.append(f"--gpu-{axis}={value}")
     with open(log_path, "wb") as log:
         guest = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                                  env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
@@ -793,12 +827,89 @@ def run_guest(options: argparse.Namespace, scratch: pathlib.Path, name: str, adb
         raise
     finally:
         stop_launcher(guest)
+        if options.locale_speech_probe is not None:
+            # A proof launched the emulator directly. Never disconnect a port
+            # that belonged to an earlier listener and failed launch preflight.
+            try:
+                subprocess.run([adb, "disconnect", f"127.0.0.1:{options.adb_port}"], env=environment,
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               timeout=15, check=False)
+            except (subprocess.TimeoutExpired, OSError) as error:
+                print(f"locale speech adb disconnect: {error}", file=sys.stderr)
 
 
 def wizard_guest(device: Device, _log: pathlib.Path) -> None:
     before = check_unprovisioned(device)
     complete_wizard(device)
     check_provisioned(device, by_wizard=True, before=before)
+
+
+def check_locale_speech_records(output: str, *, structure_only: bool = False) -> None:
+    mode = "STRUCTURE" if structure_only else "SPEECH"
+    prefix = f"LOCALE {mode} ROW\t"
+    summaries: list[tuple[int, ...]] = []
+    languages: set[str] = set()
+    regions: set[tuple[str, str]] = set()
+    for line in output.splitlines():
+        summary = LOCALE_SPEECH_RESULT.fullmatch(line)
+        if summary and summary[1] == mode:
+            summaries.append(tuple(map(int, summary.groups()[1:])))
+        elif line.startswith(prefix):
+            fields = line.removeprefix(prefix).split("\t")
+            if len(fields) != (3 if structure_only else 6):
+                raise Failure(f"malformed locale speech record: {line!r}")
+            parent, tag, title = fields[:3]
+            if not (tag and title) or (not structure_only and (not fields[3] or fields[4] != LOCALE_SPEECH_UI)):
+                raise Failure(f"invalid locale speech record: {line!r}")
+            if parent:
+                if (parent, tag) in regions:
+                    raise Failure(f"duplicate locale speech region {tag} under {parent}")
+                regions.add((parent, tag))
+            else:
+                if tag in languages:
+                    raise Failure(f"duplicate locale speech language {tag}")
+                languages.add(tag)
+    parents = {parent for parent, _tag in regions}
+    if summaries != [(len(languages), len(regions), len(parents))] or not parents <= languages:
+        raise Failure("locale speech summary does not match the language, region and parent records")
+
+
+def check_locale_speech_ui(device: Device) -> None:
+    locale = device.shell("getprop persist.sys.locale") or device.shell("getprop ro.product.locale")
+    if locale != LOCALE_SPEECH_UI:
+        raise Failure(f"locale speech requires the {LOCALE_SPEECH_UI} interface, found {locale!r}")
+
+
+def locale_speech_guest(device: Device, probe: pathlib.Path, *, structure_only: bool = False) -> None:
+    check_unprovisioned(device)
+    _, x, y = wizard_action(WELCOME_ACTIVITY, ui_nodes(device))
+    device.shell(f"input tap {x} {y}")
+    wait_for("the wizard's language page", lambda: device.resumed() == LOCALE_ACTIVITY, 60)
+    check_locale_speech_ui(device)
+    try:
+        transfer = device.run("-s", device.serial, "push", str(probe), LOCALE_SPEECH_DEX, timeout=30)
+        if transfer.returncode:
+            raise Failure(f"could not push the locale speech probe: {transfer.stdout.strip()}")
+        # Newer ART refuses dynamically loaded code in a writable file.
+        device.shell(f"chmod 444 {LOCALE_SPEECH_DEX}")
+        command = f"CLASSPATH={LOCALE_SPEECH_DEX} app_process /system/bin LocaleSpeechProbe"
+        if structure_only:
+            command += " --structure-only"
+        result = device.run(
+            "-s", device.serial, "shell", command, timeout=900)
+        if result.returncode:
+            raise Failure(f"locale speech probe exited {result.returncode}: {result.stdout.strip()}")
+        check_locale_speech_records(result.stdout, structure_only=structure_only)
+        check_locale_speech_ui(device)
+        # Preserve the empty final field of a one-name row.
+        print(result.stdout.rstrip("\r\n"))
+    finally:
+        try:
+            cleanup = device.run("-s", device.serial, "shell", f"rm -f {LOCALE_SPEECH_DEX}", timeout=15)
+            if cleanup.returncode:
+                print(f"locale speech probe cleanup exited {cleanup.returncode}", file=sys.stderr)
+        except (subprocess.TimeoutExpired, OSError) as error:
+            print(f"locale speech probe cleanup: {error}", file=sys.stderr)
 
 
 def helper_guest(device: Device, log: pathlib.Path) -> None:
@@ -824,32 +935,52 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--height", type=int, help="guest display height in pixels (the launcher's default)")
     parser.add_argument("--dpi", type=int, help="guest display density: with the size it picks the launcher's grid")
     parser.add_argument("--boot-timeout", type=int, default=900)
-    parser.add_argument("--only", choices=("wizard", "helper"), help="run one of the two guests")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--only", choices=("wizard", "helper"), help="run one of the two guests")
+    modes.add_argument("--locale-speech-probe", type=pathlib.Path, metavar="DEX",
+                       help="check every locale row on a fresh unsigned proof image named by --release")
+    modes.add_argument("--locale-structure-probe", type=pathlib.Path, metavar="DEX",
+                       help="check locale traversal and counts on an installed Android release")
     return parser
 
 
 def main() -> int:
-    options = build_parser().parse_args()
+    parser = build_parser()
+    options = parser.parse_args()
+    if options.locale_speech_probe is not None:
+        if options.release is None or not options.locale_speech_probe.is_file():
+            parser.error("--locale-speech-probe requires an existing DEX file and --release")
+    if options.locale_structure_probe is not None and not options.locale_structure_probe.is_file():
+        parser.error("--locale-structure-probe requires an existing DEX file")
 
     adb = shutil.which(options.adb) or options.adb
     with tempfile.TemporaryDirectory(prefix="android-oobe-") as scratch_name:
         scratch = pathlib.Path(scratch_name)
         environment = dict(os.environ)
         try:
-            if options.only != "helper":
-                run_guest(options, scratch, "wizard", adb, environment, [], wizard_guest)
-            if options.only != "wizard":
-                run_guest(options, scratch, "helper", adb, environment, ["--provision"], helper_guest)
+            if options.locale_speech_probe is not None:
+                run_guest(options, scratch, "locale-speech", adb, environment, [],
+                          lambda device, _log: locale_speech_guest(device, options.locale_speech_probe))
+            elif options.locale_structure_probe is not None:
+                run_guest(options, scratch, "locale-structure", adb, environment, ["--audio-output=null"],
+                          lambda device, _log: locale_speech_guest(
+                              device, options.locale_structure_probe, structure_only=True))
+            else:
+                if options.only != "helper":
+                    run_guest(options, scratch, "wizard", adb, environment, [], wizard_guest)
+                if options.only != "wizard":
+                    run_guest(options, scratch, "helper", adb, environment, ["--provision"], helper_guest)
             print("PASS")
             return 0
-        except (Failure, subprocess.TimeoutExpired, OSError) as problem:
+        except (Failure, json.JSONDecodeError, subprocess.TimeoutExpired, OSError) as problem:
             print(f"FAIL: {problem}", file=sys.stderr)
             return 1
         finally:
-            # The shared server stays up; only this run's guest transport goes.
-            subprocess.run([adb, "disconnect", f"127.0.0.1:{options.adb_port}"], env=environment,
-                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                           timeout=30, check=False)
+            if options.locale_speech_probe is None:
+                # The shared server stays up; only this run's guest transport goes.
+                subprocess.run([adb, "disconnect", f"127.0.0.1:{options.adb_port}"], env=environment,
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               timeout=30, check=False)
 
 
 if __name__ == "__main__":

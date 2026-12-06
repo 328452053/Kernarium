@@ -16,6 +16,8 @@ __import__("sys").dont_write_bytecode = True
 import argparse
 import importlib.util
 from pathlib import Path
+import socket
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -1132,7 +1134,7 @@ class WaitBootedTests(unittest.TestCase):
         order: list[str] = []
         guest = mock.Mock()
         guest.poll.return_value = 0
-        options = mock.Mock(adb_port=5576, boot_timeout=100)
+        options = mock.Mock(adb_port=5576, boot_timeout=100, locale_speech_probe=None)
         with mock.patch.object(runner, "launch", return_value=(guest, Path("launcher.log"))), \
                 mock.patch.object(runner, "stop_launcher"), \
                 mock.patch.object(runner, "wait_booted", side_effect=lambda *args: order.append("sized and booted")):
@@ -1143,6 +1145,7 @@ class WaitBootedTests(unittest.TestCase):
 class LaunchCommandTests(unittest.TestCase):
     def command(self, **display) -> list[str]:
         options = argparse.Namespace(adb_port=5576, cpus=4, boot_timeout=100, release=None, emulator=None,
+                                     locale_speech_probe=None,
                                      **{"width": None, "height": None, "dpi": None, **display})
         with mock.patch.object(runner.subprocess, "Popen") as popen, tempfile.TemporaryDirectory() as scratch:
             runner.launch(options, Path(scratch), "wizard", "adb", [])
@@ -1156,6 +1159,140 @@ class LaunchCommandTests(unittest.TestCase):
         command = self.command(width=1179, height=2400, dpi=480)
         for name, value in (("--width", "1179"), ("--height", "2400"), ("--dpi", "480")):
             self.assertEqual(command[command.index(name) + 1], value)
+
+
+class LocaleSpeechTests(unittest.TestCase):
+    ROWS = (
+        "LOCALE SPEECH ROW\t\tzh-Hans\t简体中文\t简体中文\ten-US\tSimplified Chinese\n"
+        "LOCALE SPEECH ROW\t\ten-US\tEnglish (United States)\tEnglish (United States)\ten-US\t\n"
+        "LOCALE SPEECH ROW\tzh-Hans\tzh-Hans-CN\t中国\t中国\ten-US\tChina\n"
+    )
+    SUMMARY = "LOCALE SPEECH PASS: 2 language rows, 1 region rows in 1 lists"
+
+    def proof_options(self, scratch: Path, port: int) -> argparse.Namespace:
+        release = scratch / "proof"
+        release.mkdir()
+        (release / "release-manifest.json").write_text('{"acceptance":"unsigned-proof"}')
+        return runner.build_parser().parse_args([
+            "--release", str(release), "--emulator", "emulator",
+            "--locale-speech-probe", "probe.dex", "--adb-port", str(port),
+        ])
+
+    def test_locale_speech_boots_the_proof_directly_with_a_fresh_instance(self) -> None:
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            port = listener.getsockname()[1]
+        with tempfile.TemporaryDirectory() as directory:
+            scratch = Path(directory)
+            options = self.proof_options(scratch, port)
+            manifest = options.release / "release-manifest.json"
+            with mock.patch.object(runner.subprocess, "Popen") as popen:
+                manifest.write_text('{"acceptance":"accepted"}')
+                with self.assertRaisesRegex(runner.Failure, "unsigned proof"):
+                    runner.launch(options, scratch, "locale-speech", "adb", [])
+                popen.assert_not_called()
+                manifest.write_text('{"acceptance":"unsigned-proof"}')
+                runner.launch(options, scratch, "locale-speech", "adb", [])
+            instance = scratch / "locale-speech-instance"
+            self.assertTrue(instance.is_dir())
+            command = popen.call_args.args[0]
+            self.assertEqual(command[0], "emulator")
+            self.assertIn(f"--android-data-disk={instance / runner.DATA_DISK}", command)
+            self.assertIn(f"--net-forward=tcp:127.0.0.1:{port}-5555", command)
+            self.assertIn("--audio-output=null", command)
+
+    def test_occupied_proof_port_prevents_emulator_launch_and_adb_access(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, socket.socket() as listener:
+            scratch = Path(directory)
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            options = self.proof_options(scratch, listener.getsockname()[1])
+            with mock.patch.object(runner.subprocess, "Popen") as popen, \
+                    mock.patch.object(runner.subprocess, "run") as commands:
+                with self.assertRaisesRegex(runner.Failure, "ADB forwarding port .* unavailable"):
+                    runner.run_guest(options, scratch, "locale-speech", "adb", {}, [], mock.Mock())
+            popen.assert_not_called()
+            commands.assert_not_called()
+
+    def mock_probe_start(self) -> None:
+        self.enterContext(mock.patch.object(runner, "check_unprovisioned"))
+        self.enterContext(mock.patch.object(runner, "ui_nodes"))
+        self.enterContext(mock.patch.object(runner, "wizard_action", return_value=("tap", 1, 2)))
+        self.enterContext(mock.patch.object(runner, "wait_for"))
+        self.enterContext(mock.patch("builtins.print"))
+
+    def probe_device(self, result, cleanup=None):
+        device = mock.Mock(serial="127.0.0.1:5576")
+        device.shell.side_effect = lambda command: "en-US" if command == "getprop ro.product.locale" else ""
+        device.run.side_effect = [
+            subprocess.CompletedProcess([], 0, "pushed"), result,
+            cleanup if cleanup is not None else subprocess.CompletedProcess([], 0, ""),
+        ]
+        return device
+
+    def test_probe_requires_row_records_and_a_successful_exit(self) -> None:
+        self.mock_probe_start()
+        success = self.ROWS + self.SUMMARY
+        device = self.probe_device(subprocess.CompletedProcess([], 0, success))
+        runner.locale_speech_guest(device, Path("probe.dex"))
+        device.run.assert_called_with(
+            "-s", device.serial, "shell", f"rm -f {runner.LOCALE_SPEECH_DEX}", timeout=15)
+        self.assertEqual(device.shell.call_args_list.count(mock.call("getprop ro.product.locale")), 2)
+        cases = (
+            (1, success, "locale speech probe exited"),
+            (0, self.SUMMARY, "summary does not match"),
+            (0, "PASS", "summary does not match"),
+            (0, success.replace("2 language", "0 language"), "summary does not match"),
+            (0, success.replace("1 lists", "2 lists"), "summary does not match"),
+            (0, success.replace("zh-Hans\tzh-Hans-CN", "zh-Hant\tzh-Hans-CN"), "summary does not match"),
+            (0, self.ROWS + self.ROWS + self.SUMMARY, "duplicate locale speech language"),
+            (0, success.replace("en-US\tChina", "ja-JP\tChina"), "invalid locale speech record"),
+        )
+        for code, output, message in cases:
+            with self.subTest(code=code, output=output):
+                device = self.probe_device(subprocess.CompletedProcess([], code, output))
+                with self.assertRaisesRegex(runner.Failure, message):
+                    runner.locale_speech_guest(device, Path("probe.dex"))
+
+    def test_probe_checks_interface_locale_after_probe(self) -> None:
+        self.mock_probe_start()
+        device = self.probe_device(subprocess.CompletedProcess([], 0, self.ROWS + self.SUMMARY))
+
+        def shell(command):
+            if command == "getprop persist.sys.locale":
+                return "ja-JP" if device.run.call_count == 2 else "en-US"
+            return ""
+
+        device.shell.side_effect = shell
+        with self.assertRaisesRegex(runner.Failure, "requires the en-US interface, found 'ja-JP'"):
+            runner.locale_speech_guest(device, Path("probe.dex"))
+
+    def test_structure_only_requires_its_own_matching_row_records(self) -> None:
+        self.mock_probe_start()
+        rows = (
+            "LOCALE STRUCTURE ROW\t\tzh-Hans\t简体中文\n"
+            "LOCALE STRUCTURE ROW\tzh-Hans\tzh-Hans-CN\t中国\n"
+        )
+        summary = "LOCALE STRUCTURE PASS: 1 language rows, 1 region rows in 1 lists"
+        device = self.probe_device(subprocess.CompletedProcess([], 0, rows + summary))
+        runner.locale_speech_guest(device, Path("probe.dex"), structure_only=True)
+        self.assertTrue(device.run.call_args_list[1].args[-1].endswith("LocaleSpeechProbe --structure-only"))
+        with self.assertRaisesRegex(runner.Failure, "summary does not match"):
+            runner.check_locale_speech_records(summary, structure_only=True)
+        with self.assertRaisesRegex(runner.Failure, "summary does not match"):
+            runner.check_locale_speech_records(rows + summary)
+
+    def test_cleanup_preserves_timeout_and_lost_adb_failures(self) -> None:
+        self.mock_probe_start()
+        failure = subprocess.TimeoutExpired("app_process", 900)
+        device = self.probe_device(failure, subprocess.TimeoutExpired("rm", 15))
+        with self.assertRaises(subprocess.TimeoutExpired) as raised:
+            runner.locale_speech_guest(device, Path("probe.dex"))
+        self.assertIs(raised.exception, failure)
+
+        device = self.probe_device(subprocess.CompletedProcess([], 1, "device offline"), OSError("adb gone"))
+        with self.assertRaisesRegex(runner.Failure, "locale speech probe exited 1: device offline"):
+            runner.locale_speech_guest(device, Path("probe.dex"))
 
 
 if __name__ == "__main__":
