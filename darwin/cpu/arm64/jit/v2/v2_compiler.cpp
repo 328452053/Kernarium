@@ -27,7 +27,7 @@ namespace detail = ::uml::cpu::arm64::detail;
 using ::uml::cpu::ArmFeature;
 
 /* Whether the host implements `feature`: the words it adds are lowered as the
- * host's own where it does, and are the legacy backend's where it does not. */
+ * host's own where it does. */
 [[nodiscard]] bool host_has(ArmFeature feature) noexcept
 {
 	return ::uml::cpu::host_capabilities().has(feature);
@@ -302,7 +302,7 @@ struct Decoded final {
 	}
 	/* CRC32{B,H,W,X} and CRC32C{B,H,W,X}: the host's own word, where the host
 	 * has the extension. The X forms are the ones with sf set, and the
-	 * others with it are reserved, which the legacy backend reports. */
+	 * others with it are reserved. */
 	if ((word & 0x7fe0'e000U) == 0x1ac0'4000U) {
 		if (!::uml::cpu::host_capabilities().crc32 ||
 		    wide(word) != (((word >> 10) & 3U) == 3U))
@@ -311,9 +311,8 @@ struct Decoded final {
 	}
 	/* FEAT_FlagM and FlagM2: CFINV, RMIF, SETF8 and SETF16, and AXFLAG and
 	 * XAFLAG. A unit holds the guest's NZCV in the host's, so the host's own
-	 * word is the guest's, with the register of RMIF and SETF substituted; a
-	 * host without the feature hands the word to the legacy backend, which
-	 * reports it (emit_flag_manipulation). */
+	 * word is the guest's, with the register of RMIF and SETF substituted.
+	 * The virtual CPU requires the corresponding host feature. */
 	if (word == 0xd500'401fU)
 		return host_has(ArmFeature::flag_m) ? data_processing({})
 						    : std::nullopt;
@@ -369,24 +368,22 @@ struct Decoded final {
 	/* HINT #imm7: NOP, YIELD, WFE, WFI, SEV, SEVL, the pointer-authentication
 	 * and branch-target hints (PACIASP, AUTIASP, BTI) and every other
 	 * immediate. The guest profile has none of the extensions they belong
-	 * to, so each does nothing, as the legacy backend lowers them
-	 * (emit_primary_hint). */
+	 * to, so each does nothing. */
 	/* The extended hint space is also a NOP in the virtual CPU profile. */
 	if ((word & 0xffff'f01fU) == 0xd503'201fU ||
 	    (word & 0xffd8'f000U) == 0xd500'2000U)
 		return Decoded{Kind::hint, {}};
 	/* PRFM (literal, unsigned offset, register offset with a valid extend)
 	 * and PRFUM: prefetches never fault and write no register, so they do
-	 * nothing here, in the forms the legacy backend lowers the same way
-	 * (the pre- and post-index forms are not among them). The prefetch
+	 * nothing here. The prefetch
 	 * operation in Rt is any value. */
 	if ((word & 0xff00'0000U) == 0xd800'0000U ||
 	    (word & 0xffc0'0000U) == 0xf980'0000U ||
 	    (word & 0xffe0'0c00U) == 0xf880'0000U ||
 	    ((word & 0xffe0'0c00U) == 0xf8a0'0800U && (word & 0x4000U) != 0U))
 		return Decoded{Kind::hint, {}};
-	/* FEAT_MOPS: the main stage does nothing, as the legacy backend lowers
-	 * it; the prologue and the epilogue are the helper's. */
+	/* FEAT_MOPS: the main stage does nothing; the prologue and epilogue
+	 * use the helper. */
 	if (MopsStage stage; decode_mops_stage(word, stage))
 		return stage == MopsStage::main ? Decoded{Kind::hint, {}}
 						: Decoded{Kind::mops_end, {}};
@@ -717,9 +714,8 @@ void lower_streaming_memory(UnitBuilder &unit, std::uint32_t word,
 		unit.note_store(index);
 }
 
-/* A hint is a NOP, but for the four the legacy backend leaves to the host as
- * they are (YIELD, DGH, CSDB and CLRBHB), so the two backends run the same
- * host words for it. A prefetch (decode) is a NOP, whatever bits 11:5 of its
+/* Hints are NOPs except for YIELD, DGH, CSDB and CLRBHB, which run as
+ * host instructions. A prefetch (decode) is a NOP, whatever bits 11:5 of its
  * word are: only a word of the HINT space has an immediate. */
 void lower_hint(UnitBuilder &unit, std::uint32_t word) noexcept
 {

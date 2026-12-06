@@ -2,8 +2,7 @@
 /*
  * The FEAT_MOPS words v2 lowers: a prologue or an epilogue ends its unit in
  * the terminal exit, a fused triple can resume at its outgoing link, and the
- * main stage is no code. The same guest programs run by an executor with
- * the v2 backend and by one with the legacy backend must leave the same
+ * main stage is no code. The JIT and gadget engines must leave the same
  * registers, flags, memory, event, retired count and fault report; the rows
  * also state the unit shapes, which words v2 lowers, and that the three words
  * are never split by the length of a unit. The instruction corpus holds the
@@ -69,7 +68,7 @@ constexpr std::array<Family, 3> families{Family::copy_forward, Family::copy_gene
 }
 
 /* Three words are one call of the helper: the sequence retires the three, in
- * one unit that ends at the epilogue, and the result is the legacy backend's,
+ * one unit that ends at the epilogue, with the same result as gadgets
  * for each family, forward and backward, across the 64-byte blocks, a page
  * boundary and the sizes around them. */
 void a_sequence_is_one_helper_call_and_matches_the_legacy_backend()
@@ -91,13 +90,12 @@ void a_sequence_is_one_helper_call_and_matches_the_legacy_backend()
 				append_sequence(words, family);
 				words.push_back(svc);
 				const auto cpu = operation(family, destination, source, count);
-				const auto result = both(words, cpu, [](Machine &) {}, pages);
+				const auto result = compare_case(words, cpu, [](Machine &) {}, pages);
 				require(result.v2.event == Event::system_call &&
 					result.v2.executed == 4);
 				require_v2_ran(result.v2, 4);
 				/* The sequence and the SVC. */
-				require(result.v2.v2_counts.units == 2 &&
-					result.v2.v2_counts.zero_length == 0);
+				require(result.v2.v2_counts.units == 2);
 			}
 		}
 	}
@@ -144,7 +142,7 @@ void warmed_transfers_keep_every_register()
 			words.push_back(0x3900'001fU | (d << 5)); // STRB WZR
 		append_sequence(words, family, d, source, n);
 		words.push_back(svc);
-		const auto result = twice(words, initial, false);
+		const auto result = compare_twice(words, initial, false);
 		const auto event = cross && fault ? Event::memory_fault : Event::system_call;
 		for (const auto *run : {&result.v2_cold, &result.v2_warm}) {
 			const bool admitted = !cross && (!cold || run == &result.v2_warm);
@@ -183,7 +181,7 @@ void a_page_aligned_warm_copy_resumes()
 	std::vector<std::uint32_t> words{0x3940'003fU, 0x3900'001fU}; // warm x1 and x0
 	append_sequence(words, family);
 	words.push_back(svc);
-	const auto result = both(words, operation(family, destination, source, page),
+	const auto result = compare_case(words, operation(family, destination, source, page),
 		[](Machine &machine) {
 			std::array<std::byte, page> different;
 			different.fill(std::byte{0xa5});
@@ -204,7 +202,7 @@ void a_copy_crossing_by_one_byte_declines()
 	words.push_back(svc);
 	for (const auto offset : {4088U, 4089U}) {
 		const auto destination = data_base + page + offset;
-		const auto result = both(words, operation(family, destination, source, 8),
+		const auto result = compare_case(words, operation(family, destination, source, 8),
 					 [](Machine &) {}, 3);
 		const bool fits = offset == 4088;
 		require(result.v2.event == Event::system_call && result.v2.executed == 6);
@@ -220,7 +218,7 @@ void a_zero_count_resumes_without_probing()
 	std::vector<std::uint32_t> words;
 	append_sequence(words, family);
 	words.push_back(svc);
-	const auto result = both(words, operation(family, unmapped, unmapped + page, 0));
+	const auto result = compare_case(words, operation(family, unmapped, unmapped + page, 0));
 	require(result.v2.event == Event::system_call && result.v2.executed == 4);
 	require(result.v2.v2_counts.mops_resumed == 1 &&
 		result.v2.v2_counts.terminals == 0);
@@ -244,7 +242,7 @@ void a_fault_in_the_epilogue_restarts_at_the_epilogue()
 		words.push_back(svc);
 		/* The destination runs off the two mapped pages. */
 		const auto cpu = operation(family, destination, source, total);
-		const auto fault = both(words, cpu);
+		const auto fault = compare_case(words, cpu);
 		require(fault.v2.event == Event::memory_fault);
 		require(fault.v2.executed == 2);
 		require(fault.v2.cpu.pc == code_base + 8);
@@ -264,7 +262,7 @@ void a_fault_in_the_epilogue_restarts_at_the_epilogue()
 		auto kept = fault.v2.data;
 		const auto taken_byte = destination + done - 1U - data_base;
 		kept[taken_byte] ^= std::byte{0xff};
-		const auto restart = both(words, again, [&](Machine &machine) {
+		const auto restart = compare_case(words, again, [&](Machine &machine) {
 			machine.put_data(0, kept);
 		}, 3);
 		require(restart.v2.event == Event::system_call);
@@ -294,7 +292,7 @@ void mops_rechecks_permissions_and_address_space()
 	};
 	Machine first{next_generation++, words};
 	Machine second{next_generation++, words};
-	auto executor = make_executor(JitBackend::v2);
+	auto executor = make_executor();
 	const auto initial = operation(Family::copy_general, destination, source, 16);
 	auto cpu = initial;
 	require(run(executor, first, cpu).event == Event::system_call);
@@ -335,7 +333,7 @@ void a_resumed_triple_uses_trained_direct_and_indirect_links()
 	words.push_back(svc);
 	auto initial = operation(Family::copy_general, unmapped, unmapped, 0);
 	initial.registers[3] = code_base + 16;
-	const auto pair = twice(words, initial);
+	const auto pair = compare_twice(words, initial);
 	for (const auto *run : {&pair.v2_cold, &pair.v2_warm}) {
 		require(run->event == Event::system_call && run->executed == words.size());
 		require(run->v2_counts.mops_resumed == 1 && run->v2_counts.terminals == 0);
@@ -350,7 +348,7 @@ void a_builder_relower_retires_the_prefix_and_the_mops_triple()
 	append_sequence(words, Family::set);
 	words.push_back(svc);
 	const auto initial = operation(Family::set, data_base, unmapped, 0);
-	const auto pair = both(words, initial, [](Machine &) {}, data_pages, 0, 20, true,
+	const auto pair = compare_case(words, initial, [](Machine &) {}, data_pages, 0, 20, true,
 			       {.v2_builder_words = 32});
 	require(pair.v2.event == Event::system_call && pair.v2.executed == words.size());
 	require(pair.v2.v2_counts.prefix_relowers > 0U);
@@ -375,7 +373,7 @@ void a_stage_entered_alone_matches_the_gadget_reference()
 			 * stage is no code and the program runs to its SVC; the
 			 * epilogue, with the flags and count of no prologue, is the
 			 * architecture's illegal instruction. */
-			require(result.v2_counts.units != 0 && result.v2_counts.refused == 0);
+			require(result.v2_counts.units != 0);
 			if (stage == 1U) {
 				require(result.event == Event::system_call);
 				require_v2_ran(result, 3);
@@ -413,8 +411,7 @@ void a_prologue_without_its_sequence_is_a_unit_of_its_own()
 			require(v2::mops_sequence_length(words) == 1);
 			require(v2::unit_length(words) == 1);
 			const auto result =
-				both(words, operation(family, data_base + 0x1100, data_base + 0x100, 0x40),
-				     [](Machine &) {}, data_pages, 0, 1);
+				compare_prefix(words, operation(family, data_base + 0x1100, data_base + 0x100, 0x40), 1);
 			require(result.v2.event == Event::continued && result.v2.executed == 1);
 			require(result.v2.cpu.pc == code_base + 4);
 		}
@@ -440,7 +437,7 @@ void the_main_stage_is_no_code_in_its_unit()
 		require(v2::lowers(stage_word(family, 1)) &&
 			!v2::ends_unit(stage_word(family, 1)));
 		require(v2::unit_length(words) == words.size());
-		const auto result = both(words, initial_state());
+		const auto result = compare_case(words, initial_state());
 		require(result.v2.executed == words.size());
 		require_v2_ran(result.v2, words.size());
 		require(result.v2.v2_counts.units == 1 && result.v2.cpu.registers[5] == 1U);
@@ -461,15 +458,14 @@ void a_unit_with_a_store_and_a_sequence_is_tracked_while_a_reservation_is_held()
 	cpu.registers[6] = data_base + 0x20;
 	arm64::CpuState holder{};
 	require(arm64::begin_jit_reservation(holder));
-	const auto tracked = both(words, cpu, [](Machine &) {}, data_pages, 0, 1);
+	const auto tracked = compare_prefix(words, cpu, 5);
 	arm64::end_jit_reservation(holder);
 	require(tracked.v2.event == Event::continued && tracked.v2.executed == 5);
 	require(tracked.v2.v2_counts.units == 2 &&
-		tracked.v2.v2_counts.tracked_units == 1 &&
-		tracked.v2.v2_counts.tracked == 0);
+		tracked.v2.v2_counts.tracked_units == 1);
 	require(tracked.v2.v2_counts.mops_resumed == 0 &&
 		tracked.v2.v2_counts.terminals == 1);
-	const auto direct = both(words, cpu, [](Machine &) {}, data_pages, 0, 1);
+	const auto direct = compare_prefix(words, cpu, 5);
 	require(direct.v2.v2_counts.tracked_units == 0 && direct.v2.v2_counts.dispatches == 1);
 	require(direct.v2.data == tracked.v2.data);
 }
@@ -480,8 +476,7 @@ void a_unit_with_a_store_and_a_sequence_is_tracked_while_a_reservation_is_held()
 					      std::uint64_t source, std::uint64_t count)
 {
 	const std::vector<std::uint32_t> words{stage_word(family, 0), svc};
-	const auto result = both(words, operation(family, destination, source, count),
-				 [](Machine &) {}, data_pages, 0, 1);
+	const auto result = compare_prefix(words, operation(family, destination, source, count), 1);
 	require(result.v2.event == Event::continued && result.v2.executed == 1);
 	auto cpu = result.v2.cpu;
 	cpu.pc = code_base;
@@ -492,11 +487,11 @@ constexpr std::uint64_t lone_destination = data_base + 0x1100;
 constexpr std::uint64_t lone_source = data_base + 0x100;
 constexpr std::uint64_t lone_count = 0x40;
 
-/* An epilogue the helper runs alone is no direct store of its unit, as in the
- * legacy backend: the helper invalidates the reservation granules it writes,
+/* The helper publishes stores for a standalone epilogue and invalidates
+ * the reservation granules it writes,
  * so a unit with such an epilogue needs no tracked variant while a reservation
  * is held. The epilogue has the state a prologue left it, so it does transfer:
- * it ends in the event the legacy backend's does and the bytes are in memory. */
+ * the event and copied bytes are checked against the gadget result. */
 void a_lone_epilogue_is_no_direct_store_of_its_unit()
 {
 	for (const auto family : families) {
@@ -511,11 +506,11 @@ void a_lone_epilogue_is_no_direct_store_of_its_unit()
 		const auto cpu = after_prologue(family, lone_destination, lone_source, lone_count);
 		arm64::CpuState holder{};
 		require(arm64::begin_jit_reservation(holder));
-		const auto held = both(words, cpu, [](Machine &) {}, data_pages, 0, 1);
+		const auto held = compare_prefix(words, cpu, 2);
 		arm64::end_jit_reservation(holder);
 		require(held.v2.event == Event::continued && held.v2.executed == 2);
 		require_v2_ran(held.v2, 2);
-		require(held.v2.v2_counts.tracked == 0 && held.v2.v2_counts.units == 1);
+		require( held.v2.v2_counts.units == 1);
 		require(held.v2.cpu.registers[2] == 0);
 		require(held.v2.data == after_transfer(family, data_pages, lone_destination,
 						       lone_source, lone_count));
@@ -534,59 +529,57 @@ void a_lone_epilogue_ends_the_reservation_of_the_granules_it_writes()
 	constexpr auto stxrb = [](unsigned status, unsigned base, unsigned rt) noexcept {
 		return 0x0800'7c00U | (status << 16U) | (base << 5U) | rt;
 	};
-	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
-		for (const auto family : families) {
-			for (const bool inside : {true, false}) {
-				const std::vector<std::uint32_t> words{
-					ldxrb(1, 5),     // the holder, at code_base
-					svc,
-					stxrb(6, 1, 4),  // code_base + 8
-					svc,
-					0x9100'0508U,    // the writer, at code_base + 16
-					stage_word(family, 2),
-					svc,
-				};
-				/* The state the epilogue finds is made before the two
-				 * executors exist: the cache admits two at once. */
-				auto writer =
-					after_prologue(family, lone_destination, lone_source, lone_count);
-				writer.pc = code_base + 16;
-				Machine machine{next_generation++, words};
-				auto holder_executor = make_executor(backend);
-				auto writer_executor = make_executor(backend);
-				StaticGuestMemory memory;
-				const std::uint64_t address =
-					inside ? lone_destination + 0x20 : lone_destination + 0x500;
-				arm64::CpuState holder{};
-				holder.pc = code_base;
-				holder.registers[1] = address;
-				holder.registers[4] = 0xc7;
-				std::size_t executed = 0;
-				require(holder_executor.begin_execution(machine.generation(), holder.pc));
-				require(holder_executor.run_block(holder, memory, machine.generation(),
-								   executed) == Event::continued);
-				/* The reservation is held. */
-				require(holder.exclusive_size == 1);
-				require(writer_executor.begin_execution(machine.generation(), writer.pc));
-				Event event = Event::continued;
-				for (unsigned block = 0; block < 4 && event == Event::continued; ++block)
-					event = writer_executor.run_block(writer, memory,
-									  machine.generation(), executed);
-				writer_executor.end_execution();
-				require(event == Event::system_call);
-				require(writer.registers[2] == 0);
-				holder.pc = code_base + 8;
-				require(holder_executor.run_block(holder, memory, machine.generation(),
-								   executed) == Event::continued);
-				holder_executor.end_execution();
-				/* The store-exclusive fails exactly where the epilogue wrote. */
-				require(holder.registers[6] == (inside ? 1U : 0U));
-				auto expected = after_transfer(family, data_pages, lone_destination,
-							       lone_source, lone_count);
-				if (!inside)
-					expected[address - data_base] = std::byte{0xc7};
-				require(machine.data() == expected);
-			}
+	for (const auto family : families) {
+		for (const bool inside : {true, false}) {
+			const std::vector<std::uint32_t> words{
+				ldxrb(1, 5),     // the holder, at code_base
+				svc,
+				stxrb(6, 1, 4),  // code_base + 8
+				svc,
+				0x9100'0508U,    // the writer, at code_base + 16
+				stage_word(family, 2),
+				svc,
+			};
+			/* The state the epilogue finds is made before the two
+			 * executors exist: the cache admits two at once. */
+			auto writer =
+				after_prologue(family, lone_destination, lone_source, lone_count);
+			writer.pc = code_base + 16;
+			Machine machine{next_generation++, words};
+			auto holder_executor = make_executor();
+			auto writer_executor = make_executor();
+			StaticGuestMemory memory;
+			const std::uint64_t address =
+				inside ? lone_destination + 0x20 : lone_destination + 0x500;
+			arm64::CpuState holder{};
+			holder.pc = code_base;
+			holder.registers[1] = address;
+			holder.registers[4] = 0xc7;
+			std::size_t executed = 0;
+			require(holder_executor.begin_execution(machine.generation(), holder.pc));
+			require(holder_executor.run_block(holder, memory, machine.generation(),
+							   executed) == Event::continued);
+			/* The reservation is held. */
+			require(holder.exclusive_size == 1);
+			require(writer_executor.begin_execution(machine.generation(), writer.pc));
+			Event event = Event::continued;
+			for (unsigned block = 0; block < 4 && event == Event::continued; ++block)
+				event = writer_executor.run_block(writer, memory,
+								  machine.generation(), executed);
+			writer_executor.end_execution();
+			require(event == Event::system_call);
+			require(writer.registers[2] == 0);
+			holder.pc = code_base + 8;
+			require(holder_executor.run_block(holder, memory, machine.generation(),
+							   executed) == Event::continued);
+			holder_executor.end_execution();
+			/* The store-exclusive fails exactly where the epilogue wrote. */
+			require(holder.registers[6] == (inside ? 1U : 0U));
+			auto expected = after_transfer(family, data_pages, lone_destination,
+						       lone_source, lone_count);
+			if (!inside)
+				expected[address - data_base] = std::byte{0xc7};
+			require(machine.data() == expected);
 		}
 	}
 }
@@ -603,7 +596,7 @@ void a_sequence_in_the_middle_of_a_unit_resumes_after_it()
 			words.push_back(0x9100'0529U);  // add x9, x9, #1: the next unit's
 			words.push_back(svc);
 			Machine machine{next_generation++, words};
-			auto executor = make_executor(JitBackend::v2);
+			auto executor = make_executor();
 			auto cpu = operation(family, data_base + 0x1100, data_base + 0x100, 0x40);
 			cpu.registers[8] = 0;
 			cpu.registers[9] = 0;
@@ -629,12 +622,11 @@ void the_length_of_a_unit_never_splits_a_sequence()
 		/* 61 words and the three are the 64 of a full unit. */
 		require(length == (before <= 61U ? before + 3U : before));
 		auto cpu = operation(Family::set, data_base + 0x1100, 0, 0x100);
-		const auto result = both(words, cpu, [](Machine &) {}, data_pages, 0, 8);
+		const auto result = compare_case(words, cpu, [](Machine &) {}, data_pages, 0, 8);
 		require(result.v2.event == Event::system_call);
 		require(result.v2.executed == before + 4U);
 		require(result.v2.cpu.registers[0] == data_base + 0x1100 + 0x100 + before);
 		/* The sequence ran as one call: its words were in one unit. */
-		require(result.v2.v2_counts.zero_length == 0);
 	}
 }
 
@@ -688,8 +680,7 @@ void tagged_addresses_match_the_gadget_reference()
 			require(result.data == expected, "tagged MOPS changed the wrong data bytes");
 			/* The sequence ran in v2's unit, whatever it did with the
 			 * address: a fault retires two of its three words. */
-			require(result.v2_counts.units != 0 &&
-				result.v2_counts.refused == 0);
+			require(result.v2_counts.units != 0);
 			require(result.v2_counts.guest_instructions ==
 				(result.event == Event::system_call ? result.executed
 								      : result.executed + 1U));
@@ -701,8 +692,8 @@ void tagged_addresses_match_the_gadget_reference()
  * the stages, the families and the register fields that make a word reserved
  * (the destination, count or source naming one another or SP, the SETG forms
  * and the unallocated sizes), is lowered exactly when the shared decoder calls
- * it valid, and the legacy backend translates those. */
-void the_mops_lowering_decision_is_the_shared_decoders_and_the_legacy_backends()
+ * it valid. */
+void mops_lowering_agrees_with_the_shared_decoder()
 {
 	std::size_t lowered = 0;
 	for (const auto base : {0x1900'0400U, 0x1d00'0400U, 0x19c0'0400U}) {
@@ -720,12 +711,7 @@ void the_mops_lowering_decision_is_the_shared_decoders_and_the_legacy_backends()
 								std::fprintf(stderr, "decision differs at %08x\n", word);
 							require(v2::lowers(word) == valid);
 							lowered += valid;
-							if (!valid)
-								continue;
-							/* The legacy backend translates the valid word, in a
-							 * block or at its end. */
-							require(legacy_translation(word).translated ||
-								legacy_translates_alone(word));
+
 						}
 					}
 				}
@@ -807,7 +793,7 @@ int main(int argc, char **argv)
 	ROW(the_length_of_a_unit_never_splits_a_sequence);
 	ROW(a_loop_of_sequences_retires_exactly);
 	ROW(tagged_addresses_match_the_gadget_reference);
-	ROW(the_mops_lowering_decision_is_the_shared_decoders_and_the_legacy_backends);
+	ROW(mops_lowering_agrees_with_the_shared_decoder);
 	ROW(mops_decode_is_the_same_in_all_svcr_modes);
 	if (rows_run == 0) {
 		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);

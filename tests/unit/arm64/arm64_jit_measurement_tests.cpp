@@ -66,7 +66,6 @@ void count_sigusr1(int, siginfo_t *, void *) { ++sigusr1_handled; }
 struct Seen final {
 	unsigned live{};
 	unsigned created{};
-	unsigned v2_created{};
 };
 
 [[nodiscard]] Seen seen()
@@ -75,18 +74,16 @@ struct Seen final {
 	const auto text = line();
 	const auto at = text.find(" live=");
 	require(at != std::string::npos &&
-		std::sscanf(text.c_str() + at, " live=%u created=%u v2_created=%u",
-			    &result.live, &result.created, &result.v2_created) == 3,
+		std::sscanf(text.c_str() + at, " live=%u created=%u",
+			    &result.live, &result.created) == 2,
 		"the line's header could not be read");
 	return result;
 }
 
-[[nodiscard]] std::string header(const char *tag, unsigned live, unsigned created,
-				 unsigned v2_created)
+[[nodiscard]] std::string header(const char *tag, unsigned live, unsigned created)
 {
 	return std::string{"JITMEAS "} + tag + " wall=1234 up_ns=0 live=" +
-	       std::to_string(live) + " created=" + std::to_string(created) +
-	       " v2_created=" + std::to_string(v2_created) + " ";
+	       std::to_string(live) + " created=" + std::to_string(created) + " ";
 }
 
 void the_line_sums_live_and_retired_executors()
@@ -101,25 +98,22 @@ void the_line_sums_live_and_retired_executors()
 	first.a32_end_system_call = 2;
 	first.a64_mode[2] = {.entries = 3, .steps = 2};
 	second.retired_v2 = 7;
-	second.retired_legacy = 11;
 	second.a32_retired = 17;
 	second.a32_end_fault = 1;
-	second.a64_mode[2] = {.entries = 4, .legacy = 11, .insert_refused = 1};
+	second.a64_mode[2] = {.entries = 4, .insert_refused = 1};
 	second.a64_mode[0] = {.entries = 1, .traps = 1};
-	arm64::register_jit_measurement(&first, true);
-	arm64::register_jit_measurement(&second, false);
+	arm64::register_jit_measurement(&first);
+	arm64::register_jit_measurement(&second);
 	auto text = line();
-	require(has(text, header("test", base.live + 2, base.created + 2,
-				 base.v2_created + 1).c_str()),
+	require(has(text, header("test", base.live + 2, base.created + 2).c_str()),
 		"the line's header");
 	require(has(text, " retired_v2=12 "), "the retired counts are summed");
-	require(has(text, " retired_legacy=11 "), "one executor's counter");
 	require(has(text, " v2_dispatches=2 "), "the other executor's counter");
 	require(has(text, " a32_retired=30 ") &&
 		has(text, " a32_end_system_call=2 ") && has(text, " a32_end_fault=1 "),
 		"mixed executor AArch32 retirement and exits are not reported separately");
 	require(has(text, " arena_resets=1 "), "a reset count");
-	require(has(text, " mode2_entries=7 mode2_legacy=11 mode2_insert_refused=1 mode2_steps=2 "),
+	require(has(text, " mode2_entries=7 mode2_insert_refused=1 mode2_steps=2 "),
 		"the ZA-only measurements");
 	require(has(text, " mode0_traps=1 "), "the trapped FP path");
 	/* An executor that has gone keeps its counts in the sum, and counts
@@ -129,15 +123,14 @@ void the_line_sums_live_and_retired_executors()
 	first.a32_retired = 1000;
 	text = line();
 	require(has(text, (" live=" + std::to_string(base.live + 1) + " created=" +
-			   std::to_string(base.created + 2) + " v2_created=" +
-			   std::to_string(base.v2_created + 1) + " ").c_str()),
+			   std::to_string(base.created + 2) + " ").c_str()),
 		"the live executors after one has gone");
 	require(has(text, " retired_v2=12 "),
 		"the gone executor's counts are kept and no more are added");
 	require(has(text, " a32_retired=30 ") &&
 		has(text, " a32_end_system_call=2 ") && has(text, " a32_end_fault=1 "),
 		"retiring a v2 executor lost its AArch32 measurement");
-	require(has(text, " compile_ns_v2=0 compile_ns_legacy=0"),
+	require(has(text, " compile_ns_v2=0"),
 		"the compile times close the line");
 	arm64::unregister_jit_measurement(&second);
 	text = line("final");
@@ -145,7 +138,6 @@ void the_line_sums_live_and_retired_executors()
 		has(text, (" live=" + std::to_string(base.live) + " created=" +
 			   std::to_string(base.created + 2) + " ").c_str()),
 		"the tag and the empty registry");
-	require(has(text, " retired_legacy=11 "), "both executors' counts");
 	require(has(text, " mode2_entries=7 "), "the retired ZA-only measurements");
 }
 
@@ -201,7 +193,7 @@ void a_handed_over_word_is_counted_by_its_class()
 			counters.v2_decline_mops == 4 && counters.v2_decline_nzcv == 2 &&
 			counters.v2_decline_dc_clean == 3 && counters.v2_decline_other == 3,
 		"each class counts its own words");
-	require(counters.legacy_dispatches == 0,
+	require(counters.v2_dispatches == 0,
 		"a decline is not a dispatch");
 }
 
@@ -261,7 +253,7 @@ void remember_every_signal_action()
 void the_reporter_takes_no_signal()
 {
 	arm64::JitMeasurement counters{};
-	arm64::register_jit_measurement(&counters, true);
+	arm64::register_jit_measurement(&counters);
 	for (int number = 1; number < NSIG; ++number) {
 		const auto &before = actions_before[static_cast<std::size_t>(number)];
 		struct sigaction now {};
@@ -537,7 +529,7 @@ void a_window_left_open_is_torn()
 	require(counters.read(sample) && sample.a32_requests == 1,
 		"the closed window reads");
 	/* The reporter's line says how many of its snapshots were not whole. */
-	arm64::register_jit_measurement(&counters, false);
+	arm64::register_jit_measurement(&counters);
 	const auto open_again = counters.sequence.open();
 	const auto torn_text = line("torn");
 	counters.sequence.close(open_again);
@@ -574,8 +566,8 @@ void a_torn_executor_adds_nothing_to_the_sum()
 		publish_one_a32_request(first);
 	for (unsigned index = 0; index < 11; ++index)
 		publish_one_a32_request(second);
-	arm64::register_jit_measurement(&first, false);
-	arm64::register_jit_measurement(&second, false);
+	arm64::register_jit_measurement(&first);
+	arm64::register_jit_measurement(&second);
 	const auto whole = timing_text();
 	require(timing_value(whole, "torn") == 0 &&
 			timing_value(whole, "a32_requests") == before + 18,
@@ -861,8 +853,8 @@ void a_snapshot_is_taken_in_every_run_and_leaves_the_signal_as_it_was()
 			for (int run = 0; run < 2; ++run) {
 				arm64::JitMeasurement first{};
 				arm64::JitMeasurement second{};
-				arm64::register_jit_measurement(&first, true);
-				arm64::register_jit_measurement(&second, true);
+				arm64::register_jit_measurement(&first);
+				arm64::register_jit_measurement(&second);
 				require(::kill(::getpid(), SIGINFO) == 0, "kill");
 				require(wait_for_lines(capture, "JITMEAS snap ",
 						       static_cast<std::size_t>(run + 1)),

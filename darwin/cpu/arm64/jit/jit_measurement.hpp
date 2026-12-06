@@ -162,11 +162,9 @@ namespace uml::cpu::arm64 {
 /* Every scalar counter of one executor. */
 #define UML_JIT_MEASUREMENT_FIELDS(X)                                          \
   /* Guest instructions retired, by the path that retired them: the run of a  \
-   * v2 unit, the run of anything else the executor ran (a legacy block, its  \
-   * tracked variant, one instruction), the series of ahead-of-time entries   \
+   * v2 unit, the series of ahead-of-time entries                             \
    * (the JIT steps it resolves included), those steps alone, and every run. */ \
   X(retired_v2)                                                                \
-  X(retired_legacy)                                                            \
   X(retired_aot_series)                                                        \
   X(retired_aot_steps)                                                         \
   X(retired_all)                                                               \
@@ -178,9 +176,7 @@ namespace uml::cpu::arm64 {
   X(aot_series)                                                                \
   X(aot_entries)                                                               \
   X(aot_budget_exits)                                                          \
-  /* v2: the units compiled, the guest instructions and executable words      \
-   * they hold, the units entered, and the compiles it declined (the legacy   \
-   * backend then lowers the block). */                                        \
+  /* Units compiled, their instructions and words, entries and declines. */ \
   X(v2_units)                                                                  \
   X(v2_guest_instructions)                                                     \
   /* Of those instructions, the ones whose compile an outer timer covered:   \
@@ -189,10 +185,7 @@ namespace uml::cpu::arm64 {
   X(v2_words)                                                                  \
   X(v2_dispatches)                                                             \
   X(v2_declined)                                                               \
-  /* v2 handing over: the dispatches of a v2 executor that ran the legacy      \
-   * backend, and the compiles that found a word v2 does not lower at the      \
-   * start of a unit, by the class of that word (V2DeclineClass). */           \
-  X(legacy_dispatches)                                                         \
+  /* Compile declines by class of entry word (V2DeclineClass). */              \
   X(v2_decline_svc)                                                            \
   X(v2_decline_brk)                                                            \
   X(v2_decline_crc32)                                                          \
@@ -222,14 +215,14 @@ namespace uml::cpu::arm64 {
   X(v2_warm_vector_dispatches)                                                 \
   /* v2 under a held reservation (the dispatch's publication tracks stores):  \
    * the dispatches that began at a unit without stores, which chain or run   \
-   * alone, and at a unit with stores, which runs as the legacy tracked       \
-   * variant, and the guest instructions each retired. */                     \
+   * alone, and at a unit with stores, which runs tracked, and the guest      \
+   * instructions each retired. */                     \
   X(v2_held_free_dispatches)                                                   \
   X(v2_held_free_retired)                                                      \
   X(v2_held_store_dispatches)                                                  \
   X(v2_held_store_retired)                                                     \
   /* Recycled caches, by the table that was full: every clear_cache, the      \
-   * code arena, the legacy link tables, v2's table of units and of links. */ \
+   * code arena, A32 link tables, and A64 unit and link tables. */ \
   X(cache_clears)                                                              \
   X(arena_resets)                                                              \
   X(link_table_resets)                                                         \
@@ -268,8 +261,6 @@ namespace uml::cpu::arm64 {
    * each backend (compiling, installing and recording the block). */          \
   X(compile_ticks_v2)                                                          \
   X(compiles_v2)                                                               \
-  X(compile_ticks_legacy)                                                      \
-  X(compiles_legacy)                                                           \
   /* v2's memory slow path: the entries of the refill (a probe that missed or  \
    * a check that failed), those that went on in the unit with the TLB          \
    * filled, those that left through the terminal exit (the helper runs the     \
@@ -492,7 +483,6 @@ private:
 struct JitMeasurement final {
   struct A64Mode final {
     JitMeasurementCounter entries{};
-    JitMeasurementCounter legacy{};
     JitMeasurementCounter insert_refused{};
     JitMeasurementCounter steps{};
     JitMeasurementCounter traps{};
@@ -521,7 +511,6 @@ struct JitMeasurement final {
                           const V2RequestWork &work) noexcept;
   /* The work of a placement that no timer covers. */
   void publish_v2_work(const V2RequestWork &work) noexcept;
-  void publish_legacy_compile(std::uint64_t ticks) noexcept;
   void publish_outside_clear(std::uint64_t ticks) noexcept;
 
   /* A copy of every counter that no publication window overlapped. Waits for
@@ -601,13 +590,6 @@ inline void JitMeasurement::publish_v2_request(
   });
 }
 
-inline void JitMeasurement::publish_legacy_compile(std::uint64_t ticks) noexcept {
-  publish([&] {
-    compile_ticks_legacy += ticks;
-    ++compiles_legacy;
-  });
-}
-
 inline void JitMeasurement::publish_outside_clear(std::uint64_t ticks) noexcept {
   publish([&] {
     clear_outside_ticks += ticks;
@@ -625,7 +607,7 @@ struct JitMeasurementOptions final {
 };
 
 [[nodiscard]] JitMeasurementOptions jit_measurement_options() noexcept;
-void register_jit_measurement(const JitMeasurement *counters, bool v2,
+void register_jit_measurement(const JitMeasurement *counters,
                               unsigned tick_ms = 0);
 void unregister_jit_measurement(const JitMeasurement *counters);
 

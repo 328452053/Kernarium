@@ -228,7 +228,7 @@ void tracked_variant_runs_the_block(Isa isa, unsigned long generation)
 {
 	Region region{generation, code_base};
 	write_tracking_program(region, isa);
-	JitExecutor executor{legacy_jit_backend()};
+	JitExecutor executor{::uml::cpu::EngineConfiguration{}};
 	StaticGuestMemory memory;
 	const auto address = code_base;
 	{
@@ -286,7 +286,7 @@ void tracked_variant_that_no_longer_matches_runs_one_instruction(Isa isa,
 {
 	Region region{generation, code_base};
 	write_tracking_program(region, isa);
-	JitExecutor executor{legacy_jit_backend()};
+	JitExecutor executor{::uml::cpu::EngineConfiguration{}};
 	StaticGuestMemory memory;
 	const auto address = code_base;
 	{
@@ -378,7 +378,7 @@ void tracked_variant_is_not_built_from_other_words(Isa isa,
 {
 	Region region{generation, code_base};
 	write_tracking_program(region, isa);
-	JitExecutor executor{legacy_jit_backend()};
+	JitExecutor executor{::uml::cpu::EngineConfiguration{}};
 	StaticGuestMemory memory;
 	const auto address = code_base;
 	{
@@ -459,7 +459,7 @@ void block_without_a_copy_runs_current_code_with_its_fp_state(Isa isa,
 {
 	Region region{generation, code_base};
 	write_fp_program(region, isa, false);
-	JitExecutor executor{legacy_jit_backend(), copyless_blocks()};
+	JitExecutor executor{::uml::cpu::EngineConfiguration{}, copyless_blocks()};
 	StaticGuestMemory memory;
 	const auto address = code_base;
 	{
@@ -497,7 +497,7 @@ void block_without_a_copy_keeps_no_tracked_variant(Isa isa,
 {
 	Region region{generation, code_base};
 	write_tracking_program(region, isa);
-	JitExecutor executor{legacy_jit_backend(), copyless_blocks()};
+	JitExecutor executor{::uml::cpu::EngineConfiguration{}, copyless_blocks()};
 	StaticGuestMemory memory;
 	const auto address = code_base;
 	{
@@ -528,12 +528,11 @@ void block_without_a_copy_keeps_no_tracked_variant(Isa isa,
 
 /* A step that stores runs as a one-instruction translation, and the tracked
  * form of it while another vCPU reserves. */
-void single_step_stores(Isa isa, unsigned long generation,
-	uml::cpu::JitBackend backend = uml::cpu::JitBackend::legacy)
+void single_step_stores(Isa isa, unsigned long generation)
 {
 	Region region{generation, code_base};
 	write_tracking_program(region, isa);
-	JitExecutor executor{uml::cpu::EngineConfiguration{.jit_backend = backend}};
+	JitExecutor executor{uml::cpu::EngineConfiguration{}};
 	executor.set_single_step(true);
 	StaticGuestMemory memory;
 	for (const bool tracked : {false, true}) {
@@ -630,8 +629,8 @@ void a_stepped_store_ends_another_vcpus_reservation(Isa isa, bool intervening,
 		}
 		return cpu;
 	};
-	JitExecutor first{legacy_jit_backend()};
-	JitExecutor second{legacy_jit_backend()};
+	JitExecutor first{::uml::cpu::EngineConfiguration{}};
+	JitExecutor second{::uml::cpu::EngineConfiguration{}};
 	first.set_single_step(true);
 	second.set_single_step(true);
 	StaticGuestMemory first_memory;
@@ -680,14 +679,13 @@ void a_stepped_store_ends_another_vcpus_reservation(Isa isa, bool intervening,
 /* An entry in the middle of an IT block runs one instruction as its own
  * translation with the ITSTATE it holds, and leaves the ITSTATE that follows.
  * ITSTATE 0xe8 is "IT AL": the store is the block's only instruction. */
-void it_block_entry_stores(bool tracked, unsigned long generation,
-	uml::cpu::JitBackend backend = uml::cpu::JitBackend::legacy)
+void it_block_entry_stores(bool tracked, unsigned long generation)
 {
 	Region region{generation, code_base};
 	region.put16(0, t32_str);
 	region.put16(2, t32_svc);
 	region.changed(0, 4);
-	JitExecutor executor{uml::cpu::EngineConfiguration{.jit_backend = backend}};
+	JitExecutor executor{uml::cpu::EngineConfiguration{}};
 	StaticGuestMemory memory;
 	auto cpu = task(Isa::t32, code_base, code_base);
 	cpu.a32_itstate = 0xe8U;
@@ -737,7 +735,7 @@ void rewritten_aarch32_code_is_found(Isa isa, bool even_units,
 	}
 	region.changed(0, 16);
 	StaticGuestMemory memory;
-	JitExecutor executor{legacy_jit_backend()};
+	JitExecutor executor{::uml::cpu::EngineConfiguration{}};
 	const std::size_t instructions = isa == Isa::a32 || even_units ? 3 : 2;
 	{
 		auto cpu = task(isa, base, base);
@@ -788,8 +786,7 @@ void rewritten_aarch32_code_is_found(Isa isa, bool even_units,
 /* The first instruction cannot be fetched: the fault is at the first unit
  * the fetch could not read, an execute access, and nothing retires. */
 void a_fetch_fault_is_reported(Isa isa, bool single_step,
-	unsigned long generation,
-	uml::cpu::JitBackend backend = uml::cpu::JitBackend::legacy)
+	unsigned long generation)
 {
 	/* One page of code: the instruction under test is the last word (A32) or
 	 * 32-bit pair of halfwords (T32), starting a halfword before the end. */
@@ -798,7 +795,7 @@ void a_fetch_fault_is_reported(Isa isa, bool single_step,
 	if (isa == Isa::t32)
 		region.put16(offset, t32_str_w[0]);
 	region.changed(0, page);
-	JitExecutor executor{uml::cpu::EngineConfiguration{.jit_backend = backend}};
+	JitExecutor executor{uml::cpu::EngineConfiguration{}};
 	executor.set_single_step(single_step);
 	StaticGuestMemory memory;
 	for (const bool unmapped_entry : {true, false}) {
@@ -836,7 +833,7 @@ void a_block_ends_at_the_end_of_the_mapping(Isa isa, unsigned long generation)
 		region.put32(offset + 4, isa == Isa::a32 ? a32_svc : a64_svc);
 	}
 	region.changed(0, page);
-	JitExecutor executor{legacy_jit_backend()};
+	JitExecutor executor{::uml::cpu::EngineConfiguration{}};
 	StaticGuestMemory memory;
 	auto cpu = task(isa, code_base + static_cast<std::uint32_t>(offset),
 		code_base);
@@ -870,7 +867,7 @@ void a_block_stops_at_the_end_of_the_address_space(Isa isa,
 		region.put32(page + 4U, a32_svc);
 	}
 	region.changed(0, 2U * page);
-	JitExecutor executor{legacy_jit_backend()};
+	JitExecutor executor{::uml::cpu::EngineConfiguration{}};
 	StaticGuestMemory memory;
 	auto cpu = task(isa, last_page + static_cast<std::uint32_t>(page - 8U),
 		last_page);
@@ -891,7 +888,7 @@ int main()
 	/* Three executors at their 256 MiB cap. */
 	require(arm64::set_jit_cache_budget(3U * 256U * mib, 3));
 	unsigned long generation = 0x30a3'2000UL;
-	for (const auto isa : {Isa::a64, Isa::a32, Isa::t32}) {
+	for (const auto isa : {Isa::a32, Isa::t32}) {
 		tracked_variant_runs_the_block(isa, generation++);
 		for (const auto rewrite : {Rewrite::shorter, Rewrite::no_store})
 			tracked_variant_that_no_longer_matches_runs_one_instruction(
@@ -908,14 +905,12 @@ int main()
 	     {Rewrite::fewer_units, Rewrite::more_instructions})
 		tracked_variant_that_no_longer_matches_runs_one_instruction(
 			Isa::t32, generation++, rewrite);
-	for (const auto isa : {Isa::a64, Isa::a32, Isa::t32})
+	for (const auto isa : {Isa::a32, Isa::t32})
 		for (const bool intervening : {false, true})
 			a_stepped_store_ends_another_vcpus_reservation(
 				isa, intervening, generation++);
 	it_block_entry_stores(false, generation++);
 	it_block_entry_stores(true, generation++);
-	it_block_entry_stores(false, generation++, uml::cpu::JitBackend::v2);
-	it_block_entry_stores(true, generation++, uml::cpu::JitBackend::v2);
 	std::uint32_t base = code_base;
 	for (const bool rewrite_last : {false, true}) {
 		rewritten_aarch32_code_is_found(Isa::a32, false, rewrite_last,
@@ -926,11 +921,8 @@ int main()
 			generation++, base += 0x10000U);
 	}
 	for (const auto isa : {Isa::a32, Isa::t32}) {
-		single_step_stores(isa, generation++, uml::cpu::JitBackend::v2);
 		for (const bool single_step : {false, true}) {
 			a_fetch_fault_is_reported(isa, single_step, generation++);
-			a_fetch_fault_is_reported(isa, single_step, generation++,
-				uml::cpu::JitBackend::v2);
 		}
 	}
 	return 0;

@@ -146,7 +146,6 @@ struct Operands final {
 
 bool is_deferred_exclusive(std::uint32_t word) noexcept
 {
-	/* The legacy backend's own conditions (emit_exclusive_memory). */
 	const bool load = (word & 0x0040'0000U) != 0U;
 	const unsigned status = (word >> 16U) & 31U;
 	const unsigned second = (word >> 10U) & 31U;
@@ -154,7 +153,7 @@ bool is_deferred_exclusive(std::uint32_t word) noexcept
 	if ((word & 0xbfa0'0000U) == 0x0820'0000U) {
 		/* CASP: Rt2 is 31, and Rs and Rt name an even register. It is
 		 * FEAT_LSE: a guest that is not told of the extension has the
-		 * illegal instruction, which the legacy backend reports. */
+		 * illegal instruction. */
 		const unsigned replacement = word & 31U;
 		return ::uml::cpu::host_capabilities().has(
 			       ::uml::cpu::ArmFeature::lse) &&

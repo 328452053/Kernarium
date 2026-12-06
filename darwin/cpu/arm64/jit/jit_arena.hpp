@@ -15,8 +15,7 @@ namespace uml::cpu::arm64::jit::detail {
  * since they were last given back: the writable mapping holds an entry for
  * each, which costs the process a page on an iOS device until they go.
  * Sixteen are kept; the sixteenth gives them all back. The set belongs to
- * whoever patches the arena (the v2 backend's link state), not to the arena,
- * which the legacy backend's three arenas would each carry. */
+ * the v2 link state that patches the arena. */
 class PatchedPageSet final {
 public:
 	static constexpr std::size_t batch = 16;

@@ -15,32 +15,22 @@ file records the lowering contracts that are not obvious from the code.
 | Path | Role |
 | --- | --- |
 | `jit_arena.cpp` | The executable arena. It reaches executable memory only through `cpu/jit_memory/executable_memory.cpp`. |
-| `jit_compiler*.cpp` | Lower A64. |
+| `jit_compiler_families.*` | Register residency, flag tracking and emission support for AArch32. |
 | `jit_compile_arena.hpp` | The storage a compilation's working containers use, one per executor. |
 | `jit_runtime_contract.hpp` | The shared compiler result, relocation records and link ABI. |
-| `a32/` | Lowers A32 and T32 beside the A64 compiler and without changing it. |
+| `a32/` | Lowers A32 and T32. |
 | `jit_executor*.cpp`, `jit_linking.*` | The translation cache and the links. |
 | `jit_semantic_*.cpp` | The semantic slow path for what the compiler does not lower. |
-| `v2/`, `jit_executor_v2.cpp` | The default A64 backend (below). |
+| `v2/`, `jit_executor_v2.cpp` | Lowers and executes A64 units. |
 
 The target is `uml_arm64_jit`.
 
 ## Cold code
 
-The JIT compiles a block the first time an address space runs it, and no
-translation serves another process: the cache is keyed by the address space,
-and the guest's ASLR moves every image anyway. Each exec'd process therefore
-compiles its whole startup path again, several times what it costs the gadget
-engine, and the LTP runner scales its case bounds for it
-([testing](../../../../docs/testing.md#ltp)). An Android guest never stops
-translating: its processes' working sets together outgrow the cache at any
-budget a device can afford, so the arena is emptied every few seconds and the
-guest's boot, launches and background work run slower than on gadgets, while a
-long single-process computation runs faster in CPU time. The cold path is not
-optimized beyond one thing: a compilation takes its working containers from the
-executor's compile arena, and a block that fits it allocates nothing from the
-heap
-([history](../../../../docs/optimization-history.md#jit-cold-code-per-process)).
+Translations belong to one address space and one executor. A32 and T32
+compilations take their working containers from the executor's compile arena.
+A64 uses a bounded unit builder and allocates a refill site table when it places
+a unit with memory refill sites.
 
 ## Cache budget
 
@@ -49,14 +39,12 @@ every platform: each executor's cache takes min(cap, budget / executors), where
 the cap is 256 MiB unless a lower one is configured. A budget beyond the
 executors' caps is not allocated, and no translation is shared between
 executors ([`jit_cache_geometry.hpp`](jit_cache_geometry.hpp) owns the
-derivation and its sizes; the v2 backend differs from the legacy backend only
-in fields of that geometry, which also size the region a device is prepared
-with). The compile arena, the link tables, the table of the stubs' records and
-the arena of saved guest words are charged to each executor's share, and the
-code arena takes what they leave. A block's saved guest words, which validate it
-exactly after an unrelated code change, are kept in one arena per executor; a
-block that finds it full runs without them, is retranslated when stale, and runs
-its stores one instruction at a time while another vCPU reserves. Device
+derivation and its sizes). The compile arena, link tables, stub records and
+saved guest words are charged to each executor's share, and the
+code arena takes what they leave. A32 and T32 use saved guest words to
+revalidate a stale block exactly. When these words are unavailable, a stale
+block is retranslated and tracked stores execute one instruction at a time.
+A64 refetches the superblock when it needs to compile a tracked unit. Device
 preparation wires each executor's executable region (the code arena and its two
 companions) for the process's lifetime, so a larger arena is wired memory; link
 records and the other tables are resident only as used
@@ -78,15 +66,12 @@ the history cannot name it (a flush of the whole address space, more changes
 than one query takes, a ring that has moved on) every link of the address space
 goes, and each block is looked up and validated again before it chains.
 
-In a linked tier, a full table of link records, direct links or indirect sites does not
-recycle the cache for AArch32 code in a v2 executor. A block is stored with
-the records that fit, its own first, and runs unlinked
+In a linked tier, an AArch32 block is stored with the link records that fit,
+its own first, and runs unlinked
 where it has none. An exit whose target has no record leaves for the
 dispatcher, and an indirect branch without a site never trains. The missing
 records are never made later: a record is an address that generated code holds,
-and it leaves only with the whole cache, which a full arena recycles. The legacy
-backend alone, whose tables are funded for its blocks, recycles the cache at a
-full table and counts the reset in `link_table_resets`.
+and it leaves with the cache, which a full arena recycles.
 
 ## Top-byte ignore
 
@@ -105,23 +90,21 @@ Exclusive reservations are keyed by the translated host location.
 A block that starts at a load-exclusive runs it with its store-exclusive on the
 host's own monitor when the words between are at most four register-only
 instructions and conditional branches that leave the run, and the executor's
-fetch reaches the store (`jit_exclusive_run.hpp` judges the words, one decoder
-for the fetch and for the compiler; `jit_compiler_exclusive_run.cpp` states what
-fuses). A pair (LDXP with STXP) is one such run over two registers. Each guest
+fetch reaches the store (`jit_exclusive_run.hpp` and `v2/v2_exclusive.cpp`).
+A pair (LDXP with STXP) is one such run over two registers. Each guest
 register the run touches has a scratch host copy, taken before the load and
 written back after the store, so the host interval holds nothing but the run's
 own words. A branch that leaves discards the attempt: the load-exclusive
 re-executes on the software reservation and the guest takes the branch from
-there, so no exit clears the monitor and continues. The tracked-store variant,
-and v2's tracked unit, fuse the same runs and record the store's range only
-after a host store that succeeded; v2's leaves a run that discards the
-store-exclusive's status to its words. A run with no exit that leaves it may be
-linked to, and one that can leave is linked to only when its rollback can put
+there, so no exit clears the monitor and continues. Tracked units record the
+range only after a host store succeeds. A run that discards the store-exclusive
+status executes its words separately. A run with no exit that leaves it may
+be linked to, and one that can leave is linked to only when its rollback can put
 back the guest registers it overwrote before its store; otherwise the executor
 alone enters it. A run the decoder or the pool of scratch registers cannot take
 is a block of one semantic instruction.
 
-A CLREX ends its block (and a v2 unit), so the executor ends the vCPU's software
+A CLREX ends its unit, so the executor ends the vCPU's software
 reservation before the words after it run; a fused run's end clears the
 monitor's key with its size.
 
@@ -146,27 +129,25 @@ after the single-step and trapped-FP checks and before the block lookup, in
 was made with the component on. The host (`AotHost`) lends the series three
 things the JIT owns: the block store publication an entry runs inside (refused
 while any vCPU holds a reservation, as a tracked block would be), the TLB, and
-`resolve_aot_step`, which runs the JIT's one block at the PC with chaining
-stopped (`unlinked_chain_selector`) so the series ends after a step. A32 and T32
-never reach it, and neither does a guest in an SME mode.
+`resolve_aot_step`, which runs one unchained A64 unit at the PC or one word
+when single-step or an enabled FP exception requires precise retirement.
+The AOT entry loop serves A64 with SVCR zero.
 
-## Backends
+## A64 units
 
-The default A64 backend compiles and executes only v2 units. An undecoded
+The A64 compiler emits v2 units. An undecoded
 entry word gets an illegal exit with zero retirement in every SVCR mode.
 Capacity pressure recovers through a bounded prefix or an unlinked one-word
 unit. If execution cannot be placed or its metadata is invalid, the executor
 returns fatal at the current PC. The one-word retry fetches under a fresh
 store publication and uses its current reservation state.
-`DARWIN_UML_A64_JIT_BACKEND=legacy` selects the standalone legacy backend for
-diagnostics. AArch32 uses its own compiler. The default executor
-uses tiered v2 funding down to the minimum admitted budget. The smallest
+The executor uses tiered funding down to the minimum admitted budget. The smallest
 tier keeps its AArch32 blocks dispatch-only and uses transient compilation
-storage. The tier keeps the legacy cache set count wherever the smallest
-code arena fits. The linked tiers fund one direct-link record per 800 arena
-bytes with a minimum of 20, shared by both ISAs.
-The device region is sized for the legacy geometry while either backend can
-be selected.
+storage. The tier keeps the budget-derived cache set count wherever the smallest
+code arena fits. The linked tiers fund one AArch32 direct-link record per 800
+arena bytes with a minimum of 20. A64 units use their own link state.
+Device preparation uses the executable ceiling of the budget geometry,
+per executor, subject to the region limit.
 
 Guest entry fails if the code or single-instruction arena is unavailable.
 
@@ -195,7 +176,7 @@ still fails, the executor runs the first word in the single-instruction arena.
 
 **Memory.** A load or store probes the TLB inline; a miss refills and resumes in
 the unit, and an access that itself crosses a page end or faults takes the
-legacy terminal helper. The accesses of adjacent instructions through one base
+terminal helper. The accesses of adjacent instructions through one base
 register share one probe (`run_length`), and a run whose span can cross a page
 end gets a cold path that probes each of its accesses again by itself
 (`run_straddle_wanted` in `v2/v2_memory.hpp` says which runs); a unit with no
@@ -218,7 +199,7 @@ environment, so its bridge saves what the unit has live and no more: the whole
 vector file when the dispatch's flags say the unit holds it (with them clear the
 guest's vectors are in `CpuState`), and the guest's FPCR and FPSR only while its
 environment is live in the host's registers (`CpuState::gadget_fp_active`, which
-an ahead-of-time step, a legacy block or a dispatch that needed no environment
+an ahead-of-time step, an AArch32 block or a dispatch that needed no environment
 leaves live whatever the flags say). A terminal exit leaves the host's pair
 installed, commits the guest's FPSR to `CpuState` and ends the environment
 before its helper runs. A SIMD&FP word needs the environment unless `v2_fp.cpp`
@@ -237,8 +218,8 @@ environment with them unless the AArch32 engine's Standard mode
 
 **Reservations.** Every dispatch that may run a store holds the block store
 publication, so the store is no link requirement. While a reservation is held, a
-unit with stores runs as its tracked unit, and one without chains as a legacy
-block without stores does: its budget fails the charge of every unit with
+unit with stores runs as its tracked unit, and one without chains only to
+units without stores: its budget fails the charge of every unit with
 stores, which leaves at its entry before it ran anything, and the dispatcher
 runs that unit tracked. A tracked unit is the same superblock lowered again from
 the code in memory, cached under the key with `translation_mode_tracked` set and
@@ -266,7 +247,7 @@ ended with, and the reservation is the real state's, reconciled at the commit.
 
 ## Software TLB
 
-Both A64 backends and AArch32 share the executor's one TLB
+A64 and AArch32 share the executor's one TLB
 ([`darwin/memory/tlb.hpp`](../../../memory/tlb.hpp)). A miss is filled through
 the executor's execution context (`Tlb::execution_context`), which the executor
 sets when it makes the context for a generation and clears before it drops one,
@@ -288,29 +269,26 @@ What is the JIT's own:
   guest SME register file's streaming length. Writes to SVCR return to the
   dispatcher after spilling the current vectors, so the next unit starts
   in the new mode.
-- An SM=1 translation keeps the guest's Z, P, ZA and ZT0 in the identically
-  numbered host registers: its external prologue enters streaming mode and
-  fills them from the register file, and every epilogue and host helper call
-  first leaves streaming mode and spills them. Helpers are terminal, so no SM=1
-  code runs after one, and a TLB miss takes a streaming bridge that leaves and
-  re-enters around the walker. The transitions preserve NZCV and the caller's
-  FP environment. In v2, streaming units test their own entry flag and keep
-  their FPSR in CpuState. A floating-point word retries on the saved inputs
-  when its host FPSR indicates a kernel interruption.
-- A load or store runs as the guest's own word when every byte it can span
-  lies in one guest page the TLB holds; a crossing, a TLB miss, a failed
-  translation or a misaligned SP base takes a terminal helper that does the
-  whole access. A predicated store under a held reservation uses that
-  helper to publish the granules touched by its active lanes. SME2, every
-  other SVE and SME word, AdvSIMD and the FEAT_LSFE and FEAT_LSUI loads and
-  stores in streaming mode take the
-  illegal-instruction exit.
+- The common v2 entry and exit trampolines enter and leave host streaming mode.
+  They transfer Z, P, ZA and ZT0 between the guest register file and the
+  identically numbered host registers as enabled by the guest mode and
+  profile. The transitions preserve NZCV and the caller's FP environment.
+  A streaming unit keeps FPSR in CpuState. A floating-point word retries on
+  the saved inputs when its host FPSR indicates a kernel interruption.
+- A load or store can execute as the guest's own word when it fits within one
+  translated guest page. The streaming refill bridge leaves streaming mode
+  for the walker and re-enters it to resume an in-page access that refills
+  successfully. A crossing, failed refill or misaligned SP takes the
+  terminal path. A predicated store under a held reservation uses its
+  terminal helper to publish the granules touched by its active lanes.
+  An encoding that is unsupported by the guest profile or mode exits as an
+  illegal instruction.
 
 ## AArch32
 
-`A32Compiler` ([`a32_compiler.hpp`](a32/a32_compiler.hpp)) reuses the A64
-compiler's register residency, flag machine, cold paths, direct and indirect
-links, tracked stores and publication. The comments of `a32/` state each
+`A32Compiler` ([`a32_compiler.hpp`](a32/a32_compiler.hpp)) uses the shared
+register residency, flag machine, cold paths, direct and indirect links,
+tracked stores and publication. The comments of `a32/` state each
 family's lowering; these contracts span them.
 
 - R0-R14 are resident host registers (`resident_gpr_hosts` in
@@ -344,7 +322,7 @@ family's lowering; these contracts span them.
   fault ordering. An entry in the middle of an IT block and a single step run one
   instruction in the single-instruction arena, with the IT state the exit
   recorded.
-- VFP and Advanced SIMD keep Q0-Q15 in the A64 compiler's vector residency, and
+- VFP and Advanced SIMD keep Q0-Q15 in the shared vector residency, and
   the switches between the guest's FPCR and the Standard FPSCR value follow the
   [gadget engine's rule](../gadgets/README.md#aarch32). The executor installs
   the guest's FPCR and FPSR for a block that holds a VFP instruction. An odd D
@@ -386,8 +364,8 @@ refuses it in every package that does not name it
 (`package-ios-frameworks.sh --jit-measurement`), the Andarium archive and the
 XCFrameworks included.
 
-The final measurement reports A64 v2 entries, legacy handovers and
-patch-table insertion refusals for each SVCR mode. A refusal is counted even
+The final measurement reports A64 entries and patch-table insertion refusals
+for each SVCR mode. A refusal is counted even
 when a recycle lets the retry succeed.
 
 A `JITTIME` line reports the A32 and v2 compile and publication times in

@@ -337,7 +337,7 @@ void measure_warm_block(JitExecutor &executor, const Machine &machine,
 }
 
 /* The whole script on one backend: the outcome after each mutation. */
-[[nodiscard]] std::vector<Outcome> play(std::optional<JitBackend> backend,
+[[nodiscard]] std::vector<Outcome> play(bool compiled,
 					const std::vector<Write> &image,
 					const std::vector<Mutation> &script,
 					JitExecutorDiagnosticsOptions options,
@@ -350,8 +350,8 @@ void measure_warm_block(JitExecutor &executor, const Machine &machine,
 	std::optional<JitExecutor> executor;
 	std::unique_ptr<uml::cpu::CpuEngine> gadgets;
 	StaticGuestMemory gadget_memory;
-	if (backend)
-		executor.emplace(JitExecutorOptions{.jit_backend = *backend}, options);
+	if (compiled)
+		executor.emplace(JitExecutorOptions{}, options);
 	else {
 		gadgets = uml::cpu::make_cpu_engine(uml::cpu::EngineKind::gadgets);
 		require(gadgets != nullptr);
@@ -406,7 +406,7 @@ void measure_warm_block(JitExecutor &executor, const Machine &machine,
 				totals->retired += result.executed;
 				add(totals->v2, result.v2_counts);
 			}
-			if (backend == JitBackend::v2 && totals != nullptr)
+			if (totals != nullptr)
 				measure_warm_block(*executor, machine, mutation, pass,
 						   *totals);
 		}
@@ -423,37 +423,12 @@ void fuzz(const char *name, std::size_t mutations, std::uint64_t seed,
 	script.reserve(mutations);
 	for (std::size_t index = 0; index < mutations; ++index)
 		script.push_back(random_mutation(rng));
-	Totals legacy_totals;
 	Totals v2_totals;
-	const auto legacy = play(JitBackend::legacy, image, script, {}, &legacy_totals);
-	const auto v2 = play(JitBackend::v2, image, script, options, &v2_totals);
-	const auto gadgets = play(std::nullopt, image, script, {}, nullptr);
-	require(legacy.size() == script.size() * runs_per_mutation &&
-		v2.size() == legacy.size() && gadgets.size() == v2.size());
-	for (std::size_t index = 0; index < legacy.size(); ++index) {
-		if (legacy[index].event != v2[index].event ||
-		    legacy[index].executed != v2[index].executed ||
-		    legacy[index].x0 != v2[index].x0 ||
-		    legacy[index].x2 != v2[index].x2 ||
-		    legacy[index].pc != v2[index].pc)
-			std::fprintf(stderr,
-				     "%s: run %zu: legacy event %d executed %zu x0 %llx "
-				     "x2 %llu pc %llx; v2 event %d executed %zu x0 %llx x2 "
-				     "%llu pc %llx\n",
-				     name, index, static_cast<int>(legacy[index].event),
-				     legacy[index].executed,
-				     static_cast<unsigned long long>(legacy[index].x0),
-				     static_cast<unsigned long long>(legacy[index].x2),
-				     static_cast<unsigned long long>(legacy[index].pc),
-				     static_cast<int>(v2[index].event), v2[index].executed,
-				     static_cast<unsigned long long>(v2[index].x0),
-				     static_cast<unsigned long long>(v2[index].x2),
-				     static_cast<unsigned long long>(v2[index].pc));
-		require(legacy[index].event == v2[index].event);
-		require(legacy[index].executed == v2[index].executed);
-		require(legacy[index].x0 == v2[index].x0);
-		require(legacy[index].x2 == v2[index].x2);
-		require(legacy[index].pc == v2[index].pc);
+	const auto v2 = play(true, image, script, options, &v2_totals);
+	const auto gadgets = play(false, image, script, {}, nullptr);
+	require(v2.size() == script.size() * runs_per_mutation &&
+		gadgets.size() == v2.size());
+	for (std::size_t index = 0; index < v2.size(); ++index) {
 		require(v2[index].event == Event::system_call);
 		require(gadgets[index].event == v2[index].event);
 		require(gadgets[index].executed == v2[index].executed,
@@ -502,7 +477,6 @@ void fuzz(const char *name, std::size_t mutations, std::uint64_t seed,
 	require(c.links > 0 && c.indirect_trains > 0 && c.units_retired > 0 &&
 		c.link_wipes > 0 && c.indirect_clears > 0 &&
 		c.retired_lookups > 0);
-	require(legacy_totals.v2.units == 0 && legacy_totals.v2.links == 0);
 	/* And the links were taken: a dispatch of a unit is at most one node's
 	 * words, so a run that retires more per dispatch than a node holds went
 	 * through the links (a patch that branched to the next word, or an
@@ -524,7 +498,7 @@ void fuzz(const char *name, std::size_t mutations, std::uint64_t seed,
 	require(!recycles || (c.edge_pool_resets > 0 && c.unit_pool_resets > 0));
 }
 
-void ten_thousand_mutations_leave_every_run_as_the_legacy_backend_does()
+void ten_thousand_mutations_match_the_gadget_reference()
 {
 	fuzz("default-tables", 10000, 0x9e37'79b9'7f4a'7c15ULL, {}, false);
 }
@@ -547,7 +521,7 @@ int main(int argc, char **argv)
 	if (argc > 1)
 		only_row = argv[1];
 	std::signal(SIGABRT, &report_row);
-	ROW(ten_thousand_mutations_leave_every_run_as_the_legacy_backend_does);
+	ROW(ten_thousand_mutations_match_the_gadget_reference);
 	ROW(mutations_under_tables_that_recycle_the_cache_every_few_runs);
 	if (rows_run == 0) {
 		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);

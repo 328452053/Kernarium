@@ -142,13 +142,8 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
             --assume-host-feature frintts --assume-host-feature fcma
             --assume-host-feature jscvt)
 
-    # The JIT's v2 backend runs the cases whose programs hold a word it lowers
-    # (the integer data-processing forms, ADR, ADRP and the branches) beside
-    # the gadget and legacy JIT lanes, and its outcomes must equal theirs.
-    # The lane's v2 engine is an executor of the runner's own, from the
-    # diagnostics objects, and the lane fails a case whose entry word v2
-    # lowers where that executor entered no unit: the same source, built with
-    # the diagnostics executor, as the focused diagnostic tests are.
+    # The diagnostics executor checks that the JIT entered a unit when the
+    # case's entry word lowers, alongside the corpus outcome checks.
     add_executable(uml_arm64_instruction_corpus_jit_v2_tests
         ${PROJECT_SOURCE_DIR}/tests/unit/arm64/instruction_corpus_runner.cpp
         ${UML_ARM64_RUNTIME_DIAGNOSTIC_TEST_OBJECTS})
@@ -185,17 +180,8 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
     uml_add_unit_test(NAME arm64-opcode-outcome-equivalence TIMEOUT 60
         COMMAND uml_arm64_instruction_corpus_jit_v2_tests
             --opcode-table ${_uml_a64_opcode_table})
-    # The control: with the lane's executor made with the legacy backend the
-    # lane must fail, and fail only for entering no unit where the entry word
-    # lowers; the runner passes only then.
-    uml_add_unit_test(NAME arm64-instruction-corpus-jit-v2-forced-legacy
-        COMMAND uml_arm64_instruction_corpus_jit_v2_tests
-            ${UML_ARM64_INSTRUCTION_CORPUS} --engine jit-v2
-            --force-legacy-v2 --max-failures 3)
-    # The lane again with a reservation held on another virtual CPU, so that
-    # a unit with stores runs as the v2 tracked unit: its outcomes must equal
-    # the gadget and legacy lanes, and the runner fails if no tracked unit was
-    # entered.
+    # A reservation on another virtual CPU must send stores through tracked
+    # units, with the same architectural outcomes.
     uml_add_unit_test(NAME arm64-instruction-corpus-jit-v2-tracked
         COMMAND uml_arm64_instruction_corpus_jit_v2_tests
             ${UML_ARM64_INSTRUCTION_CORPUS} --engine jit-v2
@@ -437,18 +423,14 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
             runtime
             capability
             cache_validation
-            barrier_codegen
             barrier_runtime
             illegal_runtime
             publication_gate
             reservation_alias
-            a64_indirect_targets
             exclusive_completion
             exclusive_run_fetch
-            exclusive_run_runtime
             exclusive_run_contention
             reservation_life
-            v2_switch
             v2_fixup
             v2_runtime
             v2_compiler
@@ -475,7 +457,6 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
             v2_tracked)
         set(_jit_test_objects ${UML_ARM64_RUNTIME_TEST_OBJECTS})
         if(JIT_TEST STREQUAL "cache_validation" OR
-           JIT_TEST STREQUAL "a64_indirect_targets" OR
            JIT_TEST STREQUAL "v2_executor" OR
            JIT_TEST STREQUAL "v2_memory" OR
            JIT_TEST STREQUAL "v2_fp" OR
@@ -500,7 +481,7 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
         uml_add_arm64_unit_test(jit_${JIT_TEST} NAME arm64-jit-${JIT_TEST}
             WITHOUT_HARNESS OBJECTS ${_jit_test_objects})
     endforeach()
-    foreach(JIT_DIAGNOSTIC_TEST IN ITEMS cache_validation a64_indirect_targets
+    foreach(JIT_DIAGNOSTIC_TEST IN ITEMS cache_validation
             exclusive_run_contention
             v2_executor v2_memory v2_fp v2_ordered v2_system v2_exclusive
             v2_indirect v2_chain v2_superblock v2_smc_fuzz v2_budget
@@ -526,27 +507,14 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
     uml_add_arm64_unit_test(advertised_features WITHOUT_HARNESS
         OBJECTS ${UML_ARM64_RUNTIME_TEST_OBJECTS})
 
-    uml_add_arm64_unit_test(jit_lazy_flags_runtime WITHOUT_HARNESS
-        OBJECTS ${UML_ARM64_RUNTIME_TEST_OBJECTS})
-    uml_add_arm64_unit_test(jit_lazy_flags_codegen WITHOUT_HARNESS
-        OBJECTS ${UML_ARM64_RUNTIME_TEST_OBJECTS})
-
-    foreach(JIT_DIAGNOSED_TEST IN ITEMS indirect_link chain_abi)
-        uml_add_arm64_unit_test(jit_${JIT_DIAGNOSED_TEST}_codegen WITHOUT_HARNESS
-            OBJECTS ${UML_ARM64_RUNTIME_TEST_OBJECTS})
-        uml_add_arm64_unit_test(jit_${JIT_DIAGNOSED_TEST}_runtime WITHOUT_HARNESS
-            OBJECTS ${UML_ARM64_RUNTIME_DIAGNOSTIC_TEST_OBJECTS})
-        target_compile_definitions(
-            uml_arm64_jit_${JIT_DIAGNOSED_TEST}_runtime_tests PRIVATE
-            UML_JIT_RUNTIME_DIAGNOSTICS=1)
-    endforeach()
+    uml_add_arm64_unit_test(jit_chain_abi_runtime WITHOUT_HARNESS
+        OBJECTS ${UML_ARM64_RUNTIME_DIAGNOSTIC_TEST_OBJECTS})
+    target_compile_definitions(uml_arm64_jit_chain_abi_runtime_tests PRIVATE
+        UML_JIT_RUNTIME_DIAGNOSTICS=1)
     target_sources(uml_arm64_jit_chain_abi_runtime_tests PRIVATE
         ${PROJECT_SOURCE_DIR}/tests/unit/arm64/arm64_jit_chain_abi_probe.S)
-    foreach(JIT_EXACT_RETIREMENT_TEST IN ITEMS codegen runtime)
-        uml_add_arm64_unit_test(
-            jit_exact_retirement_${JIT_EXACT_RETIREMENT_TEST} WITHOUT_HARNESS
-            OBJECTS ${UML_ARM64_RUNTIME_TEST_OBJECTS})
-    endforeach()
+    uml_add_arm64_unit_test(jit_exact_retirement_runtime WITHOUT_HARNESS
+        OBJECTS ${UML_ARM64_RUNTIME_TEST_OBJECTS})
 
     uml_add_arm64_unit_test(jit_fp_link_runtime WITHOUT_HARNESS
         OBJECTS ${UML_ARM64_RUNTIME_TEST_OBJECTS})
@@ -638,25 +606,9 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
         OBJECTS ${UML_ARM64_RUNTIME_TEST_OBJECTS})
     uml_add_arm64_unit_test(jit_sme_memory WITHOUT_HARNESS
         OBJECTS ${UML_ARM64_RUNTIME_TEST_OBJECTS})
-    uml_add_arm64_unit_test(jit_sme_codegen WITHOUT_HARNESS
-        OBJECTS ${UML_ARM64_RUNTIME_TEST_OBJECTS}
-        ARGS ${CMAKE_CURRENT_SOURCE_DIR}/a64_instruction_evidence_bindings.tsv)
-
-    uml_add_arm64_unit_test(counter_codegen WITHOUT_HARNESS
-        OBJECTS ${UML_ARM64_RUNTIME_TEST_OBJECTS})
 
     uml_add_arm64_unit_test(jit_counter_runtime WITHOUT_HARNESS
         OBJECTS ${UML_ARM64_RUNTIME_TEST_OBJECTS})
-
-    uml_add_arm64_unit_test(jit_register_remap_codegen WITHOUT_HARNESS
-        OBJECTS ${UML_ARM64_RUNTIME_TEST_OBJECTS})
-
-    foreach(JIT_ONE_TO_ONE_TEST IN ITEMS base fp_simd)
-        uml_add_arm64_unit_test(
-            jit_one_to_one_${JIT_ONE_TO_ONE_TEST}_codegen WITHOUT_HARNESS
-            NAME arm64-jit-one-to-one-${JIT_ONE_TO_ONE_TEST}-codegen
-            OBJECTS ${UML_ARM64_RUNTIME_TEST_OBJECTS})
-    endforeach()
 
     uml_add_arm64_unit_test(jit_tlb_miss_preservation
         OBJECTS
@@ -668,36 +620,14 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
     uml_add_arm64_unit_test(tlb_probe_set WITHOUT_HARNESS
         OBJECTS ${UML_ARM64_RUNTIME_TEST_OBJECTS})
 
-    uml_add_arm64_unit_test(jit_sp_memory_run_codegen WITHOUT_HARNESS
-        OBJECTS ${UML_ARM64_RUNTIME_TEST_OBJECTS})
-
     uml_add_arm64_unit_test(jit_sp_memory_run_runtime NO_OBJECTS)
 
-    uml_add_arm64_unit_test(jit_gpr_memory_run_codegen WITHOUT_HARNESS
-        OBJECTS ${UML_ARM64_RUNTIME_TEST_OBJECTS})
-
     uml_add_arm64_unit_test(jit_gpr_memory_run_runtime NO_OBJECTS)
-
-    uml_add_arm64_unit_test(jit_simd_memory_run_codegen WITHOUT_HARNESS
-        OBJECTS ${UML_ARM64_RUNTIME_TEST_OBJECTS})
 
     uml_add_arm64_unit_test(jit_simd_memory_run_runtime NO_OBJECTS)
 
     uml_add_arm64_unit_test(jit_mops_run_runtime NO_OBJECTS)
 
-    uml_add_arm64_unit_test(jit_scalar_atomic_codegen WITHOUT_HARNESS
-        OBJECTS ${UML_ARM64_RUNTIME_TEST_OBJECTS})
-    uml_add_arm64_unit_test(jit_simd_structure_remap_codegen WITHOUT_HARNESS
-        OBJECTS ${UML_ARM64_RUNTIME_TEST_OBJECTS})
-    uml_add_arm64_unit_test(jit_vector_remap_codegen WITHOUT_HARNESS
-        OBJECTS ${UML_ARM64_RUNTIME_TEST_OBJECTS}
-        SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/arm64_jit_vector_remap_pressure_tests.cpp)
-    uml_add_arm64_unit_test(jit_table_list_remap_codegen WITHOUT_HARNESS
-        OBJECTS ${UML_ARM64_RUNTIME_TEST_OBJECTS})
-    uml_add_arm64_unit_test(jit_pair_remap_codegen WITHOUT_HARNESS
-        OBJECTS ${UML_ARM64_RUNTIME_TEST_OBJECTS})
-    uml_add_arm64_unit_test(jit_control_remap_codegen WITHOUT_HARNESS
-        OBJECTS ${UML_ARM64_RUNTIME_TEST_OBJECTS})
     uml_add_arm64_unit_test(gadget_runtime WITHOUT_HARNESS)
 
     # What the gadget-runtime tests link to drive an executor over a static

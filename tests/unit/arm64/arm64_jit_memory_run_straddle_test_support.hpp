@@ -97,8 +97,7 @@ struct Case final {
  * system call, and calls check(cpu, backing) with the final state and the
  * data pages' backing (offset 0 is the first data page). */
 template <typename Check>
-void check_with_backend(const Case &test_case, arm64::CpuState cpu,
-                        uml::cpu::JitBackend backend, Check &verify) {
+void check_with_backend(const Case &test_case, arm64::CpuState cpu, Check &verify) {
   engine::JitBacking backing{3};
   std::size_t word = 0;
   const auto put = [&](std::uint32_t instruction) {
@@ -120,7 +119,7 @@ void check_with_backend(const Case &test_case, arm64::CpuState cpu,
 
   engine::JitMapping mapping{test_case.generation, test_case.guest, backing,
                              3};
-  arm64::JitExecutor executor{uml::cpu::EngineConfiguration{.jit_backend = backend}};
+  arm64::JitExecutor executor{uml::cpu::EngineConfiguration{}};
   uml::memory::StaticGuestMemory memory;
   cpu.pc = test_case.guest;
   cpu.registers[0] = data(test_case);
@@ -148,7 +147,7 @@ void check_with_backend(const Case &test_case, arm64::CpuState cpu,
   engine::require(finished, test_case.name);
   engine::require(cpu.pc == test_case.guest + word, test_case.name);
   engine::require(retired == block, "crossing run changed retirement");
-  if (backend == uml::cpu::JitBackend::v2 && test_case.v2_short_gpr_span) {
+  if (test_case.v2_short_gpr_span) {
     engine::require(first_dispatch == 3U &&
                         first_pc == test_case.guest + 12U,
                     "short v2 straddle did not resume after the first access");
@@ -165,9 +164,7 @@ void check_with_backend(const Case &test_case, arm64::CpuState cpu,
 
 template <typename Check>
 void check(const Case &test_case, arm64::CpuState cpu, Check &&verify) {
-  for (const auto backend : {uml::cpu::JitBackend::legacy,
-                             uml::cpu::JitBackend::v2})
-    check_with_backend(test_case, cpu, backend, verify);
+  check_with_backend(test_case, cpu, verify);
 }
 
 } // namespace arm64_jit_memory_run_straddle_test

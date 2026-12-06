@@ -711,7 +711,7 @@ struct Run final {
   return {event, executed};
 }
 
-void jit_local_monitor_survives_stores(uml::cpu::JitBackend backend) {
+void jit_local_monitor_survives_stores() {
   constexpr unsigned long generation = 9551;
   constexpr std::uint64_t base = 0xd8'0000;
   const auto &store = memory::single_variants[8];
@@ -725,7 +725,7 @@ void jit_local_monitor_survives_stores(uml::cpu::JitBackend backend) {
   backing.put32(8, system_call);
   engine::JitMapping mapping{generation, base, backing, 2};
   uml::cpu::arm64::JitExecutor executor{
-      uml::cpu::EngineConfiguration{.jit_backend = backend}};
+      uml::cpu::EngineConfiguration{}};
   uml::memory::StaticGuestMemory guest_memory;
   arm64::CpuState cpu{};
   cpu.pc = base;
@@ -742,7 +742,7 @@ void jit_local_monitor_survives_stores(uml::cpu::JitBackend backend) {
                   "ordinary vector stores cleared the local monitor");
 }
 
-void remapped_page_uses_new_backing(uml::cpu::JitBackend backend) {
+void remapped_page_uses_new_backing() {
   constexpr unsigned long generation = 9601;
   constexpr std::uint64_t base = 0xe0'0000;
   std::array<std::byte, 32> old_values{};
@@ -765,7 +765,7 @@ void remapped_page_uses_new_backing(uml::cpu::JitBackend backend) {
   replacement.put(0, new_values);
   engine::JitMapping mapping{generation, base, original, 2};
   uml::cpu::arm64::JitExecutor executor{
-      uml::cpu::EngineConfiguration{.jit_backend = backend}};
+      uml::cpu::EngineConfiguration{}};
   uml::memory::StaticGuestMemory guest_memory;
   arm64::CpuState cpu{};
   cpu.pc = base;
@@ -804,7 +804,7 @@ enum class ReservationTarget : unsigned {
 
 void tracked_store_reservation_case(
     const memory::SingleVariant &variant, unsigned variant_index,
-    ReservationTarget target, uml::cpu::JitBackend backend, bool warm_writer) {
+    ReservationTarget target, bool warm_writer) {
   const auto case_index =
       variant_index * 3U + static_cast<unsigned>(target);
   const auto generation = static_cast<unsigned long>(9700U + case_index);
@@ -849,7 +849,7 @@ void tracked_store_reservation_case(
   backing.put(page_size + nonoverlap_offset, zeros);
   engine::JitMapping mapping{generation, base, backing, 2};
 
-  const uml::cpu::EngineConfiguration configuration{.jit_backend = backend};
+  const uml::cpu::EngineConfiguration configuration{};
   uml::cpu::arm64::JitExecutor first{configuration};
   uml::cpu::arm64::JitExecutor second{configuration};
   uml::memory::StaticGuestMemory shared_memory;
@@ -916,7 +916,7 @@ void tracked_store_reservation_case(
   first.end_execution();
 }
 
-void tracked_store_runs_track_every_range(uml::cpu::JitBackend backend) {
+void tracked_store_runs_track_every_range() {
   constexpr std::array store_indices{0U, 2U, 4U, 6U, 8U};
   for (unsigned index = 0; index < store_indices.size(); ++index) {
     const auto &variant = memory::single_variants[store_indices[index]];
@@ -925,9 +925,8 @@ void tracked_store_runs_track_every_range(uml::cpu::JitBackend backend) {
              ReservationTarget::second,
              ReservationTarget::nonoverlap,
          }) {
-      tracked_store_reservation_case(variant, index, target, backend, false);
-      if (backend == uml::cpu::JitBackend::v2)
-        tracked_store_reservation_case(variant, index, target, backend, true);
+      tracked_store_reservation_case(variant, index, target, false);
+      tracked_store_reservation_case(variant, index, target, true);
     }
   }
 }
@@ -1060,12 +1059,9 @@ int main() {
   engine::require(counts.jit_unavailable == 0);
   harness.print_summary("arm64-jit-simd-memory-run-runtime");
   if (engine::host_supports(memory::single_native())) {
-    for (const auto backend : {uml::cpu::JitBackend::legacy,
-                               uml::cpu::JitBackend::v2}) {
-      jit_local_monitor_survives_stores(backend);
-      remapped_page_uses_new_backing(backend);
-      tracked_store_runs_track_every_range(backend);
-    }
+    jit_local_monitor_survives_stores();
+    remapped_page_uses_new_backing();
+    tracked_store_runs_track_every_range();
   }
   return 0;
 }

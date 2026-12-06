@@ -5,7 +5,9 @@ host-side microbenchmarks. Performance campaigns are opt-in and are not unit
 or integration correctness gates. Each runner's `--help` and the docstring of
 its script own its options and its output.
 
-[`check_jit_zero_gate.py`](check_jit_zero_gate.py) checks A64 v2 execution and referrals in a workload's JIT measurement.
+[`check_jit_zero_gate.py`](check_jit_zero_gate.py) checks that A64 execution reached
+the requested modes without insertion refusals. For baseline logs that report
+legacy handovers, require the baseline counter layout and zero handovers.
 
 ## Benchmark policy
 

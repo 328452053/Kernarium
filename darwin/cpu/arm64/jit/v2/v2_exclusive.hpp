@@ -12,8 +12,8 @@
 namespace uml::cpu::arm64::jit::v2 {
 
 /*
- * A native exclusive run, as the legacy backend fuses it (jit_exclusive_run.hpp
- * is the one judge of the words, shared with the executor's look-ahead):
+ * A native exclusive run. The decoder and executor look-ahead share the
+ * word checks in jit_exclusive_run.hpp:
  *
  *   ldxr Rt, [Xn]  M1 .. Mk  stxr Ws, Rd, [Xn]         0 <= k <= 4
  *
@@ -28,7 +28,7 @@ namespace uml::cpu::arm64::jit::v2 {
  *
  * The words run on the guest's own host registers; the frame's (x18, x23-x29)
  * are held in the scratch registers that the translated address leaves, two
- * at most, and a run that names more is the legacy backend's. A discarded
+ * at most. A run that names more uses the deferred path. A discarded
  * attempt restores the registers it wrote from CpuState, where the unit's
  * entry left them.
  */
@@ -65,8 +65,7 @@ struct ExclusiveRun final {
 /*
  * The exclusives no run fuses, and the compare-and-swap pairs: LDXR, LDAXR,
  * STXR, STLXR, LDXP, LDAXP, STXP, STLXP and CASP in every size and ordering,
- * in the encodings the legacy backend lowers (the reserved forms, which it
- * reports, are not v2's). The word is a unit's last: the unit leaves through
+ * in their allocated encodings. The word is a unit's last: the unit leaves through
  * the terminal exit of a helper that sends it to the dispatcher, which runs
  * it once the unit's publication has ended, because the helper takes the
  * reservation gate that a publication must not hold (an exclusive operation

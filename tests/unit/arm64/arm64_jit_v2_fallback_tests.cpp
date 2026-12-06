@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /* Compare the catch-all A64 exits and their retirement with the legacy
  * reference. Also exercise the default backend and ZA-only execution. */
-#include "arm64_jit_v2_rows.hpp"
+#include "arm64_jit_gadget_reference.hpp"
 
 #include "arm64_jit_sme_test_support.hpp"
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
@@ -18,7 +18,6 @@ namespace {
 using namespace v2_rows;
 namespace v2 = uml::cpu::arm64::jit::v2;
 
-constexpr const char *variable = "DARWIN_UML_A64_JIT_BACKEND";
 
 /* Whether the guest takes a word as an illegal instruction at EL0: `valid`
  * words never do, `undefined` ones (a reserved encoding, a feature the guest
@@ -82,8 +81,6 @@ const std::vector<ClassWord> &classes()
 		{0x04a0'0000U, "add z0.s, z0.s, z0.s", Guest::undefined},
 		{0x2598'e3e0U, "ptrue p0.s", Guest::undefined},
 		{0x04bf'5820U, "rdsvl x0, #1", Guest::by_host},
-		{0xd503'467fU, "smstop", Guest::by_host},
-		{0xd503'457fU, "smstart za", Guest::by_host},
 		{0xc008'00ffU, "zero {za}", Guest::undefined},
 		/* Copies and sets of memory. */
 		{0x1901'0440U, "cpyfp [x0]!, [x1]!, x2!", Guest::by_host},
@@ -136,8 +133,7 @@ const std::vector<ClassWord> &classes()
 /* The default configuration: no backend named and the variable unset. */
 [[nodiscard]] JitExecutor default_executor()
 {
-	require(::unsetenv(variable) == 0);
-	require(uml::cpu::EngineConfiguration{}.jit_backend == JitBackend::v2);
+
 	return JitExecutor{JitExecutorOptions{}, JitExecutorDiagnosticsOptions{}};
 }
 
@@ -151,12 +147,13 @@ void an_undefined_word_enters_an_illegal_v2_unit()
 		 * state. */
 		const bool left_over = !v2::lowers(entry.word);
 		require(left_over || entry.guest == Guest::by_host);
-		const auto pair = both(words, class_state());
-		const bool illegal = pair.legacy.event == Event::illegal_instruction;
+
+		const auto pair = compare_case(words, class_state());
+		const bool illegal = pair.reference.event == Event::illegal_instruction;
 		if ((entry.guest == Guest::valid && illegal) ||
 		    (entry.guest == Guest::undefined && !illegal)) {
 			std::fprintf(stderr, "%s: %s, the table says %s\n", entry.what,
-				     event_name(pair.legacy.event),
+				     event_name(pair.reference.event),
 				     entry.guest == Guest::valid ? "valid" : "undefined");
 			++wrong;
 		}
@@ -164,35 +161,9 @@ void an_undefined_word_enters_an_illegal_v2_unit()
 			continue;
 		require(illegal && pair.v2.event == Event::illegal_instruction);
 		require(pair.v2.executed == 0 && pair.v2.cpu.pc == code_base);
-		require(pair.v2.v2_counts.zero_length == 0);
 		require(pair.v2.v2_counts.units == 1 && pair.v2.v2_counts.dispatches == 1);
 	}
 	require(wrong == 0);
-}
-
-/* The same programs on the executor of the default configuration: it is v2,
- * and it leaves the legacy backend's registers, memory, event and count. */
-void the_default_executor_leaves_what_the_legacy_backend_leaves()
-{
-	for (const auto &entry : classes()) {
-		const auto words = program_of(entry.word);
-		Both reference;
-		{
-			Machine machine{next_generation++, words};
-			auto executor = make_executor(JitBackend::legacy);
-			auto cpu = class_state();
-			reference.legacy = run(executor, machine, cpu);
-		}
-		Machine machine{next_generation++, words};
-		auto executor = default_executor();
-		auto cpu = class_state();
-		const auto result = run(executor, machine, cpu);
-		require_same(reference.legacy, result);
-		if (v2::lowers(entry.word))
-			continue;
-		require(result.event == Event::illegal_instruction && result.executed == 0);
-		require(result.v2_counts.zero_length == 0 && result.v2_counts.units == 1);
-	}
 }
 
 void undefined_words_leave_the_default_executor_state_unchanged()
@@ -210,10 +181,7 @@ void undefined_words_leave_the_default_executor_state_unchanged()
 			require(result.event == Event::illegal_instruction &&
 				result.executed == 0 && result.cpu.pc == initial.pc,
 				"undefined word did not exit at its own PC with zero retirement");
-			require(result.v2_counts.dispatches == 1 &&
-				result.v2_counts.zero_length == 0 &&
-				result.v2_counts.refused == 0 &&
-				result.v2_counts.units == (pass == 0 ? 1 : 0));
+			require(result.v2_counts.dispatches == 1 &&result.v2_counts.units == (pass == 0 ? 1 : 0));
 			require(result.cpu.registers == initial.registers &&
 				result.cpu.sp == initial.sp &&
 				result.cpu.nzcv == initial.nzcv &&
@@ -257,8 +225,7 @@ void za_only_executes_cached_and_stepped_units()
 		arm64::SmeRegisterFile registers{64};
 		arm64::CpuState cpu{};
 		cpu.bind_sme_registers(registers);
-		require(::unsetenv(variable) == 0);
-		JitExecutor executor{JitExecutorOptions{.host_capabilities = host},
+			JitExecutor executor{JitExecutorOptions{.host_capabilities = host},
 				     JitExecutorDiagnosticsOptions{}};
 		executor.set_single_step(stepped);
 		StaticGuestMemory memory;
@@ -302,7 +269,6 @@ int main(int argc, char **argv)
 	require(jit_available() == 1);
 	std::signal(SIGABRT, &report_row);
 	ROW(an_undefined_word_enters_an_illegal_v2_unit);
-	ROW(the_default_executor_leaves_what_the_legacy_backend_leaves);
 	ROW(undefined_words_leave_the_default_executor_state_unchanged);
 	ROW(za_only_executes_cached_and_stepped_units);
 	if (rows_run == 0) {

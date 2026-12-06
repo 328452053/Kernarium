@@ -52,9 +52,9 @@ struct Image final {
 	}
 };
 
-[[nodiscard]] JitExecutor make_with(JitBackend backend)
+[[nodiscard]] JitExecutor make_with()
 {
-	return JitExecutor{JitExecutorOptions{.jit_backend = backend}, {}};
+	return JitExecutor{JitExecutorOptions{}, {}};
 }
 
 /* What a script step returned. */
@@ -82,14 +82,6 @@ struct Step final {
 	out.counts = result.v2_counts;
 	out.cpu = cpu;
 	return out;
-}
-
-void require_same_step(const Step &legacy, const Step &v2_step)
-{
-	require(v2_step.event == legacy.event);
-	require(v2_step.executed == legacy.executed);
-	require(v2_step.x0 == legacy.x0);
-	require(v2_step.pc == legacy.pc);
 }
 
 void write_mapped32(unsigned long generation, std::uint64_t address,
@@ -201,28 +193,24 @@ void run_pair_twice(Pair pair, unsigned first_add, unsigned second_add,
 	put_function(image, pair.second, second_add);
 	const std::uint64_t order[4] = {pair.first, pair.second, pair.first,
 					pair.second};
-	Step script[2][4];
-	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
-		Machine machine{next_generation++, image.words, data_pages, true, 8};
-		auto executor = make_with(backend);
-		const auto index = backend == JitBackend::v2 ? 1 : 0;
-		for (int run_index = 0; run_index < 4; ++run_index) {
-			auto cpu = jump_to(order[run_index]);
-			script[index][run_index] = step(executor, machine, cpu);
-		}
+	Step script[4];
+	Machine machine{next_generation++, image.words, data_pages, true, 8};
+	auto executor = make_with();
+	for (int run_index = 0; run_index < 4; ++run_index) {
+		auto cpu = jump_to(order[run_index]);
+		script[run_index] = step(executor, machine, cpu);
 	}
 	for (int index = 0; index < 4; ++index) {
-		require_indirect_function_result(script[1][index], order[index],
+		require_indirect_function_result(script[index], order[index],
 						 index % 2 == 0 ? first_add : second_add);
-		require_same_step(script[0][index], script[1][index]);
 	}
 	/* The first two runs missed, and each trained its target. */
-	require(script[1][0].counts.indirect_misses == 1 &&
-		script[1][0].counts.indirect_trains == 1);
-	require(script[1][1].counts.indirect_misses == 1 &&
-		script[1][1].counts.indirect_trains == 1);
+	require(script[0].counts.indirect_misses == 1 &&
+		script[0].counts.indirect_trains == 1);
+	require(script[1].counts.indirect_misses == 1 &&
+		script[1].counts.indirect_trains == 1);
 	for (int run_index = 2; run_index < 4; ++run_index) {
-		const auto &again = script[1][run_index];
+		const auto &again = script[run_index];
 		if (both_stay_trained) {
 			require(again.counts.indirect_misses == 0 &&
 				again.counts.indirect_trains == 0);
@@ -265,7 +253,7 @@ void a_valid_indirect_target_trains_separately_when_tbi_changes()
 	image.put(0, {branch_register(1)});
 	put_function(image, target, 7);
 	Machine machine{next_generation++, image.words, data_pages, true, 2};
-	auto executor = make_with(JitBackend::v2);
+	auto executor = make_with();
 	for (const bool tbi : {false, true}) {
 		for (const bool warm : {false, true}) {
 			auto cpu = jump_to(target);
@@ -287,7 +275,7 @@ void a_trained_target_losing_execute_permission_faults_at_its_pc()
 	image.put(0, {branch_register(1)});
 	put_function(image, target, 7);
 	Machine machine{next_generation++, image.words, data_pages, true, 2};
-	auto executor = make_with(JitBackend::v2);
+	auto executor = make_with();
 	for (const bool warm : {false, true}) {
 		auto cpu = jump_to(target);
 		const auto result = step(executor, machine, cpu);
@@ -356,7 +344,7 @@ void the_probe_and_the_trainer_agree_on_every_entry()
 	 * hit. */
 	require(expected_misses == 12);
 	Machine machine{next_generation++, image.words, data_pages, true, 16};
-	auto executor = make_with(JitBackend::v2);
+	auto executor = make_with();
 	for (const auto each : target) {
 		auto cpu = jump_to(each);
 		const auto result = step(executor, machine, cpu);
@@ -422,12 +410,13 @@ constexpr std::uint32_t seeded_flags = 0xa000'0000U;
 	return cpu;
 }
 
-void require_same_state(const Step &legacy, const Step &v2_step)
+void check_state(const Step &result, arm64::CpuState initial,
+		 std::uint64_t x0, std::uint64_t link)
 {
-	require_same_step(legacy, v2_step);
-	require(v2_step.cpu.registers == legacy.cpu.registers);
-	require(v2_step.cpu.sp == legacy.cpu.sp);
-	require(v2_step.cpu.nzcv == legacy.cpu.nzcv);
+	initial.registers[0] = x0;
+	initial.registers[30] = link;
+	require(result.cpu.registers == initial.registers);
+	require(result.cpu.sp == initial.sp && result.cpu.nzcv == initial.nzcv);
 }
 
 /* One run of the engine's own loop (`run_translated`), which checks the PC's
@@ -461,36 +450,33 @@ void a_branch_through_a_frame_register_probes_the_table()
 			Image image;
 			image.put(0, {branch_word(kind, rn)});
 			put_probe_function(image, target);
-			Step script[2][3];
-			for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
-				Machine machine{next_generation++, image.words, data_pages,
-						true, 4};
-				auto executor = make_with(backend);
-				const auto index = backend == JitBackend::v2 ? 1 : 0;
-				for (int run_index = 0; run_index < 3; ++run_index) {
-					auto cpu = through(rn, target);
-					script[index][run_index] = step(executor, machine, cpu);
-				}
+			Step script[3];
+			Machine machine{next_generation++, image.words, data_pages,
+					true, 4};
+			auto executor = make_with();
+			for (int run_index = 0; run_index < 3; ++run_index) {
+				auto cpu = through(rn, target);
+				script[run_index] = step(executor, machine, cpu);
 			}
 			/* x0 is the link register the target saw: the old x30 for BR and RET,
 			 * the return address for BLR. */
 			const auto link = kind == Branch::blr ? at(4)
 							      : (rn == 30 ? target : 0x7777'0000ULL);
 			for (int run_index = 0; run_index < 3; ++run_index) {
-				const auto &result = script[1][run_index];
+				const auto &result = script[run_index];
 				require_indirect_function_result(result, target, link);
 				require(result.cpu.registers[30] == link &&
 					result.cpu.nzcv == seeded_flags);
-				require_same_state(script[0][run_index], result);
+				check_state(result, through(rn, target), link, link);
 			}
 			/* The first run missed and trained, the others hit: the chain is one
 			 * dispatch, the table is not asked again. */
-			require(script[1][0].counts.indirect_misses == 1 &&
-				script[1][0].counts.indirect_trains == 1);
+			require(script[0].counts.indirect_misses == 1 &&
+				script[0].counts.indirect_trains == 1);
 			for (int run_index = 1; run_index < 3; ++run_index) {
-				require(script[1][run_index].counts.indirect_misses == 0 &&
-					script[1][run_index].counts.indirect_trains == 0);
-				require(script[1][run_index].dispatches == 1);
+				require(script[run_index].counts.indirect_misses == 0 &&
+					script[run_index].counts.indirect_trains == 0);
+				require(script[run_index].dispatches == 1);
 			}
 		}
 	}
@@ -519,30 +505,28 @@ void a_target_no_entry_may_name_is_the_dispatchers_through_a_frame_register()
 				image.put(0, {branch_word(kind, rn)});
 				put_probe_function(image, clean);
 				for (const auto extra : bad) {
-					Step result[2];
-					for (const auto backend :
-					     {JitBackend::legacy, JitBackend::v2}) {
-						Machine machine{next_generation++, image.words,
-								data_pages, true, 4};
-						auto executor = make_with(backend);
-						/* The table holds the clean target in this mode. */
-						for (int run_index = 0; run_index < 2; ++run_index) {
-							auto cpu = through(rn, clean);
-							cpu.tbi_enabled = tbi;
-							(void)step(executor, machine, cpu);
-						}
-						auto cpu = through(rn, clean | extra);
+					Step result;
+					Machine machine{next_generation++, image.words,
+							data_pages, true, 4};
+					auto executor = make_with();
+					/* The table holds the clean target in this mode. */
+					for (int run_index = 0; run_index < 2; ++run_index) {
+						auto cpu = through(rn, clean);
 						cpu.tbi_enabled = tbi;
-						result[backend == JitBackend::v2 ? 1 : 0] =
-							step(executor, machine, cpu);
+						(void)step(executor, machine, cpu);
 					}
-					require(result[1].event == Event::memory_fault);
-					require(result[1].x0 == 0 && result[1].executed == 1 &&
-						result[1].pc == (clean | extra),
+					auto cpu = through(rn, clean | extra);
+					cpu.tbi_enabled = tbi;
+					result =
+						step(executor, machine, cpu);
+					require(result.event == Event::memory_fault);
+					require(result.x0 == 0 && result.executed == 1 &&
+						result.pc == (clean | extra),
 						"a rejected indirect target lost its full PC or branch retirement");
 					/* None of it trained the table, and no hit ran. */
-					require(result[1].counts.indirect_trains == 0);
-					require_same_state(result[0], result[1]);
+					require(result.counts.indirect_trains == 0);
+					check_state(result, through(rn, clean | extra), 0,
+						    kind == Branch::blr ? at(4) : through(rn, clean | extra).registers[30]);
 				}
 			}
 		}
@@ -562,39 +546,37 @@ void a_misaligned_target_through_a_frame_register_is_the_dispatchers()
 			Image image;
 			image.put(0, {branch_word(Branch::br, rn)});
 			put_probe_function(image, clean);
-			Step first[2];
-			uml::cpu::ExecutionResult engine[2];
-			arm64::CpuState after[2];
-			for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
-				const auto index = backend == JitBackend::v2 ? 1 : 0;
-				Machine machine{next_generation++, image.words, data_pages,
-						true, 4};
-				auto executor = make_with(backend);
-				for (int run_index = 0; run_index < 2; ++run_index) {
-					auto cpu = through(rn, clean);
-					(void)step(executor, machine, cpu);
-				}
-				auto cpu = through(rn, clean + offset);
-				first[index] = step(executor, machine, cpu, 1);
-				after[index] = through(rn, clean + offset);
-				engine[index] = run_engine(executor, machine, after[index]);
+			Step first;
+			uml::cpu::ExecutionResult engine;
+			arm64::CpuState after;
+			Machine machine{next_generation++, image.words, data_pages,
+					true, 4};
+			auto executor = make_with();
+			for (int run_index = 0; run_index < 2; ++run_index) {
+				auto cpu = through(rn, clean);
+				(void)step(executor, machine, cpu);
 			}
-			require_same_state(first[0], first[1]);
-			require(first[1].event == Event::continued &&
-				first[1].executed == 1 && first[1].pc == clean + offset &&
-				first[1].x0 == 0 && first[1].counts.indirect_trains == 0);
-			for (int index = 0; index < 2; ++index) {
-				require(engine[index].reason ==
+			auto cpu = through(rn, clean + offset);
+			first = step(executor, machine, cpu, 1);
+			after = through(rn, clean + offset);
+			engine = run_engine(executor, machine, after);
+			check_state(first, through(rn, clean + offset), 0,
+				    through(rn, clean + offset).registers[30]);
+			require(first.event == Event::continued &&
+				first.executed == 1 && first.pc == clean + offset &&
+				first.x0 == 0 && first.counts.indirect_trains == 0);
+			{
+				require(engine.reason ==
 					uml::cpu::ExitReason::pc_alignment);
-				require(engine[index].retired_instructions == 1);
-				require(engine[index].fault.address == clean + offset);
-				require(engine[index].fault.access ==
+				require(engine.retired_instructions == 1);
+				require(engine.fault.address == clean + offset);
+				require(engine.fault.access ==
 					uml::memory::MemoryAccess::execute);
-				require(after[index].pc == clean + offset &&
-					after[index].registers[0] == 0 &&
-					after[index].nzcv == seeded_flags);
+				require(after.pc == clean + offset &&
+					after.registers[0] == 0 &&
+					after.nzcv == seeded_flags);
 			}
-			require(after[1].registers == after[0].registers);
+			require(after.registers == through(rn, clean + offset).registers);
 		}
 	}
 }
@@ -608,25 +590,23 @@ void blr_x30_goes_to_the_old_x30_and_leaves_the_return_address()
 	Image image;
 	image.put(0, {add_x0(4), branch_word(Branch::blr, 30)});
 	put_probe_function(image, target);
-	Step script[2][2];
-	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
-		Machine machine{next_generation++, image.words, data_pages, true, 4};
-		auto executor = make_with(backend);
-		for (int run_index = 0; run_index < 2; ++run_index) {
-			auto cpu = through(30, target);
-			script[backend == JitBackend::v2 ? 1 : 0][run_index] =
-				step(executor, machine, cpu);
-		}
+	Step script[2];
+	Machine machine{next_generation++, image.words, data_pages, true, 4};
+	auto executor = make_with();
+	for (int run_index = 0; run_index < 2; ++run_index) {
+		auto cpu = through(30, target);
+		script[run_index] =
+			step(executor, machine, cpu);
 	}
 	for (int run_index = 0; run_index < 2; ++run_index) {
-		require_same_state(script[0][run_index], script[1][run_index]);
+		check_state(script[run_index], through(30, target), at(8), at(8));
 		/* x0 was 4 before the branch, then the target moved x30 into it. */
-		require_indirect_function_result(script[1][run_index], target, at(8), 4);
-		require(script[1][run_index].cpu.registers[30] == at(8));
+		require_indirect_function_result(script[run_index], target, at(8), 4);
+		require(script[run_index].cpu.registers[30] == at(8));
 	}
-	require(script[1][0].counts.indirect_misses == 1);
-	require(script[1][1].counts.indirect_misses == 0 &&
-		script[1][1].dispatches == 1);
+	require(script[0].counts.indirect_misses == 1);
+	require(script[1].counts.indirect_misses == 0 &&
+		script[1].dispatches == 1);
 }
 
 /* The unit a frame register's branch trained for is retired by a change to its
@@ -639,35 +619,31 @@ void a_retired_target_is_not_entered_from_a_frame_register_branch()
 		image.put(0, {rn == 30 ? branch_word(Branch::blr, rn)
 				       : branch_word(Branch::br, rn)});
 		image.put(function_at, {add_x0(1), svc});
-		Step script[2][4];
-		for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
-			Machine machine{next_generation++, image.words, data_pages, true,
-					4};
-			auto executor = make_with(backend);
-			const auto index = backend == JitBackend::v2 ? 1 : 0;
-			for (int run_index = 0; run_index < 2; ++run_index) {
-				auto cpu = through(rn, target);
-				script[index][run_index] = step(executor, machine, cpu);
-			}
-			change_code(machine.generation(), target, add_x0(8));
-			for (int run_index = 2; run_index < 4; ++run_index) {
-				auto cpu = through(rn, target);
-				script[index][run_index] = step(executor, machine, cpu);
-			}
+		Step script[4];
+		Machine machine{next_generation++, image.words, data_pages, true,
+				4};
+		auto executor = make_with();
+		for (int run_index = 0; run_index < 2; ++run_index) {
+			auto cpu = through(rn, target);
+			script[run_index] = step(executor, machine, cpu);
+		}
+		change_code(machine.generation(), target, add_x0(8));
+		for (int run_index = 2; run_index < 4; ++run_index) {
+			auto cpu = through(rn, target);
+			script[run_index] = step(executor, machine, cpu);
 		}
 		for (int run_index = 0; run_index < 4; ++run_index) {
-			require_indirect_function_result(script[1][run_index], target,
+			require_indirect_function_result(script[run_index], target,
 							 run_index < 2 ? 1 : 8);
-			require_same_step(script[0][run_index], script[1][run_index]);
 		}
 		/* The hit before the change, and after it a miss that trained the
 		 * rewritten unit, which the next run hit. */
-		require(script[1][1].counts.indirect_misses == 0);
-		require(script[1][2].counts.units_retired == 1 &&
-			script[1][2].counts.indirect_clears == 1 &&
-			script[1][2].counts.indirect_misses == 1 &&
-			script[1][2].counts.indirect_trains == 1);
-		require(script[1][3].counts.indirect_misses == 0);
+		require(script[1].counts.indirect_misses == 0);
+		require(script[2].counts.units_retired == 1 &&
+			script[2].counts.indirect_clears == 1 &&
+			script[2].counts.indirect_misses == 1 &&
+			script[2].counts.indirect_trains == 1);
+		require(script[3].counts.indirect_misses == 0);
 	}
 }
 
@@ -683,28 +659,24 @@ void a_frame_register_branch_does_not_hit_an_entry_of_another_address_space()
 		first.put(function_at, {add_x0(2), svc});
 		Image second = first;
 		second.put(function_at, {add_x0(6), svc});
-		Step script[2][3];
-		for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
-			Machine one{next_generation++, first.words, data_pages, true, 4};
-			Machine other{next_generation++, second.words, data_pages, true,
-				      4};
-			auto executor = make_with(backend);
-			const auto index = backend == JitBackend::v2 ? 1 : 0;
-			for (int run_index = 0; run_index < 2; ++run_index) {
-				auto cpu = through(rn, target);
-				script[index][run_index] = step(executor, one, cpu);
-			}
+		Step script[3];
+		Machine one{next_generation++, first.words, data_pages, true, 4};
+		Machine other{next_generation++, second.words, data_pages, true,
+			      4};
+		auto executor = make_with();
+		for (int run_index = 0; run_index < 2; ++run_index) {
 			auto cpu = through(rn, target);
-			script[index][2] = step(executor, other, cpu);
+			script[run_index] = step(executor, one, cpu);
 		}
+		auto cpu = through(rn, target);
+		script[2] = step(executor, other, cpu);
 		for (int run_index = 0; run_index < 3; ++run_index) {
-			require_indirect_function_result(script[1][run_index], target,
+			require_indirect_function_result(script[run_index], target,
 							 run_index < 2 ? 2 : 6);
-			require_same_step(script[0][run_index], script[1][run_index]);
 		}
-		require(script[1][1].counts.indirect_misses == 0);
-		require(script[1][2].counts.indirect_misses == 1 &&
-			script[1][2].counts.indirect_trains == 1);
+		require(script[1].counts.indirect_misses == 0);
+		require(script[2].counts.indirect_misses == 1 &&
+			script[2].counts.indirect_trains == 1);
 	}
 }
 

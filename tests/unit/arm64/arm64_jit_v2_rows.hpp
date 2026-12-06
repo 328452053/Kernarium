@@ -37,7 +37,6 @@ namespace jit_test = uml::cpu::arm64::jit::testing;
 using arm64::JitExecutor;
 using arm64::JitExecutorDiagnosticsOptions;
 using arm64::JitExecutorOptions;
-using uml::cpu::JitBackend;
 using uml::memory::Access;
 using uml::memory::StaticGuestMemory;
 using Event = uml::cpu::EngineEvent;
@@ -56,12 +55,12 @@ inline constexpr std::uint32_t add_x0_one = 0x9100'0400U;
 /* `arena` is the code arena's size, 0 for the default; `diagnostics` caps
  * the tables and the builder of the v2 backend, for a row that exhausts one. */
 [[nodiscard]] inline JitExecutor make_executor(
-	JitBackend backend, std::size_t arena = 0,
+	std::size_t arena = 0,
 	JitExecutorDiagnosticsOptions diagnostics = {})
 {
 	if (arena != 0)
 		diagnostics.code_arena_size = arena;
-	return JitExecutor{JitExecutorOptions{.jit_backend = backend}, diagnostics};
+	return JitExecutor{JitExecutorOptions{}, diagnostics};
 }
 
 /* The guest's memory: the program at the start of a code page, two pages of
@@ -103,7 +102,7 @@ public:
 
 	[[nodiscard]] std::vector<std::byte> code() const
 	{
-		std::vector<std::byte> bytes(page);
+		std::vector<std::byte> bytes(code_pages_ * page);
 		code_.get(0, bytes);
 		return bytes;
 	}
@@ -164,13 +163,10 @@ struct V2Counts final {
 	std::uint64_t units{};
 	std::uint64_t guest_instructions{};
 	std::uint64_t dispatches{};
-	std::uint64_t zero_length{};
-	std::uint64_t refused{};
-	std::uint64_t tracked{};
-	std::uint64_t tracked_single{};
 	/* The entries into a unit recorded for a held reservation: they are
 	 * dispatches too. */
 	std::uint64_t tracked_units{};
+	std::uint64_t fused_entries{};
 	std::uint64_t mismatches{};
 	std::uint64_t arena_resets{};
 	/* The accesses that left through the terminal exit to the legacy
@@ -208,7 +204,6 @@ struct V2Counts final {
 	 * floating-point trap) as a unit of their own, and the ones it ran as
 	 * the legacy backend's translation. */
 	std::uint64_t single_units{};
-	std::uint64_t single_handoffs{};
 	std::uint64_t mops_resumed{};
 };
 
@@ -218,11 +213,8 @@ struct V2Counts final {
 	return {diagnostics.v2_units,
 		diagnostics.v2_guest_instructions,
 		diagnostics.v2_dispatches,
-		diagnostics.v2_handoffs_zero_length,
-		diagnostics.v2_handoffs_refused,
-		diagnostics.v2_handoffs_tracked,
-		diagnostics.v2_handoffs_tracked_single,
 		diagnostics.v2_tracked_dispatches,
+		diagnostics.v2_exclusive_run_entries,
 		diagnostics.validation_mismatches,
 		diagnostics.arena_resets,
 		diagnostics.v2_terminals,
@@ -248,7 +240,6 @@ struct V2Counts final {
 		diagnostics.v2_prefix_relowers,
 		diagnostics.v2_placed_after_recycle,
 		diagnostics.v2_single_units,
-		diagnostics.v2_handoffs_step + diagnostics.v2_handoffs_trap,
 		diagnostics.v2_mops_resumed};
 }
 
@@ -257,11 +248,8 @@ struct V2Counts final {
 	return {after.units - before.units,
 		after.guest_instructions - before.guest_instructions,
 		after.dispatches - before.dispatches,
-		after.zero_length - before.zero_length,
-		after.refused - before.refused,
-		after.tracked - before.tracked,
-		after.tracked_single - before.tracked_single,
 		after.tracked_units - before.tracked_units,
+		after.fused_entries - before.fused_entries,
 		after.mismatches - before.mismatches,
 		after.arena_resets - before.arena_resets,
 		after.terminals - before.terminals,
@@ -287,7 +275,6 @@ struct V2Counts final {
 		after.prefix_relowers - before.prefix_relowers,
 		after.placed_after_recycle - before.placed_after_recycle,
 		after.single_units - before.single_units,
-		after.single_handoffs - before.single_handoffs,
 		after.mops_resumed - before.mops_resumed};
 }
 
@@ -381,88 +368,23 @@ inline void require_same(const Result &expected, const Result &v2,
 }
 
 struct Both final {
-	Result legacy;
+	Result reference;
 	Result v2;
 };
 
 inline unsigned long next_generation = 9200;
 
-/* The program on each backend, from the same state and the same memory. */
-template <typename Prepare>
-[[nodiscard]] Both both(const std::vector<std::uint32_t> &words,
-			arm64::CpuState initial, Prepare &&prepare,
-			std::size_t pages = data_pages, std::size_t arena = 0,
-			std::size_t blocks = 64, bool writable = true,
-			JitExecutorDiagnosticsOptions diagnostics = {})
-{
-	Both pair;
-	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
-		Machine machine{next_generation++, words, pages, writable};
-		prepare(machine);
-		auto executor = make_executor(backend, arena, diagnostics);
-		auto cpu = initial;
-		auto result = run(executor, machine, cpu, blocks);
-		(backend == JitBackend::legacy ? pair.legacy : pair.v2) =
-			std::move(result);
-	}
-	require_same(pair.legacy, pair.v2);
-	return pair;
-}
-
-[[nodiscard]] inline Both both(const std::vector<std::uint32_t> &words,
-			arm64::CpuState initial)
-{
-	return both(words, initial, [](Machine &) {});
-}
-
 /* Whether v2 ran `instructions` guest instructions and handed none of them
  * over because it refused the unit. */
 inline void require_v2_ran(const Result &result, std::size_t instructions)
 {
-	if (result.v2_counts.guest_instructions != instructions ||
-	    result.v2_counts.refused != 0)
-		std::fprintf(stderr, "v2 ran %llu of %zu: units %llu refused %llu\n",
+	if (result.v2_counts.guest_instructions != instructions)
+		std::fprintf(stderr, "v2 ran %llu of %zu: units %llu\n",
 			     static_cast<unsigned long long>(
 				     result.v2_counts.guest_instructions),
 			     instructions,
-			     static_cast<unsigned long long>(result.v2_counts.units),
-			     static_cast<unsigned long long>(result.v2_counts.refused));
+			     static_cast<unsigned long long>(result.v2_counts.units));
 	require(result.v2_counts.guest_instructions == instructions);
-	require(result.v2_counts.refused == 0);
-}
-
-/* The program on each backend twice, the second time from the executor's
- * cache. */
-struct Twice final {
-	Result legacy_cold;
-	Result legacy_warm;
-	Result v2_cold;
-	Result v2_warm;
-};
-
-/* `same_twice` is whether the program leaves the state it began from alone,
- * so that its second run on the same memory must equal its first. */
-[[nodiscard]] inline Twice twice(const std::vector<std::uint32_t> &words,
-			  const arm64::CpuState &initial, bool same_twice = true)
-{
-	Twice both_runs;
-	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
-		Machine machine{next_generation++, words};
-		auto executor = make_executor(backend);
-		auto cold_cpu = initial;
-		auto cold = run(executor, machine, cold_cpu);
-		auto warm_cpu = initial;
-		auto warm = run(executor, machine, warm_cpu);
-		(backend == JitBackend::legacy ? both_runs.legacy_cold
-					       : both_runs.v2_cold) = std::move(cold);
-		(backend == JitBackend::legacy ? both_runs.legacy_warm
-					       : both_runs.v2_warm) = std::move(warm);
-	}
-	require_same(both_runs.legacy_cold, both_runs.v2_cold);
-	require_same(both_runs.legacy_warm, both_runs.v2_warm);
-	if (same_twice)
-		require_same(both_runs.v2_cold, both_runs.v2_warm);
-	return both_runs;
 }
 
 /* Whether v2 ran the program's words from its cache: no unit compiled, none
@@ -473,53 +395,10 @@ void require_v2_ran_warm(const Runs &runs, std::size_t instructions)
 {
 	require_v2_ran(runs.v2_cold, instructions);
 	require(runs.v2_warm.v2_counts.units == 0);
-	require(runs.v2_warm.v2_counts.refused == 0);
 	require(runs.v2_warm.v2_counts.dispatches <=
 		runs.v2_cold.v2_counts.dispatches);
 	require(runs.v2_warm.v2_counts.dispatches != 0);
 	require(runs.v2_cold.v2_counts.dispatches != 0);
-}
-
-/* What the legacy backend does with a word: it translates it (and the
- * system call after it) or it does not, the word being reserved, unimplemented
- * or without a native form on the host. */
-struct LegacyTranslation final {
-	bool translated{};
-};
-
-[[nodiscard]] inline LegacyTranslation legacy_translation(std::uint32_t word)
-{
-	const std::array<std::uint32_t, 2> guest{word, svc};
-	const auto compiled = jit_test::compile_block(0x5b00'0000, guest);
-	LegacyTranslation result;
-	result.translated = compiled.guest_instructions == 2 && !compiled.guest_illegal;
-	return result;
-}
-
-/* Whether the legacy backend rejects the word as an illegal instruction of its
- * own (the compiler's `reject`: a word with no encoding at all, a reserved
- * form, an exception it does not take), which ends the block at the word as a
- * translation of a block's last word does. The block it emits holds no trace
- * of the word, so it is the block of the word that has no encoding. */
-[[nodiscard]] inline bool legacy_rejects(std::uint32_t word)
-{
-	const std::array<std::uint32_t, 2> guest{word, svc};
-	const std::array<std::uint32_t, 2> unencoded{0U, svc};
-	const auto compiled = jit_test::compile_block(0x5b00'0000, guest);
-	const auto reference = jit_test::compile_block(0x5b00'0000, unencoded);
-	return compiled.guest_instructions == 1 && !compiled.guest_illegal &&
-	       reference.guest_instructions == 1 && compiled.words == reference.words;
-}
-
-/* What the legacy backend does with a word that ends its block (SVC, BRK, IC
- * IVAU): it translates the word alone, or it does not. A word it rejects as
- * illegal also ends its block at the word, and is no translation. */
-[[nodiscard]] inline bool legacy_translates_alone(std::uint32_t word)
-{
-	const std::array<std::uint32_t, 2> guest{word, svc};
-	const auto compiled = jit_test::compile_block(0x5b00'0000, guest);
-	return compiled.guest_instructions == 1 && !compiled.guest_illegal &&
-	       !legacy_rejects(word);
 }
 
 /* The profiles the decision is checked on: the host's own, the baseline of

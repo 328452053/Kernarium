@@ -48,9 +48,8 @@ void lower_mops(UnitBuilder &unit, std::uint32_t first, std::uint32_t index,
 		};
 		unit.add_site(static_cast<std::uint16_t>(leave), no_word, site);
 	}
-	/* An epilogue's stores are the unit's direct stores where the legacy
-	 * backend's are: those of a sequence it fuses (the epilogue is its third
-	 * word), and not those of an epilogue it leaves to the helper alone. */
+	/* The fused sequence marks its epilogue as a unit store. A standalone
+	 * epilogue publishes through its helper. */
 	if (length == 3U)
 		unit.note_store(index + 2U);
 }

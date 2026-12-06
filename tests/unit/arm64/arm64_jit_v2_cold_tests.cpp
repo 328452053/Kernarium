@@ -9,7 +9,7 @@
  * the architecture says. A word of a feature the host lacks is the legacy
  * backend's, which reports it as the guest's illegal instruction.
  */
-#include "arm64_jit_v2_rows.hpp"
+#include "arm64_jit_gadget_reference.hpp"
 
 #include "cpu/arm64/detail/floating_integer_conversion.hpp"
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
@@ -61,7 +61,7 @@ struct Flags final {
 {
 	cpu.nzcv = state;
 	const std::vector<std::uint32_t> program{add_x0_one, word, mrs_nzcv_x0, svc};
-	return both(program, cpu);
+	return compare_case(program, cpu);
 }
 
 /* Whether the host has the feature: then v2 ran the whole program, and the
@@ -259,7 +259,7 @@ void the_counter_registers_are_the_hosts_inside_the_unit()
 		const std::uint32_t frequency = 0xd53b'e000U | rt;
 		const auto cpu = state_with(rt == 31U ? 5U : rt, 0x77);
 		const std::vector<std::uint32_t> program{add_x0_one, frequency, consume, svc};
-		const auto result = both(program, cpu);
+		const auto result = compare_case(program, cpu);
 		require(result.v2.event == Event::system_call);
 		require_v2_ran(result.v2, 4);
 		if (rt == 31U) {
@@ -277,7 +277,7 @@ void the_counter_registers_are_the_hosts_inside_the_unit()
 			const std::vector<std::uint32_t> program{
 				add_x0_one, base | rt, consume, svc};
 			Machine machine{next_generation++, program};
-			auto executor = make_executor(JitBackend::v2);
+			auto executor = make_executor();
 			auto cpu = state_with(rt == 31U ? 5U : rt, 0x77);
 			const auto before = host_counter();
 			const auto result = run(executor, machine, cpu);
@@ -296,9 +296,9 @@ void the_counter_registers_are_the_hosts_inside_the_unit()
 	}
 	/* The self-synchronized count is an illegal exit without FEAT_ECV. */
 	if (!host_has(ArmFeature::ecv)) {
-		const auto result = both({0xd53b'e0c5U, svc}, initial_state());
+		const auto result = compare_case({0xd53b'e0c5U, svc}, initial_state());
 		require(result.v2.event == Event::illegal_instruction && result.v2.executed == 0);
-		require(result.v2.v2_counts.zero_length == 0 && result.v2.v2_counts.units == 1);
+		require( result.v2.v2_counts.units == 1);
 	}
 }
 
@@ -317,7 +317,7 @@ void dit_round_trips_between_the_register_bit_and_the_state_byte()
 				const std::vector<std::uint32_t> program{
 					add_x0_one, 0xd51b'42a0U | rt, 0xd53b'42a0U | 6U,
 					0xd53b'42a0U | 24U, mov_x0_x24, svc};
-				const auto result = both(program, cpu);
+				const auto result = compare_case(program, cpu);
 				if (!has_dit) {
 					require(result.v2.event == Event::illegal_instruction);
 					continue;
@@ -338,7 +338,7 @@ void dit_round_trips_between_the_register_bit_and_the_state_byte()
 		cpu.pstate_dit = (immediate & 1U) == 0U;
 		const std::vector<std::uint32_t> program{
 			add_x0_one, 0xd503'405fU | (immediate << 8), 0xd53b'42a0U | 6U, svc};
-		const auto result = both(program, cpu);
+		const auto result = compare_case(program, cpu);
 		if (!has_dit) {
 			require(result.v2.event == Event::illegal_instruction);
 			continue;
@@ -362,7 +362,7 @@ void daif_moves_the_mask_bits_and_is_illegal_where_el0_may_not_use_it()
 				cpu.pstate_daif = static_cast<std::uint8_t>(initial);
 				const std::uint32_t word =
 					(set ? 0xd503'40dfU : 0xd503'40ffU) | (immediate << 8);
-				const auto result = both({add_x0_one, word, add_x0_one, svc}, cpu);
+				const auto result = compare_case({add_x0_one, word, add_x0_one, svc}, cpu);
 				require(result.v2.event == Event::system_call);
 				require(result.v2.cpu.pstate_daif ==
 					(set ? (initial | immediate) : (initial & ~immediate & 0xfU)));
@@ -375,13 +375,13 @@ void daif_moves_the_mask_bits_and_is_illegal_where_el0_may_not_use_it()
 		cpu.pstate_daif_access = false;
 		cpu.pstate_daif = 0x3;
 		const std::vector<std::uint32_t> program{add_x0_one, add_x0_one, word, add_x0_one, svc};
-		const auto result = both(program, cpu);
+		const auto result = compare_case(program, cpu);
 		require(result.v2.event == Event::illegal_instruction);
 		require(result.v2.cpu.pc == code_base + 8U);
 		require(result.v2.executed == 2U);
 		require(result.v2.cpu.registers[0] == initial_state().registers[0] + 2U);
 		require(result.v2.cpu.pstate_daif == 0x3);
-		require(result.v2.v2_counts.guest_instructions >= 2 && result.v2.v2_counts.refused == 0);
+		require(result.v2.v2_counts.guest_instructions >= 2);
 	}
 }
 
@@ -390,14 +390,14 @@ void daif_moves_the_mask_bits_and_is_illegal_where_el0_may_not_use_it()
 void svc_and_brk_end_the_unit_and_retire_as_the_design_states()
 {
 	{
-		const auto result = both({add_x0_one, svc, add_x0_one}, initial_state());
+		const auto result = compare_case({add_x0_one, svc, add_x0_one}, initial_state());
 		require(result.v2.event == Event::system_call);
 		require(result.v2.executed == 2U && result.v2.cpu.pc == code_base + 8U);
 		require(result.v2.cpu.registers[0] == initial_state().registers[0] + 1U);
 		require(result.v2.v2_counts.units == 1);
 	}
 	{
-		const auto result = both({add_x0_one, brk, add_x0_one}, initial_state());
+		const auto result = compare_case({add_x0_one, brk, add_x0_one}, initial_state());
 		require(result.v2.event == Event::breakpoint);
 		require(result.v2.executed == 2U && result.v2.cpu.pc == code_base + 4U);
 		require(result.v2.v2_counts.units == 1);
@@ -429,9 +429,9 @@ void svc_and_brk_end_the_unit_and_retire_as_the_design_states()
 					   const arm64::CpuState &initial,
 					   unsigned rt)
 {
-	const auto run_counter = [&](JitBackend backend) {
+	const auto run_counter = [&] {
 		Machine machine{next_generation++, program};
-		auto executor = make_executor(backend);
+		auto executor = make_executor();
 		auto cpu = initial;
 		const auto before = host_counter();
 		auto result = run(executor, machine, cpu);
@@ -441,11 +441,7 @@ void svc_and_brk_end_the_unit_and_retire_as_the_design_states()
 		return result;
 	};
 
-	auto legacy = run_counter(JitBackend::legacy);
-	auto v2 = run_counter(JitBackend::v2);
-	/* The two counts have been checked against their respective intervals. */
-	legacy.cpu.registers[rt] = v2.cpu.registers[rt];
-	require_same(legacy, v2);
+	auto v2 = run_counter();
 	require(v2.event == Event::system_call && v2.executed == program.size());
 	return v2;
 }
@@ -503,15 +499,24 @@ void a_word_of_an_extension_is_lowered_where_the_host_has_it_and_illegal_where_n
 				continue;
 			const auto cpu = initial_state();
 			const std::vector<std::uint32_t> program{add_x0_one, entry.word, svc};
-			const auto result = has && entry.word == cntvctss_x5
-						    ? run_gated_counter_word(program, cpu, counter_rt)
-						    : both(program, cpu).v2;
-			if (has) {
-				require_v2_ran(result, 3);
-			} else {
+			if (!has) {
+				/* Gadgets provides some of these extensions in software.
+				 * The forced JIT profile must run only the ADD prefix. */
+				Machine machine{next_generation++, program};
+				auto executor = make_executor();
+				auto state = cpu;
+				const auto result = run(executor, machine, state);
+				auto expected = cpu.registers;
+				++expected[0];
 				require(result.event == Event::illegal_instruction);
-				require(result.executed == 1U && result.cpu.pc == code_base + 4U);
-				require(result.v2_counts.zero_length == 0 && result.v2_counts.units == 2);
+				require(result.executed == 1U && state.pc == code_base + 4U);
+				require(state.registers == expected && state.nzcv == cpu.nzcv);
+				require(result.v2_counts.units == 2);
+			} else {
+				const auto result = entry.word == cntvctss_x5
+					? run_gated_counter_word(program, cpu, counter_rt)
+					: compare_case(program, cpu).v2;
+				require_v2_ran(result, 3);
 			}
 		}
 	}
@@ -623,7 +628,7 @@ void check_cssc(const CsscWord &word, std::uint64_t a, std::uint64_t b, std::uin
 	const std::uint64_t second = word.immediate || word.rm == 31U ? 0U : cpu.registers[word.rm];
 	const auto expected = cssc_result(word, first, second);
 	const auto before = cpu;
-	const auto result = both({add_x0_one, encode(word), svc}, cpu);
+	const auto result = compare_case({add_x0_one, encode(word), svc}, cpu);
 	require(result.v2.event == Event::system_call);
 	require_v2_ran(result.v2, 3);
 	require(static_cast<std::uint32_t>(result.v2.cpu.nzcv) == nzcv);
@@ -923,7 +928,7 @@ void fjcvtzs_gives_the_javascript_conversion_and_its_flags()
 				std::memcpy(&value, &bits, sizeof(value));
 				const auto js = javascript_to_int32(value);
 				const std::uint32_t fjcvtzs = 0x1e7e'0060U | rd;
-				const auto result = both({add_x0_one, fjcvtzs, mrs_nzcv_x0 | 7U, svc}, cpu);
+				const auto result = compare_case({add_x0_one, fjcvtzs, mrs_nzcv_x0 | 7U, svc}, cpu);
 				require(result.v2.event == Event::system_call);
 				require_v2_ran(result.v2, 4);
 				if (rd != 31U)
@@ -981,7 +986,7 @@ void fjcvtzs_under_flush_to_zero_reads_a_subnormal_as_zero()
 					auto cpu = fp_state(fpcr, sticky);
 					cpu.registers[5] = 0x1234;
 					std::memcpy(cpu.vectors[3].bytes.data(), &bits, sizeof(bits));
-					const auto result = both({add_x0_one, 0x1e7e'0065U,
+					const auto result = compare_case({add_x0_one, 0x1e7e'0065U,
 								  mrs_nzcv_x0 | 7U, svc}, cpu);
 					require(result.v2.event == Event::system_call);
 					require_v2_ran(result.v2, 4);
@@ -1164,7 +1169,7 @@ void check_complex(const ComplexCase &c)
 	std::memcpy(cpu.vectors[rm].bytes.data(), m.data(), 16);
 	const auto word = complex_word(c, rd, rn, rm);
 	const auto expected = complex_result<T>(c, d, n, m);
-	const auto result = both({add_x0_one, word, svc}, cpu);
+	const auto result = compare_case({add_x0_one, word, svc}, cpu);
 	require(result.v2.event == Event::system_call);
 	require_v2_ran(result.v2, 3);
 	Vector16 got{};
@@ -1288,7 +1293,7 @@ void fcadd_and_fcmla_give_the_complex_arithmetic()
 	std::memcpy(cpu.vectors[0].bytes.data(), d.data(), 16);
 	std::memcpy(cpu.vectors[1].bytes.data(), n.data(), 16);
 	std::memcpy(cpu.vectors[2].bytes.data(), m.data(), 16);
-	auto result = both({add_x0_one, complex_word(c, 0, 1, 2), svc}, cpu);
+	auto result = compare_case({add_x0_one, complex_word(c, 0, 1, 2), svc}, cpu);
 	require(result.v2.event == Event::system_call);
 	require_v2_ran(result.v2, 3);
 	return result;

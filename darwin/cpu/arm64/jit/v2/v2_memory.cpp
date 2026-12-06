@@ -242,8 +242,7 @@ void track_store(UnitBuilder &unit, std::uint32_t index, unsigned bytes,
 namespace {
 
 /* LD1-LD4 and ST1-ST4, to and from whole registers, to a lane, and
- * replicating (`single`): the legacy emitter's own allocation checks
- * (jit_compiler_memory.cpp, emit_simd_structure_memory). */
+ * replicating (`single`). Decode only allocated structure forms. */
 [[nodiscard]] std::optional<MemoryForm> decode_structure(std::uint32_t word,
 							 bool single) noexcept
 {
@@ -321,9 +320,8 @@ namespace {
 }
 
 
-/* LDAR, STLR, LDAPR, LDAPUR, STLUR, the LSE atomics and CAS: the legacy
- * decoder's classes and its cold action for each (jit_compiler_decode.cpp and
- * jit_compiler_memory.cpp), and its gate on the host's features. */
+/* Decode ordered and atomic accesses and select their cold action,
+ * subject to the architectural allocation and the host features. */
 [[nodiscard]] std::optional<MemoryForm> decode_ordered(std::uint32_t word) noexcept
 {
 	using Ordering = MemoryForm::Ordering;
@@ -559,7 +557,7 @@ std::optional<MemoryForm> decode_memory(std::uint32_t word) noexcept
 }
 
 
-/* The ordered and atomic accesses: the legacy backend's guard (SP's 16-byte
+/* The ordered and atomic accesses: the alignment guard (SP's 16-byte
  * alignment, then the natural alignment of the access unless the address is
  * SP's own), the probe, and the host's own word on the translated address.
  * The guard is stricter than the architecture's single-copy rule and never
@@ -654,7 +652,7 @@ void lower_ordered(UnitBuilder &unit, std::uint32_t word,
 /* DC ZVA: the block at the address, 64 bytes aligned and so in one page, is
  * written with zeros by four pair stores through the probe's translation. A
  * translation that fails is the instruction's memory fault, at the block's
- * address (as the legacy backend reports it). */
+ * address. */
 void lower_zero_block(UnitBuilder &unit, std::uint32_t word,
 		      const MemoryForm &form, std::uint32_t index) noexcept
 {

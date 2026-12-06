@@ -407,22 +407,17 @@ JitExecutor::Implementation::translate_a32_single(
           compiled_translation.link_target_safe, compiled_translation.native_fp,
           compiled_translation.guest_illegal);
     };
-    /* A block whose links the tables cannot take runs unlinked in an
-     * executor of the second A64 backend, whose geometry sizes them for
-     * that; the legacy backend alone recycles the cache instead. */
-    jit::detail::ExecutableArena::StoredBlock stored{.links_exhausted = true};
+    /* A block whose links the tables cannot take runs unlinked. */
     const auto store = [&](const jit::a32::Result &attempt) {
       return arena_.store_block(key, attempt.translation.words,
                                 attempt.translation.relocations, {},
-                                links_, empty_link_, generation, v2_
+                                links_, empty_link_, generation, true
 #if UML_JIT_MEASUREMENT
                                 , measurement_options_.phases
 #endif
                                 );
     };
-    if (v2_ || compiled.translation.indirect_link_refusals == 0 ||
-        indirect_links_.size() == 0)
-      stored = store(compiled);
+    auto stored = store(compiled);
 #if UML_JIT_MEASUREMENT
     clock.part(stored ? parts.a32_install_ticks : parts.a32_reset_ticks);
     parts.a32_copy_ticks += stored.copy_ticks;

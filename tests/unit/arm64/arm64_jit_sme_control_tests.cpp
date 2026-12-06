@@ -4,8 +4,8 @@
  * On a host whose profile implements SME, an SME host
  * unless DARWIN_UML_GUEST_SME=0, every test runs in every mode. Elsewhere the SM=0
  * tests run on an injected SME2 profile at SVL 64: SM=0 translations hold
- * no SVE or SME instruction (arm64-jit-sme-codegen), so they run on any
- * host, and only SM=1 code needs the hardware.
+ * no native SVE or SME instruction, so only SM=1 execution needs the
+ * hardware. arm64-jit-sme-mode checks the translations.
  */
 #include "arm64_jit_sme_test_support.hpp"
 #include "arm64_kernel_stops.hpp"

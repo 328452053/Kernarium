@@ -68,15 +68,14 @@ void require_terminal(JitExecutor &executor, StaticGuestMemory &memory,
 
 void direct_constant_terminal(unsigned long generation, std::uint64_t base,
                               std::uint32_t terminal, Event expected_event,
-                              std::size_t target_retired,
-                              uml::cpu::JitBackend backend) {
+                              std::size_t target_retired) {
   constexpr std::uint64_t target_offset = 0x40;
   const auto target = base + target_offset;
   JitBacking backing{1};
   backing.put32(0, branch(base, target));
   backing.put32(target_offset, terminal);
   JitMapping mapping{generation, base, backing, 1};
-  JitExecutor executor{uml::cpu::EngineConfiguration{.jit_backend = backend}};
+  JitExecutor executor{uml::cpu::EngineConfiguration{}};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   cpu.pc = target;
@@ -87,7 +86,7 @@ void direct_constant_terminal(unsigned long generation, std::uint64_t base,
   require(result.executed == target_retired, "terminal retirement changed");
 
   cpu.pc = base;
-  const bool v2 = backend == uml::cpu::JitBackend::v2;
+  const bool v2 = true;
   require_terminal(executor, memory, generation, cpu, target, expected_event,
                    1U + target_retired, v2);
   if (v2) {
@@ -100,15 +99,14 @@ void direct_constant_terminal(unsigned long generation, std::uint64_t base,
 
 void pic_constant_terminal(unsigned long generation, std::uint64_t base,
                            std::uint32_t terminal, Event expected_event,
-                           std::size_t target_retired,
-                           uml::cpu::JitBackend backend) {
+                           std::size_t target_retired) {
   constexpr std::uint64_t target_offset = 0x40;
   const auto target = base + target_offset;
   JitBacking backing{1};
   backing.put32(0, branch_register(5));
   backing.put32(target_offset, terminal);
   JitMapping mapping{generation, base, backing, 1};
-  JitExecutor executor{uml::cpu::EngineConfiguration{.jit_backend = backend}};
+  JitExecutor executor{uml::cpu::EngineConfiguration{}};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   cpu.pc = base;
@@ -130,22 +128,22 @@ void pic_constant_terminal(unsigned long generation, std::uint64_t base,
   executor.end_execution();
 }
 
-void direct_and_pic_constant_terminals_are_exact(uml::cpu::JitBackend backend) {
+void direct_and_pic_constant_terminals_are_exact() {
   direct_constant_terminal(8600, 0x5c00'0000, system_call,
-                           Event::system_call, 1, backend);
+                           Event::system_call, 1);
   direct_constant_terminal(8601, 0x5c10'0000, breakpoint,
-                           Event::breakpoint, 1, backend);
+                           Event::breakpoint, 1);
   direct_constant_terminal(8602, 0x5c20'0000, illegal,
-                           Event::illegal_instruction, 0, backend);
+                           Event::illegal_instruction, 0);
   pic_constant_terminal(8603, 0x5c30'0000, system_call,
-                        Event::system_call, 1, backend);
+                        Event::system_call, 1);
   pic_constant_terminal(8604, 0x5c40'0000, breakpoint,
-                        Event::breakpoint, 1, backend);
+                        Event::breakpoint, 1);
   pic_constant_terminal(8605, 0x5c50'0000, illegal,
-                        Event::illegal_instruction, 0, backend);
+                        Event::illegal_instruction, 0);
 }
 
-void dynamic_success_with_odd_prefix_is_exact(uml::cpu::JitBackend backend) {
+void dynamic_success_with_odd_prefix_is_exact() {
   constexpr unsigned long generation = 8606;
   constexpr std::uint64_t base = 0x5c60'0000;
   constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
@@ -163,7 +161,7 @@ void dynamic_success_with_odd_prefix_is_exact(uml::cpu::JitBackend backend) {
     backing.put32(index * sizeof(std::uint32_t), code[index]);
   backing.put(page - 16U, data);
   JitMapping mapping{generation, base, backing, 2};
-  JitExecutor executor{uml::cpu::EngineConfiguration{.jit_backend = backend}};
+  JitExecutor executor{uml::cpu::EngineConfiguration{}};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   cpu.pc = base;
@@ -176,7 +174,7 @@ void dynamic_success_with_odd_prefix_is_exact(uml::cpu::JitBackend backend) {
   require(result.executed == 2, "crossing pair changed prefix retirement");
   require(cpu.pc == base + 2U * sizeof(std::uint32_t));
   require(cpu.registers[5] == 42);
-  if (backend == uml::cpu::JitBackend::v2) {
+  {
     for (std::size_t index = 0; index < 16; ++index) {
       require(cpu.vectors[0].bytes[index] == data[index]);
       require(cpu.vectors[1].bytes[index] == data[index + 16]);
@@ -185,7 +183,7 @@ void dynamic_success_with_odd_prefix_is_exact(uml::cpu::JitBackend backend) {
   executor.end_execution();
 }
 
-void dynamic_fault_with_odd_prefix_is_exact(uml::cpu::JitBackend backend) {
+void dynamic_fault_with_odd_prefix_is_exact() {
   constexpr unsigned long generation = 8607;
   constexpr std::uint64_t base = 0x5c70'0000;
   constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
@@ -198,7 +196,7 @@ void dynamic_fault_with_odd_prefix_is_exact(uml::cpu::JitBackend backend) {
   for (std::size_t index = 0; index < code.size(); ++index)
     backing.put32(index * sizeof(std::uint32_t), code[index]);
   JitMapping mapping{generation, base, backing, 1};
-  JitExecutor executor{uml::cpu::EngineConfiguration{.jit_backend = backend}};
+  JitExecutor executor{uml::cpu::EngineConfiguration{}};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   cpu.pc = base;
@@ -220,11 +218,8 @@ void dynamic_fault_with_odd_prefix_is_exact(uml::cpu::JitBackend backend) {
 int main() {
   const uml::testing::RuntimeTestRoute runtime_route;
   require(jit_available() == 1);
-  for (const auto backend : {uml::cpu::JitBackend::legacy,
-                             uml::cpu::JitBackend::v2}) {
-    direct_and_pic_constant_terminals_are_exact(backend);
-    dynamic_success_with_odd_prefix_is_exact(backend);
-    dynamic_fault_with_odd_prefix_is_exact(backend);
-  }
+  direct_and_pic_constant_terminals_are_exact();
+  dynamic_success_with_odd_prefix_is_exact();
+  dynamic_fault_with_odd_prefix_is_exact();
   return 0;
 }

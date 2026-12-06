@@ -2,12 +2,12 @@
 /*
  * The v2 backend's system words: barriers, ISB, the thread register, FPCR,
  * FPSR, the constant registers, DC ZVA, SVC, BRK and IC IVAU. The same guest
- * programs run by an executor with the v2 backend and by one with the legacy backend must leave
+ * programs run by v2 and by the gadget engine must leave
  * the same registers, memory, event, retired count and fault report, cold and
  * again from the cache; each row also states that v2 lowered and ran the
  * words.
  */
-#include "arm64_jit_v2_rows.hpp"
+#include "arm64_jit_gadget_reference.hpp"
 #include "static_mmu_test_support.hpp"
 
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
@@ -62,7 +62,7 @@ void restricted_completion_barriers_exit_without_retiring()
 	for (unsigned scope = 0; scope < 4; ++scope) {
 		const auto word = 0xd503'323fU | (scope << 10U);
 		Machine machine{next_generation++, {word, add_x0_one, svc}};
-		auto executor = make_executor(JitBackend::v2);
+		auto executor = make_executor();
 		const auto initial = initial_state();
 		auto cpu = initial;
 		const auto result = run(executor, machine, cpu);
@@ -144,7 +144,7 @@ void every_system_form_matches_the_legacy_backend()
 	auto words = every_system_word();
 	words.push_back(svc);
 	const auto cpu = system_state();
-	const auto runs = twice(words, cpu, false);
+	const auto runs = compare_twice(words, cpu, false);
 	const auto &result = runs.v2_cold;
 	require(result.event == Event::system_call);
 	require(result.executed == words.size());
@@ -187,7 +187,7 @@ void the_thread_register_follows_the_guest_registers()
 	auto cpu = system_state();
 	cpu.registers[23] = 0x2323'2323'2323'2323ULL;
 	cpu.registers[24] = 0x2424'2424'2424'2424ULL;
-	const auto runs = twice(words, cpu);
+	const auto runs = compare_twice(words, cpu);
 	const auto &result = runs.v2_cold;
 	require(result.event == Event::system_call);
 	require_v2_ran_warm(runs, words.size());
@@ -212,7 +212,7 @@ void fpsr_is_the_guests_in_a_unit_of_system_words_alone()
 		svc,
 	};
 	const auto cpu = fp_state(0, 0x0000'0090);
-	const auto runs = twice(words, cpu);
+	const auto runs = compare_twice(words, cpu);
 	const auto &result = runs.v2_cold;
 	require(result.event == Event::system_call);
 	require_v2_ran_warm(runs, words.size());
@@ -234,7 +234,7 @@ void a_write_of_fpcr_or_fpsr_keeps_the_writable_fields()
 		svc,
 	};
 	const auto cpu = fp_state(0);
-	const auto runs = twice(words, cpu);
+	const auto runs = compare_twice(words, cpu);
 	const auto &result = runs.v2_cold;
 	require(result.event == Event::system_call);
 	require_v2_ran_warm(runs, words.size());
@@ -246,10 +246,8 @@ void a_write_of_fpcr_or_fpsr_keeps_the_writable_fields()
 }
 
 /* An MSR FPCR that enables an exception trap makes the next floating-point
- * word trap, as it does on the legacy backend: the unit ends after the write,
- * and the dispatcher's check sees the enable and gives the word, and the
- * rest of the run, to the legacy backend. Without an enable the word runs on
- * in a unit of its own. */
+ * word trap. The unit ends after the write and the dispatcher executes the
+ * next instruction in the isolated FP path when the enable is set. */
 void an_msr_fpcr_that_enables_a_trap_makes_the_next_fp_word_trap()
 {
 	struct Case final {
@@ -272,7 +270,7 @@ void an_msr_fpcr_that_enables_a_trap_makes_the_next_fp_word_trap()
 			svc,
 		};
 		auto cpu = fp_state(0);
-		const auto runs = twice(words, cpu);
+		const auto runs = compare_twice(words, cpu);
 		const auto &result = runs.v2_cold;
 		/* v2 ran the two moves and the write as one unit, and the word
 		 * behind it only where the dispatcher let it: with no enable. */
@@ -325,13 +323,12 @@ void a_system_word_alone_sees_the_deferred_floating_point_image()
 		cpu.defer_fp_load(image.data(), saved_fpcr, saved_fpsr, ~0U);
 		cpu.fpcr = 0;
 		cpu.fpsr = 0;
-		const auto runs = twice(words, cpu, false);
+		const auto runs = compare_twice(words, cpu, false);
 		const auto &result = runs.v2_cold;
 		require(result.event == Event::system_call);
 		require_v2_ran_warm(runs, 2);
 		require(runs.v2_warm.v2_counts.units == 0);
-		for (const auto *run : {&runs.legacy_cold, &runs.legacy_warm,
-					&runs.v2_cold, &runs.v2_warm}) {
+		for (const auto *run : {&runs.v2_cold, &runs.v2_warm}) {
 			if (form.reads)
 				require(run->cpu.registers[0] == form.read);
 			/* The image the run saw was the saved one. */
@@ -368,13 +365,12 @@ void a_system_word_among_integer_words_sees_the_deferred_image()
 		cpu.defer_fp_load(image.data(), saved_fpcr, saved_fpsr, ~0U);
 		cpu.fpcr = 0;
 		cpu.fpsr = 0;
-		const auto runs = twice(words, cpu, false);
+		const auto runs = compare_twice(words, cpu, false);
 		require(runs.v2_cold.event == Event::system_call);
 		require_v2_ran_warm(runs, 5);
 		/* One unit: the read and the words around it ran together. */
 		require(runs.v2_cold.v2_counts.units == 1);
-		for (const auto *run : {&runs.legacy_cold, &runs.legacy_warm,
-					&runs.v2_cold, &runs.v2_warm}) {
+		for (const auto *run : {&runs.v2_cold, &runs.v2_warm}) {
 			/* x0 is the read's value and the add after it, x3 the read's
 			 * value and one. */
 			require(run->cpu.registers[3] == std::uint64_t{form.second} + 1U);
@@ -427,7 +423,7 @@ void dc_zva_zeroes_its_block_or_faults_at_its_word()
 			cpu.registers[1] = row.address;
 			cpu.registers[2] = data_base + 0x40;
 			cpu.tbi_enabled = row.tbi;
-			const auto pair = both(words, cpu, [](Machine &) {}, data_pages, 0,
+			const auto pair = compare_case(words, cpu, [](Machine &) {}, data_pages, 0,
 					       64, row.writable);
 			const auto &result = pair.v2;
 			Machine fresh{next_generation++, words};
@@ -466,7 +462,7 @@ void dc_zva_of_the_zero_register_faults_at_zero()
 		0xd50b'743f,  // dc zva, xzr
 		svc,
 	};
-	const auto runs = twice(words, system_state());
+	const auto runs = compare_twice(words, system_state());
 	const auto &result = runs.v2_cold;
 	require(result.event == Event::memory_fault);
 	require(result.executed == 1 && result.fault_address == 0);
@@ -487,14 +483,11 @@ void a_unit_with_dc_zva_is_tracked_while_a_reservation_is_held()
 	const auto cpu = system_state();
 	arm64::CpuState holder{};
 	require(arm64::begin_jit_reservation(holder));
-	const auto tracked = both(words, cpu);
+	const auto tracked = compare_case(words, cpu);
 	arm64::end_jit_reservation(holder);
 	require(tracked.v2.event == Event::system_call);
-	require(tracked.v2.v2_counts.units == 2 && tracked.v2.v2_counts.tracked_units == 1 &&
-		tracked.v2.v2_counts.tracked == 0 &&
-		tracked.v2.v2_counts.tracked_single == 0 &&
-		tracked.v2.v2_counts.dispatches == 1);
-	const auto direct = both(words, cpu);
+	require(tracked.v2.v2_counts.units == 2 && tracked.v2.v2_counts.tracked_units == 1 &&tracked.v2.v2_counts.dispatches == 1);
+	const auto direct = compare_case(words, cpu);
 	require(direct.v2.v2_counts.tracked_units == 0 && direct.v2.v2_counts.dispatches == 1);
 	require(direct.v2.data == tracked.v2.data);
 	Machine fresh{next_generation++, words};
@@ -523,7 +516,7 @@ void svc_and_brk_end_a_unit_and_leave_as_the_legacy_backend_does()
 		/* The compiler cuts the unit at the word. */
 		require(v2::lowers(form.word) && v2::ends_unit(form.word));
 		require(v2::unit_length(words) == 3);
-		const auto result = both(words, initial);
+		const auto result = compare_case(words, initial);
 		require(result.v2.event == form.event);
 		require(result.v2.cpu.pc == code_base + 4U * form.stops_at);
 		require(result.v2.cpu.registers[0] == initial.registers[0] + 2U);
@@ -531,10 +524,9 @@ void svc_and_brk_end_a_unit_and_leave_as_the_legacy_backend_does()
 		/* One unit of the three words, whose end is the word. */
 		require_v2_ran(result.v2, 3);
 		require(result.v2.v2_counts.units == 1 &&
-			result.v2.v2_counts.dispatches == 1 &&
-			result.v2.v2_counts.zero_length == 0);
+			result.v2.v2_counts.dispatches == 1);
 		/* The run from the cache is the same. */
-		const auto runs = twice(words, initial);
+		const auto runs = compare_twice(words, initial);
 		require_v2_ran_warm(runs, 3);
 		require(runs.v2_warm.event == form.event);
 	}
@@ -546,11 +538,10 @@ void an_svc_or_brk_alone_is_a_unit_of_one()
 	for (const auto &[word, event] :
 	     {std::pair{0xd400'0001U, Event::system_call},
 	      std::pair{0xd420'0000U, Event::breakpoint}}) {
-		const auto result = both({word}, initial_state());
+		const auto result = compare_case({word}, initial_state());
 		require(result.v2.event == event && result.v2.executed == 1);
 		require_v2_ran(result.v2, 1);
-		require(result.v2.v2_counts.units == 1 &&
-			result.v2.v2_counts.zero_length == 0);
+		require(result.v2.v2_counts.units == 1);
 	}
 }
 
@@ -568,7 +559,7 @@ void svc_and_brk_leave_the_guests_registers_and_flags()
 			word,
 		};
 		auto cpu = initial_state();
-		const auto result = both(words, cpu);
+		const auto result = compare_case(words, cpu);
 		const auto &state = result.v2.cpu;
 		require(state.registers[18] == 0x55 && state.registers[24] == 0x66 &&
 			state.registers[29] == 0x77);
@@ -592,7 +583,7 @@ void an_svc_after_a_conditional_branch_ends_the_superblock()
 		auto cpu = initial_state();
 		cpu.registers[0] = 0;
 		cpu.registers[9] = x9;
-		const auto result = both(words, cpu);
+		const auto result = compare_case(words, cpu);
 		require(result.v2.event == Event::system_call);
 		if (x9 == 0) {
 			require(result.v2.executed == 4 && result.v2.cpu.registers[0] == 5);
@@ -601,8 +592,7 @@ void an_svc_after_a_conditional_branch_ends_the_superblock()
 			require(result.v2.executed == 3 && result.v2.cpu.registers[0] == 1);
 			require(result.v2.cpu.pc == code_base + 12);
 		}
-		require(result.v2.v2_counts.zero_length == 0 &&
-			result.v2.v2_counts.superblock_units == 1);
+		require(result.v2.v2_counts.superblock_units == 1);
 	}
 }
 
@@ -628,7 +618,7 @@ void an_svc_or_brk_whose_entry_charge_fails_executes_nothing()
 			form.word,
 		};
 		Machine machine{next_generation++, words};
-		auto executor = make_executor(JitBackend::v2);
+		auto executor = make_executor();
 		for (const bool linked : {false, true}) {
 			StaticGuestMemory memory;
 			auto cpu = initial_state();
@@ -672,7 +662,7 @@ void svc_and_brk_retire_once_and_resume_exactly_at_every_position()
 			require(v2::unit_length(words) == position + 1U);
 			auto cpu = initial_state();
 			cpu.registers[0] = 0;
-			const auto runs = twice(words, cpu);
+			const auto runs = compare_twice(words, cpu);
 			for (const auto *run_result : {&runs.v2_cold, &runs.v2_warm}) {
 				require(run_result->event ==
 					(is_svc ? Event::system_call : Event::breakpoint));
@@ -682,7 +672,7 @@ void svc_and_brk_retire_once_and_resume_exactly_at_every_position()
 				require(run_result->cpu.registers[0] == position);
 			}
 			require_v2_ran_warm(runs, position + 1U);
-			const auto result = both(words, cpu);
+			const auto result = compare_case(words, cpu);
 			require(result.v2.executed == position + 1U);
 		}
 	}
@@ -705,7 +695,7 @@ void an_svc_or_brk_at_a_forward_branch_target_retires_and_resumes_exactly()
 			auto cpu = initial_state();
 			cpu.registers[0] = 0;
 			cpu.registers[9] = x9;
-			const auto result = both(words, cpu);
+			const auto result = compare_case(words, cpu);
 			require(result.v2.event ==
 				(is_svc ? Event::system_call : Event::breakpoint));
 			/* Taken: the add, the cbz and the word; not taken: and the add
@@ -713,7 +703,6 @@ void an_svc_or_brk_at_a_forward_branch_target_retires_and_resumes_exactly()
 			require(result.v2.executed == (x9 == 0 ? 3U : 4U));
 			require(result.v2.cpu.registers[0] == (x9 == 0 ? 1U : 17U));
 			require(result.v2.cpu.pc == code_base + 12U + (is_svc ? 4U : 0U));
-			require(result.v2.v2_counts.zero_length == 0);
 		}
 	}
 }
@@ -730,14 +719,11 @@ void a_unit_with_a_store_and_an_svc_is_tracked_while_a_reservation_is_held()
 	const auto cpu = initial_state();
 	arm64::CpuState holder{};
 	require(arm64::begin_jit_reservation(holder));
-	const auto tracked = both(words, cpu);
+	const auto tracked = compare_case(words, cpu);
 	arm64::end_jit_reservation(holder);
 	require(tracked.v2.event == Event::system_call && tracked.v2.executed == 3);
-	require(tracked.v2.v2_counts.units == 2 && tracked.v2.v2_counts.tracked_units == 1 &&
-		tracked.v2.v2_counts.tracked == 0 &&
-		tracked.v2.v2_counts.tracked_single == 0 &&
-		tracked.v2.v2_counts.dispatches == 1);
-	const auto direct = both(words, cpu);
+	require(tracked.v2.v2_counts.units == 2 && tracked.v2.v2_counts.tracked_units == 1 &&tracked.v2.v2_counts.dispatches == 1);
+	const auto direct = compare_case(words, cpu);
 	require(direct.v2.v2_counts.tracked_units == 0 && direct.v2.v2_counts.dispatches == 1);
 	require(direct.v2.data == tracked.v2.data);
 }
@@ -757,12 +743,12 @@ struct Noted final {
 	std::uint64_t address{};
 };
 
-[[nodiscard]] Noted run_noted(JitBackend backend,
+[[nodiscard]] Noted run_noted(
 			      const std::vector<std::uint32_t> &words,
 			      arm64::CpuState cpu, std::size_t blocks = 1)
 {
 	Machine machine{next_generation++, words};
-	auto executor = make_executor(backend);
+	auto executor = make_executor();
 	auto &note = arm64::unmapped_code_note();
 	note.clear();
 	Noted noted;
@@ -784,15 +770,14 @@ void ic_ivau_ends_a_unit_and_leaves_as_the_legacy_backend_does()
 	require(v2::lowers(ic_ivau(1)) && v2::ends_unit(ic_ivau(1)));
 	require(v2::unit_length(words) == 2);
 	const auto initial = initial_state();
-	const auto result = both(words, initial);
+	const auto result = compare_case(words, initial);
 	require(result.v2.event == Event::system_call && result.v2.executed == 4);
 	require(result.v2.cpu.registers[0] == initial.registers[0] + 2U);
 	require(result.v2.cpu.pc == code_base + 16);
 	/* Two units of two words, and nothing handed over. */
 	require_v2_ran(result.v2, 4);
-	require(result.v2.v2_counts.units == 2 &&
-		result.v2.v2_counts.zero_length == 0);
-	const auto runs = twice(words, initial);
+	require(result.v2.v2_counts.units == 2);
+	const auto runs = compare_twice(words, initial);
 	require_v2_ran_warm(runs, 4);
 	require(runs.v2_warm.event == Event::system_call);
 }
@@ -801,13 +786,11 @@ void ic_ivau_ends_a_unit_and_leaves_as_the_legacy_backend_does()
  * the PC after it. */
 void an_ic_ivau_alone_is_a_unit_of_one()
 {
-	const auto result = both({ic_ivau(1)}, initial_state(), [](Machine &) {},
-				 data_pages, 0, 1);
+	const auto result = compare_prefix({ic_ivau(1)}, initial_state(), 1);
 	require(result.v2.event == Event::continued && result.v2.executed == 1);
 	require(result.v2.cpu.pc == code_base + 4);
 	require_v2_ran(result.v2, 1);
-	require(result.v2.v2_counts.units == 1 &&
-		result.v2.v2_counts.zero_length == 0);
+	require(result.v2.v2_counts.units == 1);
 }
 
 /* The address is the register the word names, whichever kind of register it
@@ -826,11 +809,11 @@ void ic_ivau_names_its_address_through_every_kind_of_register()
 				ic_ivau(rt),
 				svc,
 			};
-			const auto legacy = run_noted(JitBackend::legacy, words, cpu);
-			const auto v2_run = run_noted(JitBackend::v2, words, cpu);
+			const auto v2_run = run_noted(words, cpu);
 			const bool expect_note = rt == 31U || address == unmapped + 0x40;
 			const std::uint64_t named = rt == 31U ? 0U : address;
-			for (const auto *run_result : {&legacy, &v2_run}) {
+			{
+				const auto *run_result = &v2_run;
 				require(run_result->result.event == Event::continued);
 				/* The word retired, and the PC is after it: the entry
 				 * loop takes both back when it reports the fault. */
@@ -839,10 +822,9 @@ void ic_ivau_names_its_address_through_every_kind_of_register()
 				require(run_result->pending == expect_note);
 				require(!expect_note || run_result->address == named);
 			}
-			require(v2_run.result.cpu.registers == legacy.result.cpu.registers);
+			require(v2_run.result.cpu.registers == cpu.registers);
 			require(v2_run.result.v2_counts.guest_instructions == 2 &&
-				v2_run.result.v2_counts.units == 1 &&
-				v2_run.result.v2_counts.zero_length == 0);
+				v2_run.result.v2_counts.units == 1);
 		}
 	}
 }
@@ -857,21 +839,19 @@ void ic_ivau_untags_its_address_where_the_guest_ignores_the_top_byte()
 			cpu.tbi_enabled = tbi;
 			cpu.registers[1] = tag | address;
 			const std::vector<std::uint32_t> words{ic_ivau(1), svc};
-			const auto legacy = run_noted(JitBackend::legacy, words, cpu);
-			const auto v2_run = run_noted(JitBackend::v2, words, cpu);
+			const auto v2_run = run_noted(words, cpu);
 			/* Where the tag is ignored the note names the untagged address
 			 * of a page nothing maps, and none for a page the guest maps. Where
 			 * it is not, the address goes to the bridge as it is, and the
 			 * backends agree on what the bridge does with it. */
-			for (const auto *run_result : {&legacy, &v2_run})
-				require(run_result->result.event == Event::continued &&
-					run_result->result.executed == 1);
-			require(v2_run.pending == legacy.pending);
-			require(!legacy.pending || v2_run.address == legacy.address);
+			require(v2_run.result.event == Event::continued &&
+				v2_run.result.executed == 1);
 			if (tbi) {
 				const bool unmapped_page = address == unmapped + 0x40;
-				require(legacy.pending == unmapped_page);
-				require(!unmapped_page || legacy.address == address);
+				require(v2_run.pending == unmapped_page);
+				require(!unmapped_page || v2_run.address == address);
+			} else if (v2_run.pending) {
+				require(v2_run.address == (tag | address));
 			}
 			require(v2_run.result.v2_counts.guest_instructions == 1);
 		}
@@ -880,28 +860,21 @@ void ic_ivau_untags_its_address_where_the_guest_ignores_the_top_byte()
 
 /* The word publishes the code change of the frame its address names to the
  * address spaces that translated it: the guest's generation hears of a change
- * to the page its own code is on, as it does from the legacy backend. */
+ * to the page its own code is on. */
 void ic_ivau_publishes_the_code_change_of_the_frame_it_names()
 {
-	std::array<std::uint64_t, 2> heard{};
-	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
-		const std::vector<std::uint32_t> words{add_x0_one, ic_ivau(1), svc};
-		Machine machine{next_generation++, words};
-		auto executor = make_executor(backend);
-		auto cpu = initial_state();
-		cpu.registers[1] = code_base;
-		const auto before = darwin_uml_static_vm_code_changes(machine.generation());
-		const auto result = run(executor, machine, cpu, 1);
-		require(result.event == Event::continued && result.executed == 2);
-		heard[backend == JitBackend::legacy ? 0 : 1] =
-			darwin_uml_static_vm_code_changes(machine.generation()) - before;
-	}
-	require(heard[0] != 0);
-	require(heard[1] == heard[0]);
+	const std::vector<std::uint32_t> words{add_x0_one, ic_ivau(1), svc};
+	Machine machine{next_generation++, words};
+	auto executor = make_executor();
+	auto cpu = initial_state();
+	cpu.registers[1] = code_base;
+	const auto before = darwin_uml_static_vm_code_changes(machine.generation());
+	const auto result = run(executor, machine, cpu, 1);
+	require(result.event == Event::continued && result.executed == 2);
+	require(darwin_uml_static_vm_code_changes(machine.generation()) == before + 1);
 }
 
-/* Stores and loads before the word, in its unit: the memory is as the legacy
- * backend leaves it. */
+/* The store and load before IC IVAU agree with the gadget result. */
 void ic_ivau_after_a_store_publishes_the_store_as_the_legacy_backend_does()
 {
 	const std::vector<std::uint32_t> words{
@@ -911,15 +884,15 @@ void ic_ivau_after_a_store_publishes_the_store_as_the_legacy_backend_does()
 		0xf900'0424U,  // str x4, [x1, #8]
 		svc,
 	};
-	const auto result = both(words, initial_state());
+	const auto result = compare_case(words, initial_state());
 	require(result.v2.event == Event::system_call && result.v2.executed == 5);
 	require(result.v2.cpu.registers[5] == initial_state().registers[3]);
 	require_v2_ran(result.v2, 5);
-	require(result.v2.v2_counts.units == 2 && result.v2.v2_counts.zero_length == 0);
+	require(result.v2.v2_counts.units == 2);
 }
 
-/* A loop whose every pass runs the word retires and spends budget as the
- * legacy backend does, link and refund of the terminal exit included. */
+/* A loop containing IC IVAU accounts for every iteration, including
+ * linked passes and the terminal exit refund. */
 void a_loop_of_ic_ivau_retires_what_the_legacy_backend_does()
 {
 	const std::vector<std::uint32_t> words{
@@ -932,15 +905,14 @@ void a_loop_of_ic_ivau_retires_what_the_legacy_backend_does()
 	auto cpu = initial_state();
 	cpu.registers[0] = 0;
 	cpu.registers[2] = 50;
-	const auto result = both(words, cpu, [](Machine &) {}, data_pages, 0, 200);
+	const auto result = compare_case(words, cpu, [](Machine &) {}, data_pages, 0, 200);
 	require(result.v2.event == Event::system_call);
 	require(result.v2.executed == 4U * 50U + 1U);
 	require(result.v2.cpu.registers[0] == 50U);
-	require(result.v2.v2_counts.zero_length == 0);
 }
 
 /* A unit with a store and an IC IVAU is its tracked unit
- * while a reservation is held, and runs the word as the legacy backend does. */
+ * while a reservation is held. */
 void a_unit_with_a_store_and_an_ic_ivau_is_tracked_while_a_reservation_is_held()
 {
 	const std::vector<std::uint32_t> words{
@@ -951,15 +923,12 @@ void a_unit_with_a_store_and_an_ic_ivau_is_tracked_while_a_reservation_is_held()
 	const auto cpu = initial_state();
 	arm64::CpuState holder{};
 	require(arm64::begin_jit_reservation(holder));
-	const auto tracked = both(words, cpu, [](Machine &) {}, data_pages, 0, 1);
+	const auto tracked = compare_prefix(words, cpu, 3);
 	arm64::end_jit_reservation(holder);
 	require(tracked.v2.event == Event::continued && tracked.v2.executed == 3);
 	require(tracked.v2.cpu.pc == code_base + 12);
-	require(tracked.v2.v2_counts.units == 2 && tracked.v2.v2_counts.tracked_units == 1 &&
-		tracked.v2.v2_counts.tracked == 0 &&
-		tracked.v2.v2_counts.tracked_single == 0 &&
-		tracked.v2.v2_counts.dispatches == 1);
-	const auto direct = both(words, cpu, [](Machine &) {}, data_pages, 0, 1);
+	require(tracked.v2.v2_counts.units == 2 && tracked.v2.v2_counts.tracked_units == 1 &&tracked.v2.v2_counts.dispatches == 1);
+	const auto direct = compare_prefix(words, cpu, 3);
 	require(direct.v2.v2_counts.tracked_units == 0 && direct.v2.v2_counts.dispatches == 1);
 	require(direct.v2.data == tracked.v2.data);
 }
@@ -983,7 +952,7 @@ void ic_ivau_runs_its_helper_under_the_host_fp_environment()
 			svc,
 		};
 		Machine machine{next_generation++, words};
-		auto executor = make_executor(JitBackend::v2);
+		auto executor = make_executor();
 		/* Flush to zero and round toward zero, no flags raised. */
 		auto cpu = fp_state(0x01c0'0000U, 0);
 		cpu.registers[1] = address;
@@ -1014,8 +983,7 @@ constexpr std::array<std::uint32_t, 3> dc_clean_words{0xd50b'7b20U, 0xd50b'7a20U
 						      0xd50b'7e20U};
 
 /* The words are no code in their unit: the unit holds the words around them,
- * and the guest sees what the legacy backend gives it, whatever the register
- * holds: an address the guest maps, one nothing maps, the null page, a tagged
+ * whatever the named register holds: an address the guest maps, one nothing maps, the null page, a tagged
  * address, and the registers of the frame. None faults, and none leaves the
  * note that IC IVAU does. */
 void dc_cvau_cvac_and_civac_are_nops_in_their_unit()
@@ -1037,15 +1005,14 @@ void dc_cvau_cvac_and_civac_are_nops_in_their_unit()
 				require(v2::lowers(operation | rt) && !v2::ends_unit(operation | rt));
 				require(v2::unit_length(words) == 4);
 				arm64::unmapped_code_note().clear();
-				const auto result = both(words, cpu);
+				const auto result = compare_case(words, cpu);
 				require(!arm64::has_unmapped_code_synchronization());
 				require(result.v2.event == Event::system_call &&
 					result.v2.executed == 4);
 				require(result.v2.cpu.registers[0] == cpu.registers[0] + 2U);
 				require_v2_ran(result.v2, 4);
 				/* The word is no break in the unit. */
-				require(result.v2.v2_counts.units == 1 &&
-					result.v2.v2_counts.zero_length == 0);
+				require(result.v2.v2_counts.units == 1);
 			}
 		}
 	}
@@ -1060,7 +1027,7 @@ void a_dc_clean_word_alone_or_at_the_ends_of_a_unit_is_the_legacy_backends()
 					  std::vector<std::uint32_t>{word, add_x0_one, svc},
 					  std::vector<std::uint32_t>{add_x0_one, word, svc},
 					  std::vector<std::uint32_t>{word, word, word, svc}}) {
-			const auto result = both(words, initial_state());
+			const auto result = compare_case(words, initial_state());
 			require(result.v2.event == Event::system_call);
 			require_v2_ran(result.v2, words.size());
 			require(result.v2.v2_counts.units == 1);
@@ -1105,14 +1072,14 @@ void mrs_and_msr_nzcv_stay_in_the_unit_and_are_the_guests_flags()
 	for (const auto word : words)
 		require(v2::lowers(word));
 	const auto initial = initial_state();
-	const auto result = both(words, initial);
+	const auto result = compare_case(words, initial);
 	require(result.v2.event == Event::system_call && result.v2.executed == words.size());
 	require(result.v2.cpu.registers[5] == 0x6000'0000U);
 	require(result.v2.cpu.registers[8] == 1U && result.v2.cpu.registers[9] == 0xa000'0000U);
 	require(result.v2.cpu.registers[10] == 0U && result.v2.cpu.registers[11] == 1U);
 	require_v2_ran(result.v2, words.size());
-	require(result.v2.v2_counts.units == 1 && result.v2.v2_counts.zero_length == 0);
-	const auto runs = twice(words, initial);
+	require(result.v2.v2_counts.units == 1);
+	const auto runs = compare_twice(words, initial);
 	require_v2_ran_warm(runs, words.size());
 }
 
@@ -1130,13 +1097,13 @@ void nzcv_is_read_and_written_through_every_kind_of_register()
 			/* The read: Rt holds the flags and nothing else, and the
 			 * flags are as they were. */
 			const std::uint64_t flags = cpu.nzcv & 0xf000'0000U;
-			const auto read = both({mrs_nzcv(rt), svc}, cpu);
+			const auto read = compare_case({mrs_nzcv(rt), svc}, cpu);
 			require(read.v2.cpu.nzcv == flags);
 			if (rt != 31U)
 				require(read.v2.cpu.registers[rt] == flags);
 			require_v2_ran(read.v2, 2);
 			/* The write: the flags are Rt's top four bits. */
-			const auto write = both({msr_nzcv(rt), mrs_nzcv(9), svc}, cpu);
+			const auto write = compare_case({msr_nzcv(rt), mrs_nzcv(9), svc}, cpu);
 			const auto expected =
 				rt == 31U ? 0U : static_cast<std::uint32_t>(
 							 cpu.registers[rt] & 0xf000'0000U);
@@ -1149,7 +1116,7 @@ void nzcv_is_read_and_written_through_every_kind_of_register()
 
 /* A flag write then a memory access through the slow path (a page crossing
  * leaves the unit for the helper) and a flag read after it: the flags are the
- * ones that were written, as the legacy backend leaves them. */
+ * ones that were written. */
 void nzcv_survives_a_cold_exit_of_the_unit()
 {
 	const std::vector<std::uint32_t> words{
@@ -1162,7 +1129,7 @@ void nzcv_survives_a_cold_exit_of_the_unit()
 	};
 	auto cpu = initial_state();
 	cpu.registers[1] = data_base + page - 4U;
-	const auto result = both(words, cpu);
+	const auto result = compare_case(words, cpu);
 	require(result.v2.event == Event::system_call);
 	require(result.v2.cpu.registers[8] == 0xa000'0000U && result.v2.cpu.registers[9] == 1U);
 }
@@ -1181,51 +1148,20 @@ void a_conditional_branch_reads_the_flags_msr_nzcv_wrote()
 		auto cpu = initial_state();
 		cpu.registers[0] = 0;
 		cpu.registers[6] = flags_value(nibble);
-		const auto result = both(words, cpu);
+		const auto result = compare_case(words, cpu);
 		const bool zero = (nibble & 4U) != 0U;
 		require(result.v2.cpu.registers[0] == (zero ? 0U : 2U));
-		require(result.v2.v2_counts.zero_length == 0);
 	}
 }
 
-/* The probe of the sweeps below: a word the legacy backend rejects as an
- * illegal instruction ends its block at the word as a word it translates at the
- * end of a block does, and is told from it. */
-void the_legacy_probe_tells_a_rejected_word_from_a_translated_one()
-{
-	for (const std::uint32_t word :
-	     {0x0000'0000U,  // udf #0
-	      0xd400'0002U,  // hvc #0
-	      0xd400'0003U,  // smc #0
-	      0xd440'0000U,  // hlt #0
-	      0xd50b'7c20U,  // dc cvap, x0
-	      0xd50b'7620U}) {  // dc gva, x0
-		if (!legacy_rejects(word))
-			std::fprintf(stderr, "legacy does not reject %08x\n", word);
-		require(legacy_rejects(word));
-		require(!legacy_translates_alone(word));
-		require(!legacy_translation(word).translated);
-	}
-	for (const std::uint32_t word : {svc, 0xd420'0000U, ic_ivau(1)}) {
-		require(!legacy_rejects(word));
-		require(legacy_translates_alone(word));
-	}
-	require(!legacy_rejects(add_x0_one) && !legacy_translates_alone(add_x0_one));
-	require(legacy_translation(add_x0_one).translated);
-}
-
-/* The lowering decision of the system class is the legacy backend's: v2
- * lowers a word only when the legacy backend translates it, and lowers
- * every word of the classes it takes that the legacy backend translates,
- * over changed and random words on each profile. */
+/* Expected system allocation and guest feature policy for the sweep. */
 [[nodiscard]] bool lowered_system_class(std::uint32_t word)
 {
 	const auto system = word & 0xffff'ffe0U;
 	const auto &host = uml::cpu::host_capabilities();
 	using uml::cpu::ArmFeature;
 	/* The counters, DIT and the interrupt masks: DIT needs the host's
-	 * FEAT_DIT and the self-synchronized count its FEAT_ECV, as the legacy
-	 * backend's translation does. */
+	 * FEAT_DIT and the self-synchronized count needs FEAT_ECV. */
 	const bool counters_dit_and_masks =
 		system == 0xd53b'e000U || system == 0xd53b'e040U ||
 		(system == 0xd53b'e0c0U && host.has(ArmFeature::ecv)) ||
@@ -1240,8 +1176,12 @@ void the_legacy_probe_tells_a_rejected_word_from_a_translated_one()
 		 system == 0xd53b'd0a0U || system == 0xd51b'd0a0U ||
 		 ((word & 0xffff'f0ffU) == 0xd503'407fU && crm >= 2U && crm <= 7U));
 	return counters_dit_and_masks || sme_controls ||
+	       (word == 0xd500'401fU && host.has(ArmFeature::flag_m)) ||
+	       ((word == 0xd500'403fU || word == 0xd500'405fU) &&
+		host.has(ArmFeature::flag_m) && host.has(ArmFeature::flag_m2)) ||
 	       (word & 0xffff'f01fU) == 0xd503'201fU ||  // hint
 	       (word & 0xffd8'f000U) == 0xd500'2000U ||  // extended hint
+	       (word & 0xffff'f0ffU) == 0xd503'305fU ||  // clrex
 	       (word & 0xffff'f0ffU) == 0xd503'309fU ||  // dsb
 	       (word & 0xffff'f0ffU) == 0xd503'30bfU ||  // dmb
 	       (word & 0xffff'f0ffU) == 0xd503'30dfU ||  // isb
@@ -1260,7 +1200,7 @@ void the_legacy_probe_tells_a_rejected_word_from_a_translated_one()
 	       uml::cpu::arm64::detail::emulated_id_register(word);
 }
 
-void the_system_lowering_decision_is_the_legacy_backends()
+void system_lowering_covers_the_supported_classes()
 {
 	std::uint64_t seed = 0x6a09'e667'f3bc'c908ULL;
 	const auto next = [&seed] {
@@ -1273,19 +1213,14 @@ void the_system_lowering_decision_is_the_legacy_backends()
 	std::size_t of_the_class = 0;
 	const auto check = [&](std::uint32_t word) {
 		const bool v2_lowers = v2::lowers(word);
-		/* A word the legacy backend translates, in the middle of a block
-		 * or as the word that ends it. */
-		const bool translated =
-			legacy_translation(word).translated || legacy_translates_alone(word);
-		if (v2_lowers && !translated)
-			std::fprintf(stderr, "v2 lowers %08x, legacy does not\n", word);
-		require(!v2_lowers || translated);
-		if (lowered_system_class(word)) {
-			if (v2_lowers != translated)
-				std::fprintf(stderr, "decisions differ at %08x\n", word);
-			require(v2_lowers == translated);
-			++of_the_class;
-		}
+		if ((word >> 24) != 0xd5U && (word >> 24) != 0xd4U)
+			return;
+		const bool expected = lowered_system_class(word);
+		if (v2_lowers != expected)
+			std::fprintf(stderr, "system %08x lowers=%d expected=%d\n",
+				word, v2_lowers, expected);
+		require(v2_lowers == expected);
+		of_the_class += expected;
 		lowered += v2_lowers;
 	};
 	std::vector<std::uint32_t> base{every_system_word().begin(),
@@ -1299,13 +1234,14 @@ void the_system_lowering_decision_is_the_legacy_backends()
 	      /* SME control and guest thread state. */
 	      0xd53b'4240U, 0xd51b'4240U, 0xd53b'd0a0U, 0xd51b'd0a0U,
 	      0xd503'407fU, 0xd503'437fU, 0xd503'457fU, 0xd503'477fU,
-	      0xd503'487fU,
+	      0xd503'487fU, 0xd503'4b7fU,
 	      /* SVC, BRK and their neighbours in the exception class. */
 	      0xd400'0001U, 0xd420'0000U, 0xd400'0002U, 0xd400'0003U, 0xd440'0000U,
 	      0xd4a0'0001U})
 		base.push_back(word);
 	for (const auto &profile : capability_profiles()) {
 		const uml::cpu::HostCapabilitiesScope scope{profile};
+		check(0xd503'4b7fU); // Reserved SVCR immediate (CRm=11).
 		for (std::size_t round = 0; round < 40; ++round) {
 			for (const auto word : base) {
 				auto changed = word;
@@ -1315,29 +1251,17 @@ void the_system_lowering_decision_is_the_legacy_backends()
 				check(changed);
 			}
 		}
-		/* Every word within two bits of IC IVAU and of MRS and MSR of NZCV,
-		 * the neighbours that name another operation or none: v2 lowers
-		 * the words of the classes it names and no other of the system
-		 * space, and of the exception class SVC and BRK alone. */
-		const auto neighbour = [&](std::uint32_t word) {
-			check(word);
-			if ((word >> 24) != 0xd5U && (word >> 24) != 0xd4U)
-				return;
-			if (v2::lowers(word) != lowered_system_class(word))
-				std::fprintf(stderr, "a neighbour differs at %08x\n", word);
-			require(v2::lowers(word) == lowered_system_class(word));
-		};
-		/* SVC and BRK and the exceptions the legacy backend rejects (HVC, SMC, HLT)
-		 * among the seeds. */
+		/* Check every one- and two-bit neighbour of the directed allocated
+		 * and reserved system and exception encodings. */
 		for (const auto near : {ic_ivau(0), ic_ivau(31), mrs_nzcv(0), msr_nzcv(31),
 					0xd53b'e040U, 0xd53b'42a0U, 0xd503'42dfU, 0xd503'415fU,
 					0xd50b'7b20U, 0xd50b'7a3fU, 0xd50b'7e21U, 0xd400'0001U,
 					0xd420'0000U, 0xd400'0002U, 0xd400'0003U, 0xd440'0000U}) {
-			neighbour(near);
+			check(near);
 			for (unsigned first = 0; first < 32; ++first) {
-				neighbour(near ^ (1U << first));
+				check(near ^ (1U << first));
 				for (unsigned second = first + 1; second < 32; ++second)
-					neighbour(near ^ (1U << first) ^ (1U << second));
+					check(near ^ (1U << first) ^ (1U << second));
 			}
 		}
 		for (std::size_t count = 0; count < 20'000; ++count)
@@ -1391,8 +1315,7 @@ int main(int argc, char **argv)
 	ROW(nzcv_is_read_and_written_through_every_kind_of_register);
 	ROW(nzcv_survives_a_cold_exit_of_the_unit);
 	ROW(a_conditional_branch_reads_the_flags_msr_nzcv_wrote);
-	ROW(the_legacy_probe_tells_a_rejected_word_from_a_translated_one);
-	ROW(the_system_lowering_decision_is_the_legacy_backends);
+	ROW(system_lowering_covers_the_supported_classes);
 	if (rows_run == 0) {
 		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);
 		return 1;

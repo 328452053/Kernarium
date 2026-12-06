@@ -29,11 +29,11 @@ struct Outcome final {
 	std::size_t executed{};
 };
 
-[[nodiscard]] Outcome run_program(JitBackend backend, bool stepped = false)
+[[nodiscard]] Outcome run_program(bool stepped = false)
 {
 	std::vector<std::uint32_t> words{0x9100'0400U, 0x9100'0400U, svc};
 	Machine machine{next_generation++, words, data_pages, true, 1};
-	auto executor = make_executor(backend);
+	auto executor = make_executor();
 	executor.set_single_step(stepped);
 	auto cpu = initial_state();
 	cpu.registers[0] = 0;
@@ -45,26 +45,22 @@ struct Outcome final {
 
 void cached_and_stepped_units_run_at_this_budget()
 {
-	const auto legacy = run_program(JitBackend::legacy);
-	const auto v2 = run_program(JitBackend::v2);
+	const auto v2 = run_program();
 	require(v2.x0 == 2 && v2.event == Event::system_call &&
 		v2.executed == 3 && v2.pc == code_base + 12,
 		"budgeted v2 unit lost architectural progress");
-	require(legacy.x0 == 2 && v2.x0 == legacy.x0 && v2.event == legacy.event);
 	require(v2.v2_dispatches != 0);
 	/* Stepped, each word of the program (the system call too) is a unit of
 	 * its own. */
-	const auto legacy_stepped = run_program(JitBackend::legacy, true);
-	const auto stepped = run_program(JitBackend::v2, true);
+	const auto stepped = run_program(true);
 	require(stepped.event == Event::system_call && stepped.executed == 3 &&
 		stepped.pc == code_base + 12,
 		"budgeted v2 stepping lost architectural progress");
-	require(stepped.x0 == 2 && stepped.event == legacy_stepped.event &&
-		stepped.executed == legacy_stepped.executed);
+	require(stepped.x0 == 2);
 	require(stepped.single_units == 3);
 }
 
-void late_a32_and_legacy_indirect_branches_run_at_this_budget()
+void late_a32_and_indirect_branches_run_at_this_budget()
 {
 	using arm64::aarch32::a32_key;
 	using arm64::aarch32::t32_key;
@@ -74,53 +70,51 @@ void late_a32_and_legacy_indirect_branches_run_at_this_budget()
 		0x4770'3001U, 0xbf00'df00U,             // T32 ADD, BX LR, SVC, NOP
 	};
 	Machine machine{next_generation++, words, data_pages, true, 1};
-	for (const auto backend : {JitBackend::v2, JitBackend::legacy}) {
-		auto executor = make_executor(backend);
-		auto cpu = initial_state();
-		cpu.pc = code_base;
-		cpu.registers[0] = 0;
-		uml::memory::StaticGuestMemory memory;
-		require(executor.begin_execution(machine.generation(), cpu.pc));
-		std::size_t retired = 0;
-		require(executor.run_block(cpu, memory, machine.generation(), retired) ==
-			Event::system_call);
-		require(retired == 2 && cpu.registers[0] == 1);
-		cpu.pc = code_base + 8;
-		cpu.registers[30] = code_base + 4;
-		require(executor.run_block(cpu, memory, machine.generation(), retired) ==
-			Event::continued);
-		require(retired == 1 && cpu.pc == code_base + 4);
+	auto executor = make_executor();
+	auto cpu = initial_state();
+	cpu.pc = code_base;
+	cpu.registers[0] = 0;
+	uml::memory::StaticGuestMemory memory;
+	require(executor.begin_execution(machine.generation(), cpu.pc));
+	std::size_t retired = 0;
+	require(executor.run_block(cpu, memory, machine.generation(), retired) ==
+		Event::system_call);
+	require(retired == 2 && cpu.registers[0] == 1);
+	cpu.pc = code_base + 8;
+	cpu.registers[30] = code_base + 4;
+	require(executor.run_block(cpu, memory, machine.generation(), retired) ==
+		Event::continued);
+	require(retired == 1 && cpu.pc == code_base + 4);
 
-		cpu.pc = a32_key(code_base + 12);
-		cpu.registers[14] = code_base + 20;
-		require(executor.run_a32_block(cpu, memory, machine.generation(), retired) ==
-			Event::continued);
-		require(retired == 2 && cpu.registers[0] == 2 &&
-			cpu.pc == a32_key(code_base + 20));
-		require(executor.run_a32_block(cpu, memory, machine.generation(), retired) ==
-			Event::system_call);
-		require(retired == 1);
+	cpu.pc = a32_key(code_base + 12);
+	cpu.registers[14] = code_base + 20;
+	require(executor.run_a32_block(cpu, memory, machine.generation(), retired) ==
+		Event::continued);
+	require(retired == 2 && cpu.registers[0] == 2 &&
+		cpu.pc == a32_key(code_base + 20));
+	require(executor.run_a32_block(cpu, memory, machine.generation(), retired) ==
+		Event::system_call);
+	require(retired == 1);
 
-		cpu.pc = t32_key(code_base + 24);
-		cpu.registers[14] = (code_base + 28) | 1U;
-		require(executor.run_a32_block(cpu, memory, machine.generation(), retired) ==
-			Event::continued);
-		require(retired == 2 && cpu.registers[0] == 3 &&
-			cpu.pc == t32_key(code_base + 28),
-			"late Thumb entry did not retire through its indirect branch");
-		require(executor.run_a32_block(cpu, memory, machine.generation(), retired) ==
-			Event::system_call);
-		require(retired == 1 && cpu.pc == t32_key(code_base + 30),
-			"late Thumb SVC did not retire at the budgeted entry");
-		const auto diag = executor.cache_validation_diagnostics();
-		require((diag.v2_dispatches != 0) == (backend == JitBackend::v2));
-		const auto legacy = arm64::jit_cache_geometry();
-		const bool tiny = backend == JitBackend::v2 && legacy.allowance < 4U * mib;
-		require((diag.compile_arena_capacity == 0) == tiny);
-		require((diag.direct_link_table_capacity == 0) == tiny);
-		require((executor.indirect_link_diagnostics().table_capacity == 0) == tiny);
-		executor.end_execution();
-	}
+	cpu.pc = t32_key(code_base + 24);
+	cpu.registers[14] = (code_base + 28) | 1U;
+	require(executor.run_a32_block(cpu, memory, machine.generation(), retired) ==
+		Event::continued);
+	require(retired == 2 && cpu.registers[0] == 3 &&
+		cpu.pc == t32_key(code_base + 28),
+		"late Thumb entry did not retire through its indirect branch");
+	require(executor.run_a32_block(cpu, memory, machine.generation(), retired) ==
+		Event::system_call);
+	require(retired == 1 && cpu.pc == t32_key(code_base + 30),
+		"late Thumb SVC did not retire at the budgeted entry");
+	const auto diag = executor.cache_validation_diagnostics();
+	require(diag.v2_dispatches != 0);
+	const auto legacy = arm64::jit_cache_geometry();
+	const bool tiny = legacy.allowance < 4U * mib;
+	require((diag.compile_arena_capacity == 0) == tiny);
+	require((diag.direct_link_table_capacity == 0) == tiny);
+	require((executor.indirect_link_diagnostics().table_capacity == 0) == tiny);
+	executor.end_execution();
 }
 
 } // namespace
@@ -144,6 +138,6 @@ int main(int argc, char **argv)
 	require(jit_available() == 1);
 	std::signal(SIGABRT, &report_row);
 	ROW(cached_and_stepped_units_run_at_this_budget);
-	ROW(late_a32_and_legacy_indirect_branches_run_at_this_budget);
+	ROW(late_a32_and_indirect_branches_run_at_this_budget);
 	return 0;
 }

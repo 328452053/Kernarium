@@ -27,22 +27,6 @@ namespace uml::emulator::tests {
 
 using uml::testing::require;
 
-/* The configuration of an executor that runs the legacy backend. The default
- * is the second backend, so a row whose subject is the legacy backend's own
- * block shape (a block through its system call, its chains and links, its
- * fused memory runs) names the legacy one. */
-[[nodiscard]] inline ::uml::cpu::EngineConfiguration legacy_jit_backend()
-{
-	return {.jit_backend = ::uml::cpu::JitBackend::legacy};
-}
-
-/* The configuration of an executor that runs the second backend, whatever
- * the environment names. */
-[[nodiscard]] inline ::uml::cpu::EngineConfiguration v2_jit_backend()
-{
-	return {.jit_backend = ::uml::cpu::JitBackend::v2};
-}
-
 /* Guest pages of scratch backing for the JIT tests. */
 class JitBacking final : public ::uml::testing::ScratchBacking {
 public:

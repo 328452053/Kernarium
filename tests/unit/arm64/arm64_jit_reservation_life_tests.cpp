@@ -2206,8 +2206,6 @@ constexpr std::uint32_t retry_loop_yield_at = 13U * 4U;
 void a_retry_loop_with_a_backoff_around_the_slice_completes(
 	unsigned long generation)
 {
-	if (uml::cpu::jit_backend_from_environment() != uml::cpu::JitBackend::v2)
-		return;
 	for (unsigned backoff = 65520U; backoff <= 65544U; ++backoff) {
 		Region region{generation++, code_base};
 		write(region, Isa::a64, retry_loop(backoff));

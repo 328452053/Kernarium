@@ -11,7 +11,7 @@
  * are the diagnostics executor's: the production builder is
  * the one whose bounds these rows cut.
  */
-#include "arm64_jit_v2_rows.hpp"
+#include "arm64_jit_gadget_reference.hpp"
 
 #include "cpu/arm64/engine_execution.hpp"
 #include "cpu/arm64/jit/jit_publication.hpp"
@@ -41,7 +41,7 @@ namespace v2 = uml::cpu::arm64::jit::v2;
 	const std::vector<std::uint32_t> &program)
 {
 	Machine machine{next_generation++, program};
-	auto executor = make_executor(JitBackend::v2);
+	auto executor = make_executor();
 	auto cpu = initial_state();
 	const auto result = run(executor, machine, cpu);
 	require(result.event == Event::system_call);
@@ -59,7 +59,7 @@ void a_unit_the_builder_cannot_hold_is_lowered_again_from_a_prefix()
 	const auto cpu = initial_state();
 	/* Exactly the words of the unit: it fits. */
 	{
-		const auto result = both(program, cpu, [](Machine &) {}, data_pages, 0, 64,
+		const auto result = compare_case(program, cpu, [](Machine &) {}, data_pages, 0, 64,
 					 true, {.v2_builder_words = whole});
 		require(result.v2.event == Event::system_call);
 		require(result.v2.v2_counts.prefix_relowers == 0 &&
@@ -69,7 +69,7 @@ void a_unit_the_builder_cannot_hold_is_lowered_again_from_a_prefix()
 	/* One word fewer: the unit of 41 is cut to 20, and the rest is lowered
 	 * as the units after it. */
 	{
-		const auto result = both(program, cpu, [](Machine &) {}, data_pages, 0, 64,
+		const auto result = compare_case(program, cpu, [](Machine &) {}, data_pages, 0, 64,
 					 true, {.v2_builder_words = whole - 1U});
 		require(result.v2.event == Event::system_call);
 		require(result.v2.cpu.registers[0] == cpu.registers[0] + 40U);
@@ -86,7 +86,6 @@ void a_unit_the_builder_cannot_hold_is_lowered_again_from_a_prefix()
 void a_builder_that_holds_less_than_one_instruction_refuses_after_six_halvings()
 {
 	const std::vector<std::uint32_t> program(64, add_x0_one);
-	require(::unsetenv("DARWIN_UML_A64_JIT_BACKEND") == 0);
 	for (const bool step : {false, true}) {
 		Machine machine{next_generation++, program};
 		JitExecutor executor{JitExecutorOptions{}, {.v2_builder_words = 1}};
@@ -101,14 +100,13 @@ void a_builder_that_holds_less_than_one_instruction_refuses_after_six_halvings()
 		const auto counts = executor.cache_validation_diagnostics();
 		require(counts.v2_builder_failures == (step ? 1U : 2U));
 		require(counts.v2_lowering_failures == 0 && counts.v2_decoder_misses == 0);
-		require(counts.v2_handoffs_refused == 0 && counts.v2_handoffs_step == 0);
 		require(counts.v2_dispatches == 0 && counts.translations == 0);
 	}
-	/* Explicit legacy keeps working with the same v2 capacity option. */
+	/* The same program succeeds with an uncapped builder. */
 	Machine control{next_generation++, adds(64)};
-	auto legacy = make_executor(JitBackend::legacy, 0, {.v2_builder_words = 1});
+	auto executor = make_executor();
 	auto cpu = initial_state();
-	const auto result = run(legacy, control, cpu);
+	const auto result = run(executor, control, cpu);
 	require(result.event == Event::system_call && result.executed == 65U &&
 		cpu.registers[0] == initial_state().registers[0] + 64U);
 }
@@ -127,12 +125,12 @@ void a_unit_with_more_stub_records_than_the_builder_holds_is_lowered_again()
 	auto cpu = initial_state();
 	cpu.registers[7] = data_base + 0x180;
 	{
-		const auto whole = both(program, cpu, [](Machine &) {});
+		const auto whole = compare_case(program, cpu, [](Machine &) {});
 		require(whole.v2.v2_counts.prefix_relowers == 0 &&
 			whole.v2.v2_counts.units == 1);
 	}
 	for (const std::size_t sites : {std::size_t{1}, std::size_t{2}, std::size_t{5}}) {
-		const auto result = both(program, cpu, [](Machine &) {}, data_pages, 0, 64, true,
+		const auto result = compare_case(program, cpu, [](Machine &) {}, data_pages, 0, 64, true,
 					 {.v2_builder_sites = sites});
 		require(result.v2.event == Event::system_call);
 		require(result.v2.v2_counts.prefix_relowers >= 1);
@@ -165,7 +163,7 @@ void a_full_table_or_arena_recycles_once_and_the_unit_is_placed()
 			options.v2_site_capacity = 8;
 		else
 			options.code_arena_size = 16 * 1024;
-		auto executor = make_executor(JitBackend::v2, 0, options);
+		auto executor = make_executor(0, options);
 		Machine machine{next_generation++, program, units};
 		auto cpu = initial_state();
 		cpu.registers[1] = data_base - page;
@@ -181,7 +179,7 @@ void a_full_table_or_arena_recycles_once_and_the_unit_is_placed()
 		}
 		require(result.cpu.registers[3] == sum);
 		const auto &counts = result.v2_counts;
-		require(counts.refused == 0 && counts.units >= units);
+		require( counts.units >= units);
 		/* Every recycle of this kind placed the unit that asked for it. */
 		const auto recycles = cut == Cut::units    ? counts.unit_pool_resets
 				      : cut == Cut::records ? counts.site_table_resets
@@ -200,24 +198,23 @@ void recover_first_word(JitExecutorDiagnosticsOptions options,
 	auto cpu = initial_state();
 	{
 		Machine machine{next_generation++, program};
-		auto executor = make_executor(JitBackend::v2, 0, options);
+		auto executor = make_executor(0, options);
 		const auto first = run(executor, machine, cpu, 1);
 		require(first.event == Event::continued && first.executed == 1);
 		require(cpu.pc == code_base + 4U);
 		require(cpu.registers[0] == initial_state().registers[0] + 1U);
-		require(first.v2_counts.refused == 0 && first.v2_counts.units == 0);
+		require( first.v2_counts.units == 0);
 		require(first.v2_counts.single_units == 1);
 		require(first.v2_counts.*resets == 1);
 		require(first.v2_counts.placed_after_recycle == 0);
 	}
-	const auto whole = both(program, initial_state(), [](Machine &) {},
+	const auto whole = compare_case(program, initial_state(), [](Machine &) {},
 				data_pages, 0, 64, true, options);
 	require(whole.v2.event == Event::system_call);
 	require(whole.v2.cpu.registers[0] == initial_state().registers[0] + 63U);
 	require(whole.v2.executed == program.size());
 	require(whole.v2.v2_counts.guest_instructions +
 		whole.v2.v2_counts.single_units == program.size());
-	require(whole.v2.v2_counts.refused == 0);
 }
 
 void an_empty_unit_table_recovers_one_word()
@@ -246,7 +243,7 @@ void tracked_placement_recovers_one_store()
 		.code_arena_size = bytes + v2::thunk_words().size_bytes() + 32U,
 	};
 	Machine machine{next_generation++, program};
-	auto executor = make_executor(JitBackend::v2, 0, options);
+	auto executor = make_executor(0, options);
 	auto cpu = initial_state();
 	cpu.registers[3] = 0x1234'5678U;
 	void *host = nullptr;
@@ -269,8 +266,6 @@ void tracked_placement_recovers_one_store()
 	require(first.v2_counts.units == 1 && first.v2_counts.arena_resets == 1);
 	require(first.v2_counts.placed_after_recycle == 0);
 	require(first.v2_counts.single_units == 1);
-	require(first.v2_counts.tracked == 0);
-	require(executor.cache_validation_diagnostics().v2_handoffs_tracked_single == 0);
 }
 
 void tracked_recovery_refetches_after_releasing_publication()
@@ -300,7 +295,7 @@ void tracked_recovery_refetches_after_releasing_publication()
 		},
 		.before_v2_recovery_context = &rewrite,
 	};
-	auto executor = make_executor(JitBackend::v2, 0, options);
+	auto executor = make_executor(0, options);
 	auto cpu = initial_state();
 	cpu.registers[3] = 0x1234U;
 	cpu.registers[4] = 0xabcdU;
@@ -363,7 +358,7 @@ void recovery_rechecks_sequences(bool change_mapping)
 		},
 		.after_v2_recovery_placement_context = &change,
 	};
-	auto executor = make_executor(JitBackend::v2, 0, options);
+	auto executor = make_executor(0, options);
 	auto cpu = initial_state();
 	const auto original = machine.data();
 	const auto first = run(executor, machine, cpu, 1);
@@ -409,7 +404,7 @@ void a_reservation_opened_before_recovery_tracks_the_recovered_store()
 		},
 		.before_v2_recovery_context = &holder,
 	};
-	auto executor = make_executor(JitBackend::v2, 0, options);
+	auto executor = make_executor(0, options);
 	const auto result = run(executor, machine, cpu, 1);
 	arm64::end_jit_reservation(holder);
 	std::uint64_t stored{};
@@ -423,7 +418,7 @@ void a_reservation_opened_before_recovery_tracks_the_recovered_store()
 void a_cold_fp_transaction_restores_the_host_environment_before_return()
 {
 	Machine machine{next_generation++, {0x1e22'1820U, svc}}; // fdiv s0, s1, s2
-	auto executor = make_executor(JitBackend::v2);
+	auto executor = make_executor();
 	StaticGuestMemory memory;
 	auto cpu = initial_state();
 	cpu.fp_loaded = true;
@@ -459,7 +454,7 @@ void a_recovered_exclusive_runs_after_publication()
 	Machine machine{next_generation++, {0xc85f'7c23U, svc}}; // ldxr x3, [x1]
 	constexpr std::uint64_t value = 0x0123'4567'89ab'cdefULL;
 	machine.put_data64(0x100, value);
-	auto executor = make_executor(JitBackend::v2, 0, {.v2_unit_capacity = 0});
+	auto executor = make_executor(0, {.v2_unit_capacity = 0});
 	auto cpu = initial_state();
 	const auto first = run(executor, machine, cpu, 1);
 	require(first.event == Event::continued && first.executed == 1 &&
@@ -475,7 +470,7 @@ void a_known_word_with_bad_lowering_or_metadata_is_never_undefined()
 	using Failure = JitExecutorDiagnosticsOptions::V2CompileFailure;
 	for (const auto failure : {Failure::lowering, Failure::metadata}) {
 		Machine machine{next_generation++, adds(1)};
-		auto executor = make_executor(JitBackend::v2, 0,
+		auto executor = make_executor(0,
 					      {.v2_compile_failure = failure});
 		auto cpu = initial_state();
 		cpu.pc += page;
@@ -494,7 +489,7 @@ void a_known_word_with_bad_lowering_or_metadata_is_never_undefined()
 			counts.v2_metadata_failures == (failure == Failure::metadata),
 			"lowering and metadata failures were not distinguished");
 		require(counts.v2_decoder_misses == 0 && counts.v2_units == 0 &&
-			counts.v2_single_units == 0 && counts.v2_handoffs_refused == 0);
+			counts.v2_single_units == 0);
 	}
 }
 
@@ -502,7 +497,7 @@ void a_refused_insertion_is_counted_before_retry()
 {
 	const auto words = adds(1);
 	Machine machine{next_generation++, words};
-	auto executor = make_executor(JitBackend::v2, 0, {.v2_refuse_first_insert = true});
+	auto executor = make_executor(0, {.v2_refuse_first_insert = true});
 	auto cpu = initial_state();
 	const auto result = run(executor, machine, cpu);
 	require(result.event == Event::system_call);
@@ -518,12 +513,9 @@ void a_refused_insertion_is_counted_before_retry()
  * has grown beyond the bytes its budgets were derived with. */
 void an_executor_compiles_in_the_arena_its_backend_is_charged_for()
 {
-	const auto v2_executor = make_executor(JitBackend::v2);
-	const auto legacy_executor = make_executor(JitBackend::legacy);
+	const auto v2_executor = make_executor();
 	require(v2_executor.cache_validation_diagnostics().compile_arena_capacity ==
 		arm64::jit_v2_compile_arena_bytes());
-	require(legacy_executor.cache_validation_diagnostics().compile_arena_capacity ==
-		arm64::compile_arena_bytes);
 }
 
 void an_unavailable_arena_fails_before_the_guest_runs()
@@ -534,7 +526,7 @@ void an_unavailable_arena_fails_before_the_guest_runs()
 	using Arena = JitExecutorDiagnosticsOptions::UnavailableArena;
 	for (const auto unavailable : {Arena::code, Arena::single_instruction}) {
 		for (const bool stepped : {false, true}) {
-			auto executor = make_executor(JitBackend::v2, 0,
+			auto executor = make_executor(0,
 						      {.unavailable_arena = unavailable});
 			uml::cpu::ExecutionRequest request{
 				.cpu = cpu,

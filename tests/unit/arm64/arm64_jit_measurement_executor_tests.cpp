@@ -51,8 +51,7 @@ void a32_executor_counts_svc_and_fault_separately(Fixture &fixture) {
   fixture.code32(svc_offset, {0xe280'0001U, 0xef00'0000U}); // ADD, SVC
   fixture.code32(fault_offset, {0xe591'0000U}); // LDR r0, [r1]
   auto engine = uml::cpu::make_cpu_engine(
-      uml::cpu::EngineKind::jit,
-      uml::cpu::EngineConfiguration{.jit_backend = uml::cpu::JitBackend::v2});
+      uml::cpu::EngineKind::jit);
   require(engine != nullptr && engine->kind() == uml::cpu::EngineKind::jit);
 
   auto cpu = Fixture::task(false, svc_offset);

@@ -24,10 +24,9 @@ lane options (including `--engine jit-v2` in diagnostics builds).
 the CTests gating the special records.
 
 `arm64-opcode-outcome-equivalence` steps witnesses from every allocation
-and decode partition through the three engines, with both TBI settings
-and every native SME mode. A v2 referral qualifies as an illegal disposition
-only if both reference engines return an illegal event with no architectural
-change or retirement.
+and decode partition through the JIT and gadget engines, with both TBI
+settings and every native SME mode. An undecoded word must leave an illegal
+exit with unchanged state and zero retirement.
 
 ## A case
 

@@ -29,7 +29,7 @@ void comparison_flags_survive_both_paths_to_a_conditional_select()
 						    0x9a86'00a4U,  // csel x4, x5, x6, eq
 						    svc}};
 		machine.put_data64(0x100, load_value);
-		auto executor = make_executor(JitBackend::v2);
+		auto executor = make_executor();
 		for (const bool warm : {false, true}) {
 			auto cpu = initial_state();
 			cpu.registers[0] = data_base + 0x100;
@@ -139,7 +139,7 @@ void every_addressing_mode_matches_the_legacy_backend()
 	cpu.registers[18] = 0x5a5a'1234'0000'0042ULL;
 	cpu.registers[23] = 0x7777'8888'9999'aaaaULL;
 	cpu.registers[25] = data_base + 0x400;
-	const auto result = both(words, cpu);
+	const auto result = compare_case(words, cpu);
 	require(result.v2.event == Event::system_call);
 	require(result.v2.executed == words.size());
 	require_v2_ran(result.v2, words.size());
@@ -172,8 +172,7 @@ void cross_page_accesses_match_the_gadget_reference()
 	 * third and the pair after it share one probe, whose span crosses: the
 	 * helper runs the first of them alone, and the pair is the first access
 	 * of the next unit. */
-	require(result.v2_counts.refused == 0 &&
-		result.v2_counts.units == 7 &&
+	require(result.v2_counts.units == 7 &&
 		result.v2_counts.guest_instructions == 28);
 	/* The pair stored x3 at the page end less 12 and x4 across the page end,
 	 * after the crossing store of x3 there: the bytes are the pair's. */
@@ -209,7 +208,7 @@ void a_store_to_an_unmapped_page_faults_with_the_instruction_not_retired()
 			cpu.registers[0] = 5;
 			cpu.registers[6] = unmapped - 0x100;
 			cpu.registers[2] = crossing ? unmapped - 4 : unmapped + 16;
-			const auto result = both(words, cpu);
+			const auto result = compare_case(words, cpu);
 			require(result.v2.event == Event::memory_fault);
 			/* The three words before it retired, the access did not. */
 			require(result.v2.executed == 3);
@@ -224,7 +223,7 @@ void a_store_to_an_unmapped_page_faults_with_the_instruction_not_retired()
 			 * compiled with it. */
 			require(result.v2.v2_counts.guest_instructions == 5);
 			require(load ? result.v2.cpu.registers[4] == cpu.registers[4]
-				     : result.v2.data == result.legacy.data);
+				     : result.v2.data == result.reference.data);
 			/* The last four bytes of the last page are the pattern's. */
 			Machine fresh{next_generation++, words};
 			require(std::memcmp(result.v2.data.data() + data_pages * page - 4,
@@ -249,7 +248,7 @@ void a_full_arena_drops_its_stubs_and_the_next_units_refill()
 	words.push_back(svc);
 	auto cpu = initial_state();
 	cpu.registers[1] = data_base - page;
-	const auto result = both(words, cpu, [](Machine &) {}, units, 16 * 1024,
+	const auto result = compare_case(words, cpu, [](Machine &) {}, units, 16 * 1024,
 				 4 * units);
 	require(result.v2.event == Event::system_call);
 	require(result.v2.cpu.registers[1] == data_base + (units - 1) * page);
@@ -281,12 +280,11 @@ void a_full_site_table_recycles_the_cache_as_a_full_arena_does()
 	words.push_back(svc);
 	auto cpu = initial_state();
 	cpu.registers[7] = data_base + 0x180;
-	const auto result = both(words, cpu, [](Machine &) {}, data_pages,
+	const auto result = compare_case(words, cpu, [](Machine &) {}, data_pages,
 				 16 * 1024, 4 * units);
 	require(result.v2.event == Event::system_call);
 	require(result.v2.executed == words.size());
-	require(result.v2.v2_counts.site_table_resets >= 1 &&
-		result.v2.v2_counts.refused == 0);
+	require(result.v2.v2_counts.site_table_resets >= 1);
 	require(result.v2.v2_counts.units >= units);
 	/* The last load of every unit reads through x7. */
 	std::uint64_t last = 0;
@@ -310,7 +308,7 @@ void a_unit_that_an_empty_table_cannot_hold_recovers_without_recycling()
 	words.push_back(svc);
 	JitExecutorDiagnosticsOptions options;
 	options.v2_site_capacity = 0;
-	auto executor = JitExecutor{JitExecutorOptions{.jit_backend = JitBackend::v2},
+	auto executor = JitExecutor{JitExecutorOptions{},
 				    options};
 	Machine machine{next_generation++, words, data_pages};
 	auto cpu = initial_state();
@@ -318,8 +316,7 @@ void a_unit_that_an_empty_table_cannot_hold_recovers_without_recycling()
 	const auto result = run(executor, machine, cpu, words.size());
 	require(result.event == Event::system_call);
 	require(result.executed == words.size());
-	require(result.v2_counts.refused == 0 &&
-		result.v2_counts.single_units == units * loads &&
+	require(result.v2_counts.single_units == units * loads &&
 		result.v2_counts.units == units + 1,
 		"an oversized site request did not recover its loads in v2");
 	std::uint64_t last = 0;
@@ -348,7 +345,7 @@ void a_load_into_its_own_base_keeps_the_loaded_value()
 	const auto prepare = [&](Machine &machine) {
 		machine.put_data64(0x100, data_base + 0x200);
 	};
-	const auto first = both(words, cpu, prepare);
+	const auto first = compare_case(words, cpu, prepare);
 	require(first.v2.event == Event::system_call);
 	/* No writeback: x1 is the loaded address. */
 	require(first.v2.cpu.registers[1] == data_base + 0x200);
@@ -379,7 +376,7 @@ void a_load_into_its_own_base_keeps_the_loaded_value()
 	Machine fresh{next_generation++, {svc}};
 	const auto pattern = fresh.data();
 	for (const auto &overlap : overlaps) {
-		const auto alone = both({overlap.word, svc}, initial_state());
+		const auto alone = compare_case({overlap.word, svc}, initial_state());
 		require(alone.v2.event == Event::system_call);
 		require(alone.v2.executed == 2);
 		/* The access and the SVC were compiled, and none left for the
@@ -412,7 +409,7 @@ void a_cross_page_stp_that_faults_writes_neither_page()
 	cpu.registers[6] = unmapped - 0x100;
 	/* The first register fits the last mapped page, the second does not. */
 	cpu.registers[2] = unmapped - 8;
-	const auto result = both(words, cpu);
+	const auto result = compare_case(words, cpu);
 	require(result.v2.event == Event::memory_fault);
 	require(result.v2.executed == 3 && result.v2.cpu.pc == code_base + 12);
 	require(result.v2.fault_access == Access::write);
@@ -425,7 +422,7 @@ void a_cross_page_stp_that_faults_writes_neither_page()
 	 * every byte. */
 	for (const std::uint64_t address : {data_base + 0x40, data_base + page - 8}) {
 		cpu.registers[2] = address;
-		const auto stored = both(words, cpu);
+		const auto stored = compare_case(words, cpu);
 		require(stored.v2.event == Event::system_call);
 		std::uint64_t first = 0;
 		std::uint64_t second = 0;
@@ -461,7 +458,7 @@ void an_sp_access_that_leaves_its_block_at_a_page_end_faults()
 			row.word, svc};
 		auto cpu = initial_state();
 		cpu.sp = unmapped - 16;
-		const auto result = both(words, cpu);
+		const auto result = compare_case(words, cpu);
 		require(result.v2.event == Event::memory_fault);
 		require(result.v2.executed == 3);
 		require(result.v2.fault_address == unmapped);
@@ -484,7 +481,7 @@ void a_store_to_a_page_cached_for_reads_only_faults()
 		svc,
 	};
 	const auto cpu = initial_state();
-	const auto read_only = both(
+	const auto read_only = compare_case(
 		words, cpu, [](Machine &) {}, data_pages, 0, 64, false);
 	require(read_only.v2.event == Event::memory_fault);
 	require(read_only.v2.executed == 1 && read_only.v2.cpu.pc == code_base + 4);
@@ -496,7 +493,7 @@ void a_store_to_a_page_cached_for_reads_only_faults()
 	require(read_only.v2.v2_counts.terminals == 1);
 	Machine fresh{next_generation++, words};
 	require(read_only.v2.data == fresh.data());
-	const auto writable = both(words, cpu);
+	const auto writable = compare_case(words, cpu);
 	require(writable.v2.event == Event::system_call);
 	require(writable.v2.executed == words.size());
 	require_v2_ran(writable.v2, 3);
@@ -556,16 +553,15 @@ void top_byte_ignore_applies_to_every_base()
 	cpu.registers[1] = tag | (data_base + 0x100);
 	cpu.sp = tag | (data_base + 0x800);
 	cpu.tbi_enabled = true;
-	const auto tagged = both(words, cpu);
+	const auto tagged = compare_case(words, cpu);
 	require(tagged.v2.event == Event::system_call);
 	require(tagged.v2.executed == words.size());
-	require(tagged.v2.v2_counts.refused == 0);
 	/* The registers keep their tags. */
 	require(tagged.v2.cpu.registers[1] == cpu.registers[1]);
 	require(tagged.v2.cpu.sp == cpu.sp);
 	/* The same program without top-byte-ignore faults at the first access. */
 	cpu.tbi_enabled = false;
-	const auto plain = both(words, cpu);
+	const auto plain = compare_case(words, cpu);
 	require(plain.v2.event == Event::memory_fault);
 	require(plain.v2.executed == 0 && plain.v2.cpu.pc == code_base);
 	require(plain.v2.fault_access == Access::read);
@@ -596,7 +592,7 @@ void a_misaligned_sp_is_the_alignment_fault_before_any_access()
 			auto cpu = initial_state();
 			cpu.sp = (tbi ? tag : 0) | (data_base + 0x808);
 			cpu.tbi_enabled = tbi;
-			const auto result = both(words, cpu);
+			const auto result = compare_case(words, cpu);
 			require(result.v2.event == Event::memory_fault);
 			require(result.v2.executed == 2);
 			require(result.v2.cpu.pc == code_base + 8);
@@ -616,7 +612,7 @@ void a_misaligned_sp_is_the_alignment_fault_before_any_access()
 	auto cpu = initial_state();
 	cpu.sp = data_base + 0x808;
 	cpu.registers[1] = cpu.sp;
-	const auto result = both(words, cpu);
+	const auto result = compare_case(words, cpu);
 	require(result.v2.event == Event::system_call);
 }
 
@@ -632,7 +628,7 @@ void a_tagged_misaligned_sp_reports_itself_with_nothing_retired()
 	auto cpu = initial_state();
 	cpu.tbi_enabled = true;
 	cpu.sp = tag | (data_base + 0x808);
-	const auto result = both(words, cpu);
+	const auto result = compare_case(words, cpu);
 	require(result.v2.event == Event::memory_fault);
 	require(result.v2.executed == 0 && result.v2.cpu.pc == code_base);
 	require(result.v2.fault_alignment && result.v2.fault_access == Access::write);
@@ -662,7 +658,7 @@ void the_fp_environment_survives_a_refill()
 	const std::uint64_t one = 0x3ff0'0000'0000'0000ULL;
 	std::memcpy(cpu.vectors[1].bytes.data(), &denormal, sizeof(denormal));
 	std::memcpy(cpu.vectors[2].bytes.data(), &one, sizeof(one));
-	const auto result = both(words, cpu);
+	const auto result = compare_case(words, cpu);
 	require(result.v2.event == Event::system_call);
 	require(result.v2.executed == words.size());
 	/* FZ flushed the denormal input: IDC is set, the product is zero. */
@@ -702,22 +698,25 @@ const std::vector<std::uint32_t> code_store_program{
 void a_store_into_code_reaches_a_cached_unit_after_the_guest_cleans_it()
 {
 	Both pair;
-	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
-		Machine machine{next_generation++, code_store_program};
-		auto executor = make_executor(backend);
-		/* The target alone first: its unit is cached, and x0 is 1. */
-		auto cpu = initial_state();
-		cpu.registers[0] = 0;
-		cpu.pc = code_base + 12 * 4;
-		auto first = run(executor, machine, cpu);
-		require(first.event == Event::system_call && cpu.registers[0] == 1);
-		/* Then the program, which replaces the target and goes to it. */
-		cpu = initial_state();
-		cpu.registers[0] = 0;
-		auto second = run(executor, machine, cpu);
-		(backend == JitBackend::legacy ? pair.legacy : pair.v2) = second;
-	}
-	require_same(pair.legacy, pair.v2);
+	Machine machine{next_generation++, code_store_program};
+	auto executor = make_executor();
+	/* The target alone first: its unit is cached, and x0 is 1. */
+	auto cpu = initial_state();
+	cpu.registers[0] = 0;
+	cpu.pc = code_base + 12 * 4;
+	auto first = run(executor, machine, cpu);
+	require(first.event == Event::system_call && cpu.registers[0] == 1);
+	/* Then the program, which replaces the target and goes to it. */
+	cpu = initial_state();
+	cpu.registers[0] = 0;
+	auto second = run(executor, machine, cpu);
+	pair.v2 = second;
+	Machine control{next_generation++, code_store_program};
+	auto initial = initial_state();
+	initial.registers[0] = 0;
+	auto gadgets = uml::cpu::make_cpu_engine(uml::cpu::EngineKind::gadgets);
+	StaticGuestMemory reference_memory;
+	require_same(gadget_result(*gadgets, reference_memory, control, initial), pair.v2);
 	require(pair.v2.event == Event::system_call);
 	/* The new word ran: add x0, x0, #2. */
 	require(pair.v2.cpu.registers[0] == 2);
@@ -744,7 +743,7 @@ void a_unit_with_stores_is_tracked_while_a_reservation_is_held()
 	cpu.registers[2] = data_base + 0x80;
 	arm64::CpuState holder{};
 	require(arm64::begin_jit_reservation(holder));
-	const auto tracked = both(words, cpu);
+	const auto tracked = compare_case(words, cpu);
 	arm64::end_jit_reservation(holder);
 	require(tracked.v2.event == Event::system_call);
 	require(tracked.v2.executed == words.size());
@@ -752,11 +751,9 @@ void a_unit_with_stores_is_tracked_while_a_reservation_is_held()
 	 * legacy backend had no part. */
 	require(tracked.v2.v2_counts.units == 2);
 	require(tracked.v2.v2_counts.tracked_units == 1);
-	require(tracked.v2.v2_counts.tracked == 0);
-	require(tracked.v2.v2_counts.tracked_single == 0);
 	require(tracked.v2.v2_counts.dispatches == 1);
 	/* Without a reservation the unit itself runs. */
-	const auto direct = both(words, cpu);
+	const auto direct = compare_case(words, cpu);
 	require(direct.v2.v2_counts.units == 1);
 	require(direct.v2.v2_counts.tracked_units == 0);
 	require(direct.v2.v2_counts.dispatches == 1);
@@ -778,41 +775,43 @@ void a_tracked_unit_is_made_from_the_code_now_in_memory()
 	};
 	const auto cpu = initial_state();
 	Both pair;
-	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
-		Machine machine{next_generation++, words};
-		auto executor = make_executor(backend);
-		{
-			auto first = cpu;
-			const auto cold = run(executor, machine, first);
-			require(cold.event == Event::system_call && cold.executed == 4);
-			require(first.registers[0] == cpu.registers[0] + 2);
-		}
-		/* The second add becomes the system call. */
-		machine.put_code32(2 * 4, svc);
-		{
-			/* Nobody reserves: the cached unit runs as it was. */
-			auto again = cpu;
-			const auto plain = run(executor, machine, again);
-			require(plain.event == Event::system_call && plain.executed == 4);
-			require(again.registers[0] == cpu.registers[0] + 2);
-		}
-		arm64::CpuState holder{};
-		require(arm64::begin_jit_reservation(holder));
-		auto held = cpu;
-		auto result = run(executor, machine, held);
-		arm64::end_jit_reservation(holder);
-		(backend == JitBackend::legacy ? pair.legacy : pair.v2) =
-			std::move(result);
+	Machine machine{next_generation++, words};
+	auto executor = make_executor();
+	{
+		auto first = cpu;
+		const auto cold = run(executor, machine, first);
+		require(cold.event == Event::system_call && cold.executed == 4);
+		require(first.registers[0] == cpu.registers[0] + 2);
 	}
-	require_same(pair.legacy, pair.v2);
+	/* The second add becomes the system call. */
+	machine.put_code32(2 * 4, svc);
+	{
+		/* Nobody reserves: the cached unit runs as it was. */
+		auto again = cpu;
+		const auto plain = run(executor, machine, again);
+		require(plain.event == Event::system_call && plain.executed == 4);
+		require(again.registers[0] == cpu.registers[0] + 2);
+	}
+	arm64::CpuState holder{};
+	require(arm64::begin_jit_reservation(holder));
+	auto held = cpu;
+	auto result = run(executor, machine, held);
+	arm64::end_jit_reservation(holder);
+	pair.v2 =
+		std::move(result);
+	auto updated = words;
+	updated[2] = svc;
+	Machine control{next_generation++, updated};
+	const auto initial = cpu;
+	auto gadgets = uml::cpu::make_cpu_engine(uml::cpu::EngineKind::gadgets);
+	StaticGuestMemory reference_memory;
+	require_same(gadget_result(*gadgets, reference_memory, control, initial), pair.v2);
 	require(pair.v2.event == Event::system_call);
 	/* The first add ran, then the store and the system call: the add that
 	 * was rewritten did not. */
 	require(pair.v2.cpu.registers[0] == cpu.registers[0] + 1);
 	/* One tracked unit of the code now in memory ran it all. */
 	require(pair.v2.v2_counts.tracked_units == 1);
-	require(pair.v2.v2_counts.tracked == 0);
-	require(pair.v2.v2_counts.tracked_single == 0);
 }
 
 /* A change to guest code that the guest publishes retires the tracked unit of
@@ -831,27 +830,30 @@ void a_code_change_retires_the_tracked_unit_of_the_words_it_rewrote()
 	constexpr std::uint32_t add_x0_two = 0x9100'0800U;
 	const auto cpu = initial_state();
 	Both pair;
-	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
-		Machine machine{next_generation++, words};
-		auto executor = make_executor(backend);
-		arm64::CpuState holder{};
-		require(arm64::begin_jit_reservation(holder));
-		{
-			auto first = cpu;
-			const auto before = run(executor, machine, first);
-			require(before.event == Event::system_call && before.executed == 4);
-			require(first.registers[0] == cpu.registers[0] + 2);
-			if (backend == JitBackend::v2)
-				require(before.v2_counts.tracked_units == 1);
-		}
-		machine.change_code32(2 * 4, add_x0_two);
-		auto again = cpu;
-		auto result = run(executor, machine, again);
-		arm64::end_jit_reservation(holder);
-		(backend == JitBackend::legacy ? pair.legacy : pair.v2) =
-			std::move(result);
+	Machine machine{next_generation++, words};
+	auto executor = make_executor();
+	arm64::CpuState holder{};
+	require(arm64::begin_jit_reservation(holder));
+	{
+		auto first = cpu;
+		const auto before = run(executor, machine, first);
+		require(before.event == Event::system_call && before.executed == 4);
+		require(first.registers[0] == cpu.registers[0] + 2);
+		require(before.v2_counts.tracked_units == 1);
 	}
-	require_same(pair.legacy, pair.v2);
+	machine.change_code32(2 * 4, add_x0_two);
+	auto again = cpu;
+	auto result = run(executor, machine, again);
+	arm64::end_jit_reservation(holder);
+	pair.v2 =
+		std::move(result);
+	auto updated = words;
+	updated[2] = add_x0_two;
+	Machine control{next_generation++, updated};
+	const auto initial = cpu;
+	auto gadgets = uml::cpu::make_cpu_engine(uml::cpu::EngineKind::gadgets);
+	StaticGuestMemory reference_memory;
+	require_same(gadget_result(*gadgets, reference_memory, control, initial), pair.v2);
 	require(pair.v2.event == Event::system_call);
 	/* The first add and the one that replaced the second. */
 	require(pair.v2.cpu.registers[0] == cpu.registers[0] + 3);
@@ -883,16 +885,14 @@ void a_tracked_unit_the_builder_cannot_hold_recovers_or_fails_at_its_pc()
 		options.v2_builder_words = cap;
 		Machine machine{next_generation++, words};
 		auto executor = JitExecutor{
-			JitExecutorOptions{.jit_backend = JitBackend::v2}, options};
+			JitExecutorOptions{}, options};
 		auto state = cpu;
 		const auto result = run(executor, machine, state);
 		Machine control{next_generation++, words};
-		auto legacy = make_executor(JitBackend::legacy);
-		auto reference = cpu;
-		const auto expected = run(legacy, control, reference);
+		auto gadgets = uml::cpu::make_cpu_engine(uml::cpu::EngineKind::gadgets);
+		StaticGuestMemory reference_memory;
+		const auto expected = gadget_result(*gadgets, reference_memory, control, cpu);
 		const auto diagnostics = executor.cache_validation_diagnostics();
-		require(diagnostics.v2_handoffs_tracked == 0 &&
-			diagnostics.v2_handoffs_tracked_single == 0);
 		auto writes = Machine{next_generation++, words}.data();
 		if (result.executed >= 2U)
 			std::memcpy(writes.data() + 0x100, &cpu.registers[3], 8U);
@@ -934,14 +934,13 @@ void a_unit_after_one_with_stores_is_not_tracked()
 	const auto cpu = initial_state();
 	arm64::CpuState holder{};
 	require(arm64::begin_jit_reservation(holder));
-	const auto result = both(words, cpu);
+	const auto result = compare_case(words, cpu);
 	arm64::end_jit_reservation(holder);
 	require(result.v2.event == Event::system_call);
 	require(result.v2.executed == words.size());
 	/* The first unit and its tracked unit, and the unit of loads. */
 	require(result.v2.v2_counts.units == 3);
 	require(result.v2.v2_counts.tracked_units == 1);
-	require(result.v2.v2_counts.tracked == 0);
 	/* The tracked unit and the unit of loads. */
 	require(result.v2.v2_counts.dispatches == 2);
 }
@@ -957,22 +956,20 @@ void a_tlb_miss_is_filled_through_the_executors_execution_context()
 		0xf9400025,  // ldr x5, [x1]
 		svc,
 	};
-	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
-		auto executor = make_executor(backend);
-		/* No run has made a context yet. */
-		require(!executor.tlb_fills_through_execution_context());
-		/* Two address spaces' generations, one after the other: the second
-		 * replaces the context the first made. */
-		for (std::size_t round = 0; round < 3; ++round) {
-			Machine machine{next_generation++, words};
-			auto cpu = initial_state();
-			const auto result = run(executor, machine, cpu);
-			require(result.event == Event::system_call);
-			std::uint64_t pattern = 0;
-			std::memcpy(&pattern, machine.data().data() + 0x100, sizeof(pattern));
-			require(result.cpu.registers[5] == pattern);
-			require(executor.tlb_fills_through_execution_context());
-		}
+	auto executor = make_executor();
+	/* No run has made a context yet. */
+	require(!executor.tlb_fills_through_execution_context());
+	/* Two address spaces' generations, one after the other: the second
+	 * replaces the context the first made. */
+	for (std::size_t round = 0; round < 3; ++round) {
+		Machine machine{next_generation++, words};
+		auto cpu = initial_state();
+		const auto result = run(executor, machine, cpu);
+		require(result.event == Event::system_call);
+		std::uint64_t pattern = 0;
+		std::memcpy(&pattern, machine.data().data() + 0x100, sizeof(pattern));
+		require(result.cpu.registers[5] == pattern);
+		require(executor.tlb_fills_through_execution_context());
 	}
 }
 
@@ -1090,9 +1087,8 @@ void a_run_across_a_page_end_runs_each_access_behind_its_own_probe()
 				if (shape.sp_base && distance % 16U != 0U)
 					continue;
 				const auto address = data_base + page - distance;
-				const auto result = both(words, run_state(shape, address));
+				const auto result = compare_case(words, run_state(shape, address));
 				require(result.v2.event == Event::system_call);
-				require(result.v2.v2_counts.refused == 0);
 				if (!straddled)
 					continue;
 				if (result.v2.v2_counts.units != 1 ||
@@ -1127,7 +1123,7 @@ void a_run_that_reaches_an_unmapped_page_faults_at_the_access_that_does()
 				if (shape.sp_base && distance % 16U != 0U)
 					continue;
 				const auto result =
-					both(words, run_state(shape, unmapped - distance));
+					compare_case(words, run_state(shape, unmapped - distance));
 				require(result.v2.event == Event::memory_fault);
 				require(result.v2.executed == before);
 				require(result.v2.cpu.pc == code_base + 4U * before);
@@ -1159,7 +1155,7 @@ void three_stores_before_an_unmapped_page_leave_the_first_two_visible()
 	};
 	auto cpu = initial_state();
 	cpu.registers[1] = unmapped - 16;
-	const auto result = both(words, cpu);
+	const auto result = compare_case(words, cpu);
 	require(result.v2.event == Event::memory_fault);
 	require(result.v2.executed == 2);
 	require(result.v2.cpu.pc == code_base + 8);
@@ -1184,7 +1180,7 @@ void three_vector_stores_before_an_unmapped_page_leave_the_first_two_visible()
 		svc,
 	};
 	auto cpu = run_state(run_shapes[4], unmapped - 32);
-	const auto result = both(words, cpu);
+	const auto result = compare_case(words, cpu);
 	require(result.v2.event == Event::memory_fault);
 	require(result.v2.executed == 2);
 	require(result.v2.cpu.pc == code_base + 8);
@@ -1211,7 +1207,7 @@ void a_member_that_crosses_a_page_end_leaves_through_the_helper()
 	{
 		auto cpu = initial_state();
 		cpu.registers[1] = data_base + page - 16;
-		const auto result = both(words, cpu);
+		const auto result = compare_case(words, cpu);
 		require(result.v2.event == Event::system_call);
 		require(result.v2.executed == words.size());
 		require(result.v2.v2_counts.terminals == 1);
@@ -1224,7 +1220,7 @@ void a_member_that_crosses_a_page_end_leaves_through_the_helper()
 	{
 		auto cpu = initial_state();
 		cpu.registers[1] = unmapped - 16;
-		const auto result = both(words, cpu);
+		const auto result = compare_case(words, cpu);
 		require(result.v2.event == Event::memory_fault);
 		require(result.v2.executed == 1 && result.v2.cpu.pc == code_base + 4);
 		require(result.v2.fault_address == unmapped);
@@ -1246,7 +1242,7 @@ void a_misaligned_sp_before_a_page_end_is_the_alignment_fault()
 	};
 	auto cpu = initial_state();
 	cpu.sp = data_base + page - 24;
-	const auto result = both(words, cpu);
+	const auto result = compare_case(words, cpu);
 	require(result.v2.event == Event::memory_fault);
 	require(result.v2.fault_alignment);
 	require(result.v2.executed == 0 && result.v2.cpu.pc == code_base);
@@ -1273,12 +1269,11 @@ void a_unit_with_more_runs_than_straddles_still_runs_across_a_page_end()
 	cpu.registers[1] = data_base + page - 16;
 	cpu.registers[2] = data_base + page - 16;
 	const auto result =
-		both(words, cpu, [](Machine &) {}, data_pages, 0, 64, true,
+		compare_case(words, cpu, [](Machine &) {}, data_pages, 0, 64, true,
 		     JitExecutorDiagnosticsOptions{
 			     .v2_builder_sites =
 				     v2::maximum_unit_instructions});
 	require(result.v2.event == Event::system_call);
-	require(result.v2.v2_counts.refused == 0);
 	/* The straddles that fit spare their runs the helper; the others do not. */
 	require(result.v2.v2_counts.terminals > 0 &&
 		result.v2.v2_counts.terminals < 21);
@@ -1297,7 +1292,7 @@ void a_run_of_bytes_crosses_exactly_when_its_last_byte_does()
 	for (unsigned before = 30; before <= 40; ++before) {
 		auto cpu = initial_state();
 		cpu.registers[1] = data_base + page - before;
-		const auto result = both(words, cpu);
+		const auto result = compare_case(words, cpu);
 		require(result.v2.event == Event::system_call);
 		require(result.v2.v2_counts.units == 1 &&
 			result.v2.v2_counts.terminals == 0);
@@ -1324,10 +1319,9 @@ void the_selector_pins_the_last_byte_of_spans_32_and_33()
 		for (const bool fits : {true, false}) {
 			auto cpu = initial_state();
 			cpu.registers[1] = data_base + page - (fits ? span : span - 1U);
-			const auto result = both(words, cpu);
+			const auto result = compare_case(words, cpu);
 			require(result.v2.event == Event::system_call);
 			const auto &counts = result.v2.v2_counts;
-			require(counts.refused == 0);
 			if (fits) {
 				require(counts.units == 1 && counts.terminals == 0 &&
 					counts.refills == 1 && counts.run_refills == 1);
@@ -1363,7 +1357,7 @@ void recycling_the_cache_numbers_the_next_units_sites_from_zero()
 			options.v2_unit_capacity = 48;
 		else
 			options.code_arena_size = 16 * 1024;
-		auto executor = JitExecutor{JitExecutorOptions{.jit_backend = JitBackend::v2},
+		auto executor = JitExecutor{JitExecutorOptions{},
 					    options};
 		Machine machine{next_generation++, words, units};
 		auto cpu = initial_state();
@@ -1380,7 +1374,6 @@ void recycling_the_cache_numbers_the_next_units_sites_from_zero()
 			sum += word;
 		}
 		require(result.cpu.registers[3] == sum);
-		require(result.v2_counts.refused == 0);
 		require(pool ? result.v2_counts.unit_pool_resets >= 1
 			     : result.v2_counts.arena_resets >= 1);
 	}
@@ -1407,10 +1400,10 @@ void units_that_want_more_sites_than_fit_are_placed_at_the_least_arena()
 	auto cpu = initial_state();
 	cpu.registers[1] = data_base + page - 20;
 	cpu.registers[2] = data_base + page - 12;
-	const auto result = both(words, cpu, [](Machine &) {}, data_pages,
+	const auto result = compare_case(words, cpu, [](Machine &) {}, data_pages,
 				 16 * 1024, 4 * units + 2000);
 	require(result.v2.event == Event::system_call);
-	require(result.v2.executed == words.size() && result.v2.v2_counts.refused == 0);
+	require(result.v2.executed == words.size());
 	/* The arena or the table of the stubs' records (256 of them at the least
 	 * arena) held about four units: the cache was recycled, and each unit
 	 * was placed again. */
@@ -1438,7 +1431,7 @@ void a_full_site_table_recycles_between_small_units()
 	words.push_back(svc);
 	JitExecutorDiagnosticsOptions options;
 	options.v2_site_capacity = 8;
-	auto executor = JitExecutor{JitExecutorOptions{.jit_backend = JitBackend::v2},
+	auto executor = JitExecutor{JitExecutorOptions{},
 				    options};
 	Machine machine{next_generation++, words, units};
 	auto cpu = initial_state();
@@ -1455,8 +1448,7 @@ void a_full_site_table_recycles_between_small_units()
 	}
 	require(result.cpu.registers[3] == sum);
 	/* Eight records, a unit of one each: a recycle for every eight units. */
-	require(result.v2_counts.refused == 0 &&
-		result.v2_counts.site_table_resets >= units / 8 - 1);
+	require(result.v2_counts.site_table_resets >= units / 8 - 1);
 }
 
 /* A frame on a page end: two stores through SP, 8 bytes each and 16 apart
@@ -1476,7 +1468,7 @@ void a_frame_on_a_page_end_is_crossed_without_the_helper()
 		cpu.sp = data_base + page - below;
 		cpu.registers[1] = 0x1111'1111'1111'1111ULL;
 		cpu.registers[2] = 0x2222'2222'2222'2222ULL;
-		const auto result = both(words, cpu);
+		const auto result = compare_case(words, cpu);
 		require(result.v2.event == Event::system_call);
 		require(result.v2.v2_counts.units == 1 &&
 			result.v2.v2_counts.terminals == 0);

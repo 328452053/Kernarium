@@ -683,21 +683,17 @@ void test_production_translated_exception_contract()
 	struct Case {
 		uml::cpu::EngineKind kind;
 		bool long_target;
-		uml::cpu::JitBackend backend;
 	};
-	using Backend = uml::cpu::JitBackend;
 	for (const auto test_case : {
-		Case{uml::cpu::EngineKind::gadgets, false, Backend::legacy},
-		Case{uml::cpu::EngineKind::jit, false, Backend::legacy},
-		Case{uml::cpu::EngineKind::jit, true, Backend::legacy},
-		Case{uml::cpu::EngineKind::jit, false, Backend::v2},
-		Case{uml::cpu::EngineKind::jit, true, Backend::v2}}) {
+		Case{uml::cpu::EngineKind::gadgets, false},
+		Case{uml::cpu::EngineKind::jit, false},
+		Case{uml::cpu::EngineKind::jit, true}}) {
 		const auto kind = test_case.kind;
 		const auto long_target = test_case.long_target;
 		if (!uml::cpu::cpu_engine_available(kind))
 			continue;
 		auto engine = uml::cpu::make_cpu_engine(
-			kind, uml::cpu::EngineConfiguration{.jit_backend = test_case.backend});
+			kind);
 		JitBacking first{1};
 		JitBacking second{1};
 		first.put32(0, 0x1e22'2820U); // fadd s0, s1, s2
@@ -750,7 +746,7 @@ void test_production_translated_exception_contract()
 			continue;
 		}
 		const auto outcome = engine->run(request);
-		if (test_case.backend == Backend::v2) {
+		if (kind == uml::cpu::EngineKind::jit) {
 			require(!uml::testing::cancel_pending_allocation_failure(),
 				"the long v2 memory target did not meet the allocation failure");
 			require(outcome.reason == uml::cpu::ExitReason::system_call &&

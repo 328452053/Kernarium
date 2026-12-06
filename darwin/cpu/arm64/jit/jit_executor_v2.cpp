@@ -6,12 +6,10 @@
 // saved words, replaced and cleared with the cache) but has no link record:
 // the units are linked to each other by v2's own table (v2/v2_links.hpp).
 
-#include "jit_compiler.hpp"
 #include "jit_exclusive_run.hpp"
 #include "jit_executor_internal.hpp"
 #include "jit_semantic_memory.hpp"
 #include "jit_semantic_reservation.hpp"
-#include "jit_sme_transition.hpp"
 
 #include "v2/v2_compiler.hpp"
 #include "v2/v2_exclusive.hpp"
@@ -26,8 +24,7 @@ namespace {
 
 namespace v2 = ::uml::cpu::arm64::jit::v2;
 
-/* A dispatch enters a unit with the chain budget of the legacy backend, so a
- * unit (at most 64 instructions) can never fail its first charge. */
+/* The dispatch budget covers the first charge of a full 64-instruction unit. */
 static_assert(v2::dispatch_budget ==
               static_cast<std::int64_t>(maximum_chain_instructions));
 static_assert(v2::maximum_unit_instructions == maximum_block_instructions);
@@ -501,15 +498,14 @@ void JitExecutor::Implementation::v2_sync_links(unsigned long generation,
   context.code_changes = code_changes;
 }
 
-/* Legacy gives a link context to another address space (or wipes it) with
- * no knowledge of v2, in a run that may enter no v2 unit at all (a series of
+/* The shared link context may change without entering an A64 unit (a series of
  * AOT entries, a single step, a trapping FP environment, a PC that faults).
  * The patches and entries the context's old owner made in it must be gone
  * before any unit is entered: the owner, back in another context, finds its
  * units in the cache, and a unit that two contexts list is retired through
  * the wrong list. So every dispatch that follows a change in the executor's
  * contexts (its link epoch moved) compares each context's owner with the
- * one legacy holds now. */
+ * executor's current owner. */
 void JitExecutor::Implementation::v2_forget_displaced_contexts() noexcept {
   auto &links = *v2_context_->links;
   if (links.reconciled_epoch == next_link_epoch_)
@@ -729,9 +725,8 @@ void JitExecutor::Implementation::v2_note_exit(CpuState &cpu,
 /* A unit that holds SIMD or FP words runs with the guest's vectors in
  * q0-q31, which the trampoline loads from CpuState: the lazily loaded image
  * is made current first, and the guest's FP environment is live in the
- * host's registers where a word of the unit reads FPCR or writes FPSR, as a
- * legacy block's is (the dispatch's restore commits it at the end of the
- * run). The flags say which of the two the dispatch set up: a unit entered by
+ * host's registers where a word of the unit reads FPCR or writes FPSR. The
+ * flags say which of the two the dispatch set up: a unit entered by
  * a link or an indirect hit tests them at its entry, and leaves before it ran
  * anything when they are not what it needs.
  *
@@ -742,8 +737,7 @@ void JitExecutor::Implementation::v2_note_exit(CpuState &cpu,
  * loaded: a unit with no SIMD&FP word never loads the deferred image of a
  * thread that has none, and the window ends with the run, a change of vCPU
  * and the cache. The environment is advertised when the guest's pair is
- * already physically installed (gadget_fp_active: the previous unit's, an
- * ahead-of-time step's, a legacy block's), but only with the vectors, which
+ * already physically installed (gadget_fp_active), but only with the vectors, which
  * the entry test of a unit that needs it relies on (the flag implies loaded
  * vectors), and never in the AArch32 engine's Standard mode (a32_fp_standard,
  * which the guest's FPCR does not describe). */
@@ -752,10 +746,8 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
   v2_context_->flags = 0;
   if ((cpu.svcr & svcr_sm) != 0U) {
     cpu.access_fp_state();
-    v2_context_->flags = UML_V2_FLAG_STREAMING |
-        (std::uint64_t{jit::jit_sme_host_mode(
-             cpu.svcr, sme_profile(host_capabilities_) == SmeProfile::sme2)}
-         << UML_V2_STREAMING_MODE_SHIFT);
+    v2_context_->flags = v2::streaming_entry_flags(
+        cpu.svcr, sme_profile(host_capabilities_) == SmeProfile::sme2);
     return;
   }
   if (block.accesses_fp_state) {
@@ -818,7 +810,7 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
   v2_context_->site = nullptr;
   v2_context_->indirect_miss = 0;
   /* A unit of the tracked key writes the range of each store it makes at the
-   * store's index (the legacy tracked variant's array), and the dispatch
+   * store's index, and the dispatch
    * drains them before anything that reads the reservation. */
   const bool track_stores =
       (translation_key_mode(block.key) & translation_mode_tracked) != 0U;
@@ -872,8 +864,7 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
   measurement_.v2_probe_hits_frame += v2_context_->probe_hits >> 16U;
   v2_context_->probe_hits = 0;
   /* A miss is counted where the unit left, not where the dispatcher trains:
-   * one that ends elsewhere (the unit it led to is declined and legacy runs it,
-   * a fetch fault) is a miss all the same. */
+   * a miss still counts when fetching or translating the target fails. */
   if (v2_context_->indirect_miss != 0U)
     ++measurement_.v2_indirect_misses;
   /* An exit that is no link site, indirect miss or charge that failed (a
@@ -915,49 +906,6 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
   return event;
 }
 
-[[nodiscard]] Event JitExecutor::Implementation::enter_v2_tracked(
-    CpuState &cpu, CompiledBlock &block, JitFunction tracked,
-    std::size_t &executed) {
-#if UML_JIT_RUNTIME_DIAGNOSTICS
-  count_dispatch();
-  ++cache_validation_diagnostics_.v2_handoffs_tracked;
-#endif
-#if UML_JIT_MEASUREMENT
-  ++measurement_.a64_mode[cpu.svcr & svcr_mask].legacy;
-#endif
-  /* The legacy variant of the unit's words, with no link record, as the
-   * legacy backend runs it with a reservation held. */
-  tracked_store_ranges_.fill({});
-  /* The legacy variant reads CpuState's vectors, so the image is current and
-   * the environment live as for a legacy block. */
-  if (block.accesses_fp_state) {
-    cpu.access_fp_state();
-    if (block.native_fp)
-      activate_native_fp_environment(cpu);
-  }
-  JitChainState chain{
-      .stores = tracked_store_ranges_.data(),
-      .indirect_targets = indirect_targets_.get(),
-      .indirect_target_tag = link_epoch_,
-  };
-  chain.link_selector = unlinked_chain_selector;
-  const auto result = tracked(&cpu, &tlb_, &chain);
-  debug_check_host_streaming_state(host_capabilities_);
-  jit::semantic::invalidate_store_ranges(
-      cpu, std::span<const JitStoreRange>{tracked_store_ranges_}.first(
-               block.instruction_count));
-  const auto [event, current_executed] = unpack_jit_result(result);
-  executed = maximum_chain_instructions -
-                 static_cast<std::size_t>(chain.remaining_instructions) +
-             current_executed;
-  if (event == Event::memory_fault)
-    tlb_.discard(tlb_.fault_address);
-  v2_context_->deferred_exclusive = chain.deferred_exclusive_instruction;
-  if (v2_context_->deferred_exclusive == 0U)
-    reconcile_reservation(cpu, executed);
-  return event;
-}
-
 [[nodiscard]] JitExecutor::Implementation::V2Placement
 JitExecutor::Implementation::v2_tracked_unit(
     CpuState &cpu, StaticGuestMemory &memory, unsigned long generation,
@@ -977,7 +925,7 @@ JitExecutor::Implementation::v2_tracked_unit(
     /* The words the plain unit was compiled from, read again: the unit is
      * the tracked lowering of the superblock at this PC. */
     std::array<std::uint32_t, maximum_block_instructions> instructions{};
-    const auto count = fetch_block_words<true>(
+    const auto count = fetch_superblock_words(
         cpu.pc, instructions,
         [&](std::uint64_t address, std::uint32_t &word) {
           std::array<std::byte, sizeof(std::uint32_t)> encoded{};
@@ -1020,70 +968,6 @@ JitExecutor::Implementation::v2_tracked_unit(
   return {unit};
 }
 
-[[nodiscard]] JitFunction JitExecutor::Implementation::tracked_store_function_v2(
-    CompiledBlock &block, StaticGuestMemory &memory) {
-  if (block.tracked_function != nullptr)
-    return block.tracked_function;
-  if (block.saved_guest_words == nullptr)
-    return nullptr;
-
-  std::array<std::uint32_t, maximum_block_instructions> instructions{};
-  for (std::size_t index = 0; index < block.instruction_count; ++index) {
-    if (!memory.fetch(
-            translation_key_pc(block.key) + index * sizeof(std::uint32_t),
-            std::as_writable_bytes(std::span{&instructions[index], 1})))
-      return nullptr;
-  }
-  if (!holds_saved_words(block, std::as_bytes(std::span{instructions}.first(
-                                    block.instruction_count))))
-    return nullptr;
-  compile_arena_.reset();
-  JitCompiler compiler{nullptr, nullptr, true, nullptr, &compile_arena_};
-  compiler.set_translation_mode(translation_key_mode(block.key));
-  const auto compiled = compiler.compile(
-      translation_key_pc(block.key),
-      std::span{instructions}.first(block.instruction_count));
-  /* The variant is a prefix of the unit, whose stores are the unit's own up
-   * to the prefix's end. */
-  const auto prefix = compiled.guest_instructions;
-  const auto prefix_mask = prefix >= 64U ? ~std::uint64_t{0}
-                                         : (std::uint64_t{1} << prefix) - 1U;
-  /* The rule: a variant that ends before the unit does so at a conditional
-   * branch, where the legacy block stops and the unit goes on, or at the
-   * unit's last word when that is an exclusive the dispatcher runs (a
-   * store-exclusive or CASP after the unit's stores), or it is not used.
-   * Otherwise it stopped at a word the legacy block hands to a helper (a
-   * load-exclusive) or at its own register limit, and its store mask says
-   * nothing of the stores after it: the helper of such a block runs inside
-   * the publication that the unit's own stores open, where it can wait for
-   * another vCPU's turn that waits for this publication. The dispatch then
-   * runs one instruction, outside any publication. The exclusive that ends a
-   * unit is the next dispatch's one-word unit, run outside the publication
-   * as a deferred word is. */
-  const bool ends_before_the_exclusive =
-      prefix + 1U == block.instruction_count &&
-      v2::is_deferred_exclusive(instructions[prefix]);
-  if (compiled.words.empty() || prefix == 0U ||
-      prefix > block.instruction_count ||
-      (prefix < block.instruction_count &&
-       !v2::is_conditional_branch(instructions[prefix - 1U]) &&
-       !ends_before_the_exclusive) ||
-      !valid_link_state_metadata(compiled.accesses_fp_state,
-                                 compiled.native_fp) ||
-      compiled.direct_memory_write_mask !=
-          (block.direct_memory_write_mask & prefix_mask))
-    return nullptr;
-  auto *code = tracked_store_arena_.store(compiled.words);
-  if (code == nullptr) {
-    clear_tracked_store_cache();
-    code = tracked_store_arena_.store(compiled.words);
-    if (code == nullptr)
-      return nullptr;
-  }
-  block.tracked_function = sign_jit_function<JitFunction>(code);
-  return block.tracked_function;
-}
-
 [[nodiscard]] Event JitExecutor::Implementation::run_v2_deferred_exclusive(
     CpuState &cpu, std::size_t &executed) {
 #if UML_JIT_RUNTIME_DIAGNOSTICS
@@ -1121,9 +1005,8 @@ JitExecutor::Implementation::place_v2_single(
   if (!unit.ok())
     return unit.exhausted() ? V2Status::builder_full
                             : V2Status::lowering_failed;
-  /* The arena holds only the unit about to run, as it holds the legacy
-   * single translation, so a reset cannot discard code that is still
-   * executing. Its slabs begin with the thunk copy that a unit branches to;
+  /* The arena holds only the unit about to run, so a reset cannot discard
+   * code that is still executing. Its slabs begin with the thunk copy that a unit branches to;
    * they are on only while the unit is placed, as the AArch32 engine stores
    * its own single instruction in this arena. */
 #if UML_JIT_MEASUREMENT
@@ -1356,8 +1239,7 @@ void JitExecutor::Implementation::note_v2_status(V2Status status) noexcept {
   /* The unit has no store, and the tracked budget fails the charge of every
    * unit with one that a link or an indirect hit would enter, which leaves
    * before it ran anything, for the next dispatch to run tracked. Nothing
-   * this dispatch runs stores, so it holds no publication, as a legacy block
-   * with no store holds none, and chains as such a block does. */
+   * this dispatch runs stores, so it holds no publication. */
   if (store_free_tracked)
     event = enter_v2_unit(cpu, block, generation, code_changes, one_block,
                           !one_block, executed);

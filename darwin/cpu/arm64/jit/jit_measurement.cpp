@@ -46,7 +46,6 @@ struct Registry final {
   std::vector<const JitMeasurement *> live;
   JitMeasurement retired{};
   unsigned created{};
-  unsigned v2_created{};
   bool started{};
 };
 
@@ -60,14 +59,13 @@ Registry &registry() {
  * in the registry's lock (which keeps them alive, not still). `torn` counts
  * the snapshots a publication overlapped for the whole bound. */
 void collect(JitMeasurement &sum, unsigned &live, unsigned &created,
-             unsigned &v2_created, unsigned &torn);
+             unsigned &torn);
 
 void add(JitMeasurement &sum, const JitMeasurement &part) {
   for (std::size_t mode = 0; mode < sum.a64_mode.size(); ++mode) {
     auto &total = sum.a64_mode[mode];
     const auto &plus = part.a64_mode[mode];
     total.entries += plus.entries;
-    total.legacy += plus.legacy;
     total.insert_refused += plus.insert_refused;
     total.steps += plus.steps;
     total.traps += plus.traps;
@@ -192,7 +190,7 @@ bool JitMeasurement::read(JitMeasurement &into,
 namespace {
 
 void collect(JitMeasurement &sum, unsigned &live, unsigned &created,
-             unsigned &v2_created, unsigned &torn) {
+             unsigned &torn) {
   auto &state = registry();
   JitMeasurement snapshot{};
   std::lock_guard lock{state.mutex};
@@ -207,18 +205,16 @@ void collect(JitMeasurement &sum, unsigned &live, unsigned &created,
   }
   live = static_cast<unsigned>(state.live.size());
   created = state.created;
-  v2_created = state.v2_created;
 }
 
 } // namespace
 
-void register_jit_measurement(const JitMeasurement *counters, bool v2,
+void register_jit_measurement(const JitMeasurement *counters,
                               unsigned tick_ms) {
   auto &state = registry();
   std::lock_guard lock{state.mutex};
   state.live.push_back(counters);
   ++state.created;
-  state.v2_created += v2;
   if (state.started)
     return;
   state.started = true;
@@ -297,8 +293,8 @@ std::size_t format_jit_measurement(char *out, std::size_t capacity,
                                    const char *tag, std::uint64_t wall_seconds,
                                    std::uint64_t uptime_ticks) {
   JitMeasurement sum{};
-  unsigned live = 0, created = 0, v2_created = 0, torn = 0;
-  collect(sum, live, created, v2_created, torn);
+  unsigned live = 0, created = 0, torn = 0;
+  collect(sum, live, created, torn);
   std::size_t used = 0;
   const auto append = [&](const char *format, auto... values) {
     if (used >= capacity)
@@ -308,17 +304,16 @@ std::size_t format_jit_measurement(char *out, std::size_t capacity,
     used = wrote < 0 ? capacity
                      : std::min(capacity, used + static_cast<std::size_t>(wrote));
   };
-  append("JITMEAS %s wall=%llu up_ns=%llu live=%u created=%u v2_created=%u"
+  append("JITMEAS %s wall=%llu up_ns=%llu live=%u created=%u"
          " torn=%u", tag,
          static_cast<unsigned long long>(wall_seconds),
          static_cast<unsigned long long>(nanoseconds(uptime_ticks)), live,
-         created, v2_created, torn);
+         created, torn);
   for (unsigned mode = 0; mode < sum.a64_mode.size(); ++mode) {
     const auto &counts = sum.a64_mode[mode];
-    append(" mode%u_entries=%llu mode%u_legacy=%llu mode%u_insert_refused=%llu"
+    append(" mode%u_entries=%llu mode%u_insert_refused=%llu"
            " mode%u_steps=%llu mode%u_traps=%llu",
            mode, static_cast<unsigned long long>(counts.entries),
-           mode, static_cast<unsigned long long>(counts.legacy),
            mode, static_cast<unsigned long long>(counts.insert_refused),
            mode, static_cast<unsigned long long>(counts.steps),
            mode, static_cast<unsigned long long>(counts.traps));
@@ -330,9 +325,8 @@ std::size_t format_jit_measurement(char *out, std::size_t capacity,
     append(" a32_relocations_%u=%llu", index,
            static_cast<unsigned long long>(sum.a32_relocations[index]));
 #undef UML_JIT_MEASUREMENT_PRINT
-  append(" compile_ns_v2=%llu compile_ns_legacy=%llu",
-         static_cast<unsigned long long>(nanoseconds(sum.compile_ticks_v2)),
-         static_cast<unsigned long long>(nanoseconds(sum.compile_ticks_legacy)));
+  append(" compile_ns_v2=%llu",
+         static_cast<unsigned long long>(nanoseconds(sum.compile_ticks_v2)));
   /* What the whole process retired on the host, which does not depend on the
    * load of the machine that ran it: the instructions and cycles its threads
    * counted, and its user and system time. */
@@ -351,8 +345,8 @@ std::size_t format_jit_measurement(char *out, std::size_t capacity,
 
 std::size_t format_jit_time(char *out, std::size_t capacity, const char *tag) {
   JitMeasurement sum{};
-  unsigned live = 0, created = 0, v2_created = 0, torn = 0;
-  collect(sum, live, created, v2_created, torn);
+  unsigned live = 0, created = 0, torn = 0;
+  collect(sum, live, created, torn);
 
   rusage usage{};
   getrusage(RUSAGE_SELF, &usage);
