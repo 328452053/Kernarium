@@ -24,6 +24,16 @@ inline constexpr std::uint64_t address =
 	page_base + page_size / 2U;
 inline constexpr std::uint32_t terminal_system_call = 0xd400'0001U;
 
+[[nodiscard]] constexpr std::uint32_t scalar_exclusive(
+	unsigned size_code, bool load, unsigned rn, unsigned rt,
+	unsigned status = 31U)
+{
+	return 0x0800'0000U | ((size_code & 3U) << 30) |
+		(static_cast<unsigned>(load) << 22) |
+		((status & 31U) << 16) | (31U << 10) |
+		((rn & 31U) << 5) | (rt & 31U);
+}
+
 enum class ScalarClass {
 	ordered,
 	rcpc_no_offset,
@@ -232,6 +242,25 @@ inline void write_gpr(arm64::CpuState &cpu, unsigned rt,
 		return target - static_cast<std::uint64_t>(
 			static_cast<std::int64_t>(offset));
 	return target;
+}
+
+inline void validate_failed_exclusive(
+	const arm64::CpuState &, const arm64::CpuState &expected,
+	const arm64::CpuState &actual, std::string_view case_name,
+	std::string_view engine_name, std::uint32_t instruction)
+{
+	auto normalized = actual;
+	/*
+	 * A successful exclusive load records a mapping key and reservation
+	 * generation that are deliberately opaque to architectural tests. The
+	 * failed store-exclusive must still clear the architecturally relevant
+	 * monitor identity and size.
+	 */
+	normalized.exclusive_value = expected.exclusive_value;
+	normalized.exclusive_value2 = expected.exclusive_value2;
+	normalized.exclusive_version = expected.exclusive_version;
+	engine::require_architecture_equal(expected, normalized, case_name,
+		engine_name, instruction);
 }
 
 } // namespace arm64_ordered_memory_test
