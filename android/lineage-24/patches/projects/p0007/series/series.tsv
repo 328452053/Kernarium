@@ -28,3 +28,4 @@ patch	OverlayManagerService-take-the-display-edges-shape-the-host-states-a.patch
 patch	zygote-start-the-secondary-zygote-when-a-package-needs-it.patch
 patch	WebView-create-the-32-bit-relro-file-once-the-secondary-zygote-runs.patch
 patch	Clipboard-bridge-the-eligible-foreground-user-in-system_server.patch
+patch	SystemUI-end-the-back-gesture-above-the-display-s-bottom-safe-inset.patch

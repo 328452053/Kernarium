@@ -207,6 +207,8 @@ For non-recovery boots, images with `ro.kernarium.display_edges_boot=1`
 guard (`/data/system/kernarium_edges_boot`, status in
 `sys.kernarium.edges.boot`); `KernariumEdges` adopts the boot shape once
 settled, and `p0010` updates Launcher3 taskbar insets when a cutout changes.
+Launcher3 extends its swipe region by the cutout safe inset on the gesture edge,
+and SystemUI's back gesture ends above the bottom one (`p0007`).
 Tests: `android17-edges-helper` (`tests/tooling/android/test_edges_helper.py`)
 and `tests/integration/android/run_android_edges.py`.
 
