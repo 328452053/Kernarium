@@ -1,65 +1,14 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Fri, 4 Dec 2026 16:46:04 +0900
-Subject: [PATCH] kosmickrisp: refuse a geometry draw whose heap or sizes do
- not fit
+Date: Sun, 6 Dec 2026 13:07:36 +0900
+Subject: [PATCH] kosmickrisp: bound geometry heap reservations and draw sizes
 
-A heap reservation that does not fit is refused rather than aborted. The
-MSL backend lowers a shader-side abort() to a return, which ends only the
-invocation that calls it: the restart unroll's other threads went on with a
-buffer pointer the first had never published, and the geometry setup left
-the grids and draw words it had already written for the stages after it.
-poly_heap_try_alloc_offs reports the refusal instead, and each caller
-suppresses its draw: the restart unroll empties its draw and publishes a
-null buffer that every thread checks, and the geometry setup clears its
-grids, draw words and buffers. poly_gs_setup_indirect and its byte-count
-form return the result, which Asahi's geometry.cl, which this build does not
-compile, ignores.
-
-One checked core serves every reservation. poly_heap_fit aligns the bottom,
-rounds the size up to 16 bytes and refuses a reservation when any step wraps
-32 bits or when it would end at or past the end of the heap. The allocator
-advances the bottom with a compare-exchange and only by a reservation that
-fits, so the bottom never passes the end: an add that was refused after the
-fact moved it anyway, and enough of them racing, or a single one on a heap
-past 2 GiB, carried the 32-bit bottom around into space still in use, where
-the next reservation was granted. A refused reservation leaves the heap as it
-was. The aligned form takes the alignment as an argument; the 16-byte form
-and upstream's aborting poly_heap_alloc_offs and poly_heap_alloc run through
-it, so none of them can wrap the bottom.
-
-Every refusal adds one to a count, which nothing on the GPU resets, and its
-size in 16-byte units to the sizes its render segment was refused.
-poly_heap_reset() folds a segment into the most any segment needed, what it
-reserved plus what it was refused, then zeroes the bottom and the refused
-sizes; that need saturates rather than wraps. struct poly_heap grows to eight
-words for these, which the host reads to grow the heap for later command
-buffers.
-
-A direct geometry draw sizes the geometry stage's count and output-index
-buffers in 64 bits, and fails the command buffer when either would not fit
-the 32 bits the upload allocator and the GPU address them in, instead of
-handing the stage a truncated buffer. The indirect setup checks the sizes of
-the vertex buffer it reserves with poly_u32_checked_mul, which tests the
-product for overflow with the high word of the product in a device kernel
-and with a division on the host. A 32-bit division of the maximum by a size
-is what KK_WORKAROUND_22 keeps out of every kernel, and the helper is where
-each of them would get it.
-
-Tests: kosmickrisp_poly_checked_mul runs both forms of the check over the
-edges of the 32-bit range and of each divisor's quotient, poly_heap_fit
-against 64-bit arithmetic over the bottoms, sizes and alignments near 2^32
-and near the end of the heap, and the unroll's primitive-count arithmetic
-against 64-bit arithmetic. kosmickrisp_heap_overflow_gpu dispatches the
-restart unroll and the geometry setup on a heap too small for their draws,
-with canary words for what a kernel that aborted would have left unwritten,
-and runs two geometry setups on a heap that claims 0xf0000000 bytes with 16
-free: the first asks for exactly the distance to 2^32, and the second must be
-refused rather than granted at offset zero. kosmickrisp_geometry_draw_size
-records a draw whose geometry sizes it refuses and expects the command
-buffer to fail.
-
-Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Refuse heap reservations that cannot fit and clear the work for
+later stages when a geometry draw cannot reserve its storage.
+Check the sizes of the indirect setup's index and count buffers
+before using them to reserve space, so a wrapped product cannot
+describe a live draw. The checked-size and GPU setup tests
+cover both exhaustion and overflow.
 ---
  docs/drivers/kosmickrisp/workarounds.rst      |  77 ++++
  src/kosmickrisp/libkk/kk_geometry.cl          |  30 +-
@@ -73,11 +22,12 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  .../geometry_draw_size_shaders/points.vert    |   7 +
  .../geometry_draw_size_shaders/points.vert.h  |  36 ++
  .../vulkan/tests/test_geometry_draw_size.cpp  | 342 ++++++++++++++++
+ .../vulkan/tests/test_geometry_setup_gpu.c    | 155 ++++++-
  .../vulkan/tests/test_heap_overflow_gpu.c     | 377 ++++++++++++++++++
  .../vulkan/tests/test_poly_checked_mul.c      | 277 +++++++++++++
  src/poly/cl/restart.h                         |  41 +-
- src/poly/geometry.h                           | 283 +++++++++++--
- 16 files changed, 1627 insertions(+), 53 deletions(-)
+ src/poly/geometry.h                           | 365 +++++++++++++++--
+ 17 files changed, 1837 insertions(+), 80 deletions(-)
  create mode 100644 src/kosmickrisp/vulkan/tests/geometry_draw_size_shaders/dynamic_points.geom
  create mode 100644 src/kosmickrisp/vulkan/tests/geometry_draw_size_shaders/dynamic_points.geom.h
  create mode 100755 src/kosmickrisp/vulkan/tests/geometry_draw_size_shaders/generate.sh
@@ -954,6 +904,245 @@ index 0000000000000000000000000000000000000000..3369fcf62e9e12eaa307f030c4eb6834
 +   std::printf("oversized geometry-shader draws fail their command buffer\n");
 +   return 0;
 +}
+diff --git a/src/kosmickrisp/vulkan/tests/test_geometry_setup_gpu.c b/src/kosmickrisp/vulkan/tests/test_geometry_setup_gpu.c
+index 5861647d5becdba23ed75ab3d0fc6b9e5c1805ea..0294858d14a73fdd3cb8697b22ce5b1577494e40 100644
+--- a/src/kosmickrisp/vulkan/tests/test_geometry_setup_gpu.c
++++ b/src/kosmickrisp/vulkan/tests/test_geometry_setup_gpu.c
+@@ -1,7 +1,19 @@
+ /* SPDX-License-Identifier: MIT */
+ 
+ /* Launch only the production setup helper. Oversized logical draws are never
+- * dispatched, so overflow and stale-record checks need only a bounded heap. */
++ * dispatched, so overflow and stale-record checks need only a bounded heap.
++ *
++ * What a row observes is what the helper leaves behind: the grids it sets or
++ * clears, the draw record, the buffers it reserved (the heap's bottom and the
++ * pointers it published) and the work groups it publishes.  A row whose sizes
++ * wrap 32 bits and that the heap could hold, were the wrapped size the one
++ * reserved, is refused only by a helper that forms the sizes without wrapping.
++ * The helper only reserves: nothing writes the reservation, so a heap that
++ * claims more than the memory behind it is enough.
++ *
++ * The kernel sizes the vertex records itself before it calls the shared
++ * helper, and the helper's primitive count never exceeds them, so the helper's
++ * own checks of those sizes cannot be told apart here. */
+ #include "kosmickrisp/vulkan/kk_cmd_buffer.h"
+ #include "kosmickrisp/vulkan/kk_device.h"
+ 
+@@ -16,14 +28,39 @@ struct setup_case {
+    uint64_t outputs;
+    uint32_t stride, output_vertices;
+    bool publish, valid;
++   /* A dynamic-indexed output of max_indices indices for each primitive
++    * (otherwise a static one per instance), the stride of the geometry count
++    * buffer, which the helper reserves when it is prefix summing, and the size
++    * of the heap the helper reserves from (65536 when zero). */
++   bool dynamic;
++   uint32_t max_indices, count_stride, heap_size;
++   /* An indexed draw: the index buffer's address, the draw's first-index word,
++    * the index size and the buffer's range in elements. */
++   uint64_t index_base;
++   uint32_t first_vertex, index_size_B, index_range_el;
++   /* How many reservations the heap refused.  A size that wraps 32 bits never
++    * reaches the heap: it is no request for the heap to grow to. */
++   uint32_t heap_refusals;
+ };
+ 
++static unsigned failures;
++#define EXPECT(condition)                                                      \
++   do {                                                                        \
++      if (!(condition)) {                                                      \
++         failures++;                                                           \
++         row_failed = true;                                                    \
++         fprintf(stderr, "geometry setup FAIL %s: %s (%s:%d)\n", test->name,   \
++                 #condition, __FILE__, __LINE__);                              \
++      }                                                                        \
++   } while (0)
++
+ static void
+ check_setup(VkDevice device, VkQueue queue, VkCommandBuffer command,
+             const struct setup_case *test)
+ {
+    const struct vk_device_dispatch_table *api =
+       &kk_device_from_handle(device)->exposed_dispatch_table;
++   bool row_failed = false;
+    const VkCommandBufferBeginInfo begin = {
+       .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+       .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+@@ -37,9 +74,10 @@ check_setup(VkDevice device, VkQueue queue, VkCommandBuffer command,
+    poly_geometry_params_init(&geometry, test->prim, local);
+    geometry.output_vertex_stride = test->stride;
+    geometry.output_vertices = test->output_vertices;
++   geometry.count_buffer_stride = test->count_stride;
+    struct kk_ptr vp = kk_pool_upload(cmd, &vertex, sizeof(vertex), 4);
+    struct kk_ptr gp = kk_pool_upload(cmd, &geometry, sizeof(geometry), 4);
+-   const uint32_t draw_words[4] = {test->vertices, test->instances, 0, 0};
++   const uint32_t draw_words[4] = {test->vertices, test->instances, test->first_vertex, 0};
+    struct kk_ptr draw = kk_pool_upload(cmd, draw_words, sizeof(draw_words), 4);
+    const uint32_t guard = 0xa5a5a5a5;
+    const uint32_t initial[5] = {guard, guard, guard, guard, guard};
+@@ -48,18 +86,24 @@ check_setup(VkDevice device, VkQueue queue, VkCommandBuffer command,
+    const struct poly_heap heap_data = {
+       .base = storage.gpu,
+       .bottom = 16,
+-      .size = 65536,
++      .size = test->heap_size ? test->heap_size : 65536,
+    };
+    struct kk_ptr heap = kk_pool_upload(cmd, &heap_data, sizeof(heap_data), 4);
+-   assert(vp.cpu && gp.cpu && draw.cpu && groups.cpu && storage.cpu && heap.cpu);
++   CHECK(vp.cpu && gp.cpu && draw.cpu && groups.cpu && storage.cpu && heap.cpu);
+    const struct libkk_gs_setup_indirect_args args = {
++      .index_buffer = test->index_base,
++      .index_size_B = test->index_size_B,
++      .index_buffer_range_el = test->index_range_el,
+       .draw = draw.gpu,
+       .vp = vp.gpu,
+       .p = gp.gpu,
+       .heap = heap.gpu,
+       .vertex_outputs = test->outputs,
+       .prim = test->prim,
+-      .shape = POLY_GS_SHAPE_STATIC_PER_INSTANCE,
++      .is_prefix_summing = test->count_stride != 0,
++      .max_indices = test->max_indices,
++      .shape = test->dynamic ? POLY_GS_SHAPE_DYNAMIC_INDEXED
++                             : POLY_GS_SHAPE_STATIC_PER_INSTANCE,
+       .gs_group_grid = test->publish ? groups.gpu + sizeof(uint32_t) : 0,
+    };
+    libkk_gs_setup_indirect_struct(cmd, kk_grid_1d(1), true, args);
+@@ -76,7 +120,10 @@ check_setup(VkDevice device, VkQueue queue, VkCommandBuffer command,
+    const struct poly_geometry_params *actual_gp = gp.cpu;
+    const struct poly_heap *actual_heap = heap.cpu;
+    const uint32_t *actual_groups = groups.cpu;
+-   assert(actual_groups[0] == guard && actual_groups[4] == guard);
++   EXPECT(actual_groups[0] == guard && actual_groups[4] == guard);
++   if (test->valid && test->index_size_B)
++      EXPECT(actual_vp->index_buffer ==
++             test->index_base + (uint64_t)test->first_vertex * test->index_size_B);
+    const uint32_t primitives = test->valid
+       ? poly_decomposed_prims_for_vertices_u32(test->prim, test->vertices) : 0;
+    const uint32_t expected_vs[6] = {
+@@ -88,27 +135,52 @@ check_setup(VkDevice device, VkQueue queue, VkCommandBuffer command,
+    const uint32_t expected_groups[3] = {
+       primitives / 64 + (primitives % 64 != 0), test->instances, 1,
+    };
+-   for (unsigned i = 0; i < 6; i++) {
+-      assert(actual_vp->grid[i] == (test->valid ? expected_vs[i] : 0));
+-      assert(actual_gp->grid[i] == (test->valid ? expected_gs[i] : 0));
+-   }
+-   for (unsigned i = 0; i < 3; i++) {
+-      const uint32_t expected = !test->publish ? guard
+-         : test->valid ? expected_groups[i] : 0;
+-      assert(actual_groups[1 + i] == expected);
++   const uint32_t zero[6] = {0};
++   EXPECT(memcmp(actual_vp->grid, test->valid ? expected_vs : zero,
++                 sizeof(zero)) == 0);
++   EXPECT(memcmp(actual_gp->grid, test->valid ? expected_gs : zero,
++                 sizeof(zero)) == 0);
++   if (test->publish) {
++      EXPECT(memcmp(actual_groups + 1, test->valid ? expected_groups : zero,
++                    sizeof(expected_groups)) == 0);
++   } else {
++      EXPECT(actual_groups[1] == guard && actual_groups[2] == guard &&
++             actual_groups[3] == guard);
+    }
++   EXPECT(actual_heap->refusals == test->heap_refusals);
+    if (!test->valid) {
+       const struct poly_indirect_draw empty = {0};
+-      assert(memcmp(&actual_gp->draw, &empty, sizeof(empty)) == 0);
+-      assert(actual_gp->input_primitives == 0);
+-      assert(actual_gp->output_vertex_buffer == 0);
+-      assert(actual_heap->bottom == heap_data.bottom);
++      EXPECT(memcmp(&actual_gp->draw, &empty, sizeof(empty)) == 0);
++      EXPECT(actual_gp->input_primitives == 0);
++      EXPECT(actual_gp->output_vertex_buffer == 0);
++      EXPECT(actual_gp->output_index_buffer == 0);
++      EXPECT(actual_gp->count_buffer == 0);
++      EXPECT(actual_heap->bottom == heap_data.bottom);
++      if (actual_heap->bottom != heap_data.bottom) {
++         fprintf(stderr, "geometry setup %s: the helper reserved %u bytes\n",
++                 test->name, actual_heap->bottom - heap_data.bottom);
++      }
+    } else {
+-      assert(actual_gp->input_primitives == primitives * test->instances);
+-      assert(actual_heap->bottom >= heap_data.bottom &&
++      EXPECT(actual_gp->input_primitives == primitives * test->instances);
++      EXPECT(actual_heap->bottom >= heap_data.bottom &&
+              actual_heap->bottom < heap_data.size);
++      if (test->dynamic) {
++         /* The index buffer is the whole of what was reserved, 16-byte
++          * aligned, after the count buffer of a prefix sum when there is
++          * one. */
++         const uint32_t indices =
++            primitives * test->instances * test->max_indices;
++         const uint32_t count_B = test->count_stride
++            ? align(primitives * test->instances * test->count_stride, 16) : 0;
++         EXPECT(actual_gp->draw.index_count == indices);
++         EXPECT(actual_heap->bottom ==
++                heap_data.bottom + count_B + align(indices * 4, 16));
++         EXPECT(actual_gp->output_index_buffer ==
++                (uintptr_t)(heap_data.base + heap_data.bottom + count_B));
++      }
+    }
+-   printf("geometry setup PASS %s\n", test->name);
++   if (!row_failed)
++      printf("geometry setup PASS %s\n", test->name);
+ }
+ 
+ int
+@@ -137,6 +209,43 @@ main(void)
+       {"vertex-size-overflow", UINT32_MAX / 16 + 1, 1, MESA_PRIM_POINTS, 1, 0, 0, true, false},
+       {"output-size-overflow", UINT32_MAX / 192 + 1, 1, MESA_PRIM_POINTS, 0, 32, 6, true, false},
+       {"output-alignment-overflow", UINT32_MAX, 1, MESA_PRIM_POINTS, 0, 1, 1, true, false},
++      /* An indirect draw's index buffer is the product of the draw's counts
++       * and the output's indices, then four bytes each.  These sizes wrap 32
++       * bits to one the 16 MiB heap holds, so a helper that forms them in 32
++       * bits reserves a buffer smaller than the one the geometry stage writes:
++       * the maximum a writer reaches (the limits' 49152 indices) over 87382
++       * triangles, and the 2730 indices of a valid 32-invocation shader over
++       * 393400 triangles. */
++      {"dynamic-index-count-wrap", 262146, 1, MESA_PRIM_TRIANGLES, 0, 0, 0, true, false, true, 49152, 0, 16 << 20},
++      {"dynamic-index-bytes-wrap", 1180200, 1, MESA_PRIM_TRIANGLES, 0, 0, 0, true, false, true, 2730, 0, 16 << 20},
++      /* A million points of 1024 indices: 2^30 indices of 4 bytes wrap to a
++       * buffer of no bytes, which any heap grants, and the stage would write
++       * the 4 GiB behind it.  The static shape forms the raster draw's vertex
++       * count, the same product of primitives and indices, and wraps to an
++       * empty draw. */
++      {"dynamic-index-bytes-zero", 1u << 20, 1, MESA_PRIM_POINTS, 0, 0, 0, true, false, true, 1024, 0, 16 << 20},
++      {"static-index-count-wrap", 1u << 20, 1, MESA_PRIM_POINTS, 0, 0, 0, true, false, false, 4096, 0, 16 << 20},
++      /* The geometry count buffer of a prefix sum: one stride for each
++       * primitive, here 268435457 of them of 16 bytes (wrapping to 16). */
++      {"count-buffer-bytes-wrap", (1u << 28) + 1, 1, MESA_PRIM_POINTS, 0, 0, 0, true, false, false, 0, 16, 16 << 20},
++      /* A vertex count beyond INT_MAX is a primitive count like any other: a
++       * signed helper reads it as negative and a strip of 2^31 + 4 segments
++       * becomes none, so a dynamic output of two indices each (2^32 + 8
++       * indices) is accepted and the valid draw below runs no primitives. */
++      {"strip-beyond-int-max-wrap", 0x80000005u, 1, MESA_PRIM_LINE_STRIP, 0, 0, 0, true, false, true, 2, 0, 16 << 20},
++      {"strip-beyond-int-max", 0x80000005u, 1, MESA_PRIM_LINE_STRIP, 0, 0, 0, true, true, false, 1},
++      /* A buffer that fits 32 bits can still not be rounded up to 16 bytes
++       * inside them: the count buffer of 0x3ffffffd primitives of four bytes
++       * and the index buffer of as many one-index primitives. */
++      {"count-buffer-alignment-overflow", 0x3ffffffdu, 1, MESA_PRIM_POINTS, 0, 0, 0, true, false, false, 0, 4, 16 << 20},
++      {"index-buffer-alignment-overflow", 0x3ffffffdu, 1, MESA_PRIM_POINTS, 0, 0, 0, true, false, true, 1, 0, 16 << 20},
++      /* Sizes that fit 32 bits are the heap's to refuse or to grant. */
++      {"dynamic-larger-than-heap", 3000, 1, MESA_PRIM_TRIANGLES, 0, 0, 0, true, false, true, 2730, 0, 0, .heap_refusals = 1},
++      {"dynamic-indexed", 30, 1, MESA_PRIM_TRIANGLES, 0, 0, 0, true, true, true, 2730, 0, 262144},
++      {"dynamic-indexed-prefix-sum", 30, 2, MESA_PRIM_TRIANGLES, 0, 0, 0, true, true, true, 100, 8, 0},
++      /* The first-index word of an indexed draw scales by the index size
++       * beyond 32 bits: 0x40000001 four-byte indices is 4 GiB and 4 bytes in. */
++      {"index-offset-widened", 30, 1, MESA_PRIM_TRIANGLES, 0, 0, 0, true, true, false, 0, 0, 0, 0x100000000ull, 0x40000001u, 4, 0xfffffff0u},
+    };
+    for (unsigned i = 0; i < ARRAY_SIZE(cases); i++) {
+       VK_CHECK(api->ResetCommandPool(device, commands, 0));
+@@ -144,5 +253,9 @@ main(void)
+    }
+    api->DestroyCommandPool(device, commands, NULL);
+    kk_test_destroy(&t);
++   if (failures) {
++      fprintf(stderr, "geometry setup FAILED (%u checks)\n", failures);
++      return 1;
++   }
+    return 0;
+ }
 diff --git a/src/kosmickrisp/vulkan/tests/test_heap_overflow_gpu.c b/src/kosmickrisp/vulkan/tests/test_heap_overflow_gpu.c
 new file mode 100644
 index 0000000000000000000000000000000000000000..2e2b74cc46f638b4f273450996c562f82b9f5689
@@ -1694,7 +1883,7 @@ index 76ec4d745d515e4d626fac48555f0f85a14b00ed..2afc68a84f79e2613d04df5676071d9d
     }
  
 diff --git a/src/poly/geometry.h b/src/poly/geometry.h
-index 2d4e596cb9a6b55f43a4bfd54998810566ee630f..3cf23c6fed61649424b2a0dcc2e59bf6255e87ad 100644
+index 2d4e596cb9a6b55f43a4bfd54998810566ee630f..40fdaf731e54c2c0b13d7b5697fea785409a9b61 100644
 --- a/src/poly/geometry.h
 +++ b/src/poly/geometry.h
 @@ -19,6 +19,146 @@
@@ -1955,27 +2144,131 @@ index 2d4e596cb9a6b55f43a4bfd54998810566ee630f..3cf23c6fed61649424b2a0dcc2e59bf6
  
        abort();
     }
-@@ -603,7 +815,9 @@ poly_increment_ia(global uint32_t *ia_vertices, global uint32_t *ia_primitives,
+@@ -153,7 +365,7 @@ poly_index_buffer(uint64_t index_buffer, uint size_el, uint offset_el,
+                   uint elsize_B)
+ {
+    if (offset_el < size_el)
+-      return index_buffer + (offset_el * elsize_B);
++      return index_buffer + (uint64_t)offset_el * elsize_B;
+    else
+       return nir_load_ro_sink_address_poly();
+ }
+@@ -341,9 +553,11 @@ poly_geometry_params_set_draw(struct poly_geometry_params *p,
+                               enum poly_gs_shape shape, uint32_t max_indices,
+                               uint32_t vertex_count, uint32_t instance_count)
+ {
+-   /* Calculate number of primitives input into the GS */
++   /* Calculate number of primitives input into the GS.  An indirect draw's
++    * vertex count is unsigned and may exceed INT_MAX, which the signed
++    * helper reads as a negative count. */
+    const uint32_t prim_per_instance =
+-      u_decomposed_prims_for_vertices(prim, vertex_count);
++      poly_decomposed_prims_for_vertices_u32(prim, vertex_count);
+ 
+    /* Invoke GS as (primitives, instances) */
+    p->grid[0] = prim_per_instance;
+@@ -603,7 +817,70 @@ poly_increment_ia(global uint32_t *ia_vertices, global uint32_t *ia_primitives,
     poly_increment_counters(ia_primitives, c_prims, c_invs, prims);
  }
  
 -static inline void
-+/* Returns false when the heap cannot hold the stage's buffers. The draw's grids
-+ * are already set then, so the caller has to clear them. */
++/* The buffers an indirect geometry draw reserves from the heap, each sized
++ * without wrapping, or false when a size is not representable.  The draw's
++ * counts are the application's own, so every product is formed with a check
++ * (a count buffer, the vertex records and the index buffer are each a product
++ * of the draw's counts and a size, and a wrapped product would reserve less
++ * than the stages write) and the index count is held to what a 32-bit index
++ * buffer and its byte size can express, as the direct draw is
++ * (kk_upload_geometry_params).  The rest of what the heap can hold is for the
++ * reservation to say.
++ *
++ *    input_primitives     the primitives of the draw, over all its instances
++ *    vertex_buffer_B      the vertex stage's records
++ *    count_buffer_B       the geometry counts, one stride for each primitive
++ *    index_buffer_B       the dynamic-indexed output's indices, four bytes
++ *                         for each of max_indices for each primitive
++ */
++static inline bool
++poly_gs_indirect_sizes(enum mesa_prim prim, enum poly_gs_shape shape,
++                       uint32_t max_indices, uint32_t count_buffer_stride,
++                       uint64_t vs_outputs, uint32_t vertex_count,
++                       uint32_t instance_count, uint32_t *input_primitives,
++                       uint32_t *vertex_buffer_B, uint32_t *count_buffer_B,
++                       uint32_t *index_buffer_B)
++{
++   const uint32_t per_instance =
++      poly_decomposed_prims_for_vertices_u32(prim, vertex_count);
++   uint32_t records, slots, indices;
++
++   *index_buffer_B = 0;
++   if (!poly_u32_checked_mul(per_instance, instance_count, input_primitives) ||
++       !poly_u32_checked_mul(vertex_count, instance_count, &records) ||
++       !poly_u32_checked_mul(records, util_bitcount64(vs_outputs), &slots) ||
++       !poly_u32_checked_mul(slots, 16, vertex_buffer_B) ||
++       !poly_u32_checked_mul(*input_primitives, count_buffer_stride,
++                             count_buffer_B))
++      return false;
++
++   switch (shape) {
++   case POLY_GS_SHAPE_DYNAMIC_INDEXED:
++      if (!poly_u32_checked_mul(*input_primitives, max_indices, &indices) ||
++          !poly_u32_checked_mul(indices, 4, index_buffer_B))
++         return false;
++      break;
++
++   case POLY_GS_SHAPE_STATIC_PER_INSTANCE:
++      /* The vertices of the raster draw, and the largest index the stage
++       * writes. */
++      if (!poly_u32_checked_mul(*input_primitives, max_indices, &indices))
++         return false;
++      break;
++
++   default:
++      break;
++   }
++
++   return poly_heap_size_can_align(*vertex_buffer_B) &&
++          poly_heap_size_can_align(*count_buffer_B) &&
++          poly_heap_size_can_align(*index_buffer_B);
++}
++
++/* Returns false when the draw's sizes are not representable or the heap cannot
++ * hold the stage's buffers. The draw's grids are already set then, so the
++ * caller has to clear them. */
 +static inline bool
  poly_gs_setup_indirect_inner(uint64_t index_buffer, uint vertex_count,
                               uint instance_count, uint first_vertex,
                               global struct poly_vertex_params *vp /* output */,
-@@ -638,25 +852,32 @@ poly_gs_setup_indirect_inner(uint64_t index_buffer, uint vertex_count,
-    uint vertex_buffer_size =
-       poly_tcs_in_size(vertex_count * instance_count, vs_outputs);
+@@ -621,6 +898,17 @@ poly_gs_setup_indirect_inner(uint64_t index_buffer, uint vertex_count,
+    poly_geometry_params_set_draw(p, prim, shape, max_indices,
+                                  vertex_count, instance_count);
  
++   /* Nothing is reserved for a draw whose sizes wrap: the sizes above were
++    * formed in 32 bits, and the buffers must be the ones the stages write. */
++   uint32_t input_primitives, vertex_buffer_size, count_buffer_size,
++      index_buffer_size;
++   if (!poly_gs_indirect_sizes(prim, shape, max_indices,
++                               p->count_buffer_stride, vs_outputs,
++                               vertex_count, instance_count, &input_primitives,
++                               &vertex_buffer_size, &count_buffer_size,
++                               &index_buffer_size))
++      return false;
++
+    /* If indexing is enabled, the third word is the offset into the index buffer
+     * in elements. Apply that offset now that we have it. For a hardware
+     * indirect draw, the hardware would do this for us, but for software input
+@@ -635,28 +923,31 @@ poly_gs_setup_indirect_inner(uint64_t index_buffer, uint vertex_count,
+    }
+ 
+    /* We need to allocate VS and GS count buffers, do so now */
+-   uint vertex_buffer_size =
+-      poly_tcs_in_size(vertex_count * instance_count, vs_outputs);
+-
 +   uint offs;
     if (is_prefix_summing) {
 -      p->count_buffer = poly_heap_alloc(
 -         heap, p->input_primitives * p->count_buffer_stride, 16);
-+      if (!poly_heap_try_alloc_offs(
-+             heap, p->input_primitives * p->count_buffer_stride, &offs))
++      if (!poly_heap_try_alloc_offs(heap, count_buffer_size, &offs))
 +         return false;
 +      p->count_buffer = (global uint *)(heap->base + offs);
     }
@@ -1992,7 +2285,7 @@ index 2d4e596cb9a6b55f43a4bfd54998810566ee630f..3cf23c6fed61649424b2a0dcc2e59bf6
 -         poly_heap_alloc_offs(heap, p->draw.index_count * 4, 16);
 -      p->draw.first_index = index_offset / 4;
 -      p->output_index_buffer = (global uint *)(heap->base + index_offset);
-+      if (!poly_heap_try_alloc_offs(heap, p->draw.index_count * 4, &offs))
++      if (!poly_heap_try_alloc_offs(heap, index_buffer_size, &offs))
 +         return false;
 +      p->draw.first_index = offs / 4;
 +      p->output_index_buffer = (global uint *)(heap->base + offs);
@@ -2007,7 +2300,7 @@ index 2d4e596cb9a6b55f43a4bfd54998810566ee630f..3cf23c6fed61649424b2a0dcc2e59bf6
  poly_gs_setup_indirect(uint64_t index_buffer, constant uint *draw,
                         global struct poly_vertex_params *vp /* output */,
                         global struct poly_geometry_params *p /* output */,
-@@ -672,13 +893,14 @@ poly_gs_setup_indirect(uint64_t index_buffer, constant uint *draw,
+@@ -672,13 +963,14 @@ poly_gs_setup_indirect(uint64_t index_buffer, constant uint *draw,
     uint instance_count = draw[1];
     uint first_vertex = draw[2];
  
@@ -2027,7 +2320,7 @@ index 2d4e596cb9a6b55f43a4bfd54998810566ee630f..3cf23c6fed61649424b2a0dcc2e59bf6
  poly_gs_setup_indirect_byte_count(constant uint32_t *byte_count,
                                    uint instance_count,
                                    uint32_t counter_offset,
-@@ -699,9 +921,10 @@ poly_gs_setup_indirect_byte_count(constant uint32_t *byte_count,
+@@ -699,9 +991,10 @@ poly_gs_setup_indirect_byte_count(constant uint32_t *byte_count,
        MAX2(0, (int32_t) (*byte_count) - counter_offset) / vertex_stride;
     uint first_vertex = 0;
  

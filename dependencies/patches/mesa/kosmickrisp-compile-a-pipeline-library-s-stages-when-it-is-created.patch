@@ -1123,7 +1123,7 @@ index 0ccdcf3cf218de51b3dfc83c873a0322eb821351..4107a693250292ffda268e8f74a8de08
     struct msl_compile_data transform_feedback_pre_gs_msl;
     struct msl_compile_data line_raster_materialize_msl;
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 33f9b1595aee81d2fb6fffe033dc17ba3f0074d6..1aea0bd2dfb19043af3e72fb2a7c4310772dd751 100644
+index 7d6460872ce77a0f9bfc16232d2e7f7316b3a0b9..7de2e2842675cfbdb064c1ecec370ebe7442a935 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
 @@ -99,6 +99,7 @@ kk_files = files(
@@ -1134,7 +1134,7 @@ index 33f9b1595aee81d2fb6fffe033dc17ba3f0074d6..1aea0bd2dfb19043af3e72fb2a7c4310
    'kk_raster_edge.h',
    'kk_instance.h',
    'kk_instance.c',
-@@ -1702,6 +1703,24 @@ if with_tests
+@@ -1725,6 +1726,24 @@ if with_tests
      suite : ['kosmickrisp'],
    )
  

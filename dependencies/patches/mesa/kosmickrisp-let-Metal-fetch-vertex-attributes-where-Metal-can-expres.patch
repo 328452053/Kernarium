@@ -426,10 +426,10 @@ index 0b96df9bcd249b7b3d7799d99e3e7b9004fe0730..e5e06a9d41edf68c10493dea8de630fc
        P_IND(ctx, "FragmentIn in [[stage_in]],\n");
        break;
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
-index 837d4a5ba47522991ae4aedb265cc7cb111bf12a..990eccba30dd293a786893cb21108f7d04367e1e 100644
+index 1ad7c6b987010b54537fef568b57997846415682..306f05bfb78b1ff6868bea787ca6550aef246207 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
-@@ -246,7 +246,17 @@ kk_create_cmd_buffer(struct vk_command_pool *vk_pool,
+@@ -253,7 +253,17 @@ kk_create_cmd_buffer(struct vk_command_pool *vk_pool,
     {
        mtl_argument_table_descriptor *desc = mtl_new_argument_table_descriptor();
        /* Root at 0, samplers at 1 and per draw data at 2 */
@@ -999,7 +999,7 @@ index 0000000000000000000000000000000000000000..873bd18ea94e8c8c5200d1ad70463975
 +   return true;
 +}
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 3dcc7b3caea73bb1b71a9ddfd049c502fdf8abb8..33f9b1595aee81d2fb6fffe033dc17ba3f0074d6 100644
+index 567917ad01a215f4d55efddf28ea60d372e30823..7d6460872ce77a0f9bfc16232d2e7f7316b3a0b9 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
 @@ -98,6 +98,7 @@ kk_files = files(
@@ -1010,7 +1010,7 @@ index 3dcc7b3caea73bb1b71a9ddfd049c502fdf8abb8..33f9b1595aee81d2fb6fffe033dc17ba
    'kk_raster_edge.h',
    'kk_instance.h',
    'kk_instance.c',
-@@ -675,6 +676,20 @@ if with_tests
+@@ -698,6 +699,20 @@ if with_tests
        env : ['MESA_SHADER_CACHE_DISABLE=true'],
        timeout : 120,
      )
@@ -1031,7 +1031,7 @@ index 3dcc7b3caea73bb1b71a9ddfd049c502fdf8abb8..33f9b1595aee81d2fb6fffe033dc17ba
      test(
        'kosmickrisp_early_sample_mask_count',
        executable(
-@@ -1669,6 +1684,24 @@ if with_tests
+@@ -1692,6 +1707,24 @@ if with_tests
      suite : ['kosmickrisp'],
    )
  
