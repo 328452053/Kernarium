@@ -1544,8 +1544,8 @@ final class LiveRuntime: RuntimeDriver {
         await operations.screenReader()
     }
 
-    func changeScreenReader(_ on: Bool, service: String) async throws -> ScreenReaderState {
-        try await operations.changeScreenReader(on, service: service)
+    func changeScreenReader(_ on: Bool, services: [String]) async throws -> ScreenReaderState {
+        try await operations.changeScreenReader(on, services: services)
     }
 
     func openAccessibilitySettings() async throws {
