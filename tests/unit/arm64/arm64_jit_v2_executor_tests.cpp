@@ -35,7 +35,6 @@ namespace arm64 = uml::cpu::arm64;
 using arm64::JitExecutor;
 using arm64::JitExecutorDiagnosticsOptions;
 using arm64::JitExecutorOptions;
-using uml::cpu::JitBackend;
 using uml::memory::StaticGuestMemory;
 using Event = uml::cpu::EngineEvent;
 
@@ -45,10 +44,9 @@ constexpr std::uint32_t svc = 0xd400'0001U;
  * instruction at the word, and whose legacy block is the word alone. */
 constexpr std::uint32_t unlowered = 0xd440'0000U;
 
-[[nodiscard]] JitExecutor make_executor(JitBackend backend,
-					std::size_t arena = 0)
+[[nodiscard]] JitExecutor make_executor(std::size_t arena = 0)
 {
-	return JitExecutor{JitExecutorOptions{.jit_backend = backend},
+	return JitExecutor{JitExecutorOptions{},
 			   JitExecutorDiagnosticsOptions{.code_arena_size = arena}};
 }
 
@@ -97,7 +95,7 @@ void an_unlowered_word_exits_in_its_own_unit()
 {
 	Program program{7101, 0xa0'0000,
 			{add_x0_one, 0x9100'0800U, unlowered, svc}};
-	auto executor = make_executor(JitBackend::v2);
+	auto executor = make_executor();
 	StaticGuestMemory memory;
 	arm64::CpuState cpu{};
 	cpu.pc = program.base();
@@ -108,7 +106,6 @@ void an_unlowered_word_exits_in_its_own_unit()
 	require(cpu.pc == program.base() + 8 && cpu.registers[0] == 3);
 	auto diagnostics = executor.cache_validation_diagnostics();
 	require(diagnostics.v2_units == 1 && diagnostics.v2_dispatches == 1);
-	require(diagnostics.v2_handoffs_zero_length == 0);
 	require(diagnostics.v2_guest_instructions == 2);
 	require(diagnostics.dispatches == 1);
 
@@ -119,7 +116,6 @@ void an_unlowered_word_exits_in_its_own_unit()
 	cpu.pc = program.base() + 12;
 	diagnostics = executor.cache_validation_diagnostics();
 	require(diagnostics.v2_units == 2 && diagnostics.v2_dispatches == 2);
-	require(diagnostics.v2_handoffs_zero_length == 0);
 	require(diagnostics.dispatches == 2);
 	/* The SVC after it is v2's own unit. */
 	run = run_once(executor, memory, program.generation(), cpu);
@@ -127,7 +123,6 @@ void an_unlowered_word_exits_in_its_own_unit()
 	require(cpu.pc == program.base() + 16);
 	diagnostics = executor.cache_validation_diagnostics();
 	require(diagnostics.v2_units == 3 && diagnostics.v2_dispatches == 3);
-	require(diagnostics.v2_handoffs_zero_length == 0);
 	require(diagnostics.dispatches == 3);
 	/* One translation for each unit. */
 	require(diagnostics.translations == 3);
@@ -146,102 +141,21 @@ void an_unlowered_word_exits_in_its_own_unit()
 	/* The v2 units entered again from the cache: a dispatch, no unit. */
 	require(diagnostics.v2_dispatches == 6);
 	/* The cached illegal exit is also a v2 dispatch. */
-	require(diagnostics.v2_handoffs_zero_length == 0 &&
-		diagnostics.v2_handoffs_cached == 0);
 	require(diagnostics.dispatches == 6);
 }
 
-/* Which backend an executor translates with is what it runs: the legacy
- * block is the three words, whose SVC ends the run, and the v2 unit is the
- * same three. The default is v2; the variable selects the legacy backend, which
- * compiles nothing with v2, for an executor made while it is set. */
-[[nodiscard]] JitBackend backend_that_ran(JitExecutor &executor,
-					  unsigned long generation,
-					  std::uint64_t base)
+/* An unlinked unit returns to the dispatcher at its branch. */
+void an_unlinked_unit_returns_to_the_dispatcher_at_each_branch()
 {
-	Program program{generation, base, {add_x0_one, add_x0_one, svc}};
+	Program program{7103, 0xa2'0000, {0x1400'0000U}};
+	auto executor = make_executor();
 	StaticGuestMemory memory;
 	arm64::CpuState cpu{};
 	cpu.pc = program.base();
 	const auto run = run_once(executor, memory, program.generation(), cpu);
-	const auto diagnostics = executor.cache_validation_diagnostics();
-	if (diagnostics.v2_units == 0) {
-		require(run.event == Event::system_call);
-		require(run.executed == 3 && cpu.registers[0] == 2);
-		require(diagnostics.v2_units == 0 && diagnostics.v2_dispatches == 0 &&
-			diagnostics.v2_handoffs_zero_length == 0 &&
-			diagnostics.v2_words == 0);
-		require(diagnostics.translations == 1);
-		return JitBackend::legacy;
-	}
-	require(run.event == Event::system_call && run.executed == 3);
-	require(cpu.registers[0] == 2 && diagnostics.v2_units == 1 &&
-		diagnostics.v2_dispatches == 1);
-	return JitBackend::v2;
-}
-
-void the_default_backend_is_v2()
-{
-	constexpr const char *variable = "DARWIN_UML_A64_JIT_BACKEND";
-	require(::unsetenv(variable) == 0);
-	{
-		JitExecutor executor{JitExecutorOptions{},
-				     JitExecutorDiagnosticsOptions{}};
-		require(backend_that_ran(executor, 7102, 0xa1'0000) ==
-			JitBackend::v2);
-	}
-	{
-		JitExecutor executor{JitExecutorOptions{.jit_backend = JitBackend::v2},
-				     JitExecutorDiagnosticsOptions{}};
-		require(backend_that_ran(executor, 7107, 0xa6'0000) ==
-			JitBackend::v2);
-	}
-	{
-		JitExecutor executor{
-			JitExecutorOptions{.jit_backend = JitBackend::legacy},
-			JitExecutorDiagnosticsOptions{}};
-		require(backend_that_ran(executor, 7108, 0xa7'0000) ==
-			JitBackend::legacy);
-	}
-	/* A configuration made under the variable carries it into the executor:
-	 * the diagnostics switch runs the legacy backend, and so does any word
-	 * that is not `v2`. */
-	for (const char *word : {"legacy", "bogus"}) {
-		require(::setenv(variable, word, 1) == 0);
-		JitExecutor executor{JitExecutorOptions{},
-				     JitExecutorDiagnosticsOptions{}};
-		require(backend_that_ran(executor, 7109, 0xa8'0000) ==
-			JitBackend::legacy);
-	}
-	require(::setenv(variable, "v2", 1) == 0);
-	{
-		JitExecutor executor{JitExecutorOptions{},
-				     JitExecutorDiagnosticsOptions{}};
-		require(backend_that_ran(executor, 7110, 0xa9'0000) ==
-			JitBackend::v2);
-	}
-	require(::unsetenv(variable) == 0);
-}
-
-/* A v2 unit is unlinked: a branch to itself returns to the dispatcher after
- * one instruction, where a legacy block chains to its dispatch's limit. */
-void an_unlinked_unit_returns_to_the_dispatcher_at_each_branch()
-{
-	Program program{7103, 0xa2'0000, {0x1400'0000U}};
-	for (const auto backend : {JitBackend::v2, JitBackend::legacy}) {
-		auto executor = make_executor(backend);
-		StaticGuestMemory memory;
-		arm64::CpuState cpu{};
-		cpu.pc = program.base();
-		const auto run = run_once(executor, memory, program.generation(), cpu);
-		require(run.event == Event::continued);
-		require(cpu.pc == program.base());
-		if (backend == JitBackend::v2)
-			require(run.executed == 1);
-		else
-			require(run.executed ==
-				::uml::cpu::arm64::jit::testing::link_chain_instruction_limit());
-	}
+	require(run.event == Event::continued);
+	require(cpu.pc == program.base());
+	require(run.executed == 1);
 }
 
 /* A run of 64 instructions at a dispatch's start runs whole, and a longer one
@@ -251,7 +165,7 @@ void a_unit_of_64_instructions_runs_whole()
 	std::vector<std::uint32_t> words(100, add_x0_one);
 	words.push_back(svc);
 	Program program{7104, 0xa3'0000, words};
-	auto executor = make_executor(JitBackend::v2);
+	auto executor = make_executor();
 	StaticGuestMemory memory;
 	arm64::CpuState cpu{};
 	cpu.pc = program.base();
@@ -265,7 +179,6 @@ void a_unit_of_64_instructions_runs_whole()
 	require(cpu.registers[0] == 100 && cpu.pc == program.base() + 404);
 	const auto diagnostics = executor.cache_validation_diagnostics();
 	require(diagnostics.v2_units == 2 && diagnostics.v2_dispatches == 2);
-	require(diagnostics.v2_handoffs_zero_length == 0);
 	require(diagnostics.v2_guest_instructions == 101);
 	/* The code each guest instruction took, a count and no claim: it stays
 	 * a small multiple of one on a straight run of ALU words. */
@@ -282,7 +195,7 @@ void a_changed_word_compiles_the_unit_again()
 	backing.put32(0, add_x0_one);
 	backing.put32(4, svc);
 	JitMapping mapping{generation, base, backing, 1};
-	auto executor = make_executor(JitBackend::v2);
+	auto executor = make_executor();
 	StaticGuestMemory memory;
 	arm64::CpuState cpu{};
 	cpu.pc = base;
@@ -311,7 +224,7 @@ void a_changed_word_compiles_the_unit_again()
 void a_warm_unit_is_not_entered_under_a_step_or_a_trap()
 {
 	Program program{7110, 0xa9'0000, {add_x0_one, add_x0_one, svc}};
-	auto executor = make_executor(JitBackend::v2);
+	auto executor = make_executor();
 	StaticGuestMemory memory;
 	arm64::CpuState cpu{};
 	cpu.pc = program.base();
@@ -331,8 +244,6 @@ void a_warm_unit_is_not_entered_under_a_step_or_a_trap()
 	diagnostics = executor.cache_validation_diagnostics();
 	require(diagnostics.v2_units == 1 && diagnostics.v2_dispatches == 2);
 	require(diagnostics.v2_single_units == 1);
-	require(diagnostics.v2_handoffs_step == 0 &&
-		diagnostics.v2_handoffs_trap == 0);
 
 	/* So does an enabled invalid-operation trap (FPCR.IOE). */
 	cpu = {};
@@ -345,8 +256,6 @@ void a_warm_unit_is_not_entered_under_a_step_or_a_trap()
 	diagnostics = executor.cache_validation_diagnostics();
 	require(diagnostics.v2_units == 1 && diagnostics.v2_dispatches == 3);
 	require(diagnostics.v2_single_units == 2);
-	require(diagnostics.v2_handoffs_step == 0 &&
-		diagnostics.v2_handoffs_trap == 0);
 
 	/* With neither, the warm unit is entered again from the cache. */
 	cpu = {};
@@ -375,7 +284,7 @@ void a_unit_across_two_pages_is_compiled_again_when_its_second_page_changes()
 	backing.put32(page + 4, add_x0_one);
 	backing.put32(page + 8, svc);
 	JitMapping mapping{generation, base, backing, 2};
-	auto executor = make_executor(JitBackend::v2);
+	auto executor = make_executor();
 	StaticGuestMemory memory;
 	const std::uint64_t start = base + page - 8;
 	arm64::CpuState cpu{};
@@ -417,7 +326,7 @@ void a_unit_across_two_pages_is_compiled_again_when_its_second_page_changes()
 void illegal_exits_use_cached_and_single_v2_units()
 {
 	Program program{7112, 0xab'0000, {add_x0_one, unlowered, svc}};
-	auto executor = make_executor(JitBackend::v2);
+	auto executor = make_executor();
 	StaticGuestMemory memory;
 	const auto at_illegal_word = [&] {
 		arm64::CpuState cpu{};
@@ -432,8 +341,6 @@ void illegal_exits_use_cached_and_single_v2_units()
 		const auto diagnostics = at_illegal_word();
 		require(diagnostics.translations == 1 &&
 			diagnostics.v2_dispatches == dispatch);
-		require(diagnostics.v2_handoffs_zero_length == 0 &&
-			diagnostics.v2_handoffs_cached == 0);
 	}
 
 	/* Stepped and transactional instruction entries use the single arena. */
@@ -456,7 +363,6 @@ void illegal_exits_use_cached_and_single_v2_units()
 	alone(false);
 	alone(false);
 	const auto diagnostics = executor.cache_validation_diagnostics();
-	require(diagnostics.v2_handoffs_step == 0 && diagnostics.v2_handoffs_trap == 0);
 	require(diagnostics.v2_dispatches == 7 && diagnostics.v2_units == 1);
 	require(diagnostics.v2_single_units == 4);
 }
@@ -470,7 +376,7 @@ void an_illegal_fp_word_exits_in_a_v2_transaction()
 		Program program{generation, 0xac'0000 + (generation - 7113) * 0x1'0000,
 				{word, svc}};
 		++generation;
-		auto executor = make_executor(JitBackend::v2);
+		auto executor = make_executor();
 		StaticGuestMemory memory;
 		arm64::CpuState cpu{};
 		cpu.pc = program.base();
@@ -481,9 +387,7 @@ void an_illegal_fp_word_exits_in_a_v2_transaction()
 		require(run.event == Event::illegal_instruction &&
 			run.executed == 0);
 		const auto diagnostics = executor.cache_validation_diagnostics();
-		require(diagnostics.v2_handoffs_trap == 0);
-		require(diagnostics.v2_handoffs_step == 0 &&
-			diagnostics.v2_single_units == 1);
+		require(diagnostics.v2_single_units == 1);
 		require(diagnostics.v2_dispatches == 1 && diagnostics.v2_retired == 0);
 	}
 }
@@ -572,10 +476,10 @@ struct Trace final {
 	arm64::JitCacheValidationDiagnostics counts{};
 };
 
-[[nodiscard]] Trace step_program(JitBackend backend, World &world,
+[[nodiscard]] Trace step_program(World &world,
 				 arm64::CpuState cpu, std::size_t steps)
 {
-	auto executor = make_executor(backend);
+	auto executor = make_executor();
 	StaticGuestMemory memory;
 	executor.set_single_step(true);
 	cpu.pc = world.base();
@@ -594,6 +498,12 @@ struct Trace final {
 		} : uml::cpu::FaultInfo{});
 		auto state = cpu;
 		state.access_fp_state();
+		/* The JIT keeps guest FPSR live across internal dispatches. */
+		if (cpu.gadget_fp_active) {
+			std::uint64_t fpsr;
+			asm volatile("mrs %0, fpsr" : "=r"(fpsr));
+			state.fpsr = static_cast<std::uint32_t>(fpsr);
+		}
 		trace.states.push_back(state);
 	}
 	executor.end_execution();
@@ -602,46 +512,23 @@ struct Trace final {
 	return trace;
 }
 
-/* What a program that is stepped leaves is the same whichever backend runs
- * it: each step's event, count and registers, the flags, the exclusive monitor
- * and the vectors, and the guest's data at the end. The v2 trace is returned
- * for its counts. */
-[[nodiscard]] Trace stepped_like_the_legacy_backend(
+[[nodiscard]] Trace stepped_against_gadgets(
+	const std::vector<std::uint32_t> &words, const Initial &initial,
+	std::size_t steps);
+
+[[nodiscard]] Trace stepped_exclusives(
 	const std::vector<std::uint32_t> &words, const Initial &initial,
 	std::size_t steps)
 {
-	static unsigned long next = 0;
-	World world{7200 + next, 0xb0'0000U + next * 0x10'0000U, words};
-	++next;
-	const auto start_state = initial(world.base());
-	const auto native =
-		step_program(JitBackend::v2, world, start_state, steps);
-	world.reset_data();
-	const auto reference =
-		step_program(JitBackend::legacy, world, start_state, steps);
-	require(native.runs.size() == steps && reference.runs.size() == steps);
+	World world{v2_rows::next_generation++, 0xb0'0000U, words};
+	const auto state = initial(world.base());
+	const auto trace = step_program(world, state, steps);
 	for (std::size_t index = 0; index < steps; ++index) {
-		const auto &a = native.states[index];
-		const auto &b = reference.states[index];
-		require(native.runs[index].event == reference.runs[index].event);
-		require(native.runs[index].executed ==
-			reference.runs[index].executed);
-		require(a.pc == b.pc && a.sp == b.sp && a.nzcv == b.nzcv);
-		require(std::memcmp(a.registers.data(), b.registers.data(),
-				    sizeof(a.registers)) == 0);
-		require(a.exclusive_size == b.exclusive_size &&
-			a.exclusive_address == b.exclusive_address);
-		require(std::memcmp(&a.vectors, &b.vectors, sizeof(a.vectors)) ==
-			0);
+		require(trace.runs[index].event == Event::continued);
+		require(trace.runs[index].executed == 1U);
+		require(trace.states[index].pc == world.base() + 4U * (index + 1U));
 	}
-	const auto &a = native.states.back();
-	const auto &b = reference.states.back();
-	require(a.fpcr == b.fpcr && a.fpsr == b.fpsr);
-	require(native.data == reference.data);
-	/* The legacy executor ran no unit of v2's. */
-	require(reference.counts.v2_dispatches == 0 &&
-		reference.counts.v2_single_units == 0);
-	return native;
+	return trace;
 }
 
 /* A step of any word v2 lowers is a unit of its own, with the state and the
@@ -649,7 +536,7 @@ struct Trace final {
  * stays at its PC, and a branch with link, an indirect branch, a return and
  * every test and compare branch go where the legacy backend's go, the
  * unlinked unit leaving by the dispatcher each time. */
-void a_stepped_branch_goes_where_the_legacy_backend_goes()
+void a_stepped_branch_matches_the_gadget_engine()
 {
 	using namespace a64;
 	/* The PC after `steps` steps, as an offset from the base. */
@@ -657,12 +544,11 @@ void a_stepped_branch_goes_where_the_legacy_backend_goes()
 			       const Initial &initial, std::size_t steps,
 			       std::uint64_t offset) {
 		const auto trace =
-			stepped_like_the_legacy_backend(words, initial, steps);
+			stepped_against_gadgets(words, initial, steps);
 		require(trace.states.back().pc == trace.base + offset);
 		require(trace.counts.v2_single_units == steps &&
 			trace.counts.v2_dispatches == steps);
-		require(trace.counts.v2_handoffs_step == 0 &&
-			trace.counts.v2_units == 0);
+		require(trace.counts.v2_units == 0);
 	};
 	/* A branch to itself, and a branch with link to itself, stay put. */
 	expect({branch(0)}, start(), 3, 0);
@@ -698,7 +584,7 @@ void a_stepped_indirect_branch_leaves_no_miss_and_trains_nothing()
 					       add_x0_one,   svc};
 	const auto run = [&](bool step) {
 		World world{step ? 7130UL : 7131UL, 0xae'0000, words};
-		auto executor = make_executor(JitBackend::v2);
+		auto executor = make_executor();
 		StaticGuestMemory memory;
 		arm64::CpuState cpu{};
 		cpu.pc = world.base();
@@ -743,7 +629,7 @@ void a_stepped_indirect_branch_leaves_no_miss_and_trains_nothing()
 	World world{v2_rows::next_generation++, 0xb0'0000U, words};
 	auto cpu = initial(world.base());
 	const auto empty_monitor = cpu;
-	const auto actual = step_program(JitBackend::v2, world, cpu, steps);
+	const auto actual = step_program(world, cpu, steps);
 
 	world.reset_data();
 	cpu.pc = world.base();
@@ -820,7 +706,7 @@ void stepped_scalar_and_pair_accesses_have_fixed_results()
 		     0xa901'0c22U}}; // stp x2, x3, [x1, #16]
 	constexpr std::uint64_t written = 0xfeed'beefU;
 	auto initial = start({{0, written}}, {{1, page_bytes + 128}})(world.base());
-	const auto trace = step_program(JitBackend::v2, world, initial, 3);
+	const auto trace = step_program(world, initial, 3);
 	for (std::size_t index = 0; index < trace.runs.size(); ++index) {
 		require(trace.runs[index].event == Event::continued &&
 			trace.runs[index].executed == 1 &&
@@ -835,8 +721,7 @@ void stepped_scalar_and_pair_accesses_have_fixed_results()
 		trace.data[152 / 8] == written &&
 		trace.data[160 / 8] == data_value(160),
 		"stepped stores wrote the wrong values or offsets");
-	require(trace.counts.v2_single_units == 3 &&
-		trace.counts.v2_handoffs_step == 0);
+	require(trace.counts.v2_single_units == 3);
 }
 
 /* An atomic that the unit leaves to the dispatcher runs through the helper
@@ -847,7 +732,7 @@ void a_stepped_exclusive_pair_runs_through_the_dispatcher()
 	using namespace a64;
 	const std::uint32_t str_x5_x2 = 0xf900'0045U;
 	/* ldxr x1,[x2]; stxr w3,x4,[x2]; ldaxr x6,[x2]; stlxr w7,x4,[x2] */
-	auto trace = stepped_like_the_legacy_backend(
+	auto trace = stepped_exclusives(
 		{load_exclusive(3, false, 1, 2), store_exclusive(3, false, 3, 4, 2),
 		 load_exclusive(3, true, 6, 2), store_exclusive(3, true, 7, 4, 2)},
 		start({{4, 0xabcdU}}, {{2, page_bytes + 64}}), 4);
@@ -856,13 +741,13 @@ void a_stepped_exclusive_pair_runs_through_the_dispatcher()
 	require(trace.states[0].registers[1] == data_value(64));
 	require(trace.counts.v2_single_units == 4);
 	/* The vCPU's own plain store between the two. */
-	trace = stepped_like_the_legacy_backend(
+	trace = stepped_exclusives(
 		{load_exclusive(3, false, 1, 2), str_x5_x2,
 		 store_exclusive(3, false, 3, 4, 2)},
 		start({{4, 0xabcdU}, {5, 0x77U}}, {{2, page_bytes + 64}}), 3);
 	require(trace.counts.v2_single_units == 3);
 	/* A store-exclusive with no load-exclusive fails. */
-	trace = stepped_like_the_legacy_backend(
+	trace = stepped_exclusives(
 		{store_exclusive(3, false, 3, 4, 2)},
 		start({{4, 0xabcdU}}, {{2, page_bytes + 64}}), 1);
 	require(trace.states[0].registers[3] == 1);
@@ -871,12 +756,12 @@ void a_stepped_exclusive_pair_runs_through_the_dispatcher()
 /* FJCVTZS and the floating-point words run as units with the guest's
  * environment live, and leave the vectors and flags of the legacy backend's
  * single instruction. */
-void a_stepped_floating_point_word_has_the_legacy_backends_state()
+void a_stepped_floating_point_word_matches_the_gadget_engine()
 {
 	const std::uint32_t fjcvtzs_w0_d1 = 0x1e7e'0020U;
 	const std::uint32_t fadd_d0_d0_d1 = 0x1e61'2800U;
 	const std::uint32_t fmov_d2_d1 = 0x1e60'4022U;
-	const auto trace = stepped_like_the_legacy_backend(
+	const auto trace = stepped_against_gadgets(
 		{fjcvtzs_w0_d1, fadd_d0_d0_d1, fmov_d2_d1},
 		[](std::uint64_t) {
 			arm64::CpuState cpu{};
@@ -888,6 +773,8 @@ void a_stepped_floating_point_word_has_the_legacy_backends_state()
 		},
 		3);
 	require(trace.counts.v2_single_units == 3);
+	require(trace.states[0].registers[0] == 0x8000'0000U);
+	require((trace.states[0].fpsr & 1U) != 0U);
 }
 
 /* A step of a store, while another vCPU holds a reservation, is a unit
@@ -911,7 +798,7 @@ void a_stepped_store_is_tracked_while_a_reservation_is_held()
 		backing.put32(holder_code + 4, svc);
 		backing.put32(holder_code + 8, store_exclusive(3, false, 5, 6, 7));
 		backing.put32(holder_code + 12, svc);
-		auto holder = make_executor(JitBackend::legacy);
+		auto holder = make_executor();
 		holder.set_single_step(true);
 		StaticGuestMemory holder_memory;
 		arm64::CpuState holder_cpu{};
@@ -926,7 +813,7 @@ void a_stepped_store_is_tracked_while_a_reservation_is_held()
 		require(executed == 1 && holder_cpu.exclusive_size == 8);
 
 		/* The step of the store, from another vCPU. */
-		auto executor = make_executor(JitBackend::v2);
+		auto executor = make_executor();
 		executor.set_single_step(true);
 		StaticGuestMemory memory;
 		arm64::CpuState cpu{};
@@ -956,7 +843,7 @@ void a_stepped_store_is_tracked_while_a_reservation_is_held()
 	}
 	/* With no reservation held the store is no tracked unit. */
 	World world{7392, base, {str_x0_x1}};
-	auto executor = make_executor(JitBackend::v2);
+	auto executor = make_executor();
 	executor.set_single_step(true);
 	StaticGuestMemory memory;
 	arm64::CpuState cpu{};
@@ -980,7 +867,7 @@ public:
 	static constexpr std::uint64_t code = 0x800;
 
 	Holder(World &world, std::uint64_t base, std::uint64_t granule)
-		: base_{base}, executor_{make_executor(JitBackend::legacy)}
+		: base_{base}, executor_{make_executor()}
 	{
 		auto &backing = world.backing();
 		backing.put32(code, a64::load_exclusive(3, false, 3, 7));
@@ -1042,7 +929,7 @@ void streaming_tracked_stores_publish_only_their_writes()
 	for (unsigned test = 0; test < 3; ++test) {
 		const bool sparse = test < 2;
 		World world{7450U + test, base, {sparse ? st1b_z0_p0_x1 : stp_q0_q1_x1, svc}};
-		auto executor = make_executor(JitBackend::v2);
+		auto executor = make_executor();
 		StaticGuestMemory memory;
 		arm64::CpuState cpu{};
 		auto file = arm64::SmeRegisterFile::for_host(host);
@@ -1100,7 +987,7 @@ void a_store_exclusive_with_no_status_is_not_fused_while_a_reservation_is_held()
 		World world{7400U + index++, base, words};
 		world.backing().put32(warm_code, str_x4_x2);
 		world.backing().put32(warm_code + 4, svc);
-		auto executor = make_executor(JitBackend::v2);
+		auto executor = make_executor();
 		StaticGuestMemory memory;
 		arm64::CpuState cpu{};
 		cpu.registers[2] = held == Held::other_granule ? granule + 256 : granule;
@@ -1158,7 +1045,7 @@ void a_faulting_store_leaves_the_earlier_stores_drained_and_its_own_unrecorded()
 	const std::uint32_t str_x0_x2 = 0xf900'0040U;
 	World world{7410, base, {str_x0_x1, str_x0_x2, svc}};
 	Holder holder{world, base, granule};
-	auto executor = make_executor(JitBackend::v2);
+	auto executor = make_executor();
 	StaticGuestMemory memory;
 	const auto run = [&](std::uint64_t first, std::uint64_t second) {
 		holder.reserve();
@@ -1204,7 +1091,7 @@ void a_step_between_an_exit_and_its_target_makes_no_link()
 		World world{step ? 7141UL : 7140UL, base,
 			    {add_x0_one, branch_next_page}};
 		world.backing().put32(World::page, branch_here);
-		auto executor = make_executor(JitBackend::v2);
+		auto executor = make_executor();
 		StaticGuestMemory memory;
 		arm64::CpuState cpu{};
 		cpu.pc = base;
@@ -1251,7 +1138,7 @@ void a_full_arena_resets_and_the_next_units_run()
 	constexpr unsigned long generation = 7106;
 	constexpr std::uint64_t base = 0xa5'0000;
 	JitMapping mapping{generation, base, backing, pages};
-	auto executor = make_executor(JitBackend::v2, 16 * 1024);
+	auto executor = make_executor(16 * 1024);
 	StaticGuestMemory memory;
 	arm64::CpuState cpu{};
 	cpu.pc = base;
@@ -1276,7 +1163,6 @@ int main()
 	require(arm64::set_jit_cache_budget(256U * 1024U * 1024U, 2));
 	require(jit_available() == 1);
 	an_unlowered_word_exits_in_its_own_unit();
-	the_default_backend_is_v2();
 	an_unlinked_unit_returns_to_the_dispatcher_at_each_branch();
 	a_unit_of_64_instructions_runs_whole();
 	a_changed_word_compiles_the_unit_again();
@@ -1284,12 +1170,12 @@ int main()
 	a_unit_across_two_pages_is_compiled_again_when_its_second_page_changes();
 	illegal_exits_use_cached_and_single_v2_units();
 	an_illegal_fp_word_exits_in_a_v2_transaction();
-	a_stepped_branch_goes_where_the_legacy_backend_goes();
+	a_stepped_branch_matches_the_gadget_engine();
 	a_stepped_indirect_branch_leaves_no_miss_and_trains_nothing();
 	stepped_scalar_and_pair_accesses_have_fixed_results();
 	stepped_accesses_match_gadget_data_and_faults();
 	a_stepped_exclusive_pair_runs_through_the_dispatcher();
-	a_stepped_floating_point_word_has_the_legacy_backends_state();
+	a_stepped_floating_point_word_matches_the_gadget_engine();
 	a_stepped_store_is_tracked_while_a_reservation_is_held();
 	streaming_tracked_stores_publish_only_their_writes();
 	a_store_exclusive_with_no_status_is_not_fused_while_a_reservation_is_held();

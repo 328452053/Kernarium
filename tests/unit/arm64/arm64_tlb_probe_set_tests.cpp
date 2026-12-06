@@ -145,6 +145,7 @@ struct Form final {
 	unsigned width;
 	/* X4 (R4) is a store-exclusive's status, zero on success. */
 	bool exclusive_status{};
+	std::uint8_t sme_mode{arm64::svcr_mask};
 };
 
 /* A host page aligned to the guest page. */
@@ -287,6 +288,8 @@ struct Outcome final {
 	Seen loaded{Seen::nothing};
 	Seen stored{Seen::nothing};
 	std::uint64_t status{};
+	std::uint64_t pc{};
+	std::uint64_t x1{};
 	/* Every byte the test watches is as it was filled: both entry pages and
 	 * all four guest pages, not just the three bytes `stored` samples. */
 	bool untouched{true};
@@ -401,14 +404,16 @@ private:
 				outcome.event =
 					gadgets::execute(built.program, cpu, *tlb);
 			} else if (form.engine == Engine::jit) {
-				outcome.event = jit_test::run_block_on_tlb_for_testing(
-					code_pc, words, cpu, *tlb);
+				outcome.event = jit_test::run_a64_units_on_tlb_for_testing(
+					words, cpu, *tlb);
 			} else {
 				outcome.event = run_streaming(form.engine, words,
-					cpu, *tlb);
+					cpu, *tlb, form.sme_mode);
 			}
 			loaded = cpu.registers[0];
 			outcome.status = cpu.registers[4];
+			outcome.pc = cpu.pc;
+			outcome.x1 = cpu.registers[1];
 			break;
 		}
 		case Engine::a32_gadgets:
@@ -540,13 +545,12 @@ private:
 	}
 
 	/* The executor's streaming entry (GadgetExecutor::run_sme_block and
-	 * JitExecutor's mode dispatch), on this test's TLB: SVCR.SM and ZA set,
+	 * JitExecutor's mode dispatch), on this test's TLB: SVCR.SM set,
 	 * the SME state loaded and the native FP environment left. */
 	[[nodiscard]] EngineEvent run_streaming(Engine engine,
 		std::span<const std::uint32_t> words, arm64::CpuState &cpu,
-		Tlb &tlb)
+		Tlb &tlb, std::uint8_t mode)
 	{
-		constexpr std::uint8_t mode = arm64::svcr_sm | arm64::svcr_za;
 		const auto file = arm64::SmeRegisterFile::for_host(host_);
 		require(file.data() != nullptr);
 		std::vector<std::byte> task(arm64::sme_storage_size(file.svl()));
@@ -568,8 +572,7 @@ private:
 				built.program, cpu, tlb, executed,
 				arm64::sme_profile(host_) == arm64::SmeProfile::sme2);
 		} else {
-			event = jit_test::run_block_on_tlb_for_testing(code_pc,
-				words, cpu, tlb, mode);
+			event = jit_test::run_a64_units_on_tlb_for_testing(words, cpu, tlb);
 		}
 		arm64::restore_native_fp_environment(cpu);
 		require(arm64::host_streaming_state_clear(host_));
@@ -623,10 +626,15 @@ private:
 			 * the spill page, which shows what was loaded. */
 			list.push_back({"ldr za[w12, 0], [x2]", engine,
 				{0xe100'0040U, 0xe120'0060U}, true, false, 1});
-			/* ZA is zero: the store writes zeros. */
-			list.push_back({"str za[w12, 0], [x2]", engine,
-				{0xe120'0040U}, false, true, 1});
 		}
+		/* The gadget STR ZA probes inline. v2 uses a terminal helper
+		 * for that form, so use the native slice forms for its probes. */
+		list.push_back({"str za[w12, 0], [x2]", Engine::sme_gadgets,
+			{0xe120'0040U}, false, true, 1});
+		list.push_back({"ld1b za0h.b[w12, 0], p0/z, [x2]", Engine::sme_jit,
+			{0x2518'e3e0U, 0xe01f'0040U, 0xe03f'0060U}, true, false, 1});
+		list.push_back({"st1b za0h.b[w12, 0], p0, [x2]", Engine::sme_jit,
+			{0x2518'e3e0U, 0xe03f'0040U}, false, true, 1});
 	}
 	return list;
 }
@@ -654,6 +662,29 @@ unsigned failures = 0;
 /* Set while the test checks that a fault is refused: the failures it makes
  * are the point, and are neither reported nor kept. */
 bool refusing = false;
+
+void a_za_store_helper_revalidates_the_write_translation(Bench &bench)
+{
+	const Form form{"str za[w12, 0], [x2]", Engine::sme_jit,
+		{0xe120'0040U}, false, true, 1};
+	const auto outcome = bench.run(form, target);
+	require(outcome.event == EngineEvent::system_call);
+	require(outcome.pc == code_pc + 2 * sizeof(std::uint32_t));
+	require(outcome.stored == Seen::mapping);
+}
+
+void a_streaming_probe_without_za_stops_at_the_za_access(Bench &bench)
+{
+	/* ADD X1, X1, #1 runs in streaming mode. The native slice store's
+	 * encoding must then exit before touching memory, with ZA disabled. */
+	const Form form{"st1b with ZA disabled", Engine::sme_jit,
+		{0x9100'0421U, 0xe03f'0040U}, false, true, 1, false, arm64::svcr_sm};
+	const auto outcome = bench.run(form, target);
+	require(outcome.event == EngineEvent::illegal_instruction);
+	require(outcome.pc == code_pc + sizeof(std::uint32_t));
+	require(outcome.x1 == 2);
+	require(outcome.untouched);
+}
 
 void report(const Form &form, const char *probe, const char *what, Seen seen,
 	Seen expected)
@@ -796,6 +827,11 @@ int main()
 			"a page of the target's entry");
 	}
 	require(failures == 0, "an inline probe disagrees with the fill path");
+	if (bench.sme()) {
+		a_za_store_helper_revalidates_the_write_translation(bench);
+		a_streaming_probe_without_za_stops_at_the_za_access(bench);
+		std::puts("arm64-tlb-probe-set: native SM with ZA on and off passed");
+	}
 	a_lost_reservation_is_retried_and_nothing_else(bench);
 	std::printf("arm64-tlb-probe-set: %u-byte pages, every probe agrees\n",
 		static_cast<unsigned>(page));

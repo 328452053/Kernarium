@@ -13,11 +13,13 @@ def main():
     counters = " ".join(
         f"mode{mode}_{field}={int(mode == 0 and field == 'entries')}"
         for mode in range(4)
-        for field in ("entries", "legacy", "insert_refused", "steps", "traps")
+        for field in ("entries", "insert_refused", "steps", "traps")
     )
     fixtures = (
         (counters, 0, "PASS zero gate"),
-        (counters.replace("mode0_legacy=0", "mode0_legacy=1"),
+        (counters.replace("mode0_entries=1", "mode0_entries=0"),
+         1, "FAIL zero gate"),
+        (counters.replace("mode0_insert_refused=0", "mode0_insert_refused=1"),
          1, "FAIL zero gate"),
         (counters.replace("mode0_insert_refused=0", ""),
          1, "FAIL zero gate: invalid mode counters"),
@@ -35,7 +37,7 @@ def main():
             if result.returncode != expected or not verdict.startswith(line):
                 raise SystemExit(f"expected {expected} / {line!r}, got "
                                  f"{result.returncode} / {result.stdout!r}")
-    print("A64 JIT zero gate accepts complete counters and rejects referrals and missing fields")
+    print("A64 JIT zero gate accepts complete counters and rejects absent execution, refusals and missing fields")
 
 
 if __name__ == "__main__":

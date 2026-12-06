@@ -22,17 +22,6 @@ namespace {
 } // namespace
 #endif
 
-namespace {
-
-[[nodiscard]] JitCacheGeometry select_geometry(
-    const JitExecutorOptions &options, const JitCacheGeometry &legacy) noexcept {
-  if (options.jit_backend == ::uml::cpu::JitBackend::v2)
-    return tiered_jit_cache_geometry_for_v2(legacy);
-  return legacy;
-}
-
-} // namespace
-
 JitExecutor::Implementation::Implementation(
     JitCacheExecutorLease lease, JitExecutorOptions options
 #if UML_JIT_RUNTIME_DIAGNOSTICS
@@ -40,7 +29,7 @@ JitExecutor::Implementation::Implementation(
 #endif
 )
     : cache_lease_{std::move(lease)},
-      geometry_{select_geometry(options, cache_lease_.geometry())},
+      geometry_{tiered_jit_cache_geometry_for_v2(cache_lease_.geometry())},
       block_cache_{std::make_unique<BlockCache>(geometry_.cache_sets)},
 #if UML_JIT_RUNTIME_DIAGNOSTICS
       saved_words_capacity_{diagnostic_table_capacity(
@@ -84,10 +73,7 @@ JitExecutor::Implementation::Implementation(
 #else
       single_instruction_arena_{single_instruction_arena_size},
 #endif
-      compile_arena_{geometry_.linkless() ? 0U
-                     : geometry_.tier == JitCacheTier::legacy
-                         ? compile_arena_bytes : jit_v2_compile_arena_bytes()},
-      v2_{geometry_.tier != JitCacheTier::legacy},
+      compile_arena_{geometry_.linkless() ? 0U : jit_v2_compile_arena_bytes()},
 #if UML_JIT_RUNTIME_DIAGNOSTICS
       reuse_validated_stale_blocks_{
           diagnostics.reuse_validated_stale_blocks},
@@ -104,47 +90,45 @@ JitExecutor::Implementation::Implementation(
       compile_arena_.capacity();
 #endif
   /* The arena's slabs each begin with the thunks v2's units exit through. */
-  if (v2_) {
-    ::uml::cpu::arm64::jit::v2::use_slabs(arena_);
-    auto v2_sites = ::uml::cpu::arm64::jit::v2::site_capacity(arena_.size());
+  ::uml::cpu::arm64::jit::v2::use_slabs(arena_);
+  auto v2_sites = ::uml::cpu::arm64::jit::v2::site_capacity(arena_.size());
 #if UML_JIT_RUNTIME_DIAGNOSTICS
-    v2_sites = diagnostic_table_capacity(diagnostics.v2_site_capacity, v2_sites);
+  v2_sites = diagnostic_table_capacity(diagnostics.v2_site_capacity, v2_sites);
 #endif
-    v2_context_ = std::make_unique<::uml::cpu::arm64::jit::v2::RuntimeContext>(
-        v2_sites);
-    v2_context_->sites.set_base(arena_.base());
-    v2_context_->tracked_stores = tracked_store_ranges_.data();
+  v2_context_ = std::make_unique<::uml::cpu::arm64::jit::v2::RuntimeContext>(
+      v2_sites);
+  v2_context_->sites.set_base(arena_.base());
+  v2_context_->tracked_stores = tracked_store_ranges_.data();
 #if UML_JIT_RUNTIME_DIAGNOSTICS
-    v2_context_->unit.limit(
-        diagnostics.v2_builder_words.value_or(
-            ::uml::cpu::arm64::jit::v2::UnitBuilder::capacity_words),
-        diagnostics.v2_builder_sites.value_or(
-            ::uml::cpu::arm64::jit::v2::UnitBuilder::maximum_sites));
+  v2_context_->unit.limit(
+      diagnostics.v2_builder_words.value_or(
+          ::uml::cpu::arm64::jit::v2::UnitBuilder::capacity_words),
+      diagnostics.v2_builder_sites.value_or(
+          ::uml::cpu::arm64::jit::v2::UnitBuilder::maximum_sites));
 #endif
-    const auto tables = jit_v2_tables(geometry_.arena_bytes);
-    auto v2_units = tables.units;
-    auto v2_edges = tables.edges;
+  const auto tables = jit_v2_tables(geometry_.arena_bytes);
+  auto v2_units = tables.units;
+  auto v2_edges = tables.edges;
 #if UML_JIT_RUNTIME_DIAGNOSTICS
-    v2_units = diagnostic_table_capacity(diagnostics.v2_unit_capacity, v2_units);
-    v2_edges = diagnostic_table_capacity(diagnostics.v2_edge_capacity, v2_edges);
-    cache_validation_diagnostics_.v2_unit_capacity = v2_units;
-    cache_validation_diagnostics_.v2_edge_capacity = v2_edges;
+  v2_units = diagnostic_table_capacity(diagnostics.v2_unit_capacity, v2_units);
+  v2_edges = diagnostic_table_capacity(diagnostics.v2_edge_capacity, v2_edges);
+  cache_validation_diagnostics_.v2_unit_capacity = v2_units;
+  cache_validation_diagnostics_.v2_edge_capacity = v2_edges;
 #endif
-    v2_context_->links = std::make_unique<::uml::cpu::arm64::jit::v2::LinkState>(
-        v2_units, v2_edges, arena_);
+  v2_context_->links = std::make_unique<::uml::cpu::arm64::jit::v2::LinkState>(
+      v2_units, v2_edges, arena_);
 #if UML_JIT_RUNTIME_DIAGNOSTICS
-    v2_context_->links->enabled = diagnostics.v2_links;
-    v2_before_history_read_ = diagnostics.before_v2_history_read;
-    v2_before_history_read_context_ = diagnostics.before_v2_history_read_context;
-    v2_on_refill_ = diagnostics.on_v2_refill;
-    v2_on_refill_context_ = diagnostics.on_v2_refill_context;
-    v2_before_recovery_ = diagnostics.before_v2_recovery;
-    v2_before_recovery_context_ = diagnostics.before_v2_recovery_context;
-    v2_after_recovery_placement_ = diagnostics.after_v2_recovery_placement;
-    v2_after_recovery_placement_context_ =
-        diagnostics.after_v2_recovery_placement_context;
+  v2_context_->links->enabled = diagnostics.v2_links;
+  v2_before_history_read_ = diagnostics.before_v2_history_read;
+  v2_before_history_read_context_ = diagnostics.before_v2_history_read_context;
+  v2_on_refill_ = diagnostics.on_v2_refill;
+  v2_on_refill_context_ = diagnostics.on_v2_refill_context;
+  v2_before_recovery_ = diagnostics.before_v2_recovery;
+  v2_before_recovery_context_ = diagnostics.before_v2_recovery_context;
+  v2_after_recovery_placement_ = diagnostics.after_v2_recovery_placement;
+  v2_after_recovery_placement_context_ =
+      diagnostics.after_v2_recovery_placement_context;
 #endif
-  }
 #if UML_AOT
   aot_selected_ = ::uml::cpu::arm64::aot::enabled();
 #endif
@@ -155,7 +139,7 @@ JitExecutor::Implementation::Implementation(
 #endif
   register_jit_store_participant(store_participant_);
 #if UML_JIT_MEASUREMENT
-  register_jit_measurement(&measurement_, v2_, measurement_options_.tick_ms);
+  register_jit_measurement(&measurement_, measurement_options_.tick_ms);
 #endif
 }
 

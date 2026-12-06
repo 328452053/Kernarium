@@ -47,7 +47,6 @@ namespace {
 namespace arm64 = uml::cpu::arm64;
 namespace key = uml::cpu::arm64::aarch32;
 using uml::cpu::EngineEvent;
-using uml::cpu::JitBackend;
 using arm64::JitExecutor;
 using arm64::JitExecutorDiagnosticsOptions;
 using arm64::JitExecutorOptions;
@@ -71,11 +70,6 @@ enum class Flavor { direct, indirect, exclusive };
 	return isa == Isa::a64 ? "A64" : isa == Isa::a32 ? "A32" : "T32";
 }
 
-[[nodiscard]] const char *name(Flavor flavor) noexcept
-{
-	return flavor == Flavor::direct ? "direct" :
-	       flavor == Flavor::indirect ? "indirect" : "exclusive";
-}
 
 /* The code of the chain, in a generation of its own. Every block adds one
  * to r0 (x0), and the last ends with a system call. */
@@ -236,13 +230,13 @@ private:
 	std::optional<GenerationMapping> data_mapping_;
 };
 
-[[nodiscard]] JitExecutor make_executor(JitBackend backend,
+[[nodiscard]] JitExecutor make_executor(
 	std::optional<std::size_t> direct_links,
 	std::optional<std::size_t> indirect_links = std::nullopt,
 	std::size_t arena = 0)
 {
 	return JitExecutor{
-		JitExecutorOptions{.jit_backend = backend},
+		JitExecutorOptions{},
 		JitExecutorDiagnosticsOptions{
 			.code_arena_size = arena,
 			.direct_link_capacity = direct_links,
@@ -322,33 +316,6 @@ private:
 }
 
 
-/* The legacy backend alone recycles the cache when a table is full, and
- * counts the reset as the table's, in the entry of every ISA. */
-void a_legacy_executor_counts_the_resets_its_tables_cause(
-	Isa isa, Flavor flavor, unsigned long generation)
-{
-	Chain chain{generation, isa, flavor};
-	/* Eight records hold the first blocks of a direct chain (each asks for
-	 * its own and its target's); three sites hold the first of an indirect
-	 * one. */
-	auto executor = flavor == Flavor::direct ?
-		make_executor(JitBackend::legacy, 8) :
-		make_executor(JitBackend::legacy, std::nullopt, 3);
-	StaticGuestMemory memory;
-	const auto pass = run_pass(executor, memory, chain);
-	require(pass.event == EngineEvent::system_call);
-	const auto cache = executor.cache_validation_diagnostics();
-	require(cache.link_table_resets >= 1,
-		"the table's recycling of the cache was not counted");
-	require(cache.arena_resets == 0,
-		"the arena was reset, which only the table's full state caused");
-	require((flavor == Flavor::direct) == (cache.indirect_link_refusals == 0),
-		"the refused indirect sites were not counted as the chain has them");
-	std::printf("legacy executor counts the %s table's resets in %s (%llu)\n",
-		name(flavor), name(isa),
-		static_cast<unsigned long long>(cache.link_table_resets));
-}
-
 /* The entries of a warm pass when `linked` blocks chain from the first and
  * the rest are entered one by one: the table that ran out of records leaves
  * every later block (its exit, its own record, or both) unlinked. */
@@ -383,7 +350,7 @@ void a_full_link_table_stores_blocks_unlinked(Isa isa, unsigned long generation)
 {
 	constexpr std::size_t capacity = 8;
 	Chain chain{generation, isa, Flavor::direct};
-	auto executor = make_executor(JitBackend::v2, capacity);
+	auto executor = make_executor(capacity);
 	StaticGuestMemory memory;
 	const auto check_aarch32_pc = [isa](const Pass &pass) {
 		const auto terminal = code_base + (blocks - 1U) * stride;
@@ -430,7 +397,7 @@ void a_full_indirect_table_stores_blocks_unlinked(
 {
 	constexpr std::size_t sites = 3;
 	Chain chain{generation, isa, Flavor::indirect};
-	auto executor = make_executor(JitBackend::v2, std::nullopt, sites);
+	auto executor = make_executor(std::nullopt, sites);
 	StaticGuestMemory memory;
 	require_cold(run_pass(executor, memory, chain), chain);
 	const auto cold = executor.cache_validation_diagnostics();
@@ -458,7 +425,7 @@ void an_indirect_chain_runs_with_a_full_direct_link_table(
 {
 	constexpr std::size_t capacity = 8;
 	Chain chain{generation, isa, Flavor::indirect};
-	auto executor = make_executor(JitBackend::v2, capacity);
+	auto executor = make_executor(capacity);
 	StaticGuestMemory memory;
 	require_cold(run_pass(executor, memory, chain), chain);
 	const auto cold = executor.cache_validation_diagnostics();
@@ -489,7 +456,7 @@ void an_indirect_chain_runs_with_a_full_direct_link_table(
 void a_full_arena_still_recycles_the_cache(Isa isa, unsigned long generation)
 {
 	Chain chain{generation, isa, Flavor::direct, 120};
-	auto executor = make_executor(JitBackend::v2, std::nullopt, std::nullopt,
+	auto executor = make_executor(std::nullopt, std::nullopt,
 				      16U * 1024U);
 	StaticGuestMemory memory;
 	for (unsigned round = 0; round < 3; ++round)
@@ -511,7 +478,7 @@ void a_recycled_cache_links_again(Isa isa, unsigned long generation)
 	constexpr std::size_t capacity = 8;
 	Chain filler{generation, isa, Flavor::direct, 120};
 	Chain chain{generation + 1, isa, Flavor::direct};
-	auto executor = make_executor(JitBackend::v2, capacity, std::nullopt,
+	auto executor = make_executor(capacity, std::nullopt,
 				      16U * 1024U);
 	StaticGuestMemory memory;
 	/* Another address space runs until the arena fills and is recycled; the
@@ -549,7 +516,7 @@ void changed_code_runs_whether_or_not_its_blocks_are_linked(
 {
 	constexpr std::size_t capacity = 8;
 	Chain chain{generation, isa, Flavor::direct};
-	auto executor = make_executor(JitBackend::v2, capacity);
+	auto executor = make_executor(capacity);
 	StaticGuestMemory memory;
 	require_cold(run_pass(executor, memory, chain), chain);
 	require(run_pass(executor, memory, chain).entries ==
@@ -580,7 +547,7 @@ void unmapped_code_is_not_run_whether_or_not_its_block_is_linked(
 	constexpr std::size_t capacity = 8;
 	constexpr std::size_t page_blocks = DARWIN_UML_GUEST_PAGE_SIZE / stride;
 	Chain chain{generation, isa, Flavor::direct, page_blocks + 12};
-	auto executor = make_executor(JitBackend::v2, capacity);
+	auto executor = make_executor(capacity);
 	StaticGuestMemory memory;
 	require_cold(run_pass(executor, memory, chain), chain);
 	for (unsigned round = 0; round < 2; ++round)
@@ -625,7 +592,7 @@ void single_steps_run_with_a_full_link_table(Isa isa, unsigned long generation)
 {
 	constexpr std::size_t capacity = 8;
 	Chain chain{generation, isa, Flavor::direct};
-	auto executor = make_executor(JitBackend::v2, capacity);
+	auto executor = make_executor(capacity);
 	StaticGuestMemory memory;
 	require_cold(run_pass(executor, memory, chain), chain);
 	executor.set_single_step(true);
@@ -663,7 +630,7 @@ void a64_capacity_row(std::string_view row, unsigned long generation)
 		options.v2_unit_capacity = 8;
 	if (row == "table")
 		options.v2_edge_capacity = 3;
-	JitExecutor executor{JitExecutorOptions{.jit_backend = JitBackend::v2},
+	JitExecutor executor{JitExecutorOptions{},
 			     options};
 	StaticGuestMemory memory;
 	const auto check_pass = [&](const Pass &pass) {
@@ -678,7 +645,7 @@ void a64_capacity_row(std::string_view row, unsigned long generation)
 	};
 	check_pass(run_pass(executor, memory, chain));
 	const auto cold = executor.cache_validation_diagnostics();
-	require(cold.v2_units >= count && cold.v2_handoffs_refused == 0);
+	require(cold.v2_units >= count);
 	require(small_arena ? cold.arena_resets > 0
 			    : cold.v2_unit_pool_resets + cold.v2_edge_pool_resets > 0,
 		"the A64 capacity row never filled its chosen resource");
@@ -732,7 +699,7 @@ void exclusive_runs_run_beside_unlinked_blocks(unsigned long generation,
 	std::size_t capacity)
 {
 	Chain chain{generation, Isa::a32, Flavor::exclusive};
-	auto executor = make_executor(JitBackend::v2, capacity);
+	auto executor = make_executor(capacity);
 	StaticGuestMemory memory;
 	std::uint32_t runs = 0;
 	for (std::size_t index = 0; index < chain.count(); ++index)
@@ -783,7 +750,7 @@ void a_block_of_taken_exits_is_stored_whatever_the_table_holds(
 	backing.put32(4U * branches, svc);
 	require(darwin_uml_static_vm_invalidate_code_generation(
 			generation, code_base, DARWIN_UML_GUEST_PAGE_SIZE) == 0);
-	auto executor = make_executor(JitBackend::v2, capacity);
+	auto executor = make_executor(capacity);
 	StaticGuestMemory memory;
 	const auto pass = [&] {
 		std::vector<std::size_t> entries;
@@ -848,10 +815,6 @@ int main(int argc, char **argv)
 	unsigned long generation = 0x30b3'4000UL;
 	const auto next = [&] { return generation += 4; };
 	for (const auto isa : {Isa::a64, Isa::a32, Isa::t32}) {
-		if (selected("legacy"))
-			for (const auto flavor : {Flavor::direct, Flavor::indirect})
-				a_legacy_executor_counts_the_resets_its_tables_cause(
-					isa, flavor, next());
 		if (isa == Isa::a64) {
 			for (const char *row : {"table", "indirect", "indirect-direct",
 						"arena", "recycled", "rewrite", "unmap", "step"})

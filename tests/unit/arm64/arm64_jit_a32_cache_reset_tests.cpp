@@ -32,7 +32,6 @@ namespace {
 namespace arm64 = ::uml::cpu::arm64;
 namespace key = ::uml::cpu::arm64::aarch32;
 using ::uml::cpu::EngineEvent;
-using ::uml::cpu::JitBackend;
 using ::uml::cpu::arm64::JitExecutor;
 using ::uml::cpu::arm64::JitExecutorDiagnosticsOptions;
 
@@ -128,9 +127,9 @@ struct Result final {
 };
 
 [[nodiscard]] Result run_chain(Region &region, bool thumb, bool single_step,
-                               std::size_t arena_bytes, JitBackend backend) {
+                               std::size_t arena_bytes) {
   JitExecutor executor{
-      arm64::JitExecutorOptions{.jit_backend = backend},
+      arm64::JitExecutorOptions{},
       JitExecutorDiagnosticsOptions{.code_arena_size = arena_bytes}};
   ::uml::memory::StaticGuestMemory memory;
   arm64::CpuState cpu{};
@@ -185,24 +184,24 @@ void cache_clear_moves_the_tails(unsigned long generation) {
     // The first run's arena holds a few dozen of these blocks, not three
     // hundred and sixty, so the cache is cleared in the middle of the chain
     // (and again); the second run's has room for them all.
-    const auto native = run_chain(region, thumb, false, 4096U, JitBackend::legacy);
+    const auto native = run_chain(region, thumb, false, 4096U);
     region.put(data_page * page, memory);
-    const auto whole = run_chain(region, thumb, false, 0U, JitBackend::legacy);
+    const auto whole = run_chain(region, thumb, false, 0U);
     region.put(data_page * page, memory);
-    const auto control = run_chain(region, thumb, true, 0U, JitBackend::legacy);
-    region.put(data_page * page, memory);
-    const auto v2 = run_chain(region, thumb, false, 4096U, JitBackend::v2);
-    if (v2.arena_resets == 0)
-      fail(thumb, "the v2 executor did not report an AArch32 arena reset");
-    if (v2.multiword_dispatches_after_reset < blocks / 2U)
-      fail(thumb, "the v2 arena did not resume multi-instruction AArch32 dispatches after reset");
+    const auto control = run_chain(region, thumb, true, 0U);
+    if (native.arena_resets == 0)
+      fail(thumb, "the small arena did not reset");
+    if (whole.arena_resets != 0)
+      fail(thumb, "the full arena reset during the control");
+    if (native.multiword_dispatches_after_reset < blocks / 2U)
+      fail(thumb, "the arena did not resume multi-instruction dispatches after reset");
     const auto fault_pc = static_cast<std::uint32_t>(base + (blocks - 1U) * stride);
     const auto tagged_fault_pc = thumb ? key::t32_key(fault_pc) : key::a32_key(fault_pc);
     auto expected = memory;
     for (std::size_t slot = 0; slot < 8; ++slot)
       std::memcpy(expected.data() + 2U * page + 4U * slot,
                   memory.data() + page - 2U, 4U);
-    for (const auto *run : {&native, &whole, &v2}) {
+    for (const auto *run : {&native, &whole}) {
       if (run->event != EngineEvent::memory_fault ||
           control.event != EngineEvent::memory_fault)
         fail(thumb, "the chain did not end in the fault");

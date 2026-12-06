@@ -73,11 +73,6 @@ using namespace uml::emulator::tests::gadget_runtime;
  * executor without it, so each of them is a check of the host that runs it. */
 bool g_jit_executor = false;
 
-/* The backend a JIT executor made while it is set translates with, for a row
- * that runs one of the product's other executors; the product's own (v2)
- * otherwise. */
-std::optional<::uml::cpu::JitBackend> g_jit_backend;
-
 struct Function final {
 	std::uint64_t start, end;
 };
@@ -96,24 +91,11 @@ struct Function final {
 	return supported;
 }
 
-struct JitBackendScope final {
-	explicit JitBackendScope(::uml::cpu::JitBackend backend)
-	{
-		g_jit_backend = backend;
-	}
-	~JitBackendScope() { g_jit_backend.reset(); }
-	JitBackendScope(const JitBackendScope &) = delete;
-	JitBackendScope &operator=(const JitBackendScope &) = delete;
-};
-
 class Executor final {
 public:
 	Executor()
 	{
-		if (g_jit_executor && g_jit_backend)
-			jit_ = std::make_unique<arm64::JitExecutor>(
-				arm64::JitExecutorOptions{.jit_backend = *g_jit_backend});
-		else if (g_jit_executor)
+		if (g_jit_executor)
 			jit_ = std::make_unique<arm64::JitExecutor>();
 		else
 			gadgets_ = std::make_unique<gadgets::GadgetExecutor>();
@@ -5820,22 +5802,17 @@ void a_step_that_cannot_be_built_keeps_the_count_of_its_entry(
 
 	struct Shape final {
 		const char *name;
-		/* The backend the executor translates with. */
-		::uml::cpu::JitBackend backend;
 		Failing failing;
 		/* A failure of this shape reaches the step as an exception. */
 		bool throws;
 	};
 	const Shape shapes[] = {
-		{"v2, one allocation fails", ::uml::cpu::JitBackend::v2,
+		{"v2, one allocation fails",
 			Failing::one, false},
-		{"v2, every allocation from one fails", ::uml::cpu::JitBackend::v2,
+		{"v2, every allocation from one fails",
 			Failing::every, true},
-		{"legacy, one allocation fails", ::uml::cpu::JitBackend::legacy,
-			Failing::one, true},
 	};
 	for (const auto &shape : shapes) {
-		const JitBackendScope backend{shape.backend};
 		/* The control: nothing fails; the entry retires the addition and the
 		 * block at the first load takes the read fault there. */
 		aot::reset_stats();

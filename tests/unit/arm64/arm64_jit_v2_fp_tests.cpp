@@ -12,7 +12,6 @@
 #include "arm64_jit_gadget_reference.hpp"
 
 #include "cpu/arm64/floating_controls.hpp"
-#include "cpu/arm64/jit/jit_compiler.hpp"
 #include "cpu/arm64/jit/jit_semantic_memory.hpp"
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
 #include "cpu/arm64/jit/v2/v2_fp.hpp"
@@ -53,7 +52,7 @@ void cross_domain_producers_feed_their_successors()
 		const auto converted = std::bit_cast<std::uint64_t>(5.0);
 		std::memcpy(expected.data(), &converted, sizeof(converted));
 		Machine machine{next_generation++, words};
-		auto executor = make_executor(JitBackend::v2);
+		auto executor = make_executor();
 		const auto result = run(executor, machine, cpu);
 		require_v2_ran(result, words.size());
 		require(result.event == Event::system_call && result.executed == words.size());
@@ -125,7 +124,7 @@ void wrapped_vector_tables_read_aliased_inputs_before_committing()
 					((count - 1U) << 13U) | (extend ? 0x1000U : 0U) |
 					(table << 5U) | destination;
 				Machine machine{next_generation++, {instruction, svc}};
-				auto executor = make_executor(JitBackend::v2);
+				auto executor = make_executor();
 				const auto result = run(executor, machine, cpu);
 				require_v2_ran(result, 2);
 				require(result.event == Event::system_call && result.executed == 2);
@@ -152,7 +151,7 @@ void narrowing_an_aliased_vector_preserves_only_the_defined_half()
 			const auto instruction = 0x0e21'2800U | (upper ? 0x4000'0000U : 0U) |
 				(reg << 5U) | reg;
 			Machine machine{next_generation++, {instruction, svc}};
-			auto executor = make_executor(JitBackend::v2);
+			auto executor = make_executor();
 			const auto result = run(executor, machine, cpu);
 			require_v2_ran(result, 2);
 			require(result.event == Event::system_call && result.executed == 2);
@@ -189,7 +188,7 @@ void vector_lane_operations_read_the_original_aliased_vector()
 			expected[reg].bytes = std::bit_cast<decltype(cpu.vectors[reg].bytes)>(entry.expected);
 			const auto word = entry.word | (reg << 5U) | reg;
 			Machine machine{next_generation++, {word, svc}};
-			auto executor = make_executor(JitBackend::v2);
+			auto executor = make_executor();
 			const auto result = run(executor, machine, cpu);
 			require_v2_ran(result, 2);
 			require(result.event == Event::system_call && result.executed == 2);
@@ -226,10 +225,7 @@ void zero_compares_emit_the_canonical_rm()
 			for (const auto signal : {0U, 16U}) {
 				const auto canonical = 0x1e20'23e8U | type << 22 | signal;
 				const std::array words{canonical | (13U << 16)};
-				arm64::JitCompiler legacy;
-				legacy.set_translation_mode(mode);
-				const auto result = legacy.compile(code_base, words);
-				check(result.words.first(result.executable_words), canonical);
+
 				v2::UnitBuilder unit{code_base, 1};
 				v2::lower_unit(unit, words, mode);
 				require(unit.ok());
@@ -372,7 +368,7 @@ void every_class_matches_the_legacy_backend_under_each_fp_environment()
 	};
 	for (const auto fpcr : environments) {
 		const auto initial = fp_state(fpcr, 0x80U);
-		const auto runs = twice(words, initial);
+		const auto runs = compare_twice(words, initial);
 		const auto &result = runs.v2_cold;
 		require(result.event == Event::system_call);
 		require(result.executed == words.size());
@@ -421,7 +417,7 @@ void general_registers_of_the_words_follow_the_guest_map()
 	std::memcpy(&v1_low, cpu.vectors[1].bytes.data(), sizeof(v1_low));
 	std::uint64_t v1_word1 = 0;
 	std::memcpy(&v1_word1, cpu.vectors[1].bytes.data() + 4, 4);
-	const auto runs = twice(words, cpu);
+	const auto runs = compare_twice(words, cpu);
 	const auto &result = runs.v2_cold;
 	require(result.event == Event::system_call);
 	require_v2_ran_warm(runs, words.size());
@@ -457,18 +453,15 @@ void an_enabled_floating_point_trap_runs_each_word_as_a_unit_of_its_own()
 	};
 	/* Invalid operation trapped (bit 8). */
 	const auto cpu = fp_state(1U << 8);
-	const auto runs = twice(words, cpu);
+	const auto runs = compare_twice(words, cpu);
 	for (const auto *result : {&runs.v2_cold, &runs.v2_warm}) {
 		require(result->event == Event::system_call);
 		require(result->v2_counts.single_units == 3);
-		require(result->v2_counts.single_handoffs == 0);
 		require(result->v2_counts.dispatches == 3);
 		/* Nothing was compiled into the cache or run from it. */
 		require(result->v2_counts.units == 0);
 		require(result->v2_counts.guest_instructions == 0);
-		require(result->v2_counts.refused == 0);
 	}
-	require(runs.legacy_cold.v2_counts.single_units == 0);
 }
 
 [[nodiscard]] std::uint64_t bits_of(double value)
@@ -596,7 +589,7 @@ void a_trapped_or_committed_word_leaves_what_the_legacy_backend_leaves()
 		auto cpu = fp_state(item.fpcr, 0x0800'0000U);
 		item.setup(cpu);
 		const std::vector<std::uint32_t> words{item.word, svc};
-		const auto runs = twice(words, cpu);
+		const auto runs = compare_twice(words, cpu);
 		for (const auto *result : {&runs.v2_cold, &runs.v2_warm}) {
 			/* The word, and the system call behind it unless it trapped. */
 			require(result->v2_counts.single_units == (item.traps ? 1U : 2U));
@@ -637,11 +630,10 @@ void a_word_with_a_memory_access_under_a_trap_runs_as_a_unit_of_its_own()
 	auto cpu = fp_state(1U << 8);
 	cpu.registers[7] = data_base + 0x40;
 	cpu.registers[8] = data_base + 0x80;
-	const auto runs = twice(words, cpu);
+	const auto runs = compare_twice(words, cpu);
 	for (const auto *result : {&runs.v2_cold, &runs.v2_warm}) {
 		require(result->event == Event::system_call);
 		require(result->v2_counts.single_units == 5);
-		require(result->v2_counts.single_handoffs == 0);
 		require(result->v2_counts.units == 0);
 	}
 	require(runs.v2_cold.v2_counts.refills >= 1);
@@ -665,15 +657,15 @@ void a_trapped_word_ages_a_held_reservation_once()
 		words.push_back(svc);
 		auto cpu = fp_state(1U << 8);
 		cpu.registers[6] = 0x55;
-		const auto result = both(words, cpu);
-		require(result.v2.event == Event::system_call);
+		Machine machine{next_generation++, words};
+		auto executor = make_executor();
+		const auto result = run(executor, machine, cpu);
+		require(result.event == Event::system_call);
 		/* Every word of the program ran alone. */
-		require(result.v2.v2_counts.single_units >= count);
-		require(result.v2.v2_counts.single_units +
-				result.v2.v2_counts.single_handoffs ==
-			count + 3U);
-		held = held || result.v2.cpu.registers[6] == 0;
-		lost = lost || result.v2.cpu.registers[6] == 1;
+		require(result.v2_counts.single_units >= count);
+		require(result.v2_counts.single_units == count + 3U);
+		held = held || result.cpu.registers[6] == 0;
+		lost = lost || result.cpu.registers[6] == 1;
 	}
 	/* The bound lies inside the range: some pairs held, some did not. */
 	require(held && lost);
@@ -725,81 +717,14 @@ void a_unit_ends_before_a_word_it_does_not_lower()
 		svc,
 	};
 	const auto cpu = fp_state(1U << 24);
-	const auto runs = twice(words, cpu);
+	const auto runs = compare_twice(words, cpu);
 	const auto &result = runs.v2_cold;
 	require(result.event == Event::illegal_instruction);
 	require(result.cpu.pc == code_base + 4U);
 	require(result.executed == 1U);
 	require(result.v2_counts.guest_instructions == 2);
 	require(result.v2_counts.units == 2);
-	require(result.v2_counts.zero_length == 0 && result.v2_counts.refused == 0);
 }
-
-/* The decision of v2 is the legacy backend's: over words made by changing a
- * few bits of the words of every class, and over words of the class at
- * random, on each profile, v2 lowers a word only when the legacy backend
- * translates it, and the legacy backend translates no word that v2 refuses. */
-void the_lowering_decision_is_the_legacy_backends_over_the_class()
-{
-	std::uint64_t seed = 0x2545'f491'4f6c'dd1dULL;
-	const auto next = [&seed] {
-		seed ^= seed << 13;
-		seed ^= seed >> 7;
-		seed ^= seed << 17;
-		return seed;
-	};
-	std::size_t lowered = 0;
-	std::size_t refused = 0;
-	const auto check = [&](std::uint32_t word) {
-		const auto form = v2::decode_fp(word, uml::cpu::host_capabilities());
-		require(v2::lowers(word) == form.has_value());
-		const auto legacy = legacy_translation(word);
-		if (form) {
-			if (!legacy.translated)
-				std::fprintf(stderr, "v2 lowers %08x, legacy does not\n", word);
-			require(legacy.translated);
-			++lowered;
-		} else {
-			if (legacy.translated)
-				std::fprintf(stderr, "legacy lowers %08x, v2 does not\n", word);
-			require(!legacy.translated);
-			++refused;
-		}
-	};
-	const auto &base = every_class();
-	for (const auto &profile : capability_profiles()) {
-		const uml::cpu::HostCapabilitiesScope scope{profile};
-		for (std::size_t round = 0; round < 40; ++round) {
-			for (const auto word : base) {
-				if (word == svc)
-					continue;
-				auto changed = word;
-				const unsigned flips = 1U + static_cast<unsigned>(next() % 5U);
-				for (unsigned flip = 0; flip < flips; ++flip) {
-					unsigned bit = 10U + static_cast<unsigned>(next() % 22U);
-					if (bit >= 25U && bit <= 27U)
-						bit = 28U;
-					changed ^= 1U << bit;
-				}
-				check(changed);
-			}
-		}
-		for (std::size_t count = 0; count < 10'000; ++count)
-			check(static_cast<std::uint32_t>(next()) | 0x0e00'0000U);
-	}
-	/* The words themselves, on the host's own profile. */
-	{
-		const uml::cpu::HostCapabilitiesScope scope{
-			uml::platform::apple::probed_host_capabilities()};
-		for (const auto word : base)
-			if (word != svc) {
-				require(v2::lowers(word));
-				require(legacy_translation(word).translated);
-			}
-	}
-	require(lowered != 0 && refused != 0);
-}
-
 
 /* The load and store words of the SIMD&FP registers and, beside them, a few
  * of the integer and prefetch forms. */
@@ -902,7 +827,7 @@ void every_simd_and_fp_access_form_matches_the_legacy_backend()
 	cpu.registers[5] = 64;
 	cpu.registers[18] = 16;
 	cpu.registers[24] = data_base + 0x600;
-	const auto runs = twice(words, cpu, false);
+	const auto runs = compare_twice(words, cpu, false);
 	const auto &result = runs.v2_cold;
 	require(result.event == Event::system_call);
 	require(result.executed == words.size());
@@ -931,7 +856,7 @@ void simd_accesses_across_a_page_end_are_the_legacy_backends()
 	cpu.registers[7] = data_base + page - 16;
 	cpu.registers[8] = data_base + page - 32;
 	cpu.registers[9] = data_base + page - 1;
-	const auto runs = twice(words, cpu, false);
+	const auto runs = compare_twice(words, cpu, false);
 	const auto &result = runs.v2_cold;
 	require(result.event == Event::system_call);
 	require(result.executed == words.size());
@@ -964,7 +889,7 @@ void a_misaligned_sp_is_the_alignment_fault_for_every_simd_form()
 	      0x0d40'93e1U /* ld1 {v1.s}[1], [sp] */}) {
 		auto cpu = fp_state(0);
 		cpu.sp = data_base + 0x808;
-		const auto result = both({word, svc}, cpu);
+		const auto result = compare_case({word, svc}, cpu);
 		require(result.v2.event == Event::memory_fault);
 		require(result.v2.executed == 0);
 		require(result.v2.fault_alignment);
@@ -999,7 +924,7 @@ void a_simd_access_to_an_unmapped_page_faults_at_its_word()
 			access.word,
 			svc,
 		};
-		const auto result = both(words, cpu);
+		const auto result = compare_case(words, cpu);
 		require(result.v2.event == Event::memory_fault);
 		require(result.v2.executed == 1);
 		require(result.v2.cpu.pc == code_base + 4);
@@ -1028,99 +953,16 @@ void a_unit_with_simd_stores_is_tracked_while_a_reservation_is_held()
 	cpu.registers[7] = data_base + 0x280;
 	arm64::CpuState holder{};
 	require(arm64::begin_jit_reservation(holder));
-	const auto tracked = both(words, cpu);
+	const auto tracked = compare_case(words, cpu);
 	arm64::end_jit_reservation(holder);
 	require(tracked.v2.event == Event::system_call);
-	require(tracked.v2.v2_counts.units == 2 && tracked.v2.v2_counts.tracked_units == 1 &&
-		tracked.v2.v2_counts.tracked == 0 &&
-		tracked.v2.v2_counts.tracked_single == 0 &&
-		tracked.v2.v2_counts.dispatches == 1);
-	const auto direct = both(words, cpu);
+	require(tracked.v2.v2_counts.units == 2 && tracked.v2.v2_counts.tracked_units == 1 &&tracked.v2.v2_counts.dispatches == 1);
+	const auto direct = compare_case(words, cpu);
 	require(direct.v2.v2_counts.tracked_units == 0 &&
 		direct.v2.v2_counts.dispatches == 1);
 	require(direct.v2.data == tracked.v2.data);
 	Machine fresh{next_generation++, words};
 	require(direct.v2.data != fresh.data());
-}
-
-
-/* The load and store words whose lowering is the ordinary scalar, pair,
- * literal and structure forms, prefetches excepted: they are hints, which v2
- * lowers as the legacy backend does (the hint rows). */
-[[nodiscard]] bool ordinary_access_word(std::uint32_t word)
-{
-	const bool vector = (word & 0x0400'0000U) != 0U;
-	if ((word & 0x3a00'0000U) == 0x2800'0000U)
-		return true;
-	if ((word & 0x3b00'0000U) == 0x1800'0000U)
-		return vector || (word >> 30) != 3U;
-	/* The cells of bit 21 other than the register offset hold the atomics
-	 * and the ordered forms. */
-	if ((word & 0x3b00'0000U) == 0x3800'0000U &&
-	    (word & 0x0020'0000U) != 0U && ((word >> 10) & 3U) != 2U)
-		return false;
-	if ((word & 0x3b00'0000U) == 0x3800'0000U ||
-	    (word & 0x3b00'0000U) == 0x3900'0000U)
-		return vector || ((word >> 30) != 3U || ((word >> 22) & 3U) != 2U);
-	return vector && ((word & 0xbf20'0000U) == 0x0c00'0000U ||
-			  (word & 0xbf80'0000U) == 0x0d00'0000U ||
-			  (word & 0xbf80'0000U) == 0x0d80'0000U);
-}
-
-/* v2 lowers an access only when the legacy backend translates it, and lowers
- * every ordinary one the legacy backend translates, over changed and random
- * words of the load and store classes on each profile. */
-void the_access_lowering_decision_is_the_legacy_backends_over_the_class()
-{
-	std::uint64_t seed = 0x9e37'79b9'7f4a'7c15ULL;
-	const auto next = [&seed] {
-		seed ^= seed << 13;
-		seed ^= seed >> 7;
-		seed ^= seed << 17;
-		return seed;
-	};
-	std::size_t lowered = 0;
-	std::size_t ordinary = 0;
-	const auto check = [&](std::uint32_t word) {
-		const bool v2_lowers = v2::lowers(word);
-		const auto legacy = legacy_translation(word);
-		/* A word that ends a block (a FEAT_MOPS prologue or epilogue) is
-		 * translated alone. */
-		const bool translated = legacy.translated || legacy_translates_alone(word);
-		if (v2_lowers && !translated)
-			std::fprintf(stderr, "v2 lowers %08x, legacy does not\n", word);
-		require(!v2_lowers || translated);
-		if (ordinary_access_word(word)) {
-			if (v2_lowers != legacy.translated)
-				std::fprintf(stderr, "decisions differ at %08x\n", word);
-			require(v2_lowers == legacy.translated);
-			++ordinary;
-		}
-		lowered += v2_lowers;
-	};
-	std::vector<std::uint32_t> base;
-	for (const auto word : every_access_form_list())
-		base.push_back(word);
-	for (const auto &profile : capability_profiles()) {
-		const uml::cpu::HostCapabilitiesScope scope{profile};
-		for (std::size_t round = 0; round < 40; ++round) {
-			for (const auto word : base) {
-				auto changed = word;
-				const unsigned flips = 1U + static_cast<unsigned>(next() % 4U);
-				for (unsigned flip = 0; flip < flips; ++flip) {
-					unsigned bit = 10U + static_cast<unsigned>(next() % 22U);
-					if (bit == 27U || bit == 25U)
-						bit = 28U;
-					changed ^= 1U << bit;
-				}
-				check(changed);
-			}
-		}
-		for (std::size_t count = 0; count < 10'000; ++count)
-			check((static_cast<std::uint32_t>(next()) | 0x0800'0000U) &
-			      ~0x0200'0000U);
-	}
-	require(lowered != 0 && ordinary != 0);
 }
 
 
@@ -1354,7 +1196,7 @@ std::size_t require_words_match_the_gadget_engine(
 				}
 				auto gadget_cpu = initial;
 				const auto gadgets = run_gadgets(gadget_machine, gadget_cpu);
-				auto executor = make_executor(JitBackend::v2);
+				auto executor = make_executor();
 				auto v2_cpu = initial;
 				const auto v2 = run(executor, v2_machine, v2_cpu, 1U << 14);
 				++runs;
@@ -1473,7 +1315,7 @@ std::size_t require_words_match_the_gadget_engine_cold(
 			}
 			auto gadget_cpu = initial;
 			const auto gadgets = run_gadgets(gadget_machine, gadget_cpu);
-			auto executor = make_executor(JitBackend::v2);
+			auto executor = make_executor();
 			auto v2_cpu = initial;
 			Result v2;
 			for (std::size_t index = 0; index < words.size(); ++index) {
@@ -1813,7 +1655,7 @@ constexpr std::uint64_t no_unit = ~std::uint64_t{0};
 class Driver final {
 public:
 	explicit Driver(std::size_t arena = 0)
-		: executor_{make_executor(JitBackend::v2, arena)}
+		: executor_{make_executor(arena)}
 	{
 	}
 
@@ -2207,8 +2049,6 @@ int main(int argc, char **argv)
 	ROW(a_misaligned_sp_is_the_alignment_fault_for_every_simd_form);
 	ROW(a_simd_access_to_an_unmapped_page_faults_at_its_word);
 	ROW(a_unit_with_simd_stores_is_tracked_while_a_reservation_is_held);
-	ROW(the_lowering_decision_is_the_legacy_backends_over_the_class);
-	ROW(the_access_lowering_decision_is_the_legacy_backends_over_the_class);
 	ROW(streaming_bitmask_immediates_reject_every_reserved_field);
 	ROW(cross_domain_producers_feed_their_successors);
 	ROW(wrapped_vector_tables_read_aliased_inputs_before_committing);

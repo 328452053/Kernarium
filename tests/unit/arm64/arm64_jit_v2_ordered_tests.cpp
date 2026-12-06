@@ -176,7 +176,7 @@ void every_ordered_and_atomic_form_matches_the_legacy_backend()
 	auto words = every_form_list();
 	words.push_back(svc);
 	const auto cpu = ordered_state();
-	const auto runs = twice(words, cpu, false);
+	const auto runs = compare_twice(words, cpu, false);
 	const auto &result = runs.v2_cold;
 	require(result.event == Event::system_call);
 	require(result.executed == words.size());
@@ -237,7 +237,7 @@ void require_alignment_faults(const std::vector<Misaligned> &rows)
 			const auto words = program_of(row, before);
 			const std::size_t prefix = words.size() - 2U;
 			const auto cpu = state_of(row);
-			const auto runs = twice(words, cpu);
+			const auto runs = compare_twice(words, cpu);
 			const auto &result = runs.v2_cold;
 			if (result.event != Event::memory_fault)
 				std::fprintf(stderr, "no fault: word %08x base %llx\n",
@@ -360,7 +360,13 @@ void a_misaligned_sp_is_the_alignment_fault_for_the_ordered_forms()
 			auto cpu = ordered_state();
 			cpu.sp = (tbi ? tag : 0) | (data_base + 0x808);
 			cpu.tbi_enabled = tbi;
-			const auto runs = twice({word, svc}, cpu);
+			Machine machine{next_generation++, {word, svc}};
+			auto executor = make_executor();
+			auto cold = cpu;
+			auto warm = cpu;
+			const GadgetComparedRuns runs{
+				run(executor, machine, cold), run(executor, machine, warm)};
+			require_same(runs.v2_cold, runs.v2_warm);
 			const auto &result = runs.v2_cold;
 			require(result.event == Event::memory_fault);
 			require(result.executed == 0);
@@ -394,7 +400,7 @@ void a_misaligned_atomic_runs_the_legacy_helper_after_the_unit()
 			const auto words = program_of(row, before, true);
 			const std::size_t retired_before = words.size() - 3U;
 			const auto cpu = state_of(row);
-			const auto runs = twice(words, cpu);
+			const auto runs = compare_twice(words, cpu);
 			const auto &result = runs.v2_cold;
 			require(result.event == Event::memory_fault);
 			require(result.executed == retired_before);
@@ -434,7 +440,7 @@ void an_ordered_or_atomic_access_to_an_unmapped_page_faults_at_its_word()
 		};
 		auto cpu = ordered_state();
 		cpu.registers[1] = row.base;
-		const auto runs = twice(words, cpu);
+		const auto runs = compare_twice(words, cpu);
 		const auto &result = runs.v2_cold;
 		require(result.event == Event::memory_fault);
 		require(result.executed == 1);
@@ -465,16 +471,14 @@ void a_unit_with_ordered_and_atomic_stores_is_tracked_while_a_reservation_is_hel
 	cpu.registers[25] = data_base + 0x600;
 	arm64::CpuState holder{};
 	require(arm64::begin_jit_reservation(holder));
-	const auto tracked = both(words, cpu);
+	const auto tracked = compare_case(words, cpu);
 	arm64::end_jit_reservation(holder);
 	require(tracked.v2.event == Event::system_call);
 	require(tracked.v2.executed == words.size());
 	require(tracked.v2.v2_counts.units == 2);
 	require(tracked.v2.v2_counts.tracked_units == 1);
-	require(tracked.v2.v2_counts.tracked == 0);
-	require(tracked.v2.v2_counts.tracked_single == 0);
 	require(tracked.v2.v2_counts.dispatches == 1);
-	const auto direct = both(words, cpu);
+	const auto direct = compare_case(words, cpu);
 	require(direct.v2.v2_counts.tracked_units == 0);
 	require(direct.v2.v2_counts.dispatches == 1);
 	require(direct.v2.data == tracked.v2.data);
@@ -505,97 +509,25 @@ void an_ordered_or_atomic_store_to_the_reserved_address_is_the_legacy_backends()
 			0xc805'7c24,  // stxr w5, x4, [x1]
 			svc,
 		};
-		const auto cpu = ordered_state();
-		const auto runs = twice(words, cpu, false);
-		const auto &result = runs.v2_cold;
+		Machine machine{next_generation++, words};
+		auto executor = make_executor();
+		auto cpu = ordered_state();
+		const auto result = run(executor, machine, cpu);
+		/* The second STXR has only seen an intervening load. */
+		require(cpu.registers[5] == 0);
+		std::uint64_t stored{};
+		std::memcpy(&stored, result.data.data() + (cpu.registers[1] - data_base),
+			    sizeof(stored));
+		require(stored == cpu.registers[4]);
 		require(result.event == Event::system_call);
 		require(result.executed == words.size());
 		/* The words behind each branch: the store's unit ran as v2's, with
 		 * the reservation held. */
 		require(result.v2_counts.guest_instructions >= 3);
-		require(result.v2_counts.refused == 0);
 		require(result.v2_counts.tracked_units >= 1);
 	}
 }
 
-/* The lowering decision is the legacy backend's: over words made by changing a
- * few bits of the words of the class, and over words at random in it, on each
- * profile, v2 lowers LDAR, STLR, LDAPR, LDAPUR, STLUR, the LSE atomics and CAS
- * when the legacy backend translates them, and no other word of the class. */
-[[nodiscard]] bool ordered_or_atomic_word(std::uint32_t word)
-{
-	if ((word & 0x0400'0000U) != 0U)
-		return false;
-	return (word & 0x3fff'fc00U) == 0x08df'fc00U ||
-	       (word & 0x3fff'fc00U) == 0x089f'fc00U ||
-	       (word & 0x3fff'fc00U) == 0x38bf'c000U ||
-	       (word & 0x3f20'0c00U) == 0x1900'0000U ||
-	       (word & 0x3f20'0c00U) == 0x3820'0000U ||
-	       (word & 0x3fa0'0000U) == 0x08a0'0000U;
-}
-
-void the_ordered_lowering_decision_is_the_legacy_backends()
-{
-	std::uint64_t seed = 0x1357'9bdf'2468'ace0ULL;
-	const auto next = [&seed] {
-		seed ^= seed << 13;
-		seed ^= seed >> 7;
-		seed ^= seed << 17;
-		return seed;
-	};
-	std::size_t lowered = 0;
-	std::size_t of_the_class = 0;
-	std::size_t refused_in_the_class = 0;
-	const auto check = [&](std::uint32_t word) {
-		const bool v2_lowers = v2::lowers(word);
-		const auto legacy = legacy_translation(word);
-		/* A word that ends a block (a FEAT_MOPS prologue or epilogue) is
-		 * translated alone. */
-		const bool translated = legacy.translated || legacy_translates_alone(word);
-		if (v2_lowers && !translated)
-			std::fprintf(stderr, "v2 lowers %08x, legacy does not\n", word);
-		require(!v2_lowers || translated);
-		/* The forms of the class that the legacy backend translates are
-		 * v2's; a word outside it is lowered by some other class's rule or
-		 * not at all. */
-		if (ordered_or_atomic_word(word)) {
-			if (v2_lowers != legacy.translated)
-				std::fprintf(stderr, "decisions differ at %08x\n", word);
-			require(v2_lowers == legacy.translated);
-			++of_the_class;
-			refused_in_the_class += !v2_lowers;
-		}
-		lowered += v2_lowers;
-	};
-	const auto &forms = every_form_list();
-	std::vector<std::uint32_t> base{forms.begin(), forms.end()};
-	/* The neighbours the class excludes: the exclusive and limited-ordering
-	 * forms, the pair, the SIMD&FP and the unprivileged. */
-	for (const std::uint32_t word :
-	     {0xc85f'7c20U, 0xc805'7c24U, 0xc8df'7c20U, 0x4822'7c24U, 0xc87f'8820U,
-	      0xf840'0820U, 0x3dc0'0020U, 0xd960'c020U})
-		base.push_back(word);
-	for (const auto &profile : capability_profiles()) {
-		const uml::cpu::HostCapabilitiesScope scope{profile};
-		for (std::size_t round = 0; round < 60; ++round) {
-			for (const auto word : base) {
-				auto changed = word;
-				const unsigned flips = 1U + static_cast<unsigned>(next() % 4U);
-				for (unsigned flip = 0; flip < flips; ++flip) {
-					unsigned bit = 10U + static_cast<unsigned>(next() % 22U);
-					if (bit == 25U || bit == 27U)
-						bit = 28U;
-					changed ^= 1U << bit;
-				}
-				check(changed);
-			}
-		}
-		for (std::size_t count = 0; count < 10'000; ++count)
-			check((static_cast<std::uint32_t>(next()) | 0x0800'0000U) &
-			      ~0x0600'0000U);
-	}
-	require(lowered != 0 && of_the_class != 0 && refused_in_the_class != 0);
-}
 
 } // namespace
 
@@ -617,7 +549,6 @@ int main(int argc, char **argv)
 	ROW(an_ordered_or_atomic_access_to_an_unmapped_page_faults_at_its_word);
 	ROW(a_unit_with_ordered_and_atomic_stores_is_tracked_while_a_reservation_is_held);
 	ROW(an_ordered_or_atomic_store_to_the_reserved_address_is_the_legacy_backends);
-	ROW(the_ordered_lowering_decision_is_the_legacy_backends);
 	if (rows_run == 0) {
 		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);
 		return 1;

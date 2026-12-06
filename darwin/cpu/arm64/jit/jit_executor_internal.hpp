@@ -125,17 +125,6 @@ private:
     bool native_fp{};
   };
 
-  /* The block's tracked variant, built from its code in memory when first
-   * needed. Null when that code is not what the block was translated from
-   * (see holds_saved_words), or the variant cannot be stored. */
-  [[nodiscard]] JitFunction
-  tracked_store_function(CompiledBlock &block, StaticGuestMemory &memory);
-  /* The same for a v2 unit, which is a superblock: the legacy backend's
-   * variant of it is the block that ends at the superblock's first branch,
-   * which the dispatch that runs it retires before it goes on from the
-   * dispatcher. */
-  [[nodiscard]] JitFunction
-  tracked_store_function_v2(CompiledBlock &block, StaticGuestMemory &memory);
   /* Whether `fetched`, the block's guest bytes read again, are the saved
    * words its validation holds. A block that kept no words (the arena was
    * full) has nothing to compare with, so no variant built from memory can
@@ -191,12 +180,6 @@ private:
     tlb_.fault_address = fault.address;
     tlb_.fault_access = ::uml::memory::translated_access(fault.access);
   }
-  /* Builds the translation in the single-instruction arena, replacing the
-   * previous one. Empty when the instruction cannot be lowered or stored.
-   */
-  [[nodiscard]] std::optional<SingleInstructionTranslation>
-  translate_single_instruction(std::uint64_t pc, std::uint32_t instruction,
-                               bool track_direct_stores, std::uint8_t mode);
   /* The translation of one instruction, built by a compiler for it, stored
    * in the single-instruction arena. Empty when it is not exactly one
    * instruction with a usable link state, or does not fit. */
@@ -231,16 +214,6 @@ private:
     return invoke_single_instruction(*tracked, cpu, true, false, executed,
                                      deferred_exclusive);
   }
-  /*
-   * Runs one guest instruction when its block cannot run natively: the block
-   * translation failed, did not fit the arena, or its tracked variant could
-   * not be built. The instruction runs as its own native translation under
-   * the ordinary store-publication protocol. Failing to translate a single
-   * instruction is an internal error and reports Event::fatal.
-   */
-  [[nodiscard]] Event run_single_instruction(CpuState &cpu,
-                                             std::uint32_t instruction,
-                                             std::size_t &executed);
   /* Runs the exclusive instruction that generated code recorded in
    * JitChainState after its direct-store publication has ended. */
   [[nodiscard]] Event run_deferred_exclusive_instruction(
@@ -447,9 +420,6 @@ private:
                                                    std::size_t &executed);
   [[nodiscard]] Event enter_v2_single(CpuState &cpu, CompiledBlock &block,
                                       bool transaction, std::size_t &executed);
-  [[nodiscard]] Event enter_v2_tracked(CpuState &cpu, CompiledBlock &block,
-                                       JitFunction tracked,
-                                       std::size_t &executed);
   /* The unit that a dispatch runs, in place of the unit at `block_key`, while
    * a reservation is held and the unit has a store: the same words lowered
    * with its stores recorded and with no link, cached under the key with the
@@ -562,29 +532,21 @@ private:
   [[nodiscard]] Event run_block_body(CpuState &cpu, StaticGuestMemory &memory,
                                      unsigned long generation,
                                      std::size_t &executed);
-  /* Finds or compiles the block at the PC `block_key` names and runs it:
-   * the part of a run that follows the cold-path checks. `pending_source` is
-   * the indirect site whose miss this block trains, if any. With
-   * `one_block` the chain it starts returns to the caller at the end of the
-   * block, whatever the block links to. */
+  /* Finds or compiles the unit at the PC and runs it. With `one_block`
+   * execution returns at the end of that unit, regardless of its links. */
   [[nodiscard]] Event run_translated_block(
       CpuState &cpu, StaticGuestMemory &memory, unsigned long generation,
       std::uint64_t code_changes, std::uint64_t block_key,
-      std::optional<std::uint64_t> pending_source, const ThreadCells &cells,
-      bool one_block, std::size_t &executed) {
+      const ThreadCells &cells, bool one_block, std::size_t &executed) {
 #if UML_JIT_MEASUREMENT
     const auto event =
 #else
     return
 #endif
-        v2_ ? run_v2_translated_block(
-                  cpu, memory, generation, code_changes, block_key,
-                  cells, one_block, executed)
-            : run_legacy_translated_block(
-                  cpu, memory, generation, code_changes, block_key,
-                  pending_source, cells, one_block, executed);
+        run_v2_translated_block(cpu, memory, generation, code_changes,
+                                block_key, cells, one_block, executed);
 #if UML_JIT_MEASUREMENT
-    (v2_ ? measurement_.retired_v2 : measurement_.retired_legacy) += executed;
+    measurement_.retired_v2 += executed;
     return event;
 #endif
   }
@@ -592,11 +554,6 @@ private:
       CpuState &cpu, StaticGuestMemory &memory, unsigned long generation,
       std::uint64_t code_changes, std::uint64_t block_key,
       const ThreadCells &cells, bool one_block, std::size_t &executed);
-  [[nodiscard, gnu::noinline]] Event run_legacy_translated_block(
-      CpuState &cpu, StaticGuestMemory &memory, unsigned long generation,
-      std::uint64_t code_changes, std::uint64_t block_key,
-      std::optional<std::uint64_t> pending_source, const ThreadCells &cells,
-      bool one_block, std::size_t &executed);
   /* The ahead-of-time component's state of this executor, made by the first
    * run that enters it (the member is there in every build, so that the
    * layout does not depend on the option). */
@@ -621,7 +578,6 @@ private:
 #endif
   bool aot_selected_{};
   /* The options selected the second A64 backend (cpu/arm64/jit/v2). */
-  bool v2_{};
   CpuState *current_cpu_{};
   std::uint32_t floating_point_syndrome_{};
 #if UML_JIT_RUNTIME_DIAGNOSTICS

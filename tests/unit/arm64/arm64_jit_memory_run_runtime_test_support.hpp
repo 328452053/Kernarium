@@ -84,8 +84,7 @@ struct Run final {
   return {event, executed};
 }
 
-inline void remapped_page_uses_new_backing(const ScalarBase &scalar,
-                                          uml::cpu::JitBackend backend) {
+inline void remapped_page_uses_new_backing(const ScalarBase &scalar) {
   const auto generation = scalar.remap_generation;
   const auto base = scalar.remap_base;
   const auto [first, second] = scalar.remap_transfers;
@@ -104,7 +103,7 @@ inline void remapped_page_uses_new_backing(const ScalarBase &scalar,
   replacement.put64(8, new_second);
   engine::JitMapping mapping{generation, base, original, 2};
   uml::cpu::arm64::JitExecutor executor{
-      uml::cpu::EngineConfiguration{.jit_backend = backend}};
+      uml::cpu::EngineConfiguration{}};
   uml::memory::StaticGuestMemory memory;
   arm64::CpuState cpu{};
   cpu.pc = base;
@@ -137,7 +136,6 @@ enum class ReservationTarget : unsigned {
 inline void tracked_store_reservation_case(const ScalarBase &scalar,
                                            unsigned size_shift,
                                            ReservationTarget target,
-                                           uml::cpu::JitBackend backend,
                                            bool warm_writer) {
   const auto case_index =
       size_shift * 3U + static_cast<unsigned>(target);
@@ -176,7 +174,7 @@ inline void tracked_store_reservation_case(const ScalarBase &scalar,
   backing.put64(page_size + nonoverlap_offset, 0);
   engine::JitMapping mapping{generation, base, backing, 2};
 
-  const uml::cpu::EngineConfiguration configuration{.jit_backend = backend};
+  const uml::cpu::EngineConfiguration configuration{};
   uml::cpu::arm64::JitExecutor first{configuration};
   uml::cpu::arm64::JitExecutor second{configuration};
   uml::memory::StaticGuestMemory shared_memory;
@@ -237,16 +235,14 @@ inline void tracked_store_reservation_case(const ScalarBase &scalar,
   first.end_execution();
 }
 
-inline void tracked_store_runs_track_every_range(const ScalarBase &scalar,
-                                                uml::cpu::JitBackend backend) {
+inline void tracked_store_runs_track_every_range(const ScalarBase &scalar) {
   for (unsigned size_shift = 0; size_shift < 4U; ++size_shift) {
     for (const auto target : {ReservationTarget::first,
                               ReservationTarget::second,
                               ReservationTarget::nonoverlap}) {
-      tracked_store_reservation_case(scalar, size_shift, target, backend,
+      tracked_store_reservation_case(scalar, size_shift, target,
                                      false);
-      if (backend == uml::cpu::JitBackend::v2)
-        tracked_store_reservation_case(scalar, size_shift, target, backend,
+      tracked_store_reservation_case(scalar, size_shift, target,
                                        true);
     }
   }
@@ -263,11 +259,8 @@ inline void finish(const engine::EngineHarness &harness,
   engine::require(counts.jit_skipped_host_feature == 0);
   engine::require(counts.jit_unavailable == 0);
   harness.print_summary(suite);
-  for (const auto backend : {uml::cpu::JitBackend::legacy,
-                             uml::cpu::JitBackend::v2}) {
-    remapped_page_uses_new_backing(scalar, backend);
-    tracked_store_runs_track_every_range(scalar, backend);
-  }
+  remapped_page_uses_new_backing(scalar);
+  tracked_store_runs_track_every_range(scalar);
 }
 
 } // namespace arm64_jit_memory_run_runtime_test

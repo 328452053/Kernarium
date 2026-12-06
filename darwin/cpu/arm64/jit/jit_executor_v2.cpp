@@ -6,7 +6,6 @@
 // saved words, replaced and cleared with the cache) but has no link record:
 // the units are linked to each other by v2's own table (v2/v2_links.hpp).
 
-#include "jit_compiler.hpp"
 #include "jit_exclusive_run.hpp"
 #include "jit_executor_internal.hpp"
 #include "jit_semantic_memory.hpp"
@@ -912,49 +911,6 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
   return event;
 }
 
-[[nodiscard]] Event JitExecutor::Implementation::enter_v2_tracked(
-    CpuState &cpu, CompiledBlock &block, JitFunction tracked,
-    std::size_t &executed) {
-#if UML_JIT_RUNTIME_DIAGNOSTICS
-  count_dispatch();
-  ++cache_validation_diagnostics_.v2_handoffs_tracked;
-#endif
-#if UML_JIT_MEASUREMENT
-  ++measurement_.a64_mode[cpu.svcr & svcr_mask].legacy;
-#endif
-  /* The legacy variant of the unit's words, with no link record, as the
-   * legacy backend runs it with a reservation held. */
-  tracked_store_ranges_.fill({});
-  /* The legacy variant reads CpuState's vectors, so the image is current and
-   * the environment live as for a legacy block. */
-  if (block.accesses_fp_state) {
-    cpu.access_fp_state();
-    if (block.native_fp)
-      activate_native_fp_environment(cpu);
-  }
-  JitChainState chain{
-      .stores = tracked_store_ranges_.data(),
-      .indirect_targets = indirect_targets_.get(),
-      .indirect_target_tag = link_epoch_,
-  };
-  chain.link_selector = unlinked_chain_selector;
-  const auto result = tracked(&cpu, &tlb_, &chain);
-  debug_check_host_streaming_state(host_capabilities_);
-  jit::semantic::invalidate_store_ranges(
-      cpu, std::span<const JitStoreRange>{tracked_store_ranges_}.first(
-               block.instruction_count));
-  const auto [event, current_executed] = unpack_jit_result(result);
-  executed = maximum_chain_instructions -
-                 static_cast<std::size_t>(chain.remaining_instructions) +
-             current_executed;
-  if (event == Event::memory_fault)
-    tlb_.discard(tlb_.fault_address);
-  v2_context_->deferred_exclusive = chain.deferred_exclusive_instruction;
-  if (v2_context_->deferred_exclusive == 0U)
-    reconcile_reservation(cpu, executed);
-  return event;
-}
-
 [[nodiscard]] JitExecutor::Implementation::V2Placement
 JitExecutor::Implementation::v2_tracked_unit(
     CpuState &cpu, StaticGuestMemory &memory, unsigned long generation,
@@ -974,7 +930,7 @@ JitExecutor::Implementation::v2_tracked_unit(
     /* The words the plain unit was compiled from, read again: the unit is
      * the tracked lowering of the superblock at this PC. */
     std::array<std::uint32_t, maximum_block_instructions> instructions{};
-    const auto count = fetch_block_words<true>(
+    const auto count = fetch_superblock_words(
         cpu.pc, instructions,
         [&](std::uint64_t address, std::uint32_t &word) {
           std::array<std::byte, sizeof(std::uint32_t)> encoded{};
@@ -1015,70 +971,6 @@ JitExecutor::Implementation::v2_tracked_unit(
                                  index, links.patches.context(index).epoch);
   }
   return {unit};
-}
-
-[[nodiscard]] JitFunction JitExecutor::Implementation::tracked_store_function_v2(
-    CompiledBlock &block, StaticGuestMemory &memory) {
-  if (block.tracked_function != nullptr)
-    return block.tracked_function;
-  if (block.saved_guest_words == nullptr)
-    return nullptr;
-
-  std::array<std::uint32_t, maximum_block_instructions> instructions{};
-  for (std::size_t index = 0; index < block.instruction_count; ++index) {
-    if (!memory.fetch(
-            translation_key_pc(block.key) + index * sizeof(std::uint32_t),
-            std::as_writable_bytes(std::span{&instructions[index], 1})))
-      return nullptr;
-  }
-  if (!holds_saved_words(block, std::as_bytes(std::span{instructions}.first(
-                                    block.instruction_count))))
-    return nullptr;
-  compile_arena_.reset();
-  JitCompiler compiler{nullptr, nullptr, true, nullptr, &compile_arena_};
-  compiler.set_translation_mode(translation_key_mode(block.key));
-  const auto compiled = compiler.compile(
-      translation_key_pc(block.key),
-      std::span{instructions}.first(block.instruction_count));
-  /* The variant is a prefix of the unit, whose stores are the unit's own up
-   * to the prefix's end. */
-  const auto prefix = compiled.guest_instructions;
-  const auto prefix_mask = prefix >= 64U ? ~std::uint64_t{0}
-                                         : (std::uint64_t{1} << prefix) - 1U;
-  /* The rule: a variant that ends before the unit does so at a conditional
-   * branch, where the legacy block stops and the unit goes on, or at the
-   * unit's last word when that is an exclusive the dispatcher runs (a
-   * store-exclusive or CASP after the unit's stores), or it is not used.
-   * Otherwise it stopped at a word the legacy block hands to a helper (a
-   * load-exclusive) or at its own register limit, and its store mask says
-   * nothing of the stores after it: the helper of such a block runs inside
-   * the publication that the unit's own stores open, where it can wait for
-   * another vCPU's turn that waits for this publication. The dispatch then
-   * runs one instruction, outside any publication. The exclusive that ends a
-   * unit is the next dispatch's one-word unit, run outside the publication
-   * as a deferred word is. */
-  const bool ends_before_the_exclusive =
-      prefix + 1U == block.instruction_count &&
-      v2::is_deferred_exclusive(instructions[prefix]);
-  if (compiled.words.empty() || prefix == 0U ||
-      prefix > block.instruction_count ||
-      (prefix < block.instruction_count &&
-       !v2::is_conditional_branch(instructions[prefix - 1U]) &&
-       !ends_before_the_exclusive) ||
-      !valid_link_state_metadata(compiled.accesses_fp_state,
-                                 compiled.native_fp) ||
-      compiled.direct_memory_write_mask !=
-          (block.direct_memory_write_mask & prefix_mask))
-    return nullptr;
-  auto *code = tracked_store_arena_.store(compiled.words);
-  if (code == nullptr) {
-    clear_tracked_store_cache();
-    code = tracked_store_arena_.store(compiled.words);
-    if (code == nullptr)
-      return nullptr;
-  }
-  block.tracked_function = sign_jit_function<JitFunction>(code);
-  return block.tracked_function;
 }
 
 [[nodiscard]] Event JitExecutor::Implementation::run_v2_deferred_exclusive(

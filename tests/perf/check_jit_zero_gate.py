@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Check an arm64 JIT workload measurement for v2 execution and referrals."""
+"""Check an arm64 JIT workload measurement for A64 execution and insertion refusals."""
 
 import argparse
 from pathlib import Path
@@ -23,7 +23,7 @@ def main() -> int:
     if len(reports) != 1:
         print(f"FAIL zero gate: expected one {tag} measurement, got {len(reports)}")
         return 1
-    fields = ("entries", "legacy", "insert_refused", "steps", "traps")
+    fields = ("entries", "insert_refused", "steps", "traps")
     try:
         tokens = dict(field.split("=", 1) for field in reports[0])
         modes = [{field: int(tokens[f"mode{mode}_{field}"]) for field in fields}
@@ -34,7 +34,7 @@ def main() -> int:
     for i, counts in enumerate(modes):
         print(f"SM={i & 1} ZA={i >> 1} " +
               " ".join(f"{field}={counts[field]}" for field in fields))
-    valid = (all(min(counts.values()) >= 0 and counts["legacy"] == 0 and
+    valid = (all(min(counts.values()) >= 0 and
                  counts["insert_refused"] == 0 for counts in modes) and
              all(modes[i]["entries"] > 0 and modes[i][args.path] > 0
                  for i in args.mode))

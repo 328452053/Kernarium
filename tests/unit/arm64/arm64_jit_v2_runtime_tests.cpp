@@ -9,7 +9,6 @@
 #include "jit_test_support.hpp"
 #include "cpu/arm64/fp_environment.hpp"
 #include "cpu/arm64/jit/jit_runtime_contract.hpp"
-#include "cpu/arm64/jit/jit_sme_transition.hpp"
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
 #include "cpu/arm64/jit/v2/v2_indirect.hpp"
 #include "cpu/arm64/jit/v2/v2_patch_table.hpp"
@@ -1141,9 +1140,7 @@ void streaming_pair_refill_restores_the_bridge_and_caller()
 		0x5eed'000e'0000'000eULL, 0x5eed'000f'0000'000fULL};
 	for (const auto terminal : {false, true}) {
 		Fixture fixture;
-		fixture.context.flags = UML_V2_FLAG_STREAMING |
-			(std::uint64_t{arm64::jit::jit_sme_host_mode(arm64::svcr_sm, false)}
-			 << UML_V2_STREAMING_MODE_SHIFT);
+		fixture.context.flags = v2::streaming_entry_flags(arm64::svcr_sm, false);
 		fixture.context.entries.refill = &streaming_proof_refill;
 		streaming_terminal = terminal;
 		streaming_refill_saw_host_mode = false;

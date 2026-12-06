@@ -113,10 +113,9 @@ struct JitCacheValidationDiagnostics final {
 	 * published. */
 	std::uint64_t dispatches{};
 	std::uint64_t reserved_dispatches{};
-	/* The v2 backend (JitBackend::v2): units compiled, the guest
+	/* A64 units compiled, the guest
 	 * instructions and the code words they hold, and the units entered (a
-	 * cache hit enters one too). The handover counters remain available.
-	 * Default dispatch never enters a legacy A64 block or single instruction. */
+	 * cache hit enters one too). */
 	std::uint64_t v2_units{};
 	std::uint64_t v2_guest_instructions{};
 	std::uint64_t v2_words{};
@@ -124,10 +123,6 @@ struct JitCacheValidationDiagnostics final {
 	/* The flags the last unit entered ran with (UML_V2_FLAG_VECTORS and
 	 * UML_V2_FLAG_NATIVE_FP): what the dispatch set up. */
 	std::uint64_t v2_dispatch_flags{};
-	std::uint64_t v2_handoffs_zero_length{};
-	std::uint64_t v2_handoffs_refused{};
-	std::uint64_t v2_handoffs_step{};
-	std::uint64_t v2_handoffs_trap{};
 	/* The instructions that the cold path ran as a unit of their own
 	 * (single_units), each also a unit entered (v2_dispatches). */
 	std::uint64_t v2_single_units{};
@@ -137,9 +132,6 @@ struct JitCacheValidationDiagnostics final {
 	std::uint64_t v2_lowering_failures{};
 	std::uint64_t v2_placement_failures{};
 	std::uint64_t v2_metadata_failures{};
-	std::uint64_t v2_handoffs_cached{};
-	std::uint64_t v2_handoffs_tracked{};
-	std::uint64_t v2_handoffs_tracked_single{};
 	std::uint64_t v2_tracked_dispatches{};
 	/* What the units' memory accesses did: the units entered that hold a
 	 * load or store, the TLB misses that took the refill, and the accesses

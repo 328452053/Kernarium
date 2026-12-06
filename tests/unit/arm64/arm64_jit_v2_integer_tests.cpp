@@ -9,7 +9,7 @@
  * to lower a word is the legacy backend's. The instruction corpus holds the
  * architectural results (arm64-base-crc-*).
  */
-#include "arm64_jit_v2_rows.hpp"
+#include "arm64_jit_gadget_reference.hpp"
 
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
 #include "cpu/host_capabilities.hpp"
@@ -90,7 +90,7 @@ void crc_results_and_aliasing_follow_the_reflected_polynomials()
 	}
 	words.push_back(svc);
 	Machine machine{next_generation++, words};
-	auto executor = make_executor(JitBackend::v2);
+	auto executor = make_executor();
 	for (unsigned pass = 0; pass < 2; ++pass) {
 		cpu = crc_state();
 		const auto result = run(executor, machine, cpu);
@@ -98,16 +98,14 @@ void crc_results_and_aliasing_follow_the_reflected_polynomials()
 			require_v2_ran(result, words.size());
 		else
 			require(result.v2_counts.units == 0);
-		require(result.v2_counts.dispatches != 0 &&
-			result.v2_counts.zero_length == 0 &&
-			result.v2_counts.refused == 0);
+		require(result.v2_counts.dispatches != 0);
 		require(result.event == Event::system_call && result.executed == words.size());
 		require(result.cpu.registers == expected, "v2 CRC changed the register result");
 	}
 }
 
 /* Every form through every shape of registers, in one unit. */
-void every_crc32_form_matches_the_legacy_backend()
+void every_crc32_form_matches_the_gadget_engine()
 {
 	if (!uml::cpu::host_capabilities().crc32)
 		return;
@@ -121,12 +119,11 @@ void every_crc32_form_matches_the_legacy_backend()
 		require(v2::lowers(word));
 	words.push_back(svc);
 	const auto cpu = crc_state();
-	const auto runs = twice(words, cpu);
+	const auto runs = compare_twice(words, cpu);
 	const auto &result = runs.v2_cold;
 	require(result.event == Event::system_call);
 	require(result.executed == words.size());
 	require_v2_ran_warm(runs, words.size());
-	require(result.v2_counts.zero_length == 0);
 	/* The program computed: the destinations changed. */
 	require(result.cpu.registers[5] != cpu.registers[5] &&
 		result.cpu.registers[18] != cpu.registers[18]);
@@ -143,11 +140,10 @@ void the_reserved_forms_take_the_v2_illegal_exit()
 			const auto valid = crc32(size, castagnoli, 5, 6, 7);
 			const auto reserved = valid ^ 0x8000'0000U;
 			require(!v2::lowers(reserved));
-			const auto result = both({reserved, svc}, crc_state());
+			const auto result = compare_case({reserved, svc}, crc_state());
 			require(result.v2.event == Event::illegal_instruction &&
 				result.v2.executed == 0);
-			require(result.v2.v2_counts.zero_length == 0 &&
-				result.v2.v2_counts.guest_instructions == 1);
+			require(result.v2.v2_counts.guest_instructions == 1);
 		}
 	}
 }
@@ -164,12 +160,14 @@ void a_host_without_crc32_takes_the_v2_illegal_exit()
 			const auto word = crc32(size, castagnoli, 5, 6, 7);
 			require(!v2::lowers(word));
 			const std::vector<std::uint32_t> words{word, svc};
-			const auto result = both(words, crc_state());
-			require(result.legacy.event == Event::illegal_instruction);
-			require(result.v2.event == Event::illegal_instruction &&
-				result.v2.executed == 0 && result.v2.cpu.pc == code_base);
-			require(result.v2.v2_counts.zero_length == 0 &&
-				result.v2.v2_counts.guest_instructions == 1);
+			Machine machine{next_generation++, words};
+			auto executor = make_executor();
+			auto cpu = crc_state();
+			const auto result = run(executor, machine, cpu);
+			require(cpu.registers == crc_state().registers);
+			require(result.event == Event::illegal_instruction &&
+				result.executed == 0 && result.cpu.pc == code_base);
+			require(result.v2_counts.guest_instructions == 1);
 		}
 	}
 }
@@ -177,7 +175,7 @@ void a_host_without_crc32_takes_the_v2_illegal_exit()
 /* The decision to lower a CRC32 word is the legacy backend's, on the host's
  * own profile and on one without the extension, for every form and for
  * registers of each kind. */
-void the_crc32_lowering_decision_is_the_legacy_backends()
+void crc32_lowering_follows_the_profile_and_width()
 {
 	const auto host = uml::platform::apple::probed_host_capabilities();
 	auto without = host;
@@ -198,13 +196,7 @@ void the_crc32_lowering_decision_is_the_legacy_backends()
 								const bool v2_lowers = v2::lowers(word);
 								require(v2_lowers == (profile.crc32 && wide == (size == 3U)),
 									"v2 CRC lowered the wrong width or profile");
-								const bool legacy =
-									legacy_translation(word).translated;
-								if (v2_lowers != legacy)
-									std::fprintf(stderr,
-										     "decisions differ at %08x\n",
-										     word);
-								require(v2_lowers == legacy);
+
 								lowered += v2_lowers;
 							}
 						}
@@ -226,11 +218,11 @@ int main(int argc, char **argv)
 	require(arm64::set_jit_cache_budget(256U * 1024U * 1024U, 2));
 	require(jit_available() == 1);
 	std::signal(SIGABRT, &report_row);
-	ROW(every_crc32_form_matches_the_legacy_backend);
+	ROW(every_crc32_form_matches_the_gadget_engine);
 	ROW(crc_results_and_aliasing_follow_the_reflected_polynomials);
 	ROW(the_reserved_forms_take_the_v2_illegal_exit);
 	ROW(a_host_without_crc32_takes_the_v2_illegal_exit);
-	ROW(the_crc32_lowering_decision_is_the_legacy_backends);
+	ROW(crc32_lowering_follows_the_profile_and_width);
 	if (rows_run == 0) {
 		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);
 		return 1;
