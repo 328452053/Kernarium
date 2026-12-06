@@ -62,8 +62,9 @@ SITE = "tools/arm64-tests/lowered-words-corpus.py"
 PRODUCER = "arm64-lowered-words"
 MASK64 = (1 << 64) - 1
 CODE_BASE = corpus.CODE_BASE
-# Clear FPCR's trap enables (IOE, DZE, OFE, UFE, IXE and IDE) to exercise
-# ordinary multiword dispatch. None of these words reads or writes FPCR.
+# FPCR's trap enables: IOE, DZE, OFE, UFE, IXE and IDE. A unit is not entered
+# with one set (the executor leaves such an entry to the legacy backend), and
+# none of the words here reads or writes FPCR, so the cases clear them.
 TRAP_ENABLES = 0x9F00
 # The registers the prefixes use: the first two of these that the accepted
 # case does not name.
