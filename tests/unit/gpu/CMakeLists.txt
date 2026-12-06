@@ -3,6 +3,8 @@
 cmake_path(GET CMAKE_CURRENT_BINARY_DIR PARENT_PATH
     _uml_unit_binary_directory)
 
+include("${CMAKE_CURRENT_LIST_DIR}/../UnitTestDispatcher.cmake")
+
 find_package(Threads REQUIRED)
 set(_uml_gpu_device_directory ${PROJECT_SOURCE_DIR}/darwin/device/gpu)
 set(_uml_host_gl_libraries
@@ -18,25 +20,44 @@ target_link_libraries(uml_gpu_test_metal_shader_cache PUBLIC
     "-framework CoreFoundation")
 
 # uml_add_gpu_unit_test(<test> <target> <source>... [LIBRARIES <library>...]
-#     [INCLUDES <directory>...] [VULKAN] [UNIT_DIRECTORY] [TIMEOUT <seconds>])
+#     [INCLUDES <directory>...] [VULKAN] [UNIT_DIRECTORY] [TIMEOUT <seconds>]
+#      [DISPATCH])
 #
 # Builds <target> from the sources and registers it as the unit test <test>,
 # labelled gpu, and vulkan for VULKAN. UNIT_DIRECTORY runs it in the unit-test
-# binary directory. The target takes its own Metal shader cache. The unit-gpu
+# binary directory. DISPATCH adds a single source to an existing runner.
+# Every target takes its own Metal shader cache. The unit-gpu
 # test preset selects every test named gpu-*, so <test> must be.
 function(uml_add_gpu_unit_test TEST TARGET)
     cmake_parse_arguments(PARSE_ARGV 2 _gpu_test
-        "VULKAN;UNIT_DIRECTORY" "TIMEOUT" "LIBRARIES;INCLUDES")
+        "VULKAN;UNIT_DIRECTORY;DISPATCH" "TIMEOUT" "LIBRARIES;INCLUDES")
+    if(_gpu_test_KEYWORDS_MISSING_VALUES)
+        message(FATAL_ERROR "${TEST}: missing values for ${_gpu_test_KEYWORDS_MISSING_VALUES}")
+    endif()
     if(NOT "${TEST}" MATCHES "^gpu-")
         message(FATAL_ERROR
             "${TEST}: a GPU unit test is named gpu-*, which is how the "
             "unit-gpu test preset selects it")
     endif()
-    add_executable(${TARGET} ${_gpu_test_UNPARSED_ARGUMENTS})
-    target_link_libraries(${TARGET} PRIVATE ${_gpu_test_LIBRARIES}
-        uml_gpu_test_metal_shader_cache)
-    if(_gpu_test_INCLUDES)
-        target_include_directories(${TARGET} PRIVATE ${_gpu_test_INCLUDES})
+    set(_args)
+    if(_gpu_test_DISPATCH)
+        if(DEFINED _gpu_test_LIBRARIES OR DEFINED _gpu_test_INCLUDES)
+            message(FATAL_ERROR "${TEST}: DISPATCH uses the runner's LIBRARIES and INCLUDES")
+        endif()
+        list(LENGTH _gpu_test_UNPARSED_ARGUMENTS _source_count)
+        if(NOT _source_count EQUAL 1)
+            message(FATAL_ERROR "${TEST}: DISPATCH requires exactly one source")
+        endif()
+        uml_add_unit_dispatch_case(${TARGET} ${TEST}
+            "${_gpu_test_UNPARSED_ARGUMENTS}")
+        set(_args ${TEST})
+    else()
+        add_executable(${TARGET} ${_gpu_test_UNPARSED_ARGUMENTS})
+        target_link_libraries(${TARGET} PRIVATE ${_gpu_test_LIBRARIES}
+            uml_gpu_test_metal_shader_cache)
+        if(_gpu_test_INCLUDES)
+            target_include_directories(${TARGET} PRIVATE ${_gpu_test_INCLUDES})
+        endif()
     endif()
     set(_options LABELS gpu)
     if(_gpu_test_VULKAN)
@@ -48,7 +69,7 @@ function(uml_add_gpu_unit_test TEST TARGET)
     if(_gpu_test_TIMEOUT)
         list(APPEND _options TIMEOUT ${_gpu_test_TIMEOUT})
     endif()
-    uml_add_unit_test(NAME ${TEST} COMMAND ${TARGET} ${_options})
+    uml_add_unit_test(NAME ${TEST} COMMAND ${TARGET} ${_args} ${_options})
 endfunction()
 
 # The renderer trims a guest context once it has been quiet for a while; the
@@ -191,19 +212,20 @@ if(TARGET uml_third_party_kosmickrisp)
         UML::ThirdPartyKosmicKrisp "-framework Foundation")
     add_dependencies(uml_gpu_kosmickrisp_capability_probe
         uml_dependency_prefix_verify)
+    uml_add_unit_dispatcher(uml_gpu_kosmickrisp_capability_tests)
+    target_link_libraries(uml_gpu_kosmickrisp_capability_tests PRIVATE
+        uml_gpu_kosmickrisp_capability_probe UML::ThirdPartyKosmicKrisp
+        uml_gpu_test_metal_shader_cache)
     foreach(capability
             dynamic_logic_op device_address_commands graphics_pipeline_library
             legacy_vertex_attribute rgb32_texel non_seamless_cube
             incremental_present unused_attachments)
         string(REPLACE "_" "-" test_name "${capability}")
         uml_add_gpu_unit_test(gpu-kosmickrisp-${test_name}-capabilities
-            uml_gpu_kosmickrisp_${capability}_capability_tests
+            uml_gpu_kosmickrisp_capability_tests
             kosmickrisp_${capability}_capability_tests.cpp
-            LIBRARIES uml_gpu_kosmickrisp_capability_probe
-            VULKAN)
+            DISPATCH VULKAN)
     endforeach()
-    target_link_libraries(uml_gpu_kosmickrisp_rgb32_texel_capability_tests
-        PRIVATE UML::ThirdPartyKosmicKrisp)
 
     uml_add_gpu_unit_test(gpu-kosmickrisp-legacy-vertex-input-draws
         uml_gpu_kosmickrisp_legacy_vertex_input_draw_tests
@@ -269,6 +291,22 @@ if(TARGET uml_gpu_service AND UML_TARGET_MACOS)
 endif()
 
 if(TARGET uml_gpu_service)
+    # These GL cases have the same link requirements within each runner.
+    # They all initialize VirglRenderer. Give provider-only and self-spawning
+    # cases and those linked to *_test_variant targets their own executables.
+    uml_add_unit_dispatcher(uml_gpu_host_gl_tests)
+    target_link_libraries(uml_gpu_host_gl_tests PRIVATE
+        ${_uml_host_gl_libraries} uml_gpu_test_metal_shader_cache)
+    target_include_directories(uml_gpu_host_gl_tests PRIVATE
+        ${_uml_gpu_device_directory})
+
+    uml_add_unit_dispatcher(uml_gpu_host_gl_memory_tests)
+    target_link_libraries(uml_gpu_host_gl_memory_tests PRIVATE
+        ${_uml_host_gl_libraries} UML::HostGpuMemory
+        uml_gpu_test_metal_shader_cache)
+    target_include_directories(uml_gpu_host_gl_memory_tests PRIVATE
+        ${_uml_gpu_device_directory})
+
     # A guest that destroys a framebuffer's attachment image view, or its
     # image, and then begins a render pass on that framebuffer must lose its
     # context, not crash the host in the driver's render-pass setup.
@@ -405,10 +443,8 @@ if(TARGET uml_gpu_service)
     # textures a guest made and deleted without naming a context give their
     # memory back within a few idle intervals.
     uml_add_gpu_unit_test(gpu-host-context0-trim
-        uml_gpu_host_context0_trim_tests host_gl_context0_trim_tests.cpp
-        LIBRARIES ${_uml_host_gl_libraries} UML::HostGpuMemory
-        INCLUDES ${_uml_gpu_device_directory}
-        UNIT_DIRECTORY
+        uml_gpu_host_gl_memory_tests host_gl_context0_trim_tests.cpp
+        DISPATCH UNIT_DIRECTORY
         TIMEOUT 120)
 
     # Contexts that draw, flush and trim at once on one driver screen. It is
@@ -455,62 +491,44 @@ if(TARGET uml_gpu_service)
     # A transfer a context refuses must not leave that context refusing every
     # later transfer: Android's gralloc mapper only ever transfers.
     uml_add_gpu_unit_test(gpu-transfer-context-error
-        uml_gpu_transfer_context_error_tests
-        host_gl_transfer_context_error_tests.cpp
-        LIBRARIES ${_uml_host_gl_libraries}
-        INCLUDES ${_uml_gpu_device_directory}
-        UNIT_DIRECTORY)
+        uml_gpu_host_gl_tests host_gl_transfer_context_error_tests.cpp
+        DISPATCH UNIT_DIRECTORY)
 
     # A guest buffer with padded rows is locked and unlocked in one transfer
     # that names the pitch as its stride, rather than one transfer per row,
     # which costs one readback per row: the rows must land at the pitch.
     uml_add_gpu_unit_test(gpu-padded-row-transfer
-        uml_gpu_padded_row_transfer_tests
-        host_gl_padded_row_transfer_tests.cpp
-        LIBRARIES ${_uml_host_gl_libraries}
-        INCLUDES ${_uml_gpu_device_directory}
-        UNIT_DIRECTORY)
+        uml_gpu_host_gl_tests host_gl_padded_row_transfer_tests.cpp
+        DISPATCH UNIT_DIRECTORY)
 
     # A blob texture has no guest pages, so a guest reads and writes it through
     # a staging buffer: the copy transfer must check the staging buffer for
     # guest storage in both directions, not the texture.
     uml_add_gpu_unit_test(gpu-blob-copy-transfer
-        uml_gpu_blob_copy_transfer_tests
-        host_gl_blob_copy_transfer_tests.cpp
-        LIBRARIES ${_uml_host_gl_libraries}
-        INCLUDES ${_uml_gpu_device_directory}
-        UNIT_DIRECTORY)
+        uml_gpu_host_gl_tests host_gl_blob_copy_transfer_tests.cpp
+        DISPATCH UNIT_DIRECTORY)
 
     # A new texture reads as zeros, not as the pixels of the resource that
     # released its memory: the guest allocated zeroed pages, and the leftover
     # pixels may belong to another process.
     uml_add_gpu_unit_test(gpu-texture-zero-fill
-        uml_gpu_texture_zero_fill_tests
-        host_gl_texture_zero_fill_tests.cpp
-        LIBRARIES ${_uml_host_gl_libraries}
-        INCLUDES ${_uml_gpu_device_directory}
-        UNIT_DIRECTORY)
+        uml_gpu_host_gl_tests host_gl_texture_zero_fill_tests.cpp
+        DISPATCH UNIT_DIRECTORY)
 
     # A new multisampled texture, which the renderer's clear reaches, and a
     # new compressed texture, which no clear reaches, show nothing a released
     # one held.
     uml_add_gpu_unit_test(gpu-texture-zero-fill-special
-        uml_gpu_texture_zero_fill_special_tests
-        host_gl_texture_zero_fill_special_tests.cpp
-        LIBRARIES ${_uml_host_gl_libraries}
-        INCLUDES ${_uml_gpu_device_directory}
-        UNIT_DIRECTORY)
+        uml_gpu_host_gl_tests host_gl_texture_zero_fill_special_tests.cpp
+        DISPATCH UNIT_DIRECTORY)
 
     # The zero fill of a new compressed texture has several steps that the
     # host driver can refuse room for. A refused step fails the creation with
     # ENOMEM, which the renderer retries after giving back what it can, and
     # no texture is left partly written.
     uml_add_gpu_unit_test(gpu-compressed-zero-refusal
-        uml_gpu_compressed_zero_refusal_tests
-        host_gl_compressed_zero_refusal_tests.cpp
-        LIBRARIES ${_uml_host_gl_libraries}
-        INCLUDES ${_uml_gpu_device_directory}
-        UNIT_DIRECTORY)
+        uml_gpu_host_gl_tests host_gl_compressed_zero_refusal_tests.cpp
+        DISPATCH UNIT_DIRECTORY)
 
     # A gralloc BLOB buffer no GPU unit uses, such as a camera's JPEG output,
     # is created at any size within the renderer's bound without host storage,
@@ -528,11 +546,8 @@ if(TARGET uml_gpu_service)
     # budget, and the renderer stores new textures once the guest has released
     # the old ones.
     uml_add_gpu_unit_test(gpu-host-gl-device-memory-budget
-        uml_gpu_host_gl_device_memory_budget_tests
-        host_gl_device_memory_budget_tests.cpp
-        LIBRARIES ${_uml_host_gl_libraries} UML::HostGpuMemory
-        INCLUDES ${_uml_gpu_device_directory}
-        UNIT_DIRECTORY TIMEOUT 120)
+        uml_gpu_host_gl_memory_tests host_gl_device_memory_budget_tests.cpp
+        DISPATCH UNIT_DIRECTORY TIMEOUT 120)
 
     # The budget holds a burst of creations with no work between them while
     # the graphics ledger leads Metal's counter: a heap the driver made
@@ -562,58 +577,45 @@ if(TARGET uml_gpu_service)
     # trims every context, then creates the resource again. A real overcommit
     # still fails with ENOMEM, in bounded time.
     uml_add_gpu_unit_test(gpu-host-gl-reclaim-retry
-        uml_gpu_host_gl_reclaim_retry_tests
-        host_gl_reclaim_retry_tests.cpp
-        LIBRARIES ${_uml_host_gl_libraries} UML::HostGpuMemory
-        INCLUDES ${_uml_gpu_device_directory}
-        UNIT_DIRECTORY TIMEOUT 240)
+        uml_gpu_host_gl_memory_tests host_gl_reclaim_retry_tests.cpp
+        DISPATCH UNIT_DIRECTORY TIMEOUT 240)
 
     # A draw whose upload memory the budget refuses is skipped with
     # GL_OUT_OF_MEMORY; the host does not copy into a buffer it never got.
     uml_add_gpu_unit_test(gpu-host-gl-upload-refusal
-        uml_gpu_host_gl_upload_refusal_tests
-        host_gl_upload_refusal_tests.cpp
-        LIBRARIES ${_uml_host_gl_libraries}
-        INCLUDES ${_uml_gpu_device_directory}
-        UNIT_DIRECTORY TIMEOUT 240)
+        uml_gpu_host_gl_tests host_gl_upload_refusal_tests.cpp
+        DISPATCH UNIT_DIRECTORY TIMEOUT 240)
 
     # A draw's upload, a texture's staged upload or a buffer's update that the
     # budget refuses is made again once after the host gave back what it
     # could: they are not lost for memory that finished work holds, a refusal
     # leaves nothing behind, and an upload no memory can make room for is
     # dropped without harm.
+    add_executable(uml_gpu_host_gl_refusal_retry_tests
+        host_gl_refusal_retry_tests.cpp)
+    target_link_libraries(uml_gpu_host_gl_refusal_retry_tests PRIVATE
+        ${_uml_host_gl_libraries} uml_gpu_test_metal_shader_cache)
+    target_include_directories(uml_gpu_host_gl_refusal_retry_tests PRIVATE
+        ${_uml_gpu_device_directory})
     foreach(_shape draw sustained upload buffer persist cycle)
-        uml_add_gpu_unit_test(gpu-host-gl-refusal-retry-${_shape}
-            uml_gpu_host_gl_refusal_retry_${_shape}_tests
-            host_gl_refusal_retry_tests.cpp
-            LIBRARIES ${_uml_host_gl_libraries}
-            INCLUDES ${_uml_gpu_device_directory}
-            UNIT_DIRECTORY TIMEOUT 240)
-    endforeach()
-    foreach(_shape sustained upload buffer persist cycle)
-        string(TOUPPER ${_shape} _define)
-        target_compile_definitions(uml_gpu_host_gl_refusal_retry_${_shape}_tests
-            PRIVATE UML_REFUSAL_RETRY_${_define}=1)
+        uml_add_unit_test(NAME gpu-host-gl-refusal-retry-${_shape}
+            COMMAND uml_gpu_host_gl_refusal_retry_tests ${_shape}
+            LABELS gpu WORKING_DIRECTORY "${_uml_unit_binary_directory}"
+            TIMEOUT 240)
     endforeach()
 
     # A texture shared with another context is written into its segment by a
     # read-back; one the full budget refuses is tried again at the next fence.
     uml_add_gpu_unit_test(gpu-host-gl-shm-export-refusal
-        uml_gpu_host_gl_shm_export_refusal_tests
-        host_gl_shm_export_refusal_tests.cpp
-        LIBRARIES ${_uml_host_gl_libraries} UML::HostGpuMemory
-        INCLUDES ${_uml_gpu_device_directory}
-        UNIT_DIRECTORY TIMEOUT 240)
+        uml_gpu_host_gl_memory_tests host_gl_shm_export_refusal_tests.cpp
+        DISPATCH UNIT_DIRECTORY TIMEOUT 240)
 
     # glthread's shared upload buffer is refused with the rest of the budget;
     # a glBufferSubData that meets the refusal neither faults the host nor
     # blocks uploads once the memory is back.
     uml_add_gpu_unit_test(gpu-host-gl-glthread-upload-refusal
-        uml_gpu_host_gl_glthread_upload_refusal_tests
-        host_gl_glthread_upload_refusal_tests.cpp
-        LIBRARIES ${_uml_host_gl_libraries} UML::HostGpuMemory
-        INCLUDES ${_uml_gpu_device_directory}
-        UNIT_DIRECTORY TIMEOUT 240)
+        uml_gpu_host_gl_memory_tests host_gl_glthread_upload_refusal_tests.cpp
+        DISPATCH UNIT_DIRECTORY TIMEOUT 240)
 
     # The command storage a destroyed context's batches grew to is released
     # with it, not kept with the batch states the screen holds for later.
@@ -637,11 +639,8 @@ if(TARGET uml_gpu_service)
     # refuses for want of memory, is told to the guest by the blob that names
     # it: out of memory, once, and not as an id the host never saw.
     uml_add_gpu_unit_test(gpu-host-gl-refused-blob
-        uml_gpu_host_gl_refused_blob_tests
-        host_gl_refused_blob_tests.cpp
-        LIBRARIES ${_uml_host_gl_libraries} UML::HostGpuMemory
-        INCLUDES ${_uml_gpu_device_directory}
-        UNIT_DIRECTORY TIMEOUT 120)
+        uml_gpu_host_gl_memory_tests host_gl_refused_blob_tests.cpp
+        DISPATCH UNIT_DIRECTORY TIMEOUT 120)
 
     # The device memory pool frees the host GL driver's cache before it
     # refuses a reservation: the driver releases it for any thread, with no
@@ -657,31 +656,22 @@ if(TARGET uml_gpu_service)
     # decoder that plays into a GL or SurfaceView view would show stripes
     # otherwise.
     uml_add_gpu_unit_test(gpu-packed-yuv-planes
-        uml_gpu_packed_yuv_planes_tests
-        host_gl_packed_yuv_tests.cpp
-        LIBRARIES ${_uml_host_gl_libraries}
-        INCLUDES ${_uml_gpu_device_directory}
-        UNIT_DIRECTORY)
+        uml_gpu_host_gl_tests host_gl_packed_yuv_tests.cpp
+        DISPATCH UNIT_DIRECTORY)
 
     # A draw that samples the texture it renders into reads what the guest drew
     # before the texture barrier, a clear included: Skia's blends of a surface it
     # has just cleared were wrong otherwise.
     uml_add_gpu_unit_test(gpu-texture-barrier-clear
-        uml_gpu_texture_barrier_tests
-        host_gl_texture_barrier_tests.cpp
-        LIBRARIES ${_uml_host_gl_libraries}
-        INCLUDES ${_uml_gpu_device_directory}
-        UNIT_DIRECTORY)
+        uml_gpu_host_gl_tests host_gl_texture_barrier_tests.cpp
+        DISPATCH UNIT_DIRECTORY)
 
     # The scanout mask of the capset names what the display presents: minigbm
     # drops the video uses of a buffer entry that claims a scanout it cannot
     # have.
     uml_add_gpu_unit_test(gpu-scanout-caps
-        uml_gpu_scanout_caps_tests
-        host_gl_scanout_caps_tests.cpp
-        LIBRARIES ${_uml_host_gl_libraries}
-        INCLUDES ${_uml_gpu_device_directory}
-        UNIT_DIRECTORY)
+        uml_gpu_host_gl_tests host_gl_scanout_caps_tests.cpp
+        DISPATCH UNIT_DIRECTORY)
 
     # A layout the guest names has to fit the host storage behind it.
     uml_add_gpu_unit_test(gpu-import-bounds
@@ -716,32 +706,23 @@ if(TARGET uml_gpu_service)
     # framebuffers. A host that substitutes different storage for a sized depth
     # format leaves an OpenGL ES guest unable to name its own depth buffer.
     uml_add_gpu_unit_test(gpu-depth-format-advertisement
-        uml_gpu_depth_format_advertisement_tests
-        host_gl_depth_format_advertisement_tests.cpp
-        LIBRARIES ${_uml_host_gl_libraries}
-        INCLUDES ${_uml_gpu_device_directory}
-        UNIT_DIRECTORY)
+        uml_gpu_host_gl_tests host_gl_depth_format_advertisement_tests.cpp
+        DISPATCH UNIT_DIRECTORY)
 
     # A guest that is not offered a compressed format it exposes decodes the
     # texture and stores four or more times its bytes; each format the host
     # samples is offered, decodes right, copies by its class and is stored
     # compressed.
     uml_add_gpu_unit_test(gpu-compressed-formats
-        uml_gpu_compressed_formats_tests
-        host_gl_compressed_formats_tests.cpp
-        LIBRARIES ${_uml_host_gl_libraries} UML::HostGpuMemory
-        INCLUDES ${_uml_gpu_device_directory}
-        UNIT_DIRECTORY TIMEOUT 120)
+        uml_gpu_host_gl_memory_tests host_gl_compressed_formats_tests.cpp
+        DISPATCH UNIT_DIRECTORY TIMEOUT 120)
 
     # A stencil buffer needs no depth plane beside it: Android's hardware
     # renderer asks for a stencil of eight bits and no depth for every window,
     # and the renderer used to give it a depth-stencil image.
     uml_add_gpu_unit_test(gpu-stencil-only-target
-        uml_gpu_stencil_only_target_tests
-        host_gl_stencil_only_target_tests.cpp
-        LIBRARIES ${_uml_host_gl_libraries}
-        INCLUDES ${_uml_gpu_device_directory}
-        UNIT_DIRECTORY)
+        uml_gpu_host_gl_tests host_gl_stencil_only_target_tests.cpp
+        DISPATCH UNIT_DIRECTORY)
 
     # GL_VERTICES_SUBMITTED_ARB counts submitted vertices, not assembled ones.
     # Zink does not advertise LINE_LOOP, so Mesa decomposes every line loop
