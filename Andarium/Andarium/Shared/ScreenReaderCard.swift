@@ -55,6 +55,12 @@ struct ScreenReaderCard: View {
             .accessibilityFocused($titleFocused)
     }
 
+    /// A button's label across the card where the buttons are stacked.
+    @ViewBuilder
+    private func fillingWidth(_ label: some View, _ fill: Bool) -> some View {
+        if fill { label.frame(maxWidth: .infinity) } else { label }
+    }
+
     /// The card's text is primary: it is read over a screen the person cannot
     /// choose, which secondary text on the glass does not hold against.
     private func body(_ text: String) -> some View {
@@ -84,9 +90,10 @@ struct ScreenReaderCard: View {
             }
             .font(.subheadline)
         }
-        // Three answers: Turn On, Not Now (this run) and Don't Ask Again (this
-        // guest). Side by side where they fit, else one under the other with
-        // Turn On first, where VoiceOver reaches it first.
+        // Three answers: Don't Ask Again (this guest), Not Now (this run) and
+        // Turn On. Side by side where they fit, else one under the other, in
+        // the same order: VoiceOver reads them as they are laid out and ends
+        // on Turn On.
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 10) {
                 dontAskAgain(reader)
@@ -95,24 +102,26 @@ struct ScreenReaderCard: View {
                 turnOn(reader)
             }
             VStack(spacing: 10) {
-                turnOn(reader)
-                notNow(reader)
-                dontAskAgain(reader)
+                dontAskAgain(reader, fill: true)
+                notNow(reader, fill: true)
+                turnOn(reader, fill: true)
             }
         }
     }
 
-    private func notNow(_ reader: ScreenReaderSession) -> some View {
-        Button(ScreenReaderWords.notNow) { model.declineScreenReaderCard() }
+    private func notNow(_ reader: ScreenReaderSession, fill: Bool = false) -> some View {
+        Button { model.declineScreenReaderCard() } label: { fillingWidth(Text(ScreenReaderWords.notNow), fill) }
             .buttonStyle(.bordered)
             .tint(.primary)
             .disabled(reader.changing != nil)
             .accessibilityIdentifier("screen-reader-card-not-now")
     }
 
-    private func dontAskAgain(_ reader: ScreenReaderSession) -> some View {
-        Button(ScreenReaderWords.dontAskAgain) { model.declineScreenReaderCard(forGood: true) }
-            .buttonStyle(.bordered)
+    private func dontAskAgain(_ reader: ScreenReaderSession, fill: Bool = false) -> some View {
+        Button { model.declineScreenReaderCard(forGood: true) } label: {
+            fillingWidth(Text(ScreenReaderWords.dontAskAgain), fill)
+        }
+        .buttonStyle(.bordered)
             .tint(.primary)
             .disabled(reader.changing != nil)
             .accessibilityIdentifier("screen-reader-card-dont-ask-again")
@@ -123,20 +132,21 @@ struct ScreenReaderCard: View {
     /// label out of reach of the contrast, and a press while it runs says
     /// "Turning on…" and starts nothing (`AppModel.turnOnScreenReaderFromCard`).
     @ViewBuilder
-    private func turnOn(_ reader: ScreenReaderSession) -> some View {
+    private func turnOn(_ reader: ScreenReaderSession, fill: Bool = false) -> some View {
         let button = Button {
             model.turnOnScreenReaderFromCard()
         } label: {
             if reader.changing == true {
-                HStack(spacing: 8) {
-                    ProgressView()
-                    // One line, shrunk where a language runs long (Japanese).
-                    Text(ScreenReaderWords.turningOn)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                }
+                fillingWidth(
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        // One line, shrunk where a language runs long (Japanese).
+                        Text(ScreenReaderWords.turningOn)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                    }, fill)
             } else {
-                Text(reader.cardFailure != nil ? ScreenReaderWords.tryAgain : ScreenReaderWords.turnOn)
+                fillingWidth(Text(reader.cardFailure != nil ? ScreenReaderWords.tryAgain : ScreenReaderWords.turnOn), fill)
             }
         }
         if reader.changing == true {

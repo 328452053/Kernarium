@@ -342,6 +342,7 @@ final class AccessibilityUITests: XCTestCase {
         let turnOn = app.buttons["screen-reader-card-turn-on"]
         XCTAssertTrue(turnOn.waitForExistence(timeout: 20), "no card asks")
         XCTAssertTrue(app.buttons["screen-reader-card-not-now"].exists)
+        XCTAssertTrue(app.buttons["screen-reader-card-dont-ask-again"].exists)
         turnOn.tap()
         let gone = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: turnOn)
         wait(for: [gone], timeout: 10)
@@ -359,6 +360,41 @@ final class AccessibilityUITests: XCTestCase {
         wait(for: [gone], timeout: 10)
         openSettings(in: app)
         XCTAssertEqual(talkBackSwitch(in: app).value as? String, "0")
+    }
+
+    @MainActor
+    func testDontAskAgainLeavesTheScreenReaderOffAndTheCardAway() {
+        let app = launch("session", "-voiceOver", "YES")
+        let dontAsk = app.buttons["screen-reader-card-dont-ask-again"]
+        XCTAssertTrue(dontAsk.waitForExistence(timeout: 20), "no card asks")
+        dontAsk.tap()
+        let gone = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: dontAsk)
+        wait(for: [gone], timeout: 10)
+        openSettings(in: app)
+        XCTAssertEqual(talkBackSwitch(in: app).value as? String, "0")
+    }
+
+    @MainActor
+    func testAnotherScreenReaderOnAsksNoCardAndTheSwitchTurnsItOffAndOn() {
+        let app = launch("session", "-voiceOver", "YES", "-talkBack", "other")
+        XCTAssertNotNil(sessionKeys(in: app, timeout: 20), "the session did not start")
+        XCTAssertFalse(app.buttons["screen-reader-card-turn-on"].waitForExistence(timeout: 5), "the card asked")
+        openSettings(in: app)
+        let toggle = talkBackSwitch(in: app)
+        expect(toggle, value: "1")
+        flip(toggle)
+        expect(toggle, value: "0")
+        flip(toggle)
+        expect(toggle, value: "1")
+    }
+
+    @MainActor
+    func testAScreenReaderAmongOtherServicesIsLeftToAndroidsOwnSettings() {
+        let app = launch("settings-accessibility", "-talkBack", "several")
+        let toggle = talkBackSwitch(in: app)
+        expect(toggle, value: "1")
+        XCTAssertFalse(toggle.isEnabled, "the switch could take out the wrong service")
+        XCTAssertTrue(app.staticTexts["Turn it off in Android\u{2019}s accessibility settings."].exists)
     }
 
     @MainActor

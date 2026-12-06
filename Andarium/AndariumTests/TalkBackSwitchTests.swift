@@ -1384,6 +1384,15 @@ struct TalkBackSwitchTests {
         #expect(ScreenReaderWords.displayHint(model.session.reader, edge: .right) == ScreenReaderWords.displayHintOff)
     }
 
+    @Test func aGuestThatIsNotRunningHasNoSwitchToTurn() async throws {
+        let (model, _) = started()
+        _ = await read(model)
+        #expect(model.screenReaderCanChange)
+        model.powerOff()
+        #expect(!model.offersScreenReader)
+        #expect(!model.screenReaderCanChange)
+    }
+
     // MARK: The words
 
     @Test func theDisplaySaysWhatItHasAndOffersNoHintWhereThereIsNoScreenReader() async throws {
