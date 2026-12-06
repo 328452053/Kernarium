@@ -129,6 +129,7 @@ final class AccessibilityUITests: XCTestCase {
         ("settings-adb-no-address", "Settings"),
         ("install-done", ""), ("install-failed", ""), ("space-pause", "space-pause"),
         ("space-pause-running", "space-pause"), ("recovery-open", "side-keys-power"), ("failed", ""), ("failed-memory", ""),
+        ("failed-no-room", ""),
     ]
 
     override func setUp() {

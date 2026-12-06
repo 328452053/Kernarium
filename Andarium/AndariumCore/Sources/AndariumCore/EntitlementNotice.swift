@@ -63,6 +63,57 @@ public enum EntitlementNotice: Equatable, Sendable {
     }
 }
 
+extension EntitlementNotice {
+    /// The notice that explains a start the host refused for memory: the same
+    /// one Home shows, so the failure screen and the card name the same
+    /// capability. None where the start was not refused for memory, or where
+    /// nothing is missing or the installation cannot be judged: the screen then
+    /// says what it always said.
+    public static func explaining(_ end: RunEnd, entitlements: MemoryEntitlements) -> EntitlementNotice? {
+        guard end.memoryRefusedMiB != nil else { return nil }
+        return showing(entitlements)
+    }
+
+    /// What the failure screen says under the title (`title`), which names the
+    /// capability: it says what was refused, points at the button ("How to fix",
+    /// `buttonLabel`) to install Andarium again with the capability, and, where
+    /// a smaller size is offered (`canLowerMemory`), names lowering the memory
+    /// from `refusedMiB` as the other way to a start.
+    public func refusalText(refusedMiB: Int, canLowerMemory: Bool) -> String {
+        canLowerMemory
+            ? String(
+                localized:
+                    "The virtual machine couldn’t get \(Formats.size(mib: refusedMiB)) of memory. See How to fix to install Andarium again with this capability. Or close Andarium in the App Switcher, reopen it and lower memory with Edit under Virtual machine.",
+                bundle: .module)
+            : String(
+                localized:
+                    "The virtual machine couldn’t get enough memory to start. See How to fix to install Andarium again with this capability.",
+                bundle: .module)
+    }
+
+    /// The text with the button's label (`buttonLabel`, or the label of another
+    /// language) kept on one line: the spaces inside the label become no-break
+    /// spaces, so "How to fix" never ends a line with "fix" starting the next.
+    /// Only a text a screen draws takes it, never a report that is copied. A
+    /// label without a space (Chinese, Japanese) is left as it is.
+    public static func keepingTogether(label: String, in text: String) -> String {
+        guard label.contains(" ") else { return text }
+        return text.replacingOccurrences(of: label, with: label.replacingOccurrences(of: " ", with: "\u{00A0}"))
+    }
+
+    /// The clause of the failure screen's report where this installation is
+    /// the cause, after "Virtual machine ended:": the capability, in Apple's
+    /// English name.
+    public var refusalReason: String {
+        let capability: MemoryCapability =
+            switch self {
+            case .increasedMemoryLimit: .increasedMemoryLimit
+            case .extendedVirtualAddressing: .extendedVirtualAddressing
+            }
+        return String(localized: "it could not start (installed without \(capability.name))", bundle: .module)
+    }
+}
+
 /// The bug report's one line about what this installation was signed with:
 /// each capability and its status, in English whatever the interface language.
 /// The same words end the feedback mail's information block.

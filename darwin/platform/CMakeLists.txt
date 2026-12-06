@@ -119,37 +119,16 @@ target_link_libraries(uml_microphone_authorization PRIVATE
 # The camera: the picture and DNG helpers, which are portable C++, and the
 # AVFoundation implementation of darwin/platform/camera.hpp with the system's
 # camera permission. The synthetic camera has its own directory.
-add_library(uml_nv12_transform STATIC nv12_transform.cpp)
-add_library(UML::Nv12Transform ALIAS uml_nv12_transform)
-uml_declare_architecture_target(uml_nv12_transform platform)
-target_include_directories(uml_nv12_transform PUBLIC
+add_library(uml_camera_support STATIC
+    dng_color.cpp
+    nv12_transform.cpp
+    photo_dimensions.cpp
+    still_exposure.cpp
+    video_stabilization.cpp)
+add_library(UML::CameraSupport ALIAS uml_camera_support)
+uml_declare_architecture_target(uml_camera_support platform)
+target_include_directories(uml_camera_support PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR})
-
-add_library(uml_dng_color STATIC dng_color.cpp)
-add_library(UML::DngColor ALIAS uml_dng_color)
-uml_declare_architecture_target(uml_dng_color platform)
-target_include_directories(uml_dng_color PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR})
-
-# What a still's exposure was, from its photo's metadata (a pure function).
-add_library(uml_still_exposure STATIC still_exposure.cpp)
-add_library(UML::StillExposure ALIAS uml_still_exposure)
-uml_declare_architecture_target(uml_still_exposure platform)
-target_include_directories(uml_still_exposure PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(uml_still_exposure PUBLIC UML::DngColor)
-
-# Which photo size a camera is asked for, and whether the photo is that size.
-add_library(uml_photo_dimensions STATIC photo_dimensions.cpp)
-add_library(UML::PhotoDimensions ALIAS uml_photo_dimensions)
-uml_declare_architecture_target(uml_photo_dimensions platform)
-target_include_directories(uml_photo_dimensions PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-
-# Which video stabilization a camera is asked for (a pure function).
-add_library(uml_video_stabilization STATIC video_stabilization.cpp)
-add_library(UML::VideoStabilization ALIAS uml_video_stabilization)
-uml_declare_architecture_target(uml_video_stabilization platform)
-target_include_directories(uml_video_stabilization PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
 add_library(uml_apple_camera STATIC
     apple/accelerated_nv12.cpp
@@ -162,8 +141,7 @@ add_library(UML::AppleCamera ALIAS uml_apple_camera)
 uml_declare_architecture_target(uml_apple_camera platform)
 target_include_directories(uml_apple_camera PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(uml_apple_camera PUBLIC UML::DngColor UML::Nv12Transform UML::PhotoDimensions UML::StillExposure
-    UML::VideoEncoder UML::VideoStabilization)
+target_link_libraries(uml_apple_camera PUBLIC UML::CameraSupport UML::VideoEncoder)
 target_link_libraries(uml_apple_camera PRIVATE
     UML::PlatformContract
     "-framework Accelerate"
