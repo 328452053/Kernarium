@@ -1171,10 +1171,7 @@ class LocaleSpeechTests(unittest.TestCase):
                 "--release", str(release), "--emulator", "emulator",
                 "--locale-speech-probe", "probe.dex", "--adb-port", "5576",
             ])
-            with mock.patch.object(runner.boot_android, "release_path", return_value=release), \
-                    mock.patch.object(runner.boot_android, "resolve_executable", return_value=Path("emulator")), \
-                    mock.patch.object(runner.boot_android, "ensure_loopback_port_available"), \
-                    mock.patch.object(runner.subprocess, "Popen") as popen:
+            with mock.patch.object(runner.subprocess, "Popen") as popen:
                 manifest.write_text('{"acceptance":"accepted"}')
                 with self.assertRaisesRegex(runner.Failure, "unsigned proof"):
                     runner.launch(options, scratch, "locale-speech", "adb", [])
@@ -1185,8 +1182,8 @@ class LocaleSpeechTests(unittest.TestCase):
             self.assertTrue(instance.is_dir())
             command = popen.call_args.args[0]
             self.assertEqual(command[0], "emulator")
-            self.assertIn(f"--android-data-disk={instance / runner.boot_android.android_instance.DATA_DISK}",
-                          command)
+            self.assertIn(f"--android-data-disk={instance / runner.DATA_DISK}", command)
+            self.assertIn("--net-forward=tcp:127.0.0.1:5576-5555", command)
             self.assertIn("--audio-output=null", command)
 
     def test_probe_requires_complete_nonzero_coverage_and_a_successful_exit(self) -> None:

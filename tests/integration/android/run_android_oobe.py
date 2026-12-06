@@ -73,7 +73,7 @@ LAUNCHER = REPOSITORY / "tools" / "boot_android.py"
 sys.path.insert(0, str(REPOSITORY / "tools"))
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
 import android_provision  # noqa: E402
-import boot_android  # noqa: E402
+from android_instance import DATA_DISK, IDENTITY_FILE  # noqa: E402
 import slot_ports  # noqa: E402
 
 DEFAULT_ADB_PORT = 5576
@@ -769,12 +769,13 @@ def launch(options: argparse.Namespace, scratch: pathlib.Path, name: str, adb: s
            extra: list[str]) -> tuple[subprocess.Popen, pathlib.Path]:
     serial_port = options.adb_port
     log_path = scratch / f"{name}-launcher.log"
-    command = [sys.executable, str(LAUNCHER), "--instance", str(scratch / f"{name}-instance"),
+    instance = scratch / f"{name}-instance"
+    command = [sys.executable, str(LAUNCHER), "--instance", str(instance),
                "--adb", adb, "--adb-port", str(serial_port), "--display", "offscreen",
                "--cpus", str(options.cpus), "--boot-timeout", str(options.boot_timeout), *extra]
-    for name in ("width", "height", "dpi"):
-        if getattr(options, name):
-            command += [f"--{name}", str(getattr(options, name))]
+    for axis in ("width", "height", "dpi"):
+        if getattr(options, axis):
+            command += [f"--{axis}", str(getattr(options, axis))]
     if options.release:
         command += ["--release", str(options.release)]
     if options.emulator:
@@ -782,16 +783,20 @@ def launch(options: argparse.Namespace, scratch: pathlib.Path, name: str, adb: s
     if options.locale_speech_probe is not None:
         # Unsigned proofs have their own manifest format. Boot directly with a
         # new instance, leaving installed-release selection to the normal path.
-        boot = boot_android.parse_arguments([*command[2:], "--audio-output", "null"])
-        release = boot_android.release_path(boot.release)
+        release = options.release.resolve()
         manifest = json.loads((release / "release-manifest.json").read_text())
         if not isinstance(manifest, dict) or manifest.get("acceptance") != "unsigned-proof":
             raise Failure("locale speech requires an unsigned proof image")
-        boot_android.ensure_loopback_port_available(boot.adb_port)
-        boot.instance.mkdir()
-        command = boot_android.emulator_command(
-            boot, release, boot.instance / boot_android.android_instance.DATA_DISK,
-            boot_android.resolve_executable(boot.emulator))
+        instance.mkdir()
+        emulator = options.emulator or REPOSITORY / ".build/presets/macos-android17/bin/uml-darwin-android17"
+        command = [str(emulator), f"--android-release={release}", f"--android-data-disk={instance / DATA_DISK}",
+                   f"--android-identity={instance / IDENTITY_FILE}", f"--net-forward=tcp:127.0.0.1:{serial_port}-5555",
+                   "--gpu", "--gpu-display=offscreen", "--audio-output=null", "--execution-engine=gadgets",
+                   f"ncpus={options.cpus}"]
+        for axis in ("width", "height", "dpi"):
+            value = getattr(options, axis)
+            if value:
+                command.append(f"--gpu-{axis}={value}")
     with open(log_path, "wb") as log:
         guest = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                                  env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
@@ -896,7 +901,7 @@ def main() -> int:
                     run_guest(options, scratch, "helper", adb, environment, ["--provision"], helper_guest)
             print("PASS")
             return 0
-        except (Failure, boot_android.LauncherError, json.JSONDecodeError, subprocess.TimeoutExpired, OSError) as problem:
+        except (Failure, json.JSONDecodeError, subprocess.TimeoutExpired, OSError) as problem:
             print(f"FAIL: {problem}", file=sys.stderr)
             return 1
         finally:
