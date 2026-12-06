@@ -772,6 +772,7 @@ Exec-heavy workloads (such as LTP `zram01`) cost the arm64 and x86-64 JITs sever
 | Fund the device JIT's cache with three times the arena (480 MiB budget instead of the gadget cache's 160 MiB) | Not adopted. Tripling the arena reduced resets but left Android slower than gadgets while consuming excessive wired headroom and debugger blessing time. Only cross-space sharing or cold-code tiering changes the scaling shape. |
 | Fund the shared translation tier on a device by lowering the private caches (256 MiB budget, 32 MiB private caches and a 128 MiB tier) | Not adopted. Shrinking private arenas caused far more arena resets, and publication/reclaim sweeps cost more than copied compilations saved; a shared tier only paid off when private caches kept their full cap. |
 | Retire the shared translation tier | Accepted. Because the tier only activated at budgets above iOS limits, retiring it aligned Mac and iOS code paths (trading away Mac-only compilation copies for a single policy); raw run counts vary under load, so only normalized ratios and totals carry across runs. |
+| Compare multi-process Android and long single-process compute runs on the arm64 JIT | Measured. Cache pressure and repeated cold translation hurt Android boot, launches and background work. Long single-process computation could still use less CPU time than gadgets. |
 
 ## JIT translation overhead
 

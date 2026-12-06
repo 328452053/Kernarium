@@ -27,20 +27,10 @@ The target is `uml_arm64_jit`.
 
 ## Cold code
 
-The JIT compiles a block the first time an address space runs it, and no
-translation serves another process: the cache is keyed by the address space,
-and the guest's ASLR moves every image anyway. Each exec'd process therefore
-compiles its whole startup path again, several times what it costs the gadget
-engine, and the LTP runner scales its case bounds for it
-([testing](../../../../docs/testing.md#ltp)). An Android guest never stops
-translating: its processes' working sets together outgrow the cache at any
-budget a device can afford, so the arena is emptied every few seconds and the
-guest's boot, launches and background work run slower than on gadgets, while a
-long single-process computation runs faster in CPU time. The cold path is not
-optimized beyond one thing: a compilation takes its working containers from the
-executor's compile arena, and a block that fits it allocates nothing from the
-heap
-([history](../../../../docs/optimization-history.md#jit-cold-code-per-process)).
+Translations belong to one address space and one executor. A32 and T32
+compilations take their working containers from the executor's compile arena.
+A64 uses a bounded unit builder and allocates a refill site table when it places
+a unit with memory refill sites.
 
 ## Cache budget
 
@@ -51,10 +41,10 @@ executors' caps is not allocated, and no translation is shared between
 executors ([`jit_cache_geometry.hpp`](jit_cache_geometry.hpp) owns the
 derivation and its sizes). The compile arena, link tables, stub records and
 saved guest words are charged to each executor's share, and the
-code arena takes what they leave. A block's saved guest words, which validate it
-exactly after an unrelated code change, are kept in one arena per executor; a
-block that finds it full runs without them, is retranslated when stale, and runs
-its stores one instruction at a time while another vCPU reserves. Device
+code arena takes what they leave. A32 and T32 use saved guest words to
+revalidate a stale block exactly. When these words are unavailable, a stale
+block is retranslated and tracked stores execute one instruction at a time.
+A64 refetches the superblock when it needs to compile a tracked unit. Device
 preparation wires each executor's executable region (the code arena and its two
 companions) for the process's lifetime, so a larger arena is wired memory; link
 records and the other tables are resident only as used
@@ -139,9 +129,9 @@ after the single-step and trapped-FP checks and before the block lookup, in
 was made with the component on. The host (`AotHost`) lends the series three
 things the JIT owns: the block store publication an entry runs inside (refused
 while any vCPU holds a reservation, as a tracked block would be), the TLB, and
-`resolve_aot_step`, which runs the JIT's one block at the PC with chaining
-stopped (`unlinked_chain_selector`) so the series ends after a step. A32 and T32
-never reach it, and neither does a guest in an SME mode.
+`resolve_aot_step`, which runs one unchained A64 unit at the PC or one word
+when single-step or an enabled FP exception requires precise retirement.
+The AOT entry loop serves A64 with SVCR zero.
 
 ## A64 units
 
@@ -154,8 +144,8 @@ store publication and uses its current reservation state.
 The executor uses tiered funding down to the minimum admitted budget. The smallest
 tier keeps its AArch32 blocks dispatch-only and uses transient compilation
 storage. The tier keeps the budget-derived cache set count wherever the smallest
-code arena fits. The linked tiers fund one direct-link record per 800 arena
-bytes with a minimum of 20, shared by both ISAs.
+code arena fits. The linked tiers fund one AArch32 direct-link record per 800
+arena bytes with a minimum of 20. A64 units use their own link state.
 Device preparation uses the executable ceiling of the budget geometry,
 per executor, subject to the region limit.
 
@@ -279,23 +269,20 @@ What is the JIT's own:
   guest SME register file's streaming length. Writes to SVCR return to the
   dispatcher after spilling the current vectors, so the next unit starts
   in the new mode.
-- An SM=1 translation keeps the guest's Z, P, ZA and ZT0 in the identically
-  numbered host registers: its external prologue enters streaming mode and
-  fills them from the register file, and every epilogue and host helper call
-  first leaves streaming mode and spills them. Helpers are terminal, so no SM=1
-  code runs after one, and a TLB miss takes a streaming bridge that leaves and
-  re-enters around the walker. The transitions preserve NZCV and the caller's
-  FP environment. In v2, streaming units test their own entry flag and keep
-  their FPSR in CpuState. A floating-point word retries on the saved inputs
-  when its host FPSR indicates a kernel interruption.
-- A load or store runs as the guest's own word when every byte it can span
-  lies in one guest page the TLB holds; a crossing, a TLB miss, a failed
-  translation or a misaligned SP base takes a terminal helper that does the
-  whole access. A predicated store under a held reservation uses that
-  helper to publish the granules touched by its active lanes. SME2, every
-  other SVE and SME word, AdvSIMD and the FEAT_LSFE and FEAT_LSUI loads and
-  stores in streaming mode take the
-  illegal-instruction exit.
+- The common v2 entry and exit trampolines enter and leave host streaming mode.
+  They transfer Z, P, ZA and ZT0 between the guest register file and the
+  identically numbered host registers as enabled by the guest mode and
+  profile. The transitions preserve NZCV and the caller's FP environment.
+  A streaming unit keeps FPSR in CpuState. A floating-point word retries on
+  the saved inputs when its host FPSR indicates a kernel interruption.
+- A load or store can execute as the guest's own word when it fits within one
+  translated guest page. The streaming refill bridge leaves streaming mode
+  for the walker and re-enters it to resume an in-page access that refills
+  successfully. A crossing, failed refill or misaligned SP takes the
+  terminal path. A predicated store under a held reservation uses its
+  terminal helper to publish the granules touched by its active lanes.
+  An encoding that is unsupported by the guest profile or mode exits as an
+  illegal instruction.
 
 ## AArch32
 
