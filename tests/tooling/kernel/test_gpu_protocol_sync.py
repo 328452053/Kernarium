@@ -62,6 +62,9 @@ def main() -> int:
         tool_dir.mkdir()
         tool = tool_dir / "sync-protocol.py"
         shutil.copy(arguments.tool, tool)
+        tooling = root / "tooling"
+        tooling.mkdir()
+        shutil.copy(arguments.tool.parents[1] / "tooling/protocol_sync.py", tooling)
         header = tool_dir / "virtio_gpu_uml.h"
         shutil.copy(arguments.header, header)
 
