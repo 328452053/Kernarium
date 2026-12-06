@@ -40,23 +40,25 @@ struct SendFeedbackStartLogTests {
         #expect(log(output: nil, restarts: 2).contains("Restarts in this start: 2\n"))
     }
 
-    @Test func everyStageHasItsOwnElapsedTimeOrDash() throws {
-        let names = [
-            "tap", "layout", "jit", "files", "adb", "debugger_settled", "runtime_loaded", "run_entered",
-            "restart", "first_byte", "linux", "init", "zygote", "screen", "recovery", "ready", "root_app", "run_returned",
+    @Test func everyStageHasItsOwnElapsedTimeOrDash() {
+        let stages: [(stage: StartTimeline.Stage, label: String)] = [
+            (.tap, "tap"), (.layout, "layout"), (.jit, "jit"), (.files, "files"), (.adb, "adb"),
+            (.debuggerSettled, "debugger_settled"), (.runtimeLoaded, "runtime_loaded"), (.runEntered, "run_entered"),
+            (.restart, "restart"), (.firstByte, "first_byte"), (.linux, "linux"), (.initStarted, "init"),
+            (.zygote, "zygote"), (.screen, "screen"), (.recovery, "recovery"), (.ready, "ready"),
+            (.rootApp, "root_app"), (.runReturned, "run_returned"),
         ]
         let timeline = StartTimeline(at: 100)
         func stageFields(_ times: [StartTimeline.Stage: Int]) -> [String: String] {
             fields(in: SendFeedbackStartLog.text(
                 step: "Startup", seconds: 197, kind: .normal, restarts: 0, stages: times), after: "Stages (s):")
         }
-        #expect(stageFields([:]) == Dictionary(uniqueKeysWithValues: names.map { ($0, "-") }))
-        for (index, name) in names.enumerated() {
-            let stage = try #require(StartTimeline.Stage(rawValue: name))
-            timeline.reach(stage, at: 100 + Double(index))
-            timeline.reach(stage, at: 300)
+        #expect(stageFields([:]) == Dictionary(uniqueKeysWithValues: stages.map { ($0.label, "-") }))
+        for (index, fixture) in stages.enumerated() {
+            timeline.reach(fixture.stage, at: 100 + Double(index))
+            timeline.reach(fixture.stage, at: 300)
         }
-        let expected = names.enumerated().map { ($0.element, String($0.offset)) }
+        let expected = stages.enumerated().map { ($0.element.label, String($0.offset)) }
         #expect(stageFields(timeline.seconds) == Dictionary(uniqueKeysWithValues: expected))
     }
 
@@ -90,25 +92,42 @@ struct SendFeedbackStartLogTests {
             now: Date(timeIntervalSince1970: 197), console: console)
     }
 
-    private func fields(in log: String, after prefix: String) -> [String: String] {
+    private func tokens(in log: String, after prefix: String) -> [Substring] {
         let line = log.split(separator: "\n").first { $0.hasPrefix(prefix) } ?? ""
+        return line.dropFirst(prefix.count).split(whereSeparator: \.isWhitespace)
+    }
+
+    private func recordStatus(in log: String) -> Substring? {
+        tokens(in: log, after: "Record:").first
+    }
+
+    private func fields(in log: String, after prefix: String) -> [String: String] {
         var result: [String: String] = [:]
-        for token in line.dropFirst(prefix.count).split(whereSeparator: \.isWhitespace) {
+        for token in tokens(in: log, after: prefix) {
             let pair = token.split(separator: "=", maxSplits: 1)
             if pair.count == 2 { result[String(pair[0])] = String(pair[1]) }
         }
         return result
     }
 
-    private func expectQuote(_ log: String, source: String, content: String) throws {
+    private func quotedOutput(in log: String, source: String) throws -> Substring {
         let start = try #require(log.range(of: "\nPrinted while starting"))
         let headingEnd = try #require(log[start.upperBound...].firstIndex(of: "\n"))
-        #expect(log[start.upperBound..<headingEnd].hasSuffix(" — \(source):"))
-        #expect(log[log.index(after: headingEnd)...] == content)
+        let heading = log[start.upperBound..<headingEnd]
+        let dash = try #require(heading.lastIndex(of: "—"))
+        let label = heading[heading.index(after: dash)...].trimmingCharacters(in: .whitespaces)
+        #expect(label.last == ":")
+        #expect(label.dropLast().split(whereSeparator: \.isWhitespace) == source.split(whereSeparator: \.isWhitespace))
+        return log[log.index(after: headingEnd)...]
+    }
+
+    private func expectQuote(_ log: String, source: String, content: String) throws {
+        #expect(try quotedOutput(in: log, source: source) == content)
     }
 
     @Test func runningAndEndedRecordsSupplyTheirOwnConsoleBeforeTheScanner() throws {
         let running = diagnostic(.present(try record(output: "init: started\n")), console: "app tail\n")
+        #expect(recordStatus(in: running) == "present")
         #expect(fields(in: running, after: "Record:") == [
             "state": "running", "end": "running", "boot": "unfinished", "restarts": "0",
             "memory_age_s": "6", "output_bytes": "14",
@@ -116,6 +135,7 @@ struct SendFeedbackStartLogTests {
         try expectQuote(running, source: "session record", content: "init: started\n")
         let ended = diagnostic(.present(try record(state: "ended", end: "failed", output: "init: stopped\n")),
                                console: "app tail\n")
+        #expect(recordStatus(in: ended) == "present")
         #expect(fields(in: ended, after: "Record:") == [
             "state": "ended", "end": "failed", "boot": "unfinished", "restarts": "0",
             "memory_age_s": "6", "output_bytes": "14",
@@ -148,20 +168,20 @@ struct SendFeedbackStartLogTests {
         let scratch = try ScratchDirectory("andarium-start-log-")
         let url = scratch.url.appending(path: BugReportAttachments.sessionRecord)
         let missing = diagnostic(SessionRecord.readResult(at: url), console: "app tail\n")
-        #expect(missing.contains("Record: missing\n"))
-        #expect(missing.hasSuffix(" — app console:\napp tail\n"))
+        #expect(recordStatus(in: missing) == "missing")
+        try expectQuote(missing, source: "app console", content: "app tail\n")
         try Data("uml-session 8\nstate running\n".utf8).write(to: url)
         let unparseable = diagnostic(SessionRecord.readResult(at: url), console: "app tail\n")
-        #expect(unparseable.contains("Record: unparseable\n"))
-        #expect(unparseable.hasSuffix(" — app console:\napp tail\n"))
+        #expect(recordStatus(in: unparseable) == "unparseable")
+        try expectQuote(unparseable, source: "app console", content: "app tail\n")
     }
 
     @Test func aPreviousStartNeverSuppliesRecordFieldsOrOutput() throws {
         let old = try record(state: "ended", end: "failed", output: "earlier output\n")
         let binding = BootRecordBinding(processID: 42, recordAtStart: old)
         let text = diagnostic(binding.current(.present(old)), console: "this boot's console\n")
-        #expect(text.contains("Record: missing\n"))
-        #expect(text.hasSuffix(" — app console:\nthis boot's console\n"))
+        #expect(recordStatus(in: text) == "missing")
+        try expectQuote(text, source: "app console", content: "this boot's console\n")
         #expect(!text.contains("earlier output"))
     }
 
@@ -170,7 +190,7 @@ struct SendFeedbackStartLogTests {
         binding.retired(.unknown(errno: EACCES))
         let old = try record(state: "ended", end: "failed", output: "earlier output\n")
         let text = diagnostic(binding.current(.present(old)), console: "this boot's console\n")
-        #expect(text.contains("Record: unknown\n"))
+        #expect(recordStatus(in: text) == "unknown")
         try expectQuote(text, source: "app console", content: "this boot's console\n")
     }
 
@@ -243,9 +263,9 @@ struct SendFeedbackStartLogTests {
         for (result, source) in sources {
             let log = diagnostic(result, console: input)
             let expected = String(repeating: "<ipv6>\n", count: 4096 / "<ipv6>\n".utf8.count)
-            try expectQuote(log, source: source, content: expected)
-            let heading = try #require(log.range(of: " — \(source):\n"))
-            #expect(Data(log.utf8).count <= log[..<heading.upperBound].utf8.count + 4096)
+            let quote = try quotedOutput(in: log, source: source)
+            #expect(quote == expected)
+            #expect(Data(log.utf8).count <= log[..<quote.startIndex].utf8.count + 4096)
         }
     }
 
