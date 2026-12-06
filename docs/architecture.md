@@ -201,8 +201,7 @@ gadgets) and treat unrouted words as fatal internal errors; per-engine rules
 live in [`../darwin/cpu/arm64/gadgets/README.md`](../darwin/cpu/arm64/gadgets/README.md)
 and [`../darwin/cpu/arm64/jit/README.md`](../darwin/cpu/arm64/jit/README.md)
 (FP trap-enable semantics: `darwin/cpu/arm64/detail/floating_exception.hpp`;
-default JIT backend: `darwin/cpu/arm64/jit/v2/`, override via
-`DARWIN_UML_A64_JIT_BACKEND=legacy`).
+A64 compiler: `darwin/cpu/arm64/jit/v2/`).
 
 Arm64 and x86-64 gadget code each occupy a pinned region ordered first in
 `__TEXT,__text` by `UML::GadgetRegionLayout` (`darwin/cpu/arm64/gadgets/engine.S`,

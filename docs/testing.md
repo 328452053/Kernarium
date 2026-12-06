@@ -407,8 +407,8 @@ cannot hold has focused tests whose headers say what they check
   measurement code out of product binaries. `--study-eviction` applies only to
   an unshipped study kernel.
 - **A64 and AArch32 corpora.** `arm64-instruction-corpus` (plus
-  `arm64-instruction-corpus-jit-v2` in diagnostics builds; set
-  `DARWIN_UML_A64_JIT_BACKEND=legacy` to diagnose the legacy JIT backend),
+  `arm64-instruction-corpus-jit-v2` for dispatch ownership and
+  `arm64-opcode-outcome-equivalence` for the opcode witnesses),
   `arm64-emitted-registers` (forbids host `x18`, which Darwin clears on
   interrupt), `arm64-instruction-corpus-invalid-encoding` (`-llvm` opt-in), the
   AArch32 corpus/decoder/semantics suites, and `guest-aarch32-engine-gadgets` /
