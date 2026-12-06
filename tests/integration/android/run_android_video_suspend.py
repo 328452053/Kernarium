@@ -608,7 +608,8 @@ def run_color_check(guest: Guest, private: pathlib.Path, ffmpeg: str, ffprobe: s
 
 # ---- Starting and stopping the guest.
 
-def start_guest(options: argparse.Namespace, adb: str, private: pathlib.Path) -> Guest:
+def start_guest(options: argparse.Namespace, adb: str, private: pathlib.Path, *,
+                display_size: tuple[int, int] | None = None, proof_image: bool = False) -> Guest:
     instance = options.instance or private / "instance"
     boot_options = boot_android.parse_arguments([
         *(["--release", str(options.release)] if options.release else []),
@@ -620,13 +621,12 @@ def start_guest(options: argparse.Namespace, adb: str, private: pathlib.Path) ->
         "--display", "offscreen",
         "--audio-output", "null",
         "--engine", "gadgets",
-        *(["--width", str(DISPLAY_SIZE[0]), "--height", str(DISPLAY_SIZE[1])]
-          if options.screenrecord_color else []),
+        *(["--width", str(display_size[0]), "--height", str(display_size[1])] if display_size else []),
     ])
     emulator = boot_android.resolve_executable(boot_options.emulator)
     release = boot_android.release_path(boot_options.release)
     identity = None
-    if options.proof_image:
+    if proof_image:
         instance.mkdir()
     else:
         identity = boot_android.android_instance.read_release(release)
@@ -708,7 +708,8 @@ def main() -> int:
     private = pathlib.Path(tempfile.mkdtemp(prefix="uml-avs-"))
     guest: Guest | None = None
     try:
-        guest = start_guest(options, str(adb), private)
+        guest = start_guest(options, str(adb), private, proof_image=options.proof_image,
+                            display_size=DISPLAY_SIZE if options.screenrecord_color else None)
         if options.screenrecord_color:
             try:
                 run_color_check(guest, private, ffmpeg, ffprobe)
