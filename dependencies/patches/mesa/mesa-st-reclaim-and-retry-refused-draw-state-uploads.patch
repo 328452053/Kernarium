@@ -1,77 +1,39 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Thu, 3 Dec 2026 21:17:52 +0900
-Subject: [PATCH] mesa/st: skip a draw whose uploads the driver refused
+Date: Sun, 6 Dec 2026 13:07:35 +0900
+Subject: [PATCH] mesa/st: reclaim and retry refused draw-state uploads
 
-A state update that uploads to a buffer the driver allocates for it
-assumed the allocation succeeds. The constants update and the update
-of zero-stride vertex attributes used the pointer u_upload_alloc()
-returns without looking at it, as does pipe_upload_constant_buffer0().
-A driver with a bounded memory budget refuses the uploader's next
-buffer once its budget is full, the pointer is NULL, and the copy that
-follows faults the host.
-
-st_validate_state() now returns false, after raising GL_OUT_OF_MEMORY,
-when an update could not get its upload memory. The update marks its
-own state dirty again, so the next draw runs it once more, and does
-not touch the pipe. Every caller that draws or dispatches skips the
-work: st_prepare_draw() returns whether the draw may go on, and so do
-the compute dispatches, glDrawPixels, glCopyPixels, glBitmap and
-glDrawTex. The vertex-state playback of a display list gives back the
-reference it took before the skipped draw.
-
-The zero-stride attribute update still lays out its vertex elements
-and leaves the slot without a buffer, which a draw never sees.
-
-pipe_upload_constant_buffer0() returns false when it bound nothing.
-The pixel-buffer draw and download, hardware GL_SELECT and the clear
-quad fall back or skip: glClear raises GL_OUT_OF_MEMORY as it already
-does when the quad's vertices are refused. The HUD, which no host
-context shows, ignores the result.
-
-The emulated polygon stipple is a state update with the same
-assumption. It creates its 32x32 texture and the texture's sampler view
-on the first draw and fills the texture through a map, without looking at
-what the driver returned; a refused texture left a NULL pointer for the
-sampler view, and a refused map left one for the pattern. The update now
-reports the failure like the others, keeps the stored pattern as it was so
-that the next draw runs it again, and drops a texture it could not fill.
-util_pstipple_update_stipple_texture() returns whether it wrote the
-texture.
-
-Other callers of u_upload_alloc() and u_upload_data() on the host's
-paths already handle a refusal: the quad and texture-draw helpers,
-the blitter, u_vbuf, u_primconvert, util_upload_index_buffer() and
-the threaded context's uploads.
-
-Propagate upload failures at upstream draw hooks, the direct threaded
-draw fast path and feedback staging. Keep primitive stipple validation
-and vertex-state reference restoration.
+Treat refused constant, vertex, stipple and other state
+uploads as GL_OUT_OF_MEMORY and suppress work that needs the
+missing state. Give the driver one chance to reclaim and
+settle memory, then repeat the state updates. Leave failed
+state dirty for a subsequent draw. Compute, mesh and internal
+draws also propagate the state error.
 ---
- src/gallium/auxiliary/util/u_inlines.h     | 11 ++++++-
- src/gallium/auxiliary/util/u_pstipple.c    | 14 ++++++--
+ src/gallium/auxiliary/util/u_inlines.h     | 11 +++-
+ src/gallium/auxiliary/util/u_pstipple.c    | 14 +++--
  src/gallium/auxiliary/util/u_pstipple.h    |  2 +-
- src/mesa/main/compute.c                    | 19 ++++++++---
+ src/mesa/main/compute.c                    | 19 +++++--
  src/mesa/main/draw.c                       |  3 +-
  src/mesa/main/mesh_shader.c                |  3 +-
- src/mesa/state_tracker/st_atom_array.cpp   | 20 ++++++++++--
- src/mesa/state_tracker/st_atom_constbuf.c  | 38 ++++++++++++++++++++++
- src/mesa/state_tracker/st_atom_stipple.c   | 26 ++++++++++++---
+ src/mesa/state_tracker/st_atom_array.cpp   | 20 +++++--
+ src/mesa/state_tracker/st_atom_constbuf.c  | 38 ++++++++++++++
+ src/mesa/state_tracker/st_atom_stipple.c   | 26 +++++++--
  src/mesa/state_tracker/st_cb_bitmap.c      |  3 +-
- src/mesa/state_tracker/st_cb_clear.c       | 15 ++++++---
- src/mesa/state_tracker/st_cb_drawpixels.c  |  6 ++--
+ src/mesa/state_tracker/st_cb_clear.c       | 15 ++++--
+ src/mesa/state_tracker/st_cb_drawpixels.c  |  6 ++-
  src/mesa/state_tracker/st_cb_drawtex.c     |  3 +-
- src/mesa/state_tracker/st_cb_rasterpos.c   | 10 +++---
- src/mesa/state_tracker/st_context.h        |  6 ++++
- src/mesa/state_tracker/st_draw.c           | 31 +++++++++++++++---
+ src/mesa/state_tracker/st_cb_rasterpos.c   | 10 ++--
+ src/mesa/state_tracker/st_context.h        | 11 ++++
+ src/mesa/state_tracker/st_draw.c           | 56 +++++++++++++++++---
  src/mesa/state_tracker/st_draw.h           |  2 +-
  src/mesa/state_tracker/st_draw_feedback.c  |  3 +-
  src/mesa/state_tracker/st_draw_hw_select.c |  3 +-
- src/mesa/state_tracker/st_pbo.c            |  5 ++-
+ src/mesa/state_tracker/st_pbo.c            |  5 +-
  src/mesa/state_tracker/st_pbo_compute.c    |  3 +-
- src/mesa/state_tracker/st_util.h           | 29 +++++++++++++++++
- src/mesa/vbo/vbo_save_draw.c               |  8 ++++-
- 23 files changed, 218 insertions(+), 45 deletions(-)
+ src/mesa/state_tracker/st_util.h           | 61 ++++++++++++++++++----
+ src/mesa/vbo/vbo_save_draw.c               |  8 ++-
+ 23 files changed, 269 insertions(+), 56 deletions(-)
 
 diff --git a/src/gallium/auxiliary/util/u_inlines.h b/src/gallium/auxiliary/util/u_inlines.h
 index 803d3a6b15fc4e2527b3c5e84d18671c56aaeb62..18100f6ac9faebdd76fb008ec562a64641578136 100644
@@ -555,10 +517,10 @@ index f74d22805f1319411718528a76a388ca4a55c67d..55b04832a6e31f0149f3d3761c1c4e3f
     /* This will get set only if rastpos_point(), above, gets called */
     ctx->PopAttribState |= GL_CURRENT_BIT;
 diff --git a/src/mesa/state_tracker/st_context.h b/src/mesa/state_tracker/st_context.h
-index 32b011aa4d30f562c4204e8477e2e32dd2890786..c4274df3ff39c45a97e934a45f473063e9038d8e 100644
+index 32b011aa4d30f562c4204e8477e2e32dd2890786..4dda5a388c2f8f0b24e62db47a4fa9b3a8816621 100644
 --- a/src/mesa/state_tracker/st_context.h
 +++ b/src/mesa/state_tracker/st_context.h
-@@ -183,6 +183,12 @@ struct st_context
+@@ -183,6 +183,17 @@ struct st_context
     bool draw_needs_minmax_index;
     bool is_threaded_context;
  
@@ -568,23 +530,60 @@ index 32b011aa4d30f562c4204e8477e2e32dd2890786..c4274df3ff39c45a97e934a45f473063
 +    */
 +   bool upload_failed;
 +
++   /* The state updates are running again after a reclaim: another failure
++    * is reported, not reclaimed for.
++    */
++   bool reclaiming;
++
     /* driver supports scissored clears */
     bool can_scissor_clear;
  
 diff --git a/src/mesa/state_tracker/st_draw.c b/src/mesa/state_tracker/st_draw.c
-index cc779bcbef9ec0e1ceb66626bfa0eef86d5a8f36..9a09a7c8b78faaadb0e0b97b4b505ab3f3a90231 100644
+index cc779bcbef9ec0e1ceb66626bfa0eef86d5a8f36..71ca5ce66df7755abe32e8ddf7a5a3def5739697 100644
 --- a/src/mesa/state_tracker/st_draw.c
 +++ b/src/mesa/state_tracker/st_draw.c
-@@ -122,6 +122,20 @@ st_validate_for_multidraw_mode(struct gl_context *ctx, enum mesa_prim mode)
+@@ -58,6 +58,7 @@
+ #include "util/u_inlines.h"
+ #include "util/format/u_format.h"
+ #include "util/u_prim.h"
++#include "util/u_reclaim.h"
+ #include "util/u_draw.h"
+ #include "util/u_upload_mgr.h"
+ #include "util/u_threaded_context.h"
+@@ -121,7 +122,43 @@ st_validate_for_multidraw_mode(struct gl_context *ctx, enum mesa_prim mode)
+    }
  }
  
- void
-+st_report_upload_failure(struct st_context *st)
+-void
++/**
++ * A state update could not get the upload memory it needs: the driver
++ * refused it, and the state is dirty again. The driver is asked to give back
++ * what it can, and the updates run once more, a little later, when the room
++ * it freed has shown in the budget. When they still fail, nothing is lost but
++ * the draw: GL_OUT_OF_MEMORY is raised, and the state stays dirty for the
++ * next one to try.
++ */
++bool
++st_retry_state_after_reclaim(struct st_context *st,
++                             const st_state_bitset pipeline_state_mask)
 +{
-+   /* The driver had no memory for the upload a state update needed. Nothing
-+    * is lost but the draw: the state stays dirty for the next one to retry.
-+    */
++   struct u_reclaim reclaim;
++
++   /* The retry runs the updates, which must not reclaim again. */
++   if (!st->reclaiming && u_reclaim_begin(st->pipe, true, &reclaim)) {
++      bool updated;
++
++      st->reclaiming = true;
++      u_reclaim_settle(&reclaim);
++      updated = st_update_dirty_states(st, pipeline_state_mask);
++      st->reclaiming = false;
++      u_reclaim_end(&reclaim, updated);
++      if (updated)
++         return true;
++   }
++
 +   _mesa_error(st->ctx, GL_OUT_OF_MEMORY, "no memory for the draw's uploads");
++   return false;
 +}
 +
 +/**
@@ -596,7 +595,7 @@ index cc779bcbef9ec0e1ceb66626bfa0eef86d5a8f36..9a09a7c8b78faaadb0e0b97b4b505ab3
  st_prepare_draw(struct gl_context *ctx, const st_state_bitset state_mask)
  {
     struct st_context *st = ctx->st;
-@@ -135,8 +149,11 @@ st_prepare_draw(struct gl_context *ctx, const st_state_bitset state_mask)
+@@ -135,8 +172,11 @@ st_prepare_draw(struct gl_context *ctx, const st_state_bitset state_mask)
     st_invalidate_readpix_cache(st);
  
     /* Validate state. */
@@ -609,7 +608,7 @@ index cc779bcbef9ec0e1ceb66626bfa0eef86d5a8f36..9a09a7c8b78faaadb0e0b97b4b505ab3
  }
  
  bool
-@@ -185,7 +202,8 @@ st_draw_gallium(struct gl_context *ctx,
+@@ -185,7 +225,8 @@ st_draw_gallium(struct gl_context *ctx,
     MESA_TRACE_FUNC();
  
     ST_PIPELINE_RENDER_STATE_MASK(mask);
@@ -619,7 +618,7 @@ index cc779bcbef9ec0e1ceb66626bfa0eef86d5a8f36..9a09a7c8b78faaadb0e0b97b4b505ab3
  
     st_draw_gallium_prepared(ctx, info, drawid_offset, indirect, draws, num_draws);
  }
-@@ -220,7 +238,8 @@ st_draw_gallium_multimode(struct gl_context *ctx,
+@@ -220,7 +261,8 @@ st_draw_gallium_multimode(struct gl_context *ctx,
     struct cso_context *cso = st->cso_context;
  
     ST_PIPELINE_RENDER_STATE_MASK(mask);
@@ -629,7 +628,7 @@ index cc779bcbef9ec0e1ceb66626bfa0eef86d5a8f36..9a09a7c8b78faaadb0e0b97b4b505ab3
  
     /* Find consecutive draws where mode doesn't vary. */
     for (i = 0, first = 0; i <= num_draws; i++) {
-@@ -512,7 +531,8 @@ st_hw_select_draw_gallium(struct gl_context *ctx,
+@@ -512,7 +554,8 @@ st_hw_select_draw_gallium(struct gl_context *ctx,
     struct pipe_resource *releasebuf = NULL;
  
     ST_PIPELINE_RENDER_STATE_MASK(mask);
@@ -639,7 +638,7 @@ index cc779bcbef9ec0e1ceb66626bfa0eef86d5a8f36..9a09a7c8b78faaadb0e0b97b4b505ab3
  
     if (!st_prepare_index_bounds(ctx, info, indirect, draws, num_draws))
        return;
-@@ -541,7 +561,8 @@ st_hw_select_draw_gallium_multimode(struct gl_context *ctx,
+@@ -541,7 +584,8 @@ st_hw_select_draw_gallium_multimode(struct gl_context *ctx,
     struct pipe_resource *releasebuf = NULL;
  
     ST_PIPELINE_RENDER_STATE_MASK(mask);
@@ -721,53 +720,83 @@ index c96f92a1bd1f1a25640d5b4303f7c75f994b7546..f6e246e9129de7470a3c3d71250388b0
     cso_save_compute_state(cso, CSO_BIT_COMPUTE_SHADER | CSO_BIT_COMPUTE_SAMPLERS);
     cso_set_compute_shader_handle(cso, cs);
 diff --git a/src/mesa/state_tracker/st_util.h b/src/mesa/state_tracker/st_util.h
-index 9958ea8eab4687189450a6963e059ac82e1c7f22..958103528bf25761d89ff23bb63f65fbbb74c2c3 100644
+index 9958ea8eab4687189450a6963e059ac82e1c7f22..9ae4b2cbc0773e8d3c714e7dc3248e6bc1b80d83 100644
 --- a/src/mesa/state_tracker/st_util.h
 +++ b/src/mesa/state_tracker/st_util.h
-@@ -115,7 +115,28 @@ st_point_size_per_vertex(struct gl_context *ctx)
+@@ -115,8 +115,26 @@ st_point_size_per_vertex(struct gl_context *ctx)
     return false;
  }
  
 +/**
 + * Called by a state update function that needed memory for an upload and the
 + * driver had none. The update could not finish, so the state is marked
-+ * dirty again for the next draw to try once more, and the draw that asked
-+ * for the validation must be skipped.
++ * dirty again for the next validation to try once more.
 + */
  static inline void
+-st_validate_state(struct st_context *st, const st_state_bitset pipeline_state_mask)
 +st_note_upload_failure(struct st_context *st, unsigned atom)
 +{
 +   st->upload_failed = true;
 +   ST_SET_STATE(st->ctx->NewDriverState, atom);
 +}
 +
-+void
-+st_report_upload_failure(struct st_context *st);
++/**
++ * Run the update functions of the states in the mask that have changed since
++ * the last draw. Returns false when one could not get the upload memory it
++ * needs, which has left its state dirty.
++ */
++static inline bool
++st_update_dirty_states(struct st_context *st,
++                       const st_state_bitset pipeline_state_mask)
+ {
+    struct gl_context *ctx = st->ctx;
+ 
+@@ -126,16 +144,39 @@ st_validate_state(struct st_context *st, const st_state_bitset pipeline_state_ma
+    BITSET_AND(dirty, dirty, ctx->NewDriverState);
+    BITSET_AND(dirty, dirty, st->active_states);
+ 
+-   if (!BITSET_IS_EMPTY(dirty)) {
+-      BITSET_ANDNOT(ctx->NewDriverState, ctx->NewDriverState, dirty);
++   if (BITSET_IS_EMPTY(dirty))
++      return true;
+ 
+-      /* Execute functions that set states that have been changed since
+-       * the last draw.
+-       */
+-      unsigned i;
+-      BITSET_FOREACH_SET(i, dirty, ST_NUM_ATOMS)
+-         st->update_functions[i](st);
+-   }
++   BITSET_ANDNOT(ctx->NewDriverState, ctx->NewDriverState, dirty);
++
++   /* Execute functions that set states that have been changed since
++    * the last draw.
++    */
++   unsigned i;
++   st->upload_failed = false;
++   BITSET_FOREACH_SET(i, dirty, ST_NUM_ATOMS)
++      st->update_functions[i](st);
++
++   return !st->upload_failed;
++}
++
++bool
++st_retry_state_after_reclaim(struct st_context *st,
++                             const st_state_bitset pipeline_state_mask);
 +
 +/**
 + * Validate the state. Returns false, after raising GL_OUT_OF_MEMORY, when a
-+ * state update could not get the upload memory it needs: the caller must not
-+ * draw, because the state the draw would use is incomplete.
++ * state update could not get the upload memory it needs even after the
++ * driver gave back what it could: the caller must not draw, because the state
++ * the draw would use is incomplete.
 + */
 +static inline bool
- st_validate_state(struct st_context *st, const st_state_bitset pipeline_state_mask)
- {
-    struct gl_context *ctx = st->ctx;
-@@ -133,9 +154,17 @@ st_validate_state(struct st_context *st, const st_state_bitset pipeline_state_ma
-        * the last draw.
-        */
-       unsigned i;
-+      st->upload_failed = false;
-       BITSET_FOREACH_SET(i, dirty, ST_NUM_ATOMS)
-          st->update_functions[i](st);
++st_validate_state(struct st_context *st, const st_state_bitset pipeline_state_mask)
++{
++   if (likely(st_update_dirty_states(st, pipeline_state_mask)))
++      return true;
 +
-+      if (unlikely(st->upload_failed)) {
-+         st_report_upload_failure(st);
-+         return false;
-+      }
-    }
-+
-+   return true;
++   return st_retry_state_after_reclaim(st, pipeline_state_mask);
  }
  
  #ifdef __cplusplus

@@ -210,7 +210,7 @@ index e9b6c9a6bd022ab0317d76bb911dbdbeb062fd7f..e2f24f46b3cebbae39e4c4808ab24fd6
  #include "vn_device.h"
  
 diff --git a/src/virtio/vulkan/vn_image.c b/src/virtio/vulkan/vn_image.c
-index 79edaec636f38a1e9de4ce40a8d16a52db629c93..f6e5a38bbce47db0e8949a4a8f363a61031a9c86 100644
+index caa440517c749c78e38705fcdb29954aa3c1d6cf..c6c5c905803c91d64fb2520342f72dda6fa76738 100644
 --- a/src/virtio/vulkan/vn_image.c
 +++ b/src/virtio/vulkan/vn_image.c
 @@ -11,10 +11,10 @@

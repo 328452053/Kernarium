@@ -1,48 +1,41 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Thu, 3 Dec 2026 19:53:08 +0900
-Subject: [PATCH] zink: support Venus implicit native dma-bufs
+Date: Sun, 6 Dec 2026 13:07:23 +0900
+Subject: [PATCH] venus: share implicit native scanouts as Metal heaps
 
-A paired Metal renderer without DRM format modifiers shares an optimal
-image as the native MTLHeap that backs it, and the dma-buf then names
-that allocation, not a layout. Guest Zink imports such a
-DRM_FORMAT_MOD_INVALID dma-buf as the same optimal image over the same
-heap: it keeps the image optimal, withholds host-image-copy usage, which
-could change the Metal layout, reports the logical stride of the window
-system's envelope, and releases ownership to the external queue family
-where the renderer has no VK_EXT_queue_family_foreign.
+With a paired Metal renderer that has no DRM format modifiers, Zink
+imports an implicit dma-buf as an optimal image over its native heap.
+It keeps host-image-copy usage off that image and releases ownership to
+the external queue family where the foreign queue family is unavailable.
+Common WSI keeps these images on direct scanout with the renderer's
+per-image budget, and recognizes a virtio-mmio node as the same device.
 
-Venus common WSI makes the matching share under the same condition. Its
-swapchain images stay on the direct scanout path, bounded by the
-renderer's per-image budget, with the logical row pitch the implicit
-envelope needs supplied only through the private WSI layout query, and a
-virtio-mmio DRM node is recognized as the device itself so that
-Xwayland's DRI3 fd does not force a PRIME copy.
+A legacy private WSI scanout that lacks external-memory metadata gets
+the native heap handle type when it is neither an explicit share nor
+a PRIME blit source. Both WSI paths use a shared helper to provide the
+logical row pitch for the implicit envelope. Only the base colour
+subresource of a native scanout gets that pitch, and the native test
+pins the pitch and excluded cases.
 
-A renderer with DRM format modifiers names the layout it shares. Zink
-then shares every image as DRM_FORMAT_MOD_LINEAR and reads an implicit
-import as linear, as upstream Venus does, so Venus WSI offers the
-modifiers and takes the explicit-modifier path, or its linear prime
-blit, rather than an implicit native share that an importer would read
-as linear rows. The Venus predicate is a header-only helper the native
-test covers.
+A renderer with DRM format modifiers shares the linear modifier or
+takes the linear PRIME blit path instead.
 ---
  src/gallium/drivers/zink/zink_batch.c        |  10 +-
  src/gallium/drivers/zink/zink_context.c      |   2 +-
- src/gallium/drivers/zink/zink_resource.c     |  91 ++++++++--
+ src/gallium/drivers/zink/zink_resource.c     |  91 +++++++--
  src/gallium/drivers/zink/zink_resource.h     |   7 +
  src/gallium/drivers/zink/zink_screen.c       |   3 +-
  src/gallium/drivers/zink/zink_screen.h       |  26 +++
  src/gallium/drivers/zink/zink_types.h        |   1 +
  src/virtio/vulkan/meson.build                |  18 ++
- src/virtio/vulkan/tests/vn_wsi_drm_test.c    |  65 +++++++
- src/virtio/vulkan/tests/vn_wsi_native_test.c | 171 +++++++++++++++++++
- src/virtio/vulkan/vn_image.c                 |  13 ++
- src/virtio/vulkan/vn_image.h                 |   3 +
- src/virtio/vulkan/vn_wsi.c                   | 107 +++++++++++-
- src/virtio/vulkan/vn_wsi_drm.h               |  30 ++++
- src/virtio/vulkan/vn_wsi_native.h            | 118 +++++++++++++
- 15 files changed, 640 insertions(+), 25 deletions(-)
+ src/virtio/vulkan/tests/vn_wsi_drm_test.c    |  65 ++++++
+ src/virtio/vulkan/tests/vn_wsi_native_test.c | 199 +++++++++++++++++++
+ src/virtio/vulkan/vn_image.c                 |  43 +++-
+ src/virtio/vulkan/vn_image.h                 |   4 +
+ src/virtio/vulkan/vn_wsi.c                   | 106 +++++++++-
+ src/virtio/vulkan/vn_wsi_drm.h               |  30 +++
+ src/virtio/vulkan/vn_wsi_native.h            | 133 +++++++++++++
+ 15 files changed, 712 insertions(+), 26 deletions(-)
  create mode 100644 src/virtio/vulkan/tests/vn_wsi_drm_test.c
  create mode 100644 src/virtio/vulkan/tests/vn_wsi_native_test.c
  create mode 100644 src/virtio/vulkan/vn_wsi_drm.h
@@ -498,10 +491,10 @@ index 0000000000000000000000000000000000000000..f269ccf0f3ef0d1fcd3127f317c830b1
 +}
 diff --git a/src/virtio/vulkan/tests/vn_wsi_native_test.c b/src/virtio/vulkan/tests/vn_wsi_native_test.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..01c76b2e1a1af8acaf718cc07a873e1e8846fb3c
+index 0000000000000000000000000000000000000000..bb939aa0468bb2d82acdac324424ecbb8ece871f
 --- /dev/null
 +++ b/src/virtio/vulkan/tests/vn_wsi_native_test.c
-@@ -0,0 +1,171 @@
+@@ -0,0 +1,199 @@
 +/*
 + * Copyright 2026
 + * SPDX-License-Identifier: MIT
@@ -510,6 +503,7 @@ index 0000000000000000000000000000000000000000..01c76b2e1a1af8acaf718cc07a873e1e
 +#include "../vn_wsi_native.h"
 +
 +#include <stdio.h>
++#include <string.h>
 +
 +#define CHECK(expr)                                                           \
 +   do {                                                                      \
@@ -670,14 +664,49 @@ index 0000000000000000000000000000000000000000..01c76b2e1a1af8acaf718cc07a873e1e
 +   CHECK(!vn_wsi_native_heap_scanout(false, false));
 +   CHECK(!vn_wsi_native_heap_scanout(true, false));
 +
++   /* Legacy scanout obtains a nonzero stride without changing offset, size,
++    * array pitch or depth pitch. Public queries and other subresources stay
++    * byte-identical to the renderer's result.
++    */
++   const VkSubresourceLayout original = {64, 480000, 0, 480064, 960128};
++   VkSubresourceLayout layout = original;
++   VkImageSubresource subresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0};
++   vn_wsi_native_apply_row_pitch(false, 1600, &subresource, &layout);
++   CHECK(!memcmp(&layout, &original, sizeof(layout)));
++   vn_wsi_native_apply_row_pitch(true, 0, &subresource, &layout);
++   CHECK(!memcmp(&layout, &original, sizeof(layout)));
++   vn_wsi_native_apply_row_pitch(true, 1600, &subresource, &layout);
++   CHECK(layout.rowPitch == 1600);
++   layout.rowPitch = original.rowPitch;
++   CHECK(!memcmp(&layout, &original, sizeof(layout)));
++   const VkImageSubresource excluded_subresources[] = {
++      {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0},
++      {VK_IMAGE_ASPECT_PLANE_0_BIT, 0, 0},
++      {VK_IMAGE_ASPECT_COLOR_BIT, 1, 0},
++      {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1},
++   };
++   for (unsigned i = 0; i < sizeof(excluded_subresources) /
++                                sizeof(excluded_subresources[0]); i++) {
++      vn_wsi_native_apply_row_pitch(true, 1600, &excluded_subresources[i],
++                                    &layout);
++      CHECK(!memcmp(&layout, &original, sizeof(layout)));
++   }
 +   puts("Venus WSI native-heap envelope tests passed");
 +   return 0;
 +}
 diff --git a/src/virtio/vulkan/vn_image.c b/src/virtio/vulkan/vn_image.c
-index 8a685e08a04293be7aa65878ee680a542c372e94..79edaec636f38a1e9de4ce40a8d16a52db629c93 100644
+index 8a685e08a04293be7aa65878ee680a542c372e94..caa440517c749c78e38705fcdb29954aa3c1d6cf 100644
 --- a/src/virtio/vulkan/vn_image.c
 +++ b/src/virtio/vulkan/vn_image.c
-@@ -472,6 +472,7 @@ struct vn_image_create_info {
+@@ -21,6 +21,7 @@
+ #include "vn_device_memory.h"
+ #include "vn_physical_device.h"
+ #include "vn_wsi.h"
++#include "vn_wsi_native.h"
+ 
+ #define IMAGE_REQS_CACHE_MAX_ENTRIES 500
+ 
+@@ -472,6 +473,7 @@ struct vn_image_create_info {
     VkExternalMemoryImageCreateInfo external;
     VkImageFormatListCreateInfo format_list;
     VkImageStencilUsageCreateInfo stencil;
@@ -685,7 +714,25 @@ index 8a685e08a04293be7aa65878ee680a542c372e94..79edaec636f38a1e9de4ce40a8d16a52
     VkImageDrmFormatModifierListCreateInfoEXT modifier_list;
     VkImageDrmFormatModifierExplicitCreateInfoEXT modifier_explicit;
  };
-@@ -502,6 +503,11 @@ vn_image_fix_create_info(
+@@ -483,7 +485,8 @@ vn_image_fix_create_info(
+    struct vn_image_create_info *local_info)
+ {
+    local_info->create = *create_info;
+-   void *cur = (void *)&local_info->create;
++   void *cur = &local_info->create;
++   bool has_external_info = false;
+ 
+    vk_foreach_struct_const(sType, src, create_info->pNext) {
+       void *next = NULL;
+@@ -491,6 +494,7 @@ vn_image_fix_create_info(
+       case VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO:
+          memcpy(&local_info->external, src, sizeof(local_info->external));
+          local_info->external.handleTypes = renderer_handle_type;
++         has_external_info = true;
+          next = &local_info->external;
+          break;
+       case VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO:
+@@ -502,6 +506,11 @@ vn_image_fix_create_info(
           memcpy(&local_info->stencil, src, sizeof(local_info->stencil));
           next = &local_info->stencil;
           break;
@@ -697,36 +744,77 @@ index 8a685e08a04293be7aa65878ee680a542c372e94..79edaec636f38a1e9de4ce40a8d16a52
        case VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT:
           memcpy(&local_info->modifier_list, src,
                  sizeof(local_info->modifier_list));
-@@ -587,6 +593,13 @@ vn_CreateImage(VkDevice device,
+@@ -522,6 +531,14 @@ vn_image_fix_create_info(
+       }
+    }
+ 
++   if (!has_external_info) {
++      local_info->external = (VkExternalMemoryImageCreateInfo){
++         .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
++         .handleTypes = renderer_handle_type,
++      };
++      vk_pnext_set_next(cur, &local_info->external);
++      cur = &local_info->external;
++   }
+    vk_pnext_set_next(cur, NULL);
+ 
+    return &local_info->create;
+@@ -587,7 +604,24 @@ vn_CreateImage(VkDevice device,
      * Will have to fix more when renderer handle type is no longer dma_buf.
      */
     if (wsi_info) {
 +      struct vn_image_create_info local_info;
-+      if (external_info &&
-+          external_info->handleTypes != renderer_handle_type) {
++      /* Legacy private WSI clients such as Gamescope omit the external
++       * image chain but still export their dedicated scanout allocation.
++       * Give that image the same native heap identity as common WSI.
++       */
++      const bool legacy_native_scanout =
++         wsi_info->scanout && !wsi_info->blit_src && !external_info &&
++         renderer_handle_type == VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLHEAP_BIT_EXT;
++      if (legacy_native_scanout ||
++          (external_info &&
++           external_info->handleTypes != renderer_handle_type)) {
 +         pCreateInfo = vn_image_fix_create_info(
 +            pCreateInfo, renderer_handle_type, &local_info);
 +      }
 +
        result = vn_wsi_create_image(dev, pCreateInfo, wsi_info, alloc, &img);
++      if (result == VK_SUCCESS)
++         img->wsi.legacy_native_scanout = legacy_native_scanout;
     } else if (anb_info) {
        result = vn_android_image_from_anb(dev, pCreateInfo, alloc, &img);
+    } else if (ahb_info) {
+@@ -798,6 +832,13 @@ vn_GetImageSubresourceLayout(VkDevice device,
+    /* TODO local cache */
+    vn_call_vkGetImageSubresourceLayout(dev->primary_ring, device, image,
+                                        pSubresource, pLayout);
++   /* The private MESA scanout contract uses this entry point for its
++    * implicit dma-buf envelope. Ordinary Vulkan images keep the renderer's
++    * layout, including every linear or explicitly modified image.
++    */
++   vn_wsi_native_apply_row_pitch(img->wsi.legacy_native_scanout,
++                                 img->wsi.native_heap_row_pitch,
++                                 pSubresource, pLayout);
+ }
+ 
+ /* image view commands */
 diff --git a/src/virtio/vulkan/vn_image.h b/src/virtio/vulkan/vn_image.h
-index 74bdeeda3b948744f4a6ea070f2a1d51f7d05a0b..143971103dd0b74fa9bd64bfea71045fbd989969 100644
+index 74bdeeda3b948744f4a6ea070f2a1d51f7d05a0b..76b37f052bb95562714e2bbf2c586d336c52b102 100644
 --- a/src/virtio/vulkan/vn_image.h
 +++ b/src/virtio/vulkan/vn_image.h
-@@ -56,6 +56,9 @@ struct vn_image {
+@@ -55,6 +55,10 @@ struct vn_image {
+ 
     struct {
        bool is_prime_blit_src;
- 
++      bool legacy_native_scanout;
++
 +      /* Logical DRI3 envelope, not the native heap's physical row layout. */
 +      uint32_t native_heap_row_pitch;
-+
+ 
        /* memory backing the prime blit dst buffer */
        struct vn_device_memory *blit_mem;
-    } wsi;
 diff --git a/src/virtio/vulkan/vn_wsi.c b/src/virtio/vulkan/vn_wsi.c
-index 0721e05ce91466e2887852fe2b5a89295a816a3d..02c6cf9646018eb417941227d566fc8583a80c56 100644
+index 0721e05ce91466e2887852fe2b5a89295a816a3d..a39b576d9eedc599dd795358ab81d332cef3c47e 100644
 --- a/src/virtio/vulkan/vn_wsi.c
 +++ b/src/virtio/vulkan/vn_wsi.c
 @@ -18,6 +18,20 @@
@@ -760,7 +848,7 @@ index 0721e05ce91466e2887852fe2b5a89295a816a3d..02c6cf9646018eb417941227d566fc85
   *
   * For venus, implicit fencing is broken (and there is no explicit fencing
   * support yet).  The kernel driver assumes everything is in the same fence
-@@ -128,6 +145,19 @@ vn_wsi_proc_addr(VkPhysicalDevice physicalDevice, const char *pName)
+@@ -128,6 +145,17 @@ vn_wsi_proc_addr(VkPhysicalDevice physicalDevice, const char *pName)
        &physical_dev->instance->base.vk, pName);
  }
  
@@ -771,16 +859,14 @@ index 0721e05ce91466e2887852fe2b5a89295a816a3d..02c6cf9646018eb417941227d566fc85
 +{
 +   vn_GetImageSubresourceLayout(device, image, subresource, layout);
 +   const struct vn_image *img = vn_image_from_handle(image);
-+   if (img->wsi.native_heap_row_pitch &&
-+       subresource->aspectMask == VK_IMAGE_ASPECT_COLOR_BIT &&
-+       !subresource->mipLevel && !subresource->arrayLayer)
-+      layout->rowPitch = img->wsi.native_heap_row_pitch;
++   vn_wsi_native_apply_row_pitch(true, img->wsi.native_heap_row_pitch,
++                                 subresource, layout);
 +}
 +
  VkResult
  vn_wsi_init(struct vn_physical_device *physical_dev)
  {
-@@ -186,9 +216,48 @@ vn_wsi_init(struct vn_physical_device *physical_dev)
+@@ -186,9 +214,49 @@ vn_wsi_init(struct vn_physical_device *physical_dev)
     if (result != VK_SUCCESS)
        return result;
  
@@ -802,8 +888,9 @@ index 0721e05ce91466e2887852fe2b5a89295a816a3d..02c6cf9646018eb417941227d566fc85
 +      supports_drm_format_modifier,
 +      physical_dev->external_memory.renderer_supports_metal_heap);
 +   if (physical_dev->external_memory.renderer_supports_metal_heap) {
-+      /* Only common WSI sees the logical implicit-import envelope.  Public
-+       * Vulkan layout queries still return the renderer's actual result.
++      /* Only common WSI sees the logical implicit-import envelope.  Ordinary
++       * Vulkan images still return the renderer's actual layout; the legacy
++       * private MESA scanout path applies the same envelope at its query.
 +       */
 +      physical_dev->wsi_device.GetImageSubresourceLayout =
 +         vn_wsi_get_image_subresource_layout;
@@ -831,7 +918,7 @@ index 0721e05ce91466e2887852fe2b5a89295a816a3d..02c6cf9646018eb417941227d566fc85
     physical_dev->base.vk.wsi_device = &physical_dev->wsi_device;
  
     return VK_SUCCESS;
-@@ -227,7 +296,8 @@ vn_wsi_create_image(struct vn_device *dev,
+@@ -227,7 +295,8 @@ vn_wsi_create_image(struct vn_device *dev,
      * a workaround here, venus can once again force linear tiling when legacy
      * scanout is requested outside of common wsi.
      */
@@ -841,7 +928,7 @@ index 0721e05ce91466e2887852fe2b5a89295a816a3d..02c6cf9646018eb417941227d566fc85
        if (create_info != &local_create_info) {
           local_create_info = *create_info;
           local_create_info.tiling = VK_IMAGE_TILING_LINEAR;
-@@ -242,6 +312,37 @@ vn_wsi_create_image(struct vn_device *dev,
+@@ -242,6 +311,37 @@ vn_wsi_create_image(struct vn_device *dev,
     if (result != VK_SUCCESS)
        return result;
  
@@ -917,10 +1004,10 @@ index 0000000000000000000000000000000000000000..1fc35f202bf11bc420253bf4d3bf049e
 +#endif /* VN_WSI_DRM_H */
 diff --git a/src/virtio/vulkan/vn_wsi_native.h b/src/virtio/vulkan/vn_wsi_native.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..4b234327e3f72ffe3ccb23e4ba5ae51e844d2fd8
+index 0000000000000000000000000000000000000000..312f20c6b3eb7aef4c1e8152fd7eca84671d7ab0
 --- /dev/null
 +++ b/src/virtio/vulkan/vn_wsi_native.h
-@@ -0,0 +1,118 @@
+@@ -0,0 +1,133 @@
 +/*
 + * Copyright 2026
 + * SPDX-License-Identifier: MIT
@@ -1036,6 +1123,21 @@ index 0000000000000000000000000000000000000000..4b234327e3f72ffe3ccb23e4ba5ae51e
 +                           bool renderer_supports_metal_heap)
 +{
 +   return renderer_supports_metal_heap && !supports_drm_format_modifier;
++}
++
++/* A private MESA scanout image carries an implicit dma-buf envelope even
++ * when its native storage is optimal. Do not expose that envelope for an
++ * ordinary Vulkan image or a different subresource.
++ */
++static inline void
++vn_wsi_native_apply_row_pitch(bool private_scanout, uint32_t row_pitch,
++                              const VkImageSubresource *subresource,
++                              VkSubresourceLayout *layout)
++{
++   if (private_scanout && row_pitch &&
++       subresource->aspectMask == VK_IMAGE_ASPECT_COLOR_BIT &&
++       !subresource->mipLevel && !subresource->arrayLayer)
++      layout->rowPitch = row_pitch;
 +}
 +
 +#endif /* VN_WSI_NATIVE_H */
