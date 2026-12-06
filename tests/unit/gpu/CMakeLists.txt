@@ -31,6 +31,9 @@ target_link_libraries(uml_gpu_test_metal_shader_cache PUBLIC
 function(uml_add_gpu_unit_test TEST TARGET)
     cmake_parse_arguments(PARSE_ARGV 2 _gpu_test
         "VULKAN;UNIT_DIRECTORY;DISPATCH" "TIMEOUT" "LIBRARIES;INCLUDES")
+    if(_gpu_test_KEYWORDS_MISSING_VALUES)
+        message(FATAL_ERROR "${TEST}: missing values for ${_gpu_test_KEYWORDS_MISSING_VALUES}")
+    endif()
     if(NOT "${TEST}" MATCHES "^gpu-")
         message(FATAL_ERROR
             "${TEST}: a GPU unit test is named gpu-*, which is how the "
@@ -38,8 +41,15 @@ function(uml_add_gpu_unit_test TEST TARGET)
     endif()
     set(_args)
     if(_gpu_test_DISPATCH)
+        if(DEFINED _gpu_test_LIBRARIES OR DEFINED _gpu_test_INCLUDES)
+            message(FATAL_ERROR "${TEST}: DISPATCH uses the runner's LIBRARIES and INCLUDES")
+        endif()
+        list(LENGTH _gpu_test_UNPARSED_ARGUMENTS _source_count)
+        if(NOT _source_count EQUAL 1)
+            message(FATAL_ERROR "${TEST}: DISPATCH requires exactly one source")
+        endif()
         uml_add_unit_dispatch_case(${TARGET} ${TEST}
-            ${_gpu_test_UNPARSED_ARGUMENTS})
+            "${_gpu_test_UNPARSED_ARGUMENTS}")
         set(_args ${TEST})
     else()
         add_executable(${TARGET} ${_gpu_test_UNPARSED_ARGUMENTS})
@@ -282,8 +292,8 @@ endif()
 
 if(TARGET uml_gpu_service)
     # These GL cases have the same link requirements within each runner.
-    # They all initialize VirglRenderer. Give the provider-only,
-    # self-spawning and renderer-hook tests their own processes and images.
+    # They all initialize VirglRenderer. Give provider-only and self-spawning
+    # cases and those linked to *_test_variant targets their own executables.
     uml_add_unit_dispatcher(uml_gpu_host_gl_tests)
     target_link_libraries(uml_gpu_host_gl_tests PRIVATE
         ${_uml_host_gl_libraries} uml_gpu_test_metal_shader_cache)

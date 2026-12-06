@@ -15,59 +15,66 @@ link_libraries(uml_runtime_test_route)
 set_source_files_properties(arm64_jit_chain_abi_probe.S arm64-neon-inventory.s
     PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Werror")
 
-# uml_add_arm64_unit_test(<stem> [NAME <test>] [WITHOUT_HARNESS]
-#     [SOURCES <sources>...] [OBJECTS <sources>... | NO_OBJECTS]
-#     [LABELS <labels>...] [RUNNER <target>])
+function(uml_configure_arm64_unit_target TARGET WITHOUT_HARNESS NO_OBJECTS)
+    set(_objects ${ARGN})
+    if(ARGC EQUAL 3 AND NOT NO_OBJECTS)
+        get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
+        set(_objects
+            $<TARGET_OBJECTS:${_uml_static_mmu}>
+            $<TARGET_OBJECTS:uml_arm64_gadgets>
+            $<TARGET_OBJECTS:uml_arm64_aarch32_decoder>
+            $<TARGET_OBJECTS:uml_arm64_aarch32_semantics>
+            $<TARGET_OBJECTS:uml_arm64_execution_helpers>)
+    endif()
+    target_sources(${TARGET} PRIVATE ${_objects})
+    target_link_libraries(${TARGET} PRIVATE UML::BridgeAbi)
+    # An image that carries the gadget region lays it out as the products do.
+    if("$<TARGET_OBJECTS:uml_arm64_gadgets>" IN_LIST _objects)
+        target_link_libraries(${TARGET} PRIVATE UML::GadgetRegionLayout)
+    endif()
+    target_include_directories(${TARGET} PRIVATE ${PROJECT_SOURCE_DIR}/darwin)
+    if(NOT WITHOUT_HARNESS)
+        target_link_libraries(${TARGET} PRIVATE uml_arm64_engine_test_support)
+    endif()
+endfunction()
+
+# uml_add_arm64_unit_test(<stem> [NAME <test>] [LABELS <labels>...]
+#     [TIMEOUT <seconds>] [RUNNER <target> | [WITHOUT_HARNESS]
+#     [SOURCES <sources>...] [OBJECTS <sources>... | NO_OBJECTS] [ARGS <args>...]])
 #
-# Builds uml_arm64_<stem>_tests from arm64_<stem>_tests.cpp and any SOURCES,
-# composed with the static MMU and gadget engine objects (or OBJECTS instead,
-# or none for NO_OBJECTS) and linked to the engine test harness unless
-# WITHOUT_HARNESS, then registers it as arm64-<stem with dashes>, or as NAME,
-# with any ARGS as its command-line arguments and the TIMEOUT it needs where
-# the default bound is too short. RUNNER shares a binary with other tests
-# using the same link configuration and adds the CTest name as selector.
+# A standalone test defaults to the engine harness and the MMU and gadget
+# engine objects. With RUNNER, the existing dispatcher owns the link options
+# and takes the CTest name as its only argument.
 function(uml_add_arm64_unit_test STEM)
     cmake_parse_arguments(PARSE_ARGV 1 _arm64_test "WITHOUT_HARNESS;NO_OBJECTS"
         "NAME;TIMEOUT;RUNNER" "SOURCES;OBJECTS;LABELS;ARGS")
+    if(_arm64_test_KEYWORDS_MISSING_VALUES)
+        message(FATAL_ERROR "${STEM}: missing values for ${_arm64_test_KEYWORDS_MISSING_VALUES}")
+    endif()
+    if(DEFINED _arm64_test_UNPARSED_ARGUMENTS)
+        message(FATAL_ERROR "${STEM}: unexpected arguments ${_arm64_test_UNPARSED_ARGUMENTS}")
+    endif()
     if(NOT DEFINED _arm64_test_NAME)
         string(REPLACE "_" "-" _arm64_test_NAME "arm64-${STEM}")
     endif()
     set(_source "${CMAKE_CURRENT_SOURCE_DIR}/arm64_${STEM}_tests.cpp")
-    set(_target uml_arm64_${STEM}_tests)
-    if(_arm64_test_RUNNER)
+    if(DEFINED _arm64_test_RUNNER)
+        if(DEFINED _arm64_test_SOURCES OR DEFINED _arm64_test_OBJECTS OR
+           _arm64_test_NO_OBJECTS OR _arm64_test_WITHOUT_HARNESS OR
+           DEFINED _arm64_test_ARGS)
+            message(FATAL_ERROR
+                "${STEM}: RUNNER cannot be combined with SOURCES, OBJECTS, "
+                "NO_OBJECTS, WITHOUT_HARNESS or ARGS")
+        endif()
         set(_target ${_arm64_test_RUNNER})
-    endif()
-    if(NOT TARGET ${_target})
-        if(NOT DEFINED _arm64_test_OBJECTS AND NOT _arm64_test_NO_OBJECTS)
-            get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
-            set(_arm64_test_OBJECTS
-                $<TARGET_OBJECTS:${_uml_static_mmu}>
-                $<TARGET_OBJECTS:uml_arm64_gadgets>
-                $<TARGET_OBJECTS:uml_arm64_aarch32_decoder>
-                $<TARGET_OBJECTS:uml_arm64_aarch32_semantics>
-                $<TARGET_OBJECTS:uml_arm64_execution_helpers>)
-        endif()
-        if(_arm64_test_RUNNER)
-            uml_add_unit_dispatcher(${_target})
-        else()
-            add_executable(${_target} "${_source}")
-        endif()
-        target_sources(${_target} PRIVATE ${_arm64_test_SOURCES}
-            ${_arm64_test_OBJECTS})
-        target_link_libraries(${_target} PRIVATE UML::BridgeAbi)
-        # An image that carries the gadget region lays it out as the products do.
-        if("$<TARGET_OBJECTS:uml_arm64_gadgets>" IN_LIST _arm64_test_OBJECTS)
-            target_link_libraries(${_target} PRIVATE UML::GadgetRegionLayout)
-        endif()
-        target_include_directories(${_target} PRIVATE
-            ${PROJECT_SOURCE_DIR}/darwin)
-        if(NOT _arm64_test_WITHOUT_HARNESS)
-            target_link_libraries(${_target} PRIVATE uml_arm64_engine_test_support)
-        endif()
-    endif()
-    if(_arm64_test_RUNNER)
         uml_add_unit_dispatch_case(${_target} ${_arm64_test_NAME} "${_source}")
-        list(PREPEND _arm64_test_ARGS ${_arm64_test_NAME})
+        set(_arm64_test_ARGS ${_arm64_test_NAME})
+    else()
+        set(_target uml_arm64_${STEM}_tests)
+        add_executable(${_target} "${_source}" ${_arm64_test_SOURCES})
+        uml_configure_arm64_unit_target(${_target}
+            ${_arm64_test_WITHOUT_HARNESS} ${_arm64_test_NO_OBJECTS}
+            ${_arm64_test_OBJECTS})
     endif()
     set(_labels)
     if(DEFINED _arm64_test_LABELS)
@@ -86,11 +93,15 @@ function(uml_add_arm64_instruction_test STEM)
 endfunction()
 
 function(uml_add_arm64_header_test STEM)
-    uml_add_arm64_unit_test(${STEM} ${ARGN} WITHOUT_HARNESS NO_OBJECTS
-        RUNNER uml_arm64_header_tests)
+    uml_add_arm64_unit_test(${STEM} ${ARGN} RUNNER uml_arm64_header_tests)
 endfunction()
 
 include("${CMAKE_CURRENT_LIST_DIR}/engine.cmake")
+
+uml_add_unit_dispatcher(uml_arm64_instruction_tests)
+uml_configure_arm64_unit_target(uml_arm64_instruction_tests FALSE FALSE)
+uml_add_unit_dispatcher(uml_arm64_header_tests)
+uml_configure_arm64_unit_target(uml_arm64_header_tests TRUE TRUE)
 
 # The guest-SME policy, the host prober, the SME state every SME lane
 # shares and the identification registers, through the guest selector's
