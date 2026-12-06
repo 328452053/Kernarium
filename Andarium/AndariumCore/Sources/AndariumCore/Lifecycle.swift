@@ -152,16 +152,22 @@ public struct RunEnd: Equatable, Sendable {
     /// the runtime does not admit. A smaller size starts, so the failure
     /// screen names the cause and what to change.
     public var memoryRefusedMiB: Int?
+    /// The start ended before the runtime ran the guest: a Stop on the boot
+    /// screen's JIT question, or at any point before `launch`. Nothing was
+    /// written to the guest by a run, so what the start changed beforehand
+    /// (the root choices) is put back.
+    public var beforeRuntime: Bool
 
     public init(
         result: Int32, restartedInALoop: Bool = false, startFailure: String? = nil, stoppedByUser: Bool = false,
-        memoryRefusedMiB: Int? = nil
+        memoryRefusedMiB: Int? = nil, beforeRuntime: Bool = false
     ) {
         self.result = result
         self.restartedInALoop = restartedInALoop
         self.startFailure = startFailure
         self.stoppedByUser = stoppedByUser
         self.memoryRefusedMiB = memoryRefusedMiB
+        self.beforeRuntime = beforeRuntime
     }
 
     public var poweredOff: Bool { result == 0 && !restartedInALoop && startFailure == nil }
@@ -177,14 +183,20 @@ public struct RunEnd: Equatable, Sendable {
     public var phase: Phase { poweredOff ? .home : .failed }
 
     /// The lines the failure screen offers to copy, in the person's language.
+    /// `entitlements` is what this installation was signed with: a start the
+    /// host refused for memory then names the capability it lacks
+    /// (`EntitlementNotice.explaining`) in place of the loader's reason.
     public func report(
-        appVersion: String, system: SystemInfo, guest: Guest?, uptimeSeconds: Int?
+        appVersion: String, system: SystemInfo, guest: Guest?, uptimeSeconds: Int?,
+        entitlements: MemoryEntitlements = .notApplicable
     ) -> String {
         var lines = [
             "Andarium \(appVersion) · \(system.release)",
             "\(system.kernel) · \(Formats.vcpus(guest?.cores ?? 0)) · \(Formats.size(mib: guest?.memoryMiB ?? 0))",
         ]
-        let reason = if let startFailure {
+        let reason = if let installation = EntitlementNotice.explaining(self, entitlements: entitlements) {
+            installation.refusalReason
+        } else if let startFailure {
             String(localized: "it could not start (\(startFailure))", bundle: .module)
         } else if let memoryRefusedMiB {
             String(

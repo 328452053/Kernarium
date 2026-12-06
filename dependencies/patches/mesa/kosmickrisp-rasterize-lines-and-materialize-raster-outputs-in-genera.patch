@@ -7436,7 +7436,7 @@ index 0000000000000000000000000000000000000000..adc46cb439e08101cd776875c862e459
 +   return 0;
 +}
 diff --git a/src/poly/geometry.h b/src/poly/geometry.h
-index cdd1241d113c2be2b60f8a435482f3e65b3166ca..417d8d350437ec721274032801e21e9c3b415a62 100644
+index 13b1d15337f115f64f174a7bd7236d3e5c252c02..ba3d7a2ab8499fe4add6a0d6d8206d0e9f893af5 100644
 --- a/src/poly/geometry.h
 +++ b/src/poly/geometry.h
 @@ -159,6 +159,16 @@ poly_heap_refusal_units(uint32_t size_B, uint32_t align_B)

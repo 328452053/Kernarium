@@ -90,8 +90,11 @@ struct AppOpenWaitingCard: View {
     }
 
     private var text: String {
-        hold == .space
-            ? AndroidAppsWords.waitingSpaceText(device: model.host.name) : AndroidAppsWords.waitingUpdateText
+        switch hold {
+        case .space: AndroidAppsWords.waitingSpaceText(device: model.host.name)
+        case .stikDebug: AndroidAppsWords.waitingJitText
+        case .update, .snapshot: AndroidAppsWords.waitingUpdateText
+        }
     }
 }
 

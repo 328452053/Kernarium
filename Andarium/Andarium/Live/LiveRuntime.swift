@@ -6,13 +6,15 @@ import GuestHostCore
 import Observation
 import UIKit
 
-/// The guest console, read on the runtime's thread for the boot's milestones.
-nonisolated final class ConsoleSink: @unchecked Sendable {
-    private let lock = NSLock()
-    private var scanner = ConsoleScanner()
-    private let report: @Sendable ([BootMilestone], Bool, Bool) -> Void
-    private let goingDown: @Sendable () -> Void
-    private let zygoteStarted: @Sendable () -> Void
+/// The guest console as the loader delivers it on the main queue.
+@MainActor
+final class ConsoleSink {
+    private var scanner: ConsoleScanner
+    private let report: ([BootMilestone], Bool, Bool) -> Void
+    private let goingDown: () -> Void
+    private let zygoteStarted: () -> Void
+    private let firstByte: () -> Void
+    private var waitingForFirstByte = true
 
     /// `report` gets the milestones a chunk completes, whether Android
     /// reported `sys.boot_completed` in it and whether the recovery image
@@ -21,23 +23,39 @@ nonisolated final class ConsoleSink: @unchecked Sendable {
     /// record, then the record, then what came after it, so that the events
     /// reach the runtime in the order of the lines whatever the chunking.
     init(
-        report: @escaping @Sendable ([BootMilestone], Bool, Bool) -> Void,
-        goingDown: @escaping @Sendable () -> Void = {},
-        zygoteStarted: @escaping @Sendable () -> Void = {}
+        report: @escaping ([BootMilestone], Bool, Bool) -> Void,
+        goingDown: @escaping () -> Void = {},
+        zygoteStarted: @escaping () -> Void = {},
+        firstByte: @escaping () -> Void = {},
+        retainOutput: Bool = false
     ) {
+        scanner = ConsoleScanner(retainOutput: retainOutput)
         self.report = report
         self.goingDown = goingDown
         self.zygoteStarted = zygoteStarted
+        self.firstByte = firstByte
     }
 
     /// The guest restarted itself in place (`LiveRuntime.guestRestarted`): the
     /// text that follows is another boot's.
     func restarted() {
-        lock.withLock { scanner.beginBoot() }
+        waitingForFirstByte = true
+        scanner.beginBoot()
     }
 
+    func bootScreenClosed() {
+        waitingForFirstByte = false
+        scanner.stopKeepingOutput()
+    }
+
+    var outputTail: String { scanner.outputTail }
+
     func feed(_ data: Data) {
-        let reports = lock.withLock { scanner.reports(feeding: data) }
+        if waitingForFirstByte, !data.isEmpty {
+            waitingForFirstByte = false
+            firstByte()
+        }
+        let reports = scanner.reports(feeding: data)
         var milestones: [BootMilestone] = []
         var completed = false
         var recovery = false
@@ -122,6 +140,11 @@ final class LiveRuntime: RuntimeDriver {
     /// The clock stopped for the application's span in the background before
     /// the runtime ran.
     private var startClockHeld = false
+    /// The clock stopped while the boot screen asks the JIT question, so that
+    /// the slow-start notice does not rise over it. A flag of its own: the two
+    /// holds do not release each other, and the clock runs again only when
+    /// neither stands.
+    private var jitQuestionClockHeld = false
     private let keyStore: AdbKeyStore
     /// Where the runtime records how each session ends, for the next launch.
     private let sessionRecord: URL?
@@ -348,6 +371,11 @@ final class LiveRuntime: RuntimeDriver {
     /// A test's stand-in for the runtime's run, which ends with the result
     /// it returns.
     var guestRunOverride: (@Sendable () -> Int32)?
+    /// A test's stand-ins for the debugger side of the JIT: whether a
+    /// debugger that serves is attached, and the answer to a request, which a
+    /// test can hold in flight.
+    var jitAttachedOverride: (@Sendable () -> Bool)?
+    var prepareJitOverride: (@Sendable (Bool, JitShape) async -> JitAnswer)?
     #endif
     /// The person stopped this start (`stopGuest`); the run's end says so.
     var userStopped = false
@@ -627,7 +655,7 @@ final class LiveRuntime: RuntimeDriver {
     func begin(guest: Guest, mode: StartMode, kind: BootKind) {
         // The record of the run before moves aside, so that the one at its
         // place from here on is this run's (`RunRecord`).
-        runRecord?.retire()
+        if let retirement = runRecord?.retire() { model?.bootRecord?.retired(retirement) }
         // The previous display is removed on return to Home. Wait for the
         // new boot's view to lay out before starting another runtime.
         view = nil
@@ -659,9 +687,14 @@ final class LiveRuntime: RuntimeDriver {
         // way goes on to its end, since it is the guest's files that it
         // writes, and drops its launch.
         launchGeneration += 1
+        // A start that waits at the JIT decision ends with it: its question is
+        // answered Stop in this turn, and the await in `prepareAndLaunch`
+        // returns to find the generation moved (it releases `launching`).
+        model?.jitCoordinator.stopAskingStart()
+        model?.jitQuestion = nil
         pending = nil
         userStopped = false
-        model?.runEnded(RunEnd(result: 0, stoppedByUser: true), uptimeSeconds: nil)
+        model?.runEnded(RunEnd(result: 0, stoppedByUser: true, beforeRuntime: true), uptimeSeconds: nil)
     }
 
     /// The display view has a size. The first layout after a run is wanted
@@ -672,6 +705,9 @@ final class LiveRuntime: RuntimeDriver {
         guard pending != nil || launching else { return }
         if self.view !== view { view.resizeDidEnd = { [weak self] in self?.handNextBootItsValue() } }
         self.view = view
+        if pending != nil, self.geometry == nil {
+            model?.startTimeline?.reach(.layout, at: clock.seconds)
+        }
         self.geometry = geometry
         // A resize that is under way reports the sizes it passes through; the size it ends at is handed on then.
         if !view.umlGuestResizeInProgress { handNextBootItsValue() }
@@ -710,6 +746,19 @@ final class LiveRuntime: RuntimeDriver {
     }
 
     private func prepareAndLaunch(_ run: PendingRun, generation: Int) async {
+        // The JIT decision comes first: a person who is asked "Start without
+        // JIT?" and stops leaves the guest's files as they were (no update
+        // applied, no unfinished-update card).
+        let decision = await decideJit(for: run, generation: generation)
+        if launchWasStopped(generation) { return }
+        guard let decision else {
+            // The question ended without the application's Stop: the start
+            // ends as one does.
+            stopGuest()
+            _ = launchWasStopped(generation)
+            return
+        }
+        model?.startTimeline?.reach(.jit, at: clock.seconds)
         preparing = true
         do {
             try await prepareFiles(for: run.guest) { fraction in
@@ -722,6 +771,7 @@ final class LiveRuntime: RuntimeDriver {
             return
         }
         if launchWasStopped(generation) { return }
+        model?.startTimeline?.reach(.files, at: clock.seconds)
         // The guest's adb key, made here when there is none: generating it
         // takes a moment and the main thread does not wait for it. Without
         // one the guest still boots; its adb features then say why they fail.
@@ -735,13 +785,19 @@ final class LiveRuntime: RuntimeDriver {
             }
         }.value
         if launchWasStopped(generation) { return }
+        model?.startTimeline?.reach(.adb, at: clock.seconds)
         preparing = false
         model?.preparingDisk = false
-        let jit = await prepareJit(for: run)
+        await waitForDebuggerRequest(generation: generation)
         if launchWasStopped(generation) { return }
+        model?.startTimeline?.reach(.debuggerSettled, at: clock.seconds)
+        // The start goes on: the line about the JIT is written once, here.
+        if let result = decision.result { model?.jitCoordinator.logStartDecision(result) }
         // The runtime states the release for the translated libraries, or an
         // automation launch leaves it out.
-        let extras = StartExtras(jit: jit, translatedLibraries: Self.translatedLibrariesStart(of: model))
+        let extras = StartExtras(
+            jit: decision.jit, jitRecord: decision.record, jitChoice: decision.choice,
+            translatedLibraries: Self.translatedLibrariesStart(of: model))
         guard let view, let geometry else {
             end(startFailure: "the display is not ready")
             return
@@ -769,15 +825,69 @@ final class LiveRuntime: RuntimeDriver {
         }
     }
 
-    /// Whether the guest boots on the JIT (`AppModel.startOnJit`).
-    private func prepareJit(for run: PendingRun) async -> Bool {
-        guard let model else { return false }
-        return await model.startOnJit(
-            JitShape(memoryMiB: run.guest.memoryMiB, processorCount: run.guest.cores))
+    /// What a start decided about the JIT, with the words its record carries.
+    private struct JitStartDecision {
+        /// The coordinator's result, which writes the start's line when the
+        /// start goes on; nil for a run with no model (nothing was decided).
+        var result: JitCoordinator.AskingStartResult?
+        var jit: Bool
+        var record: StartRecord.Jit
+        var choice: StartRecord.JitChoice?
+    }
+
+    /// Whether the guest boots on the JIT (`JitCoordinator.decideStartAsking`),
+    /// asking a person who turned JIT on before it boots without. nil when the
+    /// start was stopped at the question.
+    ///
+    /// Nothing is presented for a start that has been stopped since (the
+    /// generation moved): the question is answered Stop at once and shows
+    /// nothing. The boot screen's clock is held while the question shows.
+    private func decideJit(for run: PendingRun, generation: Int) async -> JitStartDecision? {
+        guard let model else { return JitStartDecision(result: nil, jit: false, record: .noDebugger) }
+        let shape = JitShape(memoryMiB: run.guest.memoryMiB, processorCount: run.guest.cores)
+        var shown: JitQuestion?
+        let result = await model.decideStartOnJit(
+            shape,
+            isCurrent: { launchGeneration == generation },
+            present: { question in
+                guard launchGeneration == generation else {
+                    question.answer(.stop)
+                    return
+                }
+                shown = question
+                model.jitQuestion = question
+                holdStartClockForJitQuestion()
+            })
+        if let shown, model.jitQuestion === shown { model.jitQuestion = nil }
+        releaseStartClockForJitQuestion()
+        guard let words = result.startRecordWords else { return nil }
+        if launchGeneration == generation { model.releaseRootChoicesAfterJitDecision() }
+        // A start that goes on ends Home's call to StikDebug and the words of
+        // its timeout; the decision above has read them.
+        model.jitCoordinator.endStikDebugWait()
+        return JitStartDecision(result: result, jit: result == .jit, record: words.jit, choice: words.choice)
+    }
+
+    /// The runtime stops every thread of the process while it serves a
+    /// request of the debugger, and the guest must not run under the debugger:
+    /// a start whose decision came while a request goes on (the person chose
+    /// "Start without JIT" while it prepared) waits for the request's answer
+    /// before the guest boots. The boot screen says "Preparing JIT" meanwhile,
+    /// and a Stop ends the wait.
+    private func waitForDebuggerRequest(generation: Int) async {
+        guard let model, model.jitCoordinator.requestInFlight else { return }
+        model.preparingJit = true
+        defer { model.preparingJit = false }
+        while model.jitCoordinator.requestInFlight, launchGeneration == generation {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
     }
 
     func jitDebuggerAttached() -> Bool {
-        jitDebugger.attached()
+        #if DEBUG
+        if let jitAttachedOverride { return jitAttachedOverride() }
+        #endif
+        return jitDebugger.attached()
     }
 
     func jitMemoryFits(_ shape: JitShape) -> Bool {
@@ -785,7 +895,10 @@ final class LiveRuntime: RuntimeDriver {
     }
 
     func prepareJit(wanted: Bool, shape: JitShape) async -> JitAnswer {
-        await jitDebugger.prepare(wanted: wanted, shape: shape, flavor: Self.androidFlavor)
+        #if DEBUG
+        if let prepareJitOverride { return await prepareJitOverride(wanted, shape) }
+        #endif
+        return await jitDebugger.prepare(wanted: wanted, shape: shape, flavor: Self.androidFlavor)
     }
 
     private func preparingDisk(_ fraction: Double) {
@@ -807,6 +920,9 @@ final class LiveRuntime: RuntimeDriver {
     /// device, whether the guest boots on the JIT engine.
     private struct StartExtras: Sendable {
         var jit = false
+        /// What the start's record says of the decision about the JIT.
+        var jitRecord: StartRecord.Jit?
+        var jitChoice: StartRecord.JitChoice?
         /// The engine this start runs on: what the record names and the
         /// runtime is told.
         var engine: StartEngine { StartEngine(jit: jit) }
@@ -836,6 +952,9 @@ final class LiveRuntime: RuntimeDriver {
             end(startFailure: "the runtime could not be loaded")
             return
         }
+        let timeline = model?.startTimeline
+        let clock = clock
+        timeline?.reach(.runtimeLoaded, at: clock.seconds)
         // The runtime is loaded and has no network yet: it holds the forwards
         // the start handed over before the network is made.
         livePortForwarding.runtimeLoaded()
@@ -862,7 +981,7 @@ final class LiveRuntime: RuntimeDriver {
         }
         let sink = makeConsoleSink()
         console = sink
-        kernarium_runtime_loader_set_console_output_handler { data in sink.feed(data) }
+        kernarium_runtime_loader_set_console_output_handler { data in MainActor.assumeIsolated { sink.feed(data) } }
         // A Microphone setting the person turned on earlier follows the
         // guest while iOS still allows it; otherwise the guest hears nothing.
         model?.microphone?.guestStarting()
@@ -972,7 +1091,8 @@ final class LiveRuntime: RuntimeDriver {
         if let sessionRecord {
             StartRecord(
                 translatedLibraries: extras.translatedLibraries.word, engine: extras.engine.record,
-                processID: Int(getpid()), at: Date(), hosted: HostedRun.current)
+                processID: Int(getpid()), at: Date(), hosted: HostedRun.current,
+                jit: extras.jitRecord, jitChoice: extras.jitChoice)
                 .write(to: sessionRecord.deletingLastPathComponent().appendingPathComponent(BugReportAttachments.startRecord))
         }
         print("Andarium: AOT \(extras.translatedLibraries.word.rawValue)")
@@ -1013,7 +1133,7 @@ final class LiveRuntime: RuntimeDriver {
                 processorCount: processorCount, adbKeyLine: adbKeyLine, timeZone: timeZone,
                 sessionRecordPath: sessionRecordPath, hostFeatures: hostFeatures, cameraMode: cameraMode,
                 cameraPath: cameraPath, extras: extras, rootBoot: rootBoot,
-                safeBoot: safeBoot, edgesValue: edgesTold?.value, stylus: stylusRequested
+                safeBoot: safeBoot, edgesValue: edgesTold?.value, stylus: stylusRequested, timeline: timeline, clock: clock
             )
             stop.end()
             Task { @MainActor in self.finished(result: result) }
@@ -1027,7 +1147,7 @@ final class LiveRuntime: RuntimeDriver {
         width: UInt32, height: UInt32, dotsPerInch: UInt32, memoryMiB: UInt32,
         processorCount: UInt32, adbKeyLine: String?, timeZone: String?, sessionRecordPath: String?,
         hostFeatures: UInt32, cameraMode: UInt32, cameraPath: String?, extras: StartExtras, rootBoot: Bool,
-        safeBoot: Bool, edgesValue: String?, stylus: Bool
+        safeBoot: Bool, edgesValue: String?, stylus: Bool, timeline: StartTimeline?, clock: GuestRunClock
     ) -> Int32 {
         // The text lives until the run returns, which is as long as the runtime reads the request.
         let edgesText = edgesValue.flatMap { strdup($0) }
@@ -1083,7 +1203,12 @@ final class LiveRuntime: RuntimeDriver {
                                 request.android_safe_mode = safeBoot ? 1 : 0
                                 // The shape of the screen's edges the run's first boot is told (API 53), or none.
                                 request.android_display_edges = UnsafePointer(edgesText)
-                                return withUnsafePointer(to: &request) { kernarium_runtime_loader_run(view, $0) }
+                                return withUnsafePointer(to: &request) {
+                                    timeline?.reach(.runEntered, at: clock.seconds)
+                                    let result = kernarium_runtime_loader_run(view, $0)
+                                    timeline?.reach(.runReturned, at: clock.seconds)
+                                    return result
+                                }
                             }
                         }
                     }
@@ -1318,6 +1443,9 @@ final class LiveRuntime: RuntimeDriver {
 
     var rootApkURL: URL? { rootRelease?.apkURL(in: storage.releaseDirectory) }
 
+    /// The start's decision on the JIT comes before anything else of the preparation (`decideJit`).
+    var releasesRootChoicesAtJitDecision: Bool { true }
+
     var guestShell: (any GuestShell)? { AdbGuestShell(operations: operations) }
 
     var portForwarding: (any PortForwardingSource)? { livePortForwarding }
@@ -1469,19 +1597,40 @@ final class LiveRuntime: RuntimeDriver {
     /// restart events on the same queue, and any hop of the report's own
     /// would run after the restart's.
     func makeConsoleSink() -> ConsoleSink {
-        ConsoleSink(
+        let timeline = model?.startTimeline
+        let clock = clock
+        #if FEEDBACK_MAIL
+        let retainOutput = true
+        #else
+        let retainOutput = false
+        #endif
+        return ConsoleSink(
             report: { [weak self] milestones, bootCompleted, recovery in
-                MainActor.assumeIsolated {
-                    self?.reached(milestones, bootCompleted: bootCompleted, recoveryStarted: recovery)
+                if case .booting = self?.model?.phase, let timeline {
+                    let reading = clock.seconds
+                    if recovery { timeline.reach(.recovery, at: reading) }
+                    for milestone in milestones {
+                        if let stage = StartTimeline.Stage(milestone) { timeline.reach(stage, at: reading) }
+                    }
                 }
+                self?.reached(milestones, bootCompleted: bootCompleted, recoveryStarted: recovery)
             },
             goingDown: { [weak self] in
-                MainActor.assumeIsolated { self?.androidGoingDown() }
+                self?.androidGoingDown()
             },
             zygoteStarted: { [weak self] in
-                MainActor.assumeIsolated { self?.zygoteStarted() }
-            })
+                if case .booting = self?.model?.phase { timeline?.reach(.zygote, at: clock.seconds) }
+                self?.zygoteStarted()
+            },
+            firstByte: { timeline?.reach(.firstByte, at: clock.seconds) },
+            retainOutput: retainOutput)
     }
+
+    func bootScreenClosed() { console?.bootScreenClosed() }
+
+    #if FEEDBACK_MAIL
+    func startConsoleOutput() -> String? { console?.outputTail }
+    #endif
 
     /// init accepted a request to power off or restart (`ConsoleScanner.shutdownStartedCount`): its adb goes first, so
     /// what runs into its end is no failure of the run's own. The screen's shape is asked no more (`EdgesRuntime`) and
@@ -1515,7 +1664,21 @@ final class LiveRuntime: RuntimeDriver {
     private func releaseStartClock() {
         guard startClockHeld else { return }
         startClockHeld = false
-        clock.resume()
+        if !jitQuestionClockHeld { clock.resume() }
+    }
+
+    /// The question is on the boot screen: the time it is open is not the
+    /// start's.
+    private func holdStartClockForJitQuestion() {
+        jitQuestionClockHeld = true
+        clock.pause()
+    }
+
+    /// The question was answered, or its start ended, whichever the answer.
+    private func releaseStartClockForJitQuestion() {
+        guard jitQuestionClockHeld else { return }
+        jitQuestionClockHeld = false
+        if !startClockHeld { clock.resume() }
     }
 
     func reached(_ milestones: [BootMilestone], bootCompleted: Bool, recoveryStarted: Bool) {

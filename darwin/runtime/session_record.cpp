@@ -1837,6 +1837,11 @@ bool begin_session_record(std::string_view path,
 			strerror(error));
 		return false;
 	}
+	/* A delayed state checkpoint can still write or repair the old state's
+	 * area after its end returned. Fence it before reusing its descriptor,
+	 * so both writes stay on the old file even if the app has renamed it. */
+	while (state_checkpointing.test_and_set(std::memory_order_seq_cst))
+		sched_yield();
 	/* The record keeps one descriptor number for the process's life: a
 	 * checkpoint may hold it at any time, and a closed number another open
 	 * reused would take the checkpoint's bytes. A later session moves its
@@ -1846,8 +1851,10 @@ bool begin_session_record(std::string_view path,
 	    kept_descriptor >= 0) {
 		const int moved = dup2(descriptor, kept_descriptor);
 		(void)close(descriptor);
-		if (moved < 0)
+		if (moved < 0) {
+			state_checkpointing.clear(std::memory_order_seq_cst);
 			return false;
+		}
 		descriptor = kept_descriptor;
 		(void)fcntl(descriptor, F_SETFD, FD_CLOEXEC);
 	} else {
@@ -1892,10 +1899,6 @@ bool begin_session_record(std::string_view path,
 	camera_fronts = {};
 	write_camera_slot(descriptor);
 	camera_slot_busy.clear(std::memory_order_release);
-	/* The same for a checkpoint of the state, which also reads the values the
-	 * record takes out of what it quotes. */
-	while (state_checkpointing.test_and_set(std::memory_order_seq_cst))
-		sched_yield();
 	learn_known_values(kernel_arguments);
 	/* The file is as long as the record is, once, before the session's first
 	 * state: that state covers all of the state's area (write_state), and no

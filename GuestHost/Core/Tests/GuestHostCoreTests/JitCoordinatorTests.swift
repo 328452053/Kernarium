@@ -16,6 +16,7 @@ private final class FakeHost: JitCoordinatorHost {
     var home = true
     var active = true
     private(set) var timeouts = 0
+    private(set) var quietEnds = 0
 
     var jitDriver: (any JitDriver)? { driver }
     var jitGuestShape: JitShape? { guest }
@@ -23,6 +24,7 @@ private final class FakeHost: JitCoordinatorHost {
     var jitHomeShowingWithGuest: Bool { home && guest != nil }
     var jitApplicationActive: Bool { active }
     func jitAnnounceTimeout() { timeouts += 1 }
+    func jitWaitEndedQuietly() { quietEnds += 1 }
 }
 
 /// A sleep that lasts until the test says so.
@@ -78,11 +80,184 @@ private struct Rig {
     }
 }
 
+/// Why a wait of Home's call to StikDebug may not go on.
+enum WaitStops: CaseIterable {
+    case jitNotOffered, launchKeepsTheEngine, homeLeft, memoryPreparedElsewhere
+}
+
 /// The preparation, the wait and the start, as an application drives them.
 @MainActor
 @Suite(.serialized)
 struct JitCoordinatorTests {
     // MARK: The preparation
+
+    @Test func launchAndPreparingEachWaitForTheirOwnFrame() async {
+        let rig = Rig()
+        rig.driver.attached = true
+        let firstFrame = AsyncStream<Void>.makeStream()
+        let preparingFrame = AsyncStream<Void>.makeStream()
+        var frames: [JitRegion] = []
+        rig.coordinator.deferLaunchPreparation { [weak coordinator = rig.coordinator] in
+            guard let region = coordinator?.status.region else { return }
+            frames.append(region)
+            switch region {
+            case .unprepared: for await _ in firstFrame.stream {}
+            case .preparing: for await _ in preparingFrame.stream {}
+            default: Issue.record("Unexpected region state at the frame wait")
+            }
+        } prepare: { [weak coordinator = rig.coordinator] in
+            coordinator?.prepareIfAttached(standard: shape)
+        }
+
+        // Activation and Home can ask before the first screen has rendered.
+        rig.coordinator.prepareIfAttached(standard: shape)
+        #expect(!rig.coordinator.requestInFlight)
+        let appeared = Task { await rig.coordinator.firstScreenAppeared() }
+        for _ in 0..<100 where frames.isEmpty { await Task.yield() }
+        #expect(frames == [.unprepared])
+        #expect(rig.coordinator.status.region == .unprepared)
+        #expect(rig.driver.asked.isEmpty)
+        firstFrame.continuation.finish()
+        await appeared.value
+
+        for _ in 0..<100 where frames.count < 2 { await Task.yield() }
+        #expect(frames == [.unprepared, .preparing(shape)])
+        #expect(rig.coordinator.status.region == .preparing(shape))
+        #expect(rig.coordinator.requestInFlight)
+        #expect(rig.driver.asked.isEmpty)
+        preparingFrame.continuation.finish()
+        await rig.coordinator.waitForJit()
+        #expect(rig.driver.asked.count == 1)
+        #expect(rig.coordinator.currentStatus.state == .active)
+    }
+
+    @Test(arguments: [true, false])
+    func aDebuggerLostBeforeTheFirstFrameLeavesAStartQuestion(attachedAtLaunch: Bool) async {
+        let rig = Rig()
+        rig.driver.attached = attachedAtLaunch
+        let firstFrame = AsyncStream<Void>.makeStream()
+        var waiting = false
+        rig.coordinator.deferLaunchPreparation(standard: shape) {
+            waiting = true
+            for await _ in firstFrame.stream {}
+        } prepare: { [weak coordinator = rig.coordinator] in
+            coordinator?.prepareIfAttached()
+        }
+        #expect(rig.coordinator.status.debuggerAttached == attachedAtLaunch)
+        if !attachedAtLaunch {
+            rig.driver.attached = true
+            rig.coordinator.prepareIfAttached()
+        }
+        #expect(rig.coordinator.status.hasJitIntent)
+        let appeared = Task { await rig.coordinator.firstScreenAppeared() }
+        for _ in 0..<100 where !waiting { await Task.yield() }
+        #expect(waiting)
+        rig.driver.attached = false
+        var reason: JitQuestion.Reason?
+        let result = await rig.coordinator.decideStartAsking(shape) { question in
+            reason = question.reason
+            question.answer(.stop)
+        }
+        #expect(reason == .noDebugger)
+        #expect(result == .stopped)
+        #expect(rig.driver.asked.isEmpty)
+        firstFrame.continuation.finish()
+        await appeared.value
+
+        // Even if a start claimed the launch, Home still has the launch shape
+        // to use when the guest is erased.
+        rig.host.guest = nil
+        rig.driver.attached = true
+        rig.coordinator.prepareIfAttached()
+        await rig.coordinator.waitForJit()
+        #expect(rig.driver.asked.count == 1 && rig.driver.asked.first?.shape == shape)
+    }
+
+    @Test func aDebuggerLostDuringThePreparingFrameIsNeverAsked() async {
+        let rig = Rig()
+        rig.driver.attached = true
+        rig.driver.answer = .noDebugger
+        var waits = 0
+        rig.coordinator.deferLaunchPreparation(standard: shape) { [driver = rig.driver] in
+            await JitFrameWait.wait { _ in
+                waits += 1
+                // Neither wait receives a tick. Disconnect only after the
+                // first deadline, once preparation has subscribed.
+                if waits == 2 { driver.attached = false }
+                return nil
+            }
+        } prepare: { [weak coordinator = rig.coordinator] in
+            coordinator?.prepareIfAttached()
+        }
+        await rig.coordinator.firstScreenAppeared()
+        #expect(rig.coordinator.status.region == .preparing(shape))
+
+        var reason: JitQuestion.Reason?
+        let result = await rig.coordinator.decideStartAsking(shape) { question in
+            reason = question.reason
+            question.answer(.stop)
+        }
+        #expect(waits == 2)
+        #expect(reason == .noDebugger)
+        #expect(result == .stopped)
+        #expect(rig.driver.asked.isEmpty)
+        #expect(rig.coordinator.lastPrepareAnswer == .noDebugger)
+        #expect(!rig.coordinator.requestInFlight)
+    }
+
+    @Test func stopCancelsAnEarlyStartsFrameWait() async {
+        let rig = Rig()
+        rig.driver.attached = true
+        var waiting = false
+        var unsubscribed = false
+        rig.coordinator.deferLaunchPreparation {
+            await JitFrameWait.wait { _ in
+                waiting = true
+                return { unsubscribed = true }
+            }
+        } prepare: {
+            Issue.record("A cancelled start consumed the launch preparation")
+        }
+        let start = Task {
+            await rig.coordinator.decideStartAsking(shape) { _ in
+                Issue.record("A stopped start showed a question")
+            }
+        }
+        for _ in 0..<100 where !waiting { await Task.yield() }
+        #expect(waiting)
+        rig.coordinator.stopAskingStart()
+        for _ in 0..<100 where !unsubscribed { await Task.yield() }
+        #expect(unsubscribed)
+        #expect(await start.value == .stopped)
+        #expect(rig.driver.asked.isEmpty)
+    }
+
+    @Test func aStartPastItsBoundDoesNotPrepareWhenTheLaunchFrameArrives() async {
+        let rig = Rig()
+        rig.driver.attached = true
+        let firstFrame = AsyncStream<Void>.makeStream()
+        var waiting = false
+        rig.coordinator.deferLaunchPreparation {
+            waiting = true
+            for await _ in firstFrame.stream {}
+        } prepare: {
+            Issue.record("An expired start consumed the launch preparation")
+        }
+        var questionShown = false
+        let start = Task {
+            await rig.coordinator.decideStartAsking(shape, boundSeconds: 1) { question in
+                questionShown = true
+                question.answer(.stop)
+            }
+        }
+        for _ in 0..<100 where !waiting { await Task.yield() }
+        #expect(waiting)
+        rig.clock.now += 2
+        firstFrame.continuation.finish()
+        #expect(await start.value == .stopped)
+        #expect(questionShown)
+        #expect(rig.driver.asked.isEmpty)
+    }
 
     @Test func nothingIsAskedOfADebuggerThatIsNotAttached() async {
         let rig = Rig()
@@ -105,6 +280,16 @@ struct JitCoordinatorTests {
         rig.coordinator.prepareIfAttached(standard: shape)
         await rig.coordinator.waitForJit()
         #expect(rig.driver.asked.count == 1, "memory that is prepared is not asked for again")
+    }
+
+    @Test func aRequestIsInFlightFromItsBeginningToItsAnswer() async {
+        let rig = Rig()
+        #expect(!rig.coordinator.requestInFlight)
+        rig.driver.attached = true
+        rig.coordinator.prepareIfAttached(standard: shape)
+        #expect(rig.coordinator.requestInFlight, "the request went out and has not answered")
+        await rig.coordinator.waitForJit()
+        #expect(!rig.coordinator.requestInFlight)
     }
 
     @Test func aDebuggerThatLeftBeforeItServedLeavesNothingBehindAndIsAskedAgain() async {
@@ -425,6 +610,7 @@ struct JitCoordinatorTests {
         await rig.coordinator.waitForJit()
         #expect(rig.coordinator.currentStatus.state == .active)
         #expect(rig.host.timeouts == 0)
+        #expect(rig.host.quietEnds == 0, "an attached debugger is not a quiet end")
     }
 
     @Test func aWaitThatGetsNoDebuggerTimesOutOnceAndTheCallCanBeMadeAgain() async {
@@ -434,10 +620,33 @@ struct JitCoordinatorTests {
         await rig.coordinator.waitForStikDebugCall()
         #expect(rig.coordinator.currentStatus.state == .timedOut)
         #expect(rig.host.timeouts == 1)
+        #expect(rig.host.quietEnds == 0, "a timeout is announced, not quiet")
         #expect(rig.coordinator.turnOnOffered)
         rig.coordinator.turnOn()
         #expect(rig.coordinator.currentStatus.state == .waiting)
         rig.coordinator.endStikDebugWait()
+    }
+
+    /// A wait that may not go on ends with nothing said, and the host is told
+    /// once: what waited for it (a held request) is settled as at a timeout.
+    @Test(arguments: WaitStops.allCases)
+    func aWaitThatMayNotGoOnEndsQuietlyAndTheHostIsToldOnce(_ stop: WaitStops) async {
+        let rig = Rig()
+        rig.coordinator.refresh()
+        rig.coordinator.waitSleep = { _ in
+            switch stop {
+            case .jitNotOffered: rig.coordinator.status.available = false
+            case .launchKeepsTheEngine: rig.coordinator.status.policy = .forceGadgets
+            case .homeLeft: rig.host.home = false
+            case .memoryPreparedElsewhere: rig.coordinator.status.region = .prepared
+            }
+        }
+        rig.coordinator.turnOn()
+        #expect(rig.coordinator.status.state == .waiting)
+        await rig.coordinator.waitForStikDebugCall()
+        #expect(rig.coordinator.status.call == .none, "\(stop): the call stayed")
+        #expect(rig.host.quietEnds == 1, "\(stop): told \(rig.host.quietEnds) times")
+        #expect(rig.host.timeouts == 0)
     }
 
     @Test func aCallThatTheSystemDoesNotOpenTimesOutAtOnce() async {

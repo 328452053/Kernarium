@@ -7,6 +7,7 @@
 #include "a32_compiler.hpp"
 #include "a32_encoders.hpp"
 #include "a32_helpers.hpp"
+#include "cpu/arm64/jit/jit_semantic_memory.hpp"
 
 namespace uml::cpu::arm64::jit::a32 {
 

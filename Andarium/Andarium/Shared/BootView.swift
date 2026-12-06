@@ -100,6 +100,11 @@ struct BootView: View {
                 await followRuntime(stepCount: steps.count)
                 return
             }
+            #if ANDARIUM_PREVIEW
+            // The preview's stand-in for the runtime's decision about the JIT.
+            if let gate = model.previewBootGate, await !gate(kind) { return }
+            if Task.isCancelled { return }
+            #endif
             for (index, step) in steps.enumerated() {
                 withAnimation(.snappy) { stage = index }
                 try? await Task.sleep(for: .seconds(step.seconds))
@@ -221,7 +226,14 @@ struct BootView: View {
                 AppOpenBootCard(request: pending.request, dimmed: dimmed)
             }
 
-            if model.slowStart.showing {
+            // The JIT question takes the slow notice's place while it shows (the
+            // clock is held, so the notice does not rise over it); the notice
+            // comes back if the boot goes on and is still slow.
+            if let question = model.jitQuestion {
+                JitQuestionPanel(
+                    question: question, dimmed: dimmed,
+                    start: { model.answerJitQuestion(.withoutJit) }, stop: { model.stopJitQuestion() })
+            } else if model.slowStart.showing {
                 slowNotice(steps: steps, current: current)
             }
 
@@ -548,7 +560,7 @@ struct BootView: View {
 /// Buttons side by side at one width: the ideal width of the widest label, so
 /// that `ViewThatFits` stacks them as soon as either needs more than half of
 /// the row, and a label that changes does not move the other.
-private struct EqualWidthRow: Layout {
+struct EqualWidthRow: Layout {
     let spacing: CGFloat
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {

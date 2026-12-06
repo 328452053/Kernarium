@@ -167,15 +167,18 @@ final class SendFeedbackModel {
 
     /// Opened during a start, the sheet attaches the start log by itself, once:
     /// the step, the time on the notice's clock, the kind of start and this
-    /// boot's output as the runtime's record quotes it. It is a row like the
+    /// boot's diagnostics and output. It is a row like the
     /// others; taking it out is remembered for this sheet, and it is not made
     /// again while the sheet is open, whatever the start does.
     func offerStartLog() {
         guard !startLogOffered else { return }
         startLogOffered = true
         guard !closed, case let .booting(kind) = app.phase, let boot = information.boot else { return }
+        let now = app.feedbackServices.now()
         let text = SendFeedbackStartLog.text(
-            step: boot.step, seconds: boot.seconds, kind: kind, restarts: boot.restarts, output: app.startOutput(),
+            step: boot.step, seconds: boot.seconds, kind: kind, restarts: boot.restarts,
+            stages: app.startTimeline?.seconds ?? [:], record: app.startSessionRecord(), now: now,
+            console: app.driver?.startConsoleOutput(),
             containers: app.diagnosticsContainers, identifiers: app.driver?.guestIdentifiers() ?? .none)
         do {
             // The mail names it by the moment it was made (`Kind.generatedFileName`), as it names the
@@ -184,7 +187,7 @@ final class SendFeedbackModel {
             try Data(text.utf8).write(to: url)
             form.attachments.add(
                 SendFeedbackAttachment(
-                    kind: .startLog, url: url, bytes: Self.size(of: url), madeAt: app.feedbackServices.now()))
+                    kind: .startLog, url: url, bytes: Self.size(of: url), madeAt: now))
         } catch {
             // The log helps; a sheet without it is as usable.
         }

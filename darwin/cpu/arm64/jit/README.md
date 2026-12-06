@@ -17,6 +17,7 @@ file records the lowering contracts that are not obvious from the code.
 | `jit_arena.cpp` | The executable arena. It reaches executable memory only through `cpu/jit_memory/executable_memory.cpp`. |
 | `jit_compiler*.cpp` | Lower A64. |
 | `jit_compile_arena.hpp` | The storage a compilation's working containers use, one per executor. |
+| `jit_runtime_contract.hpp` | The shared compiler result, relocation records and link ABI. |
 | `a32/` | Lowers A32 and T32 beside the A64 compiler and without changing it. |
 | `jit_executor*.cpp`, `jit_linking.*` | The translation cache and the links. |
 | `jit_semantic_*.cpp` | The semantic slow path for what the compiler does not lower. |
@@ -78,8 +79,8 @@ than one query takes, a ring that has moved on) every link of the address space
 goes, and each block is looked up and validated again before it chains.
 
 In a linked tier, a full table of link records, direct links or indirect sites does not
-recycle the cache of a v2 executor: a legacy block (AArch32, or an A64 block v2
-declines) is stored with the records that fit, its own first, and runs unlinked
+recycle the cache for AArch32 code in a v2 executor. A block is stored with
+the records that fit, its own first, and runs unlinked
 where it has none. An exit whose target has no record leaves for the
 dispatcher, and an indirect branch without a site never trains. The missing
 records are never made later: a record is an address that generated code holds,
@@ -95,10 +96,9 @@ compiled for it and its key says so (`translation_mode_tbi`), so a block runs
 only under the setting it was translated for. Every access, whatever register
 is its base, strips bits 63:56 of its final address with one `ubfx` before the
 address is translated, and a translation compiled without it holds no check at
-all. The TLB, a page fault and the fault address a signal reports therefore see
-the untagged address, as the semantic path reports it. Exclusives, atomics and
-ordered accesses strip before they translate and record the host address, so
-the monitor guards the location and not the pointer.
+all. Translation and access-alignment fault addresses follow the same tag
+policy. An SP alignment fault records the full SP before address generation.
+Exclusive reservations are keyed by the translated host location.
 
 ## Exclusive runs
 
@@ -152,17 +152,16 @@ never reach it, and neither does a guest in an SME mode.
 
 ## Backends
 
-An executor compiles A64 into the units of `v2/` where it can, which is the
-default; `DARWIN_UML_A64_JIT_BACKEND=legacy` is a diagnostics switch that makes
-it use the legacy backend alone, and any word but `v2` does the same. An
-entry word v2 does not decode exits from its own illegal unit with zero
-retirement in every A64 SVCR mode. Legacy fallback handles a decoded word
-whose lowering fails, placement failures that single-word recovery cannot
-resolve, unsupported FP transactions, and unavailable tracked variants.
-AArch32 uses its own
-compiler. An executor
+The default A64 backend compiles and executes only v2 units. An undecoded
+entry word gets an illegal exit with zero retirement in every SVCR mode.
+Capacity pressure recovers through a bounded prefix or an unlinked one-word
+unit. If execution cannot be placed or its metadata is invalid, the executor
+returns fatal at the current PC. The one-word retry fetches under a fresh
+store publication and uses its current reservation state.
+`DARWIN_UML_A64_JIT_BACKEND=legacy` selects the standalone legacy backend for
+diagnostics. AArch32 uses its own compiler. The default executor
 uses tiered v2 funding down to the minimum admitted budget. The smallest
-tier keeps its legacy blocks dispatch-only and uses transient compilation
+tier keeps its AArch32 blocks dispatch-only and uses transient compilation
 storage. The tier keeps the legacy cache set count wherever the smallest
 code arena fits. The linked tiers fund one direct-link record per 800 arena
 bytes with a minimum of 20, shared by both ISAs.

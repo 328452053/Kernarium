@@ -12,7 +12,8 @@
  * so that the breakpoint runs in a process no debugger services. */
 namespace uml::cpu::jit_memory::testing {
 
-/* Whether a request executes `brk #0xf00d` (true) or is answered at once. */
+/* Whether a request to an attached debugger executes `brk #0xf00d` (true)
+ * or is answered at once. */
 void send_real_requests(bool send) noexcept;
 
 /* The function that answers "is a debugger attached" in place of P_TRACED; none
@@ -25,6 +26,11 @@ void set_traced_probe(bool (*probe)() noexcept) noexcept;
  * debugger's writes do. None (nullptr) touches nothing. Used while requests
  * are answered at once; a real request has a real debugger. */
 void set_blessing(void (*bless)(void *executable, std::size_t bytes) noexcept)
+	noexcept;
+
+/* Records both freshly mapped ranges before the debugger is asked. */
+void set_region_mapped(
+	void (*mapped)(void *executable, void *writable, std::size_t bytes) noexcept)
 	noexcept;
 
 /* Where, in each run of the check's stub, a check probe is called. */

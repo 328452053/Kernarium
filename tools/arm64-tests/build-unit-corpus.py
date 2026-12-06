@@ -1643,6 +1643,8 @@ def metadata(corpus: Corpus, pack: bytes) -> dict[str, bytes]:
            if "exclusive_lifetime" in corpus.meta else {}),
         **({"ordered_inline": corpus.meta["ordered_inline"]}
            if "ordered_inline" in corpus.meta else {}),
+        **({"sp_fault_address": corpus.meta["sp_fault_address"]}
+           if "sp_fault_address" in corpus.meta else {}),
         **({"bc_cond": corpus.meta["bc_cond"]}
            if "bc_cond" in corpus.meta else {}),
         **({"retired_16k": corpus.meta["retired_16k"]}
@@ -1889,6 +1891,16 @@ def check(options: argparse.Namespace) -> int:
             ordered["sha256"]:
         stale.append(ordered["script"] + " (not the mid-block ordered-access "
                      "records' script)")
+    sp_fault = corpus.meta.get("sp_fault_address")
+    if sp_fault is not None:
+        if sha256((REPOSITORY / sp_fault["script"]).read_bytes()) != \
+                sp_fault["sha256"]:
+            stale.append(sp_fault["script"] +
+                         " (not the SP fault-address records' script)")
+        sp_cases = sum(len(record.cases) for record in corpus.records
+                       if record.producer == "arm64-sp-fault-address")
+        if sp_cases != sp_fault["cases"]:
+            stale.append("SP fault-address case count")
     # And the BC.cond records.
     conditional = corpus.meta.get("bc_cond")
     if conditional is not None and sha256(

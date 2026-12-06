@@ -356,27 +356,27 @@ struct Result final {
 /* `exact_executed` is false for a program that holds a store-exclusive: a
  * host store-exclusive may fail now and then, as any may, and the guest then
  * retries, so the retired count is not the same on every run. */
-inline void require_same(const Result &legacy, const Result &v2,
+inline void require_same(const Result &expected, const Result &v2,
 			 bool exact_executed = true)
 {
-	require(v2.event == legacy.event);
+	require(v2.event == expected.event);
 	if (exact_executed)
-		require(v2.executed == legacy.executed);
-	require(v2.cpu.registers == legacy.cpu.registers);
-	require(v2.cpu.sp == legacy.cpu.sp);
-	require(v2.cpu.pc == legacy.cpu.pc);
-	require(v2.cpu.nzcv == legacy.cpu.nzcv);
-	require(v2.cpu.fpcr == legacy.cpu.fpcr);
-	require(v2.cpu.fpsr == legacy.cpu.fpsr);
-	require(std::memcmp(v2.cpu.vectors.data(), legacy.cpu.vectors.data(),
+		require(v2.executed == expected.executed);
+	require(v2.cpu.registers == expected.cpu.registers);
+	require(v2.cpu.sp == expected.cpu.sp);
+	require(v2.cpu.pc == expected.cpu.pc);
+	require(v2.cpu.nzcv == expected.cpu.nzcv);
+	require(v2.cpu.fpcr == expected.cpu.fpcr);
+	require(v2.cpu.fpsr == expected.cpu.fpsr);
+	require(std::memcmp(v2.cpu.vectors.data(), expected.cpu.vectors.data(),
 			    sizeof(v2.cpu.vectors)) == 0);
-	require(v2.data == legacy.data);
-	require(v2.code == legacy.code);
-	require(v2.syndrome == legacy.syndrome);
+	require(v2.data == expected.data);
+	require(v2.code == expected.code);
+	require(v2.syndrome == expected.syndrome);
 	if (v2.event == Event::memory_fault) {
-		require(v2.fault_address == legacy.fault_address);
-		require(v2.fault_access == legacy.fault_access);
-		require(v2.fault_alignment == legacy.fault_alignment);
+		require(v2.fault_address == expected.fault_address);
+		require(v2.fault_access == expected.fault_access);
+		require(v2.fault_alignment == expected.fault_alignment);
 	}
 }
 
@@ -468,7 +468,8 @@ struct Twice final {
 /* Whether v2 ran the program's words from its cache: no unit compiled, none
  * refused, and the units that ran cold ran again (a unit the cold run linked
  * is entered with the unit before it, so the warm run dispatches no more). */
-inline void require_v2_ran_warm(const Twice &runs, std::size_t instructions)
+template <typename Runs>
+void require_v2_ran_warm(const Runs &runs, std::size_t instructions)
 {
 	require_v2_ran(runs.v2_cold, instructions);
 	require(runs.v2_warm.v2_counts.units == 0);

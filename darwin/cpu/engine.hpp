@@ -44,10 +44,9 @@ struct ExecutionRequest final {
 	bool single_step{};
 };
 
-/* The backend an arm64 JIT executor translates A64 with: the second backend
- * (cpu/arm64/jit/v2), which is the default, or the one the JIT had first,
- * which also runs every word the second does not lower. Internal: no launch
- * option or public API names it. */
+/* The A64 backend of an arm64 JIT executor: v2 by default, or the
+ * standalone legacy backend for diagnostics. Internal: no launch option
+ * or public API names it. */
 enum class JitBackend : std::uint8_t {
 	legacy,
 	v2,

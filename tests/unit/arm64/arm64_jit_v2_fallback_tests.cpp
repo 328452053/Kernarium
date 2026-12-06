@@ -195,6 +195,44 @@ void the_default_executor_leaves_what_the_legacy_backend_leaves()
 	}
 }
 
+void undefined_words_leave_the_default_executor_state_unchanged()
+{
+	for (const auto &entry : classes()) {
+		if (entry.guest != Guest::undefined)
+			continue;
+		Machine machine{next_generation++, program_of(entry.word)};
+		auto executor = default_executor();
+		auto baseline = machine.data();
+		const auto initial = class_state();
+		for (unsigned pass = 0; pass < 2; ++pass) {
+			auto cpu = initial;
+			const auto result = run(executor, machine, cpu);
+			require(result.event == Event::illegal_instruction &&
+				result.executed == 0 && result.cpu.pc == initial.pc,
+				"undefined word did not exit at its own PC with zero retirement");
+			require(result.v2_counts.dispatches == 1 &&
+				result.v2_counts.zero_length == 0 &&
+				result.v2_counts.refused == 0 &&
+				result.v2_counts.units == (pass == 0 ? 1 : 0));
+			require(result.cpu.registers == initial.registers &&
+				result.cpu.sp == initial.sp &&
+				result.cpu.nzcv == initial.nzcv &&
+				result.cpu.fpcr == initial.fpcr &&
+				result.cpu.fpsr == initial.fpsr &&
+				result.cpu.svcr == initial.svcr);
+			for (unsigned reg = 0; reg < initial.vectors.size(); ++reg)
+				require(result.cpu.vectors[reg].bytes == initial.vectors[reg].bytes);
+			require(result.data == baseline);
+			const auto diagnostics = executor.cache_validation_diagnostics();
+			require(diagnostics.v2_decoder_misses == 1 &&
+				diagnostics.v2_lowering_failures == 0 &&
+				diagnostics.v2_placement_failures == 0 &&
+				diagnostics.v2_metadata_failures == 0,
+				"the undefined word was not classified as a decoder miss");
+		}
+	}
+}
+
 namespace sme = uml::emulator::tests::jit_sme;
 
 constexpr std::uint32_t add_x5_one = 0x9100'04a5U;
@@ -265,6 +303,7 @@ int main(int argc, char **argv)
 	std::signal(SIGABRT, &report_row);
 	ROW(an_undefined_word_enters_an_illegal_v2_unit);
 	ROW(the_default_executor_leaves_what_the_legacy_backend_leaves);
+	ROW(undefined_words_leave_the_default_executor_state_unchanged);
 	ROW(za_only_executes_cached_and_stepped_units);
 	if (rows_run == 0) {
 		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);

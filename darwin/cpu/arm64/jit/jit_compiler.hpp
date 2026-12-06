@@ -33,7 +33,7 @@ using ::uml::memory::Access;
 class JitCompiler final : private jit::JitCompilerFamilies {
 public:
   /* `arena`, when set, holds the compilation's containers
-   * (jit_compile_arena.hpp). The Result's spans point into them, so they are
+   * (jit_compile_arena.hpp). JitTranslation's spans point into them, so they are
    * valid while the compiler lives, as without an arena (a container that
    * outgrew the arena frees its heap buffer when the compiler is
    * destroyed), and never past the arena's next reset(): copy or publish
@@ -55,40 +55,11 @@ public:
    * addresses keep their top byte. */
   void set_translation_mode(std::uint8_t mode) noexcept;
 
-  struct Result final {
-    std::span<const std::uint32_t> words;
-    /* The executable prefix of words, before the literal pool. */
-    std::size_t executable_words{};
-    /* Where this translation emitted executor-owned link operands, by the
-     * neutral guest key the executor resolves each from. */
-    std::span<const JitRelocation> relocations;
-    /* Configured link resolvers can refuse stable direct or indirect records
-     * when their bounded tables are full. Such code remains correct through
-     * the ordinary C++ fallback, but is a degraded result.
-     */
-    std::size_t direct_link_refusals{};
-    std::size_t indirect_link_refusals{};
-    std::size_t guest_instructions{};
-    std::size_t hot_words{};
-    /* The words of the cold paths of an AArch32 translation by kind (A32
-     * compiler only; zero elsewhere): TLB refills, page crossings, floating
-     * point slow paths, then the exits a ColdPath names (fault, helper,
-     * exclusive helper, exclusive rollback, undefined, branch, code change). */
-    std::array<std::uint32_t, 10> cold_words{};
-    std::size_t internal_entry_word{};
-    std::uint64_t memory_write_mask{};
-    std::uint64_t direct_memory_write_mask{};
-    bool accesses_fp_state{};
-    bool link_target_safe{true};
-    bool native_fp{};
-    bool guest_illegal{};
-  };
+  JitTranslation compile(std::uint64_t guest_pc,
+                         std::span<const std::uint32_t> instructions);
 
-  Result compile(std::uint64_t guest_pc,
-                 std::span<const std::uint32_t> instructions);
-
-  Result compile_once(std::uint64_t guest_pc,
-                      std::span<const std::uint32_t> instructions);
+  JitTranslation compile_once(std::uint64_t guest_pc,
+                              std::span<const std::uint32_t> instructions);
 
 private:
   enum class Action {
@@ -484,7 +455,5 @@ private:
   bool table_list_planning_enabled_{true};
   const ArmFeatureSet *translation_features_{};
 };
-
-using JitFunction = std::uint64_t (*)(CpuState *, Tlb *, JitChainState *);
 
 } // namespace uml::cpu::arm64

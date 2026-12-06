@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include "arm64_counter_gadget_test_support.hpp"
 #include "cpu/arm64/jit/jit_test_api.hpp"
 #include "require.hpp"
 
@@ -10,12 +11,6 @@
 
 namespace jit_test = uml::cpu::arm64::jit::testing;
 
-extern "C" {
-void uml_arm64_gadget_sysreg_cntfrq_read();
-void uml_arm64_gadget_sysreg_cntvct_read();
-void uml_arm64_gadget_sysreg_fpsr_read();
-}
-
 namespace {
 
 constexpr std::uint64_t code_base = 0x4fe0'0000ULL;
@@ -24,63 +19,14 @@ constexpr std::uint32_t cntvct = 0xd53b'e040U;
 
 using uml::testing::require;
 
-[[nodiscard]] constexpr bool is_counter_read(
-	std::uint32_t word, std::uint32_t system) noexcept
-{
-	return (word & 0xffff'ffe0U) == system;
-}
-
-[[nodiscard]] constexpr bool is_call(std::uint32_t word) noexcept
-{
-	const bool immediate = (word & 0xfc00'0000U) == 0x9400'0000U;
-	const bool register_call =
-		(word & 0xffff'fc1fU) == 0xd63f'0000U;
-	return immediate || register_call;
-}
+using arm64_counter_gadget_test::gadget_counter_reads_are_direct;
+using arm64_counter_gadget_test::is_call;
+using arm64_counter_gadget_test::is_counter_read;
 
 [[nodiscard]] constexpr bool is_cached_host_gpr(unsigned reg) noexcept
 {
 	return (reg >= 3U && reg <= 7U) || reg == 12U || reg == 13U ||
 		reg == 17U;
-}
-
-template <typename First, typename Last>
-[[nodiscard]] std::span<const std::uint32_t>
-gadget_words(First first, Last last)
-{
-	const auto begin = reinterpret_cast<std::uintptr_t>(first);
-	const auto end = reinterpret_cast<std::uintptr_t>(last);
-	require(end > begin, "counter gadget link order changed");
-	require((end - begin) % sizeof(std::uint32_t) == 0,
-		"counter gadget is not word aligned");
-	require(end - begin <= 128U, "counter gadget unexpectedly expanded");
-	return {
-		reinterpret_cast<const std::uint32_t *>(begin),
-		(end - begin) / sizeof(std::uint32_t),
-	};
-}
-
-void gadget_counter_reads_are_direct()
-{
-	const auto frequency = gadget_words(
-		uml_arm64_gadget_sysreg_cntfrq_read,
-		uml_arm64_gadget_sysreg_cntvct_read);
-	const auto counter = gadget_words(
-		uml_arm64_gadget_sysreg_cntvct_read,
-		uml_arm64_gadget_sysreg_fpsr_read);
-
-	require(std::ranges::count_if(frequency, [](std::uint32_t word) {
-			return is_counter_read(word, cntfrq);
-		}) == 1,
-		"CNTFRQ gadget does not contain exactly one native MRS");
-	require(std::ranges::count_if(counter, [](std::uint32_t word) {
-			return is_counter_read(word, cntvct);
-		}) == 1,
-		"CNTVCT gadget does not contain exactly one native MRS");
-	require(std::ranges::none_of(frequency, is_call),
-		"CNTFRQ gadget still calls a helper");
-	require(std::ranges::none_of(counter, is_call),
-		"CNTVCT gadget still calls a helper");
 }
 
 [[nodiscard]] constexpr std::uint32_t add_immediate(

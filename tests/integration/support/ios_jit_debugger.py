@@ -386,6 +386,10 @@ def launch_settings(
         # This helper is the debugger that serves the request: a Debug build
         # asks it unless the caller's own pairs say otherwise.
         settings.setdefault(andarium.JIT_DEBUGGER_SETTING, "1")
+        # An unattended launch states its policy, so that it never waits at
+        # the start question nor behind a greyed Start: a run that wants them
+        # passes ``--env ANDARIUM_JIT=auto``.
+        settings.setdefault(andarium.JIT_SETTING, "1")
     return settings
 
 
@@ -397,7 +401,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--process-name", required=True,
                         help="the application's name, as in <name>.app")
     parser.add_argument("--env", action="append", default=[], metavar="NAME=VALUE",
-                        help="a launch setting for the application")
+                        help="a launch setting for the application; an Andarium "
+                        "launch states ANDARIUM_JIT=1 unless a pair says "
+                        "otherwise (ANDARIUM_JIT=auto reaches the start question)")
     parser.add_argument(
         "--haptics", action="store_true",
         help="this run tests haptics: an Andarium launch then states no "

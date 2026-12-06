@@ -40,6 +40,35 @@ public struct StartRecord: Equatable, Sendable {
         case gadgets
     }
 
+    /// What the start did about the JIT, when the person had turned it on and
+    /// when not: the word says why a start did not use it.
+    public enum Jit: String, Equatable, Sendable, CaseIterable {
+        /// The start used the JIT.
+        case used
+        /// StikDebug left before it prepared the JIT, or none ever answered.
+        case noDebugger = "no-debugger"
+        /// The debugger could not prepare the JIT.
+        case failed
+        /// The prepared memory is for another CPU or memory setting.
+        case otherSettings = "other-settings"
+        /// The preparation had not finished.
+        case stillPreparing = "still-preparing"
+        /// A call to StikDebug from Home got no debugger in time.
+        case timedOut = "timed-out"
+        /// This copy of the application cannot use the JIT.
+        case unsupported
+        /// The launch states its engine, so the start asked nothing.
+        case stated
+    }
+
+    /// How a start that went on without the JIT got past the question.
+    public enum JitChoice: String, Equatable, Sendable, CaseIterable {
+        /// The person answered "Start without JIT" for this start.
+        case asked
+        /// An earlier answer of this launch held.
+        case remembered
+    }
+
     /// Whether the translated system libraries were on for the start.
     public var translatedLibraries: TranslatedLibrariesStart.Word
     /// The engine the start ran on, which is what ran and not what was asked
@@ -50,6 +79,10 @@ public struct StartRecord: Equatable, Sendable {
     /// does not say. It names no application: the report says only that the
     /// run was hosted.
     public var hosted: Bool?
+    /// What the start did about the JIT; nil in a record that does not say.
+    public var jit: Jit?
+    /// How the start got past the question: nil when it did not meet it.
+    public var jitChoice: JitChoice?
     /// The process that made the start.
     public var processID: Int
     /// When it made it, to the second, as the session record's own times are.
@@ -61,11 +94,13 @@ public struct StartRecord: Equatable, Sendable {
 
     public init(
         translatedLibraries: TranslatedLibrariesStart.Word, engine: Engine?, processID: Int, at: Date,
-        orphaned: Bool = false, hosted: Bool? = nil
+        orphaned: Bool = false, hosted: Bool? = nil, jit: Jit? = nil, jitChoice: JitChoice? = nil
     ) {
         self.translatedLibraries = translatedLibraries
         self.engine = engine
         self.hosted = hosted
+        self.jit = jit
+        self.jitChoice = jitChoice
         self.processID = processID
         self.at = Date(timeIntervalSince1970: at.timeIntervalSince1970.rounded(.down))
         self.orphaned = orphaned
@@ -78,8 +113,10 @@ public struct StartRecord: Equatable, Sendable {
         let layout = engine == nil ? Self.firstLayout : Self.layout
         let engineLine = engine.map { "engine \($0.rawValue)\n" } ?? ""
         let hostedLine = hosted.map { "hosted \($0 ? 1 : 0)\n" } ?? ""
+        let jitLine = jit.map { "jit \($0.rawValue)\n" } ?? ""
+        let choiceLine = jitChoice.map { "jit-choice \($0.rawValue)\n" } ?? ""
         return "\(layout)\ntranslated-libraries \(translatedLibraries.rawValue)\n\(engineLine)\(hostedLine)"
-            + "process \(processID)\nat \(Int(at.timeIntervalSince1970))\n" + (orphaned ? "orphan 1\n" : "")
+            + "\(jitLine)\(choiceLine)process \(processID)\nat \(Int(at.timeIntervalSince1970))\n" + (orphaned ? "orphan 1\n" : "")
     }
 
     /// Whether `session` is the one the runtime wrote for this start: the same
@@ -100,6 +137,8 @@ public struct StartRecord: Equatable, Sendable {
         var word: TranslatedLibrariesStart.Word?
         var engine: Engine?
         var hosted: Bool?
+        var jit: Jit?
+        var jitChoice: JitChoice?
         var process: Int?
         var seconds: Int?
         var orphan = false
@@ -110,6 +149,8 @@ public struct StartRecord: Equatable, Sendable {
             case "translated-libraries": word = TranslatedLibrariesStart.Word(rawValue: value)
             case "engine" where second: engine = Engine(rawValue: value)
             case "hosted": hosted = ["0": false, "1": true][value]
+            case "jit": jit = Jit(rawValue: value)
+            case "jit-choice": jitChoice = JitChoice(rawValue: value)
             case "process": process = Int(value)
             case "at": seconds = Int(value)
             case "orphan": orphan = value == "1"
@@ -125,6 +166,8 @@ public struct StartRecord: Equatable, Sendable {
         translatedLibraries = word
         self.engine = engine
         self.hosted = hosted
+        self.jit = jit
+        self.jitChoice = jitChoice
         processID = process
         at = Date(timeIntervalSince1970: TimeInterval(seconds))
         orphaned = orphan
