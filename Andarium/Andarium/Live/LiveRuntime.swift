@@ -1096,6 +1096,8 @@ final class LiveRuntime: RuntimeDriver {
                 .write(to: sessionRecord.deletingLastPathComponent().appendingPathComponent(BugReportAttachments.startRecord))
         }
         print("Andarium: AOT \(extras.translatedLibraries.word.rawValue)")
+        // Settings' Stats rows and the capsule say the engine this run is on.
+        model?.runStarted(on: extras.engine)
         // The start's one engine decision is stated to the runtime in
         // `runGuest` (`use_jit`), whatever `KERNARIUM_EXECUTION_ENGINE` says, so
         // that the emulator is never asked for a JIT nothing prepared.

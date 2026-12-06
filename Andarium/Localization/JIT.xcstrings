@@ -117,6 +117,35 @@
         }
       }
     },
+    "on JIT" : {
+      "comment" : "VoiceOver, in Settings' CPU row and on the statistics capsule: this session runs on JIT. JIT is a name and stays as it is.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "con JIT"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JITで実行中"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用JIT运行"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用JIT執行"
+          }
+        }
+      }
+    },
     "Opens the JIT notes on GitHub." : {
       "comment" : "VoiceOver hint of Home's JIT status while JIT is off: the row opens the project's wiki page about JIT. JIT and GitHub are names.",
       "localizations" : {
@@ -519,6 +548,35 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在等待StikDebug"
+          }
+        }
+      }
+    },
+    "without JIT" : {
+      "comment" : "VoiceOver, in Settings' CPU row and on the statistics capsule: this session runs without JIT. JIT is a name and stays as it is.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "sin JIT"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JITなしで実行中"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不使用JIT运行"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不使用JIT執行"
           }
         }
       }

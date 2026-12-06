@@ -168,11 +168,13 @@ enum StatsPlacement {
 /// Live guest CPU, memory, graphics memory and frame rate in one glass
 /// capsule. Memory and graphics memory show the figure in use over a bar
 /// that fills with its share of the guest's memory and of the graphics
-/// budget.
+/// budget. Where the run's engine is known (`AppModel.runOnJit`), the CPU
+/// title carries the engine's bolt (`JitBolt`) in its own row.
 struct StatsPill: View {
     let readout: Readout
     let memoryMiB: Int
     var recovery = false
+    var jit: Bool?
 
     var body: some View {
         // The titles and figures line up; the bars hang below them.
@@ -180,7 +182,7 @@ struct StatsPill: View {
             HStack(spacing: 6) {
                 Sparkline(values: readout.history)
                     .frame(width: 30, height: 16)
-                metric("CPU", readout.cpuText)
+                metric("CPU", readout.cpuText, jit: jit)
             }
             meter("RAM", readout.memoryUsedText, share: readout.memoryFraction(of: memoryMiB))
             meter("VRAM", readout.vramUsedText, share: readout.vramFraction)
@@ -193,17 +195,20 @@ struct StatsPill: View {
         .frame(height: StatsPlacement.height)
         .glassEffect(.regular, in: .capsule)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(readout.spoken(memoryMiB: memoryMiB, recovery: recovery))
+        .accessibilityLabel(JitRunMark.spoken(jit, figures: readout.spoken(memoryMiB: memoryMiB, recovery: recovery)))
     }
 
     /// The titles are plain strings: the capsule says CPU, RAM, VRAM and FPS
-    /// in every language.
-    private func metric(_ title: String, _ value: String) -> some View {
+    /// in every language. `jit` puts the engine's bolt after the title.
+    private func metric(_ title: String, _ value: String, jit: Bool? = nil) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(title)
-                .font(.system(size: 9, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .textCase(.uppercase)
+            HStack(spacing: 3) {
+                Text(title)
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .textCase(.uppercase)
+                if let jit { JitBolt(jit: jit) }
+            }
             Text(value)
                 .font(.system(size: 13, weight: .semibold, design: .rounded))
                 .monospacedDigit()
@@ -231,7 +236,7 @@ struct StatsOverlay: View {
     var recovery = false
 
     var body: some View {
-        StatsPill(readout: model.session.readout, memoryMiB: memoryMiB, recovery: recovery)
+        StatsPill(readout: model.session.readout, memoryMiB: memoryMiB, recovery: recovery, jit: model.runOnJit)
             .onAppear { model.statistics(.pill, visible: true) }
             .onDisappear { model.statistics(.pill, visible: false) }
     }
