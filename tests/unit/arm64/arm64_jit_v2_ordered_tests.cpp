@@ -483,17 +483,30 @@ void a_unit_with_ordered_and_atomic_stores_is_tracked_while_a_reservation_is_hel
  * fresh reservation must leave it intact. */
 void an_ordered_or_atomic_store_invalidates_the_reservation()
 {
-	const std::array<std::uint32_t, 4> stores{
-		0xc89f'fc23,  // stlr x3, [x1]
-		0xf823'0025,  // ldadd x3, x5, [x1]
-		0xf823'8025,  // swp x3, x5, [x1]
-		0xc8a3'7c24,  // cas x3, x4, [x1]
+	struct Store final {
+		std::uint32_t word;
+		std::uint64_t operand;
+		std::uint64_t replacement;
+		std::uint64_t expected;
 	};
-	for (std::size_t i = 0; i < stores.size(); ++i) {
+	constexpr std::uint64_t initial = 11;
+	const std::array stores{
+		Store{0xc89f'fc23, 13, 0, 13},    // stlr x3, [x1]
+		Store{0xf823'0025, 13, 0, 24},    // ldadd x3, x5, [x1]
+		Store{0xf823'8025, 13, 0, 13},    // swp x3, x5, [x1]
+		Store{0xc8a3'7c29, initial, 93, 93}, // cas x3, x9, [x1]
+		/* A same-bits write requires a version change even when the value
+		 * check in the store-exclusive could still succeed. */
+		Store{0xc89f'fc23, initial, 0, initial},
+		Store{0xf823'0025, 0, 0, initial},
+		Store{0xf823'8025, initial, 0, initial},
+		Store{0xc8a3'7c29, initial, initial, initial},
+	};
+	for (const auto &store : stores) {
 		const std::vector<std::uint32_t> words{
 			0xc85f'7c20,  // ldxr x0, [x1]
 			0x1400'0001,  // b .+4
-			stores[i],
+			store.word,
 			0xc807'7c28,  // stxr w7, x8, [x1]
 			0xc85f'7c20,  // ldxr x0, [x1]
 			0x1400'0001,  // b .+4
@@ -504,21 +517,22 @@ void an_ordered_or_atomic_store_invalidates_the_reservation()
 		Machine machine{next_generation++, words};
 		auto executor = make_executor();
 		auto cpu = ordered_state();
-		machine.put_data64(0x100, 11);
-		cpu.registers[3] = i == 3 ? 11 : 13;
+		machine.put_data64(0x100, initial);
+		cpu.registers[3] = store.operand;
 		cpu.registers[4] = 93;
 		cpu.registers[8] = 77;
+		cpu.registers[9] = store.replacement;
 		const auto result = run(executor, machine, cpu);
-		constexpr std::array<std::uint64_t, 4> expected{13, 24, 13, 93};
-		if (cpu.registers[7] != 1 || cpu.registers[0] != expected[i] ||
-		    cpu.registers[6] != expected[i])
+		if (cpu.registers[7] != 1 || cpu.registers[0] != store.expected ||
+		    cpu.registers[6] != store.expected)
 			std::fprintf(stderr, "store %08x: first STXR status %llu, "
-				"LDXR value %llu, LDAR value %llu\n", stores[i],
+				"LDXR value %llu, LDAR value %llu, expected %llu\n", store.word,
 				static_cast<unsigned long long>(cpu.registers[7]),
 				static_cast<unsigned long long>(cpu.registers[0]),
-				static_cast<unsigned long long>(cpu.registers[6]));
+				static_cast<unsigned long long>(cpu.registers[6]),
+				static_cast<unsigned long long>(store.expected));
 		require(cpu.registers[7] == 1);
-		require(cpu.registers[0] == expected[i] && cpu.registers[6] == expected[i]);
+		require(cpu.registers[0] == store.expected && cpu.registers[6] == store.expected);
 		/* The second STXR has only seen an intervening load. */
 		require(cpu.registers[5] == 0);
 		std::uint64_t stored{};
