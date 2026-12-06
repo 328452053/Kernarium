@@ -83,15 +83,18 @@ extension View {
     /// While the device is bent, puts the view in a scroll view that scrolls
     /// only when it is taller than the space it is given, which a half can be;
     /// the view keeps its place otherwise. Flat, on the cover and on a display
-    /// with no hinge it keeps the view it had.
-    func scrollsWhenTall() -> some View { modifier(ScrollsWhenTall()) }
+    /// with no hinge it keeps the view it had, unless `always` is set: a
+    /// screen whose text grows with the text size, and so can be taller than
+    /// any display, scrolls there too.
+    func scrollsWhenTall(always: Bool = false) -> some View { modifier(ScrollsWhenTall(always: always)) }
 }
 
 private struct ScrollsWhenTall: ViewModifier {
     @Environment(AppModel.self) private var model: AppModel?
+    let always: Bool
 
     func body(content: Content) -> some View {
-        if model?.fold?.pose.spreads == true {
+        if always || model?.fold?.pose.spreads == true {
             GeometryReader { geo in
                 ScrollView {
                     content.frame(maxWidth: .infinity, minHeight: geo.size.height)

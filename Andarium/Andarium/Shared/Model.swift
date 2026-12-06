@@ -3667,7 +3667,8 @@ final class AppModel {
     /// The failure screen's copyable report.
     var runReport: String {
         runEnd.report(
-            appVersion: system.appVersion, system: system, guest: guest, uptimeSeconds: runUptimeSeconds
+            appVersion: system.appVersion, system: system, guest: guest, uptimeSeconds: runUptimeSeconds,
+            entitlements: host.memoryEntitlements
         )
     }
 }

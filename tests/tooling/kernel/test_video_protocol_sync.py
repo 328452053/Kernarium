@@ -78,6 +78,9 @@ def main() -> int:
         tool_dir.mkdir()
         tool = tool_dir / "sync-protocol.py"
         shutil.copy(arguments.tool, tool)
+        tooling = root / "tooling"
+        tooling.mkdir()
+        shutil.copy(arguments.tool.parents[1] / "tooling/protocol_sync.py", tooling)
         shutil.copy(arguments.header, tool_dir / "virtio_video.h")
         table = tool_dir / "virtio_video_v4l2_ids.h"
         table.write_text(TABLE)
