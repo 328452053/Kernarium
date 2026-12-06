@@ -9,10 +9,10 @@ Preserve stated raw aspects and recalculate omitted aspects when the
 picture size changes.
 ---
  components/EncodeComponent.cpp                |  3 +-
- components/EncodeInterface.cpp                | 45 ++++++++----
+ components/EncodeInterface.cpp                | 45 +++++++----
  .../v4l2_codec2/components/EncodeInterface.h  |  5 +-
- tests/c2_comp_intf/C2VEACompIntf_test.cpp     | 70 +++++++++++++++++--
- 4 files changed, 101 insertions(+), 22 deletions(-)
+ tests/c2_comp_intf/C2VEACompIntf_test.cpp     | 76 ++++++++++++++++++-
+ 4 files changed, 107 insertions(+), 22 deletions(-)
 
 diff --git a/components/EncodeComponent.cpp b/components/EncodeComponent.cpp
 index 798d165d0364b82653caba3b685ce0708f6c2470..66f14978700a793a4d207c633bddc2039220b674 100644
@@ -145,7 +145,7 @@ index 4f5f3cdfe2cee60876287f9b168c880f1599991b..00ff21dca410704a303b93d5d9128624
      static C2R HdrStaticInfoSetter(bool mayBlock, C2P<C2StreamHdrStaticInfo::input>& me);
  
 diff --git a/tests/c2_comp_intf/C2VEACompIntf_test.cpp b/tests/c2_comp_intf/C2VEACompIntf_test.cpp
-index cc1a5c019f8c96e0c8f9dd04ff91cfd297f6be8d..a6a7f846937658632c8ada244a2bc390075b4a1a 100644
+index cc1a5c019f8c96e0c8f9dd04ff91cfd297f6be8d..b41adbdb4a3da5aea23436a7a35ba9abb68edeb8 100644
 --- a/tests/c2_comp_intf/C2VEACompIntf_test.cpp
 +++ b/tests/c2_comp_intf/C2VEACompIntf_test.cpp
 @@ -16,8 +16,7 @@
@@ -168,7 +168,7 @@ index cc1a5c019f8c96e0c8f9dd04ff91cfd297f6be8d..a6a7f846937658632c8ada244a2bc390
 +        SupportedProfile profile;
 +        profile.profile = C2Config::PROFILE_AVC_MAIN;
 +        profile.min_resolution = ui::Size(64, 64);
-+        profile.max_resolution = ui::Size(3840, 2160);
++        profile.max_resolution = ui::Size(3840, 3840);
 +        caps.supportedProfiles.push_back(profile);
 +        mEncoder = std::make_shared<EncodeInterface>(testCompName, mReflector, caps);
          mIntf = std::shared_ptr<C2ComponentInterface>(new SimpleInterface<EncodeInterface>(
@@ -182,7 +182,7 @@ index cc1a5c019f8c96e0c8f9dd04ff91cfd297f6be8d..a6a7f846937658632c8ada244a2bc390
  };
  
  #define TRACED_FAILURE(func)                            \
-@@ -140,6 +148,60 @@ TEST_F(C2VEACompIntfTest, TestVideoSize) {
+@@ -140,6 +148,66 @@ TEST_F(C2VEACompIntfTest, TestVideoSize) {
              widthMin, widthMax, widthStep, heightMin, heightMax, heightStep));
  }
  
@@ -196,9 +196,15 @@ index cc1a5c019f8c96e0c8f9dd04ff91cfd297f6be8d..a6a7f846937658632c8ada244a2bc390
 +    };
 +    const Case cases[] = {
 +            {640, 360, C2Color::PRIMARIES_BT601_525, C2Color::MATRIX_BT601},
++            {720, 576, C2Color::PRIMARIES_BT601_625, C2Color::MATRIX_BT601},
 +            {576, 720, C2Color::PRIMARIES_BT601_625, C2Color::MATRIX_BT601},
++            {1120, 480, C2Color::PRIMARIES_BT709, C2Color::MATRIX_BT709},
++            {480, 854, C2Color::PRIMARIES_BT709, C2Color::MATRIX_BT709},
 +            {960, 540, C2Color::PRIMARIES_BT709, C2Color::MATRIX_BT709},
-+            {3840, 1634, C2Color::PRIMARIES_BT2020, C2Color::MATRIX_BT2020},
++            {1280, 720, C2Color::PRIMARIES_BT709, C2Color::MATRIX_BT709},
++            {3840, 2160, C2Color::PRIMARIES_BT2020, C2Color::MATRIX_BT2020},
++            {2160, 3840, C2Color::PRIMARIES_BT2020, C2Color::MATRIX_BT2020},
++            {3200, 1962, C2Color::PRIMARIES_BT2020, C2Color::MATRIX_BT2020},
 +    };
 +
 +    for (const auto& row : cases) {
