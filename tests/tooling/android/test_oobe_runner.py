@@ -1267,6 +1267,21 @@ class LocaleSpeechTests(unittest.TestCase):
         with self.assertRaisesRegex(runner.Failure, "requires the en-US interface, found 'ja-JP'"):
             runner.locale_speech_guest(device, Path("probe.dex"))
 
+    def test_structure_only_requires_its_own_matching_row_records(self) -> None:
+        self.mock_probe_start()
+        rows = (
+            "LOCALE STRUCTURE ROW\t\tzh-Hans\t简体中文\n"
+            "LOCALE STRUCTURE ROW\tzh-Hans\tzh-Hans-CN\t中国\n"
+        )
+        summary = "LOCALE STRUCTURE PASS: 1 language rows, 1 region rows in 1 lists"
+        device = self.probe_device(subprocess.CompletedProcess([], 0, rows + summary))
+        runner.locale_speech_guest(device, Path("probe.dex"), structure_only=True)
+        self.assertTrue(device.run.call_args_list[1].args[-1].endswith("LocaleSpeechProbe --structure-only"))
+        with self.assertRaisesRegex(runner.Failure, "summary does not match"):
+            runner.check_locale_speech_records(summary, structure_only=True)
+        with self.assertRaisesRegex(runner.Failure, "summary does not match"):
+            runner.check_locale_speech_records(rows + summary)
+
     def test_cleanup_preserves_timeout_and_lost_adb_failures(self) -> None:
         self.mock_probe_start()
         failure = subprocess.TimeoutExpired("app_process", 900)

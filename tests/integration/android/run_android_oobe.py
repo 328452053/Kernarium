@@ -110,8 +110,7 @@ LAUNCHER_LOAD_SECONDS = 60
 UI_DUMP = "/data/local/tmp/andarium-oobe-ui.xml"
 LOCALE_SPEECH_DEX = "/data/local/tmp/andarium-locale-speech.dex"
 LOCALE_SPEECH_RESULT = re.compile(
-    r"LOCALE SPEECH PASS: ([1-9]\d*) language rows, ([1-9]\d*) region rows in ([1-9]\d*) lists")
-LOCALE_SPEECH_ROW = "LOCALE SPEECH ROW\t"
+    r"LOCALE (SPEECH|STRUCTURE) PASS: ([1-9]\d*) language rows, ([1-9]\d*) region rows in ([1-9]\d*) lists")
 LOCALE_SPEECH_UI = "en-US"
 BOUNDS = re.compile(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]")
 RESUMED = re.compile(r"ResumedActivity: ActivityRecord\{\S+ u\d+ (\S+) t\d+\}")
@@ -845,20 +844,22 @@ def wizard_guest(device: Device, _log: pathlib.Path) -> None:
     check_provisioned(device, by_wizard=True, before=before)
 
 
-def check_locale_speech_records(output: str) -> None:
+def check_locale_speech_records(output: str, *, structure_only: bool = False) -> None:
+    mode = "STRUCTURE" if structure_only else "SPEECH"
+    prefix = f"LOCALE {mode} ROW\t"
     summaries: list[tuple[int, ...]] = []
     languages: set[str] = set()
     regions: set[tuple[str, str]] = set()
     for line in output.splitlines():
         summary = LOCALE_SPEECH_RESULT.fullmatch(line)
-        if summary:
-            summaries.append(tuple(map(int, summary.groups())))
-        elif line.startswith(LOCALE_SPEECH_ROW):
-            fields = line.removeprefix(LOCALE_SPEECH_ROW).split("\t")
-            if len(fields) != 6:
+        if summary and summary[1] == mode:
+            summaries.append(tuple(map(int, summary.groups()[1:])))
+        elif line.startswith(prefix):
+            fields = line.removeprefix(prefix).split("\t")
+            if len(fields) != (3 if structure_only else 6):
                 raise Failure(f"malformed locale speech record: {line!r}")
-            parent, tag, title, native, ui_locale, _ui_name = fields
-            if not (tag and title and native) or ui_locale != LOCALE_SPEECH_UI:
+            parent, tag, title = fields[:3]
+            if not (tag and title) or (not structure_only and (not fields[3] or fields[4] != LOCALE_SPEECH_UI)):
                 raise Failure(f"invalid locale speech record: {line!r}")
             if parent:
                 if (parent, tag) in regions:
@@ -879,7 +880,7 @@ def check_locale_speech_ui(device: Device) -> None:
         raise Failure(f"locale speech requires the {LOCALE_SPEECH_UI} interface, found {locale!r}")
 
 
-def locale_speech_guest(device: Device, probe: pathlib.Path) -> None:
+def locale_speech_guest(device: Device, probe: pathlib.Path, *, structure_only: bool = False) -> None:
     check_unprovisioned(device)
     _, x, y = wizard_action(WELCOME_ACTIVITY, ui_nodes(device))
     device.shell(f"input tap {x} {y}")
@@ -891,13 +892,14 @@ def locale_speech_guest(device: Device, probe: pathlib.Path) -> None:
             raise Failure(f"could not push the locale speech probe: {transfer.stdout.strip()}")
         # Newer ART refuses dynamically loaded code in a writable file.
         device.shell(f"chmod 444 {LOCALE_SPEECH_DEX}")
+        command = f"CLASSPATH={LOCALE_SPEECH_DEX} app_process /system/bin LocaleSpeechProbe"
+        if structure_only:
+            command += " --structure-only"
         result = device.run(
-            "-s", device.serial, "shell",
-            f"CLASSPATH={LOCALE_SPEECH_DEX} app_process /system/bin LocaleSpeechProbe",
-            timeout=900)
+            "-s", device.serial, "shell", command, timeout=900)
         if result.returncode:
             raise Failure(f"locale speech probe exited {result.returncode}: {result.stdout.strip()}")
-        check_locale_speech_records(result.stdout)
+        check_locale_speech_records(result.stdout, structure_only=structure_only)
         check_locale_speech_ui(device)
         # Preserve the empty final field of a one-name row.
         print(result.stdout.rstrip("\r\n"))
@@ -937,6 +939,8 @@ def build_parser() -> argparse.ArgumentParser:
     modes.add_argument("--only", choices=("wizard", "helper"), help="run one of the two guests")
     modes.add_argument("--locale-speech-probe", type=pathlib.Path, metavar="DEX",
                        help="check every locale row on a fresh unsigned proof image named by --release")
+    modes.add_argument("--locale-structure-probe", type=pathlib.Path, metavar="DEX",
+                       help="check locale traversal and counts on an installed Android release")
     return parser
 
 
@@ -946,6 +950,8 @@ def main() -> int:
     if options.locale_speech_probe is not None:
         if options.release is None or not options.locale_speech_probe.is_file():
             parser.error("--locale-speech-probe requires an existing DEX file and --release")
+    if options.locale_structure_probe is not None and not options.locale_structure_probe.is_file():
+        parser.error("--locale-structure-probe requires an existing DEX file")
 
     adb = shutil.which(options.adb) or options.adb
     with tempfile.TemporaryDirectory(prefix="android-oobe-") as scratch_name:
@@ -955,6 +961,10 @@ def main() -> int:
             if options.locale_speech_probe is not None:
                 run_guest(options, scratch, "locale-speech", adb, environment, [],
                           lambda device, _log: locale_speech_guest(device, options.locale_speech_probe))
+            elif options.locale_structure_probe is not None:
+                run_guest(options, scratch, "locale-structure", adb, environment, ["--audio-output=null"],
+                          lambda device, _log: locale_speech_guest(
+                              device, options.locale_structure_probe, structure_only=True))
             else:
                 if options.only != "helper":
                     run_guest(options, scratch, "wizard", adb, environment, [], wizard_guest)
