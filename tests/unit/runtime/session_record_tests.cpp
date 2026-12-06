@@ -7,6 +7,7 @@
  */
 #include "session_record.hpp"
 #include "require.hpp"
+#include "scratch_directory.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -54,8 +55,8 @@ bool has(const std::string &text, const std::string &part)
 
 std::string temporary_record()
 {
-	char path[] = "/tmp/uml-session-record-XXXXXX";
-	const int descriptor = mkstemp(path);
+	auto path = uml::testing::scratch_template("uml-session-record-XXXXXX");
+	const int descriptor = mkstemp(path.data());
 	require(descriptor >= 0, "no temporary record");
 	close(descriptor);
 	return path;
