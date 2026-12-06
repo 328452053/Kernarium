@@ -6,6 +6,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <mach/mach_time.h>
 #include <time.h>
 
 namespace uml::runtime {
@@ -66,14 +67,29 @@ void pause_for(unsigned microseconds) noexcept
 	(void)nanosleep(&delay, nullptr);
 }
 
+/* A wait inside libsystem_kernel alone, where a fence can hold the thread:
+ * nanosleep is in libsystem_c, and a fence defers a thread inside it on every
+ * pass. */
+void wait_holdable(unsigned microseconds) noexcept
+{
+	mach_timebase_info_data_t base{};
+	(void)mach_timebase_info(&base);
+	const std::uint64_t deadline = mach_absolute_time() +
+		static_cast<std::uint64_t>(microseconds) * 1000ULL * base.denom /
+			base.numer;
+	while (mach_wait_until(deadline) == KERN_ABORTED) {
+	}
+}
+
 /* Frees the slots of threads that have ended. It is the only place a recorded
- * port is given back, and it never runs while a fence is reading ports. */
-void reclaim() noexcept
+ * port is given back. Returns true if it scanned the slots, or false if a
+ * fence inhibited the scan. */
+[[nodiscard]] bool reclaim() noexcept
 {
 	reclaims_active.fetch_add(1, std::memory_order_seq_cst);
 	if (reclaim_inhibited.load(std::memory_order_seq_cst)) {
 		reclaims_active.fetch_sub(1, std::memory_order_seq_cst);
-		return;
+		return false;
 	}
 	for (Slot &slot : slots) {
 		std::uint64_t seen = slot.word.load(std::memory_order_acquire);
@@ -93,6 +109,7 @@ void reclaim() noexcept
 		slot.word.store(0, std::memory_order_release);
 	}
 	reclaims_active.fetch_sub(1, std::memory_order_seq_cst);
+	return true;
 }
 
 [[nodiscard]] Slot *take(mach_port_t creator) noexcept
@@ -113,15 +130,15 @@ void reclaim() noexcept
 	for (unsigned waited = 0;;) {
 		if (Slot *const slot = take(creator))
 			return slot;
-		if (!reclaim_inhibited.load(std::memory_order_seq_cst)) {
-			reclaim();
+		/* A fence that begins after the check can still inhibit reclaim.
+		 * Wait in that case too, even if the fence has since released. */
+		if (!reclaim_inhibited.load(std::memory_order_seq_cst) && reclaim())
 			return take(creator);
-		}
 		/* A fence is reading the ports. This thread is one it holds, or is
 		 * about to, and goes on when it is let go. */
 		if (waited >= inhibited_wait_microseconds)
 			return nullptr;
-		pause_for(inhibited_poll_microseconds);
+		wait_holdable(inhibited_poll_microseconds);
 		waited += inhibited_poll_microseconds;
 	}
 }
@@ -180,7 +197,7 @@ std::size_t reclaim_ended_kernel_threads() noexcept
 {
 	std::size_t in_use = 0;
 	for (unsigned waited = 0;; waited += ending_poll_microseconds) {
-		reclaim();
+		(void)reclaim();
 		in_use = 0;
 		for (const Slot &slot : slots)
 			if (slot.word.load(std::memory_order_acquire) != 0)
