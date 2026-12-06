@@ -360,21 +360,13 @@ void a_misaligned_sp_is_the_alignment_fault_for_the_ordered_forms()
 			auto cpu = ordered_state();
 			cpu.sp = (tbi ? tag : 0) | (data_base + 0x808);
 			cpu.tbi_enabled = tbi;
-			Machine machine{next_generation++, {word, svc}};
-			auto executor = make_executor();
-			auto cold = cpu;
-			auto warm = cpu;
-			const GadgetComparedRuns runs{
-				run(executor, machine, cold), run(executor, machine, warm)};
-			require_same(runs.v2_cold, runs.v2_warm);
+			const auto runs = compare_twice({word, svc}, cpu);
 			const auto &result = runs.v2_cold;
 			require(result.event == Event::memory_fault);
 			require(result.executed == 0);
 			require(result.fault_alignment);
-			/* The report is the address, the tag it came with or not. */
-			const auto untagged = result.fault_address & 0x00ff'ffff'ffff'ffffULL;
-			require(untagged == data_base + 0x808 ||
-				untagged == data_base + 0x808 + 12);
+			require(result.fault_address == cpu.sp,
+				"SP alignment must report the full SP before address generation");
 			require_v2_ran_warm(runs, 2);
 			require(result.cpu.sp == cpu.sp);
 		}
