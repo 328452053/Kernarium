@@ -574,18 +574,18 @@ uml_arm64_jit_execute_ordered(CpuState *cpu, Tlb *tlb,
     return execute_semantic_instruction(
         *cpu, *tlb, instruction,
         jit::semantic::ordered_store_handler(instruction));
+  const unsigned base = (instruction >> 5) & 31U;
+  const auto tagged_address = cpu->read_register(base, true);
+  if (base == 31U && (tagged_address & 15U) != 0)
+    return uml_arm64_jit_alignment_fault(cpu, tlb, instruction);
+
   materialize_semantic_cpu_state(*cpu);
   const unsigned size_shift = instruction >> 30;
   const std::size_t size = std::size_t{1} << size_shift;
-  const unsigned base = (instruction >> 5) & 31U;
   const unsigned transfer = instruction & 31U;
-  const auto tagged_address = cpu->read_register(base, true);
   const auto address = cpu->untag_data_address(tagged_address);
-  /* An SP base is checked for 16-byte alignment, as the exclusive and store
-   * halves of the family check it. */
-  if ((base == 31U && (address & 15U) != 0) ||
-      arm64::detail::single_copy_alignment_faults(address, size,
-                                                  tlb->unaligned_atomics)) {
+  if (arm64::detail::single_copy_alignment_faults(address, size,
+                                                 tlb->unaligned_atomics)) {
     tlb->fault_alignment = 1;
     tlb->fault_address = address;
     tlb->fault_access = Access::read;

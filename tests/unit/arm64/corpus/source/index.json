@@ -931,7 +931,8 @@
     "arm64-bc-cond.jsonl",
     "arm64-sme-native-decode.jsonl",
     "arm64-sme-gpr.jsonl",
-    "arm64-mops-resume.jsonl"
+    "arm64-mops-resume.jsonl",
+    "arm64-sp-fault-address.jsonl"
   ],
   "records": [
     {
@@ -4713,6 +4714,10 @@
     {
       "name": "arm64-mops-resume/4k",
       "file": "arm64-mops-resume.jsonl"
+    },
+    {
+      "name": "arm64-sp-fault-address/4k",
+      "file": "arm64-sp-fault-address.jsonl"
     }
   ]
 }

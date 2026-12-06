@@ -91,18 +91,18 @@
     "sha256": "fa7cca111090f7ef6468998bae9c67109592af5d065496e24e90d401dfc862b1",
     "taken_cases": 970
   },
-  "cases": 160184,
+  "cases": 160268,
   "cases_by_event": {
     "breakpoint": 81,
     "floating-point-trap": 85,
     "illegal-instruction": 31051,
     "instruction-budget": 145,
-    "memory-fault": 8651,
+    "memory-fault": 8735,
     "pc-alignment": 15,
     "system-call": 120156
   },
   "cases_by_profile": {
-    "4k": 160184
+    "4k": 160268
   },
   "control_target": {
     "alignment_cases": 15,
@@ -246,11 +246,11 @@
     "script": "tools/arm64-tests/ordered-inline-corpus.py",
     "sha256": "482e1acd1c35cbe9f519144abb59fc96237883cc6d1095aaef1d6f71e9a73e5d"
   },
-  "pack_bytes": 11875547,
-  "pack_sha256": "e6630ca5140d58ff2a27f0b2597f0b7567219dd7a166e22d7a4118acb7444f46",
+  "pack_bytes": 11876457,
+  "pack_sha256": "bfb95e1c6ad63474166403898ecf6c1a9a5320cbfd254ff027fdbd122e32cb7e",
   "producer_commit": "121d0e3191264927d6d480915d86db74cc8f1eed",
-  "programs": 129758,
-  "records": 945,
+  "programs": 129800,
+  "records": 946,
   "retired_16k": {
     "carried_cases": 603,
     "dropped_cases": 27562,
@@ -384,7 +384,7 @@
     }
   },
   "state_minimization": {
-    "full": 40666,
+    "full": 40750,
     "narrow": 119518
   },
   "tbi_memory": {

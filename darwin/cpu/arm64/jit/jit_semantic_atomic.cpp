@@ -39,7 +39,6 @@ RunResult load_store_exclusive(CpuState &cpu,
 	const unsigned second_transfer = (instruction >> 10) & 0x1fU;
 	const unsigned base_register = (instruction >> 5) & 0x1fU;
 	const auto tagged_address = cpu.read_register(base_register, true);
-	const auto address = cpu.untag_data_address(tagged_address);
 	const bool ordered = (instruction & 0x0000'8000U) != 0;
 	if (pair) {
 		/* Pair-exclusive encodings fix bit 31, use Rt2 as a real transfer
@@ -51,8 +50,10 @@ RunResult load_store_exclusive(CpuState &cpu,
 			return illegal(pc, instruction);
 		const std::size_t element_size = std::size_t{1} << size_code;
 		const auto total_size = element_size * 2;
-		if ((base_register == 31U && (address & 15U) != 0) ||
-		    single_copy_alignment_faults(address, total_size))
+		if (base_register == 31U && (tagged_address & 15U) != 0)
+			return alignment_fault(tagged_address, instruction, !load);
+		const auto address = cpu.untag_data_address(tagged_address);
+		if (single_copy_alignment_faults(address, total_size))
 			return alignment_fault(address, instruction, !load);
 		if (load) {
 			std::scoped_lock lock{exclusive_memory_mutex};
@@ -126,8 +127,10 @@ RunResult load_store_exclusive(CpuState &cpu,
 	    (exclusive && load && status != 0x1fU))
 		return illegal(pc, instruction);
 	const std::size_t size = std::size_t{1} << size_code;
-	if ((base_register == 31U && (address & 15U) != 0) ||
-	    single_copy_alignment_faults(address, size))
+	if (base_register == 31U && (tagged_address & 15U) != 0)
+		return alignment_fault(tagged_address, instruction, !load);
+	const auto address = cpu.untag_data_address(tagged_address);
+	if (single_copy_alignment_faults(address, size))
 		return alignment_fault(address, instruction, !load);
 	if (load) {
 		if (exclusive) {
@@ -222,9 +225,10 @@ RunResult load_store_compare_swap(CpuState &cpu,
 	const unsigned replacement_register = instruction & 31U;
 	const unsigned base_register = (instruction >> 5) & 31U;
 	const auto tagged_address = cpu.read_register(base_register, true);
+	if (base_register == 31U && (tagged_address & 15U) != 0)
+		return alignment_fault(tagged_address, instruction, true);
 	const auto address = cpu.untag_data_address(tagged_address);
-	if ((base_register == 31U && (address & 15U) != 0) ||
-	    single_copy_alignment_faults(address, size))
+	if (single_copy_alignment_faults(address, size))
 		return alignment_fault(address, instruction, true);
 	const auto compare = cpu.read_register(compare_register, false);
 	const auto replacement = cpu.read_register(replacement_register, false);
@@ -266,9 +270,10 @@ RunResult load_store_compare_swap_pair(CpuState &cpu,
 	const auto total_size = element_size * 2;
 	const unsigned base_register = (instruction >> 5) & 31U;
 	const auto tagged_address = cpu.read_register(base_register, true);
+	if (base_register == 31U && (tagged_address & 15U) != 0)
+		return alignment_fault(tagged_address, instruction, true);
 	const auto address = cpu.untag_data_address(tagged_address);
-	if ((base_register == 31U && (address & 15U) != 0) ||
-	    single_copy_alignment_faults(address, total_size))
+	if (single_copy_alignment_faults(address, total_size))
 		return alignment_fault(address, instruction, true);
 	const auto compare_first = cpu.read_register(compare_register, false);
 	const auto compare_second = cpu.read_register(compare_register + 1, false);
@@ -308,9 +313,10 @@ RunResult load_store_atomic(CpuState &cpu, GuestMemory &memory,
 	const unsigned destination = instruction & 31U;
 	const unsigned base_register = (instruction >> 5) & 31U;
 	const auto tagged_address = cpu.read_register(base_register, true);
+	if (base_register == 31U && (tagged_address & 15U) != 0)
+		return alignment_fault(tagged_address, instruction, true);
 	const auto address = cpu.untag_data_address(tagged_address);
-	if ((base_register == 31U && (address & 15U) != 0) ||
-	    single_copy_alignment_faults(address, size))
+	if (single_copy_alignment_faults(address, size))
 		return alignment_fault(address, instruction, true);
 	const auto operand = cpu.read_register(source, false);
 	const bool acquire = (instruction & 0x0080'0000U) != 0 &&
@@ -354,8 +360,7 @@ RunResult load_store_rcpc(CpuState &cpu, GuestMemory &memory,
 	 * added, so an access that is aligned by its own address still faults,
 	 * at SP. */
 	if (base_register == 31U && (base & 15U) != 0)
-		return alignment_fault(cpu.untag_data_address(base), instruction,
-				       !load);
+		return alignment_fault(base, instruction, !load);
 	const auto tagged_address = base + static_cast<std::uint64_t>(offset);
 	const auto address = cpu.untag_data_address(tagged_address);
 	if (single_copy_alignment_faults(address, size))
