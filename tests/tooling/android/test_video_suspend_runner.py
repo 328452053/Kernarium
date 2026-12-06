@@ -371,6 +371,41 @@ class StartGuestTests(unittest.TestCase):
         self.assertIs(guest.process, self.children[0])
         self.assertEqual(self.disconnected, [])
 
+    def test_a_proof_image_starts_without_an_installed_release_record(self) -> None:
+        boot = runner.boot_android
+        with mock.patch.object(boot, "wait_for_adb"), \
+                mock.patch.object(boot, "wait_for_boot_completed", return_value=True):
+            runner.start_guest(self.options, "adb", self.directory,
+                               proof_image=True, display_size=(1280, 720))
+        boot.android_instance.read_release.assert_not_called()
+        boot.android_instance.apply.assert_not_called()
+        boot.android_instance.booted.assert_not_called()
+        self.assertIsNone(boot.emulator_command.call_args.args[-1])
+        self.assertEqual(boot.parse_arguments.call_args.args[0][-4:], ["--width", "1280", "--height", "720"])
+        self.assertTrue((self.directory / "instance").is_dir())
+
+
+class ScreenrecordCrashTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.guest = mock.Mock()
+        self.guest.process.poll.return_value = None
+        self.guest.log.read_text.return_value = ""
+
+    def test_an_unavailable_crash_log_preserves_the_recording_failure(self) -> None:
+        self.guest.shell.side_effect = subprocess.TimeoutExpired("logcat", 30)
+        with contextlib.redirect_stderr(io.StringIO()) as stderr:
+            with self.assertRaisesRegex(runner.Failure, "recording failed"):
+                try:
+                    raise runner.Failure("recording failed")
+                finally:
+                    runner.check_color_crashes(self.guest, primary_failed=True)
+        self.assertIn("Android crash log unavailable", stderr.getvalue())
+
+    def test_an_illegal_instruction_overrides_a_recording_failure(self) -> None:
+        self.guest.shell.return_value = "Fatal signal 4 (SIGILL)"
+        with self.assertRaisesRegex(runner.Failure, "guest illegal instruction"):
+            runner.check_color_crashes(self.guest, primary_failed=True)
+
 
 class SharedReaderTests(unittest.TestCase):
     def test_the_log_is_read_from_the_mark_and_a_missing_log_is_empty(self) -> None:

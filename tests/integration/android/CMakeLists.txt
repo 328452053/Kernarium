@@ -320,6 +320,22 @@ if(UML_ANDROID_VIDEO_SUSPEND_RELEASE AND TARGET uml-darwin-android17)
         RESOURCE_GROUPS cpus:4)
 endif()
 
+set(UML_ANDROID_VIDEO_COLOR_PROOF_IMAGE "" CACHE PATH
+    "Unsigned Android proof image that android-video-screenrecord-color boots")
+if(UML_ANDROID_VIDEO_COLOR_PROOF_IMAGE AND TARGET uml-darwin-android17)
+    uml_add_integration_test(
+        NAME android-video-screenrecord-color
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/run_android_video_suspend.py
+            --release ${UML_ANDROID_VIDEO_COLOR_PROOF_IMAGE} --proof-image
+            --emulator $<TARGET_FILE:uml-darwin-android17>
+            --screenrecord-color --cpus 8 --memory 6G
+        LABELS guest;boot;android
+        TIMEOUT 2400
+        PROCESSORS 8
+        RESOURCE_GROUPS cpus:8)
+endif()
+
 # The guest's one Wi-Fi network (the Wi-Fi module's overlay and the boot script
 # of android/lineage-24, and the validation of routes p0029 and p0033): with the
 # internet checks failing, the network stays enabled and joined, validated, and
