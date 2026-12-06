@@ -1911,6 +1911,34 @@ void the_window_ends_with_the_run_the_vcpu_and_the_cache()
 		require(set_up == 0);
 		require(!second.fp_dirty);
 	}
+	/* A live native FP owner must be committed before the next vCPU runs. */
+	{
+		constexpr std::uint32_t fdiv = 0x1e62'1820U; // fdiv d0, d1, d2
+		constexpr std::uint32_t dzc = 1U << 1;
+		const auto read_host_fp = [] {
+			std::array<std::uint64_t, 2> value{};
+			asm volatile("mrs %0, fpcr\n\tmrs %1, fpsr"
+				     : "=r"(value[0]), "=r"(value[1]));
+			return value;
+		};
+		const auto host_fp = read_host_fp();
+		Machine machine{next_generation++, unit_chain(fdiv, 2)};
+		auto first = fp_state(1U << 22);
+		put_low(first, 1, bits_of(1.0));
+		put_low(first, 2, bits_of(0.0));
+		auto second = fp_state(0, 0x10U);
+		second.pc = code_base + unit_bytes;
+		Driver driver;
+		driver.begin(machine, first);
+		require(driver.step(first) == (vectors_flag | environment_flag));
+		require(first.gadget_fp_active);
+		require((read_host_fp()[1] & dzc) != 0);
+		require(driver.step(second) == 0);
+		require(!first.gadget_fp_active && (first.fpsr & dzc) != 0);
+		require(!second.gadget_fp_active && second.fpsr == 0x10U);
+		require(read_host_fp() == host_fp);
+		driver.end();
+	}
 	/* The run ends and another begins on the same vCPU. */
 	{
 		Machine machine{next_generation++, words};
