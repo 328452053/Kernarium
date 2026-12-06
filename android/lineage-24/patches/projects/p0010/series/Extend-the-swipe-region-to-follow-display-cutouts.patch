@@ -6,22 +6,26 @@ Subject: [PATCH] Extend the swipe region to follow display cutouts
 Include the safe inset on the navigation edge in gesture modes.
 Rebuild the active quick-switch edges as that inset changes. Hand
 prioritization to the current edge when the display geometry changes.
+Read the default gesture height again for each rebuild, as a density
+or navigation mode change moves it, and keep a caller's own height.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- .../OrientationTouchTransformer.java          |  71 +++++++--
- .../quickstep/RotationTouchHelper.java        |  11 +-
- .../OrientationTouchTransformerTest.java      | 121 ++++++++++++++++
- .../quickstep/RotationTouchHelperTest.kt      | 137 ++++++++++++++++++
+ .../OrientationTouchTransformer.java          |  96 +++++++---
+ .../quickstep/RotationTouchHelper.java        |  12 +-
+ .../OrientationTouchTransformerTest.java      | 169 ++++++++++++++++++
+ .../quickstep/RotationTouchHelperTest.kt      | 137 ++++++++++++++
  .../quickstep/TaskViewTestDIHelpers.kt        |  12 +-
  .../display/DisplayControllerImpl.kt          |   4 +-
- .../launcher3/display/DisplayInfoContainer.kt |  50 ++++++-
+ .../launcher3/display/DisplayInfoContainer.kt |  50 +++++-
  .../launcher3/display/LauncherDisplayInfo.kt  |   6 +-
- .../launcher3/util/DisplayControllerTest.kt   |  85 ++++++++++-
+ .../launcher3/util/DisplayControllerTest.kt   |  85 ++++++++-
  .../models/EmulatorDisplay.kt                 |   1 +
- 10 files changed, 471 insertions(+), 27 deletions(-)
+ 10 files changed, 537 insertions(+), 35 deletions(-)
  create mode 100644 quickstep/tests/multivalentTests/src/com/android/quickstep/RotationTouchHelperTest.kt
 
 diff --git a/quickstep/src/com/android/quickstep/OrientationTouchTransformer.java b/quickstep/src/com/android/quickstep/OrientationTouchTransformer.java
-index 74b61e5454d81350c45aee17377d35970a1f0f56..b185a0390d32b28227126e2df1cd574f2b785f2c 100644
+index 74b61e5454d81350c45aee17377d35970a1f0f56..06efa1ab2824ca990ebfb11b3905f50c4f7d6bbf 100644
 --- a/quickstep/src/com/android/quickstep/OrientationTouchTransformer.java
 +++ b/quickstep/src/com/android/quickstep/OrientationTouchTransformer.java
 @@ -23,9 +23,12 @@ import static android.view.MotionEvent.ACTION_POINTER_DOWN;
@@ -37,7 +41,70 @@ index 74b61e5454d81350c45aee17377d35970a1f0f56..b185a0390d32b28227126e2df1cd574f
  import android.graphics.RectF;
  import android.util.Log;
  import android.view.MotionEvent;
-@@ -176,12 +179,49 @@ class OrientationTouchTransformer {
+@@ -66,7 +69,9 @@ class OrientationTouchTransformer {
+     private final RectF mOneHandedModeRegion = new RectF();
+     private CachedDisplayInfo mCachedDisplayInfo = new CachedDisplayInfo();
+     private int mNavBarGesturalHeight;
+-    private final int mNavBarLargerGesturalHeight;
++    private int mNavBarLargerGesturalHeight;
++    /** A caller's gesture height, which stays across resource changes. Negative for none. */
++    private int mGesturalHeightOverride = -1;
+     private boolean mEnableMultipleRegions;
+     private Resources mResources;
+     private OrientationRectF mLastRectTouched;
+@@ -103,24 +108,30 @@ class OrientationTouchTransformer {
+ 
+     OrientationTouchTransformer(Resources resources, NavigationMode mode,
+             QuickStepContractInfo contractInfo) {
+-        mResources = resources;
+         mMode = mode;
+         mContractInfo = contractInfo;
+-        mNavBarGesturalHeight = calculateDefaultGesturalHeight();
+-        mNavBarLargerGesturalHeight = ResourceUtils.getDimenByName(
+-                ResourceUtils.NAVBAR_BOTTOM_GESTURE_LARGER_SIZE, resources,
+-                mNavBarGesturalHeight);
++        updateGesturalHeights(resources);
+     }
+ 
+     private int calculateDefaultGesturalHeight() {
+         return getNavbarSize(ResourceUtils.NAVBAR_BOTTOM_GESTURE_SIZE);
+     }
+ 
++    /** Reads the gesture heights again, as the density and the navigation mode change them. */
++    private void updateGesturalHeights(Resources resources) {
++        mResources = resources;
++        int defaultHeight = calculateDefaultGesturalHeight();
++        mNavBarGesturalHeight =
++                mGesturalHeightOverride < 0 ? defaultHeight : mGesturalHeightOverride;
++        mNavBarLargerGesturalHeight = ResourceUtils.getDimenByName(
++                ResourceUtils.NAVBAR_BOTTOM_GESTURE_LARGER_SIZE, resources, defaultHeight);
++    }
++
+     private void refreshTouchRegion(LauncherDisplayInfo info, Resources newRes, String reason) {
+         // Swipe touch regions are independent of nav mode, so we have to clear them explicitly
+         // here to avoid, for ex, a nav region for 2-button rotation 0 being used for 3-button mode
+         // It tries to cache and reuse swipe regions whenever possible based only on rotation
+-        mResources = newRes;
++        updateGesturalHeights(newRes);
+         mSwipeTouchRegions.clear();
+         resetSwipeRegions(info, reason);
+     }
+@@ -141,13 +152,13 @@ class OrientationTouchTransformer {
+      * handle gesture navigation. Passing a value less than 0 will revert to a default value.
+      */
+     void setGesturalHeight(int newGesturalHeight, LauncherDisplayInfo info, Resources newRes) {
++        mGesturalHeightOverride = newGesturalHeight;
+         if (newGesturalHeight < 0) {
+             newGesturalHeight = calculateDefaultGesturalHeight();
+         }
+         if (mNavBarGesturalHeight == newGesturalHeight) {
+             return;
+         }
+-        mNavBarGesturalHeight = newGesturalHeight;
+         refreshTouchRegion(info, newRes, "setGesturalHeight");
+     }
+ 
+@@ -176,12 +187,50 @@ class OrientationTouchTransformer {
          }
  
          if (mEnableMultipleRegions) {
@@ -50,7 +117,8 @@ index 74b61e5454d81350c45aee17377d35970a1f0f56..b185a0390d32b28227126e2df1cd574f
      }
  
 +    /** Refreshes the swipe regions and returns whether Quickstep moved to a new display edge. */
-+    boolean onDisplayGeometryChanged(LauncherDisplayInfo info) {
++    boolean onDisplayGeometryChanged(LauncherDisplayInfo info, Resources newRes) {
++        updateGesturalHeights(newRes);
 +        boolean handover = mEnableMultipleRegions
 +                && mSwipeTouchRegions.keySet().stream().anyMatch(key -> {
 +                    Point size = new Point(info.currentSize);
@@ -88,7 +156,7 @@ index 74b61e5454d81350c45aee17377d35970a1f0f56..b185a0390d32b28227126e2df1cd574f
      /**
       * Call when we want to start tracking nav bar touch regions in multiple orientations.
       * ALSO, you BETTER call this with {@param enableMultipleRegions} set to false once you're done.
-@@ -230,7 +270,8 @@ class OrientationTouchTransformer {
+@@ -230,7 +279,8 @@ class OrientationTouchTransformer {
                  region.getDensityDpi());
          OrientationRectF regionToKeep = mSwipeTouchRegions.get(mCachedDisplayInfo);
          if (regionToKeep == null) {
@@ -98,7 +166,7 @@ index 74b61e5454d81350c45aee17377d35970a1f0f56..b185a0390d32b28227126e2df1cd574f
          }
          mSwipeTouchRegions.clear();
          mSwipeTouchRegions.put(mCachedDisplayInfo, regionToKeep);
-@@ -248,18 +289,18 @@ class OrientationTouchTransformer {
+@@ -248,18 +298,18 @@ class OrientationTouchTransformer {
          }
      }
  
@@ -123,7 +191,7 @@ index 74b61e5454d81350c45aee17377d35970a1f0f56..b185a0390d32b28227126e2df1cd574f
          OrientationRectF orientationRectF = new OrientationRectF(0, 0, size.x, size.y, rotation);
          if (mMode == NavigationMode.NO_BUTTON
                  || (mMode == NavigationMode.THREE_BUTTONS && Flags.threeButtonCornerSwipe())) {
-@@ -272,11 +313,11 @@ class OrientationTouchTransformer {
+@@ -272,11 +322,11 @@ class OrientationTouchTransformer {
              switch (rotation) {
                  case Surface.ROTATION_90:
                      orientationRectF.left = orientationRectF.right
@@ -137,7 +205,7 @@ index 74b61e5454d81350c45aee17377d35970a1f0f56..b185a0390d32b28227126e2df1cd574f
                      break;
                  default:
                      orientationRectF.top = orientationRectF.bottom - touchHeight;
-@@ -351,11 +392,12 @@ class OrientationTouchTransformer {
+@@ -351,11 +401,12 @@ class OrientationTouchTransformer {
                      return;
                  }
                  if (TaskAnimationManager.SHELL_TRANSITIONS_ROTATION) {
@@ -152,7 +220,7 @@ index 74b61e5454d81350c45aee17377d35970a1f0f56..b185a0390d32b28227126e2df1cd574f
                                  true);
                      }
                  } else {
-@@ -370,11 +412,12 @@ class OrientationTouchTransformer {
+@@ -370,11 +421,12 @@ class OrientationTouchTransformer {
                      return;
                  }
                  if (TaskAnimationManager.SHELL_TRANSITIONS_ROTATION) {
@@ -168,7 +236,7 @@ index 74b61e5454d81350c45aee17377d35970a1f0f56..b185a0390d32b28227126e2df1cd574f
                      }
                  } else {
 diff --git a/quickstep/src/com/android/quickstep/RotationTouchHelper.java b/quickstep/src/com/android/quickstep/RotationTouchHelper.java
-index 03d70d5c331b35a9edc4f80bec81099ec2389c7d..3a5d92e5abdec5171bfbb5fcc0f455b35143b475 100644
+index 03d70d5c331b35a9edc4f80bec81099ec2389c7d..6efc4a8862f8c8a1c442555166eb1a9310d6a0ac 100644
 --- a/quickstep/src/com/android/quickstep/RotationTouchHelper.java
 +++ b/quickstep/src/com/android/quickstep/RotationTouchHelper.java
 @@ -22,6 +22,8 @@ import static com.android.launcher3.MotionEventsUtils.isTrackpadScroll;
@@ -180,20 +248,21 @@ index 03d70d5c331b35a9edc4f80bec81099ec2389c7d..3a5d92e5abdec5171bfbb5fcc0f455b3
  import static com.android.launcher3.display.LauncherDisplayInfo.CHANGE_NAVIGATION_MODE;
  import static com.android.launcher3.display.LauncherDisplayInfo.CHANGE_ROTATION;
  import static com.android.launcher3.display.LauncherDisplayInfo.CHANGE_SUPPORTED_BOUNDS;
-@@ -253,6 +255,12 @@ public class RotationTouchHelper {
+@@ -253,6 +255,13 @@ public class RotationTouchHelper {
      }
  
      private void onDisplayInfoChanged(@NonNull LauncherDisplayInfo displayInfo, int flags) {
 +        boolean handedOver = mMode.hasGestures
 +                && (flags & (CHANGE_DISPLAY_CUTOUT | CHANGE_ACTIVE_SCREEN | CHANGE_DENSITY)) != 0
-+                && mOrientationTouchTransformer.onDisplayGeometryChanged(displayInfo);
++                && mOrientationTouchTransformer.onDisplayGeometryChanged(
++                        displayInfo, mWindowContext.getResources());
 +        if (handedOver) {
 +            notifySysuiOfCurrentRotation(displayInfo.rotation);
 +        }
          if ((flags & (CHANGE_ROTATION | CHANGE_ACTIVE_SCREEN | CHANGE_NAVIGATION_MODE
                  | CHANGE_SUPPORTED_BOUNDS)) != 0) {
              mDisplayRotation = displayInfo.rotation;
-@@ -274,7 +282,8 @@ public class RotationTouchHelper {
+@@ -274,7 +283,8 @@ public class RotationTouchHelper {
                          || mCurrentAppRotation == mSensorRotation)
                          // switch to an app of orientation user is in
                          && !mInOverview
@@ -204,7 +273,7 @@ index 03d70d5c331b35a9edc4f80bec81099ec2389c7d..3a5d92e5abdec5171bfbb5fcc0f455b3
                  }
              }
 diff --git a/quickstep/tests/multivalentTests/src/com/android/quickstep/OrientationTouchTransformerTest.java b/quickstep/tests/multivalentTests/src/com/android/quickstep/OrientationTouchTransformerTest.java
-index 31e9cc37902c0ebf59f3b11f76cdf8a31f781fb4..e98f13d9d7c1c951d48f73322181f893e6e62dc6 100644
+index 31e9cc37902c0ebf59f3b11f76cdf8a31f781fb4..18210a0b63a55e9aae7b47dbc13ab7f7cc691f06 100644
 --- a/quickstep/tests/multivalentTests/src/com/android/quickstep/OrientationTouchTransformerTest.java
 +++ b/quickstep/tests/multivalentTests/src/com/android/quickstep/OrientationTouchTransformerTest.java
 @@ -17,7 +17,10 @@
@@ -236,7 +305,7 @@ index 31e9cc37902c0ebf59f3b11f76cdf8a31f781fb4..e98f13d9d7c1c951d48f73322181f893
  @SmallTest
  @RunWith(AndroidJUnit4.class)
  public class OrientationTouchTransformerTest {
-@@ -291,6 +298,120 @@ public class OrientationTouchTransformerTest {
+@@ -291,6 +298,157 @@ public class OrientationTouchTransformerTest {
          assertTrue(mTouchTransformer.touchInValidSwipeRegions(inRegion2.getX(), inRegion2.getY()));
      }
  
@@ -272,20 +341,20 @@ index 31e9cc37902c0ebf59f3b11f76cdf8a31f781fb4..e98f13d9d7c1c951d48f73322181f893
 +        assertTrue((deep.diff(shallow) & CHANGE_DISPLAY_CUTOUT) != 0);
 +        assertTrue((shallow.diff(mInfo) & CHANGE_DISPLAY_CUTOUT) != 0);
 +
-+        mTouchTransformer.onDisplayGeometryChanged(deep);
++        mTouchTransformer.onDisplayGeometryChanged(deep, mResources);
 +        StringWriter dump = new StringWriter();
 +        mTouchTransformer.dump(new PrintWriter(dump));
 +        assertFalse(dump.toString().contains("rotation: 1"));
 +        tapAndAssertTrue(100, originalTop - 67,
 +                event -> mTouchTransformer.touchInValidSwipeRegions(event.getX(), event.getY()));
 +
-+        mTouchTransformer.onDisplayGeometryChanged(shallow);
++        mTouchTransformer.onDisplayGeometryChanged(shallow, mResources);
 +        tapAndAssertFalse(100, originalTop - 21,
 +                event -> mTouchTransformer.touchInValidSwipeRegions(event.getX(), event.getY()));
 +        tapAndAssertTrue(100, originalTop - 19,
 +                event -> mTouchTransformer.touchInValidSwipeRegions(event.getX(), event.getY()));
 +
-+        mTouchTransformer.onDisplayGeometryChanged(mInfo);
++        mTouchTransformer.onDisplayGeometryChanged(mInfo, mResources);
 +        tapAndAssertFalse(100, originalTop - 1,
 +                event -> mTouchTransformer.touchInValidSwipeRegions(event.getX(), event.getY()));
 +        tapAndAssertTrue(100, originalTop + 1,
@@ -294,7 +363,8 @@ index 31e9cc37902c0ebf59f3b11f76cdf8a31f781fb4..e98f13d9d7c1c951d48f73322181f893
 +
 +    @Test
 +    public void cutoutChangeInLandscapeKeepsThePrioritizedPortraitEdge() {
-+        mTouchTransformer.enableMultipleRegions(true, mInfo);
++        mTouchTransformer.enableMultipleRegions(true, fakeLauncherDisplayInfo(
++                NORMAL_SCREEN_SIZE, Surface.ROTATION_0, new Rect(0, 0, 0, 68)));
 +        LauncherDisplayInfo landscape = fakeLauncherDisplayInfo(
 +                NORMAL_SCREEN_SIZE, Surface.ROTATION_90, new Rect(0, 0, 0, 68));
 +        mTouchTransformer.createOrAddTouchRegion(landscape, "test");
@@ -307,18 +377,54 @@ index 31e9cc37902c0ebf59f3b11f76cdf8a31f781fb4..e98f13d9d7c1c951d48f73322181f893
 +
 +        LauncherDisplayInfo noCutout = fakeLauncherDisplayInfo(NORMAL_SCREEN_SIZE,
 +                Surface.ROTATION_90);
-+        assertFalse(mTouchTransformer.onDisplayGeometryChanged(noCutout));
++        assertFalse(mTouchTransformer.onDisplayGeometryChanged(noCutout, mResources));
 +        assertEquals(Surface.ROTATION_0, mTouchTransformer.getQuickStepStartingRotation());
 +        tapAndAssertTrue(2260, 370,
 +                event -> mTouchTransformer.touchInValidSwipeRegions(event.getX(), event.getY()));
 +        tapAndAssertFalse(cutoutOnly, 370,
 +                event -> mTouchTransformer.touchInValidSwipeRegions(event.getX(), event.getY()));
 +
-+        assertFalse(mTouchTransformer.onDisplayGeometryChanged(landscape));
++        assertFalse(mTouchTransformer.onDisplayGeometryChanged(landscape, mResources));
 +        tapAndAssertTrue(cutoutOnly, 370,
 +                event -> mTouchTransformer.touchInValidSwipeRegions(event.getX(), event.getY()));
 +        tapAndAssertTrue(370, 1060,
 +                event -> mTouchTransformer.touchInValidSwipeRegions(event.getX(), event.getY()));
++    }
++
++    @Test
++    public void geometryChangeReadsTheGestureHeightAgain() {
++        mTouchTransformer.createOrAddTouchRegion(mInfo, "test");
++        setDisplayDensity(DENSITY_DISPLAY_METRICS + 1);
++        mTouchTransformer.onDisplayGeometryChanged(mInfo, mResources);
++        assertSwipeRegionStartsAt(
++                generateTouchRegionHeight(NORMAL_SCREEN_SIZE, Surface.ROTATION_0)
++                        - ResourceUtils.DEFAULT_NAVBAR_VALUE);
++    }
++
++    @Test
++    public void navigationModeChangeReadsTheGestureHeightAgain() {
++        mTouchTransformer.setNavigationMode(THREE_BUTTONS, mInfo, mResources);
++        setDisplayDensity(DENSITY_DISPLAY_METRICS + 1);
++        mTouchTransformer.setNavigationMode(NO_BUTTON, mInfo, mResources);
++        assertSwipeRegionStartsAt(
++                generateTouchRegionHeight(NORMAL_SCREEN_SIZE, Surface.ROTATION_0)
++                        - ResourceUtils.DEFAULT_NAVBAR_VALUE);
++    }
++
++    @Test
++    public void callersGestureHeightStaysAcrossResourceChanges() {
++        mTouchTransformer.createOrAddTouchRegion(mInfo, "test");
++        mTouchTransformer.setGesturalHeight(750, mInfo, mResources);
++        setDisplayDensity(DENSITY_DISPLAY_METRICS + 1);
++        mTouchTransformer.onDisplayGeometryChanged(mInfo, mResources);
++        mTouchTransformer.setNavigationMode(TWO_BUTTONS, mInfo, mResources);
++        mTouchTransformer.setNavigationMode(NO_BUTTON, mInfo, mResources);
++        assertSwipeRegionStartsAt(NORMAL_SCREEN_SIZE.getHeight() - 750);
++
++        mTouchTransformer.setGesturalHeight(-1, mInfo, mResources);
++        assertSwipeRegionStartsAt(
++                generateTouchRegionHeight(NORMAL_SCREEN_SIZE, Surface.ROTATION_0)
++                        - ResourceUtils.DEFAULT_NAVBAR_VALUE);
 +    }
 +
 +    @Test
@@ -357,6 +463,24 @@ index 31e9cc37902c0ebf59f3b11f76cdf8a31f781fb4..e98f13d9d7c1c951d48f73322181f893
      @Test
      public void testSimpleOrientationTouchTransformer() {
          final DisplayController displayController = mock(DisplayController.class);
+@@ -319,6 +477,17 @@ public class OrientationTouchTransformerTest {
+         assertEquals(10, move3.getY(), 0f /* delta */);
+     }
+ 
++    private void setDisplayDensity(float density) {
++        mResources.getDisplayMetrics().density = density;
++    }
++
++    private void assertSwipeRegionStartsAt(float top) {
++        tapAndAssertFalse(100, top - 1,
++                event -> mTouchTransformer.touchInValidSwipeRegions(event.getX(), event.getY()));
++        tapAndAssertTrue(100, top + 1,
++                event -> mTouchTransformer.touchInValidSwipeRegions(event.getX(), event.getY()));
++    }
++
+     private float generateTouchRegionHeight(Size screenSize, int rotation) {
+         float height = screenSize.getHeight();
+         if (rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270) {
 diff --git a/quickstep/tests/multivalentTests/src/com/android/quickstep/RotationTouchHelperTest.kt b/quickstep/tests/multivalentTests/src/com/android/quickstep/RotationTouchHelperTest.kt
 new file mode 100644
 index 0000000000000000000000000000000000000000..91af5a4860c27396430b8a180db61eef262d03dc

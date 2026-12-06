@@ -27,6 +27,7 @@ import struct
 import sys
 import types
 import unittest
+from unittest import mock
 import zlib
 
 TESTS = Path(__file__).resolve().parents[2]
@@ -676,22 +677,27 @@ class CapturedDumpTests(unittest.TestCase):
 
 
 class BackExclusionTests(unittest.TestCase):
-    """The back handler check of the swipe region row against `dumpsys activity service SystemUIService` of a guest whose
-    bottom band the back gesture did not follow: the lines the reader parses, with their neighbours, after taps in the
-    left edge at y=1615 and y=1616 of the 804x1748 display (`edges_android17/dumpsys-systemui-back-gesture.txt`)."""
+    """The back handler check of the swipe region row against `dumpsys activity service SystemUIService` of a guest with
+    a 68 px bottom band: the lines the reader parses, with their neighbours, after taps in the left edge at y=1615 and
+    y=1616 of the 804x1748 display (`edges_android17/dumpsys-systemui-back-gesture.txt`)."""
 
     CAPTURE = "dumpsys-systemui-back-gesture.txt"
 
-    def logs(self, above: list[int], others: list[int]) -> str:
-        """The capture with these of its two logged downs, 0 and 1, in each log."""
-        lines = capture(self.CAPTURE).splitlines()
-        downs = [re.search(r"Gesture \[\d+ .*", line)[0] for line in lines if "Gesture [" in line]
+    def dump(self, above: list[int], others: list[int], inset: int = 68, gesture: str = "64.0") -> str:
+        """The capture with these of its two logged downs, 0 and 1, in each log, and these values of the exclusion."""
+        text = capture(self.CAPTURE)
+        downs = re.findall(r"Gesture \[\d+ .*", text)
         self.assertEqual(len(downs), 2)
-        return (f"      mGestureLogInsideInsets={chr(10).join(downs[index] for index in above)}\n"
-                f"      mGestureLogOutsideInsets={chr(10).join(downs[index] for index in others)}\n"
-                "      mTrackpadsConnected=\n")
+        logs = (f"      mGestureLogInsideInsets={chr(10).join(downs[index] for index in above)}\n"
+                f"      mGestureLogOutsideInsets={chr(10).join(downs[index] for index in others)}\n")
+        text, replaced = re.subn(r"(?ms)^ *mGestureLogInsideInsets=.*?(?=^ *mTrackpadsConnected=)", lambda _: logs, text)
+        self.assertEqual(replaced, 1)
+        for name, value in (("mBottomSafeInset", str(inset)), ("mBottomGestureHeight", gesture)):
+            text, replaced = re.subn(rf"(?m)^( *{name}=).*$", rf"\g<1>{value}", text)
+            self.assertEqual(replaced, 1, name)
+        return text
 
-    def problem(self, before: str, after: str) -> tuple[str | None, list[str]]:
+    def problem(self, before: str, after: str, x: int = 2) -> tuple[str | None, list[str]]:
         taps: list[str] = []
         dumps = [before, after]
 
@@ -701,33 +707,111 @@ class BackExclusionTests(unittest.TestCase):
                 return ""
             return dumps.pop(0)
 
-        return runner.back_exclusion_problem(types.SimpleNamespace(shell=shell), 1616), taps
+        return runner.back_exclusion_problem(types.SimpleNamespace(shell=shell), 1616, x), taps
 
-    def test_the_capture_gives_both_downs_above_the_bottom_exclusion(self) -> None:
-        self.assertEqual(runner.parse_back_downs(capture(self.CAPTURE)), ({1796503652041, 1796503652085}, set()))
-
-    def test_an_exclusion_that_starts_below_the_swipe_region_fails(self) -> None:
-        problem, taps = self.problem(self.logs([], []), capture(self.CAPTURE))
-        self.assertEqual(taps, ["input tap 2 1615", "input tap 2 1616"])
-        self.assertIn("counted 2 above its bottom exclusion and 0 in it", problem or "")
+    def test_the_capture_gives_one_down_on_each_side_of_the_dumped_exclusion(self) -> None:
+        above, others = runner.parse_back_downs(capture(self.CAPTURE))
+        self.assertEqual((len(above), len(others)), (1, 1))
+        self.assertLess(max(above), min(others))
+        self.assertEqual(runner.parse_back_line(capture(self.CAPTURE)), 1616)
 
     def test_an_exclusion_that_starts_at_the_swipe_region_passes(self) -> None:
-        self.assertIsNone(self.problem(self.logs([], []), self.logs([0], [1]))[0])
+        problem, taps = self.problem(self.dump([], []), capture(self.CAPTURE))
+        self.assertIsNone(problem)
+        self.assertEqual(taps, ["input tap 2 1615", "input tap 2 1616"])
 
-    def test_an_exclusion_that_starts_above_the_swipe_region_fails(self) -> None:
-        problem, _ = self.problem(self.logs([], []), self.logs([], [0, 1]))
-        self.assertIn("counted 0 above its bottom exclusion and 2 in it", problem or "")
+    def test_the_taps_go_to_the_column_given(self) -> None:
+        _, taps = self.problem(self.dump([], []), capture(self.CAPTURE), x=801)
+        self.assertEqual(taps, ["input tap 801 1615", "input tap 801 1616"])
+
+    def test_a_dumped_exclusion_elsewhere_fails(self) -> None:
+        for inset, line in ((0, 1684), (109, 1575)):
+            problem, _ = self.problem(self.dump([], [], inset), self.dump([0], [1], inset))
+            self.assertIn(f"starts at y={line} before the taps and at y={line} after them, not at y=1616", problem or "")
+
+    def test_an_exclusion_that_moves_between_the_taps_fails(self) -> None:
+        # At y=1684 the first tap is above it, at y=1575 the second in it: the taps alone would pass.
+        problem, _ = self.problem(self.dump([], [], 0), self.dump([0], [1], 109))
+        self.assertIn("starts at y=1684 before the taps and at y=1575 after them", problem or "")
+
+    def test_the_dumped_exclusion_is_judged_before_and_after_the_taps(self) -> None:
+        self.assertIsNotNone(self.problem(self.dump([], [], 0), self.dump([0], [1]))[0])
+        self.assertIsNotNone(self.problem(self.dump([], []), self.dump([0], [1], 0))[0])
+
+    def test_a_fraction_of_a_pixel_counts_for_the_row_below_it(self) -> None:
+        self.assertIsNone(self.problem(self.dump([], [], gesture="64.5"), self.dump([0], [1], gesture="64.5"))[0])
+        self.assertIsNotNone(self.problem(self.dump([], [], gesture="63.5"), self.dump([0], [1], gesture="63.5"))[0])
+
+    def test_taps_counted_on_the_wrong_side_fail(self) -> None:
+        for above, others, counted in (([0, 1], [], "counted 2 above its bottom exclusion and 0 in it"),
+                                       ([], [0, 1], "counted 0 above its bottom exclusion and 2 in it")):
+            problem, _ = self.problem(self.dump([], []), self.dump(above, others))
+            self.assertIn(counted, problem or "")
 
     def test_downs_in_the_wrong_order_fail(self) -> None:
-        self.assertIsNotNone(self.problem(self.logs([], []), self.logs([1], [0]))[0])
+        self.assertIsNotNone(self.problem(self.dump([], []), self.dump([1], [0]))[0])
 
     def test_downs_logged_before_the_taps_do_not_count(self) -> None:
-        problem, _ = self.problem(self.logs([0], [1]), self.logs([0], [1]))
+        problem, _ = self.problem(capture(self.CAPTURE), capture(self.CAPTURE))
         self.assertIn("counted 0 above its bottom exclusion and 0 in it", problem or "")
 
     def test_a_dump_without_the_back_gesture_logs_fails_loudly(self) -> None:
         with self.assertRaises(runner.Failure):
             runner.parse_back_downs("SERVICE com.android.systemui/.SystemUIService\n")
+
+    def test_a_dump_without_a_value_of_the_exclusion_fails_loudly(self) -> None:
+        for name in ("displaySize", "mBottomSafeInset", "mBottomGestureHeight"):
+            dump = "\n".join(line for line in capture(self.CAPTURE).splitlines() if f"{name}=" not in line)
+            with self.assertRaises(runner.Failure, msg=name):
+                runner.parse_back_line(dump)
+
+
+class GestureLineWaitTests(unittest.TestCase):
+    """The swipe region row's wait for Quickstep's region and SystemUI's back gesture, without a guest."""
+
+    EXPECTED = (0, 1616, 804, 1748)
+
+    def wait(self, regions: list, wrong_edge: int | None = None) -> list[int]:
+        """Runs the wait over these answers of the launcher's dump (the last one stays); the columns tapped."""
+        columns: list[int] = []
+
+        def swipe_region(guest):
+            answer = regions.pop(0) if len(regions) > 1 else regions[0]
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        def back_exclusion_problem(guest, top, x):
+            self.assertEqual(top, 1616)
+            columns.append(x)
+            return "elsewhere" if x == wrong_edge else None
+
+        run = types.SimpleNamespace(guest=None, display=types.SimpleNamespace(width=804))
+        with mock.patch.object(runner, "swipe_region", swipe_region), \
+                mock.patch.object(runner, "back_exclusion_problem", back_exclusion_problem), \
+                mock.patch.object(runner, "LIVE_SETTLE_SECONDS", 0.05), \
+                mock.patch.object(runner.time, "sleep", lambda seconds: None):
+            runner.await_gesture_lines(run, 7, self.EXPECTED, "step")
+        return columns
+
+    def test_both_side_edges_are_tapped(self) -> None:
+        self.assertEqual(self.wait([(7, self.EXPECTED)]), [2, 801])
+
+    def test_either_edge_alone_fails(self) -> None:
+        for column in (2, 801):
+            with self.assertRaisesRegex(runner.Failure, f"step: .*x={column}: elsewhere"):
+                self.wait([(7, self.EXPECTED)], wrong_edge=column)
+
+    def test_a_dump_without_a_region_for_a_moment_is_asked_again(self) -> None:
+        self.assertEqual(self.wait([runner.Failure("no region"), (7, self.EXPECTED)]), [2, 801])
+
+    def test_a_region_that_stays_elsewhere_fails_without_a_tap(self) -> None:
+        with self.assertRaisesRegex(runner.Failure, r"step: Launcher3 swipe region \(0, 1584"):
+            self.wait([(7, (0, 1584, 804, 1748))])
+
+    def test_a_restarted_launcher_fails(self) -> None:
+        with self.assertRaisesRegex(runner.Failure, "Launcher3 restarted"):
+            self.wait([(8, self.EXPECTED)])
 
 
 class RangeVectorTests(unittest.TestCase):
