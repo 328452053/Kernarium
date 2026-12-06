@@ -2633,6 +2633,7 @@ final class AppModel {
                 // ends after about a minute. The start joins this request
                 // (`decideStartOnJit`).
                 jitCoordinator.askDebugger(for: JitShape(memoryMiB: begun.memoryMiB, processorCount: begun.cores))
+                if case .preparing = jit.region { preparingJit = true }
                 // What Android is told of the screen's shape at this boot is decided here, before the
                 // guest's view lays out: the guest then takes the area the shape gives it from its first
                 // frame, and the launch makes the kernel argument from it (`edgesBootTelling`).

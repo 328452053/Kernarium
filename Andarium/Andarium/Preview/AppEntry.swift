@@ -10,6 +10,8 @@ import UIKit
 /// directly with mock data, so a simulator driven only by `simctl` reaches
 /// every flow. The arguments are the keys `fromArguments()` reads.
 struct AppEntry {
+    func attachJitDisplay(to window: UIWindow) {}
+
     var screen: String
     /// Boot screens animate and continue into the session instead of holding.
     var play: Bool

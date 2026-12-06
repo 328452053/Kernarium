@@ -13,6 +13,11 @@ import UIKit
 /// environment (`Andarium/README.md#automation`).
 struct AppEntry {
     var overrides: LaunchOverrides
+    private let jitDisplayFrame = JitDisplayFrame()
+
+    @MainActor func attachJitDisplay(to window: UIWindow) {
+        jitDisplayFrame.window = window
+    }
     /// Whether this launch is the person's own, the only kind that announces
     /// the release notes with the ribbon and keeps their record. A launch
     /// that builds an entry without `fromArguments`, as a test does, is not.
@@ -284,9 +289,11 @@ struct AppEntry {
             // prepares for once the first screen has rendered.
             let offered = Self.launchGuest(launch, on: model)
             let shape = JitShape(memoryMiB: offered.memoryMiB, processorCount: offered.cores)
-            model.jitCoordinator.deferLaunchPreparation(waitForFrame: JitDisplayFrame.wait) { [weak model] in
+            model.jitCoordinator.deferLaunchPreparation(
+                standard: shape, waitForFrame: jitDisplayFrame.wait
+            ) { [weak model] in
                 guard let model, model.phase == .home else { return }
-                model.prepareJitIfAttached(standard: shape, replacingGuest: launch.erase)
+                model.prepareJitIfAttached(replacingGuest: launch.erase)
             }
         }
         announceWhatsNew(

@@ -17,8 +17,9 @@ bounded wait, the debugger gate, and the coordinator that prepares the memory
 off the main thread and decides what a start does). Each application supplies
 its console prefix and engine name. Each application owns its JIT display text.
 The coordinator also owns the start's question and the remembered choice.
-Andarium and Deckarium defer launch preparation until the first display frame
-and commit the preparing state before sending the request that stops the process.
+Andarium and Deckarium wait for a frame of the presenting window before launch
+preparation and again after publishing the preparing state. Each wait has a
+short deadline for an unavailable or inactive display.
 The core package also owns the shared Linux key codes.
 `GuestHostCoreTestSupport` supplies JIT fakes to GuestHostCoreTests and
 DeckariumTests. Shared xcconfigs live in `Config/` (`Signing.xcconfig`, `Update.xcconfig`).

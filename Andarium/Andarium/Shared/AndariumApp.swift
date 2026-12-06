@@ -96,6 +96,7 @@ final class AndariumSceneDelegate: UIResponder, UIWindowSceneDelegate {
             nativeScale: Double(scene.screen.nativeScale),
             maximumFramesPerSecond: scene.screen.maximumFramesPerSecond)
         let window = UIWindow(windowScene: scene)
+        entry.attachJitDisplay(to: window)
         window.rootViewController = AndariumHostingController(
             rootView: RootView(entry: entry).environment(model), model: model)
         self.window = window
