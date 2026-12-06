@@ -275,6 +275,22 @@ struct RefusedStartNoticeTests {
         }
     }
 
+    /// Where the text names the button, the label keeps its words on one line when a screen draws it: only the
+    /// spaces inside the label change, and a label without a space (Chinese, Japanese) changes nothing.
+    @Test(arguments: Say.languages)
+    func theButtonsNameKeepsItsWordsTogetherInTheTextThatPointsAtIt(language: String) {
+        let label = Say.label(in: language)
+        for canLower in [false, true] {
+            let said = Say.refusalText(canLowerMemory: canLower, in: language)
+            let shown = EntitlementNotice.keepingTogether(label: label, in: said)
+            #expect(shown.replacingOccurrences(of: "\u{00A0}", with: " ") == said, "\(language): more than the label changed")
+            #expect(shown.contains(label.replacingOccurrences(of: " ", with: "\u{00A0}")), "\(language): \(shown)")
+            #expect((shown == said) == !label.contains(" "), "\(language)")
+        }
+        // The loader's own text and the report are never given a label to keep.
+        #expect(EntitlementNotice.keepingTogether(label: "How to fix", in: "no label here") == "no label here")
+    }
+
     /// The size is named only where a smaller one is offered, as before; the other text names none.
     @Test func theSizeIsNamedOnlyWhereASmallerOneIsOffered() {
         let notice = EntitlementNotice.increasedMemoryLimit

@@ -91,6 +91,16 @@ extension EntitlementNotice {
                 bundle: .module)
     }
 
+    /// The text with the button's label (`buttonLabel`, or the label of another
+    /// language) kept on one line: the spaces inside the label become no-break
+    /// spaces, so "How to fix" never ends a line with "fix" starting the next.
+    /// Only a text a screen draws takes it, never a report that is copied. A
+    /// label without a space (Chinese, Japanese) is left as it is.
+    public static func keepingTogether(label: String, in text: String) -> String {
+        guard label.contains(" ") else { return text }
+        return text.replacingOccurrences(of: label, with: label.replacingOccurrences(of: " ", with: "\u{00A0}"))
+    }
+
     /// The clause of the failure screen's report where this installation is
     /// the cause, after "Virtual machine ended:": the capability, in Apple's
     /// English name.

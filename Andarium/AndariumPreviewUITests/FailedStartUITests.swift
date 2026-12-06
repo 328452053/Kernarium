@@ -33,8 +33,9 @@ final class FailedStartUITests: XCTestCase {
         let app = launch("failed-no-room")
         XCTAssertTrue(app.staticTexts["Installed without Increased Memory Limit"].waitForExistence(timeout: 20))
         XCTAssertTrue(
-            app.staticTexts["The virtual machine couldn’t get enough memory to start. See How to fix to install Andarium again with this capability."]
-                .exists)
+            app.staticTexts[
+                "The virtual machine couldn’t get enough memory to start. See How\u{00A0}to\u{00A0}fix to install Andarium again with this capability."
+            ].exists, "the text, with the button's label kept on one line")
         XCTAssertTrue(howToFix(app).exists, "no How to fix")
         XCTAssertTrue(app.buttons["How to fix"].exists)
         XCTAssertTrue(app.buttons["Copy report"].exists)
@@ -67,7 +68,9 @@ final class FailedStartUITests: XCTestCase {
     func testARefusedSizeOffersInstallingAgainAndLoweringTheMemory() {
         let app = launch("failed-memory", ["-entitlements", "iml"])
         XCTAssertTrue(app.staticTexts["Installed without Increased Memory Limit"].waitForExistence(timeout: 20))
-        XCTAssertTrue(text(app, containing: "See How to fix to install Andarium again with this capability. Or close Andarium").exists)
+        XCTAssertTrue(
+            text(app, containing: "See How\u{00A0}to\u{00A0}fix to install Andarium again with this capability. Or close Andarium")
+                .exists)
         XCTAssertTrue(text(app, containing: "lower memory with Edit under Virtual machine").exists)
         // The figure keeps its unit: a no-break space joins 2.5 and GiB, as on the Home card.
         XCTAssertTrue(text(app, containing: "couldn’t get 2.5\u{00A0}GiB of memory").exists, "the size can split across lines")
@@ -80,6 +83,69 @@ final class FailedStartUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["The virtual machine could not start"].waitForExistence(timeout: 20))
         XCTAssertTrue(text(app, containing: "This device couldn’t give it").exists)
         XCTAssertFalse(howToFix(app).exists)
+    }
+
+    /// How to fix is the way to the fix, so it is a control of the ordinary size: 44 points at the least, as
+    /// Copy report is (the minimum touch target), where the text is long and where it is short.
+    @MainActor
+    func testHowToFixIsAtLeast44PointsHigh() {
+        for (screen, arguments) in [
+            ("failed-no-room", [String]()), ("failed-no-room", ["-entitlements", "eva"]),
+            ("failed-memory", ["-entitlements", "iml"]),
+        ] {
+            let app = launch(screen, arguments)
+            let fix = app.buttons["How to fix"]
+            XCTAssertTrue(fix.waitForExistence(timeout: 20), "\(screen) \(arguments)")
+            XCTAssertGreaterThanOrEqual(fix.frame.height, 44, "\(screen) \(arguments): How to fix is too short to touch")
+            XCTAssertGreaterThanOrEqual(fix.frame.width, 44)
+            app.terminate()
+        }
+    }
+
+    /// At the largest ordinary text size the words are taller than a small screen, in Japanese most: the
+    /// column scrolls to its end instead of cutting the words with an ellipsis.
+    @MainActor
+    func testALargeTextSizeScrollsTheColumnInsteadOfCuttingTheWords() {
+        for (screen, arguments) in [("failed-memory", ["-entitlements", "iml"]), ("failed-no-room", [String]())] {
+            let app = launch(screen, arguments + ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL"])
+            XCTAssertTrue(howToFix(app).waitForExistence(timeout: 20), screen)
+            XCTAssertEqual(app.scrollViews.count, 1, "\(screen): the column does not scroll")
+            let copy = app.buttons["Copy report"]
+            var swipes = 0
+            while !copy.isHittable, swipes < 4 {
+                app.swipeUp()
+                swipes += 1
+            }
+            XCTAssertTrue(copy.isHittable, "\(screen): Copy report cannot be reached")
+            app.terminate()
+        }
+    }
+
+    /// The address a button opened, read from the alert the preview shows in place of the page
+    /// (`-recordOpenedAddress`): the Simulator opens nothing.
+    @MainActor
+    private func openedAddress(_ screen: String, _ arguments: [String] = []) -> String {
+        let app = launch(screen, ["-recordOpenedAddress", "YES"] + arguments)
+        // By label: the Home card's identifier is on the whole card as well as on its button.
+        let button = app.buttons["How to fix"]
+        XCTAssertTrue(button.waitForExistence(timeout: 20), "\(screen) has no How to fix")
+        button.tap()
+        let alert = app.alerts["Opened address"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 10), "\(screen): How to fix opened nothing")
+        let address = alert.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "http")).firstMatch
+        XCTAssertTrue(address.exists, "the alert names no address")
+        let opened = address.label
+        app.terminate()
+        return opened
+    }
+
+    /// The failure screen's How to fix opens what the Home card's button opens: the sideloading notes.
+    @MainActor
+    func testHowToFixOpensWhatTheHomeCardsButtonOpens() {
+        let card = openedAddress("home-entitlements")
+        XCTAssertTrue(card.hasSuffix("/wiki/Sideloading"), "the card opened \(card)")
+        XCTAssertEqual(openedAddress("failed-no-room"), card)
+        XCTAssertEqual(openedAddress("failed-memory", ["-entitlements", "iml"]), card, "a smaller size offered")
     }
 
     /// The screens the installation's words and button change pass the audit the other screens pass

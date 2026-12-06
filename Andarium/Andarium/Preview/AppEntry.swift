@@ -111,6 +111,9 @@ struct AppEntry {
     /// Seconds after which Home's wait for StikDebug ends as a timeout
     /// ("-jitWaitEnds 2"), on the screen that waits (`home-jit-waiting`).
     var jitWaitEnds: Int?
+    /// An address the application would open elsewhere ("-recordOpenedAddress YES") is shown in an alert
+    /// that names it instead, so a test reads where a button goes without the network.
+    var recordOpenedAddress = false
 
     static func fromArguments() -> AppEntry {
         let defaults = UserDefaults.standard
@@ -144,7 +147,8 @@ struct AppEntry {
             bluetoothLE: BluetoothLEAvailability(launchValue: defaults.string(forKey: "bluetoothLE")),
             setUpRefusal: defaults.string(forKey: "setUpRefusal").flatMap(Self.setUpRefusal(named:)),
             jitStart: defaults.string(forKey: "jitStart"),
-            jitWaitEnds: defaults.string(forKey: "jitWaitEnds").flatMap { Int($0) }
+            jitWaitEnds: defaults.string(forKey: "jitWaitEnds").flatMap { Int($0) },
+            recordOpenedAddress: defaults.bool(forKey: "recordOpenedAddress")
         )
     }
 
@@ -690,6 +694,7 @@ struct AppEntry {
             )
             if let statsVramMiB { model.session.readout.vramUsedBytes = UInt64(statsVramMiB) * Limits.bytesPerMiB }
         }
+        if recordOpenedAddress { OpenedAddressProbe.install(on: model) }
         if systemMicrophone { useSystemMicrophone(in: model) }
         if systemLocation { useSystemLocation(in: model) }
         if systemCamera { useSystemCamera(in: model) }

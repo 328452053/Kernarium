@@ -22,20 +22,28 @@ struct EndView: View {
                 .font(.title2.weight(.bold))
                 .multilineTextAlignment(.center)
                 .accessibilityAddTraits(.isHeader)
-            Text(advice.keepingTogether)
+            Text(shownAdvice)
                 .font(.body)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 340)
                 .padding(.top, 8)
             if words.fix != nil {
-                // The Home card's button, to the same notes on sideloading.
-                Button(EntitlementNotice.buttonLabel) { model.openSideloadingGuide() }
-                    .font(.body.weight(.semibold))
-                    .buttonStyle(.glass)
-                    .padding(.top, 14)
-                    .accessibilityHint(EntitlementNotice.buttonHint)
-                    .accessibilityIdentifier("end-entitlement-fix")
+                // The Home card's action, to the same notes on sideloading. Here it is the screen's primary
+                // control, the way to the fix: the application's primary style and, as Copy report, the
+                // ordinary size (44 points at the least).
+                Button {
+                    model.openSideloadingGuide()
+                } label: {
+                    Text(EntitlementNotice.buttonLabel)
+                        .font(.body.weight(.semibold))
+                        .frame(minHeight: 44)
+                        .padding(.horizontal, 10)
+                }
+                .buttonStyle(.glassProminent)
+                .padding(.top, 14)
+                .accessibilityHint(EntitlementNotice.buttonHint)
+                .accessibilityIdentifier("end-entitlement-fix")
             }
 
             VStack(alignment: .leading, spacing: 6) {
@@ -66,7 +74,8 @@ struct EndView: View {
             Spacer(minLength: 24)
         }
         .padding(.horizontal, 24)
-        .scrollsWhenTall()
+        // The words grow with the text size: taller than the screen, the column scrolls instead of cutting them.
+        .scrollsWhenTall(always: true)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onCardHalf()
         .background(Color(.systemGroupedBackground))
@@ -83,6 +92,14 @@ struct EndView: View {
     private var headline: String { words.headline }
 
     private var advice: String { words.advice }
+
+    /// The advice as drawn: a figure keeps its unit, and where it names the button ("See How to fix") the
+    /// button's label keeps its words. Only what is drawn: the report the person copies is never changed.
+    private var shownAdvice: String {
+        let named = words.fix == nil
+            ? advice : EntitlementNotice.keepingTogether(label: EntitlementNotice.buttonLabel, in: advice)
+        return named.keepingTogether
+    }
 }
 
 /// What the failure screen says of an end, in the person's language. A memory
