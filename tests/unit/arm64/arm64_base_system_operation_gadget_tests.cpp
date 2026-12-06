@@ -52,4 +52,5 @@ int main()
 	all_profile_illegal_families_fold_at_translation();
 	arm64_counter_gadget_test::gadget_counter_reads_are_direct();
 	std::puts("arm64-base-system-operation-gadget: specialization passed");
+	return 0;
 }
