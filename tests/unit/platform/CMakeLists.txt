@@ -69,6 +69,10 @@ uml_add_unit_test(NAME platform-video-encoder
     COMMAND uml_video_encoder_tests ${PROJECT_SOURCE_DIR}/tests/support/video
     LABELS video TIMEOUT 600)
 
+uml_add_unit_test(NAME platform-video-encoder-packed-rgb-color
+    COMMAND uml_video_encoder_tests ${PROJECT_SOURCE_DIR}/tests/support/video --packed-rgb-color
+    LABELS video TIMEOUT 600)
+
 # Losing the hardware session: the encoder's test variant fails sessions on
 # demand, as the system does when it revokes the hardware.
 add_executable(uml_video_encoder_recovery_tests video_encoder_recovery_tests.cpp)
