@@ -144,6 +144,7 @@ final class AppModel {
                 // The notice belongs to the boot screen: any other screen has
                 // no start under way to call slow.
                 if case .booting = lifecycle.phase {} else {
+                    if case .booting = oldValue.phase { driver?.bootScreenClosed() }
                     slowStart.finish()
                     confirmingStop = false
                 }
@@ -994,6 +995,7 @@ final class AppModel {
     /// other (`BootRecordBinding`): made as a start begins, and counted on at
     /// each restart of the guest in place. nil before the first start.
     @ObservationIgnored var bootRecord: BootRecordBinding?
+    @ObservationIgnored var startTimeline: StartTimeline?
     /// The time the boot screen counts a start by, in seconds: a monotonic
     /// reading that does not run while the guest is held (a background span, a
     /// pause for space). A runtime supplies its pause-aware clock; a test
@@ -2585,7 +2587,9 @@ final class AppModel {
             // boot (`SessionRecord.ramdisk`).
             let rooted = guest?.bootsRooted(
                 mode: mode, releaseCarriesRoot: rootAvailable, withoutRootOnce: withoutRoot) ?? false
-            slowStart.begin(at: clock(), kind: kind, firstBootPending: bootStartedUnfinished, rooted: rooted)
+            let reading = clock()
+            slowStart.begin(at: reading, kind: kind, firstBootPending: bootStartedUnfinished, rooted: rooted)
+            startTimeline = StartTimeline(at: reading)
             // The record the file holds now is not the run's: the runtime rewrites it for the run, after this.
             bootRecord = BootRecordBinding(
                 processID: Int(ProcessInfo.processInfo.processIdentifier),
@@ -2790,7 +2794,9 @@ final class AppModel {
         var unfinished = false
         if case .booting = phase { unfinished = true }
         lifecycle.restart()
-        slowStart.guestRestarted(at: clock(), startUnfinished: unfinished)
+        let reading = clock()
+        slowStart.guestRestarted(at: reading, startUnfinished: unfinished)
+        startTimeline?.restart(at: reading, startUnfinished: unfinished)
     }
 
     // MARK: Slow start

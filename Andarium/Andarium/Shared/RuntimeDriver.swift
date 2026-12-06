@@ -148,6 +148,8 @@ protocol RuntimeDriver: AnyObject, OldAppsSource, AndroidAppsSource, JitDriver {
     /// A run is wanted. The runtime starts once the guest's display has its
     /// size, after the disk is ready.
     func begin(guest: Guest, mode: StartMode, kind: BootKind)
+    /// The boot screen no longer needs the live console quote.
+    func bootScreenClosed()
     /// The person stops the start under way, from the boot screen's notice
     /// for a slow start. A run that is under way has its guest asked to write
     /// its storage back (for `StopSettle.bound` at most), then is asked to
@@ -293,6 +295,8 @@ protocol RuntimeDriver: AnyObject, OldAppsSource, AndroidAppsSource, JitDriver {
     /// wait up to half a second, and never on the main thread.
     func readGuestMemory() async -> GuestMemorySample?
     #if FEEDBACK_MAIL
+    /// The running boot's bounded console tail, from this driver's own callback.
+    func startConsoleOutput() -> String?
     /// The guest's display as the host presents it now, at the guest's own
     /// pixels and nothing of the application's screens over it; nil when no
     /// guest runs or the display is not there.
@@ -365,10 +369,12 @@ extension RuntimeDriver {
     var portForwarding: (any PortForwardingSource)? { nil }
     func currentSessionRecord() -> SessionRecord? { nil }
     func retireRunRecord() {}
+    func bootScreenClosed() {}
     var retiredAnEarlierRun: Bool { false }
     /// A driver with no guest has no values that tell an installation apart.
     func guestIdentifiers() -> GuestIdentifiers { .none }
     #if FEEDBACK_MAIL
+    func startConsoleOutput() -> String? { nil }
     /// A driver with no display has no picture, and no run to time.
     func captureGuestDisplay() -> UIImage? { nil }
     func runningSeconds() -> Int? { nil }

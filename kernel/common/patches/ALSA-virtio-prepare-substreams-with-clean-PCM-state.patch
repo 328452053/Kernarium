@@ -1,55 +1,17 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
 Date: Mon, 2 Nov 2026 22:16:32 +0900
-Subject: [PATCH] ALSA: virtio: start a substream afresh after a system suspend
+Subject: [PATCH] ALSA: virtio: prepare substreams with clean PCM state
 
-The ALSA core prepares a suspended substream again from the start of its
-buffer: it resets hw_ptr and appl_ptr after ops->prepare(), and the driver
-resets its indirect PCM state. Two pieces of state from before the suspend
-survived.
-
-The suspended branch of virtsnd_pcm_prepare() kept vss->hw_ptr, the
-buffer position where the substream had stopped. The first pointer call
-after the restart counted that position as played, so the core position
-jumped ahead and the indirect state took the queued periods for that
-much less than they were. The transfer then wrote into periods still
-queued, which complete with more than one period's length: from then on
-each completion moved the position by two or three periods. A playback
-stream suspended one period into its buffer played at twice its rate
-(7/3 and 3 times two and three periods in), the data written into the
-queued periods never reached the device, and the device itself kept
-completing one period of real time after another. The fast phase lasted
-until two completions reached one pointer call, whose modulo-buffer
-count then lost a buffer and left the stream with fewer periods queued.
-Restart hw_ptr in both branches.
-
-Only a substream the core was running is suspended through the trigger,
-which stops it, and the synchronization that follows releases it on the
-device. A substream that was prepared, paused or in an xrun is only
-marked suspended in the core: its stream stays on the device, stopped or
-prepared and with the periods already written to it, while the driver
-neither marks it suspended nor forgets its messages. The suspend of the
-virtio device that follows does not reset it, and the driver's freeze
-does not run: virtio_uml only disables the rings, and the back-end then
-resets a device that holds requests and keeps the streams of one that
-does not. A paused stream met a reset device that refused the release of
-a stream it did not know, at the next prepare and, for good, at the next
-open; a stopped stream whose queue had drained met a device that kept it
-and refused its prepare and its parameters.
-
-Release the stream of such a substream on the device from a driver
-suspend callback, while the control queue still works, and mark the
-substream for reconfiguration. The device then holds no request when its
-rings are disabled, whatever the back-end does with the device, and the
-next prepare, or the next open, sets the parameters again.
-
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
-Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Reset the hardware pointer on prepare and release streams that the
+PCM core marked suspended without a stop trigger. Take back periods
+queued before START when preparing or changing a substream, and
+before freeing its messages.
 ---
- sound/virtio/virtio_card.c    | 23 +++++++++++++++
- sound/virtio/virtio_pcm.h     |  7 +++--
- sound/virtio/virtio_pcm_ops.c | 54 ++++++++++++++++++++++++++++++++++-
- 3 files changed, 81 insertions(+), 3 deletions(-)
+ sound/virtio/virtio_card.c    |  23 +++++++
+ sound/virtio/virtio_pcm.h     |   7 +-
+ sound/virtio/virtio_pcm_ops.c | 123 ++++++++++++++++++++++++++++------
+ 3 files changed, 131 insertions(+), 22 deletions(-)
 
 diff --git a/sound/virtio/virtio_card.c b/sound/virtio/virtio_card.c
 index a3e69a460b85faf09447b5343d9e9c137cadac21..56e3f49621ad1e9eacb84a2a41c6396db8096179 100644
@@ -116,18 +78,76 @@ index 0f3a433175e49a27e50ab8897329b765406a3958..fff17cfe7d169099a5049068a2ade322
 +
  #endif /* VIRTIO_SND_PCM_H */
 diff --git a/sound/virtio/virtio_pcm_ops.c b/sound/virtio/virtio_pcm_ops.c
-index 1091100a4c982b90e6a682e8a6e2548217b1012a..9f5646c752dbbdfb7fd7fb08c91be5bb9a79526b 100644
+index 1091100a4c982b90e6a682e8a6e2548217b1012a..3c22ce4e6aa44a14c8784736b59059834ce1286a 100644
 --- a/sound/virtio/virtio_pcm_ops.c
 +++ b/sound/virtio/virtio_pcm_ops.c
-@@ -282,7 +282,6 @@ static int virtsnd_pcm_prepare(struct snd_pcm_substream *substream)
- 		}
+@@ -95,6 +95,8 @@ static const struct virtsnd_a2v_rate g_a2v_rate_map[] = {
+ };
+ 
+ static int virtsnd_pcm_sync_stop(struct snd_pcm_substream *substream);
++static int virtsnd_pcm_flush(struct virtio_pcm_substream *vss);
++static int virtsnd_pcm_release(struct virtio_pcm_substream *vss);
+ 
+ /**
+  * virtsnd_pcm_open() - Open the PCM substream.
+@@ -216,14 +218,11 @@ static int virtsnd_pcm_hw_params(struct snd_pcm_substream *substream,
+ 				 struct snd_pcm_hw_params *hw_params)
+ {
+ 	struct virtio_pcm_substream *vss = snd_pcm_substream_chip(substream);
+-	struct virtio_device *vdev = vss->snd->vdev;
+ 	int rc;
+ 
+-	if (virtsnd_pcm_msg_pending_num(vss)) {
+-		dev_err(&vdev->dev, "SID %u: invalid I/O queue state\n",
+-			vss->sid);
+-		return -EBADFD;
+-	}
++	rc = virtsnd_pcm_flush(vss);
++	if (rc)
++		return rc;
+ 
+ 	rc = virtsnd_pcm_dev_set_params(vss, params_buffer_bytes(hw_params),
+ 					params_period_bytes(hw_params),
+@@ -254,8 +253,8 @@ static int virtsnd_pcm_hw_free(struct snd_pcm_substream *substream)
+ {
+ 	struct virtio_pcm_substream *vss = snd_pcm_substream_chip(substream);
+ 
+-	/* If the queue is flushed, we can safely free the messages here. */
+-	if (!virtsnd_pcm_msg_pending_num(vss))
++	/* Once the queue is flushed, the messages can be freed here. */
++	if (!virtsnd_pcm_flush(vss))
+ 		virtsnd_pcm_msg_free(vss);
+ 
+ 	return 0;
+@@ -271,23 +270,19 @@ static int virtsnd_pcm_hw_free(struct snd_pcm_substream *substream)
+ static int virtsnd_pcm_prepare(struct snd_pcm_substream *substream)
+ {
+ 	struct virtio_pcm_substream *vss = snd_pcm_substream_chip(substream);
+-	struct virtio_device *vdev = vss->snd->vdev;
+ 	struct virtio_snd_msg *msg;
++	int rc;
+ 
+ 	if (!vss->suspended) {
+-		if (virtsnd_pcm_msg_pending_num(vss)) {
+-			dev_err(&vdev->dev, "SID %u: invalid I/O queue state\n",
+-				vss->sid);
+-			return -EBADFD;
+-		}
++		rc = virtsnd_pcm_flush(vss);
++		if (rc)
++			return rc;
  
  		vss->buffer_bytes = snd_pcm_lib_buffer_bytes(substream);
 -		vss->hw_ptr = 0;
  	} else {
  		struct snd_pcm_runtime *runtime = substream->runtime;
  		unsigned int buffer_bytes = snd_pcm_lib_buffer_bytes(substream);
-@@ -296,6 +295,14 @@ static int virtsnd_pcm_prepare(struct snd_pcm_substream *substream)
+ 		unsigned int period_bytes = snd_pcm_lib_period_bytes(substream);
+-		int rc;
+ 
+ 		rc = virtsnd_pcm_dev_set_params(vss, buffer_bytes, period_bytes,
+ 						runtime->channels,
+@@ -296,6 +291,14 @@ static int virtsnd_pcm_prepare(struct snd_pcm_substream *substream)
  			return rc;
  	}
  
@@ -142,7 +162,63 @@ index 1091100a4c982b90e6a682e8a6e2548217b1012a..9f5646c752dbbdfb7fd7fb08c91be5bb
  	vss->xfer_xrun = false;
  	vss->suspended = false;
  	vss->msg_count = 0;
-@@ -430,6 +437,51 @@ static int virtsnd_pcm_sync_stop(struct snd_pcm_substream *substream)
+@@ -390,16 +393,51 @@ static int virtsnd_pcm_trigger(struct snd_pcm_substream *substream, int command)
+ static int virtsnd_pcm_sync_stop(struct snd_pcm_substream *substream)
+ {
+ 	struct virtio_pcm_substream *vss = snd_pcm_substream_chip(substream);
+-	struct virtio_snd *snd = vss->snd;
+-	struct virtio_snd_msg *msg;
+-	unsigned int js = msecs_to_jiffies(virtsnd_msg_timeout_ms);
+-	int rc;
+ 
+ 	cancel_work_sync(&vss->elapsed_period);
+ 
+ 	if (!vss->stopped)
+ 		return 0;
+ 
++	return virtsnd_pcm_release(vss);
++}
++
++/**
++ * virtsnd_pcm_flush() - Take back the I/O messages of a substream that was
++ *                       not stopped.
++ * @vss: VirtIO PCM substream.
++ *
++ * Periods written before a start are queued on the device as well, and the
++ * ALSA core neither stops nor synchronizes a substream it drops or prepares
++ * again without having started it, so its messages can still be pending when
++ * it is prepared or its parameters change. Release them on the device rather
++ * than refuse the substream.
++ *
++ * Context: Process context.
++ * Return: 0 on success, -errno on failure.
++ */
++static int virtsnd_pcm_flush(struct virtio_pcm_substream *vss)
++{
++	if (!virtsnd_pcm_msg_pending_num(vss))
++		return 0;
++
++	return virtsnd_pcm_release(vss);
++}
++
++/**
++ * virtsnd_pcm_release() - Release the substream on the device side.
++ * @vss: VirtIO PCM substream.
++ *
++ * Context: Process context. Takes and releases the VirtIO substream spinlock.
++ * Return: 0 on success, -errno on failure.
++ */
++static int virtsnd_pcm_release(struct virtio_pcm_substream *vss)
++{
++	struct virtio_snd *snd = vss->snd;
++	struct virtio_snd_msg *msg;
++	unsigned int js = msecs_to_jiffies(virtsnd_msg_timeout_ms);
++	int rc;
++
+ 	msg = virtsnd_pcm_ctl_msg_alloc(vss, VIRTIO_SND_R_PCM_RELEASE,
+ 					GFP_KERNEL);
+ 	if (!msg)
+@@ -430,6 +468,51 @@ static int virtsnd_pcm_sync_stop(struct snd_pcm_substream *substream)
  	return 0;
  }
  
