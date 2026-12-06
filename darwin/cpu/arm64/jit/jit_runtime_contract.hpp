@@ -10,6 +10,11 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <span>
+
+namespace uml::memory {
+struct Tlb;
+}
 
 namespace uml::cpu::arm64 {
 
@@ -187,6 +192,40 @@ struct JitRelocation final {
   JitRelocationKind kind{};
 };
 
+using LinkResolver = const void *(*)(void *, std::uint64_t);
+using IndirectLinkResolver = const void *(*)(void *, std::uint64_t);
+
+/* A view of a translation's compiler-owned storage. Consume it before the
+ * compiler is destroyed or its compile arena is reset. */
+struct JitTranslation final {
+  std::span<const std::uint32_t> words;
+  /* The executable prefix of words, before the literal pool. */
+  std::size_t executable_words{};
+  /* Where this translation emitted executor-owned link operands, by the
+   * neutral guest key the executor resolves each from. */
+  std::span<const JitRelocation> relocations;
+  /* Configured link resolvers can refuse stable direct or indirect records
+   * when their bounded tables are full. Such code remains correct through
+   * the ordinary C++ fallback, but is a degraded result.
+   */
+  std::size_t direct_link_refusals{};
+  std::size_t indirect_link_refusals{};
+  std::size_t guest_instructions{};
+  std::size_t hot_words{};
+  /* The words of the cold paths of an AArch32 translation by kind (A32
+   * compiler only; zero elsewhere): TLB refills, page crossings, floating
+   * point slow paths, then the exits a ColdPath names (fault, helper,
+   * exclusive helper, exclusive rollback, undefined, branch, code change). */
+  std::array<std::uint32_t, 10> cold_words{};
+  std::size_t internal_entry_word{};
+  std::uint64_t memory_write_mask{};
+  std::uint64_t direct_memory_write_mask{};
+  bool accesses_fp_state{};
+  bool link_target_safe{true};
+  bool native_fp{};
+  bool guest_illegal{};
+};
+
 struct JitStoreRange final {
   /* The tracked-only program records the translated backing address so
    * distinct guest virtual aliases share one reservation identity.
@@ -231,6 +270,9 @@ struct JitChainState final {
    * for it), and zero otherwise. */
   std::uint64_t link_transitions{};
 };
+
+using JitFunction = std::uint64_t (*)(CpuState *, ::uml::memory::Tlb *,
+                                      JitChainState *);
 
 /* What an AArch32 translation compiled to count them counts (the measurement
  * build's executor asks for it, with the links): the guest memory

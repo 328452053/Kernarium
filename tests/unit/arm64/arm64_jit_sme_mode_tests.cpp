@@ -6,6 +6,7 @@
  * in the SM=0/ZA=1 mode, which never puts the host in streaming mode.
  */
 #include "arm64_jit_sme_test_support.hpp"
+#include "arm64_jit_sme_translation_test_support.hpp"
 #include "jit_test_support.hpp"
 #include "runtime_test_route.hpp"
 #include "cpu/arm64/detail/floating_exception.hpp"
@@ -17,8 +18,9 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <cstdio>
+#include <cstring>
+#include <filesystem>
 #include <vector>
 
 using namespace uml::emulator::tests;
@@ -30,6 +32,7 @@ namespace jit_test = uml::cpu::arm64::jit::testing;
 using arm64::JitExecutor;
 using uml::memory::StaticGuestMemory;
 using Event = ::uml::cpu::EngineEvent;
+using Backend = ::uml::cpu::JitBackend;
 
 constexpr std::uint32_t system_call = 0xd400'0001U;
 constexpr std::uint32_t add_x5_one = 0x9100'04a5U;
@@ -44,15 +47,15 @@ branch_register(unsigned source) noexcept {
   return 0xd61f'0000U | ((source & 31U) << 5U);
 }
 
-/* The host's own profile with the SME profile tokens at SVL 64. It never
+/* The host's own profile with the SME profile tokens at the given SVL. It never
  * claims sme_hardware, so nothing reads the host's SVCR. */
-[[nodiscard]] uml::cpu::HostCapabilities sme_host() {
+[[nodiscard]] uml::cpu::HostCapabilities sme_host(unsigned svl = 64) {
   auto host = uml::cpu::host_capabilities();
   for (const auto feature :
        {uml::cpu::ArmFeature::sme, uml::cpu::ArmFeature::sme_f64f64,
         uml::cpu::ArmFeature::sme_i16i64})
     host.supported.set(static_cast<std::size_t>(feature));
-  host.sme_svl_bytes = 64;
+  host.sme_svl_bytes = static_cast<std::uint16_t>(svl);
   return host;
 }
 
@@ -90,15 +93,16 @@ void mode_zero_is_the_translation_without_sme() {
 }
 
 struct SmeRun final {
-  JitExecutor executor{legacy_jit_backend()};
+  JitExecutor executor;
   StaticGuestMemory memory;
-  arm64::SmeRegisterFile registers{64};
+  arm64::SmeRegisterFile registers;
   arm64::CpuState cpu{};
 
-  explicit SmeRun(::uml::cpu::JitBackend backend = ::uml::cpu::JitBackend::legacy)
+  explicit SmeRun(Backend backend, unsigned svl = 64)
       : executor{arm64::JitExecutorOptions{
-            .host_capabilities = sme_host(),
-            .jit_backend = backend}} {
+            .host_capabilities = sme_host(svl),
+            .jit_backend = backend}},
+        registers{svl} {
     cpu.bind_sme_registers(registers);
   }
 
@@ -114,30 +118,77 @@ struct SmeRun final {
   }
 };
 
-void each_mode_has_its_own_translation() {
+void v2_uses_the_guest_svl_for_arithmetic_in_both_nonstreaming_modes() {
+  constexpr unsigned long generation = 9308;
+  constexpr std::uint64_t base = 0xd7'0000;
+  constexpr std::array program{
+      0x04bf'5823U, // rdsvl x3, #1
+      0x0424'5fe5U, // addsvl x5, x4, #-1
+      0x0464'5846U, // addspl x6, x4, #2
+      0x0420'e3e7U, // cntb x7 (non-streaming VL)
+      system_call,
+  };
+  JitBacking backing{1};
+  for (unsigned index = 0; index < program.size(); ++index)
+    backing.put32(index * 4U, program[index]);
+  JitMapping mapping{generation, base, backing, 1};
+  SmeRun run{Backend::v2, 64U};
+  require(run.executor.begin_execution(generation, base));
+  const auto check_svl = [&](const arm64::SmeRegisterFile &registers) {
+    run.cpu.bind_sme_registers(registers);
+    const auto svl = registers.svl();
+    for (const auto mode : {std::uint8_t{0}, arm64::svcr_za}) {
+      run.set_mode(mode);
+      run.cpu.pc = base;
+      run.cpu.registers[4] = 1024;
+      require(run.run(generation, Event::system_call) == program.size());
+      require(run.cpu.registers[3] == svl &&
+              run.cpu.registers[5] == 1024U - svl &&
+              run.cpu.registers[6] == 1024U + svl / 4U &&
+              run.cpu.registers[7] == 16U,
+              "v2 used the wrong vector length for SME arithmetic");
+    }
+  };
+  check_svl(run.registers);
+  const auto cold = run.executor.cache_validation_diagnostics();
+  require(cold.v2_units == 2 && cold.v2_dispatches == 2);
+  for (const unsigned svl : {16U, 32U, 128U, 256U}) {
+    arm64::SmeRegisterFile registers{svl};
+    check_svl(registers);
+  }
+  run.cpu.bind_sme_registers(run.registers);
+  const auto warm = run.executor.cache_validation_diagnostics();
+  require(warm.v2_units == cold.v2_units && warm.v2_dispatches == 10 &&
+              warm.v2_handoffs_zero_length == 0,
+          "changing the guest SVL did not reuse both cached translations");
+  run.executor.end_execution();
+}
+
+void each_mode_has_its_own_translation(Backend backend) {
   constexpr unsigned long generation = 9301;
   constexpr std::uint64_t base = 0xd0'0000;
   JitBacking backing{1};
   backing.put32(0, add_x5_one);
   backing.put32(4, system_call);
   JitMapping mapping{generation, base, backing, 1};
-  SmeRun run;
+  SmeRun run{backend};
   require(run.executor.begin_execution(generation, base));
   const auto translate = [&](std::uint8_t mode) {
     run.set_mode(mode);
     run.cpu.pc = base;
     require(run.run(generation, Event::system_call) == 2);
-    return run.executor.cache_validation_diagnostics().translations;
+    const auto counts = run.executor.cache_validation_diagnostics();
+    return backend == Backend::v2 ? counts.v2_units : counts.translations;
   };
   require(translate(0) == 1);
-  require(translate(arm64::svcr_za) == 2);
+  require(translate(arm64::svcr_za) == 2, "SVCR modes shared one translation");
   require(translate(0) == 2);
   require(translate(arm64::svcr_za) == 2);
   require(run.cpu.registers[5] == 4);
   run.executor.end_execution();
 }
 
-void links_stay_within_their_mode() {
+void links_stay_within_their_mode(Backend backend) {
   constexpr unsigned long generation = 9302;
   constexpr std::uint64_t base = 0xd1'0000;
   JitBacking backing{1};
@@ -146,7 +197,7 @@ void links_stay_within_their_mode() {
   backing.put32(12, add_x6_one);
   backing.put32(16, system_call);
   JitMapping mapping{generation, base, backing, 1};
-  SmeRun run;
+  SmeRun run{backend};
   require(run.executor.begin_execution(generation, base));
 
   /* Build and activate both blocks in mode ZA, then chain them. */
@@ -166,14 +217,20 @@ void links_stay_within_their_mode() {
   run.executor.end_execution();
 }
 
-void indirect_fallback_restores_the_plain_target() {
+[[nodiscard]] std::uint64_t indirect_trains(SmeRun &run, Backend backend) {
+  if (backend == Backend::v2)
+    return run.executor.cache_validation_diagnostics().v2_indirect_trains;
+  return run.executor.indirect_link_diagnostics().trains;
+}
+
+void indirect_fallback_restores_the_plain_target(Backend backend) {
   constexpr unsigned long generation = 9303;
   constexpr std::uint64_t base = 0xd2'0000;
   JitBacking backing{1};
   backing.put32(0, add_x5_one);
   backing.put32(4, branch_register(7));
   JitMapping mapping{generation, base, backing, 1};
-  SmeRun run;
+  SmeRun run{backend};
   require(run.executor.begin_execution(generation, base));
   run.set_mode(arm64::svcr_za);
   run.cpu.pc = base;
@@ -186,11 +243,11 @@ void indirect_fallback_restores_the_plain_target() {
   const auto executed = run.run(generation, Event::continued);
   require(executed > 2U);
   require(run.cpu.pc == base);
-  require(run.executor.indirect_link_diagnostics().trains == 1);
+  require(indirect_trains(run, backend) == 1);
   run.executor.end_execution();
 }
 
-void indirect_sites_train_only_their_mode() {
+void indirect_sites_train_only_their_mode(Backend backend) {
   constexpr unsigned long generation = 9304;
   constexpr std::uint64_t base = 0xd3'0000;
   JitBacking backing{1};
@@ -199,7 +256,7 @@ void indirect_sites_train_only_their_mode() {
   backing.put32(12, add_x6_one);
   backing.put32(16, system_call);
   JitMapping mapping{generation, base, backing, 1};
-  SmeRun run;
+  SmeRun run{backend};
   require(run.executor.begin_execution(generation, base));
   /* A mode-ZA site misses and records its target; the mode changes
    * before the target runs, so the mode-0 block must not train it. */
@@ -210,13 +267,13 @@ void indirect_sites_train_only_their_mode() {
   require(run.cpu.pc == base + 12U);
   run.set_mode(0);
   require(run.run(generation, Event::system_call) == 2);
-  require(run.executor.indirect_link_diagnostics().trains == 0);
+  require(indirect_trains(run, backend) == 0);
   /* In its own mode the same target trains the site. */
   run.set_mode(arm64::svcr_za);
   run.cpu.pc = base;
   require(run.run(generation, Event::continued) == 2);
   require(run.run(generation, Event::system_call) == 2);
-  require(run.executor.indirect_link_diagnostics().trains == 1);
+  require(indirect_trains(run, backend) == 1);
   run.executor.end_execution();
 }
 
@@ -303,15 +360,26 @@ void v2_dispatches_both_vector_lengths_and_rejects_streaming_advsimd() {
 
 int main() {
   const uml::testing::RuntimeTestRoute runtime_route;
+  namespace translation = uml::emulator::tests::sme_translation_test;
+  const auto bindings = std::filesystem::path{__FILE__}.parent_path() /
+                        "a64_instruction_evidence_bindings.tsv";
+  translation::scan_v2_streaming_units(bindings);
+  translation::check_sm0_spill_builder_metadata();
+  translation::check_v2_sme_control_forms();
+  translation::check_streaming_fp_memory_classes();
+  translation::check_v2_streaming_fp_capture(bindings);
   link_keys_carry_the_mode();
   mode_zero_is_the_translation_without_sme();
   if (jit_available() != 1)
     return 0;
-  each_mode_has_its_own_translation();
-  links_stay_within_their_mode();
-  indirect_fallback_restores_the_plain_target();
-  indirect_sites_train_only_their_mode();
+  for (const auto backend : {Backend::legacy, Backend::v2}) {
+    each_mode_has_its_own_translation(backend);
+    links_stay_within_their_mode(backend);
+    indirect_fallback_restores_the_plain_target(backend);
+    indirect_sites_train_only_their_mode(backend);
+  }
   za_only_fp_trap_runs_transactionally_in_v2();
+  v2_uses_the_guest_svl_for_arithmetic_in_both_nonstreaming_modes();
   v2_dispatches_both_vector_lengths_and_rejects_streaming_advsimd();
   return 0;
 }

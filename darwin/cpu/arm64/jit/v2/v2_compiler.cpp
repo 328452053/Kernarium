@@ -972,12 +972,12 @@ bool is_conditional_branch(std::uint32_t word) noexcept
 	return decoded && is_conditional(decoded->kind);
 }
 
-std::size_t unit_length(std::span<const std::uint32_t> words,
+UnitSpan scan_unit(std::span<const std::uint32_t> words,
 			bool tracked, std::uint8_t sme_mode) noexcept
 {
 	/* A load-exclusive that begins an exclusive run is the unit of the run. */
 	if (const auto run = decode_exclusive_run(words, tracked))
-		return run->length;
+		return {run->length};
 	std::size_t length = 0;
 	std::size_t conditionals = 0;
 	while (length < words.size() && length < maximum_unit_instructions) {
@@ -986,7 +986,7 @@ std::size_t unit_length(std::span<const std::uint32_t> words,
 			/* Leave an already lowered prefix intact. A decline at the
 			 * entry PC is a terminal unit of its own in the proven modes. */
 			if (length == 0)
-				return 1;
+				return {1, true};
 			break;
 		}
 		if (decoded->kind == Kind::mops_end) {
@@ -1003,7 +1003,7 @@ std::size_t unit_length(std::span<const std::uint32_t> words,
 				    maximum_unit_instructions &&
 			    length != 0)
 				break;
-			return length + sequence;
+			return {length + sequence};
 		}
 		/* A load-exclusive that follows other words begins the next unit,
 		 * where a run of it is found; it is then a unit of its own, the
@@ -1019,7 +1019,7 @@ std::size_t unit_length(std::span<const std::uint32_t> words,
 		    ++conditionals == maximum_unit_conditionals)
 			break;
 	}
-	return length;
+	return {length};
 }
 
 void lower_unit(UnitBuilder &unit,

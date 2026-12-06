@@ -3,20 +3,21 @@
  * A self-modifying-code fuzzer for the v2 backend's links. A ring of blocks
  * (each counts down x2, leaves for the program's end at zero, adds to x0 and
  * goes on by a direct, conditional, calling, register or returning branch)
- * is run by an executor with the v2 backend and by one with the legacy
- * backend, between mutations of its words that are published as a guest's IC
+ * is run by both JIT backends and the gadget engine, between mutations of its
+ * words that are published as a guest's IC
  * IVAU publishes them: a different immediate, another terminator to another
  * block, a rewrite to the same word, a burst of changes on a page no block is
- * on (which no history of ranges can name). Every run of the program from its
- * start must end where the legacy backend's does, with the same registers and
- * the same retired count, whatever the executors linked, retired, trained and
- * wiped in between. One pass runs with tables of links and units so small
+ * on (which no history of ranges can name). Each engine must reach the same
+ * end PC, registers and retired count despite the changes to its cache.
+ * One pass runs with tables of links and units so small
  * that the cache is recycled every few runs.
  */
-#include "arm64_jit_v2_rows.hpp"
+#include "arm64_jit_gadget_reference.hpp"
 
 #include <algorithm>
 #include <chrono>
+#include <memory>
+#include <optional>
 
 namespace {
 
@@ -336,7 +337,7 @@ void measure_warm_block(JitExecutor &executor, const Machine &machine,
 }
 
 /* The whole script on one backend: the outcome after each mutation. */
-[[nodiscard]] std::vector<Outcome> play(JitBackend backend,
+[[nodiscard]] std::vector<Outcome> play(std::optional<JitBackend> backend,
 					const std::vector<Write> &image,
 					const std::vector<Mutation> &script,
 					JitExecutorDiagnosticsOptions options,
@@ -346,7 +347,15 @@ void measure_warm_block(JitExecutor &executor, const Machine &machine,
 	for (const auto &write : image)
 		words[static_cast<std::size_t>(write.address / 4)] = write.word;
 	Machine machine{next_generation++, words, data_pages, true, code_pages};
-	JitExecutor executor{JitExecutorOptions{.jit_backend = backend}, options};
+	std::optional<JitExecutor> executor;
+	std::unique_ptr<uml::cpu::CpuEngine> gadgets;
+	StaticGuestMemory gadget_memory;
+	if (backend)
+		executor.emplace(JitExecutorOptions{.jit_backend = *backend}, options);
+	else {
+		gadgets = uml::cpu::make_cpu_engine(uml::cpu::EngineKind::gadgets);
+		require(gadgets != nullptr);
+	}
 	std::vector<Outcome> outcomes;
 	outcomes.reserve(script.size() * runs_per_mutation);
 	for (const auto &mutation : script) {
@@ -372,7 +381,24 @@ void measure_warm_block(JitExecutor &executor, const Machine &machine,
 			cpu.pc = code_base + block_at(0);
 			cpu.registers[0] = mutation.x0 + pass;
 			cpu.registers[2] = mutation.iterations + 7 * pass;
-			const auto result = run(executor, machine, cpu, 100000);
+			if (gadgets) {
+				const auto result = run_gadget_reference(*gadgets, gadget_memory, machine, cpu);
+				if (result.reason != uml::cpu::ExitReason::system_call)
+					std::fprintf(stderr, "gadget run %zu: reason=%u PC=%#llx "
+						     "retired=%zu x0=%#llx x2=%llu fault=%#llx\n",
+						     outcomes.size(), static_cast<unsigned>(result.reason),
+						     static_cast<unsigned long long>(cpu.pc),
+						     result.retired_instructions,
+						     static_cast<unsigned long long>(cpu.registers[0]),
+						     static_cast<unsigned long long>(cpu.registers[2]),
+						     static_cast<unsigned long long>(result.fault.address));
+				require(result.reason == uml::cpu::ExitReason::system_call,
+					"the gadget SMC reference did not reach the system call");
+				outcomes.push_back({Event::system_call, result.retired_instructions,
+						    cpu.registers[0], cpu.registers[2], cpu.pc});
+				continue;
+			}
+			const auto result = run(*executor, machine, cpu, 100000);
 			outcomes.push_back({result.event, result.executed,
 					    cpu.registers[0], cpu.registers[2], cpu.pc});
 			if (totals != nullptr) {
@@ -381,7 +407,7 @@ void measure_warm_block(JitExecutor &executor, const Machine &machine,
 				add(totals->v2, result.v2_counts);
 			}
 			if (backend == JitBackend::v2 && totals != nullptr)
-				measure_warm_block(executor, machine, mutation, pass,
+				measure_warm_block(*executor, machine, mutation, pass,
 						   *totals);
 		}
 	}
@@ -401,8 +427,9 @@ void fuzz(const char *name, std::size_t mutations, std::uint64_t seed,
 	Totals v2_totals;
 	const auto legacy = play(JitBackend::legacy, image, script, {}, &legacy_totals);
 	const auto v2 = play(JitBackend::v2, image, script, options, &v2_totals);
+	const auto gadgets = play(std::nullopt, image, script, {}, nullptr);
 	require(legacy.size() == script.size() * runs_per_mutation &&
-		v2.size() == legacy.size());
+		v2.size() == legacy.size() && gadgets.size() == v2.size());
 	for (std::size_t index = 0; index < legacy.size(); ++index) {
 		if (legacy[index].event != v2[index].event ||
 		    legacy[index].executed != v2[index].executed ||
@@ -428,6 +455,13 @@ void fuzz(const char *name, std::size_t mutations, std::uint64_t seed,
 		require(legacy[index].x2 == v2[index].x2);
 		require(legacy[index].pc == v2[index].pc);
 		require(v2[index].event == Event::system_call);
+		require(gadgets[index].event == v2[index].event);
+		require(gadgets[index].executed == v2[index].executed,
+			"the gadget SMC reference retired a different count");
+		require(gadgets[index].x0 == v2[index].x0,
+			"the gadget SMC reference read a different rewritten program");
+		require(gadgets[index].x2 == v2[index].x2);
+		require(gadgets[index].pc == v2[index].pc);
 	}
 	const auto &c = v2_totals.v2;
 	std::printf("v2 smc fuzzer %s: mutations=%llu runs=%llu retired=%llu "

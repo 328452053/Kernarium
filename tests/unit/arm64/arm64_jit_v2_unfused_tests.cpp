@@ -858,25 +858,29 @@ void casp_is_illegal_where_the_guest_has_no_lse()
 	}
 }
 
-/* A retry loop on each backend with the executor's diagnostic limits: the
- * state at the end is the same, and the count of the words retired is not
- * (a first attempt may lose its reservation on either backend, and the loop
- * then runs once more). */
+[[nodiscard]] Result run_retrying(const std::vector<std::uint32_t> &words,
+	arm64::CpuState cpu, Cells memory, JitBackend backend,
+	const JitExecutorDiagnosticsOptions &options = {},
+	std::size_t blocks = 512, bool stepped = false)
+{
+	Machine machine{next_generation++, words};
+	machine.put_data64(slot_offset, memory.low);
+	machine.put_data64(slot_offset + 8U, memory.high);
+	auto executor = make_executor(backend, 0, options);
+	executor.set_single_step(stepped);
+	return run(executor, machine, cpu, blocks);
+}
+
+/* Either backend may need another attempt at the exclusive store. */
 [[nodiscard]] Both both_retrying(const std::vector<std::uint32_t> &words,
 				 const arm64::CpuState &cpu, Cells memory,
 				 const JitExecutorDiagnosticsOptions &options,
 				 std::size_t blocks = 512)
 {
-	Both pair;
-	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
-		Machine machine{next_generation++, words};
-		machine.put_data64(slot_offset, memory.low);
-		machine.put_data64(slot_offset + 8U, memory.high);
-		auto executor = make_executor(backend, 0, options);
-		auto state = cpu;
-		(backend == JitBackend::legacy ? pair.legacy : pair.v2) =
-			run(executor, machine, state, blocks);
-	}
+	Both pair{
+		run_retrying(words, cpu, memory, JitBackend::legacy, {}, blocks),
+		run_retrying(words, cpu, memory, JitBackend::v2, options, blocks),
+	};
 	require_same(pair.legacy, pair.v2, false);
 	return pair;
 }
@@ -958,6 +962,43 @@ void casp_of_unusable_memory_faults_at_the_word()
 	}
 }
 
+/* The capped programs can fail anywhere in the first straight-line
+ * attempt. A single vCPU owns the mapped slot and the successful store
+ * publishes the data before the retry branch is reached. */
+[[nodiscard]] Result relower_prefix(const std::vector<std::uint32_t> &words,
+	arm64::CpuState cpu, Cells cells, std::size_t retired, bool pair)
+{
+	const auto store = pair ? 4U : 3U;
+	require(retired <= store + 1U);
+	Machine machine{next_generation++, words};
+	machine.put_data64(slot_offset, cells.low);
+	machine.put_data64(slot_offset + 8U, cells.high);
+	if (retired >= 1)
+		cpu.registers[8] += 1;
+	if (retired >= 2) {
+		cpu.registers[3] = cells.low;
+		if (pair)
+			cpu.registers[4] = cells.high;
+	}
+	if (retired >= 3) {
+		if (pair)
+			++cpu.registers[3];
+		else
+			cpu.registers[6] = cells.low + 1;
+	}
+	if (pair && retired >= 4)
+		cpu.registers[4] += 2;
+	if (retired > store) {
+		cpu.registers[5] = 0;
+		machine.put_data64(slot_offset, cells.low + 1);
+		if (pair)
+			machine.put_data64(slot_offset + 8U, cells.high + 2);
+	}
+	cpu.pc += 4U * retired;
+	return {.event = Event::fatal, .executed = retired, .cpu = cpu,
+		.data = machine.data(), .code = machine.code()};
+}
+
 /* The units of a fused run lowered again from a prefix of their words, down
  * to one word: the run is split, its pair is the unfused pair of the helper
  * (a terminal exit), and the program completes its pair once per pass, at
@@ -987,9 +1028,43 @@ void a_relower_that_splits_a_fused_run_completes_its_pair()
 		     {1U, 2U, 3U, 4U, 5U, 6U, 8U, 10U, 12U, 16U, 20U, 24U, 32U, 48U, 64U, 96U, 128U, 256U}) {
 			auto cpu = start();
 			cpu.registers[8] = 0;
-			const auto result = both_retrying(*words, cpu, {0x30, 0x40},
-							  {.v2_builder_words = limit});
-			const auto &v2 = result.v2;
+			struct Recovery {
+				std::uint64_t pc;
+				v2::UnitMode mode;
+			};
+			std::optional<Recovery> recovery;
+			const JitExecutorDiagnosticsOptions options{
+				.v2_builder_words = limit,
+				.after_v2_recovery_placement = [](void *context, void *,
+								 std::uint64_t pc, bool tracked) {
+					*static_cast<std::optional<Recovery> *>(context) = Recovery{
+						pc, tracked ? v2::UnitMode::tracked : v2::UnitMode::unlinked};
+				},
+				.after_v2_recovery_placement_context = &recovery,
+			};
+			constexpr Cells cells{0x30, 0x40};
+			const auto v2 = run_retrying(*words, cpu, cells, JitBackend::v2, options);
+			if (v2.event == Event::fatal) {
+				require(v2.cpu.pc >= code_base &&
+					(v2.cpu.pc - code_base) % 4U == 0);
+				const auto index = (v2.cpu.pc - code_base) / 4U;
+				require(index < words->size() && v2.executed == index,
+					"the fatal dispatch charged instructions outside its prefix");
+				require(recovery && recovery->pc == v2.cpu.pc,
+					"no one-word recovery was attempted at the fatal PC");
+				v2::UnitBuilder one;
+				one.limit(limit, v2::UnitBuilder::maximum_sites);
+				one.reset(v2.cpu.pc, 1, cpu.tbi_enabled, recovery->mode);
+				v2::lower_unit(one, std::span{*words}.subspan(index, 1));
+				require(one.exhausted(), "a valid one-word v2 unit was lost");
+
+				require_same(relower_prefix(*words, cpu, cells, index, words == &pair),
+					     v2);
+				require(v2.v2_counts.refused == 0);
+				continue;
+			}
+			require_same(run_retrying(*words, cpu, cells, JitBackend::legacy),
+				     v2, false);
 			require(v2.event == Event::system_call);
 			require(v2.cpu.registers[5] == 0);
 			require(v2.cpu.registers[8] == 1);

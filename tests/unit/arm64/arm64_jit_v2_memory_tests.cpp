@@ -6,8 +6,9 @@
  * then states what the program must have done, so that a program that did
  * nothing in both would not pass.
  */
-#include "arm64_jit_v2_rows.hpp"
+#include "arm64_jit_gadget_reference.hpp"
 
+#include "cpu/arm64/jit/v2/v2_compiler.hpp"
 #include "cpu/arm64/jit/v2/v2_memory.hpp"
 
 #include <cstring>
@@ -18,6 +19,55 @@ namespace {
 
 using namespace v2_rows;
 namespace v2 = uml::cpu::arm64::jit::v2;
+
+void comparison_flags_survive_both_paths_to_a_conditional_select()
+{
+	constexpr std::uint64_t load_value = 0x2299'4433'6677'88aaULL;
+	for (const bool equal : {false, true}) {
+		Machine machine{next_generation++, {0xeb02'003fU,  // cmp x1, x2
+						    0xf940'0003U,  // ldr x3, [x0]
+						    0x9a86'00a4U,  // csel x4, x5, x6, eq
+						    svc}};
+		machine.put_data64(0x100, load_value);
+		auto executor = make_executor(JitBackend::v2);
+		for (const bool warm : {false, true}) {
+			auto cpu = initial_state();
+			cpu.registers[0] = data_base + 0x100;
+			cpu.registers[1] = 7;
+			cpu.registers[2] = equal ? 7 : 8;
+			cpu.registers[5] = 29;
+			cpu.registers[6] = 31;
+			const auto result = run(executor, machine, cpu);
+			require(result.event == Event::system_call && result.executed == 4);
+			require(result.cpu.registers[3] == load_value);
+			require(result.cpu.registers[4] == (equal ? 29U : 31U) &&
+				result.cpu.nzcv == (equal ? 0x6000'0000U : 0x8000'0000U),
+				"memory access changed the flags feeding the conditional select");
+			require(result.v2_counts.dispatches == 1 &&
+				result.v2_counts.refills == (warm ? 0U : 1U));
+		}
+	}
+}
+
+void grouped_memory_writes_advertise_each_store_index()
+{
+	for (const bool vectors : {false, true}) {
+		const auto store = vectors ? 0x3d80'0000U : 0xf900'0000U;
+		const auto load = store | 0x0040'0000U;
+		for (const unsigned base : {1U, 31U}) {
+			const auto operand = base << 5U;
+			const std::array guest{add_x0_one, store | operand | 3U,
+				store | operand | 0x404U, load | operand | 0x805U, svc};
+			for (const auto mode : {v2::UnitMode::linked, v2::UnitMode::tracked}) {
+				v2::UnitBuilder unit{code_base, guest.size(), false, mode};
+				v2::lower_unit(unit, guest);
+				require(unit.ok() && unit.uses_vectors() == vectors);
+				require(unit.store_mask() == 0b00110U,
+					"grouped memory mask lost a store or included a non-store");
+			}
+		}
+	}
+}
 
 /* Every integer load and store form, with every base and every register in
  * the guest map (the pinned ones, SP, x18 and x23-x29 that live in the
@@ -98,9 +148,8 @@ void every_addressing_mode_matches_the_legacy_backend()
 	require(result.v2.data != fresh.data());
 }
 
-/* An access that crosses a page runs through the semantic helper, which does
- * what the legacy backend does: both pages written, both read. */
-void an_access_across_a_page_end_is_the_legacy_backends()
+/* Cross-page scalar and pair accesses use both pages on the terminal path. */
+void cross_page_accesses_match_the_gadget_reference()
 {
 	const std::vector<std::uint32_t> words{
 		0xf9400025,  // ldr x5, [x1]
@@ -113,9 +162,9 @@ void an_access_across_a_page_end_is_the_legacy_backends()
 	};
 	auto cpu = initial_state();
 	cpu.registers[1] = data_base + page - 4;
-	const auto result = both(words, cpu);
-	require(result.v2.event == Event::system_call);
-	require(result.v2.executed == words.size());
+	const auto result = compare_with_gadgets(words, cpu);
+	require(result.event == Event::system_call);
+	require(result.executed == words.size());
 	/* Every access crosses: each leaves its unit through the helper, and the
 	 * run goes on in a unit of its own that begins after it, so that the
 	 * units overlap (7, 6, 5, 4, 3, 2 and 1 instructions, the SVC in each).
@@ -123,22 +172,22 @@ void an_access_across_a_page_end_is_the_legacy_backends()
 	 * third and the pair after it share one probe, whose span crosses: the
 	 * helper runs the first of them alone, and the pair is the first access
 	 * of the next unit. */
-	require(result.v2.v2_counts.refused == 0 &&
-		result.v2.v2_counts.units == 7 &&
-		result.v2.v2_counts.guest_instructions == 28);
+	require(result.v2_counts.refused == 0 &&
+		result.v2_counts.units == 7 &&
+		result.v2_counts.guest_instructions == 28);
 	/* The pair stored x3 at the page end less 12 and x4 across the page end,
 	 * after the crossing store of x3 there: the bytes are the pair's. */
 	std::uint64_t at_pair = 0;
 	std::uint64_t at_end = 0;
-	std::memcpy(&at_pair, result.v2.data.data() + page - 12, sizeof(at_pair));
-	std::memcpy(&at_end, result.v2.data.data() + page - 4, sizeof(at_end));
+	std::memcpy(&at_pair, result.data.data() + page - 12, sizeof(at_pair));
+	std::memcpy(&at_end, result.data.data() + page - 4, sizeof(at_end));
 	require(at_pair == cpu.registers[3] && at_end == cpu.registers[4]);
 	/* The loads before them saw the pattern across the end: x5 is the
 	 * pattern's eight bytes there. */
 	Machine fresh{next_generation++, words};
 	std::uint64_t pattern = 0;
 	std::memcpy(&pattern, fresh.data().data() + page - 4, sizeof(pattern));
-	require(result.v2.cpu.registers[5] == pattern);
+	require(result.cpu.registers[5] == pattern);
 }
 
 void a_store_to_an_unmapped_page_faults_with_the_instruction_not_retired()
@@ -245,32 +294,39 @@ void a_full_site_table_recycles_the_cache_as_a_full_arena_does()
 	require(result.v2.cpu.registers[2] == last);
 }
 
-/* A table too small for even one unit when it is empty is no table to recycle:
- * the unit is refused, the legacy backend runs it, and the cache is not
- * wiped for each one that comes. The SVC that ends the program has no site and
- * is a unit of its own, which v2 compiles. */
-void a_unit_that_an_empty_table_could_not_hold_is_refused_without_recycling()
+/* No cached memory unit fits a site table of zero. The single arena has
+ * its own site, so the loads recover without ever cycling the cache. */
+void a_unit_that_an_empty_table_cannot_hold_recovers_without_recycling()
 {
 	constexpr std::size_t units = 6;
+	constexpr std::size_t loads = 24;
 	std::vector<std::uint32_t> words;
 	for (std::size_t unit = 0; unit < units; ++unit) {
-		for (std::size_t load = 0; load < 24; ++load)
+		for (std::size_t load = 0; load < loads; ++load)
 			words.push_back(load % 2 == 0 ? 0xf9400022   // ldr x2, [x1]
 						      : 0xf94000e2); // ldr x2, [x7]
 		words.push_back(0x14000001);                        // b .+4
 	}
 	words.push_back(svc);
 	JitExecutorDiagnosticsOptions options;
-	options.v2_site_capacity = 8;
+	options.v2_site_capacity = 0;
 	auto executor = JitExecutor{JitExecutorOptions{.jit_backend = JitBackend::v2},
 				    options};
 	Machine machine{next_generation++, words, data_pages};
 	auto cpu = initial_state();
 	cpu.registers[7] = data_base + 0x180;
-	const auto result = run(executor, machine, cpu, 4 * units);
+	const auto result = run(executor, machine, cpu, words.size());
 	require(result.event == Event::system_call);
 	require(result.executed == words.size());
-	require(result.v2_counts.refused >= units && result.v2_counts.units == 1);
+	require(result.v2_counts.refused == 0 &&
+		result.v2_counts.single_units == units * loads &&
+		result.v2_counts.units == units + 1,
+		"an oversized site request did not recover its loads in v2");
+	std::uint64_t last = 0;
+	std::memcpy(&last, result.data.data() + 0x180, sizeof(last));
+	require(result.cpu.registers[2] == last);
+	require(executor.cache_validation_diagnostics().v2_placement_failures ==
+		units * loads);
 	require(result.v2_counts.site_table_resets == 0 &&
 		result.v2_counts.arena_resets == 0);
 }
@@ -450,10 +506,8 @@ void a_store_to_a_page_cached_for_reads_only_faults()
 	require(stored == cpu.registers[3]);
 }
 
-/* LD1 of four registers is not an integer access: the unit ends before it and
- * the legacy backend runs it. At SP = page + 4080, with the page cached by an
- * earlier access of the unit and the next unmapped, the 64 bytes leave the
- * page and the load faults at the unmapped page, nothing retired for it. */
+/* At SP = page + 4080, the earlier LDR caches the page. The 64-byte LD1
+ * reaches the next page and faults there without retiring. */
 void a_simd_structure_load_across_the_page_end_faults_on_the_second_page()
 {
 	const std::vector<std::uint32_t> words{
@@ -463,22 +517,21 @@ void a_simd_structure_load_across_the_page_end_faults_on_the_second_page()
 	};
 	auto cpu = initial_state();
 	cpu.sp = unmapped - 16;
-	const auto result = both(words, cpu);
-	require(result.v2.event == Event::memory_fault);
+	const auto result = compare_with_gadgets(words, cpu);
+	require(result.event == Event::memory_fault);
 	/* The ldr retired in the unit; the ld1 retired nothing. */
-	require(result.v2.executed == 1);
-	require(result.v2.cpu.pc == code_base + 4);
-	require(result.v2.fault_access == Access::read);
-	require(result.v2.fault_address == unmapped);
+	require(result.executed == 1);
+	require(result.cpu.pc == code_base + 4);
+	require(result.fault_access == Access::read);
+	require(result.fault_address == unmapped);
 	/* The three words are v2's, and the ld1 left through its terminal
 	 * exit. */
-	require_v2_ran(result.v2, 3);
-	require(result.v2.v2_counts.units == 1 &&
-		result.v2.v2_counts.terminals == 1);
+	require_v2_ran(result, 3);
+	require(result.v2_counts.units == 1 &&
+		result.v2_counts.terminals == 1);
 	/* The unit's ldr read the page: x5 is the data there. */
-	require(result.v2.cpu.registers[5] == result.v2.cpu.registers[5] &&
-		result.v2.cpu.registers[5] != cpu.registers[5]);
-	for (const auto &lane : result.v2.cpu.vectors)
+	require(result.cpu.registers[5] != cpu.registers[5]);
+	for (const auto &lane : result.cpu.vectors)
 		for (const auto byte : lane.bytes)
 			require(byte == std::byte{0});
 }
@@ -808,11 +861,9 @@ void a_code_change_retires_the_tracked_unit_of_the_words_it_rewrote()
 	require(pair.v2.v2_counts.tracked_units == 1);
 }
 
-/* A tracked unit the builder cannot hold is no reason to run the stores
- * untracked: the legacy backend's tracked variant of the same words runs
- * them, and the result is the legacy backend's. A builder that holds the
- * unit but not its tracked lowering is one cap away from each. */
-void a_tracked_unit_the_builder_cannot_hold_runs_as_the_legacy_variant()
+/* Exercise caps below one store and caps that admit a tracked prefix.
+ * A store that cannot fit even by itself fails before it retires. */
+void a_tracked_unit_the_builder_cannot_hold_recovers_or_fails_at_its_pc()
 {
 	const std::vector<std::uint32_t> words{
 		add_x0_one,
@@ -825,7 +876,8 @@ void a_tracked_unit_the_builder_cannot_hold_runs_as_the_legacy_variant()
 	cpu.registers[2] = data_base + 0x80;
 	arm64::CpuState holder{};
 	require(arm64::begin_jit_reservation(holder));
-	bool variant = false;
+	bool shortened = false;
+	bool exhausted = false;
 	for (std::size_t cap = 4; cap <= 80; cap += 2) {
 		JitExecutorDiagnosticsOptions options;
 		options.v2_builder_words = cap;
@@ -838,11 +890,33 @@ void a_tracked_unit_the_builder_cannot_hold_runs_as_the_legacy_variant()
 		auto legacy = make_executor(JitBackend::legacy);
 		auto reference = cpu;
 		const auto expected = run(legacy, control, reference);
-		require_same(expected, result);
-		variant = variant || result.v2_counts.tracked != 0;
+		const auto diagnostics = executor.cache_validation_diagnostics();
+		require(diagnostics.v2_handoffs_tracked == 0 &&
+			diagnostics.v2_handoffs_tracked_single == 0);
+		auto writes = Machine{next_generation++, words}.data();
+		if (result.executed >= 2U)
+			std::memcpy(writes.data() + 0x100, &cpu.registers[3], 8U);
+		if (result.executed >= 3U)
+			std::memcpy(writes.data() + 0x80, &cpu.registers[3], 16U);
+		require(result.data == writes, "tracked capacity recovery lost the store prefix");
+		if (result.event == Event::fatal) {
+			exhausted = true;
+			require(diagnostics.v2_builder_failures != 0 &&
+				result.executed < 3U &&
+				result.cpu.pc == code_base + 4U * result.executed);
+			require(result.cpu.registers[0] ==
+				cpu.registers[0] + (result.executed != 0U ? 1U : 0U));
+		} else {
+			require_same(expected, result);
+			require(result.event == Event::system_call &&
+				result.executed == words.size() &&
+				result.cpu.registers[0] == cpu.registers[0] + 2U);
+			shortened = shortened || (result.v2_counts.tracked_units != 0 &&
+				result.v2_counts.prefix_relowers != 0);
+		}
 	}
 	arm64::end_jit_reservation(holder);
-	require(variant);
+	require(shortened && exhausted);
 }
 
 /* A unit of loads that follows one with a store is no unit with stores: with
@@ -1422,7 +1496,9 @@ int main(int argc, char **argv)
 	require(jit_available() == 1);
 	std::signal(SIGABRT, &report_row);
 	ROW(every_addressing_mode_matches_the_legacy_backend);
-	ROW(an_access_across_a_page_end_is_the_legacy_backends);
+	ROW(comparison_flags_survive_both_paths_to_a_conditional_select);
+	ROW(grouped_memory_writes_advertise_each_store_index);
+	ROW(cross_page_accesses_match_the_gadget_reference);
 	ROW(a_store_to_an_unmapped_page_faults_with_the_instruction_not_retired);
 	ROW(a_full_arena_drops_its_stubs_and_the_next_units_refill);
 	ROW(a_load_into_its_own_base_keeps_the_loaded_value);
@@ -1436,12 +1512,12 @@ int main(int argc, char **argv)
 	ROW(a_unit_with_stores_is_tracked_while_a_reservation_is_held);
 	ROW(a_tracked_unit_is_made_from_the_code_now_in_memory);
 	ROW(a_code_change_retires_the_tracked_unit_of_the_words_it_rewrote);
-	ROW(a_tracked_unit_the_builder_cannot_hold_runs_as_the_legacy_variant);
+	ROW(a_tracked_unit_the_builder_cannot_hold_recovers_or_fails_at_its_pc);
 	ROW(a_unit_after_one_with_stores_is_not_tracked);
 	ROW(an_sp_access_that_leaves_its_block_at_a_page_end_faults);
 	ROW(a_store_to_a_page_cached_for_reads_only_faults);
 	ROW(a_full_site_table_recycles_the_cache_as_a_full_arena_does);
-	ROW(a_unit_that_an_empty_table_could_not_hold_is_refused_without_recycling);
+	ROW(a_unit_that_an_empty_table_cannot_hold_recovers_without_recycling);
 	ROW(a_tlb_miss_is_filled_through_the_executors_execution_context);
 	ROW(recycling_the_cache_numbers_the_next_units_sites_from_zero);
 	ROW(a_run_across_a_page_end_runs_each_access_behind_its_own_probe);

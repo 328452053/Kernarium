@@ -508,6 +508,8 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
         target_compile_definitions(uml_arm64_jit_${JIT_DIAGNOSTIC_TEST}_tests
             PRIVATE UML_JIT_RUNTIME_DIAGNOSTICS=1)
     endforeach()
+    set_property(TEST arm64-jit-v2_superblock APPEND PROPERTY
+        ENVIRONMENT "UML_V2_ROW_PROGRAMS=400")
     # Tiered v2 funding at the admission floor and representative budgets.
     foreach(_uml_jit_tier IN ITEMS floor tiny compact phone)
         uml_add_unit_test(NAME arm64-jit-v2_budget-${_uml_jit_tier}

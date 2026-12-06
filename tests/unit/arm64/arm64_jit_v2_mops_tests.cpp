@@ -9,7 +9,9 @@
  * are never split by the length of a unit. The instruction corpus holds the
  * architectural results (arm64-base-mops-*).
  */
-#include "arm64_jit_v2_rows.hpp"
+#include "arm64_jit_sme_test_support.hpp"
+#include "arm64_jit_v2_exit_test_support.hpp"
+#include "arm64_jit_gadget_reference.hpp"
 
 #include "cpu/arm64/detail/memory_copy_set.hpp"
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
@@ -358,7 +360,7 @@ void a_builder_relower_retires_the_prefix_and_the_mops_triple()
 /* A stage entered on its own: the main stage is no code, the epilogue is the
  * helper's with the registers the prologue left, or the architecture's illegal
  * instruction where they are not. */
-void a_stage_entered_alone_is_the_legacy_backends()
+void a_stage_entered_alone_matches_the_gadget_reference()
 {
 	for (const auto family : families) {
 		for (const unsigned stage : {1U, 2U}) {
@@ -368,19 +370,18 @@ void a_stage_entered_alone_is_the_legacy_backends()
 				svc,
 			};
 			const auto cpu = operation(family, data_base + 0x1100, data_base + 0x100, 0x40);
-			const auto result = both(words, cpu);
-			require(result.v2.event == result.legacy.event);
+			const auto result = compare_with_gadgets(words, cpu);
 			/* The words ran in v2's units, none handed over. The main
 			 * stage is no code and the program runs to its SVC; the
 			 * epilogue, with the flags and count of no prologue, is the
 			 * architecture's illegal instruction. */
-			require(result.v2.v2_counts.units != 0 && result.v2.v2_counts.refused == 0);
+			require(result.v2_counts.units != 0 && result.v2_counts.refused == 0);
 			if (stage == 1U) {
-				require(result.v2.event == Event::system_call);
-				require_v2_ran(result.v2, 3);
+				require(result.event == Event::system_call);
+				require_v2_ran(result, 3);
 			} else {
-				require(result.v2.event == Event::illegal_instruction &&
-					result.v2.executed == 0);
+				require(result.event == Event::illegal_instruction &&
+					result.executed == 0);
 			}
 		}
 		/* After a prologue of its own, in another unit. */
@@ -388,10 +389,10 @@ void a_stage_entered_alone_is_the_legacy_backends()
 			stage_word(family, 0), stage_word(family, 1), add_x0_one,
 			stage_word(family, 2), svc,
 		};
-		const auto result = both(words, operation(family, data_base + 0x1100, data_base + 0x100, 0x40));
-		require(result.v2.event == Event::system_call);
-		require_v2_ran(result.v2, result.v2.executed);
-		require(result.v2.v2_counts.units != 0);
+		const auto result = compare_with_gadgets(words, operation(family, data_base + 0x1100, data_base + 0x100, 0x40));
+		require(result.event == Event::system_call);
+		require_v2_ran(result, result.executed);
+		require(result.v2_counts.units != 0);
 	}
 }
 
@@ -637,8 +638,8 @@ void the_length_of_a_unit_never_splits_a_sequence()
 	}
 }
 
-/* A loop of sequences retires and spends budget as the legacy backend does. */
-void a_loop_of_sequences_retires_what_the_legacy_backend_does()
+/* A loop of sequences retires every iteration and the final call. */
+void a_loop_of_sequences_retires_exactly()
 {
 	std::vector<std::uint32_t> words{0x9100'0508U};  // add x8, x8, #1
 	append_sequence(words, Family::set);
@@ -649,32 +650,49 @@ void a_loop_of_sequences_retires_what_the_legacy_backend_does()
 	auto cpu = operation(Family::set, data_base + 0x1000, 0, 0x20);
 	cpu.registers[3] = 0;
 	cpu.registers[4] = 30;
-	const auto result = both(words, cpu, [](Machine &) {}, data_pages, 0, 400);
-	require(result.v2.event == Event::system_call);
-	require(result.v2.executed == 30U * 7U + 1U);
+	const auto result = compare_with_gadgets(words, cpu, [](Machine &) {}, 400);
+	require(result.event == Event::system_call);
+	require(result.executed == 30U * 7U + 1U);
 }
 
 /* Tagged addresses, where the guest ignores the top byte, are the helper's to
  * resolve. */
-void tagged_addresses_are_the_helpers_as_they_are_the_legacy_backends()
+void tagged_addresses_match_the_gadget_reference()
 {
+	constexpr std::size_t source = 0x100;
+	constexpr std::size_t destination = 0x1110;
+	constexpr std::size_t count = 0x80;
 	for (const bool tbi : {false, true}) {
 		for (const auto family : families) {
 			std::vector<std::uint32_t> words;
 			append_sequence(words, family);
 			words.push_back(svc);
-			auto cpu = operation(family, tag | (data_base + 0x1100),
-					     tag | (data_base + 0x100), 0x80);
+			auto cpu = operation(family, tag | (data_base + destination),
+					     tag | (data_base + source), count);
 			cpu.tbi_enabled = tbi;
-			const auto result = both(words, cpu);
-			require(result.v2.event == result.legacy.event);
+			auto expected = Machine{next_generation++, words}.data();
+			const auto result = compare_with_gadgets(words, cpu);
+			if (tbi) {
+				require(result.event == Event::system_call && result.executed == 4,
+					"tagged MOPS with TBI enabled must retire through SVC");
+				if (family == Family::set)
+					std::fill_n(expected.begin() + destination, count, std::byte{0xa5});
+				else
+					std::copy_n(expected.begin() + source, count,
+						    expected.begin() + destination);
+			} else {
+				require(result.event == Event::memory_fault && result.executed == 2 &&
+					result.cpu.pc == code_base + 8U,
+					"tagged MOPS with TBI disabled must fault at the epilogue");
+			}
+			require(result.data == expected, "tagged MOPS changed the wrong data bytes");
 			/* The sequence ran in v2's unit, whatever it did with the
 			 * address: a fault retires two of its three words. */
-			require(result.v2.v2_counts.units != 0 &&
-				result.v2.v2_counts.refused == 0);
-			require(result.v2.v2_counts.guest_instructions ==
-				(result.v2.event == Event::system_call ? result.v2.executed
-								      : result.v2.executed + 1U));
+			require(result.v2_counts.units != 0 &&
+				result.v2_counts.refused == 0);
+			require(result.v2_counts.guest_instructions ==
+				(result.event == Event::system_call ? result.executed
+								      : result.executed + 1U));
 		}
 	}
 }
@@ -727,6 +745,39 @@ void the_mops_lowering_decision_is_the_shared_decoders_and_the_legacy_backends()
 	}
 }
 
+void mops_decode_is_the_same_in_all_svcr_modes()
+{
+	auto host = uml::emulator::tests::jit_sme::injected_sme_host();
+	const uml::cpu::HostCapabilitiesScope scope{host};
+	std::size_t valid_words = 0;
+	std::size_t reserved_words = 0;
+	for (unsigned size = 0; size < 4; ++size)
+		for (unsigned general = 0; general < 2; ++general)
+			for (unsigned op1 = 0; op1 < 4; ++op1)
+				for (unsigned op2 = 0; op2 < 16; ++op2) {
+					const std::uint32_t word = (size << 30) | 0x1900'0400U |
+						(general << 26) | (op1 << 22) | (1U << 16) |
+						(op2 << 12) | (2U << 5);
+					const auto form = arm64::detail::decode_mops(word);
+					require(form.recognized);
+					valid_words += form.valid;
+					reserved_words += !form.valid;
+					for (std::uint8_t mode = 0; mode <= arm64::svcr_mask; ++mode) {
+						const std::array guest{word};
+						v2::UnitBuilder unit{code_base, guest.size()};
+						v2::lower_unit(unit, guest, mode);
+						require(unit.ok());
+						if (uml::emulator::tests::v2_exit_test::exits_illegal(unit) ==
+							form.valid) {
+							std::fprintf(stderr, "%08x SVCR=%u: MOPS decode selected the wrong terminal\n",
+								     word, static_cast<unsigned>(mode));
+							require(false);
+						}
+					}
+				}
+	require(valid_words != 0U && reserved_words != 0U);
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -746,7 +797,7 @@ int main(int argc, char **argv)
 	ROW(mops_rechecks_permissions_and_address_space);
 	ROW(a_resumed_triple_uses_trained_direct_and_indirect_links);
 	ROW(a_builder_relower_retires_the_prefix_and_the_mops_triple);
-	ROW(a_stage_entered_alone_is_the_legacy_backends);
+	ROW(a_stage_entered_alone_matches_the_gadget_reference);
 	ROW(a_prologue_without_its_sequence_is_a_unit_of_its_own);
 	ROW(the_main_stage_is_no_code_in_its_unit);
 	ROW(a_unit_with_a_store_and_a_sequence_is_tracked_while_a_reservation_is_held);
@@ -754,9 +805,10 @@ int main(int argc, char **argv)
 	ROW(a_lone_epilogue_ends_the_reservation_of_the_granules_it_writes);
 	ROW(a_sequence_in_the_middle_of_a_unit_resumes_after_it);
 	ROW(the_length_of_a_unit_never_splits_a_sequence);
-	ROW(a_loop_of_sequences_retires_what_the_legacy_backend_does);
-	ROW(tagged_addresses_are_the_helpers_as_they_are_the_legacy_backends);
+	ROW(a_loop_of_sequences_retires_exactly);
+	ROW(tagged_addresses_match_the_gadget_reference);
 	ROW(the_mops_lowering_decision_is_the_shared_decoders_and_the_legacy_backends);
+	ROW(mops_decode_is_the_same_in_all_svcr_modes);
 	if (rows_run == 0) {
 		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);
 		return 1;

@@ -55,7 +55,7 @@ nonisolated enum StartEngine: Equatable, Sendable {
     case gadgets
 
     /// `jit` says the start found the JIT's memory prepared for its guest and
-    /// its launch does not keep the gadgets (`AppModel.startOnJit`).
+    /// its launch does not keep the gadgets (`AppModel.decideStartOnJit`).
     init(jit: Bool) {
         self = jit ? .jit : .gadgets
     }
@@ -109,6 +109,42 @@ extension JitStatus.State {
         case .failed: .failed
         case .waiting: .waiting
         case .timedOut: .timedOut
+        }
+    }
+}
+
+extension JitCoordinator.AskingStartResult {
+    /// What the start record says of this decision, or nil for a start that
+    /// was stopped: the JIT it found, and how the choice not to use it was
+    /// made when a question settled it.
+    var startRecordWords: (jit: StartRecord.Jit, choice: StartRecord.JitChoice?)? {
+        switch self {
+        case .stopped:
+            return nil
+        case .jit:
+            return (.used, nil)
+        case let .withoutJit(fallback, choice):
+            let asked: StartRecord.JitChoice? =
+                switch choice {
+                case .asked: .asked
+                case .remembered: .remembered
+                case .none, .stated: nil
+                }
+            if choice == .stated { return (.stated, asked) }
+            switch fallback.reason {
+            case .disabled: return (.stated, asked)
+            case .timedOut: return (.timedOut, asked)
+            case .unavailable(let reason):
+                let word: StartRecord.Jit =
+                    switch reason {
+                    case .noDebugger: .noDebugger
+                    case .failed: .failed
+                    case .otherSettings: .otherSettings
+                    case .stillPreparing: .stillPreparing
+                    case .unsupported: .unsupported
+                    }
+                return (word, asked)
+            }
         }
     }
 }

@@ -14,6 +14,7 @@
  * shared encoding table, is compiled in every mode and link shape.
  */
 #include "arm64_sm0_vector_length_support.hpp"
+#include "arm64_jit_sme_translation_test_support.hpp"
 #include "runtime_test_route.hpp"
 #include "require.hpp"
 #include "cpu/arm64/jit/jit_emitter.hpp"
@@ -46,62 +47,11 @@ namespace arm64 = uml::cpu::arm64;
 namespace jit_test = uml::cpu::arm64::jit::testing;
 using uml::testing::require;
 
-constexpr std::uint32_t system_call = 0xd400'0001U;
-constexpr std::uint32_t add_x0_one = 0x9100'0400U;
 constexpr std::uint32_t blr_x16 = 0xd63f'0200U;
 constexpr std::uint32_t ret = 0xd65f'03c0U;
 constexpr std::uint32_t reload_cpu = 0xf940'0befU; // ldr x15, [sp, #16]
 
-struct Witness final {
-  std::string id;
-  std::string section;
-  std::string form;
-  std::uint32_t word{};
-};
-
-[[nodiscard]] std::vector<Witness> witnesses(const char *bindings) {
-  std::ifstream table{bindings};
-  require(static_cast<bool>(table));
-  std::vector<Witness> result;
-  std::string line;
-  std::getline(table, line); // header
-  while (std::getline(table, line)) {
-    std::istringstream fields{line};
-    std::array<std::string, 6> column;
-    for (auto &field : column)
-      require(static_cast<bool>(std::getline(fields, field, '\t')));
-    result.push_back({column[0], column[1], column[2],
-                      static_cast<std::uint32_t>(
-                          std::stoul(column[5], nullptr, 16))});
-  }
-  require(result.size() > 2000U);
-  return result;
-}
-
-/* The host's own profile with the SME2 (or SME1-only) profile at `svl`,
- * or without SME at svl 0, and without FEAT_CSSC, so CNT takes its
- * fallback as on the M4. It carries no SVE token, as no virtual CPU does. */
-[[nodiscard]] uml::cpu::HostCapabilities sme_host(unsigned svl,
-                                                  bool sme2 = true) {
-  auto host = ::uml::platform::without_sve(uml::cpu::host_capabilities());
-  for (const auto feature :
-       {uml::cpu::ArmFeature::sme, uml::cpu::ArmFeature::sme2,
-        uml::cpu::ArmFeature::sme_f64f64, uml::cpu::ArmFeature::sme_i16i64})
-    host.supported.set(static_cast<std::size_t>(feature), svl != 0U);
-  if (!sme2)
-    host.supported.reset(static_cast<std::size_t>(uml::cpu::ArmFeature::sme2));
-  host.supported.reset(static_cast<std::size_t>(uml::cpu::ArmFeature::cssc));
-  host.cssc = false;
-  host.sme_svl_bytes = static_cast<std::uint16_t>(svl);
-  return host;
-}
-
-/* An FP&SIMD data-processing word, or a load or store of SIMD&FP
- * registers. */
-[[nodiscard]] constexpr bool fp_simd_word(std::uint32_t word) noexcept {
-  const auto op0 = (word >> 25U) & 15U;
-  return op0 == 7U || op0 == 15U || (word & 0x0e00'0000U) == 0x0c00'0000U;
-}
+using namespace uml::emulator::tests::sme_translation_test;
 
 constexpr std::uint32_t clear_fpsr = 0xd51b'443fU;    // msr fpsr, xzr
 constexpr std::uint32_t read_fpsr_x11 = 0xd53b'442bU; // mrs x11, fpsr
@@ -114,11 +64,6 @@ constexpr std::uint32_t write_fpcr_x8 = 0xd51b'4408U; // msr fpcr, x8
 
 /* An FP&SIMD word that runs in streaming mode, as guest words the
  * profile marks FP-legal do. */
-[[nodiscard]] constexpr bool streaming_fp(std::uint32_t word) noexcept {
-  return arm64::detail::classify_fp_simd_streaming(word) ==
-         arm64::detail::FpSimdStreaming::fp;
-}
-
 /* MRS or MSR of FPCR or FPSR. */
 [[nodiscard]] constexpr bool fp_control_access(std::uint32_t word) noexcept {
   switch (word & 0xffff'ffe0U) {
@@ -200,15 +145,6 @@ struct Checked final {
 
 /* Whether an SVE or SME word can run on the host in this mode: the profile
  * implements its row there. */
-[[nodiscard]] bool streaming_word_runs(std::uint32_t word, std::uint8_t mode) {
-  const auto &host = uml::cpu::host_capabilities();
-  const auto *row = arm64::detail::decode_sme(
-      word, arm64::implemented_sme_features(host), host.sme_svl_bytes);
-  return row != nullptr &&
-         arm64::detail::sme_mode_permits(*row, (mode & arm64::svcr_sm) != 0U,
-                                         (mode & arm64::svcr_za) != 0U);
-}
-
 void check_translation(const jit_test::CompiledCode &code, std::uint8_t mode,
                        const std::string &label, Checked &checked) {
   if (code.words.empty())
@@ -340,21 +276,7 @@ void streaming_translations_hold_no_fp_simd_word(const char *bindings) {
     check_program(pc, alone, witness.id, checked);
     check_program(pc, after, witness.id, checked);
   }
-  /* Sequences the compiler lowers as one unit: FEAT_MOPS prologue, main
-   * and epilogue triples, exclusive pairs, unsigned-offset runs and CNT. */
-  const std::vector<std::vector<std::uint32_t>> sequences{
-      {0x1901'0440U, 0x1941'0440U, 0x1981'0440U, system_call}, // cpyfp/m/e
-      {0x1d01'0440U, 0x1d41'0440U, 0x1d81'0440U, system_call}, // cpyp/m/e
-      {0x19c2'0420U, 0x19c2'4420U, 0x19c2'8420U, system_call}, // setp/m/e
-      {0xc85f'7c20U, 0xc802'7c20U, system_call},               // ldxr/stxr
-      {0xf940'0020U, 0xf940'0421U, 0xf940'0822U, system_call}, // ldr run
-      {0xf900'03e0U, 0xf900'07e1U, system_call},               // str sp run
-      {0x3dc0'0020U, 0x3dc0'0421U, system_call},               // ldr q run
-      {0xdac0'1c20U, 0x5ac0'1c20U, system_call},               // cnt x, w
-      {0xd51b'4421U, 0xd53b'4422U, system_call},               // fpsr
-      {0xd51b'4401U, 0xd53b'4402U, system_call},               // fpcr
-  };
-  for (const auto &sequence : sequences)
+  for (const auto &sequence : streaming_sequences())
     check_program(pc, sequence, "sequence", checked);
   std::fprintf(stderr, "checked %zu translations, %zu helper calls\n",
                checked.translations, checked.helper_calls);
@@ -406,53 +328,12 @@ void translations_do_not_depend_on_the_svl(const char *bindings) {
 /* The control core translates on the SME profile, each form only in the
  * modes its checks allow, and nothing of it without the profile. */
 void control_core_follows_profile_and_mode() {
-  struct Form final {
-    std::uint32_t word;
-    bool needs_za;
-    bool needs_sme2;
-  };
-  constexpr std::array control{
-      Form{0x04bf'5823U, false, false}, // rdsvl x3, #1
-      Form{0x0424'5fe3U, false, false}, // addsvl x3, x4, #-1
-      Form{0x047f'585fU, false, false}, // addspl sp, sp, #2
-      Form{0xd503'477fU, false, false}, // smstart
-      Form{0xd503'467fU, false, false}, // smstop
-      Form{0xd503'437fU, false, false}, // smstart sm
-      Form{0xd503'447fU, false, false}, // smstop za
-      Form{0xd51b'4240U, false, false}, // msr svcr, x0
-      Form{0xd53b'4240U, false, false}, // mrs x0, svcr
-      Form{0xd53b'd0a1U, false, false}, // mrs x1, tpidr2_el0
-      Form{0xd51b'd0a1U, false, false}, // msr tpidr2_el0, x1
-      Form{0xe100'2043U, true, false},  // ldr za[w13, 3], [x2, #3, mul vl]
-      Form{0xe120'03e0U, true, false},  // str za[w12, 0], [sp]
-      Form{0xc008'00ffU, true, false},  // zero {za}
-      Form{0xe11f'80a0U, true, true},   // ldr zt0, [x5]
-      Form{0xe13f'83e0U, true, true},   // str zt0, [sp]
-      Form{0xc048'0001U, true, true},   // zero {zt0}
-  };
-  for (const bool sme2 : {true, false}) {
-    const auto host = sme_host(64, sme2);
-    const uml::cpu::HostCapabilitiesScope scope{host};
-    for (const auto &form : control)
-      for (std::uint8_t mode = 0; mode <= arm64::svcr_mask; ++mode) {
-        const bool expected = (form.needs_sme2 && !sme2) ||
-                              (form.needs_za && (mode & arm64::svcr_za) == 0U);
-        if (illegal_in(form.word, mode) != expected) {
-          std::fprintf(stderr, "%08x mode %u sme2 %d\n", form.word, mode,
-                       sme2);
-          require(false);
-        }
-      }
-    /* MSR SVCR immediates outside SM, ZA and SMZA stay unallocated. */
-    for (const std::uint32_t unallocated :
-         {0xd503'407fU, 0xd503'417fU, 0xd503'487fU, 0xd503'4f7fU})
-      require(illegal_in(unallocated, 0));
-  }
+  check_sme_control_profiles(illegal_in);
   const auto bare = sme_host(0);
   const uml::cpu::HostCapabilitiesScope scope{bare};
   const std::array unknown{0xffff'ffffU};
   const auto reference = jit_test::compile_block(0x4f30'0000U, unknown);
-  for (const auto &form : control) {
+  for (const auto &form : sme_control_forms) {
     const std::array program{form.word};
     require(jit_test::compile_block(0x4f30'0000U, program).words ==
             reference.words);
@@ -663,26 +544,7 @@ void fp_simd_classes_translate_where_streaming_runs_them() {
     if (memory && !row.advsimd) {
       memory_classes += decodes;
       rejected_memory += !decodes;
-      for (int sample = 0; sample < 256; ++sample) {
-        state = state * 6364136223846793005ULL + 1442695040888963407ULL;
-        const auto other =
-            row.value | (static_cast<std::uint32_t>(state >> 32) & ~row.mask);
-        if (streaming_fp(other) == row.advsimd)
-          continue;
-        const auto decoded = arm64::jit::decode_streaming_fp_memory(other);
-        const bool same_pair = decoded && decoded->registers == 2U &&
-                               decoded->transfer == decoded->transfer2;
-        const bool pair_load_same =
-            !decoded && ((other >> 10) & 31U) == (other & 31U) &&
-            (other & 0x3a40'0000U) == 0x2840'0000U;
-        if (decoded.has_value() != decodes && !pair_load_same) {
-          std::fprintf(stderr, "FP&SIMD class %u: %08x decodes %d, %08x "
-                       "decodes %d\n", row.form, word, decodes, other,
-                       decoded.has_value());
-          require(false);
-        }
-        require(!same_pair || !decoded->load);
-      }
+      check_streaming_memory_operands(row, word, decodes, state);
     }
     for (const std::uint8_t mode :
          {arm64::svcr_sm, static_cast<std::uint8_t>(arm64::svcr_mask)})
@@ -721,14 +583,7 @@ void fp_capture_follows_form_names(const char *bindings) {
         arm64::jit::implements_sme_form(row->form))
       continue;
     const auto &name = witness.form;
-    const auto starts = [&name](const char *prefix) {
-      return name.rfind(prefix, 0) == 0;
-    };
-    const bool named = (starts("F") || starts("BF") || starts("SCVTF") ||
-                        starts("UCVTF")) &&
-                       name != "FABS" && name != "FNEG" && name != "FCPY" &&
-                       name != "FDUP" && !starts("FMOV") &&
-                       !starts("FIRSTP");
+    const bool named = fp_capture_expected(name);
     if (named != arm64::jit::sve_raises_fp_exceptions(witness.word)) {
       std::fprintf(stderr, "%s %s %08x: capture %d\n", witness.id.c_str(),
                    name.c_str(), witness.word, !named);

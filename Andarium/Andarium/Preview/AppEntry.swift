@@ -103,6 +103,14 @@ struct AppEntry {
     /// "unreadableFolder" or "firstReleaseDisk"), as a driver would report it
     /// for a folder with files in it; absent, Create sets the mock guest up.
     var setUpRefusal: SetUpRefusal?
+    /// The JIT decision a Start on Home reaches ("-jitStart no-debugger",
+    /// "failed", "other-settings", "preparing", "prepares" or "unsupported"):
+    /// the boot screen asks as a start by a person who turned JIT on does;
+    /// absent, the start plays its steps.
+    var jitStart: String?
+    /// Seconds after which Home's wait for StikDebug ends as a timeout
+    /// ("-jitWaitEnds 2"), on the screen that waits (`home-jit-waiting`).
+    var jitWaitEnds: Int?
 
     static func fromArguments() -> AppEntry {
         let defaults = UserDefaults.standard
@@ -134,7 +142,9 @@ struct AppEntry {
             screenArea: defaults.string(forKey: "screenArea").flatMap(ScreenArea.init(rawValue:)),
             backgroundModes: BackgroundModeAvailability(launchValue: defaults.string(forKey: "backgroundModes")),
             bluetoothLE: BluetoothLEAvailability(launchValue: defaults.string(forKey: "bluetoothLE")),
-            setUpRefusal: defaults.string(forKey: "setUpRefusal").flatMap(Self.setUpRefusal(named:))
+            setUpRefusal: defaults.string(forKey: "setUpRefusal").flatMap(Self.setUpRefusal(named:)),
+            jitStart: defaults.string(forKey: "jitStart"),
+            jitWaitEnds: defaults.string(forKey: "jitWaitEnds").flatMap { Int($0) }
         )
     }
 
@@ -656,6 +666,8 @@ struct AppEntry {
         default:
             break
         }
+        if let jitStart { model.playJitStart(jitStart) }
+        if let jitWaitEnds { model.playJitWaitEnds(after: jitWaitEnds) }
         HeatLimitPreview.apply(screen: screen, to: model)
         WhatsNewPreview.apply(screen: screen, to: model)
         UpdatePreview.apply(screen: screen, to: model)

@@ -34,11 +34,7 @@ struct HomeView: View {
                                 }
                             }
                             .onAppear {
-                                if let target = hints.scrollTarget {
-                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                                        proxy.scrollTo(target, anchor: .bottom)
-                                    }
-                                }
+                                scrollOnAppear(proxy)
                             }
                         }
                         .safeAreaBar(edge: .bottom) { startBar(wide: wide) }
@@ -174,11 +170,7 @@ struct HomeView: View {
                 .padding(.bottom, 20)
             }
             .onAppear {
-                if let target = hints.scrollTarget {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                        proxy.scrollTo(target, anchor: .bottom)
-                    }
-                }
+                scrollOnAppear(proxy)
             }
         }
         if pages.upright {
@@ -192,6 +184,20 @@ struct HomeView: View {
                 first.frame(height: pages.first)
                 Color.clear.frame(height: pages.gap)
                 second.frame(height: pages.second)
+            }
+        }
+    }
+
+    /// What Home scrolls to as it shows: the JIT row after a Stop at the boot
+    /// screen's question, else the screen's own hint (a preview's).
+    private func scrollOnAppear(_ proxy: ScrollViewProxy) {
+        if model.jitRowFocusPending {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                proxy.scrollTo("performance", anchor: .center)
+            }
+        } else if let target = hints.scrollTarget {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                proxy.scrollTo(target, anchor: .bottom)
             }
         }
     }
@@ -444,9 +450,15 @@ struct StartButton: View {
         .glassEffect(.regular.tint(Color.accentColor).interactive(), in: .capsule)
         .opacity(blocked ? 0.4 : 1)
         .disabled(blocked)
+        .accessibilityIdentifier("home-start")
+        // Home's call to StikDebug is waiting for a debugger: Start comes back
+        // when it ends, and the JIT row says where the wait stands.
+        .accessibilityHint(model.jitCoordinator.startWaitsForStikDebug ? JitStatusLook.waitingHint : "")
     }
 
-    private var blocked: Bool { !model.plan.allowsStart || !model.host.runsGuestGraphics }
+    private var blocked: Bool {
+        !model.plan.allowsStart || !model.host.runsGuestGraphics || model.jitCoordinator.startWaitsForStikDebug
+    }
 
     private var title: String {
         guard model.guest != nil, model.plan.allowsStart else { return String(localized: "Start") }
@@ -581,6 +593,8 @@ struct NoticeAction {
     let label: String
     var hint: String?
     var identifier: String?
+    /// The button does nothing now, and says so as Start does.
+    var disabled = false
     let perform: () -> Void
 }
 
@@ -592,6 +606,8 @@ struct NoticeCard: View {
             .controlSize(.small)
             .accessibilityHint(action.hint ?? "")
             .accessibilityIdentifier(action.identifier ?? "")
+            .opacity(action.disabled ? 0.4 : 1)
+            .disabled(action.disabled)
     }
 
     let symbol: String

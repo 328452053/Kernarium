@@ -152,16 +152,22 @@ public struct RunEnd: Equatable, Sendable {
     /// the runtime does not admit. A smaller size starts, so the failure
     /// screen names the cause and what to change.
     public var memoryRefusedMiB: Int?
+    /// The start ended before the runtime ran the guest: a Stop on the boot
+    /// screen's JIT question, or at any point before `launch`. Nothing was
+    /// written to the guest by a run, so what the start changed beforehand
+    /// (the root choices) is put back.
+    public var beforeRuntime: Bool
 
     public init(
         result: Int32, restartedInALoop: Bool = false, startFailure: String? = nil, stoppedByUser: Bool = false,
-        memoryRefusedMiB: Int? = nil
+        memoryRefusedMiB: Int? = nil, beforeRuntime: Bool = false
     ) {
         self.result = result
         self.restartedInALoop = restartedInALoop
         self.startFailure = startFailure
         self.stoppedByUser = stoppedByUser
         self.memoryRefusedMiB = memoryRefusedMiB
+        self.beforeRuntime = beforeRuntime
     }
 
     public var poweredOff: Bool { result == 0 && !restartedInALoop && startFailure == nil }
