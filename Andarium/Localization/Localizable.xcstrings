@@ -2370,6 +2370,35 @@
         }
       }
     },
+    "An Android screen reader can." : {
+      "comment" : "Second sentence of the card that offers a screen reader of Android, after \"VoiceOver can't read Android's screen.\": it says that a screen reader of the Android system can read it, TalkBack or another one.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un lector de pantalla en Android sí puede."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android用のスクリーンリーダーなら読み上げられます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android屏幕阅读器可以读取。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android螢幕閱讀器可以讀取。"
+          }
+        }
+      }
+    },
     "An earlier message may not have reached Android. Check before sending it again." : {
       "localizations" : {
         "es" : {
@@ -3841,34 +3870,6 @@
         }
       }
     },
-    "Android’s screen reader can." : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "El lector de pantalla de Android sí puede."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Androidのスクリーンリーダーなら読み上げられます。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Android的屏幕阅读器可以读取。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Android的螢幕閱讀器可以讀取。"
-          }
-        }
-      }
-    },
     "Android’s screen reader didn’t turn off." : {
       "localizations" : {
         "es" : {
@@ -4033,34 +4034,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android的螢幕閱讀器已開啟"
-          }
-        }
-      }
-    },
-    "Android’s screen reader replaces VoiceOver on Android’s screen." : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "El lector de pantalla de Android reemplaza VoiceOver en la pantalla de Android."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Androidの画面では、AndroidのスクリーンリーダーがVoiceOverの代わりになります。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在Android屏幕上，Android的屏幕阅读器会取代旁白。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在Android畫面上，Android的螢幕閱讀器會取代旁白。"
           }
         }
       }
@@ -7026,6 +6999,35 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "完成"
+          }
+        }
+      }
+    },
+    "Don’t Ask Again" : {
+      "comment" : "Button on the card that offers to turn on a screen reader of Android: the card does not come back in this guest. Beside Not Now, which only skips it for this run.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No volver a preguntar"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "今後は確認しない"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不再询问"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不再詢問"
           }
         }
       }
@@ -14182,6 +14184,35 @@
         }
       }
     },
+    "Screen reader" : {
+      "comment" : "Title of the switch in Settings that turns on and off the screen reader of the Android system: TalkBack, or another one the person installed. Not VoiceOver.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lector de pantalla"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "スクリーンリーダー"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "屏幕阅读器"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "螢幕閱讀器"
+          }
+        }
+      }
+    },
     "Screen Time or a profile on this device doesn’t allow it." : {
       "localizations" : {
         "es" : {
@@ -14655,6 +14686,35 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "設定虛擬機器需要%1$@可用空間，此%2$@只有%3$@。請在「設定」>「一般」>「%4$@儲存空間」中釋出空間。"
+          }
+        }
+      }
+    },
+    "Setup needs the built-in screen reader: use the on-screen side keys to open Settings and turn it on. You can switch to your own later." : {
+      "comment" : "Spoken hint of the display that shows Android, while Android's first-run setup runs and no screen reader of Android is on. The built-in screen reader is TalkBack; the side keys are Andarium's keys on the screen's edge; Settings is Andarium's Settings. Your own is another screen reader the person installs in Android.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Para configurar Android necesitas el lector de pantalla integrado: desde los botones laterales en pantalla, abre Configuración y actívalo. Después puedes cambiar al tuyo."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セットアップには内蔵のスクリーンリーダーが必要なため、画面上のサイドキーから“設定”を開いてオンにしてください。あとでほかのスクリーンリーダーに切り替えられます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "首次设置需要内置屏幕阅读器：请通过屏幕上的侧边按键打开“设置”并将其开启。之后可以切换为你自己的。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "首次設定需要內建螢幕閱讀器：請透過螢幕上的側邊按鍵打開「設定」並將其開啟。之後可以切換成你自己的。"
           }
         }
       }
@@ -16812,34 +16872,6 @@
         }
       }
     },
-    "TalkBack" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "TalkBack"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "TalkBack"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "TalkBack"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "TalkBack"
-          }
-        }
-      }
-    },
     "Tap Add to Home Screen" : {
       "localizations" : {
         "es" : {
@@ -17537,6 +17569,35 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "下次啟動時會將其更新到%@。"
+          }
+        }
+      }
+    },
+    "The screen reader replaces VoiceOver on Android’s screen." : {
+      "comment" : "Footer under the Screen reader switch in Settings: while the switch is on, the screen reader of the Android system speaks, and VoiceOver does not, on the screen that shows Android.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El lector de pantalla reemplaza VoiceOver en la pantalla de Android."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidの画面では、スクリーンリーダーがVoiceOverの代わりになります。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在Android屏幕上，屏幕阅读器会取代旁白。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在Android畫面上，螢幕閱讀器會取代旁白。"
           }
         }
       }
@@ -19708,6 +19769,35 @@
         }
       }
     },
+    "Turn it off in Android’s accessibility settings." : {
+      "comment" : "Line under the Screen reader switch in Settings, which is dimmed because Andarium cannot tell which of several Android services is the screen reader. \"It\" is the screen reader; the settings are Android's own page, opened by the button below.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Desactívalo en los ajustes de accesibilidad de Android."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidのユーザー補助設定でオフにしてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请在Android的无障碍设置中关闭。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請在Android的無障礙設定中關閉。"
+          }
+        }
+      }
+    },
     "Turn it on only for an app that crashes, since it can change how an app behaves. Changing it closes the app if it’s open." : {
       "comment" : "The second paragraph of the Old app compatibility page's footer: when to use the switch and what it does.",
       "localizations" : {
@@ -20133,6 +20223,35 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "請先在Android的「開發人員選項」中開啟USB偵錯。"
+          }
+        }
+      }
+    },
+    "Turn on your Android screen reader?" : {
+      "comment" : "Title of the card that rises over Android's screen while VoiceOver runs and no screen reader of Android is on, when the person has used another screen reader than TalkBack in this guest. Turn On starts that one; it is not named.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Activar tu lector de pantalla en Android?"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android用のスクリーンリーダーをオンにしますか？"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要开启你的Android屏幕阅读器吗？"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要開啟你的Android螢幕閱讀器嗎？"
           }
         }
       }

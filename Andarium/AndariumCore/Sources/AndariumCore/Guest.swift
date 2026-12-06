@@ -64,6 +64,10 @@ public struct Guest: Equatable, Codable, Sendable {
     /// the feature existed; a record that has the list and not the switch reads
     /// off (`PortForwardRecord`).
     public var portForwardingOn: Bool
+    /// What the guest remembers of Android's screen reader
+    /// (`ScreenReaderChoices`): nothing for a new guest and for one stored
+    /// before the card could be declined for good.
+    public var screenReader = ScreenReaderChoices()
 
     // Measured when the guest is loaded; never stored.
 
@@ -73,7 +77,7 @@ public struct Guest: Equatable, Codable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case cores, memoryMiB, capacityGiB, pendingCapacityGiB, microphone
         case includeInBackups, location, haptics, camera, root, background, bluetooth, clipboard
-        case portForwards, portForwardingOn
+        case portForwards, portForwardingOn, screenReader
     }
 
     public init(
@@ -81,7 +85,8 @@ public struct Guest: Equatable, Codable, Sendable {
         microphone: Bool = false, includeInBackups: Bool = false,
         location: Bool = false, haptics: Bool = true, camera: Bool = false, root: RootState = RootState(),
         background: BackgroundMode = .default, bluetooth: Bool = false, clipboard: Bool = false,
-        portForwards: [PortForward] = [], portForwardingOn: Bool = true, usedBytes: UInt64 = 0
+        portForwards: [PortForward] = [], portForwardingOn: Bool = true, screenReader: ScreenReaderChoices = ScreenReaderChoices(),
+        usedBytes: UInt64 = 0
     ) {
         self.cores = cores
         self.memoryMiB = memoryMiB
@@ -98,6 +103,7 @@ public struct Guest: Equatable, Codable, Sendable {
         self.background = background
         self.portForwards = portForwards
         self.portForwardingOn = portForwardingOn
+        self.screenReader = screenReader
         self.usedBytes = usedBytes
     }
 
@@ -128,6 +134,7 @@ public struct Guest: Equatable, Codable, Sendable {
         }
         (portForwards, portForwardingOn) = PortForwardRecord.resolve(
             entries: (entries ?? []).map(\.forward), listKeyPresent: values.contains(.portForwards), switchValue: switchValue)
+        screenReader = (try? values.decodeIfPresent(ScreenReaderChoices.self, forKey: .screenReader)) ?? ScreenReaderChoices()
     }
 
     public var usedGiB: Double { Double(usedBytes) / Double(Limits.bytesPerGiB) }
@@ -184,6 +191,9 @@ public struct Guest: Equatable, Codable, Sendable {
         // and the application's memory of them goes.
         guest.root.attention = nil
         guest.root.dataDiskReplaced()
+        // The data held the screen reader the person installed: the choices
+        // about it go with it.
+        guest.screenReader = ScreenReaderChoices()
         return guest
     }
 

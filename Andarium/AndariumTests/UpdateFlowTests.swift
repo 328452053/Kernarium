@@ -300,13 +300,31 @@ final class StubDriver: RuntimeDriver {
     /// The change writes the list and then fails, leaving `accessibility_enabled`
     /// as it was: a write that stopped half way.
     var screenReaderChangeFailsAfterListWrite = false
+    /// Services that bind without asking to explore by touch (an accessibility
+    /// menu, say): turned on, they leave `touch_exploration_enabled` off.
+    var screenReaderServicesWithoutTouchExploration: Set<String> = []
+    /// The change's own report still shows a service asking to explore by touch
+    /// when the service that kept it on (TalkBack) is gone: the guest unbinds a
+    /// moment later, and a read after it says so.
+    var screenReaderReportLagsTouchExploration = false
+    /// The number (from 1) of the change that fails before it writes: a second
+    /// change of one request that cannot be made.
+    var screenReaderChangeThrowsAt: Int?
     /// What opening Android's settings does besides counting: wait, then fail.
     var accessibilitySettingsDelay = Duration.zero
     var accessibilitySettingsError: Error?
     struct ScreenReaderCall: Equatable {
         var on: Bool
-        var service: String
+        var services: [String]
+        init(on: Bool, services: [String]) {
+            self.on = on
+            self.services = services
+        }
+        init(on: Bool, service: String) { self.init(on: on, services: [service]) }
     }
+    /// Packages the guest does not have: a change that turns on one of their
+    /// services is refused and writes nothing, as the command does.
+    var screenReaderUninstalled: Set<String> = []
     private(set) var screenReaderReads = 0
     private(set) var screenReaderChanges: [ScreenReaderCall] = []
     private(set) var accessibilitySettingsOpened = 0
@@ -344,9 +362,16 @@ final class StubDriver: RuntimeDriver {
             return false
         }
     }
-    func changeScreenReader(_ on: Bool, service: String) async throws -> ScreenReaderState {
-        screenReaderChanges.append(ScreenReaderCall(on: on, service: service))
+    func changeScreenReader(_ on: Bool, services: [String]) async throws -> ScreenReaderState {
+        screenReaderChanges.append(ScreenReaderCall(on: on, services: services))
         guard await reachAndroid(after: screenReaderChangeDelay) else { throw CancellationError() }
+        if screenReaderChangeThrowsAt == screenReaderChanges.count {
+            screenReaderErrorsThrown += 1
+            throw AdbFailure(.io(EIO), activity: .screenReader)
+        }
+        if on, services.contains(where: { screenReaderUninstalled.contains(String($0.prefix { $0 != "/" })) }) {
+            throw ScreenReaderRefusal.notInstalled
+        }
         if let screenReaderError, !screenReaderChangeFailsAfterListWrite {
             screenReaderErrorsThrown += 1
             throw screenReaderError
@@ -360,19 +385,31 @@ final class StubDriver: RuntimeDriver {
         // was given, which is the guest's only if the guest still has that
         // variant.
         guard let current = screenReaderState else { throw AdbFailure(.io(EIO), activity: .screenReader) }
-        var enabled = current.enabledServices.filter { !ScreenReader.services.contains($0) }
-        if on { enabled.append(service) }
+        // The command takes TalkBack's components and the service out, and puts
+        // the service back where it turns on.
+        var enabled = current.enabledServices.filter { !ScreenReader.services.contains($0) && !services.contains($0) }
+        if on { enabled += services }
         if screenReaderChangeFailsAfterListWrite {
             screenReaderState = ScreenReaderState(
                 installedService: current.installedService, enabledServices: enabled,
-                accessibilitySetting: current.accessibilitySetting ?? !current.enabledServices.isEmpty)
+                accessibilitySetting: current.accessibilitySetting ?? !current.enabledServices.isEmpty,
+                touchExploration: current.touchExploration, bootCompleted: current.bootCompleted,
+                setupComplete: current.setupComplete)
             screenReaderErrorsThrown += 1
             throw screenReaderError ?? AdbFailure(.io(EIO), activity: .screenReader)
         }
+        // A service that asked to explore by touch binds with it; one that did
+        // not leaves it off.
+        let exploring = enabled.contains { !screenReaderServicesWithoutTouchExploration.contains($0) }
         let after = ScreenReaderState(
-            installedService: current.installedService, enabledServices: enabled, accessibilitySetting: !enabled.isEmpty)
+            installedService: current.installedService, enabledServices: enabled, accessibilitySetting: !enabled.isEmpty,
+            touchExploration: exploring, bootCompleted: current.bootCompleted, setupComplete: current.setupComplete)
         screenReaderState = after
-        return after
+        guard screenReaderReportLagsTouchExploration else { return after }
+        return ScreenReaderState(
+            installedService: after.installedService, enabledServices: after.enabledServices,
+            accessibilitySetting: after.accessibilitySetting, touchExploration: !enabled.isEmpty,
+            bootCompleted: after.bootCompleted, setupComplete: after.setupComplete)
     }
     func openAccessibilitySettings() async throws {
         accessibilitySettingsCalls += 1

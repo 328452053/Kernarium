@@ -10,7 +10,7 @@ import UniformTypeIdentifiers
 /// browse the guest's files (the first sections, where the side keys' tip
 /// points), watch the stats, set how far the closed side keys fade when left
 /// alone, connect a computer with adb, make a bug report,
-/// turn Android's screen reader (TalkBack) on and off and, last, choose what
+/// turn Android's screen reader on and off and, last, choose what
 /// Android does when they leave (its own Background section). An operation on
 /// the guest dismisses Settings and shows the full-screen progress, and then how
 /// it ended.
@@ -237,11 +237,12 @@ struct SessionSettingsSheet: View {
 
     // MARK: Accessibility
 
-    /// TalkBack, Android's screen reader, and Android's own Accessibility
-    /// page. The switch follows what Android reports, read while Settings is
-    /// open (`AppModel.watchSettings`), and the line under it says every state
-    /// the switch cannot: not read yet, no answer, no screen reader in the
-    /// image, a change under way or failed, a transfer that holds the channel.
+    /// Android's screen reader, TalkBack or another, and Android's own
+    /// Accessibility page. The switch follows what Android reports, read while
+    /// Settings is open (`AppModel.watchSettings`), and the line under it says
+    /// every state the switch cannot: not read yet, no answer, no screen reader
+    /// in the image, one that only Android's page can turn off, a change under
+    /// way or failed, a transfer that holds the channel.
     private func accessibility(_ session: SessionState) -> some View {
         let reader = session.reader
         let row = model.screenReaderRow
@@ -251,7 +252,7 @@ struct SessionSettingsSheet: View {
                 HStack(spacing: 12) {
                     IconTile(symbol: "accessibility", color: unavailable ? .gray : .accentColor)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(ScreenReaderWords.name)
+                        Text(ScreenReaderWords.title)
                         if let line = row.line {
                             Text(line)
                                 .font(.footnote)
