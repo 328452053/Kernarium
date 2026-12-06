@@ -15,7 +15,7 @@ struct SendFeedbackStartLogTests {
 
     private func log(output: String?, restarts: Int = 0, containers: [String] = []) -> String {
         SendFeedbackStartLog.text(
-            step: "Startup", seconds: 197, kind: .normal, restarts: restarts, output: output, containers: containers)
+            step: "Startup", seconds: 197, kind: .normal, restarts: restarts, console: output, containers: containers)
     }
 
     // MARK: The text
@@ -23,7 +23,7 @@ struct SendFeedbackStartLogTests {
     @Test func theLogNamesTheStepTheTimeAndTheKindOfStart() {
         let text = log(output: "[   41.2] init: starting service 'netd'...\n")
         let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        #expect(lines.starts(with: ["Start log", "Step: Startup", "Time: 3:17", "Start: ordinary start", ""]))
+        #expect(lines.starts(with: ["Start log", "Step: Startup", "Time: 3:17", "Start: ordinary start"]))
         #expect(lines.contains("[   41.2] init: starting service 'netd'..."))
         #expect(text.hasSuffix("\n") && !text.hasSuffix("\n\n"))
         #expect(!lines.contains { $0.hasPrefix("Restarts") })
@@ -38,6 +38,133 @@ struct SendFeedbackStartLogTests {
 
     @Test func aStartThatRestartedSaysSo() {
         #expect(log(output: nil, restarts: 2).contains("Restarts in this start: 2\n"))
+    }
+
+    @Test func everyStageHasItsOwnElapsedTimeOrDash() {
+        let names = [
+            "tap", "layout", "jit", "files", "adb", "debugger_settled", "runtime_loaded", "run_entered",
+            "restart", "first_byte", "linux", "init", "zygote", "screen", "recovery", "ready", "root_app", "run_returned",
+        ]
+        let timeline = StartTimeline(at: 100)
+        func stageLine(_ times: [StartTimeline.Stage: Int]) -> String? {
+            SendFeedbackStartLog.text(step: "Startup", seconds: 197, kind: .normal, restarts: 0, stages: times)
+                .components(separatedBy: "\n").first { $0.hasPrefix("Stages") }
+        }
+        #expect(stageLine([:]) == "Stages (s): " + names.map { "\($0)=-" }.joined(separator: " "))
+        for (index, stage) in StartTimeline.Stage.allCases.enumerated() {
+            timeline.reach(stage, at: 100 + Double(index))
+            timeline.reach(stage, at: 300)
+        }
+        #expect(stageLine(timeline.seconds) ==
+            "Stages (s): " + names.enumerated().map { "\($0.element)=\($0.offset)" }.joined(separator: " "))
+    }
+
+    @Test func aRestartDuringStartupKeepsTheClockAndRetiresThePreviousBootsStages() {
+        let timeline = StartTimeline(at: 100)
+        timeline.reach(.runEntered, at: 102)
+        timeline.reach(.firstByte, at: 103)
+        timeline.reach(.initStarted, at: 104)
+        timeline.restart(at: 220, startUnfinished: true)
+        #expect(timeline.seconds == [.tap: 0, .runEntered: 2, .restart: 120])
+        timeline.reach(.firstByte, at: 222)
+        #expect(timeline.seconds[.firstByte] == 122)
+        timeline.restart(at: 500, startUnfinished: false)
+        #expect(timeline.seconds == [.restart: 0])
+    }
+
+    private func record(
+        state: String = "running", end: String = "running", boot: String = "unfinished",
+        checkpoint: Int = 191, output: String? = nil
+    ) throws -> SessionRecord {
+        var text = "uml-session 8\nmemory at \(checkpoint) footprint 2048\nstate \(state)\nend \(end)\n"
+            + "pid 42\nstarted 0\nboot \(boot)\nrestarts 0\n"
+        if state == "ended" { text += "ended 195\n" }
+        if let output { text += "kernel-output\n" + output }
+        return try #require(SessionRecord(text: text))
+    }
+
+    private func diagnostic(_ record: SessionRecord.ReadResult, console: String? = nil) -> String {
+        SendFeedbackStartLog.text(
+            step: "Startup", seconds: 197, kind: .normal, restarts: 0, record: record,
+            now: Date(timeIntervalSince1970: 197), console: console)
+    }
+
+    @Test func runningAndEndedRecordsSupplyTheirOwnConsoleBeforeTheScanner() throws {
+        let running = diagnostic(.present(try record(output: "init: started\n")), console: "app tail\n")
+        #expect(running.contains(
+            "Record: present state=running end=running boot=unfinished restarts=0 memory_age_s=6 "
+                + "checkpoints=unavailable output_bytes=14\n"))
+        #expect(running.hasSuffix(" — session record:\ninit: started\n"))
+        let ended = diagnostic(.present(try record(state: "ended", end: "failed", output: "init: stopped\n")),
+                               console: "app tail\n")
+        #expect(ended.contains(
+            "Record: present state=ended end=failed boot=unfinished restarts=0 memory_age_s=6 "
+                + "checkpoints=unavailable output_bytes=14\n"))
+        #expect(ended.hasSuffix(" — ended session record:\ninit: stopped\n"))
+        let emptyEnd = diagnostic(.present(try record(state: "ended", end: "failed")), console: "app tail\n")
+        #expect(emptyEnd.hasSuffix(" — app console:\napp tail\n"))
+    }
+
+    @Test func aConsoleLineSpelledLikeTheRecordDelimiterIsStillOutput() throws {
+        let output = "before\nkernel-output\nafter\n"
+        let text = diagnostic(.present(try record(output: output)))
+        #expect(text.contains("output_bytes=\(output.utf8.count)\n"))
+        #expect(text.hasSuffix(output))
+    }
+
+    @Test func anEmptyRecordUsesTheMaskedScannerTailForAllBootStates() throws {
+        for (boot, checkpoint) in [("unobserved", 0), ("completed", 196), ("unfinished", 196)] {
+            let text = diagnostic(
+                .present(try record(boot: boot, checkpoint: checkpoint)), console: "init: serialno=private-value\n")
+            #expect(text.contains(
+                "Record: present state=running end=running boot=\(boot) restarts=0 memory_age_s=\(197 - checkpoint) "
+                    + "checkpoints=unavailable output_bytes=0\n"))
+            #expect(text.hasSuffix(" — app console:\ninit: serialno=<masked>\n"))
+        }
+    }
+
+    @Test func missingAndUnparseableFilesAreDistinguishedAndBothCanUseTheScanner() throws {
+        let scratch = try ScratchDirectory("andarium-start-log-")
+        let url = scratch.url.appending(path: BugReportAttachments.sessionRecord)
+        let missing = diagnostic(SessionRecord.readResult(at: url), console: "app tail\n")
+        #expect(missing.contains("Record: missing\n"))
+        #expect(missing.hasSuffix(" — app console:\napp tail\n"))
+        try Data("uml-session 8\nstate running\n".utf8).write(to: url)
+        let unparseable = diagnostic(SessionRecord.readResult(at: url), console: "app tail\n")
+        #expect(unparseable.contains("Record: unparseable\n"))
+        #expect(unparseable.hasSuffix(" — app console:\napp tail\n"))
+    }
+
+    @Test func aPreviousStartNeverSuppliesRecordFieldsOrOutput() throws {
+        let old = try record(state: "ended", end: "failed", output: "earlier output\n")
+        let binding = BootRecordBinding(processID: 42, recordAtStart: old)
+        let text = diagnostic(binding.current(.present(old)), console: "this boot's console\n")
+        #expect(text.contains("Record: missing\n"))
+        #expect(text.hasSuffix(" — app console:\nthis boot's console\n"))
+        #expect(!text.contains("earlier output"))
+    }
+
+    @Test func unknownRecordWordsAndFutureCheckpointTimeStayOutOfTheLog() throws {
+        let odd = try record(state: "ended", end: "arbitrary-value", boot: "arbitrary-word", checkpoint: 220)
+        let text = diagnostic(.present(odd))
+        #expect(text.contains("end=unknown boot=- restarts=0 memory_age_s=-"))
+        #expect(!text.contains("arbitrary"))
+    }
+
+    @Test func theScannerKeepsOnlyBoundedWholeLinesFromTheCurrentBoot() {
+        var scanner = ConsoleScanner(retainOutput: true)
+        _ = scanner.feed("first\n")
+        _ = scanner.feed(String(repeating: "x", count: 4097))
+        #expect(scanner.outputTail == "first\n")
+        _ = scanner.feed("\n" + String(repeating: "last λ\r\n", count: 700))
+        #expect(scanner.outputTail.utf8.count <= 4096)
+        #expect(scanner.outputTail.hasPrefix("last λ\n") && scanner.outputTail.hasSuffix("last λ\n"))
+        #expect(!scanner.outputTail.contains("first"))
+        _ = scanner.feed("prior partial")
+        scanner.beginBoot()
+        #expect(scanner.outputTail.isEmpty)
+        _ = scanner.feed("next boot\n")
+        #expect(scanner.outputTail == "next boot\n")
     }
 
     @Test func withoutOutputTheLogSaysNothingWasPrintedYet() {
@@ -358,7 +485,7 @@ struct SendFeedbackStartLogTests {
         let text = log(output: "[ 1.0] init: using \(serial) at \(zone)\n")
         #expect(text.contains(serial))
         let known = SendFeedbackStartLog.text(
-            step: "Startup", seconds: 197, kind: .normal, restarts: 0, output: "[ 1.0] init: using \(serial) at \(zone)\n",
+            step: "Startup", seconds: 197, kind: .normal, restarts: 0, console: "[ 1.0] init: using \(serial) at \(zone)\n",
             identifiers: identifiers)
         #expect(known.contains("[ 1.0] init: using <masked> at <time zone>"))
     }
@@ -523,7 +650,7 @@ struct SendFeedbackStartLogTests {
             #expect(masked.contains("<masked>") && masked.hasPrefix(String(line.prefix(6))))
         }
         let text = SendFeedbackStartLog.text(
-            step: "Startup", seconds: 197, kind: .normal, restarts: 0, output: lines.joined(separator: "\n") + "\n",
+            step: "Startup", seconds: 197, kind: .normal, restarts: 0, console: lines.joined(separator: "\n") + "\n",
             identifiers: identifiers)
         #expect(!text.localizedCaseInsensitiveContains(bluetoothSalt.prefix(16)))
         // Without the value known, a hexadecimal string is only a string: the shape of a hardware

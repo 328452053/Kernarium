@@ -32,6 +32,10 @@ public struct ConsoleScanner: Sendable {
 
     private var pending = ""
     private var discarding = false
+    private let retainOutput: Bool
+    /// Up to 4 KiB of whole lines from this boot. A line the scanner drops
+    /// cannot displace the last lines that could be quoted and masked.
+    public private(set) var outputTail = ""
     /// How many boots Android has reported finished: init's
     /// `sys.boot_completed=1` or, a moment before it, apexd's report that the
     /// system booted (the runtime's console signal accepts both, so a restart
@@ -74,7 +78,9 @@ public struct ConsoleScanner: Sendable {
         var isEmpty: Bool { self == Report() }
     }
 
-    public init() {}
+    public init(retainOutput: Bool = false) {
+        self.retainOutput = retainOutput
+    }
 
     /// The milestones the text completes, in order of appearance.
     public mutating func feed(_ text: String) -> [BootMilestone] {
@@ -98,6 +104,7 @@ public struct ConsoleScanner: Sendable {
         for scalar in text.unicodeScalars {
             if scalar == "\n" || scalar == "\r" {
                 if !discarding {
+                    if retainOutput && !pending.isEmpty { keepLine() }
                     var report = Report()
                     report.milestone = Self.milestone(in: pending)
                     let completed = bootCompletedCount
@@ -130,6 +137,18 @@ public struct ConsoleScanner: Sendable {
         return found
     }
 
+    private mutating func keepLine() {
+        outputTail.append(pending)
+        outputTail.append("\n")
+        let bytes = outputTail.utf8
+        guard bytes.count > Self.maximumLine else { return }
+        let excess = bytes.count - Self.maximumLine
+        // Drop whole lines until the remaining UTF-8 fits. A cut inside a
+        // line could leave part of an identifier without its label.
+        let tail = bytes.dropFirst(excess - 1).drop(while: { $0 != 0x0a }).dropFirst()
+        outputTail = String(decoding: tail, as: UTF8.self)
+    }
+
     /// The guest restarted itself in place: what follows is another boot's.
     /// The line the old boot left unfinished and what it counted of its own
     /// completion are dropped, so a banner the console did not print does not
@@ -137,6 +156,7 @@ public struct ConsoleScanner: Sendable {
     /// only grow, as a reader that compares them expects.
     public mutating func beginBoot() {
         pending.removeAll(keepingCapacity: true)
+        outputTail.removeAll(keepingCapacity: true)
         discarding = false
         completedByApex = false
         completionCounted = false

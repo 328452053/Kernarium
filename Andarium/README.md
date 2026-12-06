@@ -297,7 +297,9 @@ show the end screen and require reopening the app.
   strings permitted to name Google (`scripts/localization.py`).
 - **Slow start.** After a patience threshold on the pause-aware `GuestRunClock`
   (`SlowStart`), the boot screen offers synced Stop (`RunStop`/`StopSettle`)
-  and Send feedback with a masked start log (`BootRecordBinding`) attached.
+  and Send feedback with a masked start log attached. The log includes stage
+  times and session-record diagnostics for the current boot, and can quote
+  the app's console tail when the record has no output (`BootRecordBinding`).
 - **Recovery and time zone.** Seeing `init: starting service 'recovery'` on the
   console switches the session into recovery mode (`ConsoleScanner`). Every
   start passes the host time zone (`GuestTimeZone`,
