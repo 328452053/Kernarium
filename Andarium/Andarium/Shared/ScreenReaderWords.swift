@@ -4,16 +4,16 @@ import AndariumCore
 import Foundation
 
 /// The words of Android's screen reader in the session's Settings, on the card
-/// that asks about it and on Android's display. "TalkBack" is the title of the
-/// control and of the card, which a person looks for by that name; every
-/// explanation says "Android's screen reader". Each text is the one shown
-/// and the one VoiceOver speaks.
+/// that asks about it and on Android's display. The control is titled "Screen
+/// reader" and the card offers "TalkBack", which a person looks for by that
+/// name; every explanation says "Android's screen reader", whichever one is
+/// on. Each text is the one shown and the one VoiceOver speaks.
 nonisolated enum ScreenReaderWords {
     // MARK: Settings
 
     static var section: String { String(localized: "Accessibility") }
-    /// The control's and the card's title.
-    static var name: String { String(localized: "TalkBack") }
+    /// The control's title: whichever screen reader is on, TalkBack or another.
+    static var title: String { String(localized: "Screen reader") }
     static var androidSettings: String { String(localized: "Android\u{2019}s accessibility settings") }
     /// What the screen reader does to VoiceOver on Android's screen.
     static var footer: String {
@@ -32,6 +32,11 @@ nonisolated enum ScreenReaderWords {
     static var tryAgain: String { String(localized: "Try Again") }
     static var noReader: String { String(localized: "This system image has no screen reader for Android.") }
     static var notReady: String { String(localized: "The virtual machine isn\u{2019}t ready yet. Try again in a moment.") }
+    /// Under the switch while a screen reader is on and the switch cannot say
+    /// which of several services it is.
+    static var turnOffInAndroid: String {
+        String(localized: "Turn it off in Android\u{2019}s accessibility settings.")
+    }
 
     static func didntChange(turningOn on: Bool) -> String {
         on ? String(localized: "Didn\u{2019}t turn on") : String(localized: "Didn\u{2019}t turn off")
@@ -76,6 +81,7 @@ nonisolated enum ScreenReaderWords {
     }
     static var turnOn: String { String(localized: "Turn On") }
     static var notNow: String { String(localized: "Not Now") }
+    static var dontAskAgain: String { String(localized: "Don\u{2019}t Ask Again") }
     static var ok: String { String(localized: "OK") }
 
     // MARK: Android's screen under VoiceOver
@@ -84,6 +90,10 @@ nonisolated enum ScreenReaderWords {
     static var displayHintDirect: String { String(localized: "Touches go to Android.") }
     static var displayHintOff: String {
         String(localized: "Open Settings from the side keys to turn on Android\u{2019}s screen reader.")
+    }
+    /// While Android's setup wizard runs and no screen reader is on.
+    static var displayHintSetup: String {
+        String(localized: "Setting up Android needs Android\u{2019}s screen reader: turn it on in Settings, from the side keys. Afterwards, you can switch to your own.")
     }
 
     /// What the display says of the screen reader, from the session's state.
@@ -102,10 +112,11 @@ nonisolated enum ScreenReaderWords {
     }
 
     /// The display's hint: what touching it does now and how to come back to
-    /// VoiceOver, or where to turn the screen reader on; nothing where the
-    /// image has none.
+    /// VoiceOver, or where to turn the screen reader on, and that Android's own
+    /// setup needs it; nothing where the image has none.
     @MainActor static func displayHint(_ reader: ScreenReaderSession, edge: KeysEdge?) -> String? {
         guard let state = reader.state, state.isInstalled else { return nil }
-        return state.isOn ? sentences(displayHintDirect, wayBack(edge)) : displayHintOff
+        if state.isOn { return sentences(displayHintDirect, wayBack(edge)) }
+        return state.bootCompleted && !state.setupComplete ? displayHintSetup : displayHintOff
     }
 }

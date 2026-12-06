@@ -431,9 +431,17 @@ Andarium connects to `adbd` over private vsock port 5555 (`AndariumCore/Adb`)
 using a device-only, non-synchronized RSA-2048 Keychain key (`AdbKeyStore`)
 authorized via `android_adb_public_key`.
 
-- **Android's screen reader.** Settings > Accessibility toggles TalkBack on the
-  foreground user (`ScreenReader`, preserving other accessibility services) and
-  prompts when VoiceOver runs with TalkBack off
+- **Android's screen reader.** A screen reader is on while TalkBack is, or
+  another accessibility service is turned on, bound and has asked to explore by
+  touch (`ScreenReaderState.isOn`, read in the guest once Android has booted and
+  again a second later); the display's direct touch, the card, the Settings
+  switch and the side keys follow that one answer. Settings > Accessibility
+  shows it as "Screen reader": Off removes the service in use, preserving other
+  accessibility services, and On turns on the one the guest last had (recorded
+  in the guest's record) or TalkBack (`ScreenReader`). Under VoiceOver with no
+  screen reader on, a card offers TalkBack: Not Now (this run), Don't Ask Again
+  (this guest, erased with it) or Turn On; during Android's setup wizard the
+  display's hint says that setup needs Android's screen reader
   ([Android README](../android/lineage-24/README.md#accessibility)).
 - **Create bug report and Install APK.** Bug reports append container-scrubbed
   session and MetricKit records under `andarium/` (`BugReportAttachments`).

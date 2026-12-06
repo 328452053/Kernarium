@@ -84,15 +84,38 @@ struct ScreenReaderCard: View {
             }
             .font(.subheadline)
         }
-        HStack(spacing: 10) {
-            Spacer()
-            Button(ScreenReaderWords.notNow) { model.declineScreenReaderCard() }
-                .buttonStyle(.bordered)
-                .tint(.primary)
-                .disabled(reader.changing != nil)
-                .accessibilityIdentifier("screen-reader-card-not-now")
-            turnOn(reader)
+        // Three answers: Turn On, Not Now (this run) and Don't Ask Again (this
+        // guest). Side by side where they fit, else one under the other with
+        // Turn On first, where VoiceOver reaches it first.
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                dontAskAgain(reader)
+                Spacer(minLength: 0)
+                notNow(reader)
+                turnOn(reader)
+            }
+            VStack(spacing: 10) {
+                turnOn(reader)
+                notNow(reader)
+                dontAskAgain(reader)
+            }
         }
+    }
+
+    private func notNow(_ reader: ScreenReaderSession) -> some View {
+        Button(ScreenReaderWords.notNow) { model.declineScreenReaderCard() }
+            .buttonStyle(.bordered)
+            .tint(.primary)
+            .disabled(reader.changing != nil)
+            .accessibilityIdentifier("screen-reader-card-not-now")
+    }
+
+    private func dontAskAgain(_ reader: ScreenReaderSession) -> some View {
+        Button(ScreenReaderWords.dontAskAgain) { model.declineScreenReaderCard(forGood: true) }
+            .buttonStyle(.bordered)
+            .tint(.primary)
+            .disabled(reader.changing != nil)
+            .accessibilityIdentifier("screen-reader-card-dont-ask-again")
     }
 
     /// Turn On, Try Again after a failure, and "Turning on…" while the change

@@ -300,6 +300,9 @@ final class StubDriver: RuntimeDriver {
     /// The change writes the list and then fails, leaving `accessibility_enabled`
     /// as it was: a write that stopped half way.
     var screenReaderChangeFailsAfterListWrite = false
+    /// Services that bind without asking to explore by touch (an accessibility
+    /// menu, say): turned on, they leave `touch_exploration_enabled` off.
+    var screenReaderServicesWithoutTouchExploration: Set<String> = []
     /// What opening Android's settings does besides counting: wait, then fail.
     var accessibilitySettingsDelay = Duration.zero
     var accessibilitySettingsError: Error?
@@ -360,17 +363,25 @@ final class StubDriver: RuntimeDriver {
         // was given, which is the guest's only if the guest still has that
         // variant.
         guard let current = screenReaderState else { throw AdbFailure(.io(EIO), activity: .screenReader) }
-        var enabled = current.enabledServices.filter { !ScreenReader.services.contains($0) }
+        // The command takes TalkBack's components and the service out, and puts
+        // the service back where it turns on.
+        var enabled = current.enabledServices.filter { !ScreenReader.services.contains($0) && $0 != service }
         if on { enabled.append(service) }
         if screenReaderChangeFailsAfterListWrite {
             screenReaderState = ScreenReaderState(
                 installedService: current.installedService, enabledServices: enabled,
-                accessibilitySetting: current.accessibilitySetting ?? !current.enabledServices.isEmpty)
+                accessibilitySetting: current.accessibilitySetting ?? !current.enabledServices.isEmpty,
+                touchExploration: current.touchExploration, bootCompleted: current.bootCompleted,
+                setupComplete: current.setupComplete)
             screenReaderErrorsThrown += 1
             throw screenReaderError ?? AdbFailure(.io(EIO), activity: .screenReader)
         }
+        // A service that asked to explore by touch binds with it; one that did
+        // not leaves it off.
+        let exploring = enabled.contains { !screenReaderServicesWithoutTouchExploration.contains($0) }
         let after = ScreenReaderState(
-            installedService: current.installedService, enabledServices: enabled, accessibilitySetting: !enabled.isEmpty)
+            installedService: current.installedService, enabledServices: enabled, accessibilitySetting: !enabled.isEmpty,
+            touchExploration: exploring, bootCompleted: current.bootCompleted, setupComplete: current.setupComplete)
         screenReaderState = after
         return after
     }

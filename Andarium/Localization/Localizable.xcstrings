@@ -7030,6 +7030,34 @@
         }
       }
     },
+    "Don’t Ask Again" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No volver a preguntar"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "今後は確認しない"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不再询问"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不再詢問"
+          }
+        }
+      }
+    },
     "Don’t open" : {
       "localizations" : {
         "es" : {
@@ -14182,6 +14210,34 @@
         }
       }
     },
+    "Screen reader" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lector de pantalla"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "スクリーンリーダー"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "屏幕阅读器"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "螢幕閱讀器"
+          }
+        }
+      }
+    },
     "Screen Time or a profile on this device doesn’t allow it." : {
       "localizations" : {
         "es" : {
@@ -14571,6 +14627,34 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在為Andarium設定%@儲存空間。"
+          }
+        }
+      }
+    },
+    "Setting up Android needs Android’s screen reader: turn it on in Settings, from the side keys. Afterwards, you can switch to your own." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Para configurar Android necesitas el lector de pantalla de Android: actívalo en Configuración, desde los botones laterales. Después, puedes cambiar al tuyo."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidのセットアップにはスクリーンリーダーが必要なので、サイドキーの“設定”でオンにしてください。終わったら、ご自分のものに切り替えられます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设置Android需要用到Android的屏幕阅读器：请在侧边按键的“设置”中开启。之后可以切换为你自己的。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "設定Android需要使用Android的螢幕閱讀器：請在側邊按鍵的「設定」中開啟。之後可以切換成你自己的。"
           }
         }
       }
@@ -16808,34 +16892,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "下次啟動時生效。"
-          }
-        }
-      }
-    },
-    "TalkBack" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "TalkBack"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "TalkBack"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "TalkBack"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "TalkBack"
           }
         }
       }
@@ -19704,6 +19760,34 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "再次嘗試使用Root"
+          }
+        }
+      }
+    },
+    "Turn it off in Android’s accessibility settings." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Desactívalo en los ajustes de accesibilidad de Android."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidのユーザー補助設定でオフにしてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请在Android的无障碍设置中关闭。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請在Android的無障礙設定中關閉。"
           }
         }
       }
