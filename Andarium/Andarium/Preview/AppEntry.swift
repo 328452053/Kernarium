@@ -40,6 +40,10 @@ struct AppEntry {
     /// Graphics memory in use, in MiB, held with `statsReadings`: a figure
     /// near the budget turns its bar orange.
     var statsVramMiB: Int?
+    /// The engine the mock run is on ("-runEngine jit" or "gadgets"): the
+    /// capsule and Settings' CPU row say so. Absent, no run has launched the
+    /// runtime and nothing is said, as on a build with no JIT.
+    var runEngine: String?
     /// The mock device: "iphone-18-pro-max", "ipad-mini-6" or "mac-64-gib"
     /// (a ruler of about a thousand positions); absent, the idiom's own mock.
     var device: String?
@@ -133,6 +137,7 @@ struct AppEntry {
             systemCamera: defaults.bool(forKey: "systemCamera"),
             statsReadings: defaults.string(forKey: "statsReadings").flatMap { Int($0) },
             statsVramMiB: defaults.string(forKey: "statsVramMiB").flatMap { Int($0) },
+            runEngine: defaults.string(forKey: "runEngine"),
             device: defaults.string(forKey: "device"),
             entitlements: defaults.string(forKey: "entitlements"),
             memoryMiB: defaults.string(forKey: "memoryMiB").flatMap { Int($0) },
@@ -658,8 +663,9 @@ struct AppEntry {
             Task { await NoticeReport.write(after: .seconds(1.5)) }
         case let name where name.hasPrefix("files"):
             MockGuestFiles.present(name, browser: browser, files: files, model: model)
-        case "recovery", "recovery-open":
+        case "recovery", "recovery-open", "recovery-stats":
             model.session.sideKeysOpen = screen == "recovery-open"
+            model.session.showStats = screen == "recovery-stats"
             model.phase = .running(.recovery)
         case "failed":
             // The failure path a real run takes: a crash after 42 minutes.
@@ -708,6 +714,11 @@ struct AppEntry {
                 previewReadings: statsReadings, memoryMiB: model.guest?.memoryMiB ?? Limits.defaultMemoryRangeMiB.lowerBound
             )
             if let statsVramMiB { model.session.readout.vramUsedBytes = UInt64(statsVramMiB) * Limits.bytesPerMiB }
+        }
+        switch runEngine {
+        case "jit"?: model.runStarted(on: .jit)
+        case "gadgets"?: model.runStarted(on: .gadgets)
+        default: break
         }
         if recordOpenedAddress { OpenedAddressProbe.install(on: model) }
         if systemMicrophone { useSystemMicrophone(in: model) }
