@@ -214,16 +214,33 @@ public final class LocaleSpeechProbe {
     // A null target checks a complete list. A target opens a region list.
     private Set<Locale> scan(Locale parent, Locale target) {
         Set<Locale> seen = new LinkedHashSet<>();
+        Set<String> observedTitles = new HashSet<>();
+        Set<String> rejectedTitles = new HashSet<>();
         Map<Locale, String> titlesByTag = new HashMap<>();
         List<AccessibilityNodeInfo> titles = changedFrom(Collections.emptyList());
         for (int page = 0; page < MAX_PAGES; page++) {
             List<String> before = viewport(titles);
             for (AccessibilityNodeInfo node : titles) {
                 String label = node.getText().toString();
+                if (target == null && observedTitles.add(label)) {
+                    System.out.printf("LOCALE SPEECH OBSERVED\t%s\t%s%n",
+                            parent == null ? "" : parent.toLanguageTag(), label);
+                }
                 AccessibilityNodeInfo row = ancestor(node, false);
                 require(row != null, "locale row is not clickable: " + label);
                 CharSequence speech = row.getContentDescription();
-                RowSpeech spoken = checkRow(parent, label, speech);
+                RowSpeech spoken;
+                try {
+                    spoken = checkRow(parent, label, speech);
+                } catch (AssertionError error) {
+                    if (target != null) {
+                        throw error;
+                    }
+                    if (rejectedTitles.add(label)) {
+                        System.out.println("LOCALE SPEECH ASSERTION: " + error.getMessage());
+                    }
+                    continue;
+                }
                 Locale locale = spoken.locale;
                 String priorTitle = titlesByTag.putIfAbsent(locale, label);
                 require(priorTitle == null || label.equals(priorTitle),
@@ -245,6 +262,8 @@ public final class LocaleSpeechProbe {
             AccessibilityNodeInfo list = ancestor(titles.get(0), true);
             if (list == null || !list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) {
                 require(target == null, "could not find " + target);
+                require(rejectedTitles.isEmpty(),
+                        rejectedTitles.size() + " of " + observedTitles.size() + " observed rows failed speech assertions");
                 return seen;
             }
             titles = changedFrom(before);
@@ -306,11 +325,16 @@ public final class LocaleSpeechProbe {
             // RuntimeInit otherwise reports an uncaught app_process exception
             // to logcat and adb may only receive "Killed".
             error.printStackTrace(System.err);
+            System.out.println("LOCALE SPEECH FAIL: " + error.getMessage());
             System.exit(1);
         }
     }
 
     private static void run() throws Exception {
+        System.out.println("LOCALE SPEECH START: connecting UiAutomation");
+        // AccessibilityInteractionClient needs the main looper even though
+        // UiAutomation dispatches its callbacks on the receiver thread.
+        Looper.prepareMainLooper();
         HandlerThread receiver = new HandlerThread("locale-speech");
         receiver.start();
         UiAutomation automation = null;
@@ -325,6 +349,7 @@ public final class LocaleSpeechProbe {
             AccessibilityServiceInfo info = automation.getServiceInfo();
             info.flags |= AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
             automation.setServiceInfo(info);
+            System.out.println("LOCALE SPEECH READY: reading the active wizard");
             new LocaleSpeechProbe(automation, Resources.getSystem()).check();
         } finally {
             try {
