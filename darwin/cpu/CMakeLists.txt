@@ -404,6 +404,10 @@ set(_uml_arm64_gadget_a32_sources
     arm64/gadgets/a32/library_helpers.cpp
     ${_uml_arm64_a32_dir}/a32_forms.hpp)
 
+# The fetch window, not a limit on block length: only 0.07% of blocks run far
+# enough to be cut off by it rather than ending at a branch.
+set(UML_GADGET_BLOCK_INSTRUCTIONS "64" CACHE STRING
+    "Guest instructions fetched per translation attempt")
 # The guest sampler suspends the vCPU carriers and reads their registers
 # (guest_sampler.hpp).
 set(_uml_arm64_guest_sampler arm64/gadgets/guest_sampler.cpp)
@@ -682,6 +686,7 @@ function(_uml_add_gadget_executor TARGET SLOTS)
         UML_AOT=$<BOOL:${UML_AOT}>
         UML_GADGET_CACHE_CENSUS=$<BOOL:${UML_GADGET_CACHE_CENSUS}>
         UML_GADGET_CACHE_SLOTS=${SLOTS}
+        UML_GADGET_BLOCK_INSTRUCTIONS=${UML_GADGET_BLOCK_INSTRUCTIONS}
         UML_GADGET_RESIDENT_GENERATIONS=${UML_GADGET_RESIDENT_GENERATIONS}
         ${ARGN})
 endfunction()

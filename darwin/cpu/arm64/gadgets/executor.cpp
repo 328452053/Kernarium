@@ -59,14 +59,18 @@ namespace census = ::uml::cpu::gadget_cache::census;
 namespace {
 
 
+/* darwin/cpu/CMakeLists.txt defines it for this translation unit, the only
+ * one that reads it. */
+#ifndef UML_GADGET_BLOCK_INSTRUCTIONS
+#error "UML_GADGET_BLOCK_INSTRUCTIONS must come from the build"
+#endif
 /* Set only by the unit-test variant of this file (see the stress hooks at its
  * end), which renews shared address spaces on a schedule instead of waiting
  * for their freed arena to grow. */
 #ifndef UML_GADGET_SWEEP_STRESS
 #define UML_GADGET_SWEEP_STRESS 0
 #endif
-// Maximum guest instructions fetched per translation attempt.
-constexpr std::size_t block_instruction_count = 64;
+constexpr std::size_t block_instruction_count = UML_GADGET_BLOCK_INSTRUCTIONS;
 constexpr std::size_t guest_page_size = DARWIN_UML_GUEST_PAGE_SIZE;
 /* A T32 translation validates halfwords: two for each of its instructions,
  * and the two a stopped build read without retiring. */
