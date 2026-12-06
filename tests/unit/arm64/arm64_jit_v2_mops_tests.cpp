@@ -2,8 +2,7 @@
 /*
  * The FEAT_MOPS words v2 lowers: a prologue or an epilogue ends its unit in
  * the terminal exit, a fused triple can resume at its outgoing link, and the
- * main stage is no code. The same guest programs run by an executor with
- * the v2 backend and by one with the legacy backend must leave the same
+ * main stage is no code. The JIT and gadget engines must leave the same
  * registers, flags, memory, event, retired count and fault report; the rows
  * also state the unit shapes, which words v2 lowers, and that the three words
  * are never split by the length of a unit. The instruction corpus holds the
@@ -69,7 +68,7 @@ constexpr std::array<Family, 3> families{Family::copy_forward, Family::copy_gene
 }
 
 /* Three words are one call of the helper: the sequence retires the three, in
- * one unit that ends at the epilogue, and the result is the legacy backend's,
+ * one unit that ends at the epilogue, with the same result as gadgets
  * for each family, forward and backward, across the 64-byte blocks, a page
  * boundary and the sizes around them. */
 void a_sequence_is_one_helper_call_and_matches_the_legacy_backend()
@@ -412,8 +411,7 @@ void a_prologue_without_its_sequence_is_a_unit_of_its_own()
 			require(v2::mops_sequence_length(words) == 1);
 			require(v2::unit_length(words) == 1);
 			const auto result =
-				compare_case(words, operation(family, data_base + 0x1100, data_base + 0x100, 0x40),
-				     [](Machine &) {}, data_pages, 0, 1);
+				compare_prefix(words, operation(family, data_base + 0x1100, data_base + 0x100, 0x40), 1);
 			require(result.v2.event == Event::continued && result.v2.executed == 1);
 			require(result.v2.cpu.pc == code_base + 4);
 		}
@@ -460,14 +458,14 @@ void a_unit_with_a_store_and_a_sequence_is_tracked_while_a_reservation_is_held()
 	cpu.registers[6] = data_base + 0x20;
 	arm64::CpuState holder{};
 	require(arm64::begin_jit_reservation(holder));
-	const auto tracked = compare_case(words, cpu, [](Machine &) {}, data_pages, 0, 1);
+	const auto tracked = compare_prefix(words, cpu, 5);
 	arm64::end_jit_reservation(holder);
 	require(tracked.v2.event == Event::continued && tracked.v2.executed == 5);
 	require(tracked.v2.v2_counts.units == 2 &&
 		tracked.v2.v2_counts.tracked_units == 1);
 	require(tracked.v2.v2_counts.mops_resumed == 0 &&
 		tracked.v2.v2_counts.terminals == 1);
-	const auto direct = compare_case(words, cpu, [](Machine &) {}, data_pages, 0, 1);
+	const auto direct = compare_prefix(words, cpu, 5);
 	require(direct.v2.v2_counts.tracked_units == 0 && direct.v2.v2_counts.dispatches == 1);
 	require(direct.v2.data == tracked.v2.data);
 }
@@ -478,8 +476,7 @@ void a_unit_with_a_store_and_a_sequence_is_tracked_while_a_reservation_is_held()
 					      std::uint64_t source, std::uint64_t count)
 {
 	const std::vector<std::uint32_t> words{stage_word(family, 0), svc};
-	const auto result = compare_case(words, operation(family, destination, source, count),
-				 [](Machine &) {}, data_pages, 0, 1);
+	const auto result = compare_prefix(words, operation(family, destination, source, count), 1);
 	require(result.v2.event == Event::continued && result.v2.executed == 1);
 	auto cpu = result.v2.cpu;
 	cpu.pc = code_base;
@@ -490,11 +487,11 @@ constexpr std::uint64_t lone_destination = data_base + 0x1100;
 constexpr std::uint64_t lone_source = data_base + 0x100;
 constexpr std::uint64_t lone_count = 0x40;
 
-/* An epilogue the helper runs alone is no direct store of its unit, as in the
- * legacy backend: the helper invalidates the reservation granules it writes,
+/* The helper publishes stores for a standalone epilogue and invalidates
+ * the reservation granules it writes,
  * so a unit with such an epilogue needs no tracked variant while a reservation
  * is held. The epilogue has the state a prologue left it, so it does transfer:
- * it ends in the event the legacy backend's does and the bytes are in memory. */
+ * the event and copied bytes are checked against the gadget result. */
 void a_lone_epilogue_is_no_direct_store_of_its_unit()
 {
 	for (const auto family : families) {
@@ -509,7 +506,7 @@ void a_lone_epilogue_is_no_direct_store_of_its_unit()
 		const auto cpu = after_prologue(family, lone_destination, lone_source, lone_count);
 		arm64::CpuState holder{};
 		require(arm64::begin_jit_reservation(holder));
-		const auto held = compare_case(words, cpu, [](Machine &) {}, data_pages, 0, 1);
+		const auto held = compare_prefix(words, cpu, 2);
 		arm64::end_jit_reservation(holder);
 		require(held.v2.event == Event::continued && held.v2.executed == 2);
 		require_v2_ran(held.v2, 2);
@@ -695,7 +692,7 @@ void tagged_addresses_match_the_gadget_reference()
  * the stages, the families and the register fields that make a word reserved
  * (the destination, count or source naming one another or SP, the SETG forms
  * and the unallocated sizes), is lowered exactly when the shared decoder calls
- * it valid, and the legacy backend translates those. */
+ * it valid. */
 void mops_lowering_agrees_with_the_shared_decoder()
 {
 	std::size_t lowered = 0;

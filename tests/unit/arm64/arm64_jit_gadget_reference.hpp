@@ -4,6 +4,8 @@
 #include "arm64_jit_v2_rows.hpp"
 #include "cpu/engine_factory.hpp"
 
+#include <optional>
+
 namespace v2_rows {
 
 /* The gadget engine's run of `cpu` to its first exit. `memory` is the one this
@@ -109,13 +111,13 @@ struct GadgetComparedRuns final {
 	return runs;
 }
 
-/* Compare a full run with the interpreter. If a focused row stops at a
- * dispatch boundary, step the reference through precisely that prefix. */
+/* A caller testing a dispatch prefix supplies its expected retirement. */
 template <typename Prepare>
 [[nodiscard]] Both compare_case(const std::vector<std::uint32_t> &words,
     arm64::CpuState initial, Prepare prepare, std::size_t pages = data_pages,
     std::size_t arena = 0, std::size_t blocks = 64, bool writable = true,
-    JitExecutorDiagnosticsOptions diagnostics = {})
+    JitExecutorDiagnosticsOptions diagnostics = {},
+    std::optional<std::size_t> prefix_retired = std::nullopt)
 {
     Machine candidate{next_generation++, words, pages, writable};
     prepare(candidate);
@@ -128,16 +130,17 @@ template <typename Prepare>
     auto gadgets = uml::cpu::make_cpu_engine(uml::cpu::EngineKind::gadgets);
     StaticGuestMemory memory;
     auto expected = Result{};
-    if (actual.event != Event::continued) {
+    if (!prefix_retired) {
         expected = gadget_result(*gadgets, memory, reference, initial);
     } else {
-        for (std::size_t i = 0; i < actual.executed; ++i) {
+        for (std::size_t i = 0; i < *prefix_retired; ++i) {
             const auto step = run_gadget_reference(
                 *gadgets, memory, reference, initial, true);
             require(step.reason == uml::cpu::ExitReason::single_step);
-            expected.executed += step.retired_instructions;
+            require(step.retired_instructions == 1);
         }
         expected.event = Event::continued;
+        expected.executed = *prefix_retired;
         expected.cpu = initial;
         expected.data = reference.data();
         expected.code = reference.code();
@@ -150,6 +153,14 @@ template <typename Prepare>
     const std::vector<std::uint32_t> &words, arm64::CpuState initial)
 {
     return compare_case(words, initial, [](Machine &) {});
+}
+
+[[nodiscard]] inline Both compare_prefix(
+    const std::vector<std::uint32_t> &words, arm64::CpuState initial,
+    std::size_t retired)
+{
+    return compare_case(words, initial, [](Machine &) {}, data_pages, 0, 1,
+                        true, {}, retired);
 }
 
 [[nodiscard]] inline GadgetComparedRuns compare_twice(

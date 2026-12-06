@@ -2,7 +2,7 @@
 /*
  * The v2 backend's system words: barriers, ISB, the thread register, FPCR,
  * FPSR, the constant registers, DC ZVA, SVC, BRK and IC IVAU. The same guest
- * programs run by an executor with the v2 backend and by one with the legacy backend must leave
+ * programs run by v2 and by the gadget engine must leave
  * the same registers, memory, event, retired count and fault report, cold and
  * again from the cache; each row also states that v2 lowered and ran the
  * words.
@@ -246,10 +246,8 @@ void a_write_of_fpcr_or_fpsr_keeps_the_writable_fields()
 }
 
 /* An MSR FPCR that enables an exception trap makes the next floating-point
- * word trap, as it does on the legacy backend: the unit ends after the write,
- * and the dispatcher's check sees the enable and gives the word, and the
- * rest of the run, to the legacy backend. Without an enable the word runs on
- * in a unit of its own. */
+ * word trap. The unit ends after the write and the dispatcher executes the
+ * next instruction in the isolated FP path when the enable is set. */
 void an_msr_fpcr_that_enables_a_trap_makes_the_next_fp_word_trap()
 {
 	struct Case final {
@@ -788,8 +786,7 @@ void ic_ivau_ends_a_unit_and_leaves_as_the_legacy_backend_does()
  * the PC after it. */
 void an_ic_ivau_alone_is_a_unit_of_one()
 {
-	const auto result = compare_case({ic_ivau(1)}, initial_state(), [](Machine &) {},
-				 data_pages, 0, 1);
+	const auto result = compare_prefix({ic_ivau(1)}, initial_state(), 1);
 	require(result.v2.event == Event::continued && result.v2.executed == 1);
 	require(result.v2.cpu.pc == code_base + 4);
 	require_v2_ran(result.v2, 1);
@@ -863,7 +860,7 @@ void ic_ivau_untags_its_address_where_the_guest_ignores_the_top_byte()
 
 /* The word publishes the code change of the frame its address names to the
  * address spaces that translated it: the guest's generation hears of a change
- * to the page its own code is on, as it does from the legacy backend. */
+ * to the page its own code is on. */
 void ic_ivau_publishes_the_code_change_of_the_frame_it_names()
 {
 	const std::vector<std::uint32_t> words{add_x0_one, ic_ivau(1), svc};
@@ -877,8 +874,7 @@ void ic_ivau_publishes_the_code_change_of_the_frame_it_names()
 	require(darwin_uml_static_vm_code_changes(machine.generation()) == before + 1);
 }
 
-/* Stores and loads before the word, in its unit: the memory is as the legacy
- * backend leaves it. */
+/* The store and load before IC IVAU agree with the gadget result. */
 void ic_ivau_after_a_store_publishes_the_store_as_the_legacy_backend_does()
 {
 	const std::vector<std::uint32_t> words{
@@ -895,8 +891,8 @@ void ic_ivau_after_a_store_publishes_the_store_as_the_legacy_backend_does()
 	require(result.v2.v2_counts.units == 2);
 }
 
-/* A loop whose every pass runs the word retires and spends budget as the
- * legacy backend does, link and refund of the terminal exit included. */
+/* A loop containing IC IVAU accounts for every iteration, including
+ * linked passes and the terminal exit refund. */
 void a_loop_of_ic_ivau_retires_what_the_legacy_backend_does()
 {
 	const std::vector<std::uint32_t> words{
@@ -916,7 +912,7 @@ void a_loop_of_ic_ivau_retires_what_the_legacy_backend_does()
 }
 
 /* A unit with a store and an IC IVAU is its tracked unit
- * while a reservation is held, and runs the word as the legacy backend does. */
+ * while a reservation is held. */
 void a_unit_with_a_store_and_an_ic_ivau_is_tracked_while_a_reservation_is_held()
 {
 	const std::vector<std::uint32_t> words{
@@ -927,12 +923,12 @@ void a_unit_with_a_store_and_an_ic_ivau_is_tracked_while_a_reservation_is_held()
 	const auto cpu = initial_state();
 	arm64::CpuState holder{};
 	require(arm64::begin_jit_reservation(holder));
-	const auto tracked = compare_case(words, cpu, [](Machine &) {}, data_pages, 0, 1);
+	const auto tracked = compare_prefix(words, cpu, 3);
 	arm64::end_jit_reservation(holder);
 	require(tracked.v2.event == Event::continued && tracked.v2.executed == 3);
 	require(tracked.v2.cpu.pc == code_base + 12);
 	require(tracked.v2.v2_counts.units == 2 && tracked.v2.v2_counts.tracked_units == 1 &&tracked.v2.v2_counts.dispatches == 1);
-	const auto direct = compare_case(words, cpu, [](Machine &) {}, data_pages, 0, 1);
+	const auto direct = compare_prefix(words, cpu, 3);
 	require(direct.v2.v2_counts.tracked_units == 0 && direct.v2.v2_counts.dispatches == 1);
 	require(direct.v2.data == tracked.v2.data);
 }
@@ -987,8 +983,7 @@ constexpr std::array<std::uint32_t, 3> dc_clean_words{0xd50b'7b20U, 0xd50b'7a20U
 						      0xd50b'7e20U};
 
 /* The words are no code in their unit: the unit holds the words around them,
- * and the guest sees what the legacy backend gives it, whatever the register
- * holds: an address the guest maps, one nothing maps, the null page, a tagged
+ * whatever the named register holds: an address the guest maps, one nothing maps, the null page, a tagged
  * address, and the registers of the frame. None faults, and none leaves the
  * note that IC IVAU does. */
 void dc_cvau_cvac_and_civac_are_nops_in_their_unit()
@@ -1121,7 +1116,7 @@ void nzcv_is_read_and_written_through_every_kind_of_register()
 
 /* A flag write then a memory access through the slow path (a page crossing
  * leaves the unit for the helper) and a flag read after it: the flags are the
- * ones that were written, as the legacy backend leaves them. */
+ * ones that were written. */
 void nzcv_survives_a_cold_exit_of_the_unit()
 {
 	const std::vector<std::uint32_t> words{
@@ -1159,21 +1154,14 @@ void a_conditional_branch_reads_the_flags_msr_nzcv_wrote()
 	}
 }
 
-/* The probe of the sweeps below: a word the legacy backend rejects as an
- * illegal instruction ends its block at the word as a word it translates at the
- * end of a block does, and is told from it. */
-/* The lowering decision of the system class is the legacy backend's: v2
- * lowers a word only when the legacy backend translates it, and lowers
- * every word of the classes it takes that the legacy backend translates,
- * over changed and random words on each profile. */
+/* Expected system allocation and guest feature policy for the sweep. */
 [[nodiscard]] bool lowered_system_class(std::uint32_t word)
 {
 	const auto system = word & 0xffff'ffe0U;
 	const auto &host = uml::cpu::host_capabilities();
 	using uml::cpu::ArmFeature;
 	/* The counters, DIT and the interrupt masks: DIT needs the host's
-	 * FEAT_DIT and the self-synchronized count its FEAT_ECV, as the legacy
-	 * backend's translation does. */
+	 * FEAT_DIT and the self-synchronized count needs FEAT_ECV. */
 	const bool counters_dit_and_masks =
 		system == 0xd53b'e000U || system == 0xd53b'e040U ||
 		(system == 0xd53b'e0c0U && host.has(ArmFeature::ecv)) ||
@@ -1188,8 +1176,12 @@ void a_conditional_branch_reads_the_flags_msr_nzcv_wrote()
 		 system == 0xd53b'd0a0U || system == 0xd51b'd0a0U ||
 		 ((word & 0xffff'f0ffU) == 0xd503'407fU && crm >= 2U && crm <= 7U));
 	return counters_dit_and_masks || sme_controls ||
+	       (word == 0xd500'401fU && host.has(ArmFeature::flag_m)) ||
+	       ((word == 0xd500'403fU || word == 0xd500'405fU) &&
+		host.has(ArmFeature::flag_m) && host.has(ArmFeature::flag_m2)) ||
 	       (word & 0xffff'f01fU) == 0xd503'201fU ||  // hint
 	       (word & 0xffd8'f000U) == 0xd500'2000U ||  // extended hint
+	       (word & 0xffff'f0ffU) == 0xd503'305fU ||  // clrex
 	       (word & 0xffff'f0ffU) == 0xd503'309fU ||  // dsb
 	       (word & 0xffff'f0ffU) == 0xd503'30bfU ||  // dmb
 	       (word & 0xffff'f0ffU) == 0xd503'30dfU ||  // isb
@@ -1221,10 +1213,14 @@ void system_lowering_covers_the_supported_classes()
 	std::size_t of_the_class = 0;
 	const auto check = [&](std::uint32_t word) {
 		const bool v2_lowers = v2::lowers(word);
-		if (lowered_system_class(word)) {
-			require(v2_lowers);
-			++of_the_class;
-		}
+		if ((word >> 24) != 0xd5U && (word >> 24) != 0xd4U)
+			return;
+		const bool expected = lowered_system_class(word);
+		if (v2_lowers != expected)
+			std::fprintf(stderr, "system %08x lowers=%d expected=%d\n",
+				word, v2_lowers, expected);
+		require(v2_lowers == expected);
+		of_the_class += expected;
 		lowered += v2_lowers;
 	};
 	std::vector<std::uint32_t> base{every_system_word().begin(),
@@ -1238,13 +1234,14 @@ void system_lowering_covers_the_supported_classes()
 	      /* SME control and guest thread state. */
 	      0xd53b'4240U, 0xd51b'4240U, 0xd53b'd0a0U, 0xd51b'd0a0U,
 	      0xd503'407fU, 0xd503'437fU, 0xd503'457fU, 0xd503'477fU,
-	      0xd503'487fU,
+	      0xd503'487fU, 0xd503'4b7fU,
 	      /* SVC, BRK and their neighbours in the exception class. */
 	      0xd400'0001U, 0xd420'0000U, 0xd400'0002U, 0xd400'0003U, 0xd440'0000U,
 	      0xd4a0'0001U})
 		base.push_back(word);
 	for (const auto &profile : capability_profiles()) {
 		const uml::cpu::HostCapabilitiesScope scope{profile};
+		check(0xd503'4b7fU); // Reserved SVCR immediate (CRm=11).
 		for (std::size_t round = 0; round < 40; ++round) {
 			for (const auto word : base) {
 				auto changed = word;
@@ -1254,29 +1251,17 @@ void system_lowering_covers_the_supported_classes()
 				check(changed);
 			}
 		}
-		/* Every word within two bits of IC IVAU and of MRS and MSR of NZCV,
-		 * the neighbours that name another operation or none: v2 lowers
-		 * the words of the classes it names and no other of the system
-		 * space, and of the exception class SVC and BRK alone. */
-		const auto neighbour = [&](std::uint32_t word) {
-			check(word);
-			if ((word >> 24) != 0xd5U && (word >> 24) != 0xd4U)
-				return;
-			if (v2::lowers(word) != lowered_system_class(word))
-				std::fprintf(stderr, "a neighbour differs at %08x\n", word);
-			require(v2::lowers(word) == lowered_system_class(word));
-		};
-		/* SVC and BRK and the exceptions the legacy backend rejects (HVC, SMC, HLT)
-		 * among the seeds. */
+		/* Check every one- and two-bit neighbour of the directed allocated
+		 * and reserved system and exception encodings. */
 		for (const auto near : {ic_ivau(0), ic_ivau(31), mrs_nzcv(0), msr_nzcv(31),
 					0xd53b'e040U, 0xd53b'42a0U, 0xd503'42dfU, 0xd503'415fU,
 					0xd50b'7b20U, 0xd50b'7a3fU, 0xd50b'7e21U, 0xd400'0001U,
 					0xd420'0000U, 0xd400'0002U, 0xd400'0003U, 0xd440'0000U}) {
-			neighbour(near);
+			check(near);
 			for (unsigned first = 0; first < 32; ++first) {
-				neighbour(near ^ (1U << first));
+				check(near ^ (1U << first));
 				for (unsigned second = first + 1; second < 32; ++second)
-					neighbour(near ^ (1U << first) ^ (1U << second));
+					check(near ^ (1U << first) ^ (1U << second));
 			}
 		}
 		for (std::size_t count = 0; count < 20'000; ++count)
