@@ -340,6 +340,26 @@ void a_loop_of_linked_units_returns_after_four_thousand_ninety_six()
 		const auto total = retired[0] + 3 * 4096;
 		require(cpu.registers[0] == total - total / words.size());
 	}
+
+	const std::vector<std::uint32_t> words{
+		0xb100'0400U, // adds x0, x0, #1
+		branch_to(at(4), at(0)),
+	};
+	Machine machine{next_generation++, words};
+	auto executor = make_executor();
+	StaticGuestMemory memory;
+	auto cpu = from_start();
+	std::size_t executed = 0;
+	require(executor.begin_execution(machine.generation(), cpu.pc));
+	require(executor.run_block(cpu, memory, machine.generation(), executed) ==
+		Event::continued && executed == 2);
+	cpu.registers[0] = static_cast<std::uint64_t>(-2048);
+	executed = 0;
+	require(executor.run_block(cpu, memory, machine.generation(), executed) ==
+		Event::continued && executed == 4096);
+	require(cpu.registers[0] == 0 && cpu.pc == code_base);
+	require(cpu.nzcv == 0x6000'0000U);
+	executor.end_execution();
 }
 
 /* A table of one link takes the first link and refuses the second: that
