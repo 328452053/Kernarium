@@ -5,6 +5,7 @@
  * and in the arena. The executor with the legacy backend, a diagnostics
  * switch, is the same program run beside it: it compiles nothing with v2.
  */
+#include "arm64_jit_gadget_reference.hpp"
 #include "jit_exclusive_run_support.hpp"
 #include "jit_test_support.hpp"
 #include "runtime_test_route.hpp"
@@ -565,6 +566,7 @@ using Pairs = std::vector<std::pair<unsigned, std::uint64_t>>;
 struct Trace final {
 	std::uint64_t base{};
 	std::vector<Run> runs;
+	std::vector<uml::cpu::FaultInfo> faults;
 	std::vector<arm64::CpuState> states;
 	std::vector<std::uint64_t> data;
 	arm64::JitCacheValidationDiagnostics counts{};
@@ -585,6 +587,11 @@ struct Trace final {
 		const auto event = executor.run_block(
 			cpu, memory, world.generation(), executed);
 		trace.runs.push_back({event, executed});
+		trace.faults.push_back(event == Event::memory_fault ? uml::cpu::FaultInfo{
+			.address = executor.fault_address(),
+			.access = uml::memory::guest_access(executor.fault_access()),
+			.alignment = executor.fault_alignment(),
+		} : uml::cpu::FaultInfo{});
 		auto state = cpu;
 		state.access_fp_state();
 		trace.states.push_back(state);
@@ -729,36 +736,75 @@ void a_stepped_indirect_branch_leaves_no_miss_and_trains_nothing()
 	require(chained.v2_indirect_misses == 1);
 }
 
-/* The rows below run the memory words the same way: a first access to a page
- * takes the refill that the unit's one site names, a page crossing and a
- * fault leave through the terminal as a unit's do, and the data is the
- * legacy backend's after each. */
-void a_stepped_access_has_the_legacy_backends_data_and_faults()
+[[nodiscard]] Trace stepped_against_gadgets(
+	const std::vector<std::uint32_t> &words, const Initial &initial,
+	std::size_t steps)
+{
+	World world{v2_rows::next_generation++, 0xb0'0000U, words};
+	auto cpu = initial(world.base());
+	const auto empty_monitor = cpu;
+	const auto actual = step_program(JitBackend::v2, world, cpu, steps);
+
+	world.reset_data();
+	cpu.pc = world.base();
+	auto gadgets = uml::cpu::make_cpu_engine(uml::cpu::EngineKind::gadgets);
+	StaticGuestMemory memory;
+	for (std::size_t index = 0; index < steps; ++index) {
+		const auto expected =
+			v2_rows::run_gadget_reference(*gadgets, memory, world, cpu, true);
+		const auto &state = actual.states[index];
+		require(actual.runs[index].event == v2_rows::reference_event(expected.reason));
+		require(actual.runs[index].executed == expected.retired_instructions);
+		require(state.pc == cpu.pc && state.sp == cpu.sp && state.nzcv == cpu.nzcv);
+		require(state.registers == cpu.registers);
+		require(state.exclusive_address == empty_monitor.exclusive_address &&
+			state.exclusive_size == empty_monitor.exclusive_size &&
+			state.exclusive_key == empty_monitor.exclusive_key &&
+			state.exclusive_value == empty_monitor.exclusive_value &&
+			state.exclusive_value2 == empty_monitor.exclusive_value2 &&
+			state.exclusive_version == empty_monitor.exclusive_version,
+			"an ordinary stepped access changed the exclusive monitor");
+		require(state.fpcr == cpu.fpcr && state.fpsr == cpu.fpsr);
+		require(std::memcmp(&state.vectors, &cpu.vectors, sizeof(cpu.vectors)) == 0);
+		if (expected.reason == uml::cpu::ExitReason::memory_fault) {
+			const auto &fault = actual.faults[index];
+			require(fault.address == expected.fault.address &&
+				fault.access == expected.fault.access &&
+				fault.alignment == expected.fault.alignment);
+		}
+	}
+	require(actual.data == world.data());
+	return actual;
+}
+
+/* A stepped refill resumes at its site. A crossing or a fault uses the
+ * terminal path. The gadget engine supplies the state of each step. */
+void stepped_accesses_match_gadget_data_and_faults()
 {
 	using namespace a64;
 	const std::uint32_t str_x0_x1_8 = 0xf900'0420U;
 	const std::uint32_t ldp_x2_x3_x1 = 0xa940'0c22U;
 	const std::uint32_t stp_x2_x3_x1_16 = 0xa901'0c22U;
 	/* A load that misses the TLB resumes at the stub. */
-	auto trace = stepped_like_the_legacy_backend(
+	auto trace = stepped_against_gadgets(
 		{load_x(0, 1), load_x(4, 1)}, start({}, {{1, page_bytes + 64}}), 2);
 	require(trace.states[0].registers[0] == data_value(64));
 	require(trace.counts.v2_single_units == 2);
 	require(trace.counts.v2_refills >= 1 && trace.counts.v2_terminals == 0);
 	/* Stores and pairs. */
-	trace = stepped_like_the_legacy_backend(
+	trace = stepped_against_gadgets(
 		{str_x0_x1_8, ldp_x2_x3_x1, stp_x2_x3_x1_16},
 		start({{0, 0xfeed'beefU}}, {{1, page_bytes + 128}}), 3);
 	require(trace.counts.v2_single_units == 3);
 	/* A page crossing leaves through the terminal, and the helper finishes
 	 * the access. */
-	trace = stepped_like_the_legacy_backend(
+	trace = stepped_against_gadgets(
 		{load_x(0, 1)}, start({}, {{1, 2 * page_bytes - 4}}), 1);
 	require(trace.counts.v2_terminals == 1 &&
 		trace.states[0].registers[0] != 0);
 	/* A fault is the guest's: the same event, nothing retired, the PC at the
 	 * word. */
-	trace = stepped_like_the_legacy_backend(
+	trace = stepped_against_gadgets(
 		{load_x(0, 1)}, start({}, {{1, 64 * page_bytes}}), 1);
 	require(trace.runs[0].event == Event::memory_fault &&
 		trace.runs[0].executed == 0);
@@ -1241,7 +1287,7 @@ int main()
 	a_stepped_branch_goes_where_the_legacy_backend_goes();
 	a_stepped_indirect_branch_leaves_no_miss_and_trains_nothing();
 	stepped_scalar_and_pair_accesses_have_fixed_results();
-	a_stepped_access_has_the_legacy_backends_data_and_faults();
+	stepped_accesses_match_gadget_data_and_faults();
 	a_stepped_exclusive_pair_runs_through_the_dispatcher();
 	a_stepped_floating_point_word_has_the_legacy_backends_state();
 	a_stepped_store_is_tracked_while_a_reservation_is_held();

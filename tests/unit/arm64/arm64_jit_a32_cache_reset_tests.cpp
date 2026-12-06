@@ -124,6 +124,7 @@ struct Result final {
   ::uml::memory::Access fault_access{};
   std::vector<std::byte> data;
   std::uint64_t arena_resets{};
+  unsigned multiword_dispatches_after_reset{};
 };
 
 [[nodiscard]] Result run_chain(Region &region, bool thumb, bool single_step,
@@ -150,12 +151,14 @@ struct Result final {
     std::size_t executed = 0;
     result.event = executor.run_a32_block(cpu, memory, region.generation(), executed);
     result.retired += executed;
+    result.arena_resets = executor.cache_validation_diagnostics().arena_resets;
+    if (result.arena_resets != 0 && executed > 1)
+      ++result.multiword_dispatches_after_reset;
   }
   result.cpu = cpu;
   result.fault_address = executor.fault_address();
   result.fault_alignment = executor.fault_alignment();
   result.fault_access = executor.fault_access();
-  result.arena_resets = executor.cache_validation_diagnostics().arena_resets;
   executor.end_execution();
   result.data = region.get(data_page * page, 3U * page);
   return result;
@@ -169,8 +172,7 @@ struct Result final {
 
 /* The chain runs natively with a small arena that it fills, and
  * single-stepped, from the same memory.
- * Mutant: the clear of the cache aborts, which only a row that fills the arena
- * reaches. */
+ * The small arena must resume multi-instruction dispatches after recycling. */
 void cache_clear_moves_the_tails(unsigned long generation) {
   unsigned long id = generation;
   for (const bool thumb : {false, true}) {
@@ -192,6 +194,8 @@ void cache_clear_moves_the_tails(unsigned long generation) {
     const auto v2 = run_chain(region, thumb, false, 4096U, JitBackend::v2);
     if (v2.arena_resets == 0)
       fail(thumb, "the v2 executor did not report an AArch32 arena reset");
+    if (v2.multiword_dispatches_after_reset < blocks / 2U)
+      fail(thumb, "the v2 arena did not resume multi-instruction AArch32 dispatches after reset");
     const auto fault_pc = static_cast<std::uint32_t>(base + (blocks - 1U) * stride);
     const auto tagged_fault_pc = thumb ? key::t32_key(fault_pc) : key::a32_key(fault_pc);
     auto expected = memory;
