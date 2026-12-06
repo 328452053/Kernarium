@@ -20,7 +20,8 @@ come at that call's return address.
 On the JIT, the log also records each change of an address space's
 ordering: an unshared probe must run only unordered code, a shared one must
 run ordered code and, once its sharing ends, unordered code again, and no
-dispatch the kernel marked shared may run unordered code.
+dispatch the kernel marked shared may run unordered code. With tiering a
+space may start sharing or exit before its first JIT dispatch.
 """
 
 from __future__ import annotations
@@ -116,32 +117,35 @@ def check_ending(expect: Expect, changed: list[Entry], share: int,
 
 
 def check_mode(expect: Expect, hits: list[Entry], engine: str, share: int,
-               unshare: int) -> str | None:
+               unshare: int, *, tiered: bool) -> str | None:
     """One mode's verdict, or None when it passes."""
     marks = changes(hits, MARK)
-    marked = [generation for generation, history in marks.items()
-              if any(entry.state == 1 for entry in history)]
+    marked = {generation for generation, history in marks.items()
+              if any(entry.state == 1 for entry in history)}
     if len(marked) != expect.shared:
         return (f"{len(marked)} shared address space(s) in the probe, "
                 f"expected {expect.shared}")
     if expect.shared == 1:
-        problem = check_ending(expect, marks[marked[0]], share, unshare,
+        problem = check_ending(expect, marks[next(iter(marked))], share, unshare,
                                "was marked shared")
         if problem is not None:
             return problem
     if engine != "jit":
         return None
     orders = changes(hits, ORDERING)
-    if not orders:
+    if not tiered and not orders:
         return "the JIT logged no dispatch in the probe"
-    ordered = [generation for generation, history in orders.items()
-               if any(entry.state == 1 for entry in history)]
-    if sorted(ordered) != sorted(marked):
+    ordered = {generation for generation, history in orders.items()
+               if any(entry.state == 1 for entry in history)}
+    if not ordered <= marked or (not tiered and ordered != marked):
         return (f"address spaces {sorted(ordered)} ran ordered code, but "
                 f"{sorted(marked)} were marked shared")
-    if expect.shared == 1:
-        return check_ending(expect, orders[marked[0]], share, unshare,
-                            "ran ordered code")
+    if expect.shared == 1 and ordered:
+        # Promotion can occur after the share call. Once the space runs
+        # ordered JIT code, its return to unordered code still matters.
+        ordering_expect = expect._replace(exact_share=False) if tiered else expect
+        return check_ending(ordering_expect, orders[next(iter(ordered))],
+                            share, unshare, "ran ordered code")
     return None
 
 
@@ -149,6 +153,7 @@ def main() -> int:
     arguments = parse_arguments(
         __doc__, compiler_help="clang driver with an x86-64 Linux target and ld.lld")
 
+    tiered = arguments.engine == "jit" and int(os.environ.get("UML_TEST_JIT_TIER") or "0") > 0
     payloads = build_probes(arguments.compiler, PROBE, PROBES)
     failures = 0
     with tempfile.TemporaryDirectory(prefix="uml-mm-shared-") as directory:
@@ -178,7 +183,8 @@ def main() -> int:
                                               for index in range(2, 6))
                 hits = [entry for entry in logged(log)[before:]
                         if start <= entry.rip < end]
-                problem = check_mode(expect, hits, arguments.engine, share, unshare)
+                problem = check_mode(expect, hits, arguments.engine, share, unshare,
+                                     tiered=tiered)
                 failures += problem is not None
                 ending = ", ended again" if expect.ends else ""
                 for event, by_generation in ((MARK, changes(hits, MARK)),

@@ -202,6 +202,54 @@ def check_runner(failures: Failures, name: str, script: pathlib.Path,
     failures.check(calls == expected, f"{name}: compiler commands {calls}, expected {expected}")
 
 
+
+def check_mm_shared(failures: Failures, runners: pathlib.Path) -> None:
+    sys.path.insert(0, str(runners.resolve()))
+    from run_guest_x86_64_mm_shared import Entry, Expect, MARK, ORDERING, check_mode
+
+    share, unshare = 0x100, 0x200
+    parent = Entry(MARK, 1, 1, share)
+    child = Entry(MARK, 2, 1, share)
+    parent_ordered = Entry(ORDERING, 1, 1, share)
+    child_ordered = Entry(ORDERING, 2, 1, share)
+    late_ordered = Entry(ORDERING, 1, 1, 0x180)
+    end = Entry(MARK, 1, 0, unshare)
+    end_order = Entry(ORDERING, 1, 0, unshare)
+    exact = Expect(1, ends=True, exact_share=True, exact_unshare=True)
+    cases = (
+        ("untiered requires a dispatch", Expect(0), [], False,
+         "the JIT logged no dispatch"),
+        ("tiered can stay in gadgets", Expect(1), [parent], True, None),
+        ("untiered requires the child dispatch", Expect(2),
+         [parent, child, parent_ordered], False, "were marked shared"),
+        ("tiered permits a gadget-only child", Expect(2),
+         [parent, child, parent_ordered], True, None),
+        ("untiered orders both shared spaces", Expect(2),
+         [parent, child, parent_ordered, child_ordered], False, None),
+        ("tiered cannot order an unmarked space", Expect(1),
+         [parent, parent_ordered, child_ordered], True, "were marked shared"),
+        ("tiered still requires the kernel mark", Expect(2),
+         [parent, parent_ordered], True, "expected 2"),
+        ("untiered requires the exact ordering start", exact,
+         [parent, end, late_ordered, end_order], False, "share call's return"),
+        ("tiered can first order after the share call", exact,
+         [parent, end, late_ordered, end_order], True, None),
+        ("tiered still checks the end of ordering", exact,
+         [parent, end, late_ordered], True, "until the probe ended"),
+        ("untiered checks both ordering transitions", exact,
+         [parent, end, parent_ordered, end_order], False, None),
+    )
+    for name, expect, entries, tiered, expected in cases:
+        problem = check_mode(expect, entries, "jit", share, unshare,
+                             tiered=tiered)
+        if expected is None:
+            matches = problem is None
+        else:
+            matches = problem is not None and expected in problem
+        failures.check(matches, f"mm_shared {name}: {problem!r}, expected {expected!r}")
+    print(f"checked mm_shared tier policy ({len(cases)} cases)")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--runners", type=pathlib.Path, required=True,
@@ -209,6 +257,7 @@ def main() -> int:
     arguments = parser.parse_args()
 
     failures = Failures()
+    check_mm_shared(failures, arguments.runners)
     environment = {**os.environ, "COLUMNS": "100"}
     for name, (_, positivity, probes) in RUNNERS.items():
         script = arguments.runners / f"run_guest_x86_64_{name}.py"

@@ -170,7 +170,8 @@ x86_64-userspace kernel slice (no registered CTests). Run its runners directly
 such as the [x86-64 LTP rootfs](../tools/rootfs/ltp-x86_64/README.md). Pass
 `--engine jit` and `UML_TEST_JIT_TIER=N` for the
 [tiered engine](../darwin/cpu/x86_64/jit/README.md#tiered-execution) when
-changes reach either engine. The
+changes reach either engine. Full JIT dispatch coverage requires untiered
+execution, since a tiered address space can exit before promotion. The
 [Deckarium image producer](../tools/rootfs/steam-x86_64/README.md) owns the
 gaming image and its release. The `rootfs-steam-x86-64-*` tooling tests cover
 the release and the embedded-image check without booting a guest.
