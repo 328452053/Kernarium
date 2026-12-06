@@ -4523,5 +4523,71 @@ class RawStillTests(unittest.TestCase):
             self.still(RawStillGuest(plan, self.NEW, dng_bytes(), raw_in={"3", "4"}))
 
 
+class LauncherLogTests(unittest.TestCase):
+    """The launcher's own log, read after the checks: the AOT line is printed as written, an illegal instruction fails the run,
+    and the logs outlive the run's temporary directory when the run has an output directory."""
+
+    ENTERED = "Darwin AOT: entered release 20261205-los24-r35 (blob 464138240 bytes, 94 libraries)"
+    CLEAN = f"launcher starting\n{ENTERED}\nbooted\n"
+    ILLEGAL = "init: Service 'zygote' (pid 612) killed by signal 4 (SIGILL)\n"
+
+    def setUp(self) -> None:
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.private = Path(self.directory.name) / "private"
+        self.private.mkdir()
+
+    def write(self, text: str, restart: str | None = None) -> None:
+        (self.private / "emulator.log").write_text(text)
+        if restart is not None:
+            (self.private / "restart").mkdir()
+            (self.private / "restart" / "emulator.log").write_text(restart)
+
+    def check(self) -> str:
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            runner.check_launcher_logs(self.private)
+        return output.getvalue()
+
+    def test_the_aot_line_and_the_illegal_instruction_lines_are_read(self) -> None:
+        aot, illegal = runner.read_launcher_log(self.CLEAN + "Darwin AOT: not entered (no artifact)\n" + self.ILLEGAL
+                                                + "kernel: Illegal instruction at 0x1234\n")
+        self.assertEqual(aot, [self.ENTERED, "Darwin AOT: not entered (no artifact)"])
+        self.assertEqual(len(illegal), 2)
+        self.assertEqual(runner.read_launcher_log(self.CLEAN), ([self.ENTERED], []))
+
+    def test_a_clean_log_prints_its_aot_line_and_passes(self) -> None:
+        self.write(self.CLEAN)
+        self.assertEqual(self.check(), f"emulator.log: {self.ENTERED}\nemulator.log: 0 illegal instruction line(s)\n")
+
+    def test_an_illegal_instruction_in_the_first_or_the_restarted_boot_fails_the_run(self) -> None:
+        for first, second in ((self.CLEAN + self.ILLEGAL, None), (self.CLEAN, self.CLEAN + self.ILLEGAL)):
+            with self.subTest(restart=second is not None):
+                self.write(first, second)
+                with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(
+                        runner.Failure, r"illegal instruction lines in the launcher log: emulator(-restart)?\.log: "):
+                    runner.check_launcher_logs(self.private)
+
+    def test_a_restart_has_its_own_log_and_a_log_without_aot_line_passes(self) -> None:
+        self.write("booted\n", "booted again\n")
+        self.assertEqual([name for name, _ in runner.launcher_logs(self.private)], ["emulator.log", "emulator-restart.log"])
+        self.assertEqual(self.check(), "emulator.log: 0 illegal instruction line(s)\n"
+                         "emulator-restart.log: 0 illegal instruction line(s)\n")
+
+    def test_the_logs_are_kept_only_with_an_output_directory(self) -> None:
+        self.write(self.CLEAN, "second\n")
+        runner.keep_launcher_logs(self.private, None)
+        output = Path(self.directory.name) / "out" / "camera"
+        runner.keep_launcher_logs(self.private, output)
+        self.assertEqual(sorted(path.name for path in output.iterdir()), ["emulator-restart.log", "emulator.log"])
+        self.assertEqual((output / "emulator.log").read_text(), self.CLEAN)
+        self.assertEqual((output / "emulator-restart.log").read_text(), "second\n")
+        # A run that failed before its guest had a log keeps nothing and makes no directory.
+        empty = Path(self.directory.name) / "none"
+        empty.mkdir()
+        runner.keep_launcher_logs(empty, Path(self.directory.name) / "unused")
+        self.assertFalse((Path(self.directory.name) / "unused").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

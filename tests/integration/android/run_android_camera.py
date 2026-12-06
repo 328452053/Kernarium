@@ -72,6 +72,11 @@ The runner checks, in this order:
   one that line is absent;
 - none: no camera feature and no camera at all.
 
+Every run reads the launcher's own log (each boot of a restart) once the checks have passed: a line that reports an illegal
+instruction fails the run, and the line ``Darwin AOT: entered release ...`` (or the one that says it was not entered) is
+printed as the launcher wrote it. With ``--output-dir`` the launcher logs are kept beside the session log (emulator.log, and
+emulator-restart.log after a restart); without it they go with the run's temporary directory.
+
 Every wait has a deadline. The guest's launcher is stopped through its own process on any exit, and the
 guest is reached through the shared adb server, always named with ``-s``.
 
@@ -3473,8 +3478,8 @@ def build_parser() -> argparse.ArgumentParser:
                         "the host's application does, so that it has the side-key device (the camera lens cover "
                         "switch); a blocked session always does, a live one by this option")
     parser.add_argument("--output-dir", type=pathlib.Path,
-                        help="where the captured session log (and its pid file) is kept; without it the log is in the "
-                        "run's temporary directory and goes with it")
+                        help="where the captured session log (and its pid file) and the launcher's log are kept; without it "
+                        "they are in the run's temporary directory and go with it")
     parser.add_argument("--vnc-port", type=int, default=slot_ports.slot_port(VNC_OFFSET, DEFAULT_VNC_PORT),
                         help="loopback port of the guest's VNC display with --hardware-input (default: the guest "
                         f"slot's second port when GUEST_SLOT_PORT_BASE is set, else {DEFAULT_VNC_PORT})")
@@ -3552,6 +3557,44 @@ def print_application_events(guest: Guest, stream) -> None:
         print(f"(no application events: {problem})", file=stream)
 
 
+ILLEGAL_INSTRUCTION = re.compile(r"SIGILL|illegal instruction", re.IGNORECASE)
+AOT_LINE = re.compile(r"^Darwin AOT: (?:entered|not entered).*$", re.MULTILINE)
+
+
+def launcher_logs(private: pathlib.Path) -> list[tuple[str, pathlib.Path]]:
+    """The launcher logs of a run that exist: the first boot's, and a restart's second boot."""
+    candidates = (("emulator.log", private / "emulator.log"), ("emulator-restart.log", private / "restart" / "emulator.log"))
+    return [(name, path) for name, path in candidates if path.is_file()]
+
+
+def read_launcher_log(text: str) -> tuple[list[str], list[str]]:
+    """The AOT lines a launcher log holds, and its lines that report an illegal instruction."""
+    return AOT_LINE.findall(text), [line.strip() for line in text.splitlines() if ILLEGAL_INSTRUCTION.search(line)]
+
+
+def check_launcher_logs(private: pathlib.Path) -> None:
+    """Prints each launcher log's AOT line as the launcher wrote it and fails on an illegal instruction in any of them."""
+    problems = []
+    for name, path in launcher_logs(private):
+        aot, illegal = read_launcher_log(path.read_text(errors="replace"))
+        for line in aot:
+            print(f"{name}: {line}")
+        print(f"{name}: {len(illegal)} illegal instruction line(s)")
+        if illegal:
+            problems.append(f"{name}: {illegal[:3]}")
+    if problems:
+        raise Failure("illegal instruction lines in the launcher log: " + "; ".join(problems))
+
+
+def keep_launcher_logs(private: pathlib.Path, output_dir: pathlib.Path | None) -> None:
+    """Copies the launcher logs to the output directory, when the run has one, before the temporary directory goes."""
+    if output_dir is None:
+        return
+    for name, path in launcher_logs(private):
+        output_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, output_dir / name)
+
+
 def main() -> int:
     options = build_parser().parse_args()
     if options.cpus <= 0 or options.boot_timeout <= 0:
@@ -3609,6 +3652,7 @@ def main() -> int:
             check_raw_still(guest, again)
         else:
             run_checks(guest, plan)
+        check_launcher_logs(private)
         print("PASS")
         return 0
     except (Failure, boot_android.LauncherError, subprocess.TimeoutExpired, OSError) as problem:
@@ -3627,6 +3671,7 @@ def main() -> int:
                 guest.capture.stop()
             boot_android.disconnect_adb(adb, guest.serial)
             boot_android.stop_guest(guest.process)
+        keep_launcher_logs(private, options.output_dir)
         shutil.rmtree(private, ignore_errors=True)
 
 

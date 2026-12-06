@@ -162,6 +162,25 @@ if(UML_ANDROID_OOBE_RELEASE AND TARGET uml-darwin-android17)
         RESOURCE_GROUPS cpus:4)
 endif()
 
+# Read the spoken descriptions from the accessibility nodes on a proof image.
+set(UML_ANDROID_LOCALE_SPEECH_RELEASE "" CACHE PATH
+    "Unsigned Android proof image for the android-locale-speech test")
+set(UML_ANDROID_LOCALE_SPEECH_PROBE "" CACHE FILEPATH
+    "LocaleSpeechProbe DEX for the android-locale-speech test")
+if(UML_ANDROID_LOCALE_SPEECH_RELEASE AND UML_ANDROID_LOCALE_SPEECH_PROBE AND TARGET uml-darwin-android17)
+    uml_add_integration_test(
+        NAME android-locale-speech
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/run_android_oobe.py
+            --release ${UML_ANDROID_LOCALE_SPEECH_RELEASE}
+            --locale-speech-probe ${UML_ANDROID_LOCALE_SPEECH_PROBE}
+            --emulator $<TARGET_FILE:uml-darwin-android17>
+        LABELS guest;boot;android
+        TIMEOUT 2400
+        PROCESSORS 4
+        RESOURCE_GROUPS cpus:4)
+endif()
+
 # microG's restricted signature spoofing (route p0007): with nothing installed
 # under the two microG names PackageManager reports neither, and test-key
 # decoys with those names report their own signer, never Google's certificate.
@@ -318,6 +337,22 @@ if(UML_ANDROID_VIDEO_SUSPEND_RELEASE AND TARGET uml-darwin-android17)
         TIMEOUT 3600
         PROCESSORS 4
         RESOURCE_GROUPS cpus:4)
+endif()
+
+set(UML_ANDROID_VIDEO_COLOR_PROOF_IMAGE "" CACHE PATH
+    "Unsigned Android proof image that android-video-screenrecord-color boots")
+if(UML_ANDROID_VIDEO_COLOR_PROOF_IMAGE AND TARGET uml-darwin-android17)
+    uml_add_integration_test(
+        NAME android-video-screenrecord-color
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/run_android_video_suspend.py
+            --release ${UML_ANDROID_VIDEO_COLOR_PROOF_IMAGE} --proof-image
+            --emulator $<TARGET_FILE:uml-darwin-android17>
+            --screenrecord-color --cpus 8 --memory 6G
+        LABELS guest;boot;android
+        TIMEOUT 2400
+        PROCESSORS 8
+        RESOURCE_GROUPS cpus:8)
 endif()
 
 # The guest's one Wi-Fi network (the Wi-Fi module's overlay and the boot script

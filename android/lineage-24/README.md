@@ -124,6 +124,12 @@ Andarium toggles TalkBack at the user's request. Neither app requests network
 or Google Play services permissions (enforced by `verify-target-files.py`), and
 TalkBack excludes Google Play services libraries (no image OCR).
 
+Setup Wizard exposes language and region names, including visible qualifiers,
+for speech in their own locale and then in the UI locale, with identical names
+spoken once. The
+[`android-locale-speech` proof test](../../tests/integration/android/locale_speech/)
+reads the descriptions and their locale spans from the accessibility tree.
+
 ### Motion sensors
 
 `overlay/sensors/` provides an AIDL multi-HAL motion sub-HAL exposing an
@@ -533,6 +539,8 @@ Host VideoToolbox codecs attach via Virtio video
 Codec2 hardware AVC/HEVC encoders and AVC/HEVC/VP9 decoders via
 `external/v4l2_codec2` (`p0018`) alongside software `c2.android.*` codecs
 (hardware decoders preferred; AV1 stays software; HDR renders as SDR).
+The V4L2 encoders use the framework's picture-size colour defaults for each
+aspect the client leaves unspecified.
 Unsupported VP9 profiles (12-bit, 4:2:2, 4:4:4) fail on the hardware decoder.
 `overlay/config/media_codecs_c2.xml` owns performance points and limits,
 checked by `verify-target-files.py` (opt-in qualification in

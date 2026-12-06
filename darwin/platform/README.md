@@ -56,7 +56,8 @@ the stream with errors until `reset()`.
 ## Tests
 
 `platform-video-encoder-bitstream` needs no hardware; `platform-video-encoder`,
-`platform-video-encoder-recovery` and `platform-video-encoder-cache` share the
+`platform-video-encoder-packed-rgb-color`, `platform-video-encoder-recovery`
+and `platform-video-encoder-cache` share the
 `video-encoder-hardware` resource lock.
 `Kernarium/KernariumTests/HostVideoEncoderTests.mm` checks the same on iPad.
 
