@@ -48,10 +48,10 @@ std::atomic<bool> reclaim_inhibited{false};
 std::atomic<std::uint32_t> fence_epoch{0};
 std::atomic<unsigned> reclaims_active{0};
 
-/* A creator that finds the table full while it is inhibited waits for the
- * inhibition to end instead of giving up the list, up to this long. */
-constexpr unsigned inhibited_wait_microseconds = 5U * 1000U * 1000U;
-constexpr unsigned inhibited_poll_microseconds = 200;
+/* Bound the polls while a fence inhibits reclaim or creators contend for
+ * the slots being recycled. Time spent held by a fence does not count. */
+constexpr unsigned claim_wait_microseconds = 5U * 1000U * 1000U;
+constexpr unsigned claim_poll_microseconds = 200;
 
 /* A thread whose pthread_join has returned can still be terminating: Darwin
  * wakes the joiner before the thread is gone, so for a moment its port still
@@ -77,22 +77,32 @@ void wait_holdable(unsigned microseconds) noexcept
 	const std::uint64_t deadline = mach_absolute_time() +
 		static_cast<std::uint64_t>(microseconds) * 1000ULL * base.denom /
 			base.numer;
-	while (mach_wait_until(deadline) == KERN_ABORTED) {
+	while (mach_wait_until(deadline) == KERN_ABORTED &&
+	       mach_absolute_time() < deadline) {
 	}
 }
 
+enum class ReclaimResult { inhibited, retry, full };
+
 /* Frees the slots of threads that have ended. It is the only place a recorded
- * port is given back. Returns true if it scanned the slots, or false if a
- * fence inhibited the scan. */
-[[nodiscard]] bool reclaim() noexcept
+ * port is given back. The scan is full when it met only running threads and
+ * creators: nothing was free, ended or being reclaimed by a scan of another
+ * creator. Otherwise a slot was or is about to be free, and the caller may
+ * find it taken by someone else, so it tries again. */
+[[nodiscard]] ReclaimResult reclaim() noexcept
 {
 	reclaims_active.fetch_add(1, std::memory_order_seq_cst);
 	if (reclaim_inhibited.load(std::memory_order_seq_cst)) {
 		reclaims_active.fetch_sub(1, std::memory_order_seq_cst);
-		return false;
+		return ReclaimResult::inhibited;
 	}
+	bool progress = false;
 	for (Slot &slot : slots) {
 		std::uint64_t seen = slot.word.load(std::memory_order_acquire);
+		if (seen == 0 || (seen >> 32) == reclaiming) {
+			progress = true;
+			continue;
+		}
 		const auto port = static_cast<mach_port_t>(seen & 0xffffffffU);
 		if (port == MACH_PORT_NULL || (seen >> 32) != 0)
 			continue;
@@ -102,6 +112,7 @@ void wait_holdable(unsigned microseconds) noexcept
 			    reinterpret_cast<thread_info_t>(&information),
 			    &count) == KERN_SUCCESS)
 			continue;
+		progress = true;
 		if (!slot.word.compare_exchange_strong(seen, pack(reclaiming, 0),
 			    std::memory_order_acq_rel))
 			continue;
@@ -109,7 +120,7 @@ void wait_holdable(unsigned microseconds) noexcept
 		slot.word.store(0, std::memory_order_release);
 	}
 	reclaims_active.fetch_sub(1, std::memory_order_seq_cst);
-	return true;
+	return progress ? ReclaimResult::retry : ReclaimResult::full;
 }
 
 [[nodiscard]] Slot *take(mach_port_t creator) noexcept
@@ -130,16 +141,20 @@ void wait_holdable(unsigned microseconds) noexcept
 	for (unsigned waited = 0;;) {
 		if (Slot *const slot = take(creator))
 			return slot;
-		/* A fence that begins after the check can still inhibit reclaim.
-		 * Wait in that case too, even if the fence has since released. */
-		if (!reclaim_inhibited.load(std::memory_order_seq_cst) && reclaim())
-			return take(creator);
-		/* A fence is reading the ports. This thread is one it holds, or is
-		 * about to, and goes on when it is let go. */
-		if (waited >= inhibited_wait_microseconds)
+		if (!reclaim_inhibited.load(std::memory_order_seq_cst)) {
+			const auto result = reclaim();
+			if (result != ReclaimResult::inhibited) {
+				Slot *const slot = take(creator);
+				if (slot != nullptr || result == ReclaimResult::full)
+					return slot;
+			}
+		}
+		/* Reclaim was inhibited, or the slots it found went to other
+		 * creators. Back off where a fence can hold us. */
+		if (waited >= claim_wait_microseconds)
 			return nullptr;
-		wait_holdable(inhibited_poll_microseconds);
-		waited += inhibited_poll_microseconds;
+		wait_holdable(claim_poll_microseconds);
+		waited += claim_poll_microseconds;
 	}
 }
 
