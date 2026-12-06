@@ -4,18 +4,19 @@
 #include "thread_fence.hpp"
 #include "wait_until.hpp"
 
-#include <array>
 #include <atomic>
 #include <chrono>
 #include <dlfcn.h>
 #include <mach/mach_time.h>
 #include <string_view>
 #include <thread>
+#include <vector>
 
 /*
  * A creator that finds the registry full waits while a fence inhibits
  * reclaim, so the fence can hold it, and tries again when other creators or
- * scans took or hold the slots it found. Each window lies inside
+ * scans took or hold the slots it found. It gives up only when a second scan
+ * finds the table unchanged and full. Each window lies inside
  * kernel_pthread_create, so the binary stops the creator or the scan at the
  * system call that opens it: it defines that call for itself alone and
  * forwards to the system's. A row leaves ended threads in the registry, so
@@ -131,24 +132,26 @@ void wait_for_exit(mach_port_t port)
 	}, 2s), "a joined kernel thread still has a live port");
 }
 
-/* Threads that keep their slots until released. With the slot of one ended
- * thread that has not been reclaimed, they fill the registry. */
+void *park(void *argument)
+{
+	static_cast<std::atomic<bool> *>(argument)->wait(false);
+	return nullptr;
+}
+
+/* Threads that keep their slots until released. */
 struct LiveThreads {
 	std::atomic<bool> release{false};
-	std::array<pthread_t, kernel_thread_capacity - 1> threads;
+	std::vector<pthread_t> threads;
 
-	LiveThreads()
+	explicit LiveThreads(std::size_t count) : threads(count)
 	{
+		const auto expected = snapshot().thread_count + count;
 		for (auto &thread : threads) {
-			require(kernel_pthread_create(&thread, nullptr,
-				[](void *argument) -> void * {
-					static_cast<std::atomic<bool> *>(argument)->wait(false);
-					return nullptr;
-				}, &release) == 0, "fill the registry with live threads");
+			require(kernel_pthread_create(&thread, nullptr, park, &release) == 0,
+				"fill the registry with live threads");
 		}
-		require(waitUntil([] {
-			return snapshot().thread_count == kernel_thread_capacity;
-		}, 2s), "all live threads must publish their slots");
+		require(waitUntil([&] { return snapshot().thread_count == expected; }, 2s),
+			"all live threads must publish their slots");
 	}
 
 	void finish()
@@ -237,7 +240,7 @@ void creators_waiting_for_reclaim_can_be_held()
 void a_creator_retries_when_another_takes_the_reclaimed_slot()
 {
 	wait_for_exit(start_and_join_registered_child());
-	LiveThreads live;
+	LiveThreads live{kernel_thread_capacity - 1};
 
 	PausedScan scan{pthread_mach_thread_np(live.threads.front())};
 	std::thread scanning_creator{[&] {
@@ -264,7 +267,7 @@ void a_creator_waits_for_the_slot_another_scan_is_freeing()
 {
 	const mach_port_t departed = start_and_join_registered_child();
 	wait_for_exit(departed);
-	LiveThreads live;
+	LiveThreads live{kernel_thread_capacity - 1};
 
 	PausedScan freeing{departed};
 	std::thread reclaiming{[&] {
@@ -289,6 +292,120 @@ void a_creator_waits_for_the_slot_another_scan_is_freeing()
 		"all registered children have ended");
 }
 
+/* Two creators scan past the first slot while its thread runs. That thread
+ * ends, and one creator takes the last slot, which its scan found ended. The
+ * other scan then reaches the last slot: everything it met was a running
+ * thread or a reservation, yet the table was never full. */
+void a_slot_ends_behind_a_scan()
+{
+	LiveThreads first{1};
+	LiveThreads middle{kernel_thread_capacity - 2};
+	wait_for_exit(start_and_join_registered_child());
+	require(snapshot().thread_count == kernel_thread_capacity,
+		"the registry must be full");
+
+	const mach_port_t first_port = pthread_mach_thread_np(first.threads.front());
+	const mach_port_t second_slot = pthread_mach_thread_np(middle.threads.front());
+	PausedScan scan_a{second_slot}, scan_b{second_slot};
+	std::atomic<bool> release_child{false}, child_created{false};
+	pthread_t child_b{};
+	std::thread creator_b{[&] {
+		paused_scan = &scan_b;
+		require(kernel_pthread_create(&child_b, nullptr, park, &release_child) == 0,
+			"create the second creator's child");
+		child_created.store(true);
+	}};
+	mach_port_t registered_a = MACH_PORT_NULL;
+	std::thread creator_a{[&] {
+		paused_scan = &scan_a;
+		registered_a = start_and_join_registered_child();
+	}};
+	require(waitUntil([&] { return scan_a.entered.load() && scan_b.entered.load(); },
+		2s), "both scans must pass the first slot");
+
+	first.finish();
+	wait_for_exit(first_port);
+	scan_b.resume.store(true);
+	require(waitUntil([&] { return child_created.load(); }, 2s),
+		"the second creator must take the last slot");
+	require(waitUntil([] { return snapshot().thread_count == kernel_thread_capacity; },
+		2s), "the second creator's child must publish its slot");
+	const auto last = snapshot();
+	require(last.threads[last.thread_count - 1] == pthread_mach_thread_np(child_b),
+		"the second creator's child must hold the last slot");
+
+	scan_a.resume.store(true);
+	creator_a.join();
+	require(registered_a != MACH_PORT_NULL && !snapshot().overflowed,
+		"the first creator must register with the overflow flag clear");
+
+	release_child.store(true);
+	release_child.notify_all();
+	creator_b.join();
+	require(pthread_join(child_b, nullptr) == 0, "join the second creator's child");
+	middle.finish();
+	require(uml::runtime::reclaim_ended_kernel_threads() == 0,
+		"all registered children have ended");
+}
+
+/* A scan passes the first slot while its thread runs. That thread ends and
+ * a new thread takes the slot. The scan meets only running threads again,
+ * but not the same ones, so it looks again instead of giving up. The table
+ * is full in the end, which fails the creator after that one look. This row
+ * leaves the registry overflowed, so it runs last. */
+void a_slot_taken_over_behind_a_scan()
+{
+	LiveThreads first{1};
+	LiveThreads rest{kernel_thread_capacity - 1};
+	const mach_port_t first_port = pthread_mach_thread_np(first.threads.front());
+	PausedScan scan{pthread_mach_thread_np(rest.threads.front())};
+	CountedWaits waits;
+	std::atomic<bool> release_child{false};
+	pthread_t child{};
+	std::thread creator{[&] {
+		paused_scan = &scan;
+		counted_waits = &waits;
+		require(kernel_pthread_create(&child, nullptr, park, &release_child) == 0,
+			"create the creator's child");
+	}};
+	require(waitUntil([&] { return scan.entered.load(); }, 2s),
+		"the scan must pass the first slot");
+
+	first.finish();
+	wait_for_exit(first_port);
+	std::atomic<bool> release_taker{false};
+	pthread_t taker;
+	require(kernel_pthread_create(&taker, nullptr, park, &release_taker) == 0,
+		"take the first slot");
+	require(waitUntil([&] {
+		return snapshot().threads[0] == pthread_mach_thread_np(taker);
+	}, 2s), "the new thread must hold the first slot");
+
+	scan.resume.store(true);
+	creator.join();
+	require(waits.polls.load() != 0,
+		"the creator must look again when the first slot changed");
+	require(snapshot().overflowed, "the table was full in the end");
+
+	for (auto *flag : {&release_child, &release_taker}) {
+		flag->store(true);
+		flag->notify_all();
+	}
+	require(pthread_join(child, nullptr) == 0, "join the unregistered child");
+	require(pthread_join(taker, nullptr) == 0, "join the new thread");
+	rest.finish();
+	require(uml::runtime::reclaim_ended_kernel_threads() == 0,
+		"all registered threads have ended");
+}
+
+void a_creator_gives_up_only_on_a_confirmed_full_table()
+{
+	a_slot_ends_behind_a_scan();
+	require(uml::runtime::reclaim_ended_kernel_threads() == 0,
+		"the registry must be empty between the cases");
+	a_slot_taken_over_behind_a_scan();
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -301,9 +418,13 @@ int main(int argc, char **argv)
 	} else if (test == "reclaimed-slot") {
 		a_creator_retries_when_another_takes_the_reclaimed_slot();
 		std::puts("ok: the scanning creator registered after the only free slot was taken");
-	} else {
-		require(test == "freeing-slot", "unknown claim test");
+	} else if (test == "freeing-slot") {
 		a_creator_waits_for_the_slot_another_scan_is_freeing();
 		std::puts("ok: the creator registered once the other scan freed the slot");
+	} else {
+		require(test == "confirm-full", "unknown claim test");
+		a_creator_gives_up_only_on_a_confirmed_full_table();
+		std::puts("ok: the creator registered in the slot freed behind its scan "
+			"and looked again at a slot that changed");
 	}
 }

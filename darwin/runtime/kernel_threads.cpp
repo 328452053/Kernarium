@@ -84,21 +84,21 @@ void wait_holdable(unsigned microseconds) noexcept
 
 enum class ReclaimResult { inhibited, retry, full };
 
-/* Frees the slots of threads that have ended. It is the only place a recorded
- * port is given back. The scan is full when it met only running threads and
- * creators: nothing was free, ended or being reclaimed by a scan of another
- * creator. Otherwise a slot was or is about to be free, and the caller may
- * find it taken by someone else, so it tries again. */
-[[nodiscard]] ReclaimResult reclaim() noexcept
+/* One pass over the slots. It frees the slot of every thread that has ended,
+ * and reports whether it met a slot that was not a running thread or a
+ * creator's reservation. With `before`, a slot whose word differs from the one
+ * an earlier pass read counts the same. `after` receives the words read. */
+[[nodiscard]] bool scan(const std::uint64_t *before,
+	std::uint64_t *after) noexcept
 {
-	reclaims_active.fetch_add(1, std::memory_order_seq_cst);
-	if (reclaim_inhibited.load(std::memory_order_seq_cst)) {
-		reclaims_active.fetch_sub(1, std::memory_order_seq_cst);
-		return ReclaimResult::inhibited;
-	}
 	bool progress = false;
-	for (Slot &slot : slots) {
+	for (std::size_t index = 0; index < slots.size(); ++index) {
+		Slot &slot = slots[index];
 		std::uint64_t seen = slot.word.load(std::memory_order_acquire);
+		if (after != nullptr)
+			after[index] = seen;
+		if (before != nullptr && seen != before[index])
+			progress = true;
 		if (seen == 0 || (seen >> 32) == reclaiming) {
 			progress = true;
 			continue;
@@ -119,6 +119,26 @@ enum class ReclaimResult { inhibited, retry, full };
 		(void)mach_port_deallocate(mach_task_self(), port);
 		slot.word.store(0, std::memory_order_release);
 	}
+	return progress;
+}
+
+/* Frees the slots of threads that have ended. It is the only place a recorded
+ * port is given back. With `confirm_full` it reports `full` only when a second
+ * pass finds every slot holding the word the first pass read, and that word
+ * is a running thread or a creator's reservation: the table was full at the
+ * instant between the passes. Anything else is `retry`, and the caller tries
+ * again for the slot it may have lost. */
+[[nodiscard]] ReclaimResult reclaim(bool confirm_full) noexcept
+{
+	reclaims_active.fetch_add(1, std::memory_order_seq_cst);
+	if (reclaim_inhibited.load(std::memory_order_seq_cst)) {
+		reclaims_active.fetch_sub(1, std::memory_order_seq_cst);
+		return ReclaimResult::inhibited;
+	}
+	std::array<std::uint64_t, kernel_thread_capacity> first;
+	bool progress = scan(nullptr, confirm_full ? first.data() : nullptr);
+	if (confirm_full && !progress)
+		progress = scan(first.data(), nullptr);
 	reclaims_active.fetch_sub(1, std::memory_order_seq_cst);
 	return progress ? ReclaimResult::retry : ReclaimResult::full;
 }
@@ -142,7 +162,7 @@ enum class ReclaimResult { inhibited, retry, full };
 		if (Slot *const slot = take(creator))
 			return slot;
 		if (!reclaim_inhibited.load(std::memory_order_seq_cst)) {
-			const auto result = reclaim();
+			const auto result = reclaim(true);
 			if (result != ReclaimResult::inhibited) {
 				Slot *const slot = take(creator);
 				if (slot != nullptr || result == ReclaimResult::full)
@@ -212,7 +232,7 @@ std::size_t reclaim_ended_kernel_threads() noexcept
 {
 	std::size_t in_use = 0;
 	for (unsigned waited = 0;; waited += ending_poll_microseconds) {
-		(void)reclaim();
+		(void)reclaim(false);
 		in_use = 0;
 		for (const Slot &slot : slots)
 			if (slot.word.load(std::memory_order_acquire) != 0)

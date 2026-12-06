@@ -281,9 +281,14 @@ uml_add_unit_test(
     NAME runtime-kernel-thread-claim-freeing-slot
     COMMAND uml_runtime_kernel_thread_claim_tests freeing-slot
     TIMEOUT 30)
+uml_add_unit_test(
+    NAME runtime-kernel-thread-claim-confirm-full
+    COMMAND uml_runtime_kernel_thread_claim_tests confirm-full
+    TIMEOUT 30)
 set_tests_properties(runtime-kernel-thread-claim-held-wait
     runtime-kernel-thread-claim-reclaimed-slot
-    runtime-kernel-thread-claim-freeing-slot PROPERTIES RUN_SERIAL TRUE)
+    runtime-kernel-thread-claim-freeing-slot
+    runtime-kernel-thread-claim-confirm-full PROPERTIES RUN_SERIAL TRUE)
 
 # The session record's checkpoint thread is held by the fence, and keeps its
 # cadence.
