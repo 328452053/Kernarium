@@ -99,6 +99,8 @@ public final class JitCoordinator {
     /// The request to the debugger that is under way, which a start that comes
     /// while it runs waits for.
     @ObservationIgnored private var jitWork: Task<Void, Never>?
+    @ObservationIgnored private var waitForFrame: (@MainActor () async -> Void)?
+    @ObservationIgnored private var launchPreparation: (@MainActor () -> Void)?
     /// The guest the application offers, which the memory is prepared for
     /// while there is none.
     @ObservationIgnored private var jitStandard: JitShape?
@@ -325,6 +327,37 @@ public final class JitCoordinator {
 
     // MARK: The preparation
 
+    /// Installs the application's display-frame wait and defers its launch
+    /// request until the first screen has had a frame. Activation and Home
+    /// callbacks can arrive before then.
+    public func deferLaunchPreparation(
+        standard: JitShape? = nil,
+        waitForFrame: @escaping @MainActor () async -> Void,
+        prepare: @escaping @MainActor () -> Void
+    ) {
+        guard status.available else { return }
+        if let standard { jitStandard = standard }
+        self.waitForFrame = waitForFrame
+        launchPreparation = prepare
+        refresh()
+    }
+
+    /// Called when the root screen appears, or when a start reaches the
+    /// screen before the launch wait completes. Only one call prepares.
+    public func firstScreenAppeared() async {
+        await completeLaunchPreparation()
+    }
+
+    private func completeLaunchPreparation(before deadline: TimeInterval? = nil) async {
+        guard launchPreparation != nil, !Task.isCancelled else { return }
+        refresh()
+        if status.debuggerAttached { await waitForFrame?() }
+        guard !Task.isCancelled, deadline.map({ waitClock() < $0 }) ?? true,
+            let prepare = launchPreparation else { return }
+        launchPreparation = nil
+        prepare()
+    }
+
     /// Asks the debugger attached to the application for what the JIT needs,
     /// as often as it is called and once for each answer that a retry could
     /// change: the memory is prepared for the guest (`standard` while there is
@@ -336,8 +369,8 @@ public final class JitCoordinator {
     /// does not wait for it, and a start that comes while it runs waits for
     /// it.
     ///
-    /// An application calls it when it opens, when it becomes the active one
-    /// with Home showing, when Home's JIT card appears, and at a start:
+    /// An application calls it after its first frame, when it becomes the
+    /// active one with Home showing, and when Home's JIT card appears:
     /// StikDebug spins until it is served and the system ends it within a
     /// minute, and it may attach to the application after it opened. It is
     /// never called for Home while the guest runs: the engine cannot change
@@ -345,6 +378,10 @@ public final class JitCoordinator {
     /// it.
     public func prepareIfAttached(standard: JitShape? = nil, replacingGuest: Bool = false) {
         if let standard { jitStandard = standard }
+        if launchPreparation != nil {
+            refresh()
+            return
+        }
         guard let shape = (replacingGuest ? nil : guestShape) ?? jitStandard else { return }
         askDebugger(for: shape)
     }
@@ -356,7 +393,7 @@ public final class JitCoordinator {
         guard status.available, let driver else { return nil }
         if let jitWork { return jitWork }
         refresh()
-        guard let request = status.request(for: shape) else { return nil }
+        guard launchPreparation == nil, let request = status.request(for: shape) else { return nil }
         let callBeforeRequest = status.call
         status.began(request)
         // The memory is being prepared: a call to StikDebug has done its part.
@@ -365,7 +402,15 @@ public final class JitCoordinator {
             clearRememberedChoice()
             startQuestion?.update(reason: .stillPreparing)
         }
+        let waitForFrame = waitForFrame
         let work = Task { [weak self] in
+            if case .prepare = request {
+                await waitForFrame?()
+                guard driver.jitDebuggerAttached() else {
+                    self?.requestEnded(request, answer: .noDebugger, shape: shape)
+                    return
+                }
+            }
             let answer = await driver.prepareJit(wanted: request.wantsJit, shape: shape)
             self?.requestEnded(request, answer: answer, shape: shape)
         }
@@ -459,8 +504,17 @@ public final class JitCoordinator {
         _ shape: JitShape, start: AskingStart, deadline: TimeInterval?,
         isCurrent: @MainActor () -> Bool, present: @MainActor (JitQuestion) -> Void
     ) async -> AskingStartResult {
-        guard !Task.isCancelled, !start.stopped else { return .stopped }
-        let timedOut = await waitForStartPreparation(shape, start: start, deadline: deadline, isCurrent: isCurrent)
+        guard !Task.isCancelled, !start.stopped, isCurrent() else { return .stopped }
+        if launchPreparation != nil, deadline.map({ waitClock() < $0 }) ?? true {
+            await start.waitForLaunchFrame { [self] in await completeLaunchPreparation(before: deadline) }
+        }
+        guard !Task.isCancelled, !start.stopped, isCurrent() else { return .stopped }
+        let timedOut: Bool
+        if let deadline, waitClock() >= deadline {
+            timedOut = jitWork != nil
+        } else {
+            timedOut = await waitForStartPreparation(shape, start: start, deadline: deadline, isCurrent: isCurrent)
+        }
         guard !Task.isCancelled, !start.stopped, isCurrent() else { return .stopped }
 
         refresh()
@@ -533,8 +587,16 @@ public final class JitCoordinator {
     private final class AskingStart {
         private(set) var stopped = false
         var question: JitQuestion?
+        private var launchFrame: Task<Void, Never>?
         private var preparationWaiter: CheckedContinuation<Void, Never>?
         private var poll: Task<Void, Never>?
+
+        func waitForLaunchFrame(_ complete: @escaping @MainActor () async -> Void) async {
+            let task = Task { await complete() }
+            launchFrame = task
+            defer { launchFrame = nil }
+            await task.value
+        }
 
         func waitForPreparationPoll(sleep: @escaping @MainActor (Duration) async -> Void) async {
             guard !stopped, !Task.isCancelled else { return }
@@ -556,6 +618,7 @@ public final class JitCoordinator {
 
         func stop() {
             stopped = true
+            launchFrame?.cancel()
             wakePreparationWait()
             question?.answer(.stop)
         }
@@ -635,6 +698,8 @@ public final class JitCoordinator {
     /// whether the guest boots on the JIT, and says it in the ticket too.
     @discardableResult
     private func decideStart(_ shape: JitShape, ticket: StartTicket?) async -> Bool {
+        guard mayDecide(ticket) else { return false }
+        await completeLaunchPreparation(before: ticket?.deadline)
         guard status.available else {
             // Where the JIT is not offered the start still says so when the
             // application asks for the sentence.
