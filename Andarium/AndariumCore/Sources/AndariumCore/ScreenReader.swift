@@ -2,15 +2,15 @@
 
 import Foundation
 
-/// TalkBack, Android's screen reader, in the guest. Andarium turns it on and
-/// off over adb the way Android's own Accessibility page does: the service
-/// joins or leaves the secure setting `enabled_accessibility_services`, and
-/// `accessibility_enabled` follows whether any service is left. Every command
-/// addresses the foreground user, whom it names (`--user`), and a change reads
-/// the service list, edits it and reads it back in one shell command, so a
-/// service Android turned on since the host last looked stays on. The system
-/// image carries TalkBack and its voice; a guest whose system has none offers
-/// no switch.
+/// Android's screen reader in the guest: TalkBack, which the system image
+/// carries, or another screen reader the person installed. Andarium turns one
+/// on and off over adb the way Android's own Accessibility page does: the
+/// service joins or leaves the secure setting `enabled_accessibility_services`,
+/// and `accessibility_enabled` follows whether any service is left. Every
+/// command addresses the foreground user, whom it names (`--user`), and a change
+/// reads the service list, edits it and reads it back in one shell command, so
+/// a service Android turned on since the host last looked stays on. A guest
+/// whose system has no TalkBack offers no switch.
 public enum ScreenReader {
     /// The TalkBack builds Andarium recognises, by their service: the
     /// open-source build the system image carries, then Google's own.
@@ -36,17 +36,31 @@ public enum ScreenReader {
 
     /// What a read and a change end with: the output `parse` reads, which is
     /// these records and no others, in this order: the status of each of the
-    /// three commands, the packages `pm list packages` printed (it filters by
-    /// substring, one `package:<name>` line each), the setting's value and the
-    /// terminator. A failing command is a status, not an empty answer; the
-    /// terminator says the report was printed to its end.
+    /// four commands, the packages `pm list packages` printed (it filters by
+    /// substring, one `package:<name>` line each), the values of the settings,
+    /// whether Android has finished booting and the terminator. A failing
+    /// command is a status, not an empty answer; the terminator says the report
+    /// was printed to its end.
+    ///
+    /// Once Android has booted, the settings are read, then read again a second
+    /// later, and the later reading counts: `touch_exploration_enabled` follows
+    /// a reader's binding, which a reader that restarts as Android unlocks
+    /// holds off by up to a second, and before the boot ends the settings are
+    /// the last run's.
     private static let report = [
         "packages=$(pm list packages --user $user talkback); pm=$?",
-        "services=$(settings --user $user get secure enabled_accessibility_services); sg=$?",
-        "enabled=$(settings --user $user get secure accessibility_enabled); ag=$?",
-        #"echo "pm=$pm"; echo "sg=$sg"; echo "ag=$ag""#,
+        #"boot=$(getprop sys.boot_completed); case "$boot" in 1) ;; *) boot=0;; esac"#,
+        "sample() { "
+            + "services=$(settings --user $user get secure enabled_accessibility_services); sg=$?; "
+            + "enabled=$(settings --user $user get secure accessibility_enabled); ag=$?; "
+            + "touch=$(settings --user $user get secure touch_exploration_enabled); tg=$?; }",
+        "sample",
+        #"if [ "$boot" = 1 ]; then sleep 1; sample; fi"#,
+        "setup=$(settings --user $user get secure user_setup_complete); ug=$?",
+        #"echo "pm=$pm"; echo "sg=$sg"; echo "ag=$ag"; echo "tg=$tg"; echo "ug=$ug""#,
         #"if [ -n "$packages" ]; then printf '%s\n' "$packages"; fi"#,
-        #"echo "services=$services"; echo "accessibility=$enabled"; echo "end=1""#,
+        #"echo "services=$services"; echo "accessibility=$enabled"; echo "touch=$touch""#,
+        #"echo "setup=$setup"; echo "boot=$boot"; echo "end=1""#,
     ].joined(separator: "; ")
 
     /// What to run in the guest's shell to read the state; `parse` reads its
@@ -70,7 +84,7 @@ public enum ScreenReader {
             guard let line = next(), line.hasPrefix(name + "="), line.dropFirst(name.count + 1) == "0" else { return false }
             return true
         }
-        guard status("pm"), status("sg"), status("ag") else { return nil }
+        guard status("pm"), status("sg"), status("ag"), status("tg"), status("ug") else { return nil }
         var packages = Set<String>()
         var count = 0
         while let line = lines.first, line.hasPrefix("package:") {
@@ -82,16 +96,24 @@ public enum ScreenReader {
         }
         guard let servicesLine = next(), servicesLine.hasPrefix("services="),
               let enabled = serviceList(String(servicesLine.dropFirst("services=".count))) else { return nil }
-        guard let settingLine = next(), settingLine.hasPrefix("accessibility=") else { return nil }
-        let setting: Bool
-        switch settingLine.dropFirst("accessibility=".count) {
-        case "1": setting = true
-        case "0", "null": setting = false
+        guard let setting = flag(next(), "accessibility"), let touch = flag(next(), "touch"),
+              let setup = flag(next(), "setup"), let boot = flag(next(), "boot"),
+              next() == "end=1", lines.isEmpty else { return nil }
+        let installed = services.first { packages.contains(package(of: $0)) }
+        return ScreenReaderState(
+            installedService: installed, enabledServices: enabled, accessibilitySetting: setting,
+            touchExploration: touch, bootCompleted: boot, setupComplete: setup)
+    }
+
+    /// The flag a record holds: `1` is on, `0` and `null` (never written) are
+    /// off; nil for any other value, or for another record.
+    private static func flag(_ line: Substring?, _ name: String) -> Bool? {
+        guard let line, line.hasPrefix(name + "=") else { return nil }
+        switch line.dropFirst(name.count + 1) {
+        case "1": return true
+        case "0", "null": return false
         default: return nil
         }
-        guard next() == "end=1", lines.isEmpty else { return nil }
-        let installed = services.first { packages.contains(package(of: $0)) }
-        return ScreenReaderState(installedService: installed, enabledServices: enabled, accessibilitySetting: setting)
     }
 
     /// The state from a finished `stateCommand` or `changeCommand`: nil when
@@ -131,16 +153,18 @@ public enum ScreenReader {
             || byte == 0x5F || byte == 0x2E
     }
 
-    /// The command that turns TalkBack's `service` on or off. It reads the
-    /// setting itself and refuses, before it writes anything, a list that is
-    /// not one (`serviceList`'s rules, checked in the shell, which splits it
-    /// without pathname expansion), takes every known TalkBack out of it, adds
-    /// `service` at the end when turning on, writes the list back and
-    /// `accessibility_enabled` 1 (or deletes the setting and writes 0 when
-    /// none is left), and ends with the report of `stateCommand`. It fails
-    /// when the lookup of the user, the read, any write or the delete does.
+    /// The command that turns a screen reader's `service` on or off. It reads
+    /// the setting itself and refuses, before it writes anything, a list that
+    /// is not one (`serviceList`'s rules, checked in the shell, which splits it
+    /// without pathname expansion), takes every known TalkBack and `service`
+    /// out of it, adds `service` at the end when turning on, writes the list
+    /// back and `accessibility_enabled` 1 (or deletes the setting and writes 0
+    /// when none is left), and ends with the report of `stateCommand`. Turning
+    /// off takes out TalkBack and `service` and no other service: `service` is
+    /// the other screen reader in use, or TalkBack's own. It fails when the
+    /// lookup of the user, the read, any write or the delete does.
     public static func changeCommand(turningOn on: Bool, service: String) -> String {
-        let known = services.map(shellQuoted).joined(separator: "|")
+        let known = (services + (services.contains(service) ? [] : [service])).map(shellQuoted).joined(separator: "|")
         let adding = on ? ##"list="${list:+$list:}""## + shellQuoted(service) + "; " : ""
         let validate = #"case "$s" in */*/*|/*|*/|*[!A-Za-z0-9_./\$]*) exit 1;; */*) ;; *) exit 1;; esac"#
         return [
@@ -168,11 +192,18 @@ public enum ScreenReader {
     public static let settingsCommand =
         "\(user); am start --user $user -a android.settings.ACCESSIBILITY_SETTINGS >/dev/null"
 
-    /// The state a change leaves in a mock guest, which has no shell.
-    public static func state(afterTurningOn on: Bool, _ state: ScreenReaderState) -> ScreenReaderState {
-        var enabled = state.enabledServices.filter { !services.contains($0) }
-        if on, let service = state.installedService { enabled.append(service) }
-        return ScreenReaderState(installedService: state.installedService, enabledServices: enabled)
+    /// The state a change leaves in a mock guest, which has no shell: the
+    /// change command's edit of the list, and a reader bound while `service`
+    /// is on.
+    public static func state(afterTurningOn on: Bool, service: String? = nil, _ state: ScreenReaderState) -> ScreenReaderState {
+        let named = service ?? state.installedService
+        var enabled = state.enabledServices.filter { !services.contains($0) && $0 != named }
+        if on, let named { enabled.append(named) }
+        var after = state
+        after.enabledServices = enabled
+        after.accessibilitySetting = nil
+        after.touchExploration = on && !enabled.isEmpty
+        return after
     }
 
     /// What a guest's error text becomes where a person reads or hears it: no
@@ -212,7 +243,7 @@ public enum ScreenReader {
     }
 }
 
-/// TalkBack in the guest as Android last reported it.
+/// Android's screen reader in the guest as Android last reported it.
 public struct ScreenReaderState: Equatable, Sendable {
     /// The service of the TalkBack the guest has, from `ScreenReader.services`;
     /// nil when it has none.
@@ -222,11 +253,28 @@ public struct ScreenReaderState: Equatable, Sendable {
     /// The guest's `accessibility_enabled` as read; nil where it was not read
     /// (a mock guest), which follows the list as a change leaves it.
     public var accessibilitySetting: Bool?
+    /// The guest's `touch_exploration_enabled`: on while a service that has
+    /// asked to explore by touch is bound, as a screen reader's is and an
+    /// accessibility menu's is not. False where it was not read (a mock guest).
+    public var touchExploration: Bool
+    /// Android had finished booting when this was read. Before that the
+    /// settings are the last run's, and what they say of a service being bound
+    /// is no answer.
+    public var bootCompleted: Bool
+    /// The guest's setup wizard has ended (`user_setup_complete` is on); false
+    /// while it runs.
+    public var setupComplete: Bool
 
-    public init(installedService: String?, enabledServices: [String], accessibilitySetting: Bool? = nil) {
+    public init(
+        installedService: String?, enabledServices: [String], accessibilitySetting: Bool? = nil,
+        touchExploration: Bool = false, bootCompleted: Bool = true, setupComplete: Bool = true
+    ) {
         self.installedService = installedService
         self.enabledServices = enabledServices
         self.accessibilitySetting = accessibilitySetting
+        self.touchExploration = touchExploration
+        self.bootCompleted = bootCompleted
+        self.setupComplete = setupComplete
     }
 
     /// `accessibility_enabled` is on: the guest binds its services.
@@ -237,12 +285,46 @@ public struct ScreenReaderState: Equatable, Sendable {
     /// way leaves them apart.
     public var isConsistent: Bool { accessibilityIsEnabled == !enabledServices.isEmpty }
 
-    /// TalkBack is installed, in the list and accessibility is enabled: what
-    /// the person's Android runs. A list that names it while accessibility is
-    /// off is not "on".
-    public var isOn: Bool {
+    /// TalkBack is installed, in the list and accessibility is enabled. A list
+    /// that names it while accessibility is off is not "on".
+    public var talkBackIsOn: Bool {
         guard let installedService else { return false }
         return accessibilityIsEnabled && enabledServices.contains(installedService)
+    }
+
+    /// The services turned on that are not TalkBack: another screen reader, or
+    /// a service that is not one. Components are matched whole: a class name
+    /// alone does not say whose a service is.
+    public var otherServices: [String] { enabledServices.filter { !ScreenReader.services.contains($0) } }
+
+    /// Another screen reader than TalkBack is on: a service other than
+    /// TalkBack is turned on and bound with a request to explore by touch.
+    /// Before Android has booted nothing is said of it.
+    public var otherReaderIsOn: Bool {
+        bootCompleted && accessibilityIsEnabled && touchExploration && !otherServices.isEmpty
+    }
+
+    /// A screen reader is on, TalkBack or another: what the person's Android
+    /// runs, and the one answer to "is Android's screen reader on" the display,
+    /// the card, the switch and the side keys give.
+    public var isOn: Bool { talkBackIsOn || otherReaderIsOn }
+
+    /// The other screen reader in use, as a component: the one `recorded`
+    /// names while it is turned on, else the only other service while no
+    /// TalkBack runs beside it and a reader is on. nil where it cannot be told:
+    /// none is on, TalkBack is the one, or several services are on and none is
+    /// the recorded one.
+    public func readerInUse(recorded: String?) -> String? {
+        let others = otherServices
+        if let recorded, others.contains(recorded) { return recorded }
+        guard otherReaderIsOn, !talkBackIsOn, others.count == 1 else { return nil }
+        return others[0]
+    }
+
+    /// A screen reader is on and the switch cannot say which service to take
+    /// out: no TalkBack, and several other services with none the recorded one.
+    public func readerIsUnknown(recorded: String?) -> Bool {
+        isOn && !talkBackIsOn && readerInUse(recorded: recorded) == nil
     }
 
     public var isInstalled: Bool { installedService != nil }
