@@ -581,18 +581,17 @@ if(TARGET uml_gpu_service)
     # could: they are not lost for memory that finished work holds, a refusal
     # leaves nothing behind, and an upload no memory can make room for is
     # dropped without harm.
+    add_executable(uml_gpu_host_gl_refusal_retry_tests
+        host_gl_refusal_retry_tests.cpp)
+    target_link_libraries(uml_gpu_host_gl_refusal_retry_tests PRIVATE
+        ${_uml_host_gl_libraries} uml_gpu_test_metal_shader_cache)
+    target_include_directories(uml_gpu_host_gl_refusal_retry_tests PRIVATE
+        ${_uml_gpu_device_directory})
     foreach(_shape draw sustained upload buffer persist cycle)
-        uml_add_gpu_unit_test(gpu-host-gl-refusal-retry-${_shape}
-            uml_gpu_host_gl_refusal_retry_${_shape}_tests
-            host_gl_refusal_retry_tests.cpp
-            LIBRARIES ${_uml_host_gl_libraries}
-            INCLUDES ${_uml_gpu_device_directory}
-            UNIT_DIRECTORY TIMEOUT 240)
-    endforeach()
-    foreach(_shape sustained upload buffer persist cycle)
-        string(TOUPPER ${_shape} _define)
-        target_compile_definitions(uml_gpu_host_gl_refusal_retry_${_shape}_tests
-            PRIVATE UML_REFUSAL_RETRY_${_define}=1)
+        uml_add_unit_test(NAME gpu-host-gl-refusal-retry-${_shape}
+            COMMAND uml_gpu_host_gl_refusal_retry_tests ${_shape}
+            LABELS gpu WORKING_DIRECTORY "${_uml_unit_binary_directory}"
+            TIMEOUT 240)
     endforeach()
 
     # A texture shared with another context is written into its segment by a
