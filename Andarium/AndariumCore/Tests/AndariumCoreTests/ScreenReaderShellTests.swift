@@ -211,6 +211,24 @@ struct ScreenReaderShellTests {
         #expect(reads.count == 2)
     }
 
+    @Test func aListOfTalkBackAloneOrOfNothingIsReadOnce() throws {
+        for services in [[], [talkBack], [ScreenReader.services[1]]] {
+            let guest = try FakeAndroid()
+            try guest.set(services: services)
+            try guest.put("touch_exploration_enabled", "1")
+            let state = try #require(ScreenReader.parse(try guest.run(ScreenReader.stateCommand)), "\(services)")
+            #expect(guest.sleeps.isEmpty, "\(services)")
+            // The guest has the first build, so only it is the one on.
+            #expect(state.bootCompleted && state.isOn == (services == [talkBack]), "\(services)")
+            #expect(guest.log.filter { $0.hasSuffix("get secure enabled_accessibility_services") }.count == 1)
+        }
+        // TalkBack beside another service is read again.
+        let both = try FakeAndroid()
+        try both.set(services: [talkBack, reader])
+        _ = try both.run(ScreenReader.stateCommand)
+        #expect(both.sleeps == ["sleep 1"])
+    }
+
     @Test func aReadBeforeAndroidHasBootedDoesNotWaitAndSaysSo() throws {
         for booted in ["0", "", "garbage"] {
             let guest = try FakeAndroid()

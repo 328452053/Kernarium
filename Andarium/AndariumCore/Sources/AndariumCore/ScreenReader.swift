@@ -42,11 +42,13 @@ public enum ScreenReader {
     /// command is a status, not an empty answer; the terminator says the report
     /// was printed to its end.
     ///
-    /// Once Android has booted, the settings are read, then read again a second
-    /// later, and the later reading counts: `touch_exploration_enabled` follows
-    /// a reader's binding, which a reader that restarts as Android unlocks
-    /// holds off by up to a second, and before the boot ends the settings are
-    /// the last run's.
+    /// Once Android has booted and a service other than TalkBack is turned on,
+    /// the settings are read, then read again a second later, and the later
+    /// reading counts: `touch_exploration_enabled` follows a reader's binding,
+    /// which a reader that restarts as Android unlocks holds off by up to a
+    /// second, and before the boot ends the settings are the last run's. A list
+    /// of TalkBack alone or of nothing is read once: TalkBack's own state does
+    /// not wait for a binding.
     private static let report = [
         "packages=$(pm list packages --user $user talkback); pm=$?",
         #"boot=$(getprop sys.boot_completed); case "$boot" in 1) ;; *) boot=0;; esac"#,
@@ -55,7 +57,8 @@ public enum ScreenReader {
             + "enabled=$(settings --user $user get secure accessibility_enabled); ag=$?; "
             + "touch=$(settings --user $user get secure touch_exploration_enabled); tg=$?; }",
         "sample",
-        #"if [ "$boot" = 1 ]; then sleep 1; sample; fi"#,
+        #"case "$services" in ''|null|"# + services.joined(separator: "|")
+            + #") ;; *) if [ "$boot" = 1 ]; then sleep 1; sample; fi;; esac"#,
         "setup=$(settings --user $user get secure user_setup_complete); ug=$?",
         #"echo "pm=$pm"; echo "sg=$sg"; echo "ag=$ag"; echo "tg=$tg"; echo "ug=$ug""#,
         #"if [ -n "$packages" ]; then printf '%s\n' "$packages"; fi"#,

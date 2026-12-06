@@ -433,9 +433,9 @@ authorized via `android_adb_public_key`.
 
 - **Android's screen reader.** A screen reader is on while TalkBack is, or
   another accessibility service is turned on, bound and has asked to explore by
-  touch (`ScreenReaderState.isOn`, read in the guest once Android has booted and
-  again a second later); the display's direct touch, the card, the Settings
-  switch and the side keys follow that one answer. Settings > Accessibility
+  touch (`ScreenReaderState.isOn`, read in the guest once Android has booted,
+  and again a second later where another service is on); the display's direct
+  touch, the card, the Settings switch and the side keys follow that one answer. Settings > Accessibility
   shows it as "Screen reader": Off removes the service in use, preserving other
   accessibility services, and On turns on the one the guest last had (recorded
   in the guest's record) or TalkBack (`ScreenReader`). Under VoiceOver with no
