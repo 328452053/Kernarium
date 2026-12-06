@@ -183,14 +183,20 @@ public struct RunEnd: Equatable, Sendable {
     public var phase: Phase { poweredOff ? .home : .failed }
 
     /// The lines the failure screen offers to copy, in the person's language.
+    /// `entitlements` is what this installation was signed with: a start the
+    /// host refused for memory then names the capability it lacks
+    /// (`EntitlementNotice.explaining`) in place of the loader's reason.
     public func report(
-        appVersion: String, system: SystemInfo, guest: Guest?, uptimeSeconds: Int?
+        appVersion: String, system: SystemInfo, guest: Guest?, uptimeSeconds: Int?,
+        entitlements: MemoryEntitlements = .notApplicable
     ) -> String {
         var lines = [
             "Andarium \(appVersion) · \(system.release)",
             "\(system.kernel) · \(Formats.vcpus(guest?.cores ?? 0)) · \(Formats.size(mib: guest?.memoryMiB ?? 0))",
         ]
-        let reason = if let startFailure {
+        let reason = if let installation = EntitlementNotice.explaining(self, entitlements: entitlements) {
+            installation.refusalReason
+        } else if let startFailure {
             String(localized: "it could not start (\(startFailure))", bundle: .module)
         } else if let memoryRefusedMiB {
             String(
