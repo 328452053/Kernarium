@@ -9,6 +9,7 @@ struct ScreenReaderTests {
     private let talkBack = ScreenReader.services[0]
     private let googleTalkBack = ScreenReader.services[1]
     private let switchAccess = "com.example.switch/.SwitchService"
+    private let other = "com.example.other/.OtherService"
 
     private let reader = "com.example.reader/com.example.reader.ReaderService"
 
@@ -204,8 +205,8 @@ struct ScreenReaderTests {
             report(packages: ["com.android.talkback"], services: reader, touch: "1")))
         #expect(state.isOn && state.otherReaderIsOn && !state.talkBackIsOn)
         #expect(state.installedService == talkBack && state.isInstalled)
-        #expect(state.readerInUse(recorded: nil) == reader)
-        #expect(!state.readerIsUnknown(recorded: nil))
+        #expect(state.readerInUse(recorded: []) == [reader])
+        #expect(!state.readerIsUnknown(recorded: []))
     }
 
     @Test func aServiceWithoutTouchExplorationIsNotOne() throws {
@@ -251,7 +252,7 @@ struct ScreenReaderTests {
         let state = try #require(ScreenReader.parse(
             report(packages: ["com.android.talkback"], services: lookAlike, touch: "1")))
         #expect(!state.talkBackIsOn && state.otherReaderIsOn)
-        #expect(state.readerInUse(recorded: nil) == lookAlike)
+        #expect(state.readerInUse(recorded: []) == [lookAlike])
     }
 
     @Test func theReaderInUseIsToldFromTheOtherServices() throws {
@@ -259,21 +260,57 @@ struct ScreenReaderTests {
             ScreenReaderState(installedService: talkBack, enabledServices: services, touchExploration: touch)
         }
         // Only TalkBack: it is the one, and no other reader is named.
-        #expect(state([talkBack]).readerInUse(recorded: nil) == nil)
-        #expect(!state([talkBack]).readerIsUnknown(recorded: nil))
+        #expect(state([talkBack]).readerInUse(recorded: []).isEmpty)
+        #expect(!state([talkBack]).readerIsUnknown(recorded: []))
         // The only other service, with none recorded.
-        #expect(state([reader]).readerInUse(recorded: nil) == reader)
+        #expect(state([reader]).readerInUse(recorded: []) == [reader])
         // Several: the recorded one if listed, else none can be told.
-        #expect(state([switchAccess, reader]).readerInUse(recorded: reader) == reader)
-        #expect(state([switchAccess, reader]).readerInUse(recorded: nil) == nil)
-        #expect(state([switchAccess, reader]).readerIsUnknown(recorded: nil))
-        #expect(state([switchAccess, reader]).readerIsUnknown(recorded: "com.example.gone/.Gone"))
+        #expect(state([switchAccess, reader]).readerInUse(recorded: [reader]) == [reader])
+        #expect(state([switchAccess, reader]).readerInUse(recorded: []).isEmpty)
+        #expect(state([switchAccess, reader]).readerIsUnknown(recorded: []))
+        #expect(state([switchAccess, reader]).readerIsUnknown(recorded: ["com.example.gone/.Gone"]))
         // A service beside TalkBack is not taken for the reader.
-        #expect(state([talkBack, switchAccess]).readerInUse(recorded: nil) == nil)
-        #expect(!state([talkBack, switchAccess]).readerIsUnknown(recorded: nil))
+        #expect(state([talkBack, switchAccess]).readerInUse(recorded: []).isEmpty)
+        #expect(!state([talkBack, switchAccess]).readerIsUnknown(recorded: []))
         // Nothing is on: nothing to turn off.
-        #expect(state([reader], touch: false).readerInUse(recorded: nil) == nil)
-        #expect(!state([reader], touch: false).readerIsUnknown(recorded: nil))
+        #expect(state([reader], touch: false).readerInUse(recorded: []).isEmpty)
+        #expect(!state([reader], touch: false).readerIsUnknown(recorded: []))
+    }
+
+    @Test func aServiceSeenNotToExploreByTouchIsNotTheReader() throws {
+        func state(_ services: [String]) -> ScreenReaderState {
+            ScreenReaderState(installedService: talkBack, enabledServices: services, touchExploration: true)
+        }
+        // The menu was learned to be no reader: the other service is.
+        #expect(state([switchAccess, reader]).readerInUse(recorded: [], notReaders: [switchAccess]) == [reader])
+        #expect(!state([switchAccess, reader]).readerIsUnknown(recorded: [], notReaders: [switchAccess]))
+        // Unknown services of two packages stay ambiguous.
+        #expect(state([switchAccess, reader]).readerInUse(recorded: [], notReaders: []).isEmpty)
+        // A recorded reader is the one, whatever is known of the rest.
+        #expect(state([switchAccess, reader]).readerInUse(recorded: [reader], notReaders: [switchAccess]) == [reader])
+        // A service that was no reader and is the only one on, with a reader on,
+        // is the reader after all.
+        #expect(state([switchAccess]).readerInUse(recorded: [], notReaders: [switchAccess]) == [switchAccess])
+        // Known non-readers only, of several: none can be told.
+        #expect(state([switchAccess, other]).readerInUse(recorded: [], notReaders: [switchAccess, other]).isEmpty)
+        // TalkBack beside them: TalkBack is the one in use.
+        #expect(ScreenReaderState(installedService: talkBack, enabledServices: [talkBack, switchAccess, reader], touchExploration: true)
+            .readerInUse(recorded: [], notReaders: [switchAccess]).isEmpty)
+    }
+
+    @Test func theServicesOfOnePackageAreTheReaderTogether() throws {
+        let second = "com.example.reader/com.example.reader.SecondService"
+        func state(_ services: [String]) -> ScreenReaderState {
+            ScreenReaderState(installedService: talkBack, enabledServices: services, touchExploration: true)
+        }
+        #expect(state([reader, second]).readerInUse(recorded: []) == [reader, second])
+        #expect(!state([reader, second]).readerIsUnknown(recorded: []))
+        // With a menu known to be none beside them.
+        #expect(state([switchAccess, reader, second]).readerInUse(recorded: [], notReaders: [switchAccess]) == [reader, second])
+        // A recorded pair with one of them left on is that one.
+        #expect(state([second]).readerInUse(recorded: [reader, second]) == [second])
+        // Two packages with none known: ambiguous.
+        #expect(state([reader, switchAccess, second]).readerInUse(recorded: []).isEmpty)
     }
 
     // MARK: A guest's error text
@@ -295,8 +332,8 @@ struct ScreenReaderTests {
     @Test func everyCommandStartsByNamingTheForegroundUser() {
         let commands = [
             ScreenReader.stateCommand, ScreenReader.settingsCommand,
-            ScreenReader.changeCommand(turningOn: true, service: talkBack),
-            ScreenReader.changeCommand(turningOn: false, service: talkBack),
+            ScreenReader.changeCommand(turningOn: true, services: [talkBack]),
+            ScreenReader.changeCommand(turningOn: false, services: [talkBack]),
         ]
         for command in commands {
             #expect(command.hasPrefix("user=$(am get-current-user) || exit 1;"))
@@ -319,10 +356,10 @@ struct ScreenReaderTests {
         #expect(ScreenReader.state(afterTurningOn: true, ScreenReaderState(
             installedService: talkBack, enabledServices: [switchAccess])).enabledServices == [switchAccess, talkBack])
         // Another reader binds with touch exploration, and leaves with it.
-        let on = ScreenReader.state(afterTurningOn: true, service: reader, ScreenReaderState(
+        let on = ScreenReader.state(afterTurningOn: true, services: [reader], ScreenReaderState(
             installedService: talkBack, enabledServices: [switchAccess]))
         #expect(on.enabledServices == [switchAccess, reader] && on.otherReaderIsOn && on.isOn)
-        let off = ScreenReader.state(afterTurningOn: false, service: reader, on)
+        let off = ScreenReader.state(afterTurningOn: false, services: [reader], on)
         #expect(off.enabledServices == [switchAccess] && !off.isOn)
     }
 }

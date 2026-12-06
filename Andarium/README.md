@@ -432,16 +432,17 @@ using a device-only, non-synchronized RSA-2048 Keychain key (`AdbKeyStore`)
 authorized via `android_adb_public_key`.
 
 - **Android's screen reader.** A screen reader is on while TalkBack is, or
-  another accessibility service is turned on, bound and has asked to explore by
-  touch (`ScreenReaderState.isOn`, read in the guest once Android has booted,
-  and again a second later where another service is on); the display's direct
-  touch, the card, the Settings switch and the side keys follow that one answer. Settings > Accessibility
-  shows it as "Screen reader": Off removes the service in use, preserving other
-  accessibility services, and On turns on the one the guest last had (recorded
-  in the guest's record) or TalkBack (`ScreenReader`). Under VoiceOver with no
-  screen reader on, a card offers TalkBack: Not Now (this run), Don't Ask Again
-  (this guest, erased with it) or Turn On; during Android's setup wizard the
-  display's hint says that setup needs Android's screen reader
+  another accessibility service is bound that has asked to explore by touch
+  (`ScreenReaderState.isOn`, read in the guest once Android has booted); the
+  display's direct touch, the card, the Settings switch and the side keys
+  follow that one answer. The guest's record (`ScreenReaderChoices`, erased with
+  the guest) holds the reader last in use and the services seen to be no
+  reader, so the switch turns off the reader in use and turns on that one again
+  or TalkBack, and leaves a reader it cannot tell from other services to
+  Android's own settings; a reader whose package is gone is never written.
+  Under VoiceOver with no reader on, a card offers to turn one on for this run
+  or for this guest, and during Android's setup the display's hint says setup
+  needs the built-in reader
   ([Android README](../android/lineage-24/README.md#accessibility)).
 - **Create bug report and Install APK.** Bug reports append container-scrubbed
   session and MetricKit records under `andarium/` (`BugReportAttachments`).

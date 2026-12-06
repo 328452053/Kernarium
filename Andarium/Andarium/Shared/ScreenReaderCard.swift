@@ -5,8 +5,9 @@ import SwiftUI
 
 /// Rises over Android's screen while VoiceOver runs and Android's screen reader
 /// is off: it says that VoiceOver cannot read Android's screen, what the
-/// screen reader does instead and how to come back to VoiceOver, and asks.
-/// Where the system image has no screen reader it says so, once.
+/// screen reader does instead and how to come back to VoiceOver, and asks
+/// whether to turn on TalkBack, or the reader the guest last used. Where the
+/// system image has no screen reader it says so, once.
 struct ScreenReaderCard: View {
     @Environment(AppModel.self) private var model
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -40,6 +41,8 @@ struct ScreenReaderCard: View {
         // nothing behind it, and lands on its title.
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isModal)
+        // VoiceOver's two-finger scrub answers as the person would by declining.
+        .accessibilityAction(.escape) { model.escapeScreenReaderCard() }
         .accessibilityIdentifier("screen-reader-card")
         .task {
             // The focus can move only to an element VoiceOver has been told of.
@@ -72,7 +75,7 @@ struct ScreenReaderCard: View {
 
     @ViewBuilder
     private func ask(_ reader: ScreenReaderSession) -> some View {
-        title(ScreenReaderWords.askTitle)
+        title(model.screenReaderCardTitle)
         body(ScreenReaderWords.cantRead)
         body(ScreenReaderWords.canRead)
         body(ScreenReaderWords.wayBack(model.session.keysEdge))
@@ -90,10 +93,10 @@ struct ScreenReaderCard: View {
             }
             .font(.subheadline)
         }
-        // Three answers: Don't Ask Again (this guest), Not Now (this run) and
-        // Turn On. Side by side where they fit, else one under the other, in
-        // the same order: VoiceOver reads them as they are laid out and ends
-        // on Turn On.
+        // Three answers: Turn On, Not Now (this run) and Don't Ask Again (this
+        // guest). Side by side where they fit, with Turn On last; else one
+        // under the other, with Turn On first and the permanent answer last,
+        // where VoiceOver reads them as they are laid out.
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 10) {
                 dontAskAgain(reader)
@@ -102,9 +105,9 @@ struct ScreenReaderCard: View {
                 turnOn(reader)
             }
             VStack(spacing: 10) {
-                dontAskAgain(reader, fill: true)
-                notNow(reader, fill: true)
                 turnOn(reader, fill: true)
+                notNow(reader, fill: true)
+                dontAskAgain(reader, fill: true)
             }
         }
     }
@@ -122,9 +125,9 @@ struct ScreenReaderCard: View {
             fillingWidth(Text(ScreenReaderWords.dontAskAgain), fill)
         }
         .buttonStyle(.bordered)
-            .tint(.primary)
-            .disabled(reader.changing != nil)
-            .accessibilityIdentifier("screen-reader-card-dont-ask-again")
+        .tint(.primary)
+        .disabled(reader.changing != nil)
+        .accessibilityIdentifier("screen-reader-card-dont-ask-again")
     }
 
     /// Turn On, Try Again after a failure, and "Turning on…" while the change

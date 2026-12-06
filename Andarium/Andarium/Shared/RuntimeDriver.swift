@@ -240,9 +240,12 @@ protocol RuntimeDriver: AnyObject, OldAppsSource, AndroidAppsSource, JitDriver {
     func readScreenReader() async -> ScreenReaderState?
     /// Turns the screen reader on or off, keeping every other accessibility
     /// service the guest has on, and returns the state Android reports after
-    /// the same command. `service` is the one to add when turning on. Throws
-    /// when the command or its answer failed.
-    func changeScreenReader(_ on: Bool, service: String) async throws -> ScreenReaderState
+    /// the same command. `services` are the components of one reader, to add
+    /// when turning on and to take out when turning off. Throws
+    /// `ScreenReaderRefusal.notInstalled` where a service to turn on has no
+    /// package in the guest (nothing is written then), and another error when
+    /// the command or its answer failed.
+    func changeScreenReader(_ on: Bool, services: [String]) async throws -> ScreenReaderState
     /// Opens Android's Accessibility page on the guest's screen.
     func openAccessibilitySettings() async throws
     /// Opens the listener of ADB over the network on the device's network

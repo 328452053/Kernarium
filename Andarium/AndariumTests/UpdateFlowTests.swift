@@ -308,8 +308,16 @@ final class StubDriver: RuntimeDriver {
     var accessibilitySettingsError: Error?
     struct ScreenReaderCall: Equatable {
         var on: Bool
-        var service: String
+        var services: [String]
+        init(on: Bool, services: [String]) {
+            self.on = on
+            self.services = services
+        }
+        init(on: Bool, service: String) { self.init(on: on, services: [service]) }
     }
+    /// Packages the guest does not have: a change that turns on one of their
+    /// services is refused and writes nothing, as the command does.
+    var screenReaderUninstalled: Set<String> = []
     private(set) var screenReaderReads = 0
     private(set) var screenReaderChanges: [ScreenReaderCall] = []
     private(set) var accessibilitySettingsOpened = 0
@@ -347,9 +355,12 @@ final class StubDriver: RuntimeDriver {
             return false
         }
     }
-    func changeScreenReader(_ on: Bool, service: String) async throws -> ScreenReaderState {
-        screenReaderChanges.append(ScreenReaderCall(on: on, service: service))
+    func changeScreenReader(_ on: Bool, services: [String]) async throws -> ScreenReaderState {
+        screenReaderChanges.append(ScreenReaderCall(on: on, services: services))
         guard await reachAndroid(after: screenReaderChangeDelay) else { throw CancellationError() }
+        if on, services.contains(where: { screenReaderUninstalled.contains(String($0.prefix { $0 != "/" })) }) {
+            throw ScreenReaderRefusal.notInstalled
+        }
         if let screenReaderError, !screenReaderChangeFailsAfterListWrite {
             screenReaderErrorsThrown += 1
             throw screenReaderError
@@ -365,8 +376,8 @@ final class StubDriver: RuntimeDriver {
         guard let current = screenReaderState else { throw AdbFailure(.io(EIO), activity: .screenReader) }
         // The command takes TalkBack's components and the service out, and puts
         // the service back where it turns on.
-        var enabled = current.enabledServices.filter { !ScreenReader.services.contains($0) && $0 != service }
-        if on { enabled.append(service) }
+        var enabled = current.enabledServices.filter { !ScreenReader.services.contains($0) && !services.contains($0) }
+        if on { enabled += services }
         if screenReaderChangeFailsAfterListWrite {
             screenReaderState = ScreenReaderState(
                 installedService: current.installedService, enabledServices: enabled,

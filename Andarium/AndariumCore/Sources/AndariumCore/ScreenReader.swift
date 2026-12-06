@@ -49,22 +49,32 @@ public enum ScreenReader {
     /// second, and before the boot ends the settings are the last run's. A list
     /// of TalkBack alone or of nothing is read once: TalkBack's own state does
     /// not wait for a binding.
-    private static let report = [
-        "packages=$(pm list packages --user $user talkback); pm=$?",
-        #"boot=$(getprop sys.boot_completed); case "$boot" in 1) ;; *) boot=0;; esac"#,
-        "sample() { "
-            + "services=$(settings --user $user get secure enabled_accessibility_services); sg=$?; "
-            + "enabled=$(settings --user $user get secure accessibility_enabled); ag=$?; "
-            + "touch=$(settings --user $user get secure touch_exploration_enabled); tg=$?; }",
-        "sample",
-        #"case "$services" in ''|null|"# + services.joined(separator: "|")
-            + #") ;; *) if [ "$boot" = 1 ]; then sleep 1; sample; fi;; esac"#,
-        "setup=$(settings --user $user get secure user_setup_complete); ug=$?",
-        #"echo "pm=$pm"; echo "sg=$sg"; echo "ag=$ag"; echo "tg=$tg"; echo "ug=$ug""#,
-        #"if [ -n "$packages" ]; then printf '%s\n' "$packages"; fi"#,
-        #"echo "services=$services"; echo "accessibility=$enabled"; echo "touch=$touch""#,
-        #"echo "setup=$setup"; echo "boot=$boot"; echo "end=1""#,
-    ].joined(separator: "; ")
+    private static let report = report(settling: false)
+
+    /// The report; where `settling` (a change that turned on a service other
+    /// than TalkBack) the reading is repeated, a second apart and at most five
+    /// times, until a service explores by touch: a reader that is to start
+    /// speaking takes longer than a second to bind where Android is busy.
+    private static func report(settling: Bool) -> String {
+        let again = settling
+            ? #"if [ "$boot" = 1 ]; then w=0; sleep 1; sample; while [ "$touch" != 1 ] && [ $w -lt 4 ]; do w=$((w+1)); sleep 1; sample; done; fi"#
+            : #"if [ "$boot" = 1 ]; then sleep 1; sample; fi"#
+        return [
+            "packages=$(pm list packages --user $user talkback); pm=$?",
+            #"boot=$(getprop sys.boot_completed); case "$boot" in 1) ;; *) boot=0;; esac"#,
+            "sample() { "
+                + "services=$(settings --user $user get secure enabled_accessibility_services); sg=$?; "
+                + "enabled=$(settings --user $user get secure accessibility_enabled); ag=$?; "
+                + "touch=$(settings --user $user get secure touch_exploration_enabled); tg=$?; }",
+            "sample",
+            #"case "$services" in ''|null|"# + services.joined(separator: "|") + #") ;; *) "# + again + ";; esac",
+            "setup=$(settings --user $user get secure user_setup_complete); ug=$?",
+            #"echo "pm=$pm"; echo "sg=$sg"; echo "ag=$ag"; echo "tg=$tg"; echo "ug=$ug""#,
+            #"if [ -n "$packages" ]; then printf '%s\n' "$packages"; fi"#,
+            #"echo "services=$services"; echo "accessibility=$enabled"; echo "touch=$touch""#,
+            #"echo "setup=$setup"; echo "boot=$boot"; echo "end=1""#,
+        ].joined(separator: "; ")
+    }
 
     /// What to run in the guest's shell to read the state; `parse` reads its
     /// output.
@@ -156,19 +166,36 @@ public enum ScreenReader {
             || byte == 0x5F || byte == 0x2E
     }
 
-    /// The command that turns a screen reader's `service` on or off. It reads
-    /// the setting itself and refuses, before it writes anything, a list that
-    /// is not one (`serviceList`'s rules, checked in the shell, which splits it
-    /// without pathname expansion), takes every known TalkBack and `service`
-    /// out of it, adds `service` at the end when turning on, writes the list
+    /// The exit status of a change that did not turn on a service because its
+    /// package is not installed (`ScreenReaderRefusal.notInstalled`). The
+    /// command refuses before it writes anything.
+    public static let notInstalledStatus = 3
+
+    /// The command that turns screen reader `services` on or off: the
+    /// components of one reader, or TalkBack's own. It reads the setting
+    /// itself and refuses, before it writes anything, a list that is not one
+    /// (`serviceList`'s rules, checked in the shell, which splits it without
+    /// pathname expansion), takes every known TalkBack and each of `services`
+    /// out of it, adds `services` at the end when turning on, writes the list
     /// back and `accessibility_enabled` 1 (or deletes the setting and writes 0
     /// when none is left), and ends with the report of `stateCommand`. Turning
-    /// off takes out TalkBack and `service` and no other service: `service` is
-    /// the other screen reader in use, or TalkBack's own. It fails when the
-    /// lookup of the user, the read, any write or the delete does.
-    public static func changeCommand(turningOn on: Bool, service: String) -> String {
-        let known = (services + (services.contains(service) ? [] : [service])).map(shellQuoted).joined(separator: "|")
-        let adding = on ? ##"list="${list:+$list:}""## + shellQuoted(service) + "; " : ""
+    /// off takes out TalkBack and `services` and no other service: `services`
+    /// is the other screen reader in use, or TalkBack's own. Turning on a
+    /// service other than TalkBack's first checks that its package is
+    /// installed and ends with `notInstalledStatus` where it is not: Android
+    /// would keep a component of no package in the list, out of its own page's
+    /// reach. A change that turns on such a service ends with the report
+    /// repeated until the service is bound (`report(settling:)`). It fails when
+    /// the lookup of the user, the read, any write or the delete does.
+    public static func changeCommand(turningOn on: Bool, services named: [String]) -> String {
+        let known = (services + named.filter { !services.contains($0) }).map(shellQuoted).joined(separator: "|")
+        let others = named.filter { !services.contains($0) }
+        var packages: [String] = []
+        for service in others where !packages.contains(package(of: service)) { packages.append(package(of: service)) }
+        let installed = on
+            ? packages.map { "[ -n \"$(pm path --user $user \(shellQuoted($0)) 2>/dev/null)\" ] || exit \(notInstalledStatus); " }.joined()
+            : ""
+        let adding = on ? installed + named.map { ##"list="${list:+$list:}""## + shellQuoted($0) + "; " }.joined() : ""
         let validate = #"case "$s" in */*/*|/*|*/|*[!A-Za-z0-9_./\$]*) exit 1;; */*) ;; *) exit 1;; esac"#
         return [
             user,
@@ -186,7 +213,7 @@ public enum ScreenReader {
                 + "settings --user $user put secure accessibility_enabled 1 || exit 1; else "
                 + "settings --user $user delete secure enabled_accessibility_services >/dev/null && "
                 + "settings --user $user put secure accessibility_enabled 0 || exit 1; fi",
-            report,
+            report(settling: on && !others.isEmpty),
         ].joined(separator: "; ")
     }
 
@@ -196,12 +223,12 @@ public enum ScreenReader {
         "\(user); am start --user $user -a android.settings.ACCESSIBILITY_SETTINGS >/dev/null"
 
     /// The state a change leaves in a mock guest, which has no shell: the
-    /// change command's edit of the list, and a reader bound while `service`
-    /// is on.
-    public static func state(afterTurningOn on: Bool, service: String? = nil, _ state: ScreenReaderState) -> ScreenReaderState {
-        let named = service ?? state.installedService
-        var enabled = state.enabledServices.filter { !services.contains($0) && $0 != named }
-        if on, let named { enabled.append(named) }
+    /// change command's edit of the list, and a reader bound while `services`
+    /// are on.
+    public static func state(afterTurningOn on: Bool, services named: [String]? = nil, _ state: ScreenReaderState) -> ScreenReaderState {
+        let named = named ?? state.installedService.map { [$0] } ?? []
+        var enabled = state.enabledServices.filter { !services.contains($0) && !named.contains($0) }
+        if on { enabled += named }
         var after = state
         after.enabledServices = enabled
         after.accessibilitySetting = nil
@@ -244,6 +271,13 @@ public enum ScreenReader {
     static func shellQuoted(_ value: String) -> String {
         "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
+}
+
+/// Why a change turned nothing on, where the guest said exactly.
+public enum ScreenReaderRefusal: Error, Equatable, Sendable {
+    /// The package of a service to turn on is not installed
+    /// (`ScreenReader.notInstalledStatus`).
+    case notInstalled
 }
 
 /// Android's screen reader in the guest as Android last reported it.
@@ -312,22 +346,34 @@ public struct ScreenReaderState: Equatable, Sendable {
     /// the card, the switch and the side keys give.
     public var isOn: Bool { talkBackIsOn || otherReaderIsOn }
 
-    /// The other screen reader in use, as a component: the one `recorded`
-    /// names while it is turned on, else the only other service while no
-    /// TalkBack runs beside it and a reader is on. nil where it cannot be told:
-    /// none is on, TalkBack is the one, or several services are on and none is
-    /// the recorded one.
-    public func readerInUse(recorded: String?) -> String? {
+    /// The services turned on and bound without a request to explore by touch,
+    /// with no TalkBack to account for the request: none of them is a reader.
+    var isBoundWithoutReader: Bool {
+        bootCompleted && accessibilityIsEnabled && !touchExploration && !otherServices.isEmpty
+    }
+
+    /// The other screen reader in use, as its components (one package's): the
+    /// ones `recorded` names while they are turned on; else, while a reader is
+    /// on and no TalkBack runs beside it, the services not among `notReaders`
+    /// where they are all of one package, or the only other service where it is
+    /// one of them (a service that was seen not to explore by touch and now
+    /// does is the reader). Empty where it cannot be told: none is on,
+    /// TalkBack is the one, or services of several packages could be the
+    /// reader and none is the recorded one.
+    public func readerInUse(recorded: [String], notReaders: [String] = []) -> [String] {
         let others = otherServices
-        if let recorded, others.contains(recorded) { return recorded }
-        guard otherReaderIsOn, !talkBackIsOn, others.count == 1 else { return nil }
-        return others[0]
+        let remembered = others.filter(recorded.contains)
+        if !remembered.isEmpty { return remembered }
+        guard otherReaderIsOn, !talkBackIsOn else { return [] }
+        let unknown = others.filter { !notReaders.contains($0) }
+        let candidates = unknown.isEmpty && others.count == 1 ? others : unknown
+        return Set(candidates.map(ScreenReader.package(of:))).count == 1 ? candidates : []
     }
 
     /// A screen reader is on and the switch cannot say which service to take
-    /// out: no TalkBack, and several other services with none the recorded one.
-    public func readerIsUnknown(recorded: String?) -> Bool {
-        isOn && !talkBackIsOn && readerInUse(recorded: recorded) == nil
+    /// out: no TalkBack, and several services on that could be the reader.
+    public func readerIsUnknown(recorded: [String], notReaders: [String] = []) -> Bool {
+        isOn && !talkBackIsOn && readerInUse(recorded: recorded, notReaders: notReaders).isEmpty
     }
 
     public var isInstalled: Bool { installedService != nil }

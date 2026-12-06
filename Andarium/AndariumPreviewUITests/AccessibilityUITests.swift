@@ -415,7 +415,7 @@ final class AccessibilityUITests: XCTestCase {
     }
 
     @MainActor
-    func testTheCardStartsWithItsTitleAndEndsWithItsButtons() {
+    func testTheCardStartsWithItsTitleAndItsButtonsFollowInTheOrderTheyAreLaidOut() {
         let app = launch("session", "-voiceOver", "YES")
         let card = app.descendants(matching: .any)["screen-reader-card"]
         XCTAssertTrue(card.waitForExistence(timeout: 20), "no card asks")
@@ -423,7 +423,41 @@ final class AccessibilityUITests: XCTestCase {
         let texts = card.descendants(matching: .any).allElementsBoundByIndex
             .filter { $0.elementType == .staticText || $0.elementType == .button }
         XCTAssertEqual(texts.first?.label, "Turn on TalkBack?", "the card does not start with its title")
-        XCTAssertEqual(texts.last?.label, "Turn On")
+        // Stacked, as on a phone: Turn On, Not Now, Don't Ask Again from the top. Side by side, as on a wide
+        // card: Don't Ask Again, Not Now, Turn On from the left. The answers are in that order in the card.
+        let turnOn = app.buttons["screen-reader-card-turn-on"].frame
+        let notNow = app.buttons["screen-reader-card-not-now"].frame
+        let dontAsk = app.buttons["screen-reader-card-dont-ask-again"].frame
+        if abs(turnOn.minY - notNow.minY) > 1 {
+            XCTAssertLessThan(turnOn.minY, notNow.minY, "Turn On is not above Not Now")
+            XCTAssertLessThan(notNow.minY, dontAsk.minY, "Not Now is not above Don\u{2019}t Ask Again")
+            XCTAssertEqual(texts.last?.label, "Don\u{2019}t Ask Again")
+        } else {
+            XCTAssertGreaterThan(turnOn.minX, notNow.minX, "Turn On is not after Not Now")
+            XCTAssertGreaterThan(notNow.minX, dontAsk.minX, "Not Now is not after Don\u{2019}t Ask Again")
+            XCTAssertEqual(texts.last?.label, "Turn On")
+        }
+        if app.windows.firstMatch.frame.width < 500 {
+            XCTAssertGreaterThan(notNow.minY, turnOn.minY, "a phone's card does not stack the answers")
+        }
+    }
+
+    /// A guest whose last screen reader was another than TalkBack is offered that one, which the card does not
+    /// name; Turn On turns it on.
+    @MainActor
+    func testTheCardOffersTheScreenReaderTheGuestLastUsed() {
+        let app = launch("session", "-voiceOver", "YES", "-talkBack", "recorded")
+        let turnOn = app.buttons["screen-reader-card-turn-on"]
+        XCTAssertTrue(turnOn.waitForExistence(timeout: 20), "no card asks")
+        let card = app.descendants(matching: .any)["screen-reader-card"]
+        XCTAssertTrue(card.staticTexts["Turn on your Android screen reader?"].exists, "the card does not offer the reader")
+        XCTAssertFalse(card.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "TalkBack")).firstMatch.exists)
+        XCTAssertTrue(card.staticTexts["An Android screen reader can."].exists)
+        turnOn.tap()
+        let gone = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: turnOn)
+        wait(for: [gone], timeout: 10)
+        openSettings(in: app)
+        expect(talkBackSwitch(in: app), value: "1")
     }
 
     /// The footer under Settings' screen reader row, scrolled to; it is the

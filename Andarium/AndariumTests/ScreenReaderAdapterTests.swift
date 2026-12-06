@@ -77,10 +77,10 @@ struct ScreenReaderAdapterTests {
 
     @Test func aChangeAsksTheGuestForTheServiceItWasGiven() async throws {
         let guest = Guest(exit: 0, stdout: report(enabled: [talkBack], setting: "1", touch: "1"))
-        let state = try await ScreenReaderAdapter.change(true, service: talkBack) { try await guest.shell($0, $1) }
+        let state = try await ScreenReaderAdapter.change(true, services: [talkBack]) { try await guest.shell($0, $1) }
         #expect(state == ScreenReaderState(
             installedService: talkBack, enabledServices: [talkBack], accessibilitySetting: true, touchExploration: true))
-        #expect(guest.commands == [ScreenReader.changeCommand(turningOn: true, service: talkBack)])
+        #expect(guest.commands == [ScreenReader.changeCommand(turningOn: true, services: [talkBack])])
         #expect(guest.limits == [.seconds(30)])
     }
 
@@ -88,15 +88,29 @@ struct ScreenReaderAdapterTests {
     func aChangeThatExitedWithAnotherStatusFailedWhateverItPrinted(_ code: Int) async throws {
         let guest = Guest(exit: code, stdout: report(enabled: [talkBack], setting: "1"), stderr: "")
         let failure = await #expect(throws: AdbFailure.self) {
-            try await ScreenReaderAdapter.change(true, service: talkBack) { try await guest.shell($0, $1) }
+            try await ScreenReaderAdapter.change(true, services: [talkBack]) { try await guest.shell($0, $1) }
         }
         #expect(failure?.message == noAnswer)
+    }
+
+    /// Status 3 of the command is a package the guest does not have: the one
+    /// refusal the model answers by turning on TalkBack instead. Turning off
+    /// has no such status, and the report is no answer.
+    @Test func aChangeThatFoundThePackageGoneIsTheRefusalOnlyWhereItTurnsOn() async throws {
+        let guest = Guest(exit: ScreenReader.notInstalledStatus, stdout: report())
+        await #expect(throws: ScreenReaderRefusal.self) {
+            try await ScreenReaderAdapter.change(true, services: [talkBack]) { try await guest.shell($0, $1) }
+        }
+        let off = await #expect(throws: AdbFailure.self) {
+            try await ScreenReaderAdapter.change(false, services: [talkBack]) { try await guest.shell($0, $1) }
+        }
+        #expect(off?.message == noAnswer)
     }
 
     @Test func aChangeWithoutAnExitStatusFailed() async throws {
         let guest = Guest(exit: nil, stdout: report(enabled: [talkBack], setting: "1"))
         await #expect(throws: AdbFailure.self) {
-            try await ScreenReaderAdapter.change(true, service: talkBack) { try await guest.shell($0, $1) }
+            try await ScreenReaderAdapter.change(true, services: [talkBack]) { try await guest.shell($0, $1) }
         }
     }
 
@@ -104,7 +118,7 @@ struct ScreenReaderAdapterTests {
         for stdout in ["", "ok\n", report(enabled: [talkBack], setting: "1").replacingOccurrences(of: "end=1\n", with: "")] {
             let guest = Guest(exit: 0, stdout: stdout)
             let failure = await #expect(throws: AdbFailure.self) {
-                try await ScreenReaderAdapter.change(true, service: talkBack) { try await guest.shell($0, $1) }
+                try await ScreenReaderAdapter.change(true, services: [talkBack]) { try await guest.shell($0, $1) }
             }
             #expect(failure?.message == noAnswer)
         }
@@ -116,7 +130,7 @@ struct ScreenReaderAdapterTests {
         let said = "settings: \u{1B}[31mcannot write\u{1B}[0m\r\n\tto the \u{7}store\u{0} " + String(repeating: "x", count: 5000)
         let guest = Guest(exit: 1, stderr: said)
         let failure = try #require(await #expect(throws: AdbFailure.self) {
-            try await ScreenReaderAdapter.change(true, service: talkBack) { try await guest.shell($0, $1) }
+            try await ScreenReaderAdapter.change(true, services: [talkBack]) { try await guest.shell($0, $1) }
         })
         #expect(failure.message.count <= 161)
         #expect(failure.message.hasPrefix("settings: [31mcannot write[0m to the store "))

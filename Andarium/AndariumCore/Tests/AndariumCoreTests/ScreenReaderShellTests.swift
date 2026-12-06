@@ -16,6 +16,9 @@ struct ScreenReaderShellTests {
     private let switchAccess = "com.example.switch/.SwitchService"
     private let other = "com.example.other/.OtherService"
     private let reader = "com.example.reader/com.example.reader.ReaderService"
+    private let second = "com.example.reader/com.example.reader.SecondService"
+    /// The packages of the guests that have the other readers installed.
+    private let installed = ["com.android.talkback", "com.example.reader", "com.example.other", "com.example.switch"]
 
     /// A guest's tools in a temporary directory.
     final class FakeAndroid {
@@ -48,6 +51,11 @@ struct ScreenReaderShellTests {
             try tool("pm", """
                 echo "pm $*" >>"$FAKE/log"
                 [ -e "$FAKE/fail-pm" ] && exit 1
+                if [ "$1" = path ]; then
+                    for p; do :; done
+                    grep -qx "package:$p" "$FAKE/packages" || exit 1
+                    echo "package:/data/app/$p/base.apk"; exit 0
+                fi
                 cat "$FAKE/packages"
                 """)
             try tool("settings", """
@@ -170,7 +178,7 @@ struct ScreenReaderShellTests {
     @Test func theForegroundUserIsTheOneNamed() throws {
         let guest = try FakeAndroid(user: "10")
         _ = try guest.run(ScreenReader.stateCommand)
-        _ = try guest.run(ScreenReader.changeCommand(turningOn: true, service: talkBack))
+        _ = try guest.run(ScreenReader.changeCommand(turningOn: true, services: [talkBack]))
         _ = try guest.run(ScreenReader.settingsCommand)
         #expect(!guest.log.isEmpty && guest.log.allSatisfy { $0.contains("--user 10") })
     }
@@ -183,7 +191,7 @@ struct ScreenReaderShellTests {
         try guest.put("touch_exploration_enabled", "1")
         let state = try #require(ScreenReader.parse(try guest.run(ScreenReader.stateCommand)))
         #expect(state.touchExploration && state.otherReaderIsOn && state.isOn && state.talkBackIsOn == false)
-        #expect(state.readerInUse(recorded: nil) == reader)
+        #expect(state.readerInUse(recorded: []) == [reader])
 
         // A service that does not explore by touch is not a screen reader.
         try guest.put("touch_exploration_enabled", "0")
@@ -244,11 +252,11 @@ struct ScreenReaderShellTests {
     @Test func aChangeReportsTheReaderOnceItHasBound() throws {
         // The reader binds within half a second of the write: the report that
         // ends the command is taken a second after the first.
-        let guest = try FakeAndroid()
+        let guest = try FakeAndroid(packages: installed)
         try guest.set(services: [switchAccess])
         try guest.write("after-sleep", #"printf 1 >"$FAKE/u0/touch_exploration_enabled""#)
         let state = try #require(ScreenReader.parse(try guest.run(
-            ScreenReader.changeCommand(turningOn: true, service: reader))))
+            ScreenReader.changeCommand(turningOn: true, services: [reader]))))
         #expect(guest.services == "\(switchAccess):\(reader)")
         #expect(state.isOn && state.otherReaderIsOn && state.isConsistent)
     }
@@ -278,7 +286,7 @@ struct ScreenReaderShellTests {
         let guest = try FakeAndroid()
         try guest.set(services: [switchAccess])
         let state = try #require(ScreenReader.parse(try guest.run(
-            ScreenReader.changeCommand(turningOn: true, service: talkBack))))
+            ScreenReader.changeCommand(turningOn: true, services: [talkBack]))))
         #expect(guest.services == "\(switchAccess):\(talkBack)")
         #expect(guest.accessibilityEnabled == "1")
         #expect(state.isOn && state.enabledServices == [switchAccess, talkBack])
@@ -287,7 +295,7 @@ struct ScreenReaderShellTests {
     @Test func turningOnTwiceDoesNotListTalkBackTwice() throws {
         let guest = try FakeAndroid()
         try guest.set(services: [talkBack])
-        _ = try guest.run(ScreenReader.changeCommand(turningOn: true, service: talkBack))
+        _ = try guest.run(ScreenReader.changeCommand(turningOn: true, services: [talkBack]))
         #expect(guest.services == talkBack)
     }
 
@@ -295,7 +303,7 @@ struct ScreenReaderShellTests {
         let guest = try FakeAndroid()
         try guest.set(services: [talkBack, switchAccess, googleTalkBack])
         let state = try #require(ScreenReader.parse(try guest.run(
-            ScreenReader.changeCommand(turningOn: false, service: talkBack))))
+            ScreenReader.changeCommand(turningOn: false, services: [talkBack]))))
         #expect(guest.services == switchAccess)
         #expect(guest.accessibilityEnabled == "1")
         #expect(!state.isOn)
@@ -305,7 +313,7 @@ struct ScreenReaderShellTests {
         let guest = try FakeAndroid()
         try guest.set(services: [talkBack], enabled: true)
         let state = try #require(ScreenReader.parse(try guest.run(
-            ScreenReader.changeCommand(turningOn: false, service: talkBack))))
+            ScreenReader.changeCommand(turningOn: false, services: [talkBack]))))
         #expect(guest.services == nil)
         #expect(guest.accessibilityEnabled == "0")
         #expect(state.enabledServices.isEmpty)
@@ -316,24 +324,24 @@ struct ScreenReaderShellTests {
         // needs the host's list.
         let guest = try FakeAndroid()
         try guest.set(services: [talkBack, other])
-        _ = try guest.run(ScreenReader.changeCommand(turningOn: false, service: talkBack))
+        _ = try guest.run(ScreenReader.changeCommand(turningOn: false, services: [talkBack]))
         #expect(guest.services == other)
         try guest.set(services: [other, switchAccess])
-        _ = try guest.run(ScreenReader.changeCommand(turningOn: true, service: talkBack))
+        _ = try guest.run(ScreenReader.changeCommand(turningOn: true, services: [talkBack]))
         #expect(guest.services == "\(other):\(switchAccess):\(talkBack)")
     }
 
     @Test func turningAnotherReaderOffTakesOutThatServiceAndTalkBackOnly() throws {
         let guest = try FakeAndroid()
         try guest.set(services: [switchAccess, reader, talkBack])
-        _ = try guest.run(ScreenReader.changeCommand(turningOn: false, service: reader))
+        _ = try guest.run(ScreenReader.changeCommand(turningOn: false, services: [reader]))
         #expect(guest.services == switchAccess)
         #expect(guest.accessibilityEnabled == "1")
 
         // The last service: accessibility goes off with it.
         try guest.set(services: [reader])
         let state = try #require(ScreenReader.parse(try guest.run(
-            ScreenReader.changeCommand(turningOn: false, service: reader))))
+            ScreenReader.changeCommand(turningOn: false, services: [reader]))))
         #expect(guest.services == nil && guest.accessibilityEnabled == "0")
         #expect(!state.isOn && state.enabledServices.isEmpty)
     }
@@ -341,39 +349,111 @@ struct ScreenReaderShellTests {
     @Test func turningTalkBackOffLeavesAnotherReaderOn() throws {
         let guest = try FakeAndroid()
         try guest.set(services: [reader, talkBack])
-        _ = try guest.run(ScreenReader.changeCommand(turningOn: false, service: talkBack))
+        _ = try guest.run(ScreenReader.changeCommand(turningOn: false, services: [talkBack]))
         #expect(guest.services == reader)
     }
 
     @Test func turningAnotherReaderOnAddsItOnceAfterTheOtherServices() throws {
-        let guest = try FakeAndroid()
+        let guest = try FakeAndroid(packages: installed)
         try guest.set(services: [switchAccess])
-        _ = try guest.run(ScreenReader.changeCommand(turningOn: true, service: reader))
+        _ = try guest.run(ScreenReader.changeCommand(turningOn: true, services: [reader]))
         #expect(guest.services == "\(switchAccess):\(reader)")
-        _ = try guest.run(ScreenReader.changeCommand(turningOn: true, service: reader))
+        _ = try guest.run(ScreenReader.changeCommand(turningOn: true, services: [reader]))
         #expect(guest.services == "\(switchAccess):\(reader)")
         #expect(guest.accessibilityEnabled == "1")
+    }
+
+    // MARK: Another reader: its package, its services, its binding
+
+    @Test func aReaderWhosePackageIsGoneIsNotWrittenToTheList() throws {
+        // Android keeps a component of no package, where its own page cannot
+        // list it to be removed.
+        let guest = try FakeAndroid()
+        try guest.set(services: [switchAccess])
+        let result = try guest.run(ScreenReader.changeCommand(turningOn: true, services: [reader]))
+        #expect(result.exitCode == ScreenReader.notInstalledStatus)
+        #expect(guest.services == switchAccess && !guest.wrote)
+        #expect(ScreenReader.parse(result) == nil)
+        // Every package the services name is checked, once each.
+        let pair = try FakeAndroid(packages: ["com.android.talkback", "com.example.reader"])
+        let both = try pair.run(ScreenReader.changeCommand(turningOn: true, services: [reader, second, other]))
+        #expect(both.exitCode == ScreenReader.notInstalledStatus && !pair.wrote)
+        #expect(pair.log.filter { $0.hasPrefix("pm path") }.count == 2)
+        // TalkBack's own is not asked of the package manager, and neither is a
+        // change that turns services off.
+        let talk = try FakeAndroid(packages: [])
+        _ = try talk.run(ScreenReader.changeCommand(turningOn: true, services: [talkBack]))
+        _ = try talk.run(ScreenReader.changeCommand(turningOn: false, services: [reader]))
+        #expect(talk.log.allSatisfy { !$0.hasPrefix("pm path") })
+    }
+
+    @Test func theServicesOfOneReaderAreTurnedOnAndOffTogether() throws {
+        let guest = try FakeAndroid(packages: installed)
+        try guest.set(services: [switchAccess, talkBack])
+        let on = try #require(ScreenReader.parse(try guest.run(
+            ScreenReader.changeCommand(turningOn: true, services: [reader, second]))))
+        #expect(guest.services == "\(switchAccess):\(reader):\(second)")
+        #expect(on.enabledServices == [switchAccess, reader, second])
+        #expect(try guest.run(ScreenReader.changeCommand(turningOn: true, services: [reader, second])).exitCode == 0)
+        #expect(guest.services == "\(switchAccess):\(reader):\(second)")
+        _ = try guest.run(ScreenReader.changeCommand(turningOn: false, services: [reader, second]))
+        #expect(guest.services == switchAccess)
+        #expect(guest.accessibilityEnabled == "1")
+    }
+
+    @Test func aChangeWaitsUpToFiveSecondsForTheReaderToBind() throws {
+        // The reader binds late: the third wait is the first to see it.
+        let guest = try FakeAndroid(packages: installed)
+        try guest.set(services: [switchAccess])
+        try guest.write("after-sleep", #"""
+            [ "$(wc -l <"$FAKE/sleeps")" -ge 3 ] && printf 1 >"$FAKE/u0/touch_exploration_enabled"
+            exit 0
+            """#)
+        let late = try #require(ScreenReader.parse(try guest.run(
+            ScreenReader.changeCommand(turningOn: true, services: [reader]))))
+        #expect(late.isOn && late.touchExploration)
+        #expect(guest.sleeps.count == 3)
+
+        // One that never binds is read five times, a second apart, and not more.
+        let never = try FakeAndroid(packages: installed)
+        try never.set(services: [switchAccess])
+        let missed = try #require(ScreenReader.parse(try never.run(
+            ScreenReader.changeCommand(turningOn: true, services: [reader]))))
+        #expect(!missed.isOn && missed.enabledServices == [switchAccess, reader])
+        #expect(never.sleeps.count == 5 && never.sleeps.allSatisfy { $0 == "sleep 1" })
+    }
+
+    @Test func turningOffAndTurningOnTalkBackDoNotWait() throws {
+        let guest = try FakeAndroid(packages: installed)
+        try guest.set(services: [reader, talkBack])
+        try guest.put("touch_exploration_enabled", "1")
+        _ = try guest.run(ScreenReader.changeCommand(turningOn: false, services: [talkBack]))
+        // Another reader is left listed: the report waits a second, as a read does.
+        #expect(guest.sleeps.count == 1)
+        let alone = try FakeAndroid(packages: installed)
+        _ = try alone.run(ScreenReader.changeCommand(turningOn: true, services: [talkBack]))
+        #expect(alone.sleeps.isEmpty)
     }
 
     @Test func aChangeThatCouldNotWriteFails() throws {
         let guest = try FakeAndroid()
         try guest.set(services: [switchAccess])
         try guest.fail("fail-put-enabled_accessibility_services")
-        let result = try guest.run(ScreenReader.changeCommand(turningOn: true, service: talkBack))
+        let result = try guest.run(ScreenReader.changeCommand(turningOn: true, services: [talkBack]))
         #expect(result.exitCode != 0)
         #expect(guest.services == switchAccess)
 
         let second = try FakeAndroid()
         try second.set(services: [switchAccess])
         try second.fail("fail-put-accessibility_enabled")
-        #expect(try second.run(ScreenReader.changeCommand(turningOn: true, service: talkBack)).exitCode != 0)
+        #expect(try second.run(ScreenReader.changeCommand(turningOn: true, services: [talkBack])).exitCode != 0)
     }
 
     @Test func aChangeWhoseReadFailsFailsBeforeItWrites() throws {
         let guest = try FakeAndroid()
         try guest.set(services: [switchAccess])
         try guest.fail("fail-get")
-        let result = try guest.run(ScreenReader.changeCommand(turningOn: true, service: talkBack))
+        let result = try guest.run(ScreenReader.changeCommand(turningOn: true, services: [talkBack]))
         #expect(result.exitCode != 0)
         #expect(!guest.log.contains { $0.contains(" put ") })
     }
@@ -388,8 +468,8 @@ struct ScreenReaderShellTests {
         try guest.fail("fail-user")
         for command in [
             ScreenReader.stateCommand, ScreenReader.settingsCommand,
-            ScreenReader.changeCommand(turningOn: true, service: talkBack),
-            ScreenReader.changeCommand(turningOn: false, service: talkBack),
+            ScreenReader.changeCommand(turningOn: true, services: [talkBack]),
+            ScreenReader.changeCommand(turningOn: false, services: [talkBack]),
         ] {
             let result = try guest.run(command)
             #expect(result.exitCode != 0, "\(command.prefix(40))")
@@ -410,7 +490,7 @@ struct ScreenReaderShellTests {
             for on in [true, false] {
                 let guest = try FakeAndroid()
                 try guest.setRaw(services: value)
-                let result = try guest.run(ScreenReader.changeCommand(turningOn: on, service: talkBack))
+                let result = try guest.run(ScreenReader.changeCommand(turningOn: on, services: [talkBack]))
                 #expect(result.exitCode != 0, "\(value.prefix(20)) was written back")
                 #expect(!guest.wrote, "\(value.prefix(20)) was followed by a write")
                 #expect(guest.services == value, "\(value.prefix(20)) was changed")
@@ -424,7 +504,7 @@ struct ScreenReaderShellTests {
         for value in ["*", "*/*", "?/??"] {
             let guest = try FakeAndroid()
             try guest.setRaw(services: value)
-            let result = try guest.run(ScreenReader.changeCommand(turningOn: true, service: talkBack))
+            let result = try guest.run(ScreenReader.changeCommand(turningOn: true, services: [talkBack]))
             #expect(result.exitCode != 0, "\(value)")
             #expect(guest.services == value, "\(value)")
             #expect(!guest.wrote, "\(value)")
@@ -435,7 +515,7 @@ struct ScreenReaderShellTests {
         for value in ["", "null"] {
             let guest = try FakeAndroid()
             try value.isEmpty ? guest.setRaw(services: "") : guest.write("u0-null", "")
-            let result = try guest.run(ScreenReader.changeCommand(turningOn: true, service: talkBack))
+            let result = try guest.run(ScreenReader.changeCommand(turningOn: true, services: [talkBack]))
             #expect(result.exitCode == 0, "\(value)")
             #expect(guest.services == talkBack)
             #expect(guest.accessibilityEnabled == "1")
@@ -448,14 +528,14 @@ struct ScreenReaderShellTests {
             let guest = try FakeAndroid()
             try guest.set(services: [switchAccess])
             try guest.fail(failing)
-            #expect(try guest.run(ScreenReader.changeCommand(turningOn: true, service: talkBack)).exitCode != 0, "\(failing)")
+            #expect(try guest.run(ScreenReader.changeCommand(turningOn: true, services: [talkBack])).exitCode != 0, "\(failing)")
         }
         // Turning off the last one: the delete, then accessibility's write.
         for failing in ["fail-delete", "fail-put-accessibility_enabled"] {
             let guest = try FakeAndroid()
             try guest.set(services: [talkBack])
             try guest.fail(failing)
-            let result = try guest.run(ScreenReader.changeCommand(turningOn: false, service: talkBack))
+            let result = try guest.run(ScreenReader.changeCommand(turningOn: false, services: [talkBack]))
             #expect(result.exitCode != 0, "\(failing)")
         }
         // A delete that failed leaves accessibility on and the list as it was;
@@ -463,7 +543,7 @@ struct ScreenReaderShellTests {
         let guest = try FakeAndroid()
         try guest.set(services: [talkBack])
         try guest.fail("fail-delete")
-        _ = try guest.run(ScreenReader.changeCommand(turningOn: false, service: talkBack))
+        _ = try guest.run(ScreenReader.changeCommand(turningOn: false, services: [talkBack]))
         #expect(guest.services == talkBack && guest.accessibilityEnabled == "1")
         #expect(!guest.log.contains { $0.contains("put secure accessibility_enabled 0") })
     }
@@ -474,7 +554,7 @@ struct ScreenReaderShellTests {
         let guest = try FakeAndroid()
         try guest.set(services: [switchAccess])
         try guest.fail("fail-put-accessibility_enabled")
-        #expect(try guest.run(ScreenReader.changeCommand(turningOn: true, service: talkBack)).exitCode != 0)
+        #expect(try guest.run(ScreenReader.changeCommand(turningOn: true, services: [talkBack])).exitCode != 0)
         #expect(guest.services == "\(switchAccess):\(talkBack)")
         let left = try #require(ScreenReader.parse(try guest.run(ScreenReader.stateCommand)))
         #expect(left.enabledServices.contains(talkBack))
@@ -483,7 +563,7 @@ struct ScreenReaderShellTests {
         let bare = try FakeAndroid()
         try bare.set(services: [], enabled: false)
         try bare.fail("fail-put-accessibility_enabled")
-        #expect(try bare.run(ScreenReader.changeCommand(turningOn: true, service: talkBack)).exitCode != 0)
+        #expect(try bare.run(ScreenReader.changeCommand(turningOn: true, services: [talkBack])).exitCode != 0)
         let apart = try #require(ScreenReader.parse(try bare.run(ScreenReader.stateCommand)))
         #expect(apart.enabledServices == [talkBack])
         #expect(!apart.isConsistent && !apart.isOn)
@@ -493,7 +573,7 @@ struct ScreenReaderShellTests {
         let guest = try FakeAndroid()
         try guest.set(services: [switchAccess])
         try guest.fail("fail-get-after-write")
-        let result = try guest.run(ScreenReader.changeCommand(turningOn: true, service: talkBack))
+        let result = try guest.run(ScreenReader.changeCommand(turningOn: true, services: [talkBack]))
         // The writes happened; the report's own read did not, and says so.
         #expect(guest.services == "\(switchAccess):\(talkBack)")
         #expect(ScreenReader.parse(result) == nil)
@@ -503,11 +583,11 @@ struct ScreenReaderShellTests {
         let guest = try FakeAndroid(user: "10")
         try guest.set(services: [other], user: "0")
         try guest.set(services: [switchAccess], user: "10")
-        _ = try guest.run(ScreenReader.changeCommand(turningOn: true, service: talkBack))
+        _ = try guest.run(ScreenReader.changeCommand(turningOn: true, services: [talkBack]))
         #expect(guest.services(of: "10") == "\(switchAccess):\(talkBack)")
         #expect(guest.services(of: "0") == other)
         #expect(guest.accessibilityEnabled(of: "0") == "1")
-        _ = try guest.run(ScreenReader.changeCommand(turningOn: false, service: talkBack))
+        _ = try guest.run(ScreenReader.changeCommand(turningOn: false, services: [talkBack]))
         #expect(guest.services(of: "10") == switchAccess)
         #expect(guest.services(of: "0") == other)
         let state = try #require(ScreenReader.parse(try guest.run(ScreenReader.stateCommand)))
@@ -515,9 +595,9 @@ struct ScreenReaderShellTests {
     }
 
     @Test func aServiceNameCannotBreakOutOfTheCommand() throws {
-        let guest = try FakeAndroid()
+        let guest = try FakeAndroid(packages: ["x"])
         let hostile = "x/.Y';touch \(guest.directory.path)/pwned;'"
-        _ = try guest.run(ScreenReader.changeCommand(turningOn: true, service: hostile))
+        _ = try guest.run(ScreenReader.changeCommand(turningOn: true, services: [hostile]))
         #expect(guest.services == hostile)
         #expect(!FileManager.default.fileExists(atPath: guest.directory.appendingPathComponent("pwned").path))
     }

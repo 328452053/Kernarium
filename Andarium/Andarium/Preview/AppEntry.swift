@@ -71,7 +71,8 @@ struct AppEntry {
     var voiceOver: Bool
     /// The mock guest's screen reader: "on", "other" for another screen reader
     /// than TalkBack turned on, "several" for such a reader among other
-    /// services, "setup" for Android's setup wizard running with none on,
+    /// services, "recorded" for none on and another reader the guest's last,
+    /// "setup" for Android's setup wizard running with none on,
     /// "booting" for Android that has not finished booting, "missing" for a
     /// system without one, "unreadable" for a guest whose answer never comes,
     /// "fails" for one that refuses a change, "slow" for a change that takes
@@ -337,6 +338,9 @@ struct AppEntry {
         case "several":
             mockReader.state.enabledServices = [PreviewScreenReader.otherService, PreviewScreenReader.otherReader]
             mockReader.state.touchExploration = true
+        case "recorded":
+            // Off, the guest's last reader another one than TalkBack.
+            model.guest?.screenReader = ScreenReaderChoices(lastReaders: [PreviewScreenReader.otherReader])
         case "setup":
             mockReader.state.setupComplete = false
         case "booting":

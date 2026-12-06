@@ -28,13 +28,13 @@ final class PreviewScreenReader: ScreenReaderStandIn {
         return fault == .unreadable ? nil : state
     }
 
-    func change(_ on: Bool, service: String, from state: ScreenReaderState) async throws -> ScreenReaderState {
+    func change(_ on: Bool, services: [String], from state: ScreenReaderState) async throws -> ScreenReaderState {
         switch fault {
         case .slow: try await Task.sleep(for: .seconds(600))
         case .refusesChange: throw AdbFailure(.io(EIO), activity: .screenReader)
         case .unreadable, .transfer, .pending, nil: break
         }
-        let after = ScreenReader.state(afterTurningOn: on, service: service, state)
+        let after = ScreenReader.state(afterTurningOn: on, services: services, state)
         self.state = after
         return after
     }

@@ -11,7 +11,7 @@ protocol ScreenReaderStandIn: AnyObject {
     /// The mock holds the adb channel, as a file transfer does.
     var holdsChannel: Bool { get }
     func read() async -> ScreenReaderState?
-    func change(_ on: Bool, service: String, from state: ScreenReaderState) async throws -> ScreenReaderState
+    func change(_ on: Bool, services: [String], from state: ScreenReaderState) async throws -> ScreenReaderState
 }
 
 /// Android's screen reader in the session (`ScreenReaderSession`): TalkBack, or
@@ -34,14 +34,23 @@ extension AppModel {
         busy != nil || fileBrowser?.running == true || screenReaderStandIn?.holdsChannel == true
     }
 
+    /// What the guest remembers of its screen reader.
+    var screenReaderChoices: ScreenReaderChoices { guest?.screenReader ?? ScreenReaderChoices() }
+
+    /// The question the card asks: about the reader the guest last used where
+    /// it has one on record, else about TalkBack.
+    var screenReaderCardTitle: String {
+        ScreenReaderWords.askTitle(offeringOwnReader: !screenReaderChoices.lastReaders.isEmpty)
+    }
+
     /// What Settings shows under the switch.
     var screenReaderRow: ScreenReaderRow {
-        session.reader.row(channelBusy: screenReaderChannelBusy, recorded: guest?.screenReader.lastReader)
+        session.reader.row(channelBusy: screenReaderChannelBusy, choices: screenReaderChoices)
     }
 
     var screenReaderCanChange: Bool {
         offersScreenReader && spacePause == nil
-            && session.reader.canChange(channelBusy: screenReaderChannelBusy, recorded: guest?.screenReader.lastReader)
+            && session.reader.canChange(channelBusy: screenReaderChannelBusy, choices: screenReaderChoices)
     }
 
     // MARK: Reading
@@ -56,6 +65,7 @@ extension AppModel {
         let reader = current.reader
         guard reader.changing == nil else { return }
         let ticket = reader.beginRead()
+        let previous = reader.state
         let answer: ScreenReaderState?
         if let driver {
             answer = await driver.readScreenReader()
@@ -64,18 +74,20 @@ extension AppModel {
         }
         guard session === current, offersScreenReader else { return }
         if reader.apply(read: answer, ticket) {
-            if let answer { rememberScreenReader(answer) }
+            if let answer { rememberScreenReader(answer, previous: previous) }
             evaluateScreenReaderCard()
         }
     }
 
-    /// The other screen reader that is on is the guest's to remember, so that
-    /// the switch can turn it on again: its component, once it is told from
-    /// the other services (`ScreenReaderState.readerInUse`).
-    private func rememberScreenReader(_ state: ScreenReaderState) {
-        let recorded = guest?.screenReader.lastReader
-        guard guest != nil, state.isOn, let reader = state.readerInUse(recorded: recorded), reader != recorded else { return }
-        guest?.screenReader.lastReader = reader
+    /// What the guest learns of its screen reader from what Android says: the
+    /// reader in use, to turn on again, TalkBack in use alone as the end of
+    /// that, and the services that are no reader
+    /// (`ScreenReaderChoices.noticing`). `previous` is the reading before this
+    /// one, where there was one.
+    private func rememberScreenReader(_ state: ScreenReaderState, previous: ScreenReaderState? = nil) {
+        guard let choices = guest?.screenReader else { return }
+        let noticed = choices.noticing(state, previous: previous)
+        if noticed != choices { guest?.screenReader = noticed }
     }
 
     /// A read for `current`, begun as the session's own operation: it does not
@@ -130,30 +142,37 @@ extension AppModel {
     // MARK: Changing
 
     /// Turns the screen reader on or off, and VoiceOver says how it ended. On
-    /// turns on the other screen reader the guest last had on, or TalkBack where
-    /// it had none or where `talkBack` asks for it (the card offers TalkBack);
-    /// off turns off the one in use. The list the service joins or leaves is
-    /// read in the same command that writes it.
-    func setScreenReader(_ on: Bool, talkBack: Bool = false) {
+    /// turns on the other screen reader the guest last used, or TalkBack where
+    /// it had none; off turns off the one in use, and a second one that was
+    /// on beside it (TalkBack and another reader, say), one change after the
+    /// other. The list the services join or leave is read in the same command
+    /// that writes it. A reader whose package is gone is forgotten: from the
+    /// switch TalkBack is turned on instead; from the card (`fromCard`),
+    /// which offered that reader, nothing is, and the card asks about TalkBack.
+    func setScreenReader(_ on: Bool, fromCard: Bool = false) {
         guard offersScreenReader, spacePause == nil, !screenReaderChannelBusy else { return }
         let current = session
         let reader = current.reader
-        guard let state = reader.state, state.isInstalled else {
+        // Turning off needs a reader on, turning on TalkBack in the image.
+        guard let state = reader.state, state.isInstalled || (!on && state.isOn) else {
             refreshScreenReaderSoon(in: current)
             return
         }
-        let recorded = guest?.screenReader.lastReader
+        let choices = screenReaderChoices
         // A screen reader that is on and cannot be told from the other
         // services is turned off in Android's own page.
-        guard state.isOn != on, !(state.isOn && state.readerIsUnknown(recorded: recorded)) else { return }
-        let talkBackService = state.installedService ?? ScreenReader.services[0]
-        // The service the change is about: the one to turn on, or the other
+        guard state.isOn != on,
+              !(state.isOn && state.readerIsUnknown(recorded: choices.lastReaders, notReaders: choices.notReaders))
+        else { return }
+        let talkBack = [state.installedService ?? ScreenReader.services[0]]
+        // The services the change is about: the ones to turn on, or the other
         // screen reader to turn off beside TalkBack.
-        let service: String
+        var services = talkBack
         if on {
-            service = (talkBack ? nil : recorded) ?? talkBackService
+            if !choices.lastReaders.isEmpty { services = choices.lastReaders }
         } else {
-            service = state.readerInUse(recorded: recorded) ?? talkBackService
+            let inUse = state.readerInUse(recorded: choices.lastReaders, notReaders: choices.notReaders)
+            if !inUse.isEmpty { services = inUse }
         }
         guard reader.beginChange(turningOn: on) else { return }
         let driver = driver
@@ -164,23 +183,47 @@ extension AppModel {
         reader.run { [weak self] in
             guard let self, session === current, !Task.isCancelled else { return }
             do {
-                let after: ScreenReaderState
-                if let driver {
-                    after = try await driver.changeScreenReader(on, service: service)
-                } else if let standIn {
-                    after = try await standIn.change(on, service: service, from: state)
-                } else {
-                    throw AdbFailure(.io(EIO), activity: .screenReader)
+                var removed = services
+                var after: ScreenReaderState
+                do {
+                    after = try await writeScreenReader(on, services, from: state, driver: driver, standIn: standIn)
+                } catch ScreenReaderRefusal.notInstalled {
+                    guard session === current, !Task.isCancelled else { return }
+                    guest?.screenReader.lastReaders = []
+                    if fromCard {
+                        // Nothing was turned on: the card goes on, asking about
+                        // TalkBack now.
+                        reader.finishChange(state)
+                        announce(screenReaderCardTitle)
+                        return
+                    }
+                    removed = talkBack
+                    after = try await writeScreenReader(on, talkBack, from: state, driver: driver, standIn: standIn)
+                }
+                // Another reader that was on beside the one taken out is
+                // taken out too, so that the switch ends off.
+                var steps = 1
+                while !on, steps < 3, after.isOn, after.isConsistent {
+                    guard session === current, !Task.isCancelled else { return }
+                    rememberScreenReader(after)
+                    let remaining = screenReaderChoices
+                    let next = after.readerInUse(recorded: remaining.lastReaders, notReaders: remaining.notReaders)
+                    guard !next.isEmpty, next.allSatisfy({ !removed.contains($0) }) else { break }
+                    after = try await writeScreenReader(on, next, from: after, driver: driver, standIn: standIn)
+                    removed += next
+                    steps += 1
                 }
                 guard session === current, !Task.isCancelled else { return }
+                // A reader that is on and cannot be told from the other
+                // services is left to Android's own page; what this change
+                // took out is gone.
+                let leftOn = !on && after.isOn && !after.talkBackIsOn
+                    && removed.allSatisfy { !after.enabledServices.contains($0) }
                 // Android shows what was asked, its list and its switch in
                 // agreement; the command ended well otherwise too, and a
                 // half-made change is not one.
-                guard after.isOn == on, after.isConsistent else {
+                guard (after.isOn == on || leftOn), after.isConsistent else {
                     reader.finishChange(after)
-                    // A reader that was turned on and did not bind is not asked
-                    // for again: the next try turns on TalkBack.
-                    if on, service == recorded { guest?.screenReader.lastReader = nil }
                     failScreenReader(reader, turningOn: on, reason: ScreenReaderWords.notReady)
                     return
                 }
@@ -194,6 +237,8 @@ extension AppModel {
                         reader.toldOn = true
                         announce(ScreenReaderWords.announcement(on: true, edge: session.keysEdge), highPriority: true)
                     }
+                } else if leftOn {
+                    announce(ScreenReaderWords.turnOffInAndroid)
                 } else {
                     announce(ScreenReaderWords.announcement(on: false, edge: session.keysEdge))
                 }
@@ -204,6 +249,17 @@ extension AppModel {
                 await refreshScreenReader()
             }
         }
+    }
+
+    /// One change of the guest's list, through the runtime or, in the
+    /// preview, the mock guest.
+    private func writeScreenReader(
+        _ on: Bool, _ services: [String], from state: ScreenReaderState,
+        driver: (any RuntimeDriver)?, standIn: (any ScreenReaderStandIn)?
+    ) async throws -> ScreenReaderState {
+        if let driver { return try await driver.changeScreenReader(on, services: services) }
+        if let standIn { return try await standIn.change(on, services: services, from: state) }
+        throw AdbFailure(.io(EIO), activity: .screenReader)
     }
 
     private func failScreenReader(_ reader: ScreenReaderSession, turningOn on: Bool, reason: String) {
@@ -244,10 +300,7 @@ extension AppModel {
         // The card waits for the run's start sentence: its focus would cut it.
         let canShow = spacePause == nil && busy == nil && sheet == nil && reader.settingsOpen == 0
             && reader.card == nil && !reader.runStartAnnouncing
-        if !state.isInstalled {
-            if reader.card == .ask { reader.card = nil }
-            if canShow, !reader.toldMissing { present(.unavailable, in: reader) }
-        } else if state.isOn {
+        if state.isOn {
             if reader.card == .ask { reader.card = nil }
             // Android's screen reader is on and VoiceOver is not yet told, once
             // (no card; nothing to ask), after the run's start sentence, not
@@ -262,6 +315,9 @@ extension AppModel {
                     announce(ScreenReaderWords.announcement(on: true, edge: session.keysEdge), highPriority: true)
                 }
             }
+        } else if !state.isInstalled {
+            if reader.card == .ask { reader.card = nil }
+            if canShow, !reader.toldMissing { present(.unavailable, in: reader) }
         } else if canShow, !reader.declined, guest?.screenReader.cardDeclined != true, reader.changing == nil {
             present(.ask, in: reader)
         }
@@ -297,7 +353,7 @@ extension AppModel {
             reason = nil
         }
         guard let reason else {
-            setScreenReader(true, talkBack: true)
+            setScreenReader(true, fromCard: true)
             return
         }
         reader.cardFailure = reason
@@ -368,6 +424,16 @@ extension AppModel {
         if forGood { guest?.screenReader.cardDeclined = true }
         session.reader.card = nil
         VoiceOver.screenChanged()
+    }
+
+    /// VoiceOver's two-finger scrub on the card answers as the person would by
+    /// declining: Not Now on the question, OK on the notice.
+    func escapeScreenReaderCard() {
+        switch session.reader.card {
+        case .ask: declineScreenReaderCard()
+        case .unavailable: dismissScreenReaderCard()
+        case nil: break
+        }
     }
 
     /// OK on the card that says the image has none.

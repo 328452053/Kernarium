@@ -1135,6 +1135,8 @@ struct TalkBackSwitchTests {
     // MARK: Another screen reader
 
     private let menu = "com.example.menu/com.example.menu.Service"
+    private let second = "com.example.reader/com.example.reader.SecondService"
+    private let vault = "com.example.vault/com.example.vault.Service"
 
     /// What the guest reports with `services` turned on and bound, with the
     /// request to explore by touch that a screen reader makes (or without it).
@@ -1187,7 +1189,7 @@ struct TalkBackSwitchTests {
         #expect(model.session.reader.state?.talkBackIsOn == false)
         // …and is the other screen reader once it explores by touch.
         #expect(model.session.reader.isOn)
-        #expect(model.session.reader.state?.readerInUse(recorded: nil) == sameClass)
+        #expect(model.session.reader.state?.readerInUse(recorded: []) == [sameClass])
     }
 
     @Test func aServiceBoundBeforeAndroidHasBootedIsNotCounted() async throws {
@@ -1210,13 +1212,13 @@ struct TalkBackSwitchTests {
         let (model, driver) = started(guestState: guestWith([other]))
         _ = await read(model)
         #expect(model.session.reader.isOn)
-        #expect(model.guest?.screenReader.lastReader == other)
+        #expect(model.guest?.screenReader.lastReaders == [other])
         model.setScreenReader(false)
         try await settle { model.session.reader.changing == nil && model.screenReaderRow == .off }
         #expect(driver.screenReaderChanges == [.init(on: false, service: other)])
         #expect(driver.screenReaderState?.enabledServices == [])
         // The guest remembers which one it was.
-        #expect(model.guest?.screenReader.lastReader == other)
+        #expect(model.guest?.screenReader.lastReaders == [other])
         model.setScreenReader(true)
         try await settle { model.session.reader.changing == nil && model.screenReaderRow == .on }
         #expect(driver.screenReaderChanges.last == .init(on: true, service: other))
@@ -1239,7 +1241,7 @@ struct TalkBackSwitchTests {
     @Test func offTakesTheRecordedReaderOutAndLeavesAServiceBesideIt() async throws {
         let (model, driver) = started(guestState: guestWith([menu, other]))
         driver.screenReaderServicesWithoutTouchExploration = [menu]
-        model.guest?.screenReader.lastReader = other
+        model.guest?.screenReader.lastReaders = [other]
         _ = await read(model)
         #expect(model.screenReaderRow == .on)
         model.setScreenReader(false)
@@ -1263,23 +1265,248 @@ struct TalkBackSwitchTests {
     @Test func onTurnsOnTalkBackWhereTheGuestHadNoOtherScreenReader() async throws {
         let (model, driver) = started()
         _ = await read(model)
-        #expect(model.guest?.screenReader.lastReader == nil)
+        #expect(model.guest?.screenReader.lastReaders.isEmpty == true)
         model.setScreenReader(true)
         try await settle { model.session.reader.changing == nil && model.screenReaderRow == .on }
         #expect(driver.screenReaderChanges == [.init(on: true, service: talkBack)])
         // TalkBack is not recorded: only another screen reader is.
-        #expect(model.guest?.screenReader.lastReader == nil)
+        #expect(model.guest?.screenReader.lastReaders.isEmpty == true)
     }
 
-    @Test func theCardsTurnOnIsTalkBackWhateverTheGuestHadOn() async throws {
+    // MARK: Another screen reader: what the guest learns
+
+    @Test func aServiceSeenTwiceNotToExploreByTouchIsNoReaderAndTheReaderBesideItIsTold() async throws {
+        let (model, driver) = started(guestState: guestWith([menu], exploring: false))
+        driver.screenReaderServicesWithoutTouchExploration = [menu]
+        _ = await read(model)
+        // One reading is not enough: a reader that binds late looks the same.
+        #expect(model.screenReaderChoices.notReaders.isEmpty)
+        _ = await read(model)
+        #expect(model.screenReaderChoices.notReaders == [menu])
+        // The reader turned on beside it is told from it: the switch is not dimmed.
+        driver.screenReaderState = guestWith([menu, other])
+        #expect(await read(model) == .on)
+        #expect(model.screenReaderChoices.lastReaders == [other])
+        #expect(model.screenReaderCanChange)
+        model.setScreenReader(false)
+        try await settle { model.session.reader.changing == nil && model.screenReaderRow == .off }
+        #expect(driver.screenReaderChanges == [.init(on: false, service: other)])
+        #expect(driver.screenReaderState?.enabledServices == [menu])
+    }
+
+    @Test func aReaderIsToldFromAServiceSeenBeforeAfterTalkBackIsTurnedOffInAndroid() async throws {
+        let (model, driver) = started(guestState: guestWith([menu], exploring: false))
+        _ = await read(model)
+        _ = await read(model)
+        model.guest?.screenReader.lastReaders = [vault]
+        // TalkBack in use beside only the service known to be no reader: the
+        // other reader is forgotten, so that On gives TalkBack.
+        driver.screenReaderState = guestWith([talkBack, menu])
+        #expect(await read(model) == .on)
+        #expect(model.screenReaderChoices.lastReaders.isEmpty)
+        // Beside another service it is not alone: nothing is recorded, and the
+        // switch is not dimmed while TalkBack is on.
+        driver.screenReaderState = guestWith([talkBack, menu, other])
+        #expect(await read(model) == .on)
+        #expect(model.screenReaderChoices.lastReaders.isEmpty)
+        // TalkBack turned off in Android: the one that is left is the reader.
+        driver.screenReaderState = guestWith([menu, other])
+        #expect(await read(model) == .on)
+        #expect(model.screenReaderChoices.lastReaders == [other])
+    }
+
+    @Test func aServiceThatCouldBeTheReaderAndIsNotKnownToBeNoneKeepsTheSwitchDimmed() async throws {
+        // Two packages first seen together with the request to explore on.
+        let (model, driver) = started(guestState: guestWith([menu, other]))
+        #expect(await read(model) == .onInAndroid)
+        #expect(model.screenReaderChoices.lastReaders.isEmpty && model.screenReaderChoices.notReaders.isEmpty)
+        // Seen twice without it, the menu is known, and the reader is not in doubt.
+        driver.screenReaderState = guestWith([menu], exploring: false)
+        _ = await read(model)
+        _ = await read(model)
+        driver.screenReaderState = guestWith([menu, other])
+        #expect(await read(model) == .on)
+    }
+
+    @Test func theServicesOfOneReaderAreRecordedAndTurnedOffAndOnTogether() async throws {
+        let (model, driver) = started(guestState: guestWith([other, second]))
+        #expect(await read(model) == .on)
+        #expect(model.screenReaderChoices.lastReaders == [other, second])
+        model.setScreenReader(false)
+        try await settle { model.session.reader.changing == nil && model.screenReaderRow == .off }
+        #expect(driver.screenReaderChanges == [.init(on: false, services: [other, second])])
+        #expect(driver.screenReaderState?.enabledServices == [])
+        model.setScreenReader(true)
+        try await settle { model.session.reader.changing == nil && model.screenReaderRow == .on }
+        #expect(driver.screenReaderChanges.last == .init(on: true, services: [other, second]))
+        #expect(driver.screenReaderState?.enabledServices == [other, second])
+    }
+
+    @Test func aReaderLastUsedIsReplacedByAnotherAndForgottenWhereTalkBackIsUsedAlone() async throws {
+        let (model, driver) = started(guestState: guestWith([other]))
+        _ = await read(model)
+        #expect(model.screenReaderChoices.lastReaders == [other])
+        // Another reader seen alone replaces it.
+        driver.screenReaderState = guestWith([vault])
+        _ = await read(model)
+        #expect(model.screenReaderChoices.lastReaders == [vault])
+        // TalkBack seen alone ends it: the switch then gives TalkBack.
+        driver.screenReaderState = guestWith([talkBack])
+        _ = await read(model)
+        #expect(model.screenReaderChoices.lastReaders.isEmpty)
+        model.setScreenReader(false)
+        try await settle { model.session.reader.changing == nil && model.screenReaderRow == .off }
+        model.setScreenReader(true)
+        try await settle { model.session.reader.changing == nil && model.screenReaderRow == .on }
+        #expect(driver.screenReaderChanges.last == .init(on: true, service: talkBack))
+        #expect(driver.screenReaderState?.enabledServices == [talkBack])
+    }
+
+    @Test func offTakesOutTalkBackAndTheReaderBesideItInTwoChangesAndSaysSoOnce() async throws {
+        let (model, driver) = started(guestState: guestWith([talkBack, other]))
+        let said = listen(to: model)
+        #expect(await read(model) == .on)
+        model.setScreenReader(false)
+        try await settle { model.session.reader.changing == nil && model.screenReaderRow == .off }
+        #expect(driver.screenReaderChanges == [.init(on: false, service: talkBack), .init(on: false, service: other)])
+        #expect(driver.screenReaderState?.enabledServices == [])
+        // No failure is said: the switch ended off, as it was asked to.
+        #expect(said.lines == [ScreenReaderWords.announcement(on: false, edge: model.session.keysEdge)])
+    }
+
+    @Test func offWithTheRecordedReaderBesideTalkBackIsOneChange() async throws {
+        let (model, driver) = started(guestState: guestWith([talkBack, other]))
+        model.guest?.screenReader.lastReaders = [other]
+        #expect(await read(model) == .on)
+        model.setScreenReader(false)
+        try await settle { model.session.reader.changing == nil && model.screenReaderRow == .off }
+        #expect(driver.screenReaderChanges == [.init(on: false, service: other)])
+        #expect(driver.screenReaderState?.enabledServices == [])
+    }
+
+    @Test func aScreenReaderInUseIsOnWhereTheImageHasNoTalkBack() async throws {
+        let guestState = ScreenReaderState(
+            installedService: nil, enabledServices: [other], accessibilitySetting: true, touchExploration: true)
+        let (model, driver) = started(voiceOver: true, guestState: guestState, interval: .milliseconds(20))
+        try await settle { model.session.reader.isOn }
+        // It is on before the image is said to have none: no card, a switch
+        // that shows on and turns it off.
+        #expect(model.screenReaderRow == .on)
+        #expect(model.screenReaderCanChange)
+        let reader = model.session.reader
+        #expect(ScreenReaderWords.displayValue(reader) == String(localized: "Android\u{2019}s screen reader on"))
+        #expect(ScreenReaderWords.displayHint(reader, edge: .right)?.hasPrefix(ScreenReaderWords.displayHintDirect) == true)
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(model.session.reader.card == nil)
+        model.setScreenReader(false)
+        try await settle { model.session.reader.changing == nil && !model.session.reader.isOn }
+        #expect(driver.screenReaderChanges == [.init(on: false, service: other)])
+        #expect(driver.screenReaderState?.enabledServices == [])
+    }
+
+    // MARK: Another screen reader: a recorded one that is gone or does not bind
+
+    @Test func aRecordedReaderWhosePackageIsGoneIsReplacedByTalkBackWithNoFailure() async throws {
+        let (model, driver) = started()
+        let said = listen(to: model)
+        driver.screenReaderUninstalled = ["com.example.reader"]
+        model.guest?.screenReader.lastReaders = [other]
+        _ = await read(model)
+        model.setScreenReader(true)
+        try await settle { model.session.reader.changing == nil && model.screenReaderRow == .on }
+        // The refused change wrote nothing; the switch then turned on TalkBack
+        // and the record is gone.
+        #expect(driver.screenReaderChanges == [.init(on: true, service: other), .init(on: true, service: talkBack)])
+        #expect(driver.screenReaderState?.enabledServices == [talkBack])
+        #expect(model.screenReaderChoices.lastReaders.isEmpty)
+        #expect(said.lines == [ScreenReaderWords.announcement(on: true, edge: model.session.keysEdge)])
+    }
+
+    @Test func aRecordedReaderThatDoesNotBindShowsOffAndKeepsItsRecord() async throws {
+        let (model, driver) = started()
+        driver.screenReaderServicesWithoutTouchExploration = [other]
+        model.guest?.screenReader.lastReaders = [other]
+        _ = await read(model)
+        model.setScreenReader(true)
+        try await settle {
+            if case .failed(true, _) = model.screenReaderRow { return true }
+            return false
+        }
+        #expect(!model.session.reader.isOn)
+        // A miss may be a reader that binds late: its package is there, so the
+        // record stays and the next try asks it again.
+        #expect(model.screenReaderChoices.lastReaders == [other])
+        driver.screenReaderServicesWithoutTouchExploration = []
+        model.setScreenReader(true)
+        try await settle { model.session.reader.changing == nil && model.session.reader.isOn }
+        #expect(driver.screenReaderChanges == [.init(on: true, service: other), .init(on: true, service: other)])
+    }
+
+    // MARK: The card offers the reader the guest last used
+
+    @Test func theCardOffersTheReaderTheGuestLastUsedAndTurnOnStartsIt() async throws {
         let (model, driver) = started(voiceOver: true)
-        model.guest?.screenReader.lastReader = other
+        model.guest?.screenReader.lastReaders = [other]
         try await settle { model.session.reader.card == .ask }
+        #expect(model.screenReaderCardTitle == ScreenReaderWords.askTitle(offeringOwnReader: true))
+        #expect(model.screenReaderCardTitle != ScreenReaderWords.askTitle(offeringOwnReader: false))
+        model.turnOnScreenReaderFromCard()
+        try await settle { model.session.reader.isOn }
+        #expect(driver.screenReaderChanges == [.init(on: true, service: other)])
+        #expect(model.session.reader.card == nil)
+        #expect(model.screenReaderChoices.lastReaders == [other])
+    }
+
+    @Test func theCardAsksAboutTalkBackWhereTheGuestHasNoReaderOnRecord() async throws {
+        let (model, driver) = started(voiceOver: true)
+        try await settle { model.session.reader.card == .ask }
+        #expect(model.screenReaderCardTitle == ScreenReaderWords.askTitle(offeringOwnReader: false))
         model.turnOnScreenReaderFromCard()
         try await settle { model.session.reader.isOn }
         #expect(driver.screenReaderChanges == [.init(on: true, service: talkBack)])
     }
 
+    @Test func aRecordedReaderThatIsGoneMakesTheCardAskAboutTalkBackInstead() async throws {
+        let (model, driver) = started(voiceOver: true)
+        let said = listen(to: model)
+        driver.screenReaderUninstalled = ["com.example.reader"]
+        model.guest?.screenReader.lastReaders = [other]
+        try await settle { model.session.reader.card == .ask }
+        model.turnOnScreenReaderFromCard()
+        try await settle { model.screenReaderChoices.lastReaders.isEmpty && model.session.reader.changing == nil }
+        // Nothing was turned on and no failure is shown or said: the card goes
+        // on, asking about TalkBack, and says so.
+        #expect(driver.screenReaderChanges == [.init(on: true, service: other)])
+        #expect(model.session.reader.card == .ask)
+        #expect(model.session.reader.cardFailure == nil)
+        #expect(!model.session.reader.isOn)
+        #expect(model.screenReaderCardTitle == ScreenReaderWords.askTitle(offeringOwnReader: false))
+        #expect(said.lines == [ScreenReaderWords.askTitle(offeringOwnReader: false)])
+        model.turnOnScreenReaderFromCard()
+        try await settle { model.session.reader.isOn }
+        #expect(driver.screenReaderChanges == [.init(on: true, service: other), .init(on: true, service: talkBack)])
+        #expect(model.session.reader.card == nil)
+    }
+
+    @Test func escapeOnTheCardAnswersAsNotNowOnTheQuestionAndAsOKOnTheNotice() async throws {
+        let (model, driver) = started(voiceOver: true)
+        try await settle { model.session.reader.card == .ask }
+        model.escapeScreenReaderCard()
+        #expect(model.session.reader.card == nil)
+        #expect(model.session.reader.declined)
+        #expect(model.screenReaderChoices.cardDeclined == false)
+        #expect(driver.screenReaderChanges.isEmpty)
+        model.powerOff()
+        driver.screenReaderState = ScreenReaderState(installedService: nil, enabledServices: [])
+        startAgain(model)
+        try await settle { model.session.reader.card == .unavailable }
+        model.escapeScreenReaderCard()
+        #expect(model.session.reader.card == nil)
+        #expect(driver.screenReaderChanges.isEmpty)
+        // With no card it does nothing.
+        model.escapeScreenReaderCard()
+        #expect(model.session.reader.card == nil)
+    }
     @Test func theScreenReaderLastUsedIsRememberedAcrossPowerOffAndANewStart() async throws {
         let (model, driver) = started(guestState: guestWith([other]))
         _ = await read(model)
@@ -1291,28 +1518,6 @@ struct TalkBackSwitchTests {
         model.setScreenReader(true)
         try await settle { model.session.reader.changing == nil && model.screenReaderRow == .on }
         #expect(driver.screenReaderChanges == [.init(on: true, service: other)])
-    }
-
-    @Test func aRecordedReaderThatDoesNotBindShowsOffAndTheNextTryTurnsOnTalkBack() async throws {
-        let (model, driver) = started()
-        driver.screenReaderServicesWithoutTouchExploration = [other]
-        model.guest?.screenReader.lastReader = other
-        _ = await read(model)
-        model.setScreenReader(true)
-        try await settle {
-            if case .failed(true, _) = model.screenReaderRow { return true }
-            return false
-        }
-        // The switch shows off, says so, and the reader is not asked for again.
-        #expect(!model.session.reader.isOn)
-        #expect(model.guest?.screenReader.lastReader == nil)
-        try await Task.sleep(for: .milliseconds(100))
-        #expect(driver.screenReaderChanges == [.init(on: true, service: other)])
-        // Try Again turns on TalkBack.
-        model.setScreenReader(true)
-        try await settle { model.session.reader.changing == nil && model.session.reader.isOn }
-        #expect(driver.screenReaderChanges.last == .init(on: true, service: talkBack))
-        #expect(driver.screenReaderChanges.count == 2)
     }
 
     // MARK: Don't Ask Again
@@ -1426,6 +1631,7 @@ struct TalkBackSwitchTests {
             #expect(!text.localizedCaseInsensitiveContains("guest"), "\(text)")
         }
         #expect(ScreenReaderWords.title == "Screen reader")
-        #expect(ScreenReaderWords.askTitle.contains("TalkBack"))
+        #expect(ScreenReaderWords.askTitle(offeringOwnReader: false).contains("TalkBack"))
+        #expect(!ScreenReaderWords.askTitle(offeringOwnReader: true).contains("TalkBack"))
     }
 }

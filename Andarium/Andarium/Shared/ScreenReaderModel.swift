@@ -251,24 +251,26 @@ final class ScreenReaderSession {
 
     // MARK: Row
 
-    /// `recorded` is the other screen reader the guest remembers.
-    func row(channelBusy: Bool, recorded: String?) -> ScreenReaderRow {
+    /// `choices` are what the guest remembers of its screen reader. A reader
+    /// that is on is told before the image is said to have none.
+    func row(channelBusy: Bool, choices: ScreenReaderChoices) -> ScreenReaderRow {
         if let changing { return .switching(turningOn: changing) }
         if let failure { return .failed(turningOn: failure.turningOn, reason: failure.reason) }
-        if let state, !state.isInstalled { return .unavailable }
+        if let state, !state.isInstalled, !state.isOn { return .unavailable }
         // Nothing is asked while a transfer holds the channel, so what is not
         // known yet waits for it too.
         if channelBusy { return .waitsForTransfer }
         guard let state else { return readFailed ? .couldntCheck : .checking }
         // Before Android has booted its settings say nothing of its services.
         guard state.bootCompleted else { return .checking }
-        if state.readerIsUnknown(recorded: recorded) { return .onInAndroid }
+        if state.readerIsUnknown(recorded: choices.lastReaders, notReaders: choices.notReaders) { return .onInAndroid }
         return state.isOn ? .on : .off
     }
 
     /// Whether the switch can be used now.
-    func canChange(channelBusy: Bool, recorded: String?) -> Bool {
+    func canChange(channelBusy: Bool, choices: ScreenReaderChoices) -> Bool {
         guard changing == nil, !channelBusy, let state else { return false }
-        return state.isInstalled && state.bootCompleted && !state.readerIsUnknown(recorded: recorded)
+        return (state.isInstalled || state.isOn) && state.bootCompleted
+            && !state.readerIsUnknown(recorded: choices.lastReaders, notReaders: choices.notReaders)
     }
 }
