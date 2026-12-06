@@ -1,30 +1,78 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Sun, 27 Sep 2026 14:02:27 +0900
-Subject: [PATCH] vrend: refuse a sub-context the host cannot give a GL context
+Date: Sun, 6 Dec 2026 13:07:46 +0900
+Subject: [PATCH] vrend: handle unavailable host GL contexts
 
-vrend_renderer_create_sub_ctx() took whatever create_gl_context() returned
-and went on. When the host could not create the context, it made the null
-context current, which releases the thread's current context rather than
-failing, then issued GL on a thread with none and registered the
-sub-context with no context behind it. Every later command decoded on
-that sub-context ran the same way. A guest context whose creation failed
-this way reached get_glsl_version() with nothing current before it could
-report the failure, and a failed CREATE_SUB_CTX reported success.
-
-Return whether the sub-context exists. A failed CREATE_SUB_CTX now fails
-its command with ENOMEM, abandoning the rest of that buffer, and leaves the
-guest context on its current sub-context. A guest context whose first
-sub-context cannot be created fails its creation and releases what it had
-set up, since vrend_destroy_context() needs a sub-context to make current.
-
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Reject a guest sub-context if its host GL context could not be
+created. Leave the existing context current and return the
+failure to the decoder. Skip a blit if its internal context is
+unavailable and leave the blitter uninitialized so a later
+request can try again.
 ---
+ src/vrend/vrend_blitter.c  | 17 +++++++++++------
  src/vrend/vrend_decode.c   |  4 +++-
  src/vrend/vrend_renderer.c | 30 ++++++++++++++++++++++++++----
  src/vrend/vrend_renderer.h |  2 +-
- 3 files changed, 30 insertions(+), 6 deletions(-)
+ 4 files changed, 41 insertions(+), 12 deletions(-)
 
+diff --git a/src/vrend/vrend_blitter.c b/src/vrend/vrend_blitter.c
+index eed56e4d61c7655ae54d0610019d08d9c95ba486..2afbdd6b042adcfaaee9dda67e7140cf85a8fa3a 100644
+--- a/src/vrend/vrend_blitter.c
++++ b/src/vrend/vrend_blitter.c
+@@ -453,17 +453,19 @@ static GLuint blit_get_frag_tex_col(struct vrend_blitter_ctx *blit_ctx,
+    return prog_id;
+ }
+ 
+-static void vrend_renderer_init_blit_ctx(struct vrend_blitter_ctx *blit_ctx)
++/* The blitter shares one host GL context across every guest context and
++ * creates it on the first blit that needs it. A host that cannot create it
++ * costs that blit, not the process: the next blit asks again.
++ */
++static bool vrend_renderer_init_blit_ctx(struct vrend_blitter_ctx *blit_ctx)
+ {
+    struct virgl_gl_ctx_param ctx_params;
+    int i;
+    if (blit_ctx->initialised) {
+       vrend_sync_make_current(blit_ctx->gl_context);
+-      return;
++      return true;
+    }
+ 
+-   vrend_blit_ctx.blit_programs = _mesa_hash_table_u64_create(NULL);
+-
+    blit_ctx->use_gles = epoxy_is_desktop_gl() == 0;
+    ctx_params.shared = true;
+    ctx_params.compat_ctx = false;
+@@ -478,9 +480,10 @@ static void vrend_renderer_init_blit_ctx(struct vrend_blitter_ctx *blit_ctx)
+ 
+    if (!blit_ctx->gl_context) {
+       virgl_error("virglrenderer: Unable to create blit context\n");
+-      abort();
++      return false;
+    }
+ 
++   blit_ctx->blit_programs = _mesa_hash_table_u64_create(NULL);
+    vrend_sync_make_current(blit_ctx->gl_context);
+    glGenVertexArrays(1, &blit_ctx->vaoid);
+    glGenFramebuffers(1, &blit_ctx->fb_id);
+@@ -501,6 +504,7 @@ static void vrend_renderer_init_blit_ctx(struct vrend_blitter_ctx *blit_ctx)
+       glEnable(GL_FRAMEBUFFER_SRGB);
+ 
+    blit_ctx->initialised = true;
++   return true;
+ }
+ 
+ static void blitter_set_rectangle(struct vrend_blitter_ctx *blit_ctx,
+@@ -805,7 +809,8 @@ void vrend_renderer_blit_gl(ASSERTED struct vrend_context *ctx,
+          util_format_has_depth(dst_desc) &&
+          (info->b.mask & PIPE_MASK_Z);
+ 
+-   vrend_renderer_init_blit_ctx(blit_ctx);
++   if (!vrend_renderer_init_blit_ctx(blit_ctx))
++      return;
+    blitter_set_points(blit_ctx, &info->b, src_res, dst_res, &src0, &src1);
+ 
+    GLuint prog_id;
 diff --git a/src/vrend/vrend_decode.c b/src/vrend/vrend_decode.c
 index 00b79bf515b228a33c0fa93b5af3b9dc4315a730..ad71e76d25a49af8237514ca728324f1df82d24f 100644
 --- a/src/vrend/vrend_decode.c

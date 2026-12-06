@@ -7,7 +7,7 @@ patch	venus-size-a-host-image-copy-from-a-describable-format.patch
 patch	venus-stop-advertising-DRM-display-acquisition.patch
 patch	venus-preserve-renderer-conformance-version.patch
 patch	venus-expose-host-backed-guest-memory-fds.patch
-patch	zink-support-Venus-implicit-native-dma-bufs.patch
+patch	venus-share-implicit-native-scanouts-as-Metal-heaps.patch
 patch	venus-consume-paired-protocol-headers-from-an-explicit-build-directo.patch
 patch	venus-forward-device-address-and-maintenance-commands.patch
 patch	gallium-preserve-integer-blit-output-types-in-NIR.patch
@@ -23,9 +23,6 @@ patch	venus-pass-through-image-compression-and-address-binding-reports.patch
 patch	venus-pass-through-VK_KHR_pipeline_binary.patch
 patch	zink-acquire-the-unflushed-flag-when-returning-from-a-wait.patch
 patch	venus-support-hardware-buffers-over-a-host-allocation-blob.patch
-patch	venus-give-a-legacy-private-WSI-scanout-the-native-heap-identity.patch
-patch	zink-give-a-shareable-image-a-layout-the-renderer-can-share.patch
+patch	zink-lay-out-shared-images-for-Venus-linear-modifiers.patch
 patch	gbm-allocate-a-planar-buffer.patch
-patch	zink-keep-a-shared-planar-image-in-one-allocation.patch
-patch	virgl-reach-an-imported-host-blob-with-copy-transfers.patch
-patch	virgl-keep-the-blob-identity-of-a-handle-imported-twice.patch
+patch	virgl-use-staging-for-imported-host-blobs.patch
