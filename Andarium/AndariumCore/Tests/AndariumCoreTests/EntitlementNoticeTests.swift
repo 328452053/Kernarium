@@ -42,6 +42,24 @@ private enum Say {
         }
     }
 
+    static func refusalText(canLowerMemory: Bool, in language: String) -> String {
+        canLowerMemory
+            ? resource(
+                "This installation couldn’t give the virtual machine \("2.5 GiB") of memory. Install Andarium again with this capability, or close it in the App Switcher, reopen it and lower the memory with Edit under Virtual machine.",
+                in: language)
+            : resource(
+                "The virtual machine can’t start with this installation. Install Andarium again with this capability.",
+                in: language)
+    }
+
+    static func refusalReason(_ notice: EntitlementNotice, in language: String) -> String {
+        let name = switch notice {
+        case .increasedMemoryLimit: MemoryCapability.increasedMemoryLimit.name
+        case .extendedVirtualAddressing: MemoryCapability.extendedVirtualAddressing.name
+        }
+        return resource("it could not start (installed without \(name))", in: language)
+    }
+
     static func label(in language: String) -> String { resource("How to fix", in: language) }
     static func hint(in language: String) -> String { resource("Opens the sideloading notes on GitHub.", in: language) }
 }
@@ -157,6 +175,168 @@ struct EntitlementNoticeTests {
             freeStorageBytes: 40_000_000_000, idiom: .phone, hasHaptics: true, hasCompass: true, hasCamera: true,
             memoryEntitlements: missing)
         #expect(host.memoryEntitlements == missing)
+    }
+}
+
+/// A start the host refused for memory, on an installation signed without a capability: what the failure
+/// screen says is the installation's, and where it says nothing of the sort.
+struct RefusedStartNoticeTests {
+    private static let statuses: [EntitlementStatus] = [.notApplicable, .present, .missing, .unknown]
+
+    /// The ends a run can have: the loader's refusal of the least size (a process with no room for any
+    /// virtual machine: zero MiB, no smaller size), a refusal of a size that a smaller one would start
+    /// (the runtime's result, or the loader's refusal of a size above its ceiling), and every end that is
+    /// not a memory refusal.
+    private static let refusals: [(name: String, end: RunEnd)] = [
+        ("no room", RunEnd(
+            result: -1, startFailure: "this device has no room for the virtual machine\u{2019}s memory", memoryRefusedMiB: 0)),
+        ("refused 2560 MiB", RunEnd(result: -101, memoryRefusedMiB: 2560)),
+        ("refused 1536 MiB", RunEnd(
+            result: -1, startFailure: "2 GiB of memory is more than this device can give", memoryRefusedMiB: 1536)),
+    ]
+    private static let otherEnds: [(name: String, end: RunEnd)] = [
+        ("plain failure", RunEnd(result: -2)),
+        ("start failure without a size", RunEnd(result: -1, startFailure: "the runtime could not be loaded")),
+        ("stopped", RunEnd(result: -5, stoppedByUser: true)),
+        ("restart loop", RunEnd(result: 0, restartedInALoop: true)),
+        ("power off", RunEnd(result: 0)),
+    ]
+
+    /// The decision for every pair of statuses and every end: the card's notice for a refusal, nothing for
+    /// any other end.
+    @Test func aRefusalForMemoryIsExplainedByTheNoticeHomeShowsAndNoOtherEndIs() {
+        for memory in Self.statuses {
+            for space in Self.statuses {
+                let entitlements = MemoryEntitlements(increasedMemoryLimit: memory, extendedVirtualAddressing: space)
+                for (name, end) in Self.refusals {
+                    #expect(
+                        EntitlementNotice.explaining(end, entitlements: entitlements)
+                            == EntitlementNotice.showing(entitlements), "\(name) with \(memory) and \(space)")
+                }
+                for (name, end) in Self.otherEnds {
+                    #expect(
+                        EntitlementNotice.explaining(end, entitlements: entitlements) == nil,
+                        "\(name) with \(memory) and \(space)")
+                }
+            }
+        }
+    }
+
+    /// The device classes the loader tells apart, as it reports them: where each lacks something, the
+    /// refusal names it (Increased Memory Limit first, as the card does); a Simulator, a Mac, a device that
+    /// has both and one the loader could not judge keep what the screen always said.
+    @Test func eachDeviceClassNamesWhatItsInstallationLacks() {
+        let classes: [(name: String, entitlements: MemoryEntitlements, notice: EntitlementNotice?)] = [
+            // The four reports: a device above 4 GiB with neither capability, so the small address space.
+            ("above 4 GiB, neither", MemoryEntitlements(
+                increasedMemoryLimit: .missing, extendedVirtualAddressing: .missing), .increasedMemoryLimit),
+            // A device above 4 GiB that lacks only Increased Memory Limit, its address space still holding a guest.
+            ("above 4 GiB, no Increased Memory Limit", MemoryEntitlements(
+                increasedMemoryLimit: .missing, extendedVirtualAddressing: .notApplicable), .increasedMemoryLimit),
+            // A device of 4 GiB or less, which Increased Memory Limit changes nothing for.
+            ("4 GiB or less, no Extended Virtual Addressing", MemoryEntitlements(
+                increasedMemoryLimit: .notApplicable, extendedVirtualAddressing: .missing), .extendedVirtualAddressing),
+            ("above 4 GiB, no Extended Virtual Addressing", MemoryEntitlements(
+                increasedMemoryLimit: .present, extendedVirtualAddressing: .missing), .extendedVirtualAddressing),
+            ("4 GiB or less, address space holds a guest", MemoryEntitlements(
+                increasedMemoryLimit: .notApplicable, extendedVirtualAddressing: .notApplicable), nil),
+            ("both present", MemoryEntitlements(
+                increasedMemoryLimit: .present, extendedVirtualAddressing: .present), nil),
+            ("signing unreadable", MemoryEntitlements(
+                increasedMemoryLimit: .unknown, extendedVirtualAddressing: .unknown), nil),
+            ("Simulator or Mac", .notApplicable, nil),
+        ]
+        for (name, entitlements, notice) in classes {
+            for (refusal, end) in Self.refusals {
+                #expect(EntitlementNotice.explaining(end, entitlements: entitlements) == notice, "\(name): \(refusal)")
+            }
+        }
+    }
+
+    @Test(arguments: ["en", "zh-Hans"])
+    func theTextSaysTheInstallationAndNeverTheDevice(language: String) {
+        for notice in [EntitlementNotice.increasedMemoryLimit, .extendedVirtualAddressing] {
+            for canLower in [false, true] {
+                let text = notice.refusalText(refusedMiB: 2560, canLowerMemory: canLower)
+                #expect(text == Say.refusalText(canLowerMemory: canLower, in: "en"))
+                let said = Say.refusalText(canLowerMemory: canLower, in: language)
+                switch language {
+                case "en":
+                    #expect(said.contains("installation") && !said.localizedCaseInsensitiveContains("device"), "\(said)")
+                default:
+                    #expect(said != Say.refusalText(canLowerMemory: canLower, in: "en"), "\(language) is not translated")
+                    #expect(!said.contains("设备"), "\(said)")
+                }
+                #expect(!said.localizedCaseInsensitiveContains("guest") && !said.contains("VM"))
+            }
+        }
+    }
+
+    /// The size is named only where a smaller one is offered, as before; the other text names none.
+    @Test func theSizeIsNamedOnlyWhereASmallerOneIsOffered() {
+        let notice = EntitlementNotice.increasedMemoryLimit
+        #expect(notice.refusalText(refusedMiB: 2560, canLowerMemory: true).contains("2.5 GiB"))
+        #expect(notice.refusalText(refusedMiB: 2560, canLowerMemory: true).contains("lower the memory"))
+        let none = notice.refusalText(refusedMiB: 0, canLowerMemory: false)
+        #expect(!none.contains("GiB") && !none.contains("MiB") && !none.contains("lower"))
+        #expect(none == "The virtual machine can’t start with this installation. Install Andarium again with this capability.")
+    }
+
+    /// The failure screen's report says which capability the copy lacks where it is the cause, in Apple's
+    /// English name in every language, and says what it always said where nothing is missing.
+    @Test(arguments: ["en", "zh-Hans"])
+    func theReportNamesTheCapabilityInPlaceOfTheLoadersReason(language: String) {
+        let system = SystemInfo(
+            version: "17", release: "20261201-los24-r33", kernel: "Linux 6.18.60", architecture: "arm64, 4 KiB pages",
+            appVersion: "1.2 (19)")
+        let guest = Guest(cores: 6, memoryMiB: 0, capacityGiB: 8)
+        let noRoom = Self.refusals[0].end
+        for (notice, name) in [
+            (EntitlementNotice.increasedMemoryLimit, "Increased Memory Limit"),
+            (.extendedVirtualAddressing, "Extended Virtual Addressing"),
+        ] {
+            let entitlements = switch notice {
+            case .increasedMemoryLimit:
+                MemoryEntitlements(increasedMemoryLimit: .missing, extendedVirtualAddressing: .missing)
+            case .extendedVirtualAddressing:
+                MemoryEntitlements(increasedMemoryLimit: .present, extendedVirtualAddressing: .missing)
+            }
+            let report = noRoom.report(
+                appVersion: "1.2 (19)", system: system, guest: guest, uptimeSeconds: nil, entitlements: entitlements)
+            let lines = report.split(separator: "\n").map(String.init)
+            #expect(lines.count == 3)
+            #expect(lines[1].hasSuffix("0 MiB"), "\(lines[1])")
+            #expect(lines[2] == "Virtual machine ended: \(notice.refusalReason)", "\(lines[2])")
+            #expect(lines[2].contains(name))
+            #expect(!report.contains("no room"))
+            #expect(Say.refusalReason(notice, in: language).contains(name))
+            if language == "en" { #expect(Say.refusalReason(notice, in: "en") == notice.refusalReason) }
+        }
+        // Nothing missing: the loader's own reason, as before, with the size line unchanged.
+        for entitlements in [MemoryEntitlements.notApplicable, MemoryEntitlements(increasedMemoryLimit: .unknown, extendedVirtualAddressing: .unknown)] {
+            #expect(
+                noRoom.report(appVersion: "1.2 (19)", system: system, guest: guest, uptimeSeconds: nil, entitlements: entitlements)
+                    .hasSuffix("Virtual machine ended: it could not start (this device has no room for the virtual machine\u{2019}s memory)"))
+        }
+        // The default is today's report.
+        #expect(
+            noRoom.report(appVersion: "1.2 (19)", system: system, guest: guest, uptimeSeconds: nil)
+                == noRoom.report(
+                    appVersion: "1.2 (19)", system: system, guest: guest, uptimeSeconds: nil, entitlements: .notApplicable))
+    }
+
+    /// An end that is not a memory refusal reports as before, whatever the installation lacks.
+    @Test func anotherEndReportsAsBeforeWhateverTheInstallationLacks() {
+        let system = SystemInfo(
+            version: "17", release: "20261201-los24-r33", kernel: "Linux 6.18.60", architecture: "arm64, 4 KiB pages",
+            appVersion: "1.2 (19)")
+        let guest = Guest(cores: 6, memoryMiB: 2560, capacityGiB: 8)
+        let both = MemoryEntitlements(increasedMemoryLimit: .missing, extendedVirtualAddressing: .missing)
+        for (_, end) in Self.otherEnds {
+            #expect(
+                end.report(appVersion: "1.2 (19)", system: system, guest: guest, uptimeSeconds: 120, entitlements: both)
+                    == end.report(appVersion: "1.2 (19)", system: system, guest: guest, uptimeSeconds: 120))
+        }
     }
 }
 

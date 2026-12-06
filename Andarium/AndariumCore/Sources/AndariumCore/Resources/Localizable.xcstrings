@@ -1323,6 +1323,17 @@
         }
       }
     },
+    "it could not start (installed without %@)" : {
+      "comment" : "A clause of the line the end screen offers to copy, after \"Virtual machine ended:\", where the start was refused for memory and this copy of Andarium was installed without a capability its memory needs. %@ is Apple's English name of the capability, kept in every language.",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法启动（安装时缺少%@）"
+          }
+        }
+      }
+    },
     "it could not start (this device could not give it %@ of memory)" : {
       "localizations" : {
         "es" : {
@@ -2097,6 +2108,17 @@
         }
       }
     },
+    "The virtual machine can’t start with this installation. Install Andarium again with this capability." : {
+      "comment" : "The text of the end screen when the virtual machine could not start because this copy of Andarium was installed without a capability its memory needs, and no smaller memory would start. The title above it, \"Installed without ...\", names the capability; \"this capability\" is that one.",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前安装的Andarium无法启动虚拟机。请重新安装，并保留此功能。"
+          }
+        }
+      }
+    },
     "The virtual machine could not be repaired" : {
       "comment" : "Title of the alert when Repair fails.",
       "localizations" : {
@@ -2555,6 +2577,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此檔案已加密。請選擇未加密的檔案。"
+          }
+        }
+      }
+    },
+    "This installation couldn’t give the virtual machine %@ of memory. Install Andarium again with this capability, or close it in the App Switcher, reopen it and lower the memory with Edit under Virtual machine." : {
+      "comment" : "The text of the end screen when the virtual machine could not start with the memory it has because this copy of Andarium was installed without a capability its memory needs, and a smaller memory is offered. The title above it, \"Installed without ...\", names the capability; \"this capability\" is that one. %@ is the memory, such as 2.5 GiB.",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前安装的Andarium无法为虚拟机提供%@内存。请重新安装并保留此功能，或在App切换器中关闭Andarium后重新打开，然后使用“虚拟机”下的“编辑”降低内存。"
           }
         }
       }

@@ -151,7 +151,7 @@ struct AppEntry {
     /// What the screens of the capability notice say the mock installation was
     /// signed without (`-entitlements` states another).
     private static let screenEntitlements: [String: String] = [
-        "home-entitlements": "iml", "welcome-entitlements": "iml",
+        "home-entitlements": "iml", "welcome-entitlements": "iml", "failed-no-room": "iml",
     ]
 
     /// The mock device a screen is about (`-device` states another): a Mac whose
@@ -654,6 +654,15 @@ struct AppEntry {
                 RunEnd(
                     result: -101,
                     memoryRefusedMiB: model.guest?.memoryMiB ?? Limits.defaultMemoryRangeMiB.lowerBound),
+                uptimeSeconds: nil)
+        case "failed-no-room":
+            // What a start ends with where the installation leaves the process no room for any virtual machine:
+            // the guest's memory is zero, and the loader's refusal names no size. The words depend on what
+            // the installation was signed without (`-entitlements`).
+            model.guest?.memoryMiB = 0
+            model.fail(
+                RunEnd(
+                    result: -1, startFailure: MemoryRefusal.reason(memoryMiB: 0, ceilingMiB: 0), memoryRefusedMiB: 0),
                 uptimeSeconds: nil)
         case "stopped":
             // What Stop on the slow-start notice leaves: the run ended by the person.

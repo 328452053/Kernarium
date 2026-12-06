@@ -227,7 +227,11 @@ controls are gated on runtime `Capabilities`.
   warn above conservative RAM (`MemoryWarning`) and VRAM thresholds
   (`GraphicsMemoryWarning`); launches missing Increased Memory Limit (or with
   insufficient address space for a VM) display a persistent `EntitlementNotice`
-  card linking to sideloading setup.
+  card linking to sideloading setup. A start the host refuses for memory on
+  such an installation ends on the failure screen under the same notice: its
+  title and How to fix button, a text that says to install again
+  (`EntitlementNotice.explaining`), and a report line that names the
+  capability.
 - **Storage and updates.** Guest data lives in `Library/Guest/` (kept free of
   spaces for UBD kernel arguments, `DiskPath`). The runtime creates and only
   grows `data.img`; pending resizes apply at the next start (`Lifecycle.start`).

@@ -63,6 +63,46 @@ public enum EntitlementNotice: Equatable, Sendable {
     }
 }
 
+extension EntitlementNotice {
+    /// The notice that explains a start the host refused for memory: the same
+    /// one Home shows, so the failure screen and the card name the same
+    /// capability. None where the start was not refused for memory, or where
+    /// nothing is missing or the installation cannot be judged: the screen then
+    /// says what it always said.
+    public static func explaining(_ end: RunEnd, entitlements: MemoryEntitlements) -> EntitlementNotice? {
+        guard end.memoryRefusedMiB != nil else { return nil }
+        return showing(entitlements)
+    }
+
+    /// What the failure screen says under the title (`title`), which names the
+    /// capability: the installation is the cause. Where a smaller size is
+    /// offered (`canLowerMemory`) lowering the memory from `refusedMiB` is the
+    /// other way to a start.
+    public func refusalText(refusedMiB: Int, canLowerMemory: Bool) -> String {
+        canLowerMemory
+            ? String(
+                localized:
+                    "This installation couldn’t give the virtual machine \(Formats.size(mib: refusedMiB)) of memory. Install Andarium again with this capability, or close it in the App Switcher, reopen it and lower the memory with Edit under Virtual machine.",
+                bundle: .module)
+            : String(
+                localized:
+                    "The virtual machine can’t start with this installation. Install Andarium again with this capability.",
+                bundle: .module)
+    }
+
+    /// The clause of the failure screen's report where this installation is
+    /// the cause, after "Virtual machine ended:": the capability, in Apple's
+    /// English name.
+    public var refusalReason: String {
+        let capability: MemoryCapability =
+            switch self {
+            case .increasedMemoryLimit: .increasedMemoryLimit
+            case .extendedVirtualAddressing: .extendedVirtualAddressing
+            }
+        return String(localized: "it could not start (installed without \(capability.name))", bundle: .module)
+    }
+}
+
 /// The bug report's one line about what this installation was signed with:
 /// each capability and its status, in English whatever the interface language.
 /// The same words end the feedback mail's information block.
