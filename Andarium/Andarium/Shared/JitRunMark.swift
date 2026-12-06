@@ -14,25 +14,20 @@ import UIKit
 
 /// The words and the colour of the state.
 enum JitRunMark {
-    /// The colour of "on JIT", as Home's JIT status has it.
+    /// The colour of "JIT on", as Home's JIT status has it.
     static let onColor = Color.green
 
     static let spokenOn = String(
-        localized: "on JIT", table: "JIT",
-        comment: "VoiceOver, in Settings' CPU row and on the statistics capsule: this session runs on JIT. JIT is a name and stays as it is.")
+        localized: "JIT on", table: "JIT",
+        comment: "VoiceOver, in Settings' CPU row after its title and on the statistics capsule after the CPU figure: this session runs on JIT. JIT is a name and stays as it is.")
     static let spokenOff = String(
-        localized: "without JIT", table: "JIT",
-        comment: "VoiceOver, in Settings' CPU row and on the statistics capsule: this session runs without JIT. JIT is a name and stays as it is.")
+        localized: "JIT off", table: "JIT",
+        comment: "VoiceOver, in Settings' CPU row after its title and on the statistics capsule after the CPU figure: this session runs without JIT. JIT is a name and stays as it is.")
 
-    /// What VoiceOver says of the state.
+    /// What VoiceOver says of the state. Settings says it between the CPU
+    /// row's title and its figure; the capsule and the cover strip say it
+    /// after the CPU figure (`Readout.spoken(memoryMiB:recovery:jit:)`).
     static func spoken(_ jit: Bool) -> String { jit ? spokenOn : spokenOff }
-
-    /// What VoiceOver reads for the capsule: the state, where there is one,
-    /// then every figure (`Readout.spoken`).
-    static func spoken(_ jit: Bool?, figures: String) -> String {
-        guard let jit else { return figures }
-        return ListWords.join([spoken(jit), figures])
-    }
 }
 
 /// The capsule's and the cover strip's mark, after the CPU title: Home's bolt,

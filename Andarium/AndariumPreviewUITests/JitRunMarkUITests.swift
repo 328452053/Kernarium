@@ -3,9 +3,11 @@ import XCTest
 
 /// The Simulator preview with the engine of its mock run (`-runEngine jit` or
 /// `gadgets`): the statistics capsule and Settings' CPU row say, in words, that
-/// the session runs on JIT or without it, and say nothing where the run's
-/// engine is not known (a build with no JIT). The Simulator has no VoiceOver:
-/// the words are read from the accessibility tree.
+/// the session runs on JIT ("JIT on") or without it ("JIT off"), and say
+/// nothing where the run's engine is not known (a build with no JIT). The
+/// capsule says it after the CPU figure, Settings' CPU row between its title
+/// and its figure. The Simulator has no VoiceOver: the words are read from the
+/// accessibility tree.
 final class JitRunMarkUITests: XCTestCase {
     override func setUp() {
         continueAfterFailure = false
@@ -26,25 +28,31 @@ final class JitRunMarkUITests: XCTestCase {
         app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", prefix))
     }
 
+    /// The capsule's label: the CPU figure, then `state`, then the other figures.
+    private func capsule(in app: XCUIApplication, saying state: String) -> XCUIElementQuery {
+        app.descendants(matching: .any).matching(
+            NSPredicate(format: "label BEGINSWITH %@ AND label CONTAINS %@", "CPU ", ", \(state), memory"))
+    }
+
     /// The elements whose label holds `text` anywhere.
     private func elements(in app: XCUIApplication, containing text: String) -> XCUIElementQuery {
         app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text))
     }
 
     @MainActor
-    func testTheCapsuleSaysItIsOnJitBeforeItsFigures() {
+    func testTheCapsuleSaysItIsOnJitAfterTheCpuFigure() {
         let app = launch("session-stats", engine: "jit")
         XCTAssertTrue(
-            elements(in: app, labelled: "on JIT, CPU").firstMatch.waitForExistence(timeout: 20),
+            capsule(in: app, saying: "JIT on").firstMatch.waitForExistence(timeout: 20),
             "the capsule does not say the session is on JIT")
-        XCTAssertFalse(elements(in: app, containing: "without JIT").firstMatch.exists)
+        XCTAssertFalse(elements(in: app, containing: "JIT off").firstMatch.exists)
     }
 
     @MainActor
-    func testTheCapsuleSaysItIsWithoutJitBeforeItsFigures() {
+    func testTheCapsuleSaysItIsWithoutJitAfterTheCpuFigure() {
         let app = launch("session-stats", engine: "gadgets")
         XCTAssertTrue(
-            elements(in: app, labelled: "without JIT, CPU").firstMatch.waitForExistence(timeout: 20),
+            capsule(in: app, saying: "JIT off").firstMatch.waitForExistence(timeout: 20),
             "the capsule does not say the session is without JIT")
     }
 
@@ -60,11 +68,11 @@ final class JitRunMarkUITests: XCTestCase {
     func testTheRecoveryCapsuleSaysItsEngineToo() {
         let on = launch("recovery-stats", engine: "jit")
         XCTAssertTrue(
-            elements(in: on, labelled: "on JIT, CPU").firstMatch.waitForExistence(timeout: 20),
+            capsule(in: on, saying: "JIT on").firstMatch.waitForExistence(timeout: 20),
             "the recovery capsule does not say the session is on JIT")
         let off = launch("recovery-stats", engine: "gadgets")
         XCTAssertTrue(
-            elements(in: off, labelled: "without JIT, CPU").firstMatch.waitForExistence(timeout: 20),
+            capsule(in: off, saying: "JIT off").firstMatch.waitForExistence(timeout: 20),
             "the recovery capsule does not say the session is without JIT")
     }
 
@@ -72,16 +80,16 @@ final class JitRunMarkUITests: XCTestCase {
     func testSettingsCpuRowSaysItIsOnJit() {
         let app = launch("settings-stats", engine: "jit")
         XCTAssertTrue(
-            elements(in: app, containing: "on JIT").firstMatch.waitForExistence(timeout: 20),
+            elements(in: app, containing: "JIT on").firstMatch.waitForExistence(timeout: 20),
             "Settings' CPU row does not say the session is on JIT")
-        XCTAssertFalse(elements(in: app, containing: "without JIT").firstMatch.exists)
+        XCTAssertFalse(elements(in: app, containing: "JIT off").firstMatch.exists)
     }
 
     @MainActor
     func testSettingsCpuRowSaysItIsWithoutJit() {
         let app = launch("settings-stats", engine: "gadgets")
         XCTAssertTrue(
-            elements(in: app, containing: "without JIT").firstMatch.waitForExistence(timeout: 20),
+            elements(in: app, containing: "JIT off").firstMatch.waitForExistence(timeout: 20),
             "Settings' CPU row does not say the session is without JIT")
     }
 

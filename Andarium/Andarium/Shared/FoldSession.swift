@@ -135,9 +135,7 @@ struct RailStats: View {
         .environment(\.colorScheme, .dark)
         .allowsHitTesting(false)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(
-            JitRunMark.spoken(model.runOnJit, figures: readout.spoken(memoryMiB: memoryMiB, recovery: recovery))
-        )
+        .accessibilityLabel(readout.spoken(memoryMiB: memoryMiB, recovery: recovery, jit: model.runOnJit))
         .onAppear { model.statistics(.pill, visible: true) }
         .onDisappear { model.statistics(.pill, visible: false) }
     }

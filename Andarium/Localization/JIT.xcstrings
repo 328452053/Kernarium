@@ -117,31 +117,60 @@
         }
       }
     },
-    "on JIT" : {
-      "comment" : "VoiceOver, in Settings' CPU row and on the statistics capsule: this session runs on JIT. JIT is a name and stays as it is.",
+    "JIT off" : {
+      "comment" : "VoiceOver, in Settings' CPU row after its title and on the statistics capsule after the CPU figure: this session runs without JIT. JIT is a name and stays as it is.",
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "con JIT"
+            "value" : "JIT desactivado"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "JITで実行中"
+            "value" : "JITオフ"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "使用JIT运行"
+            "value" : "JIT未打开"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "使用JIT執行"
+            "value" : "JIT未開啟"
+          }
+        }
+      }
+    },
+    "JIT on" : {
+      "comment" : "VoiceOver, in Settings' CPU row after its title and on the statistics capsule after the CPU figure: this session runs on JIT. JIT is a name and stays as it is.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT activado"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JITオン"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT已打开"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT已開啟"
           }
         }
       }
@@ -548,35 +577,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在等待StikDebug"
-          }
-        }
-      }
-    },
-    "without JIT" : {
-      "comment" : "VoiceOver, in Settings' CPU row and on the statistics capsule: this session runs without JIT. JIT is a name and stays as it is.",
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "sin JIT"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "JITなしで実行中"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "不使用JIT运行"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "不使用JIT執行"
           }
         }
       }

@@ -107,14 +107,17 @@ struct Readout {
     var vramFraction: Double? { vram.map { Self.fraction($0.used, of: $0.budget) } }
 
     /// What VoiceOver reads for the whole capsule: every figure in words,
-    /// with the whole each share is of.
-    func spoken(memoryMiB: Int, recovery: Bool) -> String {
+    /// with the whole each share is of. Where the run's engine is known
+    /// (`jit`), it is said after the CPU figure, where the mark is drawn:
+    /// "CPU 34%, JIT on, memory ...".
+    func spoken(memoryMiB: Int, recovery: Bool, jit: Bool? = nil) -> String {
         let none = Self.unknownSpoken
         var parts = [
             String(localized: "CPU \(cpu.map { "\($0)%" } ?? none)"),
             String(localized: "memory \(memoryUsedBytes.map { MeterWords.spoken(Formats.size(bytes: $0), of: Formats.size(mib: memoryMiB)) } ?? none)"),
             String(localized: "graphics memory \(vram.map { MeterWords.spoken(Formats.size(bytes: $0.used), of: Formats.size(bytes: $0.budget)) } ?? none)"),
         ]
+        if let jit { parts.insert(JitRunMark.spoken(jit), at: 1) }
         if !recovery { parts.append(String(localized: "frame rate \(fps.map { "\($0) fps" } ?? none)")) }
         return ListWords.join(parts)
     }
@@ -195,7 +198,7 @@ struct StatsPill: View {
         .frame(height: StatsPlacement.height)
         .glassEffect(.regular, in: .capsule)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(JitRunMark.spoken(jit, figures: readout.spoken(memoryMiB: memoryMiB, recovery: recovery)))
+        .accessibilityLabel(readout.spoken(memoryMiB: memoryMiB, recovery: recovery, jit: jit))
     }
 
     /// The titles are plain strings: the capsule says CPU, RAM, VRAM and FPS

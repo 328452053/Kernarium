@@ -116,8 +116,8 @@ struct JitRunMarkTests {
 
     /// A change the observation reports: a test cannot capture a variable in
     /// the `@Sendable` closure the tracking takes.
-    private final class Fired: @unchecked Sendable {
-        var yes = false
+    private nonisolated final class Fired: @unchecked Sendable {
+        nonisolated(unsafe) var yes = false
     }
 
     /// The views that say the engine read what the start stored, and nothing
@@ -308,25 +308,40 @@ struct JitRunMarkTests {
         return found
     }
 
-    @Test func theCapsuleSaysItsEngineInWordsBeforeItsFigures() async throws {
-        let figures = widest().spoken(memoryMiB: 8192, recovery: false)
-        for (jit, words) in [(true, "on JIT"), (false, "without JIT")] {
-            let said = try await spoken(by: StatsPill(readout: widest(), memoryMiB: 8192, jit: jit), width: 400, height: 100)
-            #expect(said.contains("\(words), \(figures)"), "jit \(jit): \(said)")
-        }
-        let none = try await spoken(by: StatsPill(readout: widest(), memoryMiB: 8192), width: 400, height: 100)
-        #expect(none.contains(figures) && none.allSatisfy { !$0.contains("JIT") }, "no engine known: \(none)")
+    /// The label the capsule has with no engine to say, with the state said
+    /// right after the CPU figure: "CPU 100%, JIT on, memory ...".
+    private func label(_ plain: String, saying words: String) -> String {
+        plain.replacingOccurrences(of: "CPU 100%, ", with: "CPU 100%, \(words), ")
     }
 
-    @Test func theCoverStripSaysItsEngineInWordsBeforeItsFigures() async throws {
-        let figures = widest().spoken(memoryMiB: 8192, recovery: false)
-        for engine in [StartEngine.jit, .gadgets] {
-            let model = model()
-            model.session.readout = widest()
-            model.runStarted(on: engine)
-            let said = try await spoken(by: RailStats(memoryMiB: 8192).environment(model), width: 70, height: 300)
-            let words = engine == .jit ? "on JIT" : "without JIT"
-            #expect(said.contains("\(words), \(figures)"), "\(engine): \(said)")
+    @Test func theCapsuleSaysItsEngineInWordsAfterTheCpuFigure() async throws {
+        for recovery in [false, true] {
+            let figures = widest().spoken(memoryMiB: 8192, recovery: recovery)
+            #expect(figures.hasPrefix("CPU 100%, "), "\(figures)")
+            for (jit, words) in [(true, "JIT on"), (false, "JIT off")] {
+                let said = try await spoken(
+                    by: StatsPill(readout: widest(), memoryMiB: 8192, recovery: recovery, jit: jit), width: 400, height: 100)
+                #expect(said.contains(label(figures, saying: words)), "recovery \(recovery), jit \(jit): \(said)")
+                #expect(label(figures, saying: words).hasPrefix("CPU 100%, \(words), memory"))
+            }
+            let none = try await spoken(
+                by: StatsPill(readout: widest(), memoryMiB: 8192, recovery: recovery), width: 400, height: 100)
+            #expect(none.contains(figures) && none.allSatisfy { !$0.contains("JIT") }, "no engine known: \(none)")
+        }
+    }
+
+    @Test func theCoverStripSaysItsEngineInWordsAfterTheCpuFigure() async throws {
+        for recovery in [false, true] {
+            let figures = widest().spoken(memoryMiB: 8192, recovery: recovery)
+            for engine in [StartEngine.jit, .gadgets] {
+                let model = model()
+                model.session.readout = widest()
+                model.runStarted(on: engine)
+                let said = try await spoken(
+                    by: RailStats(memoryMiB: 8192, recovery: recovery).environment(model), width: 70, height: 300)
+                let words = engine == .jit ? "JIT on" : "JIT off"
+                #expect(said.contains(label(figures, saying: words)), "recovery \(recovery), \(engine): \(said)")
+            }
         }
     }
 
@@ -346,10 +361,10 @@ struct JitRunMarkTests {
         }
         let on = model()
         on.runStarted(on: .jit)
-        #expect(try row(try await settings(on)) == ["CPU", "on JIT", "100%"])
+        #expect(try row(try await settings(on)) == ["CPU", "JIT on", "100%"])
         let off = model()
         off.runStarted(on: .gadgets)
-        #expect(try row(try await settings(off)) == ["CPU", "without JIT", "100%"])
+        #expect(try row(try await settings(off)) == ["CPU", "JIT off", "100%"])
         let unknown = try await settings(model())
         #expect(try row(unknown) == ["CPU", "100%"], "no engine known: \(unknown)")
         #expect(unknown.allSatisfy { !$0.contains("JIT") })
