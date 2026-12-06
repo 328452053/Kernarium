@@ -284,6 +284,7 @@ extension AppModel {
             installing: { @MainActor [weak self] in
                 guard let self, self.bootRun == run, self.rootPeriod == period else { return }
                 self.rootAppInstalling = true
+                self.startTimeline?.reach(.rootApp, at: self.clock())
                 installing()
             },
             install: { [weak self] in

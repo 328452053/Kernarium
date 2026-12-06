@@ -13,6 +13,11 @@ import UIKit
 /// environment (`Andarium/README.md#automation`).
 struct AppEntry {
     var overrides: LaunchOverrides
+    private let jitDisplayFrame = JitDisplayFrame()
+
+    @MainActor func attachJitDisplay(to window: UIWindow) {
+        jitDisplayFrame.window = window
+    }
     /// Whether this launch is the person's own, the only kind that announces
     /// the release notes with the ribbon and keeps their record. A launch
     /// that builds an entry without `fromArguments`, as a test does, is not.
@@ -280,14 +285,16 @@ struct AppEntry {
             model.location?.refresh()
             model.camera?.refresh()
             model.bluetooth?.refresh()
-            // A debugger attached at launch (StikDebug) is asked at once for
-            // what the JIT needs: it spins until it is served, and the system
-            // ends it within a minute. A guest the launch is about to make is
-            // the one the memory is prepared for.
+            // A guest the launch is about to make is the one the debugger
+            // prepares for once the first screen has rendered.
             let offered = Self.launchGuest(launch, on: model)
-            model.prepareJitIfAttached(
-                standard: JitShape(memoryMiB: offered.memoryMiB, processorCount: offered.cores),
-                replacingGuest: launch.erase)
+            let shape = JitShape(memoryMiB: offered.memoryMiB, processorCount: offered.cores)
+            model.jitCoordinator.deferLaunchPreparation(
+                standard: shape, waitForFrame: jitDisplayFrame.wait
+            ) { [weak model] in
+                guard let model, model.phase == .home else { return }
+                model.prepareJitIfAttached(replacingGuest: launch.erase)
+            }
         }
         announceWhatsNew(
             on: model, hasGuest: guest != nil, vCPUs: guest?.cores ?? host.processorCount)

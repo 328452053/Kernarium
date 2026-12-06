@@ -129,6 +129,7 @@ final class AccessibilityUITests: XCTestCase {
         ("settings-adb-no-address", "Settings"),
         ("install-done", ""), ("install-failed", ""), ("space-pause", "space-pause"),
         ("space-pause-running", "space-pause"), ("recovery-open", "side-keys-power"), ("failed", ""), ("failed-memory", ""),
+        ("failed-no-room", ""),
     ]
 
     override func setUp() {
@@ -209,10 +210,17 @@ final class AccessibilityUITests: XCTestCase {
     @MainActor
     func testEveryScreenHasDescriptionsAndTraits() throws {
         continueAfterFailure = true
+        // The engine the run is on, in the capsule and in Settings' CPU row, in each state.
+        var engineCases: [(String, String, [String])] = []
+        for engine in ["jit", "gadgets"] {
+            engineCases.append(("session-stats", "", ["-runEngine", engine]))
+            engineCases.append(("settings-stats", "Settings", ["-runEngine", engine]))
+        }
         // The screens of the Bluetooth row run with Bluetooth LE available (`-bluetoothLE on`, as the application's
         // `ANDARIUM_BLUETOOTH_LE=on`): without it Home has no row to audit.
         let cases: [(String, String, [String])] = Self.screens.map { ($0.name, $0.ready, $0.name.hasPrefix("home-bluetooth") ? ["-bluetoothLE", "on"] : [String]()) }
             + [("session", "screen-reader-card", ["-voiceOver", "YES"])]
+            + engineCases
             // Port forwarding's other pages: a forward's, the add sheet and the empty page.
             + [
                 ("settings-port-forwarding-page", "portForward-apply", ["-portForwardOpen", "0"]),

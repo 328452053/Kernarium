@@ -111,8 +111,8 @@ enum class RegionStatus : std::uint8_t {
 	ready,
 	/* This product has no such route: macOS or the Simulator. */
 	unsupported,
-	/* No debugger is attached to the process (P_TRACED is clear), so no
-	 * request is made. */
+	/* No debugger is attached, or it left without preparing usable pages.
+	 * Preparation can be retried. */
 	no_debugger,
 	/* The region could not be mapped, the debugger did not bless it in time,
 	 * the pages could not be wired, or code did not run from them. */

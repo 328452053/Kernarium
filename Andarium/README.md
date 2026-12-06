@@ -227,7 +227,12 @@ controls are gated on runtime `Capabilities`.
   warn above conservative RAM (`MemoryWarning`) and VRAM thresholds
   (`GraphicsMemoryWarning`); launches missing Increased Memory Limit (or with
   insufficient address space for a VM) display a persistent `EntitlementNotice`
-  card linking to sideloading setup.
+  card linking to sideloading setup. A start the host refuses for memory on
+  such an installation ends on the failure screen under the same notice: its
+  title and How to fix button, a text that points at the button to install
+  again (`EntitlementNotice.explaining`), and a report line that names the
+  capability. The failure screen's column scrolls where the text size makes
+  it taller than the screen.
 - **Storage and updates.** Guest data lives in `Library/Guest/` (kept free of
   spaces for UBD kernel arguments, `DiskPath`). The runtime creates and only
   grows `data.img`; pending resizes apply at the next start (`Lifecycle.start`).
@@ -297,7 +302,9 @@ show the end screen and require reopening the app.
   strings permitted to name Google (`scripts/localization.py`).
 - **Slow start.** After a patience threshold on the pause-aware `GuestRunClock`
   (`SlowStart`), the boot screen offers synced Stop (`RunStop`/`StopSettle`)
-  and Send feedback with a masked start log (`BootRecordBinding`) attached.
+  and Send feedback with a masked start log attached. The log includes stage
+  times and session-record diagnostics for the current boot, and can quote
+  the app's console tail when the record has no output (`BootRecordBinding`).
 - **Recovery and time zone.** Seeing `init: starting service 'recovery'` on the
   console switches the session into recovery mode (`ConsoleScanner`). Every
   start passes the host time zone (`GuestTimeZone`,
@@ -522,7 +529,8 @@ Extended Virtual Addressing), the unit "dpi" and the label "Root" stay English
 in every language (`required` in `Localization/english-only.json`; the check
 fails a value that translates them, or holds one only inside a longer word);
 logs, bug reports and technical identifiers stay English.
-Cards/alerts pass `String.keepingTogether` (`LineBreaksTests`).
+Cards/alerts and the failure screen's headline and text pass
+`String.keepingTogether` (`LineBreaksTests`).
 
 Validation gate: `scripts/localization.py check` and, after building `Andarium`
 and `AndariumPreview` with `SWIFT_EMIT_LOC_STRINGS=YES
@@ -534,31 +542,16 @@ Verify new screens under Xcode's Accented Pseudolanguage.
 ## Automation
 
 Harness launches (`xcrun devicectl device process launch` with `DEVICECTL_CHILD_`
-variables) drive state without UI interaction. `Live/LaunchEnvironment.swift`
-is the reference for every `ANDARIUM_*` and `KERNARIUM_*` variable and its
-values (`Shared/ConsoleReport.swift` owns console report lines).
+variables) drive state without UI interaction. The harness controls are in
+[LaunchEnvironment.swift](Andarium/Live/LaunchEnvironment.swift), and
+[ConsoleReport.swift](Andarium/Shared/ConsoleReport.swift) owns console report
+lines. See [Kernarium's automation runs](../Kernarium/README.md#automation-runs)
+for runtime overrides specific to the Android automation build.
 
-Key groups:
-
-- **Runtime & device overrides:** `KERNARIUM_*` variables (plus
-  `KERNARIUM_ANDROID_ADB_AUTH` in `--android-automation` builds,
-  [`Kernarium/README.md`](../Kernarium/README.md#automation-runs)),
-  `KERNARIUM_DISPLAY_SCALE`, `ANDARIUM_START`, `ANDARIUM_ERASE`,
-  `ANDARIUM_STATS`, `ANDARIUM_SCREEN_AREA`, `ANDARIUM_FOLLOW_ORIENTATION`,
-  `ANDARIUM_THERMAL_STATE`, `ANDARIUM_HEAT_LIMIT`, `ANDARIUM_HIGH_REFRESH`.
-- **Feature & policy switches:** `ANDARIUM_AOT=0|1`, `ANDARIUM_JIT=0|1`,
-  `ANDARIUM_JIT_DEBUGGER=0|1`, `ANDARIUM_BACKGROUND_MODES=off`,
-  `ANDARIUM_BACKGROUND_QOS`, `ANDARIUM_AUDIO_CUSHION_MS`, `ANDARIUM_HAPTICS=0`
-  (also silences app UI haptics; `TEST_RUNNER_ANDARIUM_HAPTICS=0` in hosted
-  tests), `ANDARIUM_BLUETOOTH_LE=on`, `ANDARIUM_BLUETOOTH_REPORT_SECONDS`
-  (Debug only), `ANDARIUM_COMPASS_READOUT=1`.
-- **UI probes & isolated instances:** `ANDARIUM_INPUT_PROBE=1|unregistered`
-  (with optional `ANDARIUM_INPUT_PROBE_TIP=1`, `ANDARIUM_OLD_APPS_PROBE`,
-  `ANDARIUM_ANDROID_APPS_PROBE=1`) opens a guestless probe session;
-  `ANDARIUM_GUEST_INSTANCE=<name>` isolates guest data under
-  `Library/TestGuests/<name>` and honors `free-space-mib` / `space-answer`
-  files for low-space pause testing. `run_ios_device_android.py --engine jit`
-  pairs with `tests/integration/support/ios_jit_debugger.py`.
+UI probes can open a guestless session. Harness instances isolate guest data
+under `Library/TestGuests/` and support low-space pause testing. The device
+[Android runner](../tests/perf/run_ios_device_android.py) pairs with the
+[JIT debugger](../tests/integration/support/ios_jit_debugger.py).
 
 On Apple silicon Macs, launch via `xcodebuild test -scheme Andarium -destination
 'platform=macOS,variant=Designed for iPad'

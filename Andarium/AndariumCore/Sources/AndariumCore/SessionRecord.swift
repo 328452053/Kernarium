@@ -117,9 +117,10 @@ public struct SessionRecord: Equatable, Sendable {
 
     /// Reads a record's text; nil when it is not one.
     public init?(text: String) {
-        let parts = text.components(separatedBy: "\nkernel-output\n")
+        let marker = text.range(of: "\nkernel-output\n")
+        let header = text[..<(marker?.lowerBound ?? text.endIndex)]
         var fields: [String: String] = [:]
-        let lines = parts[0].split(separator: "\n", omittingEmptySubsequences: true)
+        let lines = header.split(separator: "\n", omittingEmptySubsequences: true)
             .filter { !$0.allSatisfy { $0 == " " } }
         guard let format = lines.first, Self.layouts.contains(String(format))
         else { return nil }
@@ -127,7 +128,9 @@ public struct SessionRecord: Equatable, Sendable {
             guard let space = line.firstIndex(of: " ") else { continue }
             fields[String(line[..<space])] = String(line[line.index(after: space)...])
         }
-        guard let state = fields["state"], let end = fields["end"] else { return nil }
+        guard let state = fields["state"], state == "running" || state == "ended",
+            let end = fields["end"]
+        else { return nil }
         running = state == "running"
         self.end = end
         status = fields["status"].flatMap { Int($0) } ?? 0
@@ -135,7 +138,7 @@ public struct SessionRecord: Equatable, Sendable {
         started = fields["started"].flatMap { TimeInterval($0) }.map { Date(timeIntervalSince1970: $0) }
         ended = fields["ended"].flatMap { TimeInterval($0) }.map { Date(timeIntervalSince1970: $0) }
         message = fields["message"]
-        kernelOutput = parts.count > 1 ? Self.withoutPadding(parts[1]) : nil
+        kernelOutput = marker.map { Self.withoutPadding(String(text[$0.upperBound...])) }
         memory = fields["memory"].flatMap(Self.memory(from:))
         bootFinished = fields["boot"].flatMap { ["completed": true, "unfinished": false][$0] }
         bootProgress = fields["boot"].flatMap(BootProgress.init(rawValue:))
@@ -145,13 +148,14 @@ public struct SessionRecord: Equatable, Sendable {
         peakTerms = fields["peak-terms"]
         let hasStalls = ["uml-session 4", "uml-session 5", "uml-session 6", "uml-session 7", "uml-session 8"]
             .contains(String(format))
-        stalls = hasStalls ? StallRecord(text: parts[0]) : nil
+        let slots = String(header)
+        stalls = hasStalls ? StallRecord(text: slots) : nil
         let hasNetwork = ["uml-session 5", "uml-session 6", "uml-session 7", "uml-session 8"]
             .contains(String(format))
-        network = hasNetwork ? NetworkRecord(text: parts[0]) : nil
+        network = hasNetwork ? NetworkRecord(text: slots) : nil
         storage = ["uml-session 7", "uml-session 8"].contains(String(format))
-            ? StorageRecord(text: parts[0]) : nil
-        camera = format == "uml-session 8" ? CameraRecord(text: parts[0]) : nil
+            ? StorageRecord(text: slots) : nil
+        camera = format == "uml-session 8" ? CameraRecord(text: slots) : nil
     }
 
     /// "at T footprint F peak P [available A]".
@@ -173,10 +177,39 @@ public struct SessionRecord: Equatable, Sendable {
     /// The record at `url`, or nil when there is none, it is longer than
     /// `maximumBytes` or it is not a record.
     public static func read(at url: URL) -> SessionRecord? {
-        guard let data = BoundedFile.read(url, limit: maximumBytes), data.count <= maximumBytes,
-            let text = String(data: data, encoding: .utf8)
-        else { return nil }
-        return SessionRecord(text: text)
+        readResult(at: url).record
+    }
+
+    public enum ReadResult: Equatable, Sendable {
+        case missing
+        case unknown
+        case unparseable
+        case present(SessionRecord)
+
+        public var record: SessionRecord? {
+            if case let .present(record) = self { return record }
+            return nil
+        }
+    }
+
+    public static func readResult(at url: URL) -> ReadResult {
+        let descriptor = open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+        guard descriptor >= 0 else {
+            let error = errno
+            return error == ENOENT ? .missing : .unknown
+        }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        defer { try? handle.close() }
+        let data: Data
+        do {
+            data = try handle.read(upToCount: maximumBytes + 1) ?? Data()
+        } catch {
+            return .unknown
+        }
+        guard data.count <= maximumBytes, let text = String(data: data, encoding: .utf8),
+            let record = SessionRecord(text: text)
+        else { return .unparseable }
+        return .present(record)
     }
 
     /// Whether the session ended on its own terms: Android's power-off or
@@ -483,6 +516,8 @@ public final class RunRecord: @unchecked Sendable {
         /// The record could be neither moved nor emptied; it is not read, and
         /// a run that begins with it in place takes no root decision from a record.
         case stays
+        /// The lookup failed before the presence of a record could be established.
+        case unknown(errno: Int32)
     }
 
     private let directory: URL
@@ -509,8 +544,10 @@ public final class RunRecord: @unchecked Sendable {
         let current = directory.appendingPathComponent(BugReportAttachments.sessionRecord)
         let kept = directory.appendingPathComponent(BugReportAttachments.earlierRunRecord)
         let outcome: Retirement
-        if !manager.fileExists(atPath: current.path) {
-            outcome = .nothing
+        var details = stat()
+        if lstat(current.path, &details) != 0 {
+            let error = errno
+            outcome = error == ENOENT ? .nothing : .unknown(errno: error)
         } else {
             try? manager.removeItem(at: kept)
             if (try? manager.moveItem(at: current, to: kept)) != nil {
@@ -522,8 +559,13 @@ public final class RunRecord: @unchecked Sendable {
             }
         }
         lock.withLock {
-            staysInPlace = outcome == .stays
-            if outcome == .moved { movedOne = true }
+            switch outcome {
+            case .stays, .unknown: staysInPlace = true
+            case .nothing, .emptied: staysInPlace = false
+            case .moved:
+                staysInPlace = false
+                movedOne = true
+            }
         }
         return outcome
     }

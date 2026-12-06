@@ -144,6 +144,7 @@ final class AppModel {
                 // The notice belongs to the boot screen: any other screen has
                 // no start under way to call slow.
                 if case .booting = lifecycle.phase {} else {
+                    if case .booting = oldValue.phase { driver?.bootScreenClosed() }
                     slowStart.finish()
                     confirmingStop = false
                 }
@@ -797,6 +798,28 @@ final class AppModel {
     /// What Home says now: the process's status with the guest as it is and
     /// whether the memory that was prepared holds it.
     var jitStatus: JitStatus { jitCoordinator.currentStatus }
+    /// The engine the running guest's start decided on: the one its start
+    /// record names and the runtime was told. It is what this run runs on,
+    /// kept for the run and cleared when it ends; Home's status (`jitStatus`)
+    /// is for the next start and changes while the guest runs, as when a
+    /// debugger attaches. Android's own Restart boots in place inside the same
+    /// start and keeps it. nil while no run has launched the runtime.
+    private(set) var runEngine: StartEngine?
+    /// Whether the running guest is on the JIT, for the views that say so
+    /// (`JitRunMark`): nil where this build on this host has no JIT
+    /// (`jitAvailable`) and while no run has launched, which draws and speaks
+    /// nothing. It is kept with the engine, once at the start, and is not
+    /// computed from `jitAvailable`: that is read through Home's status, which
+    /// is written while the guest runs (a debugger attaching, the app coming
+    /// back to the front), and the views that say the engine must not redraw
+    /// for it.
+    private(set) var runOnJit: Bool?
+    /// The start launched the runtime on `engine`, once, as it writes its start
+    /// record.
+    func runStarted(on engine: StartEngine) {
+        runEngine = engine
+        runOnJit = jitAvailable ? engine == .jit : nil
+    }
     /// The row's look for that state, where a runtime that cannot prepare
     /// JIT memory says so (it has nothing to be mended by).
     var jitLook: JitStatusLook {
@@ -994,6 +1017,7 @@ final class AppModel {
     /// other (`BootRecordBinding`): made as a start begins, and counted on at
     /// each restart of the guest in place. nil before the first start.
     @ObservationIgnored var bootRecord: BootRecordBinding?
+    @ObservationIgnored var startTimeline: StartTimeline?
     /// The time the boot screen counts a start by, in seconds: a monotonic
     /// reading that does not run while the guest is held (a background span, a
     /// pause for space). A runtime supplies its pause-aware clock; a test
@@ -2585,7 +2609,9 @@ final class AppModel {
             // boot (`SessionRecord.ramdisk`).
             let rooted = guest?.bootsRooted(
                 mode: mode, releaseCarriesRoot: rootAvailable, withoutRootOnce: withoutRoot) ?? false
-            slowStart.begin(at: clock(), kind: kind, firstBootPending: bootStartedUnfinished, rooted: rooted)
+            let reading = clock()
+            slowStart.begin(at: reading, kind: kind, firstBootPending: bootStartedUnfinished, rooted: rooted)
+            startTimeline = StartTimeline(at: reading)
             // The record the file holds now is not the run's: the runtime rewrites it for the run, after this.
             bootRecord = BootRecordBinding(
                 processID: Int(ProcessInfo.processInfo.processIdentifier),
@@ -2633,6 +2659,7 @@ final class AppModel {
                 // ends after about a minute. The start joins this request
                 // (`decideStartOnJit`).
                 jitCoordinator.askDebugger(for: JitShape(memoryMiB: begun.memoryMiB, processorCount: begun.cores))
+                if case .preparing = jit.region { preparingJit = true }
                 // What Android is told of the screen's shape at this boot is decided here, before the
                 // guest's view lays out: the guest then takes the area the shape gives it from its first
                 // frame, and the launch makes the kernel argument from it (`edgesBootTelling`).
@@ -2700,6 +2727,8 @@ final class AppModel {
     /// The runtime's run returned: the guest powered off, or stopped for a
     /// reason the failure screen reports.
     func runEnded(_ end: RunEnd, uptimeSeconds: Int?) {
+        runEngine = nil
+        runOnJit = nil
         androidAppsRunEnded()
         abandonOperation()
         fileBrowser?.reset()
@@ -2790,7 +2819,9 @@ final class AppModel {
         var unfinished = false
         if case .booting = phase { unfinished = true }
         lifecycle.restart()
-        slowStart.guestRestarted(at: clock(), startUnfinished: unfinished)
+        let reading = clock()
+        slowStart.guestRestarted(at: reading, startUnfinished: unfinished)
+        startTimeline?.restart(at: reading, startUnfinished: unfinished)
     }
 
     // MARK: Slow start
@@ -3661,7 +3692,8 @@ final class AppModel {
     /// The failure screen's copyable report.
     var runReport: String {
         runEnd.report(
-            appVersion: system.appVersion, system: system, guest: guest, uptimeSeconds: runUptimeSeconds
+            appVersion: system.appVersion, system: system, guest: guest, uptimeSeconds: runUptimeSeconds,
+            entitlements: host.memoryEntitlements
         )
     }
 }

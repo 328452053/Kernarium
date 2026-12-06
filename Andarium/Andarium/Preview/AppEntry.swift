@@ -10,6 +10,8 @@ import UIKit
 /// directly with mock data, so a simulator driven only by `simctl` reaches
 /// every flow. The arguments are the keys `fromArguments()` reads.
 struct AppEntry {
+    func attachJitDisplay(to window: UIWindow) {}
+
     var screen: String
     /// Boot screens animate and continue into the session instead of holding.
     var play: Bool
@@ -38,6 +40,10 @@ struct AppEntry {
     /// Graphics memory in use, in MiB, held with `statsReadings`: a figure
     /// near the budget turns its bar orange.
     var statsVramMiB: Int?
+    /// The engine the mock run is on ("-runEngine jit" or "gadgets"): the
+    /// capsule and Settings' CPU row say so. Absent, no run has launched the
+    /// runtime and nothing is said, as on a build with no JIT.
+    var runEngine: String?
     /// The mock device: "iphone-18-pro-max", "ipad-mini-6" or "mac-64-gib"
     /// (a ruler of about a thousand positions); absent, the idiom's own mock.
     var device: String?
@@ -111,6 +117,9 @@ struct AppEntry {
     /// Seconds after which Home's wait for StikDebug ends as a timeout
     /// ("-jitWaitEnds 2"), on the screen that waits (`home-jit-waiting`).
     var jitWaitEnds: Int?
+    /// An address the application would open elsewhere ("-recordOpenedAddress YES") is shown in an alert
+    /// that names it instead, so a test reads where a button goes without the network.
+    var recordOpenedAddress = false
 
     static func fromArguments() -> AppEntry {
         let defaults = UserDefaults.standard
@@ -125,6 +134,7 @@ struct AppEntry {
             systemCamera: defaults.bool(forKey: "systemCamera"),
             statsReadings: defaults.string(forKey: "statsReadings").flatMap { Int($0) },
             statsVramMiB: defaults.string(forKey: "statsVramMiB").flatMap { Int($0) },
+            runEngine: defaults.string(forKey: "runEngine"),
             device: defaults.string(forKey: "device"),
             entitlements: defaults.string(forKey: "entitlements"),
             memoryMiB: defaults.string(forKey: "memoryMiB").flatMap { Int($0) },
@@ -144,14 +154,15 @@ struct AppEntry {
             bluetoothLE: BluetoothLEAvailability(launchValue: defaults.string(forKey: "bluetoothLE")),
             setUpRefusal: defaults.string(forKey: "setUpRefusal").flatMap(Self.setUpRefusal(named:)),
             jitStart: defaults.string(forKey: "jitStart"),
-            jitWaitEnds: defaults.string(forKey: "jitWaitEnds").flatMap { Int($0) }
+            jitWaitEnds: defaults.string(forKey: "jitWaitEnds").flatMap { Int($0) },
+            recordOpenedAddress: defaults.bool(forKey: "recordOpenedAddress")
         )
     }
 
     /// What the screens of the capability notice say the mock installation was
     /// signed without (`-entitlements` states another).
     private static let screenEntitlements: [String: String] = [
-        "home-entitlements": "iml", "welcome-entitlements": "iml",
+        "home-entitlements": "iml", "welcome-entitlements": "iml", "failed-no-room": "iml",
     ]
 
     /// The mock device a screen is about (`-device` states another): a Mac whose
@@ -639,8 +650,9 @@ struct AppEntry {
             Task { await NoticeReport.write(after: .seconds(1.5)) }
         case let name where name.hasPrefix("files"):
             MockGuestFiles.present(name, browser: browser, files: files, model: model)
-        case "recovery", "recovery-open":
+        case "recovery", "recovery-open", "recovery-stats":
             model.session.sideKeysOpen = screen == "recovery-open"
+            model.session.showStats = screen == "recovery-stats"
             model.phase = .running(.recovery)
         case "failed":
             // The failure path a real run takes: a crash after 42 minutes.
@@ -654,6 +666,15 @@ struct AppEntry {
                 RunEnd(
                     result: -101,
                     memoryRefusedMiB: model.guest?.memoryMiB ?? Limits.defaultMemoryRangeMiB.lowerBound),
+                uptimeSeconds: nil)
+        case "failed-no-room":
+            // What a start ends with where the installation leaves the process no room for any virtual machine:
+            // the guest's memory is zero, and the loader's refusal names no size. The words depend on what
+            // the installation was signed without (`-entitlements`).
+            model.guest?.memoryMiB = 0
+            model.fail(
+                RunEnd(
+                    result: -1, startFailure: MemoryRefusal.reason(memoryMiB: 0, ceilingMiB: 0), memoryRefusedMiB: 0),
                 uptimeSeconds: nil)
         case "stopped":
             // What Stop on the slow-start notice leaves: the run ended by the person.
@@ -681,6 +702,12 @@ struct AppEntry {
             )
             if let statsVramMiB { model.session.readout.vramUsedBytes = UInt64(statsVramMiB) * Limits.bytesPerMiB }
         }
+        switch runEngine {
+        case "jit"?: model.runStarted(on: .jit)
+        case "gadgets"?: model.runStarted(on: .gadgets)
+        default: break
+        }
+        if recordOpenedAddress { OpenedAddressProbe.install(on: model) }
         if systemMicrophone { useSystemMicrophone(in: model) }
         if systemLocation { useSystemLocation(in: model) }
         if systemCamera { useSystemCamera(in: model) }
