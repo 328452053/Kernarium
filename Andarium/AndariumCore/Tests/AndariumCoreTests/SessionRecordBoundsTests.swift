@@ -31,7 +31,9 @@ struct SessionRecordBoundsTests {
         let text = try StallRecordTests.record(stalls: StallRecordTests.golden())
             + String(repeating: "x", count: 4 << 20)
         try write(text, BugReportAttachments.sessionRecord, in: directory)
-        #expect(SessionRecord.read(at: directory.appendingPathComponent(BugReportAttachments.sessionRecord)) == nil)
+        let record = directory.appendingPathComponent(BugReportAttachments.sessionRecord)
+        #expect(SessionRecord.read(at: record) == nil)
+        #expect(SessionRecord.readResult(at: record) == .unparseable)
         // The bug report refuses it exactly as the reader does: a line says so.
         let entries = BugReportAttachments.entries(from: directory, containers: [])
         let current = try #require(entries.first { $0.name == "andarium/session-current.txt" })
