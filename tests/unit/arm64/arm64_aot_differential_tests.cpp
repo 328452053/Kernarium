@@ -5699,30 +5699,11 @@ void a_step_is_resolved_in_the_call_that_found_it(const LibraryImage &image)
 	require(same_block(want, have));
 }
 
-/* The block that resolves a step cannot always be built. The entry before it
- * has advanced the guest (the addition ran, the PC is at the first load), so
- * the call must report what retired however it ends: on a return, and as it
- * unwinds, where the engine's own catch adds it to the request's count. Zero
- * retired with a guest that has moved would lose the instructions of the
- * entry. What the JIT fails to build with is allocation, and the executor
- * allocates in two places:
- *   - the v2 backend (the product's) takes the one buffer of its table of
- *     stub records at the first unit that has memory accesses, which is the
- *     step's here. A failure is not an error: the cache is recycled and the
- *     reservation tried again, and a unit that still has no room is declined
- *     to the legacy backend;
- *   - the legacy backend compiles a long cold block in its arena and takes
- *     what is beyond it from the heap (three allocations here). A failure
- *     throws out of the step.
- * Each shape is run with its failure at every allocation of the call in turn:
- * v2 with one failure (it recycles and goes on), v2 with every allocation
- * from there failing (it is declined to the legacy backend, which throws),
- * and a legacy executor (the product's when the cache budget cannot fund v2's
- * tables). Wherever a failure lands, the call returns what the control does,
- * or throws with the guest where the control had it and the control's count;
- * a failure that lands before the entry ran leaves the guest unmoved and
- * counts nothing. A run that fails at the load (the stack pointer maps
- * nothing) reports as the control does. */
+/* The AOT entry advances the guest to a load before the JIT step allocates
+ * its refill site table. A one-shot failure lets placement retry. If the
+ * table still cannot be placed, the preallocated one-word path performs the
+ * load. Both paths must report the same fault and preserve the entry's
+ * retirement and guest state. */
 [[gnu::noinline]]
 void a_step_that_cannot_be_built_keeps_the_count_of_its_entry(
 	const LibraryImage &image)
@@ -5744,7 +5725,11 @@ void a_step_that_cannot_be_built_keeps_the_count_of_its_entry(
 		bool injected;
 		EngineEvent event;
 		std::size_t executed;
-		arm64::CpuState cpu;
+		std::size_t allocations;
+		std::uint64_t fault_address;
+		::uml::memory::Access fault_access;
+		bool fault_alignment;
+		Snapshot state;
 	};
 	enum class Failing { none, one, every };
 	/* One dispatch of the AOT block on a fresh executor. Its first `allowed`
@@ -5791,97 +5776,47 @@ void a_step_that_cannot_be_built_keeps_the_count_of_its_entry(
 			threw = true;
 		}
 		const bool injected = uml::testing::last_allocation_failure().observed;
-		if (failing == Failing::none)
-			std::fprintf(stderr, "step that fails to build: the call made "
-				"%zu allocations\n", uml::testing::end_allocation_count());
+		const auto allocations = failing == Failing::none ?
+			uml::testing::end_allocation_count() : 0U;
 		(void)uml::testing::cancel_pending_allocation_failure();
+		const auto fault_address = f.env.executor.fault_address();
+		const auto fault_access = f.env.executor.fault_access();
+		const auto fault_alignment = f.env.executor.fault_alignment();
 		f.env.executor.end_execution();
 		aot::set_enabled(false);
 		arm64::restore_native_fp_environment(cpu);
 		cpu.access_fp_state();
-		return Run{threw, injected, event, executed, cpu};
+		return Run{threw, injected, event, executed, allocations,
+			fault_address, fault_access, fault_alignment,
+			snapshot_of(cpu, hash_bytes(f.arena.snapshot()))};
 	};
 
-	struct Shape final {
-		const char *name;
-		Failing failing;
-		/* A failure of this shape reaches the step as an exception. */
-		bool throws;
-	};
-	const Shape shapes[] = {
-		{"v2, one allocation fails",
-			Failing::one, false},
-		{"v2, every allocation from one fails",
-			Failing::every, true},
-	};
-	for (const auto &shape : shapes) {
-		/* The control: nothing fails; the entry retires the addition and the
-		 * block at the first load takes the read fault there. */
-		aot::reset_stats();
-		const auto control = run(Failing::none, 0);
-		const auto st = aot::stats();
-		std::fprintf(stderr, "step that fails to build (%s): control event "
-			"%d retired %zu pc %llx x0 %llu, enters %llu steps %llu\n",
-			shape.name, static_cast<int>(control.event), control.executed,
-			static_cast<unsigned long long>(control.cpu.pc),
-			static_cast<unsigned long long>(control.cpu.registers[0]),
-			static_cast<unsigned long long>(st.enters),
-			static_cast<unsigned long long>(st.steps));
-		require(!control.threw && control.event == EngineEvent::memory_fault);
-		require(control.cpu.pc == start_pc + 4 &&
-			control.cpu.registers[0] == 41);
-		require(st.enters >= 1 && st.steps >= 1);
-		require(control.executed >= 1);
+	aot::reset_stats();
+	const auto control = run(Failing::none, 0);
+	const auto st = aot::stats();
+	require(!control.threw && control.event == EngineEvent::memory_fault);
+	require(control.state.pc == start_pc + 4 && control.state.x[0] == 41);
+	require(control.fault_address == c.cpu.sp &&
+		control.fault_access == ::uml::memory::Access::read &&
+		!control.fault_alignment);
+	require(st.enters >= 1 && st.steps >= 1);
+	require(control.executed >= 1 && control.allocations > 0);
 
-		std::size_t injected = 0, thrown = 0, moved = 0;
-		for (std::size_t allowed = 0; allowed < 512; ++allowed) {
-			const auto out = run(shape.failing, allowed);
-			if (!out.injected) {
-				/* Past the last allocation of the call: the control's. */
-				require(!out.threw && out.event == control.event &&
-					out.executed == control.executed);
-				break;
-			}
-			++injected;
-			if (!out.threw) {
-				/* The failure was met and gone around: the call is the
-				 * control, the guest where the control had it. */
-				require(out.event == control.event &&
-					out.executed == control.executed &&
-					out.cpu.pc == control.cpu.pc &&
-					out.cpu.registers[0] == control.cpu.registers[0]);
-				continue;
-			}
-			++thrown;
-			const bool advanced = out.cpu.pc != start_pc ||
-				out.cpu.registers[0] != 40;
-			if (!advanced) {
-				require(out.executed == 0);
-				continue;
-			}
-			++moved;
-			/* The guest is where the control had it when the load was
-			 * reached: the entry's count stands, whatever failed after
-			 * it. */
-			require(out.cpu.pc == control.cpu.pc &&
-				out.cpu.registers[0] == control.cpu.registers[0]);
-			if (out.executed != control.executed)
-				std::fprintf(stderr, "allocation %zu failed: guest moved, "
-					"retired %zu, the control %zu\n", allowed, out.executed,
-					control.executed);
+	for (const auto failing : {Failing::one, Failing::every}) {
+		for (std::size_t allowed = 0; allowed <= control.allocations; ++allowed) {
+			const auto out = run(failing, allowed);
+			require(out.injected == (allowed < control.allocations));
+			require(!out.threw && out.event == control.event);
 			require(out.executed == control.executed);
+			require(out.fault_address == control.fault_address &&
+				out.fault_access == control.fault_access &&
+				out.fault_alignment == control.fault_alignment);
+			require(out.state == control.state);
 		}
-		std::fprintf(stderr, "step that fails to build (%s): %zu failures "
-			"injected, %zu thrown, %zu with the guest moved\n", shape.name,
-			injected, thrown, moved);
-		/* The shape meets its failure at all, and a shape that throws throws
-		 * with the guest moved: a row that no longer injects anything
-		 * proves nothing. */
-		require(injected >= 1);
-		if (shape.throws)
-			require(thrown >= 1 && moved >= 1);
-		else
-			require(thrown == 0);
+		std::fprintf(stderr, "AOT step allocation recovery (%s): %zu "
+			"failure positions preserve the read fault and %zu retired\n",
+			failing == Failing::one ? "one-shot" : "persistent",
+			control.allocations, control.executed);
 	}
 }
 
