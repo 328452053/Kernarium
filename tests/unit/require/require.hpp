@@ -13,14 +13,19 @@
 
 namespace uml::testing {
 
+/* A binary that captures stderr can set this before starting any test
+ * threads. The stream must stay open until process exit. */
+inline std::FILE *failure_output = nullptr;
+
 /* The unit tests' assertions. A failure prints the caller's file:line and the
- * message to stderr and aborts, so neither a catch in the test nor one in the
- * code under test can swallow it, and a failure inside a callback or on
- * another thread still ends the binary. */
+ * message to the diagnostic stream (stderr by default) and aborts, so neither
+ * a catch in the test nor one in the code under test can swallow it, and a
+ * failure inside a callback or on another thread still ends the binary. */
 [[noreturn]] inline void fail(std::string_view message,
 	const std::source_location location = std::source_location::current())
 {
-	std::fprintf(stderr, "%s:%u: %.*s\n", location.file_name(),
+	std::fprintf(failure_output != nullptr ? failure_output : stderr,
+		"%s:%u: %.*s\n", location.file_name(),
 		static_cast<unsigned>(location.line()),
 		static_cast<int>(message.size()), message.data());
 	std::abort();
