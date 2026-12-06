@@ -119,15 +119,21 @@ void publish_code_page(NativeExecutionContext &context,
 #endif
 }
 
-/* Returns whether a holder of the store's frame, in this generation, lies in
- * the block that is running. */
-bool publish_code_write(NativeExecutionContext &context,
+struct CodeWrite {
+	bool overlaps;
+	bool published;
+};
+
+/* Report whether this store published a change and whether a holder of its
+ * frame lies in the running block. */
+CodeWrite publish_code_write(NativeExecutionContext &context,
 	std::uint64_t address, std::size_t size) noexcept
 {
 	if (context.memory == nullptr || size == 0)
-		return false;
+		return {};
 	bool cooled = false;
 	bool overlaps = false;
+	bool published = false;
 	std::size_t completed = 0;
 	while (completed < size) {
 		const auto current = address + completed;
@@ -137,6 +143,7 @@ bool publish_code_write(NativeExecutionContext &context,
 		/* The slow paths protect the same cached translations the fast
 		 * path does, so they publish on the same list. */
 		if (publish_frame_holders(context, current, count, overlaps)) {
+			published = true;
 			completed += count;
 			continue;
 		}
@@ -156,7 +163,7 @@ bool publish_code_write(NativeExecutionContext &context,
 		context.write_reached_address = address;
 		context.write_reached_size = size;
 	}
-	return overlaps;
+	return {overlaps, published || cooled};
 }
 
 } // namespace
@@ -320,7 +327,7 @@ extern "C" std::uint32_t uml_x86_64_gadget_publish_code_write(
 		owed = true;
 	}
 	if (((address ^ (address + size - 1U)) & page_mask) != 0) {
-		const bool reached = publish_code_write(*context, address, size);
+		const bool reached = publish_code_write(*context, address, size).overlaps;
 		/* This call is the epilogue: it answered for the store itself. */
 		context->write_reached = 0;
 		return reached || owed ? 1U : 0U;
@@ -394,8 +401,25 @@ public:
 		return false;
 	}
 
+	[[nodiscard]] bool write_image(std::span<const ::uml::memory::GuestWriteFragment>
+		fragments) noexcept override
+	{
+		if (!context_.memory->write_image(fragments)) {
+			record_fault(context_, fragments.front().address, ::uml::memory::MemoryAccess::write);
+			context_.fault.access = ::uml::memory::MemoryAccess::write;
+			return false;
+		}
+		for (const auto &field : fragments)
+			published_image_code_ |= publish_code_write(context_, field.address,
+				field.bytes.size()).published;
+		return true;
+	}
+
+	[[nodiscard]] bool published_image_code() const noexcept { return published_image_code_; }
+
 private:
 	NativeExecutionContext &context_;
+	bool published_image_code_{};
 };
 
 } // namespace
@@ -423,7 +447,8 @@ extern "C" std::uint32_t uml_x86_64_gadget_run_segment_instruction(
 	case SegmentOutcome::retired:
 		/* A store the instruction made reached the block that is running:
 		 * the block leaves with RIP at the next instruction. */
-		if (!decoded.instruction.terminal() && context->write_reached == 0)
+		if (!decoded.instruction.terminal() && context->write_reached == 0 &&
+		    !memory.published_image_code())
 			return UML_X86_64_SEGMENT_NEXT;
 		[[fallthrough]];
 	case SegmentOutcome::retired_changed:
@@ -527,8 +552,8 @@ extern "C" std::uint32_t uml_x86_64_gadget_bulk_load(
 		destination == nullptr || size == 0U || size > maximum_bulk_size)
 		return 0;
 	try {
-		if (context->memory->read(address, {
-			static_cast<std::byte *>(destination), size}))
+		if (context->memory->read(address,
+			{static_cast<std::byte *>(destination), size}))
 			return 1;
 	} catch (...) {
 	}

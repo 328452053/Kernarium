@@ -95,10 +95,10 @@ Lx86_cpuid_done:
 	b uml_x86_64_gadget_leave
 
 gadget xgetbv
-	ldr x8, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 1 * 8)]
-	cmp x8, #0
-	mov w9, #7
-	csel w8, w9, wzr, eq
+	ldr x23, [_stream], #8
+	ldr w8, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 1 * 8)]
+	cbnz w8, Lx86_general_protection
+	mov w8, #7
 	str x8, [_vcpu, #UML_X86_64_CPU_REGISTERS]
 	str xzr, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 2 * 8)]
 	retire_and_next
@@ -110,6 +110,7 @@ gadget \rdtscp
 	cbnz w8, Lx86_general_protection
 	isb
 	mrs x8, cntvct_el0
+	lsl x8, x8, x23
 	mov w9, w8
 	str x9, [_vcpu, #UML_X86_64_CPU_REGISTERS]
 	lsr x8, x8, #32

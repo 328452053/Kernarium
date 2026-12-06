@@ -15,6 +15,9 @@ add_library(uml_x86_64_target OBJECT
 add_library(uml_x86_64_cpuid OBJECT cpuid.cpp)
 uml_declare_architecture_target(uml_x86_64_cpuid cpu shared)
 target_include_directories(uml_x86_64_cpuid PRIVATE ${PROJECT_SOURCE_DIR}/darwin)
+add_library(uml_x86_64_timestamp OBJECT timestamp.cpp)
+uml_declare_architecture_target(uml_x86_64_timestamp cpu shared)
+target_include_directories(uml_x86_64_timestamp PRIVATE ${PROJECT_SOURCE_DIR}/darwin)
 # The source owner builds the test variant. Only unit executables link it.
 if(DEFINED UML_X86_CPUID_TEST_PROFILE)
     if(NOT UML_X86_CPUID_TEST_PROFILE MATCHES "^[a-z0-9_,]*$")

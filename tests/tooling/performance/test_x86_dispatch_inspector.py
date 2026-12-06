@@ -69,6 +69,14 @@ else:
                               digest=self.digest.upper())
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_sparse_elf_above_snapshot_limit_is_rejected(self):
+        with self.elf.open("r+b") as elf:
+            elf.truncate(256 * 1024 * 1024 + 1)
+        self.write_tool(self.tool, 'print("1234: nop")\n')
+        result = self.inspect(self.tool, "--range", "1234:1235")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("ELF exceeds 256 MiB", result.stderr)
+
     def test_relative_path_and_working_directory_are_ignored(self):
         self.write_tool(self.tool, 'print("1234: nop")\n')
         self.write_tool(self.directory / self.tool.name, 'print("1234: ret")\n')

@@ -83,10 +83,6 @@ fex	TwoByte/0F_F6.asm	privileged interrupt-control instruction
 fex	VEX/avx_vnni_int16.asm	AVX-VNNI-INT16 extension outside the guest profile
 fex	VEX/avx_vnni_int8.asm	AVX-VNNI-INT8 extension outside the guest profile
 fex	VEX/sha512.asm	SHA-512 extension outside the guest profile
-fex	VEX/vaesdec256.asm	post-AVX2 vector AES extension
-fex	VEX/vaesdeclast256.asm	post-AVX2 vector AES extension
-fex	VEX/vaesenc256.asm	post-AVX2 vector AES extension
-fex	VEX/vaesenclast256.asm	post-AVX2 vector AES extension
 fex	VEX/vbcstnebf162ps.asm	AVX-NE-CONVERT extension outside the guest profile
 fex	VEX/vbcstnesh2ps.asm	AVX-NE-CONVERT extension outside the guest profile
 fex	VEX/vcvtneebf162ps.asm	AVX-NE-CONVERT extension outside the guest profile
