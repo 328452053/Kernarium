@@ -57,7 +57,7 @@ extension AppModel {
     func startSessionRecord() -> SessionRecord.ReadResult {
         guard let diagnosticsDirectory, let bootRecord else { return .missing }
         let url = diagnosticsDirectory.appendingPathComponent(BugReportAttachments.sessionRecord)
-        return bootRecord.current(SessionRecord.readResult(at: url))
+        return bootRecord.read(at: url)
     }
 
     /// Where a start that is still under way has got, for the mail written

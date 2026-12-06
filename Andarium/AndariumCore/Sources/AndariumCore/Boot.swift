@@ -33,9 +33,10 @@ public struct ConsoleScanner: Sendable {
     private var pending = ""
     private var discarding = false
     private let retainOutput: Bool
+    private var quote: ConsoleQuote?
     /// Up to 4 KiB of whole lines from this boot. A line the scanner drops
     /// cannot displace the last lines that could be quoted and masked.
-    public private(set) var outputTail = ""
+    public var outputTail: String { quote.map { String(decoding: $0.tail, as: UTF8.self) } ?? "" }
     /// How many boots Android has reported finished: init's
     /// `sys.boot_completed=1` or, a moment before it, apexd's report that the
     /// system booted (the runtime's console signal accepts both, so a restart
@@ -80,6 +81,7 @@ public struct ConsoleScanner: Sendable {
 
     public init(retainOutput: Bool = false) {
         self.retainOutput = retainOutput
+        quote = retainOutput ? ConsoleQuote() : nil
     }
 
     /// The milestones the text completes, in order of appearance.
@@ -88,23 +90,28 @@ public struct ConsoleScanner: Sendable {
     }
 
     public mutating func feed(_ data: Data) -> [BootMilestone] {
-        feed(String(decoding: data, as: UTF8.self))
+        reports(feeding: data).compactMap(\.milestone)
     }
 
     /// What the lines the text completes report, one entry per line that reports anything, in the order of the
     /// lines: a reader that acts on a boot's completion and on its shutdown gets them in the order they happened,
     /// whatever the chunk boundaries.
     public mutating func reports(feeding data: Data) -> [Report] {
-        reports(feeding: String(decoding: data, as: UTF8.self))
+        quote?.feed(data)
+        return scan(String(decoding: data, as: UTF8.self))
     }
 
     public mutating func reports(feeding text: String) -> [Report] {
+        quote?.feed(text.utf8)
+        return scan(text)
+    }
+
+    private mutating func scan(_ text: String) -> [Report] {
         var found: [Report] = []
         // Scalars, not characters: "\r\n" is one character.
         for scalar in text.unicodeScalars {
             if scalar == "\n" || scalar == "\r" {
                 if !discarding {
-                    if retainOutput && !pending.isEmpty { keepLine() }
                     var report = Report()
                     report.milestone = Self.milestone(in: pending)
                     let completed = bootCompletedCount
@@ -137,17 +144,45 @@ public struct ConsoleScanner: Sendable {
         return found
     }
 
-    private mutating func keepLine() {
-        outputTail.append(pending)
-        outputTail.append("\n")
-        let bytes = outputTail.utf8
-        guard bytes.count > Self.maximumLine else { return }
-        let excess = bytes.count - Self.maximumLine
-        // Drop whole lines until the remaining UTF-8 fits. A cut inside a
-        // line could leave part of an identifier without its label.
-        let tail = bytes.dropFirst(excess - 1).drop(while: { $0 != 0x0a }).dropFirst()
-        outputTail = String(decoding: tail, as: UTF8.self)
+    private struct ConsoleQuote: Sendable {
+        var tail: [UInt8] = []
+        private var line: [UInt8] = []
+        private var discarding = false
+
+        /// Match FixedText::printable_text for console bytes. In particular,
+        /// CR separates milestone lines but must not split a value we mask.
+        mutating func feed(_ bytes: some Sequence<UInt8>) {
+            for byte in bytes {
+                switch byte {
+                case 0x0d: continue
+                case 0x0a:
+                    if !discarding { keepLine() }
+                    line.removeAll(keepingCapacity: true)
+                    discarding = false
+                default:
+                    if discarding { continue }
+                    if line.count == ConsoleScanner.maximumLine - 1 {
+                        discarding = true
+                    } else {
+                        line.append(byte == 0x09 || (0x20..<0x7f).contains(byte) ? byte : 0x3f)
+                    }
+                }
+            }
+        }
+
+        private mutating func keepLine() {
+            let excess = tail.count + line.count + 1 - ConsoleScanner.maximumLine
+            if excess > 0, let end = tail.dropFirst(excess - 1).firstIndex(of: 0x0a) {
+                tail.removeFirst(end + 1)
+            }
+            tail.append(contentsOf: line)
+            tail.append(0x0a)
+        }
     }
+
+    /// The boot screen closed. Release the quote while continuing to
+    /// recognise running-session events such as Android's accepted shutdown.
+    public mutating func stopKeepingOutput() { quote = nil }
 
     /// The guest restarted itself in place: what follows is another boot's.
     /// The line the old boot left unfinished and what it counted of its own
@@ -156,7 +191,7 @@ public struct ConsoleScanner: Sendable {
     /// only grow, as a reader that compares them expects.
     public mutating func beginBoot() {
         pending.removeAll(keepingCapacity: true)
-        outputTail.removeAll(keepingCapacity: true)
+        quote = retainOutput ? ConsoleQuote() : nil
         discarding = false
         completedByApex = false
         completionCounted = false

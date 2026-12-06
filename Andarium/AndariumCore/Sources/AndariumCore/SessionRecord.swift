@@ -182,6 +182,7 @@ public struct SessionRecord: Equatable, Sendable {
 
     public enum ReadResult: Equatable, Sendable {
         case missing
+        case unknown
         case unparseable
         case present(SessionRecord)
 
@@ -192,8 +193,18 @@ public struct SessionRecord: Equatable, Sendable {
     }
 
     public static func readResult(at url: URL) -> ReadResult {
-        guard let data = BoundedFile.read(url, limit: maximumBytes) else {
-            return FileManager.default.fileExists(atPath: url.path) ? .unparseable : .missing
+        let descriptor = open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+        guard descriptor >= 0 else {
+            let error = errno
+            return error == ENOENT ? .missing : .unknown
+        }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        defer { try? handle.close() }
+        let data: Data
+        do {
+            data = try handle.read(upToCount: maximumBytes + 1) ?? Data()
+        } catch {
+            return .unknown
         }
         guard data.count <= maximumBytes, let text = String(data: data, encoding: .utf8),
             let record = SessionRecord(text: text)
@@ -505,6 +516,8 @@ public final class RunRecord: @unchecked Sendable {
         /// The record could be neither moved nor emptied; it is not read, and
         /// a run that begins with it in place takes no root decision from a record.
         case stays
+        /// The lookup failed before the presence of a record could be established.
+        case unknown(errno: Int32)
     }
 
     private let directory: URL
@@ -531,8 +544,10 @@ public final class RunRecord: @unchecked Sendable {
         let current = directory.appendingPathComponent(BugReportAttachments.sessionRecord)
         let kept = directory.appendingPathComponent(BugReportAttachments.earlierRunRecord)
         let outcome: Retirement
-        if !manager.fileExists(atPath: current.path) {
-            outcome = .nothing
+        var details = stat()
+        if lstat(current.path, &details) != 0 {
+            let error = errno
+            outcome = error == ENOENT ? .nothing : .unknown(errno: error)
         } else {
             try? manager.removeItem(at: kept)
             if (try? manager.moveItem(at: current, to: kept)) != nil {
@@ -544,8 +559,13 @@ public final class RunRecord: @unchecked Sendable {
             }
         }
         lock.withLock {
-            staysInPlace = outcome == .stays
-            if outcome == .moved { movedOne = true }
+            switch outcome {
+            case .stays, .unknown: staysInPlace = true
+            case .nothing, .emptied: staysInPlace = false
+            case .moved:
+                staysInPlace = false
+                movedOne = true
+            }
         }
         return outcome
     }

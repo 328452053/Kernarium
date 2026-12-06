@@ -144,6 +144,7 @@ final class AppModel {
                 // The notice belongs to the boot screen: any other screen has
                 // no start under way to call slow.
                 if case .booting = lifecycle.phase {} else {
+                    if case .booting = oldValue.phase { driver?.bootScreenClosed() }
                     slowStart.finish()
                     confirmingStop = false
                 }

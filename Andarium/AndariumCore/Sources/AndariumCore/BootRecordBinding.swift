@@ -28,6 +28,7 @@ public struct BootRecordBinding: Equatable, Sendable {
     /// the runtime begins the next.
     public var restarts: Int
     private var leftover: Leftover?
+    private var handoverUnproven = false
 
     /// `recordAtStart` is the record the file holds as the run begins (nil
     /// where there is none).
@@ -55,7 +56,23 @@ public struct BootRecordBinding: Equatable, Sendable {
     }
 
     public func current(_ result: SessionRecord.ReadResult) -> SessionRecord.ReadResult {
+        if handoverUnproven { return .unknown }
         if case let .present(record) = result, !accepts(record) { return .missing }
         return result
+    }
+
+    /// A rename separates the files. The runtime fences the old state writer
+    /// before redirecting its descriptor to the new file.
+    public mutating func retired(_ outcome: RunRecord.Retirement) {
+        switch outcome {
+        case .moved: leftover = nil
+        case .nothing: break
+        case .stays, .emptied, .unknown: handoverUnproven = true
+        }
+    }
+
+    public func read(at url: URL) -> SessionRecord.ReadResult {
+        guard !handoverUnproven else { return .unknown }
+        return current(SessionRecord.readResult(at: url))
     }
 }

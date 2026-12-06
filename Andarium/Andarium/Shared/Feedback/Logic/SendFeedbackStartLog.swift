@@ -48,8 +48,9 @@ nonisolated enum SendFeedbackStartLog {
         lines.append("")
         func quote(_ output: String?) -> String {
             guard let output else { return "" }
-            return masked(limited(output), containers: containers, identifiers: identifiers)
+            let text = masked(limited(output), containers: containers, identifiers: identifiers)
                 .trimmingCharacters(in: .newlines)
+            return limited(text + "\n").trimmingCharacters(in: .newlines)
         }
         let recordOutput = quote(record.record?.kernelOutput)
         let printed = recordOutput.isEmpty ? quote(console()) : recordOutput
@@ -69,6 +70,7 @@ nonisolated enum SendFeedbackStartLog {
     private static func recordLine(_ result: SessionRecord.ReadResult, now: Date) -> String {
         switch result {
         case .missing: return "Record: missing"
+        case .unknown: return "Record: unknown"
         case .unparseable: return "Record: unparseable"
         case let .present(record):
             let ends = [
@@ -85,21 +87,17 @@ nonisolated enum SendFeedbackStartLog {
             }
             let bytes = record.kernelOutput?.utf8.count ?? 0
             return "Record: present state=\(state) end=\(end) boot=\(boot) restarts=\(restarts)"
-                + " memory_age_s=\(age.map(String.init) ?? "-") checkpoints=unavailable output_bytes=\(bytes)"
+                + " memory_age_s=\(age.map(String.init) ?? "-") output_bytes=\(bytes)"
         }
     }
 
-    /// `output` cut from its start to at most `outputLimit` bytes, at a line.
-    /// The cut falls between two characters: a character it would split is
-    /// left out whole, not replaced by U+FFFD, which is longer than the bytes
-    /// it stands for.
+    /// Up to `outputLimit` bytes, without a partial line at the cut.
     static func limited(_ output: String) -> String {
         guard output.utf8.count > outputLimit else { return output }
-        var bytes = Array(output.utf8.suffix(outputLimit))
-        while let first = bytes.first, first & 0xC0 == 0x80 { bytes.removeFirst() }
-        var tail = String(decoding: bytes, as: UTF8.self)
-        if let newline = tail.firstIndex(of: "\n") { tail = String(tail[tail.index(after: newline)...]) }
-        return tail
+        // Include the preceding byte so that a line already aligned with
+        // the limit can be kept in full.
+        let bytes = output.utf8.suffix(outputLimit + 1)
+        return String(decoding: bytes.drop(while: { $0 != 0x0a }).dropFirst(), as: UTF8.self)
     }
 
     /// The kernel arguments whose value is taken out, and what stands in its

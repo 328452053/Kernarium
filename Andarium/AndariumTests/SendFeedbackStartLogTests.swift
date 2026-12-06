@@ -220,7 +220,9 @@ struct SendFeedbackStartLogTests {
         let fixture = try fixture()
         try fixture.writeRecord(output: Self.output, state: "ended", end: "failed")
         let text = try logText(fixture)
-        #expect(text.contains("Record: present state=ended end=failed"))
+        let record = try #require(text.split(separator: "\n").first { $0.hasPrefix("Record:") })
+        let fields = record.split(whereSeparator: \.isWhitespace)
+        #expect(fields.contains("present") && fields.contains("state=ended") && fields.contains("end=failed"))
         #expect(text.contains(" — ended session record:\n"))
         #expect(text.contains("starting service 'netd'"))
     }

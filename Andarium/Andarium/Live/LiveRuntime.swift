@@ -6,13 +6,15 @@ import GuestHostCore
 import Observation
 import UIKit
 
-/// The guest console, read on the runtime's thread for the boot's milestones.
-nonisolated final class ConsoleSink: @unchecked Sendable {
-    private let lock = NSLock()
+/// The guest console as the loader delivers it on the main queue.
+@MainActor
+final class ConsoleSink {
     private var scanner: ConsoleScanner
-    private let report: @Sendable ([BootMilestone], Bool, Bool) -> Void
-    private let goingDown: @Sendable () -> Void
-    private let zygoteStarted: @Sendable () -> Void
+    private let report: ([BootMilestone], Bool, Bool) -> Void
+    private let goingDown: () -> Void
+    private let zygoteStarted: () -> Void
+    private let firstByte: () -> Void
+    private var waitingForFirstByte = true
 
     /// `report` gets the milestones a chunk completes, whether Android
     /// reported `sys.boot_completed` in it and whether the recovery image
@@ -21,27 +23,39 @@ nonisolated final class ConsoleSink: @unchecked Sendable {
     /// record, then the record, then what came after it, so that the events
     /// reach the runtime in the order of the lines whatever the chunking.
     init(
-        report: @escaping @Sendable ([BootMilestone], Bool, Bool) -> Void,
-        goingDown: @escaping @Sendable () -> Void = {},
-        zygoteStarted: @escaping @Sendable () -> Void = {},
+        report: @escaping ([BootMilestone], Bool, Bool) -> Void,
+        goingDown: @escaping () -> Void = {},
+        zygoteStarted: @escaping () -> Void = {},
+        firstByte: @escaping () -> Void = {},
         retainOutput: Bool = false
     ) {
         scanner = ConsoleScanner(retainOutput: retainOutput)
         self.report = report
         self.goingDown = goingDown
         self.zygoteStarted = zygoteStarted
+        self.firstByte = firstByte
     }
 
     /// The guest restarted itself in place (`LiveRuntime.guestRestarted`): the
     /// text that follows is another boot's.
     func restarted() {
-        lock.withLock { scanner.beginBoot() }
+        waitingForFirstByte = true
+        scanner.beginBoot()
     }
 
-    var outputTail: String { lock.withLock { scanner.outputTail } }
+    func bootScreenClosed() {
+        waitingForFirstByte = false
+        scanner.stopKeepingOutput()
+    }
+
+    var outputTail: String { scanner.outputTail }
 
     func feed(_ data: Data) {
-        let reports = lock.withLock { scanner.reports(feeding: data) }
+        if waitingForFirstByte, !data.isEmpty {
+            waitingForFirstByte = false
+            firstByte()
+        }
+        let reports = scanner.reports(feeding: data)
         var milestones: [BootMilestone] = []
         var completed = false
         var recovery = false
@@ -641,18 +655,7 @@ final class LiveRuntime: RuntimeDriver {
     func begin(guest: Guest, mode: StartMode, kind: BootKind) {
         // The record of the run before moves aside, so that the one at its
         // place from here on is this run's (`RunRecord`).
-        switch runRecord?.retire() {
-        case .moved:
-            if let model, let binding = model.bootRecord {
-                model.bootRecord = BootRecordBinding(processID: binding.processID)
-            }
-        case .stays, .emptied:
-            // A delayed write to the old descriptor could still reach this
-            // file. The app's own console is the evidence for this start.
-            model?.bootRecord = nil
-        case .nothing, nil:
-            break
-        }
+        if let retirement = runRecord?.retire() { model?.bootRecord?.retired(retirement) }
         // The previous display is removed on return to Home. Wait for the
         // new boot's view to lay out before starting another runtime.
         view = nil
@@ -702,6 +705,9 @@ final class LiveRuntime: RuntimeDriver {
         guard pending != nil || launching else { return }
         if self.view !== view { view.resizeDidEnd = { [weak self] in self?.handNextBootItsValue() } }
         self.view = view
+        if pending != nil, self.geometry == nil {
+            model?.startTimeline?.reach(.layout, at: clock.seconds)
+        }
         self.geometry = geometry
         // A resize that is under way reports the sizes it passes through; the size it ends at is handed on then.
         if !view.umlGuestResizeInProgress { handNextBootItsValue() }
@@ -716,7 +722,6 @@ final class LiveRuntime: RuntimeDriver {
 
     private func startIfReady() {
         guard let run = pending, !launching, fileChanges == 0, view != nil, geometry != nil else { return }
-        model?.startTimeline?.reach(.layout, at: clock.seconds)
         pending = nil
         launching = true
         let generation = launchGeneration
@@ -976,10 +981,7 @@ final class LiveRuntime: RuntimeDriver {
         }
         let sink = makeConsoleSink()
         console = sink
-        kernarium_runtime_loader_set_console_output_handler { data in
-            timeline?.reach(.firstByte, at: clock.seconds)
-            sink.feed(data)
-        }
+        kernarium_runtime_loader_set_console_output_handler { data in MainActor.assumeIsolated { sink.feed(data) } }
         // A Microphone setting the person turned on earlier follows the
         // guest while iOS still allows it; otherwise the guest hears nothing.
         model?.microphone?.guestStarting()
@@ -1604,24 +1606,27 @@ final class LiveRuntime: RuntimeDriver {
         #endif
         return ConsoleSink(
             report: { [weak self] milestones, bootCompleted, recovery in
-                let reading = clock.seconds
-                if recovery { timeline?.reach(.recovery, at: reading) }
-                for milestone in milestones {
-                    if let stage = StartTimeline.Stage(milestone) { timeline?.reach(stage, at: reading) }
+                if case .booting = self?.model?.phase, let timeline {
+                    let reading = clock.seconds
+                    if recovery { timeline.reach(.recovery, at: reading) }
+                    for milestone in milestones {
+                        if let stage = StartTimeline.Stage(milestone) { timeline.reach(stage, at: reading) }
+                    }
                 }
-                MainActor.assumeIsolated {
-                    self?.reached(milestones, bootCompleted: bootCompleted, recoveryStarted: recovery)
-                }
+                self?.reached(milestones, bootCompleted: bootCompleted, recoveryStarted: recovery)
             },
             goingDown: { [weak self] in
-                MainActor.assumeIsolated { self?.androidGoingDown() }
+                self?.androidGoingDown()
             },
             zygoteStarted: { [weak self] in
-                timeline?.reach(.zygote, at: clock.seconds)
-                MainActor.assumeIsolated { self?.zygoteStarted() }
+                if case .booting = self?.model?.phase { timeline?.reach(.zygote, at: clock.seconds) }
+                self?.zygoteStarted()
             },
+            firstByte: { timeline?.reach(.firstByte, at: clock.seconds) },
             retainOutput: retainOutput)
     }
+
+    func bootScreenClosed() { console?.bootScreenClosed() }
 
     #if FEEDBACK_MAIL
     func startConsoleOutput() -> String? { console?.outputTail }

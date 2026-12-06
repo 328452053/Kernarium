@@ -40,23 +40,24 @@ struct SendFeedbackStartLogTests {
         #expect(log(output: nil, restarts: 2).contains("Restarts in this start: 2\n"))
     }
 
-    @Test func everyStageHasItsOwnElapsedTimeOrDash() {
+    @Test func everyStageHasItsOwnElapsedTimeOrDash() throws {
         let names = [
             "tap", "layout", "jit", "files", "adb", "debugger_settled", "runtime_loaded", "run_entered",
             "restart", "first_byte", "linux", "init", "zygote", "screen", "recovery", "ready", "root_app", "run_returned",
         ]
         let timeline = StartTimeline(at: 100)
-        func stageLine(_ times: [StartTimeline.Stage: Int]) -> String? {
-            SendFeedbackStartLog.text(step: "Startup", seconds: 197, kind: .normal, restarts: 0, stages: times)
-                .components(separatedBy: "\n").first { $0.hasPrefix("Stages") }
+        func stageFields(_ times: [StartTimeline.Stage: Int]) -> [String: String] {
+            fields(in: SendFeedbackStartLog.text(
+                step: "Startup", seconds: 197, kind: .normal, restarts: 0, stages: times), after: "Stages (s):")
         }
-        #expect(stageLine([:]) == "Stages (s): " + names.map { "\($0)=-" }.joined(separator: " "))
-        for (index, stage) in StartTimeline.Stage.allCases.enumerated() {
+        #expect(stageFields([:]) == Dictionary(uniqueKeysWithValues: names.map { ($0, "-") }))
+        for (index, name) in names.enumerated() {
+            let stage = try #require(StartTimeline.Stage(rawValue: name))
             timeline.reach(stage, at: 100 + Double(index))
             timeline.reach(stage, at: 300)
         }
-        #expect(stageLine(timeline.seconds) ==
-            "Stages (s): " + names.enumerated().map { "\($0.element)=\($0.offset)" }.joined(separator: " "))
+        let expected = names.enumerated().map { ($0.element, String($0.offset)) }
+        #expect(stageFields(timeline.seconds) == Dictionary(uniqueKeysWithValues: expected))
     }
 
     @Test func aRestartDuringStartupKeepsTheClockAndRetiresThePreviousBootsStages() {
@@ -89,37 +90,57 @@ struct SendFeedbackStartLogTests {
             now: Date(timeIntervalSince1970: 197), console: console)
     }
 
+    private func fields(in log: String, after prefix: String) -> [String: String] {
+        let line = log.split(separator: "\n").first { $0.hasPrefix(prefix) } ?? ""
+        var result: [String: String] = [:]
+        for token in line.dropFirst(prefix.count).split(whereSeparator: \.isWhitespace) {
+            let pair = token.split(separator: "=", maxSplits: 1)
+            if pair.count == 2 { result[String(pair[0])] = String(pair[1]) }
+        }
+        return result
+    }
+
+    private func expectQuote(_ log: String, source: String, content: String) throws {
+        let start = try #require(log.range(of: "\nPrinted while starting"))
+        let headingEnd = try #require(log[start.upperBound...].firstIndex(of: "\n"))
+        #expect(log[start.upperBound..<headingEnd].hasSuffix(" — \(source):"))
+        #expect(log[log.index(after: headingEnd)...] == content)
+    }
+
     @Test func runningAndEndedRecordsSupplyTheirOwnConsoleBeforeTheScanner() throws {
         let running = diagnostic(.present(try record(output: "init: started\n")), console: "app tail\n")
-        #expect(running.contains(
-            "Record: present state=running end=running boot=unfinished restarts=0 memory_age_s=6 "
-                + "checkpoints=unavailable output_bytes=14\n"))
-        #expect(running.hasSuffix(" — session record:\ninit: started\n"))
+        #expect(fields(in: running, after: "Record:") == [
+            "state": "running", "end": "running", "boot": "unfinished", "restarts": "0",
+            "memory_age_s": "6", "output_bytes": "14",
+        ])
+        try expectQuote(running, source: "session record", content: "init: started\n")
         let ended = diagnostic(.present(try record(state: "ended", end: "failed", output: "init: stopped\n")),
                                console: "app tail\n")
-        #expect(ended.contains(
-            "Record: present state=ended end=failed boot=unfinished restarts=0 memory_age_s=6 "
-                + "checkpoints=unavailable output_bytes=14\n"))
-        #expect(ended.hasSuffix(" — ended session record:\ninit: stopped\n"))
+        #expect(fields(in: ended, after: "Record:") == [
+            "state": "ended", "end": "failed", "boot": "unfinished", "restarts": "0",
+            "memory_age_s": "6", "output_bytes": "14",
+        ])
+        try expectQuote(ended, source: "ended session record", content: "init: stopped\n")
         let emptyEnd = diagnostic(.present(try record(state: "ended", end: "failed")), console: "app tail\n")
-        #expect(emptyEnd.hasSuffix(" — app console:\napp tail\n"))
+        try expectQuote(emptyEnd, source: "app console", content: "app tail\n")
     }
 
     @Test func aConsoleLineSpelledLikeTheRecordDelimiterIsStillOutput() throws {
         let output = "before\nkernel-output\nafter\n"
         let text = diagnostic(.present(try record(output: output)))
-        #expect(text.contains("output_bytes=\(output.utf8.count)\n"))
-        #expect(text.hasSuffix(output))
+        #expect(fields(in: text, after: "Record:")["output_bytes"] == String(output.utf8.count))
+        try expectQuote(text, source: "session record", content: output)
     }
 
     @Test func anEmptyRecordUsesTheMaskedScannerTailForAllBootStates() throws {
         for (boot, checkpoint) in [("unobserved", 0), ("completed", 196), ("unfinished", 196)] {
             let text = diagnostic(
                 .present(try record(boot: boot, checkpoint: checkpoint)), console: "init: serialno=private-value\n")
-            #expect(text.contains(
-                "Record: present state=running end=running boot=\(boot) restarts=0 memory_age_s=\(197 - checkpoint) "
-                    + "checkpoints=unavailable output_bytes=0\n"))
-            #expect(text.hasSuffix(" — app console:\ninit: serialno=<masked>\n"))
+            #expect(fields(in: text, after: "Record:") == [
+                "state": "running", "end": "running", "boot": boot, "restarts": "0",
+                "memory_age_s": String(197 - checkpoint), "output_bytes": "0",
+            ])
+            try expectQuote(text, source: "app console", content: "init: serialno=<masked>\n")
         }
     }
 
@@ -144,27 +165,88 @@ struct SendFeedbackStartLogTests {
         #expect(!text.contains("earlier output"))
     }
 
+    @Test func anUnprovenHandoverReportsUnknownAndUsesTheScanner() throws {
+        var binding = BootRecordBinding(processID: 42)
+        binding.retired(.unknown(errno: EACCES))
+        let old = try record(state: "ended", end: "failed", output: "earlier output\n")
+        let text = diagnostic(binding.current(.present(old)), console: "this boot's console\n")
+        #expect(text.contains("Record: unknown\n"))
+        try expectQuote(text, source: "app console", content: "this boot's console\n")
+    }
+
     @Test func unknownRecordWordsAndFutureCheckpointTimeStayOutOfTheLog() throws {
         let odd = try record(state: "ended", end: "arbitrary-value", boot: "arbitrary-word", checkpoint: 220)
         let text = diagnostic(.present(odd))
-        #expect(text.contains("end=unknown boot=- restarts=0 memory_age_s=-"))
+        let record = fields(in: text, after: "Record:")
+        #expect(record["end"] == "unknown" && record["boot"] == "-")
+        #expect(record["restarts"] == "0" && record["memory_age_s"] == "-")
         #expect(!text.contains("arbitrary"))
     }
 
     @Test func theScannerKeepsOnlyBoundedWholeLinesFromTheCurrentBoot() {
         var scanner = ConsoleScanner(retainOutput: true)
         _ = scanner.feed("first\n")
-        _ = scanner.feed(String(repeating: "x", count: 4097))
-        #expect(scanner.outputTail == "first\n")
-        _ = scanner.feed("\n" + String(repeating: "last λ\r\n", count: 700))
+        for count in [4096, 4097] {
+            _ = scanner.feed(String(repeating: "x", count: count))
+            _ = scanner.feed("\n")
+            #expect(scanner.outputTail == "first\n")
+        }
+        _ = scanner.feed(String(repeating: "last λ\r\n", count: 700))
         #expect(scanner.outputTail.utf8.count <= 4096)
-        #expect(scanner.outputTail.hasPrefix("last λ\n") && scanner.outputTail.hasSuffix("last λ\n"))
+        #expect(scanner.outputTail.hasPrefix("last ??\n") && scanner.outputTail.hasSuffix("last ??\n"))
         #expect(!scanner.outputTail.contains("first"))
         _ = scanner.feed("prior partial")
         scanner.beginBoot()
         #expect(scanner.outputTail.isEmpty)
         _ = scanner.feed("next boot\n")
         #expect(scanner.outputTail == "next boot\n")
+    }
+
+    @Test func quotesNormalizeSplitIdentifiersIndependentlyOfMilestones() throws {
+        let serial = "ABCD1234"
+        let zone = "Region/Example"
+        let identifiers = GuestIdentifiers(serial: serial, adbKey: key, timeZones: [zone])
+        for (value, mask) in [(serial, "<masked>"), (key, "<masked>"), (zone, "<time zone>")] {
+            for cut in 1..<value.count {
+                var scanner = ConsoleScanner(retainOutput: true)
+                #expect(scanner.feed(Data("Linux version 6.18\r".utf8)) == [.kernelRunning])
+                _ = scanner.feed(Data(" [\(value.prefix(cut))".utf8))
+                _ = scanner.feed(Data([0x0d]))
+                _ = scanner.feed(Data("\(value.dropFirst(cut))]\t".utf8))
+                _ = scanner.feed(Data([0x01, 0x7f, 0xff, 0x0a]))
+                let log = SendFeedbackStartLog.text(
+                    step: "Startup", seconds: 197, kind: .normal, restarts: 0,
+                    console: scanner.outputTail, identifiers: identifiers)
+                try expectQuote(log, source: "app console", content: "Linux version 6.18 [\(mask)]\t???\n")
+            }
+        }
+    }
+
+    @Test func quoteCollectionStopsWithTheBootScreenAndResumesOnRestart() {
+        var scanner = ConsoleScanner(retainOutput: true)
+        _ = scanner.feed("before\n")
+        scanner.stopKeepingOutput()
+        #expect(scanner.outputTail.isEmpty)
+        let report = scanner.reports(feeding: "init: Clear action queue and start shutdown trigger\n")
+        #expect(report.first?.shutdownStarted == true)
+        #expect(scanner.outputTail.isEmpty)
+        scanner.beginBoot()
+        _ = scanner.feed("next boot\n")
+        #expect(scanner.outputTail == "next boot\n")
+    }
+
+    @Test func theAttachmentFitsItsQuoteBudgetAfterExpandingMasks() throws {
+        let input = String(repeating: "::2\n", count: 800)
+        let sources: [(SessionRecord.ReadResult, String)] = [
+            (.missing, "app console"), (.present(try record(output: input)), "session record"),
+        ]
+        for (result, source) in sources {
+            let log = diagnostic(result, console: input)
+            let expected = String(repeating: "<ipv6>\n", count: 4096 / "<ipv6>\n".utf8.count)
+            try expectQuote(log, source: source, content: expected)
+            let heading = try #require(log.range(of: " — \(source):\n"))
+            #expect(Data(log.utf8).count <= log[..<heading.upperBound].utf8.count + 4096)
+        }
     }
 
     @Test func withoutOutputTheLogSaysNothingWasPrintedYet() {
@@ -661,13 +743,9 @@ struct SendFeedbackStartLogTests {
         #expect(SendFeedbackStartLog.masked("[ 1.0] \(other)", identifiers: identifiers) == "[ 1.0] \(other)")
     }
 
-    @Test func theCutNeverSplitsACharacter() {
-        // 1366 characters of three bytes: 4098 bytes, which a cut at 4096 would split.
+    @Test func theCutDropsAnOverlongLineAndNeverSplitsACharacter() {
         let expanded = String(repeating: "\u{6F22}", count: 1366)
-        let limited = SendFeedbackStartLog.limited(expanded)
-        #expect(limited.utf8.count <= SendFeedbackStartLog.outputLimit)
-        #expect(!limited.contains("\u{FFFD}") && limited.allSatisfy { $0 == "\u{6F22}" })
-        #expect(limited.utf8.count == 4095)
+        #expect(SendFeedbackStartLog.limited(expanded).isEmpty)
         // Lines of two-byte characters are cut at a line.
         let lines = (0..<600).map { "[\($0)] \(String(repeating: "\u{E9}", count: 8))" }.joined(separator: "\n") + "\n"
         let cut = SendFeedbackStartLog.limited(lines)
