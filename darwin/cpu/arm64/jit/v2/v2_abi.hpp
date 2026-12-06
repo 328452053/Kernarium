@@ -2,6 +2,7 @@
 #pragma once
 
 #include "cpu/arm64/cpu_state.hpp"
+#include "cpu/arm64/jit/jit_sme_transition.hpp"
 #include "cpu/arm64/jit/v2/v2_layout.h"
 #include "cpu/arm64/layout/assembly_offsets.h"
 #include "cpu/execution_types.hpp"
@@ -17,6 +18,16 @@
 namespace uml::cpu::arm64::jit::v2 {
 
 using Event = ::uml::cpu::EngineEvent;
+
+/* Set the streaming flag only with a nonzero host mode. The exit uses the
+ * recorded mode to decide whether it must leave host streaming mode. */
+[[nodiscard]] constexpr std::uint64_t streaming_entry_flags(
+	std::uint8_t svcr, bool sme2) noexcept
+{
+	const auto mode = jit_sme_host_mode(svcr, sme2);
+	return mode == 0U ? 0U : UML_V2_FLAG_STREAMING |
+		(std::uint64_t{mode} << UML_V2_STREAMING_MODE_SHIFT);
+}
 
 /* Which helper of the semantic path the cold exit of a memory access runs
  * when the unit cannot go on inline: the cold action the legacy decoder

@@ -11,7 +11,6 @@
 #include "jit_executor_internal.hpp"
 #include "jit_semantic_memory.hpp"
 #include "jit_semantic_reservation.hpp"
-#include "jit_sme_transition.hpp"
 
 #include "v2/v2_compiler.hpp"
 #include "v2/v2_exclusive.hpp"
@@ -752,10 +751,8 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
   v2_context_->flags = 0;
   if ((cpu.svcr & svcr_sm) != 0U) {
     cpu.access_fp_state();
-    v2_context_->flags = UML_V2_FLAG_STREAMING |
-        (std::uint64_t{jit::jit_sme_host_mode(
-             cpu.svcr, sme_profile(host_capabilities_) == SmeProfile::sme2)}
-         << UML_V2_STREAMING_MODE_SHIFT);
+    v2_context_->flags = v2::streaming_entry_flags(
+        cpu.svcr, sme_profile(host_capabilities_) == SmeProfile::sme2);
     return;
   }
   if (block.accesses_fp_state) {
