@@ -3,7 +3,7 @@
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.UiAutomation;
-import android.content.Context;
+import android.content.res.Resources;
 import android.graphics.Rect;
 import android.os.HandlerThread;
 import android.os.Looper;
@@ -12,12 +12,15 @@ import android.text.Spanned;
 import android.text.style.LocaleSpan;
 import android.view.accessibility.AccessibilityNodeInfo;
 
-import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeoutException;
 import java.util.stream.Collectors;
@@ -29,98 +32,136 @@ public final class LocaleSpeechProbe {
     private static final int MAX_PAGES = 160;
     private static final long CHANGE_MS = 15000;
 
+    // These en-US examples fix the exact text and UTF-16 ranges independently
+    // of the wizard's LocaleStore and LocaleHelper calls.
+    private static final List<Example> EXAMPLES = Arrays.asList(
+            new Example("", "en", "English", "English", 7, 0, true),
+            new Example("", "en-US", "English (United States)", "English (United States)", 23, 0, true),
+            new Example("", "ja", "日本語", "にほんご, Japanese", 4, 14, true),
+            new Example("", "ja-JP", "日本語 (日本)", "にほんご (にほん), Japanese (Japan)", 10, 28, false),
+            new Example("", "zh-Hans", "简体中文", "简体中文, Simplified Chinese", 4, 24, true),
+            new Example("", "zh-Hant", "繁體中文", "繁體中文, Traditional Chinese", 4, 25, true),
+            new Example("", "ar", "العربية", "العربية, Arabic", 7, 15, true),
+            new Example("", "hi", "हिन्दी", "हिन्दी, Hindi", 6, 13, true),
+            new Example("", "th", "ไทย", "ไทย, Thai", 3, 9, true),
+            new Example("", "es", "Español", "Español, Spanish", 7, 16, true),
+            new Example("", "es-US", "Español (Estados Unidos)",
+                    "Español (Estados Unidos), Spanish (United States)", 24, 49, true),
+            new Example("zh-Hans", "zh-Hans-CN", "中国", "中国, China", 2, 9, true));
+
     private final UiAutomation automation;
-    private final Catalog catalog;
-    private final Locale uiLocale;
+    private final Set<Locale> supported = new HashSet<>();
+    private final Map<Locale, Set<Locale>> regionsByParent = new HashMap<>();
+    private final Map<String, String> utterances = new HashMap<>();
+    private final Set<Example> checkedExamples = new HashSet<>();
 
-    private LocaleSpeechProbe(UiAutomation automation, Context context) throws Exception {
+    private LocaleSpeechProbe(UiAutomation automation, Resources resources) {
         this.automation = automation;
-        catalog = new Catalog(context);
-        uiLocale = context.getResources().getConfiguration().getLocales().get(0);
-        Locale.setDefault(uiLocale);
-    }
+        Locale uiLocale = resources.getConfiguration().getLocales().get(0);
+        require(Locale.US.equals(uiLocale), "expected en-US resources, got " + uiLocale.toLanguageTag());
 
-    // Use the guest's locale catalog and ICU so the test covers the image's actual row set.
-    // Internal framework APIs are reached by the shell at runtime, which keeps the probe
-    // buildable against the public SDK jar.
-    private static final class Catalog {
-        private final Context context;
-        private final Method level;
-        private final Method locale;
-        private final Method nativeLanguage;
-        private final Method nativeCountry;
-        private final Method uiLanguage;
-        private final Method uiCountry;
-
-        Catalog(Context context) throws Exception {
-            this.context = context;
-            Class<?> store = Class.forName("com.android.internal.app.LocaleStore");
-            Class<?> info = Class.forName("com.android.internal.app.LocaleStore$LocaleInfo");
-            level = store.getMethod("getLevelLocales", Context.class, Set.class, info, boolean.class);
-            locale = info.getMethod("getLocale");
-            nativeLanguage = info.getMethod("getFullNameNative");
-            nativeCountry = info.getMethod("getFullCountryNameNative");
-            uiLanguage = info.getMethod("getFullNameInUiLanguage");
-            uiCountry = Class.forName("com.android.internal.app.LocaleHelper")
-                    .getMethod("getDisplayCountry", Locale.class, Locale.class);
-        }
-
-        List<Choice> choices(Object parent, Locale uiLocale) throws Exception {
-            List<Choice> result = new ArrayList<>();
-            for (Object info : (Set<?>) level.invoke(null, context, Collections.emptySet(), parent, true)) {
-                Locale tag = (Locale) locale.invoke(info);
-                if (tag.equals(Locale.forLanguageTag("en-XA")) || tag.equals(Locale.forLanguageTag("ar-XB"))) {
-                    continue;
-                }
-                boolean region = parent != null;
-                String label = (String) (region ? nativeCountry : nativeLanguage).invoke(info);
-                String ui = (String) (region ? uiCountry.invoke(null, tag, uiLocale) : uiLanguage.invoke(info));
-                String nativeSpeech = !region && tag.getLanguage().equals("ja") ? "にほんご" : label;
-                result.add(new Choice(info, tag, label, nativeSpeech, label.equalsIgnoreCase(ui) ? "" : ui));
+        // Read the same platform inventory as the picker without needing an
+        // application context or a settings provider connection in app_process.
+        int id = resources.getIdentifier("supported_locales", "array", "android");
+        require(id != 0, "could not find the supported locale resource");
+        for (String tag : resources.getStringArray(id)) {
+            Locale locale = Locale.forLanguageTag(tag);
+            if (locale.equals(Locale.forLanguageTag("en-XA")) || locale.equals(Locale.forLanguageTag("ar-XB"))) {
+                continue;
             }
-            return result;
+            supported.add(locale);
+            if (!locale.getCountry().isEmpty()) {
+                regionsByParent.computeIfAbsent(parentOf(locale), unused -> new HashSet<>()).add(locale);
+            }
         }
     }
 
-    private static final class Choice {
-        final Object info;
-        final Locale tag;
-        final String label;
-        final String nativeSpeech;
-        final String uiSpeech;
+    private static Locale parentOf(Locale locale) {
+        return new Locale.Builder().setLocale(locale).setRegion("").setUnicodeLocaleKeyword("nu", null).build();
+    }
 
-        Choice(Object info, Locale tag, String label, String nativeSpeech, String uiSpeech) {
-            this.info = info;
+    private static final class Example {
+        final String parent;
+        final String tag;
+        final String title;
+        final String speech;
+        final int nativeEnd;
+        final int speechEnd;
+        final boolean required;
+
+        Example(String parent, String tag, String title, String speech,
+                int nativeEnd, int speechEnd, boolean required) {
+            this.parent = parent;
             this.tag = tag;
-            this.label = label;
-            this.nativeSpeech = nativeSpeech;
-            this.uiSpeech = uiSpeech;
+            this.title = title;
+            this.speech = speech;
+            this.nativeEnd = nativeEnd;
+            this.speechEnd = speechEnd;
+            this.required = required;
+        }
+    }
+
+    private static final class RowSpeech {
+        final Locale locale;
+        final String nativeName;
+        final String uiName;
+
+        RowSpeech(Locale locale, String nativeName, String uiName) {
+            this.locale = locale;
+            this.nativeName = nativeName;
+            this.uiName = uiName;
+        }
+    }
+
+    private RowSpeech checkRow(Locale parent, String title, CharSequence speech) {
+        require(speech instanceof Spanned, "locale row has no spanned description: " + title);
+        Spanned text = (Spanned) speech;
+        LocaleSpan[] spans = text.getSpans(0, text.length(), LocaleSpan.class);
+        require(spans.length == 1 || spans.length == 2, "unexpected span count: " + title);
+        // Span order returned by Spanned need not be its text order.
+        LocaleSpan first = text.getSpanStart(spans[0]) == 0 ? spans[0] : spans[spans.length - 1];
+        int nativeEnd = text.getSpanEnd(first);
+        require(text.getSpanStart(first) == 0 && nativeEnd > 0 && nativeEnd <= text.length(),
+                "native span is missing or out of bounds: " + title);
+        require(first.getLocales().size() == 1, "native span must name one locale: " + title);
+        Locale locale = first.getLocales().get(0);
+        require(supported.contains(locale) || regionsByParent.containsKey(locale),
+                "unsupported tag for " + title + ": " + locale.toLanguageTag());
+        if (parent != null) {
+            require(supported.contains(locale) && parent.equals(parentOf(locale)),
+                    "region tag does not belong to " + parent.toLanguageTag() + ": " + locale.toLanguageTag());
         }
 
-        boolean matches(Spanned description, Locale uiLocale) {
-            String expected = uiSpeech.isEmpty() ? nativeSpeech : nativeSpeech + ", " + uiSpeech;
-            if (!expected.contentEquals(description)) {
-                return false;
-            }
-            LocaleSpan[] spans = description.getSpans(0, description.length(), LocaleSpan.class);
-            if (spans.length != (uiSpeech.isEmpty() ? 1 : 2)) {
-                return false;
-            }
-            boolean nativeTagged = false;
-            boolean uiTagged = false;
-            for (LocaleSpan span : spans) {
-                int start = description.getSpanStart(span);
-                int end = description.getSpanEnd(span);
-                nativeTagged |= start == 0 && end == nativeSpeech.length() && matchesTag(span, tag);
-                uiTagged |= start == nativeSpeech.length() + 2 && end == expected.length()
-                        && matchesTag(span, uiLocale);
-            }
-            return nativeTagged && (uiSpeech.isEmpty() || uiTagged);
+        String nativeSpeech = text.subSequence(0, nativeEnd).toString();
+        String uiSpeech = "";
+        if (spans.length == 1) {
+            require(nativeEnd == text.length(), "unspanned text after the native name: " + title);
+        } else {
+            LocaleSpan second = first == spans[0] ? spans[1] : spans[0];
+            int start = text.getSpanStart(second);
+            require(start == nativeEnd + 2 && start < text.length() && text.getSpanEnd(second) == text.length(),
+                    "UI span is missing, out of order or out of bounds: " + title);
+            require(", ".contentEquals(text.subSequence(nativeEnd, start)), "missing name separator: " + title);
+            require(second.getLocales().size() == 1 && Locale.US.equals(second.getLocales().get(0)),
+                    "UI span must use en-US: " + title);
+            uiSpeech = text.subSequence(start, text.length()).toString();
+            require(!title.equalsIgnoreCase(uiSpeech), "repeated name: " + title);
         }
 
-        private static boolean matchesTag(LocaleSpan span, Locale locale) {
-            return span.getLocales().size() == 1 && locale.equals(span.getLocales().get(0));
+        String parentTag = parent == null ? "" : parent.toLanguageTag();
+        String tag = locale.toLanguageTag();
+        for (Example example : EXAMPLES) {
+            if (example.parent.equals(parentTag) && example.tag.equals(tag)) {
+                require(example.title.equals(title) && example.speech.contentEquals(text)
+                                && example.nativeEnd == nativeEnd
+                                && example.speechEnd == (spans.length == 1 ? 0 : text.length()),
+                        "unexpected fixed example " + tag + ": " + title + " / " + text);
+                checkedExamples.add(example);
+                return new RowSpeech(locale, nativeSpeech, uiSpeech);
+            }
         }
+        require(title.equals(nativeSpeech), "native speech loses visible title information: " + title + " / " + text);
+        return new RowSpeech(locale, nativeSpeech, uiSpeech);
     }
 
     private List<AccessibilityNodeInfo> titles() {
@@ -170,67 +211,70 @@ public final class LocaleSpeechProbe {
         return node;
     }
 
-    // A null target checks a complete list. A target opens the region list for that language.
-    private void scan(List<Choice> expected, Choice target, String parentTag) {
-        require(!expected.isEmpty(), "the guest locale catalog has an empty list");
-        Set<Choice> remaining = new HashSet<>(expected);
+    // A null target checks a complete list. A target opens a region list.
+    private Set<Locale> scan(Locale parent, Locale target) {
+        Set<Locale> seen = new LinkedHashSet<>();
+        Map<Locale, String> titlesByTag = new HashMap<>();
         List<AccessibilityNodeInfo> titles = changedFrom(Collections.emptyList());
         for (int page = 0; page < MAX_PAGES; page++) {
             List<String> before = viewport(titles);
-            for (AccessibilityNodeInfo title : titles) {
-                String label = title.getText().toString();
-                AccessibilityNodeInfo row = ancestor(title, false);
+            for (AccessibilityNodeInfo node : titles) {
+                String label = node.getText().toString();
+                AccessibilityNodeInfo row = ancestor(node, false);
                 require(row != null, "locale row is not clickable: " + label);
                 CharSequence speech = row.getContentDescription();
-                require(speech instanceof Spanned, "locale row has no spanned description: " + label);
-                Choice found = expected.stream()
-                        .filter(choice -> choice.label.equals(label) && choice.matches((Spanned) speech, uiLocale))
-                        .findFirst().orElseThrow(() -> new AssertionError(
-                                "unexpected visible title, spoken text or spans: " + label + " / " + speech));
-                if (remaining.remove(found) && target == null) {
-                    System.out.printf("LOCALE SPEECH ROW\t%s\t%s\t%s\t%s\t%s\t%s%n",
-                            parentTag, found.tag.toLanguageTag(), found.label, found.nativeSpeech,
-                            uiLocale.toLanguageTag(), found.uiSpeech);
+                RowSpeech spoken = checkRow(parent, label, speech);
+                Locale locale = spoken.locale;
+                String priorTitle = titlesByTag.putIfAbsent(locale, label);
+                require(priorTitle == null || label.equals(priorTitle),
+                        "locale tag appears under different titles: " + priorTitle + " / " + label);
+                String other = utterances.putIfAbsent(speech.toString(), label);
+                require(other == null || label.equals(other), "different titles have identical speech: "
+                        + other + " / " + label);
+                if (target == null && seen.add(locale)) {
+                    System.out.printf("LOCALE SPEECH ROW\t%s\t%s\t%s\t%s\ten-US\t%s%n",
+                            parent == null ? "" : parent.toLanguageTag(), locale.toLanguageTag(), label,
+                            spoken.nativeName, spoken.uiName);
                 }
-                if (found == target) {
+                if (locale.equals(target)) {
                     require(row.performAction(AccessibilityNodeInfo.ACTION_CLICK), "could not open " + label);
                     changedFrom(before);
-                    return;
+                    return seen;
                 }
             }
             AccessibilityNodeInfo list = ancestor(titles.get(0), true);
             if (list == null || !list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) {
-                if (target != null) {
-                    throw new AssertionError("could not find " + target.label);
-                }
-                require(remaining.isEmpty(), "unseen locale rows: " + remaining.stream()
-                        .map(choice -> choice.tag.toLanguageTag()).sorted().collect(Collectors.toList()));
-                return;
+                require(target == null, "could not find " + target);
+                return seen;
             }
             titles = changedFrom(before);
         }
         throw new AssertionError("locale list exceeded " + MAX_PAGES + " pages");
     }
 
-    private void check() throws Exception {
-        List<Choice> languages = catalog.choices(null, uiLocale);
-        scan(languages, null, "");
+    private void check() {
+        Set<Locale> languages = scan(null, null);
         rewind();
         int regionLists = 0;
         int regionRows = 0;
-        for (Choice language : languages) {
-            List<Choice> regions = catalog.choices(language.info, uiLocale);
-            if (regions.size() <= 1) {
+        for (Locale language : languages) {
+            Set<Locale> expected = regionsByParent.getOrDefault(language, Collections.emptySet());
+            if (expected.size() <= 1) {
                 continue;
             }
-            scan(languages, language, "");
-            scan(regions, null, language.tag.toLanguageTag());
+            scan(null, language);
+            Set<Locale> regions = scan(language, null);
+            require(expected.equals(regions), "incomplete regions for " + language.toLanguageTag()
+                    + ": expected " + expected + ", got " + regions);
             List<String> before = viewport(titles());
             require(automation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK),
-                    "could not return from " + language.label);
+                    "could not return from " + language.toLanguageTag());
             changedFrom(before);
             regionLists++;
             regionRows += regions.size();
+        }
+        for (Example example : EXAMPLES) {
+            require(!example.required || checkedExamples.contains(example), "missing fixed example " + example.tag);
         }
         require(regionLists > 0, "the locale catalog has no expandable languages");
         System.out.printf("LOCALE SPEECH PASS: %d language rows, %d region rows in %d lists%n",
@@ -255,12 +299,18 @@ public final class LocaleSpeechProbe {
         }
     }
 
-    public static void main(String[] args) throws Exception {
-        Looper.prepareMainLooper();
-        Class<?> threadClass = Class.forName("android.app.ActivityThread");
-        Object thread = threadClass.getMethod("systemMain").invoke(null);
-        Context context = (Context) threadClass.getMethod("getSystemContext").invoke(thread);
+    public static void main(String[] args) {
+        try {
+            run();
+        } catch (Exception | AssertionError error) {
+            // RuntimeInit otherwise reports an uncaught app_process exception
+            // to logcat and adb may only receive "Killed".
+            error.printStackTrace(System.err);
+            System.exit(1);
+        }
+    }
 
+    private static void run() throws Exception {
         HandlerThread receiver = new HandlerThread("locale-speech");
         receiver.start();
         UiAutomation automation = null;
@@ -275,7 +325,7 @@ public final class LocaleSpeechProbe {
             AccessibilityServiceInfo info = automation.getServiceInfo();
             info.flags |= AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
             automation.setServiceInfo(info);
-            new LocaleSpeechProbe(automation, context).check();
+            new LocaleSpeechProbe(automation, Resources.getSystem()).check();
         } finally {
             try {
                 if (connected) {

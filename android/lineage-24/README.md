@@ -124,8 +124,9 @@ Andarium toggles TalkBack at the user's request. Neither app requests network
 or Google Play services permissions (enforced by `verify-target-files.py`), and
 TalkBack excludes Google Play services libraries (no image OCR).
 
-Setup Wizard exposes language and region names for speech in their own locale
-and then in the UI locale, with identical names spoken once. The
+Setup Wizard exposes language and region names, including visible qualifiers,
+for speech in their own locale and then in the UI locale, with identical names
+spoken once. The
 [`android-locale-speech` proof test](../../tests/integration/android/locale_speech/)
 reads the descriptions and their locale spans from the accessibility tree.
 

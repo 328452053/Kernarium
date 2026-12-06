@@ -61,6 +61,7 @@ import pathlib
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -108,7 +109,10 @@ DRAWER_SEARCH_ID = f"{LAUNCHER_PACKAGE}:id/search_container_all_apps"
 LAUNCHER_LOAD_SECONDS = 60
 UI_DUMP = "/data/local/tmp/andarium-oobe-ui.xml"
 LOCALE_SPEECH_DEX = "/data/local/tmp/andarium-locale-speech.dex"
-LOCALE_SPEECH_RESULT = re.compile(r"LOCALE SPEECH PASS: [1-9]\d* language rows, [1-9]\d* region rows in [1-9]\d* lists")
+LOCALE_SPEECH_RESULT = re.compile(
+    r"LOCALE SPEECH PASS: ([1-9]\d*) language rows, ([1-9]\d*) region rows in ([1-9]\d*) lists")
+LOCALE_SPEECH_ROW = "LOCALE SPEECH ROW\t"
+LOCALE_SPEECH_UI = "en-US"
 BOUNDS = re.compile(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]")
 RESUMED = re.compile(r"ResumedActivity: ActivityRecord\{\S+ u\d+ (\S+) t\d+\}")
 # A wizard process that died of an uncaught exception is a `Process:` line of the crash buffer.
@@ -787,6 +791,12 @@ def launch(options: argparse.Namespace, scratch: pathlib.Path, name: str, adb: s
         manifest = json.loads((release / "release-manifest.json").read_text())
         if not isinstance(manifest, dict) or manifest.get("acceptance") != "unsigned-proof":
             raise Failure("locale speech requires an unsigned proof image")
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                listener.bind(("127.0.0.1", serial_port))
+            except OSError as error:
+                raise Failure(f"ADB forwarding port {serial_port} is unavailable: {error}") from error
         instance.mkdir()
         emulator = options.emulator or REPOSITORY / ".build/presets/macos-android17/bin/uml-darwin-android17"
         command = [str(emulator), f"--android-release={release}", f"--android-data-disk={instance / DATA_DISK}",
@@ -818,6 +828,15 @@ def run_guest(options: argparse.Namespace, scratch: pathlib.Path, name: str, adb
         raise
     finally:
         stop_launcher(guest)
+        if options.locale_speech_probe is not None:
+            # A proof launched the emulator directly. Never disconnect a port
+            # that belonged to an earlier listener and failed launch preflight.
+            try:
+                subprocess.run([adb, "disconnect", f"127.0.0.1:{options.adb_port}"], env=environment,
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               timeout=15, check=False)
+            except (subprocess.TimeoutExpired, OSError) as error:
+                print(f"locale speech adb disconnect: {error}", file=sys.stderr)
 
 
 def wizard_guest(device: Device, _log: pathlib.Path) -> None:
@@ -826,27 +845,69 @@ def wizard_guest(device: Device, _log: pathlib.Path) -> None:
     check_provisioned(device, by_wizard=True, before=before)
 
 
+def check_locale_speech_records(output: str) -> None:
+    summaries: list[tuple[int, ...]] = []
+    languages: set[str] = set()
+    regions: set[tuple[str, str]] = set()
+    for line in output.splitlines():
+        summary = LOCALE_SPEECH_RESULT.fullmatch(line)
+        if summary:
+            summaries.append(tuple(map(int, summary.groups())))
+        elif line.startswith(LOCALE_SPEECH_ROW):
+            fields = line.removeprefix(LOCALE_SPEECH_ROW).split("\t")
+            if len(fields) != 6:
+                raise Failure(f"malformed locale speech record: {line!r}")
+            parent, tag, title, native, ui_locale, _ui_name = fields
+            if not (tag and title and native) or ui_locale != LOCALE_SPEECH_UI:
+                raise Failure(f"invalid locale speech record: {line!r}")
+            if parent:
+                if (parent, tag) in regions:
+                    raise Failure(f"duplicate locale speech region {tag} under {parent}")
+                regions.add((parent, tag))
+            else:
+                if tag in languages:
+                    raise Failure(f"duplicate locale speech language {tag}")
+                languages.add(tag)
+    parents = {parent for parent, _tag in regions}
+    if summaries != [(len(languages), len(regions), len(parents))] or not parents <= languages:
+        raise Failure("locale speech summary does not match the language, region and parent records")
+
+
+def check_locale_speech_ui(device: Device) -> None:
+    locale = device.shell("getprop persist.sys.locale") or device.shell("getprop ro.product.locale")
+    if locale != LOCALE_SPEECH_UI:
+        raise Failure(f"locale speech requires the {LOCALE_SPEECH_UI} interface, found {locale!r}")
+
+
 def locale_speech_guest(device: Device, probe: pathlib.Path) -> None:
     check_unprovisioned(device)
     _, x, y = wizard_action(WELCOME_ACTIVITY, ui_nodes(device))
     device.shell(f"input tap {x} {y}")
     wait_for("the wizard's language page", lambda: device.resumed() == LOCALE_ACTIVITY, 60)
-    transfer = device.run("-s", device.serial, "push", str(probe), LOCALE_SPEECH_DEX, timeout=30)
-    if transfer.returncode:
-        raise Failure(f"could not push the locale speech probe: {transfer.stdout.strip()}")
+    check_locale_speech_ui(device)
     try:
+        transfer = device.run("-s", device.serial, "push", str(probe), LOCALE_SPEECH_DEX, timeout=30)
+        if transfer.returncode:
+            raise Failure(f"could not push the locale speech probe: {transfer.stdout.strip()}")
         # Newer ART refuses dynamically loaded code in a writable file.
         device.shell(f"chmod 444 {LOCALE_SPEECH_DEX}")
         result = device.run(
             "-s", device.serial, "shell",
             f"CLASSPATH={LOCALE_SPEECH_DEX} app_process /system/bin LocaleSpeechProbe",
             timeout=900)
-        if result.returncode or not any(LOCALE_SPEECH_RESULT.fullmatch(line)
-                                        for line in result.stdout.splitlines()):
+        if result.returncode:
             raise Failure(f"locale speech probe exited {result.returncode}: {result.stdout.strip()}")
-        print(result.stdout.strip())
+        check_locale_speech_records(result.stdout)
+        check_locale_speech_ui(device)
+        # Preserve the empty final field of a one-name row.
+        print(result.stdout.rstrip("\r\n"))
     finally:
-        device.shell(f"rm -f {LOCALE_SPEECH_DEX}")
+        try:
+            cleanup = device.run("-s", device.serial, "shell", f"rm -f {LOCALE_SPEECH_DEX}", timeout=15)
+            if cleanup.returncode:
+                print(f"locale speech probe cleanup exited {cleanup.returncode}", file=sys.stderr)
+        except (subprocess.TimeoutExpired, OSError) as error:
+            print(f"locale speech probe cleanup: {error}", file=sys.stderr)
 
 
 def helper_guest(device: Device, log: pathlib.Path) -> None:
@@ -905,10 +966,11 @@ def main() -> int:
             print(f"FAIL: {problem}", file=sys.stderr)
             return 1
         finally:
-            # The shared server stays up; only this run's guest transport goes.
-            subprocess.run([adb, "disconnect", f"127.0.0.1:{options.adb_port}"], env=environment,
-                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                           timeout=30, check=False)
+            if options.locale_speech_probe is None:
+                # The shared server stays up; only this run's guest transport goes.
+                subprocess.run([adb, "disconnect", f"127.0.0.1:{options.adb_port}"], env=environment,
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               timeout=30, check=False)
 
 
 if __name__ == "__main__":
