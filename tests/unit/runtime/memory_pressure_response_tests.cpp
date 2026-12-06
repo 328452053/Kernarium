@@ -16,16 +16,13 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <charconv>
 #include <chrono>
 #include <condition_variable>
 #include <csignal>
 #include <cstdint>
 #include <cstdlib>
-#include <cstring>
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
-#include <execinfo.h>
 #include <fcntl.h>
 #include <functional>
 #include <mach-o/dyld.h>
@@ -1629,42 +1626,48 @@ void theNamesOfTheReactionsAreTheLinesWords()
 /* Kept open across cases so a signal can report even during a capture. */
 std::atomic<int> original_stderr{STDERR_FILENO};
 std::atomic<std::uintptr_t> executable_base{0};
+static_assert(decltype(original_stderr)::is_always_lock_free);
+static_assert(decltype(executable_base)::is_always_lock_free);
 
 void reportSigpipe(int signal, siginfo_t *info, void *context) noexcept
 {
-	char message[1024];
+	/* Three signed fields and three addresses fit in this buffer. Format
+	 * locally so the signal cannot interrupt a library the report needs. */
+	char message[256];
 	char *end = message;
-	const auto append = [&](std::string_view text) {
-		std::memcpy(end, text.data(), text.size());
-		end += text.size();
+	const auto append = [&](const char *text) {
+		while (*text != '\0')
+			*end++ = *text++;
 	};
-	const auto number = [&](auto value, int base = 10) {
-		end = std::to_chars(end, message + sizeof message, value, base).ptr;
+	const auto number = [&](std::uint64_t value, unsigned base) {
+		char digits[20];
+		unsigned used = 0;
+		do {
+			digits[used++] = "0123456789abcdef"[value % base];
+			value /= base;
+		} while (value != 0);
+		while (used != 0)
+			*end++ = digits[--used];
+	};
+	const auto decimal = [&](int value) {
+		const auto wide = static_cast<std::int64_t>(value);
+		if (wide < 0)
+			*end++ = '-';
+		number(static_cast<std::uint64_t>(wide < 0 ? -wide : wide), 10);
 	};
 	append("SIGPIPE: si_code=");
-	number(info->si_code);
+	decimal(info->si_code);
 	append(" si_pid=");
-	number(info->si_pid);
+	decimal(info->si_pid);
 	append(" test_pid=");
-	number(::getpid());
-	append("\nInterrupted thread (executable base 0x");
+	decimal(::getpid());
+	append(" image_base=0x");
 	number(executable_base.load(std::memory_order_relaxed), 16);
-	append("):");
 	const auto &state = static_cast<ucontext_t *>(context)->uc_mcontext->__ss;
-	append(" 0x");
+	append(" pc=0x");
 	number(arm_thread_state64_get_pc(state), 16);
-	append(" 0x");
+	append(" lr=0x");
 	number(arm_thread_state64_get_lr(state), 16);
-	/* Walk the interrupted frames. Leave symbol lookup to the reader so
-	 * the handler does not take loader or stdio locks. */
-	void *frames[24];
-	const int count = ::backtrace_from_fp(
-		reinterpret_cast<void *>(arm_thread_state64_get_fp(state)),
-		frames, 24);
-	for (int index = 0; index < count; ++index) {
-		append(" 0x");
-		number(reinterpret_cast<std::uintptr_t>(frames[index]), 16);
-	}
 	append("\n");
 	(void)::write(original_stderr.load(std::memory_order_relaxed), message,
 		static_cast<std::size_t>(end - message));
@@ -2552,18 +2555,21 @@ int main()
 	require(saved >= 0, "save stderr");
 	std::FILE *const diagnostics = ::fdopen(saved, "w");
 	require(diagnostics != nullptr, "open the diagnostic stream");
-	require(std::setvbuf(diagnostics, nullptr, _IONBF, 0) == 0,
-		"make the diagnostic stream unbuffered");
 	uml::testing::failure_output = diagnostics;
 	original_stderr.store(saved);
 	executable_base.store(reinterpret_cast<std::uintptr_t>(
 		_dyld_get_image_header(0)));
-	struct sigaction action{};
-	action.sa_sigaction = reportSigpipe;
-	action.sa_flags = SA_SIGINFO;
-	require(sigemptyset(&action.sa_mask) == 0);
-	require(::sigaction(SIGPIPE, &action, nullptr) == 0,
-		"install the SIGPIPE handler");
+	struct sigaction previous{};
+	require(::sigaction(SIGPIPE, nullptr, &previous) == 0,
+		"read the SIGPIPE disposition");
+	if (previous.sa_handler == SIG_DFL) {
+		struct sigaction action{};
+		action.sa_sigaction = reportSigpipe;
+		action.sa_flags = SA_SIGINFO;
+		require(sigemptyset(&action.sa_mask) == 0);
+		require(::sigaction(SIGPIPE, &action, nullptr) == 0,
+			"install the SIGPIPE handler");
+	}
 
 	static constexpr uml::testing::NamedTest tests[] {
 		{"the-levels-of-the-source-are-the-most-serious-flag",

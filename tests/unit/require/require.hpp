@@ -14,7 +14,8 @@
 namespace uml::testing {
 
 /* A binary that captures stderr can set this before starting any test
- * threads. The stream must stay open until process exit. */
+ * threads. The stream must stay open and writable until process exit; fail()
+ * flushes it, so it may be buffered. */
 inline std::FILE *failure_output = nullptr;
 
 /* The unit tests' assertions. A failure prints the caller's file:line and the
@@ -24,10 +25,11 @@ inline std::FILE *failure_output = nullptr;
 [[noreturn]] inline void fail(std::string_view message,
 	const std::source_location location = std::source_location::current())
 {
-	std::fprintf(failure_output != nullptr ? failure_output : stderr,
-		"%s:%u: %.*s\n", location.file_name(),
+	std::FILE *const out = failure_output != nullptr ? failure_output : stderr;
+	std::fprintf(out, "%s:%u: %.*s\n", location.file_name(),
 		static_cast<unsigned>(location.line()),
 		static_cast<int>(message.size()), message.data());
+	std::fflush(out);
 	std::abort();
 }
 
