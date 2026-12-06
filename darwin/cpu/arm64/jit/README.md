@@ -91,10 +91,9 @@ compiled for it and its key says so (`translation_mode_tbi`), so a block runs
 only under the setting it was translated for. Every access, whatever register
 is its base, strips bits 63:56 of its final address with one `ubfx` before the
 address is translated, and a translation compiled without it holds no check at
-all. The TLB, a page fault and the fault address a signal reports therefore see
-the untagged address, as the semantic path reports it. Exclusives, atomics and
-ordered accesses strip before they translate and record the host address, so
-the monitor guards the location and not the pointer.
+all. Translation and access-alignment fault addresses follow the same tag
+policy. An SP alignment fault records the full SP before address generation.
+Exclusive reservations are keyed by the translated host location.
 
 ## Exclusive runs
 
