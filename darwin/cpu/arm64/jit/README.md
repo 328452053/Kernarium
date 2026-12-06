@@ -98,8 +98,7 @@ is its base, strips bits 63:56 of its final address with one `ubfx` before the
 address is translated, and a translation compiled without it holds no check at
 all. Translation and access-alignment fault addresses follow the same tag
 policy. An SP alignment fault records the full SP before address generation.
-Exclusives, atomics and ordered accesses strip before they translate and record
-the host address, so the monitor guards the memory location.
+Exclusive reservations are keyed by the translated host location.
 
 ## Exclusive runs
 

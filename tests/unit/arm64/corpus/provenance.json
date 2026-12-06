@@ -246,8 +246,8 @@
     "script": "tools/arm64-tests/ordered-inline-corpus.py",
     "sha256": "482e1acd1c35cbe9f519144abb59fc96237883cc6d1095aaef1d6f71e9a73e5d"
   },
-  "pack_bytes": 11876457,
-  "pack_sha256": "bfb95e1c6ad63474166403898ecf6c1a9a5320cbfd254ff027fdbd122e32cb7e",
+  "pack_bytes": 11876433,
+  "pack_sha256": "f5053684b5957a61925106a6a83be9a4b23b264ebcd98be35adcb70d1d78e943",
   "producer_commit": "121d0e3191264927d6d480915d86db74cc8f1eed",
   "programs": 129800,
   "records": 946,
@@ -382,6 +382,11 @@
       "file": "darwin/cpu/arm64/detail/sme_encodings.hpp",
       "sha256": "7f19856956b71484c327580b99547b0d5bba30c87f4b8d5097dd009e818509c8"
     }
+  },
+  "sp_fault_address": {
+    "cases": 84,
+    "script": "tools/arm64-tests/sp-fault-address-corpus.py",
+    "sha256": "24e9503aa03516cf5ffc28daeff01e2dea8c45fcf30c8e543ed1a986f5d8d005"
   },
   "state_minimization": {
     "full": 40750,

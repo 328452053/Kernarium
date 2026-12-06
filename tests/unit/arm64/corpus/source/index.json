@@ -486,6 +486,11 @@
         "sha256": "7f19856956b71484c327580b99547b0d5bba30c87f4b8d5097dd009e818509c8"
       }
     },
+    "sp_fault_address": {
+      "cases": 84,
+      "script": "tools/arm64-tests/sp-fault-address-corpus.py",
+      "sha256": "24e9503aa03516cf5ffc28daeff01e2dea8c45fcf30c8e543ed1a986f5d8d005"
+    },
     "tbi_memory": {
       "cases": 1388,
       "equivalence": {
