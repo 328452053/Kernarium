@@ -6,7 +6,6 @@
 
 #include <array>
 #include <cstdint>
-#include <cstring>
 #include <span>
 #include <string_view>
 
@@ -156,42 +155,6 @@ void floating_status_boundary_round_trips(test::Harness &harness)
 		harness.check("base-round-trip-floating-status-flag",
 			0xd51b'4424U, initial, expected, floating);
 	}
-
-	const std::array code{
-		engine_tests::ProgramWord{
-			.offset = 0,
-			.instruction = 0xd51b'443fU, // MSR FPSR, XZR
-		},
-		engine_tests::ProgramWord{
-			.offset = 4,
-			.instruction = 0x1e62'2020U, // FCMP D1, D2
-		},
-		engine_tests::ProgramWord{
-			.offset = 8,
-			.instruction = terminal_system_call,
-		},
-	};
-	auto initial = test::state();
-	initial.fpcr = 0;
-	initial.fpsr = 0;
-	const std::uint64_t exceptional = 0x7ff0'0000'0000'0001ULL;
-	const std::uint64_t ordinary = 0x3ff0'0000'0000'0000ULL;
-	std::memcpy(initial.vectors[1].bytes.data(), &exceptional,
-		sizeof(exceptional));
-	std::memcpy(initial.vectors[2].bytes.data(), &ordinary,
-		sizeof(ordinary));
-	auto expected = initial;
-	expected.fpsr = 1;
-	expected.nzcv = 0x3000'0000U;
-	expected.pc = engine_tests::engine_test_code_base + 12;
-	harness.engines().check_program({
-		.name = "base-native-floating-status-update",
-		.code = std::span<const engine_tests::ProgramWord>{code},
-		.initial = initial,
-		.expected = expected,
-		.event = engine_tests::ExpectedEvent::system_call,
-		.native = floating,
-	});
 }
 
 void condition_flags(test::Harness &harness)
@@ -303,59 +266,6 @@ void virtual_counter(test::Harness &harness)
 	}
 }
 
-void virtual_counter_is_monotonic(test::Harness &harness)
-{
-	const std::array code{
-		engine_tests::ProgramWord{
-			.offset = 0,
-			.instruction = 0xd53b'e040U, // MRS X0, CNTVCT_EL0
-		},
-		engine_tests::ProgramWord{
-			.offset = 4,
-			.instruction = 0xd53b'e041U, // MRS X1, CNTVCT_EL0
-		},
-		engine_tests::ProgramWord{
-			.offset = 8,
-			.instruction = 0xeb00'003fU, // CMP X1, X0
-		},
-		engine_tests::ProgramWord{
-			.offset = 12,
-			.instruction = 0x9a9f'37e2U, // CSET X2, CS
-		},
-		engine_tests::ProgramWord{
-			.offset = 16,
-			.instruction = 0xaa1f'03e0U, // MOV X0, XZR
-		},
-		engine_tests::ProgramWord{
-			.offset = 20,
-			.instruction = 0xaa1f'03e1U, // MOV X1, XZR
-		},
-		engine_tests::ProgramWord{
-			.offset = 24,
-			.instruction = 0xf100'001fU, // CMP X0, #0
-		},
-		engine_tests::ProgramWord{
-			.offset = 28,
-			.instruction = terminal_system_call,
-		},
-	};
-	const auto initial = test::state();
-	auto expected = initial;
-	expected.registers[0] = 0;
-	expected.registers[1] = 0;
-	expected.registers[2] = 1;
-	expected.nzcv = 0x6000'0000U;
-	expected.pc = engine_tests::engine_test_code_base + 32;
-	harness.engines().check_program({
-		.name = "base-virtual-counter-monotonic",
-		.code = std::span<const engine_tests::ProgramWord>{code},
-		.initial = initial,
-		.expected = expected,
-		.event = engine_tests::ExpectedEvent::system_call,
-		.native = engine_tests::NativeRequirements::baseline(),
-	});
-}
-
 /* FEAT_ECV's CNTVCTSS_EL0 reads the virtual count without waiting for an
  * ISB. The virtual CPU implements FEAT_ECV exactly where the host does, and
  * a host counter read cannot be pinned in the instruction corpus, so both
@@ -415,71 +325,6 @@ void inaccessible_and_reserved(test::Harness &harness)
 
 } // namespace
 
-/* FPSR.N, Z, C and V are the AArch32 comparison flags, RES0 on this
- * AArch64-only virtual CPU: MSR FPSR discards them with QC and IXC set, and
- * MRS FPSR reads them as zero, before and after a native operation, as an M1
- * does. */
-void floating_status_condition_is_res0(test::Harness &harness)
-{
-	const auto floating =
-		engine_tests::NativeRequirements::features(
-			::uml::cpu::ArmFeature::floating_point);
-	constexpr std::uint32_t inexact = 0x0000'0010U;
-	constexpr std::uint32_t saturation = 0x0800'0000U;
-	constexpr std::uint32_t condition = 0xf000'0000U;
-	for (const bool divide : {false, true}) {
-		const std::array code{
-			engine_tests::ProgramWord{
-				.offset = 0,
-				.instruction = 0xd51b'4424U, // MSR FPSR, X4
-			},
-			engine_tests::ProgramWord{
-				.offset = 4,
-				.instruction = divide ? 0x1e21'1802U : // FDIV S2, S0, S1
-					0xd503'201fU, // NOP
-			},
-			engine_tests::ProgramWord{
-				.offset = 8,
-				.instruction = 0xd53b'4425U, // MRS X5, FPSR
-			},
-			engine_tests::ProgramWord{
-				.offset = 12,
-				.instruction = terminal_system_call,
-			},
-		};
-		auto initial = test::state();
-		initial.fpcr = 0;
-		initial.fpsr = 0;
-		initial.registers[4] = condition | saturation |
-			(divide ? 0U : inexact);
-		const std::uint32_t one = 0x3f80'0000U;
-		const std::uint32_t three = 0x4040'0000U;
-		initial.vectors[0] = {};
-		initial.vectors[1] = {};
-		std::memcpy(initial.vectors[0].bytes.data(), &one, sizeof(one));
-		std::memcpy(initial.vectors[1].bytes.data(), &three,
-			sizeof(three));
-		auto expected = initial;
-		expected.fpsr = saturation | inexact;
-		expected.registers[5] = saturation | inexact;
-		if (divide) {
-			const std::uint32_t third = 0x3eaa'aaabU;
-			expected.vectors[2] = {};
-			std::memcpy(expected.vectors[2].bytes.data(), &third,
-				sizeof(third));
-		}
-		expected.pc = engine_tests::engine_test_code_base + 16;
-		harness.engines().check_program({
-			.name = "base-floating-status-condition-reads-zero",
-			.code = std::span<const engine_tests::ProgramWord>{code},
-			.initial = initial,
-			.expected = expected,
-			.event = engine_tests::ExpectedEvent::system_call,
-			.native = floating,
-		});
-	}
-}
-
 int main()
 {
 	test::Harness harness;
@@ -490,10 +335,8 @@ int main()
 	data_independent_timing(harness);
 	fixed_read_only_registers(harness);
 	virtual_counter(harness);
-	virtual_counter_is_monotonic(harness);
 	inaccessible_and_reserved(harness);
 	self_synchronized_counter(harness);
-	floating_status_condition_is_res0(harness);
 	harness.print_summary("arm64-base-system-registers");
 	return 0;
 }

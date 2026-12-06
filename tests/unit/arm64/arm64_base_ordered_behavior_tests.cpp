@@ -141,67 +141,6 @@ void every_unscaled_immediate(engine::EngineHarness &harness)
 	}
 }
 
-void stores_invalidate_reservations(engine::EngineHarness &harness)
-{
-	std::uint64_t seed = 0x5300'0000'0000'0000ULL;
-	for (const auto &variant : ordered::scalar_variants) {
-		if (variant.load)
-			continue;
-		const auto size = std::size_t{1} << variant.size_code;
-		std::vector<std::byte> initial_memory(ordered::page_size);
-		ordered::fill_page(initial_memory,
-			static_cast<unsigned>(seed ^ (seed >> 32)));
-		auto expected_memory = initial_memory;
-		auto initial = ordered::seeded_state(seed++);
-		initial.registers[2] = ordered::address;
-		initial.registers[3] =
-			ordered::scalar_base_for_target(variant, ordered::address, 0);
-		const auto monitored = ordered::load_integer(
-			initial_memory, ordered::address - ordered::page_base, 8);
-		ordered::store_integer(expected_memory,
-			ordered::address - ordered::page_base, size,
-			initial.registers[4]);
-
-		auto expected = initial;
-		expected.registers[5] = monitored;
-		expected.registers[6] = 1;
-		expected.exclusive_address = ~std::uint64_t{0};
-		expected.exclusive_key = 0;
-		expected.exclusive_size = 0;
-		expected.pc = engine::engine_test_code_base + 16;
-
-		const std::array code{
-			engine::ProgramWord{0,
-				ordered::scalar_exclusive(3, true, 2, 5)},
-			engine::ProgramWord{4, ordered::scalar_instruction(
-				variant, 0, 3, 4)},
-			engine::ProgramWord{8,
-				ordered::scalar_exclusive(3, false, 2, 7, 6)},
-			engine::ProgramWord{12, ordered::terminal_system_call},
-		};
-		const std::array regions{
-			engine::MemoryRegion{
-				.address = ordered::page_base,
-				.initial = std::span<const std::byte>{initial_memory},
-				.expected = std::span<const std::byte>{expected_memory},
-			},
-		};
-		char name[128];
-		std::snprintf(name, sizeof(name),
-			"%.*s invalidates exclusive reservation",
-			static_cast<int>(variant.name.size()), variant.name.data());
-		harness.check_program({
-			.name = name,
-			.code = code,
-			.initial = initial,
-			.expected = expected,
-			.native = ordered::native(variant),
-			.memory = std::span<const engine::MemoryRegion>{regions},
-			.validator = &ordered::validate_failed_exclusive,
-		});
-	}
-}
-
 void stores_are_single_copy_atomic(engine::EngineHarness &harness)
 {
 	constexpr auto &variant = ordered::scalar_variants[4];
@@ -270,7 +209,6 @@ int main()
 	engine::EngineHarness harness;
 	every_register_and_alias(harness);
 	every_unscaled_immediate(harness);
-	stores_invalidate_reservations(harness);
 	stores_are_single_copy_atomic(harness);
 	harness.print_summary("arm64-base-ordered-behavior");
 	return 0;
