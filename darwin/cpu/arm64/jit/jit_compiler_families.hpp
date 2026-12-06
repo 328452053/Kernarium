@@ -269,94 +269,6 @@ protected:
       unsigned target_host, bool writes_link, std::uint64_t source_pc,
       std::size_t count, IndirectTargetTable table = IndirectTargetTable::none);
 
-  void emit_native_binary(std::uint32_t instruction, bool stack_pointer,
-                          bool sets_flags);
-  void emit_native_unary(std::uint32_t instruction);
-  void emit_conditional_compare(std::uint32_t instruction);
-  void emit_bitfield(std::uint32_t instruction);
-  void emit_direct_branch(std::uint64_t target, std::size_t count);
-  void emit_conditional_pc(unsigned condition, std::uint64_t taken,
-                           std::uint64_t fallthrough, std::size_t count);
-  void emit_compare_branch(std::uint32_t instruction, std::uint64_t pc,
-                           std::size_t count);
-  void emit_test_branch(std::uint32_t instruction, std::uint64_t pc,
-                        std::size_t count);
-  void emit_register_branch(std::uint32_t instruction, std::uint64_t pc,
-                            std::size_t count);
-  void emit_pc_relative(std::uint32_t instruction, std::uint64_t pc);
-  void emit_move_wide(std::uint32_t instruction);
-  void emit_add_sub_immediate(std::uint32_t instruction);
-  void emit_add_sub_extended(std::uint32_t instruction);
-  void emit_logical_immediate(std::uint32_t instruction);
-  void emit_logical_shifted(std::uint32_t instruction);
-  void emit_add_sub_carry(std::uint32_t instruction);
-  void emit_conditional_select(std::uint32_t instruction);
-  void emit_integer_min_max(std::uint32_t instruction, bool immediate);
-  void emit_bit_reverse_count(std::uint32_t instruction);
-  /* CNT without FEAT_CSSC or AdvSIMD, for streaming translations. */
-  void emit_gpr_population_count(bool wide, unsigned source,
-                                 unsigned result);
-  void emit_multiply_add(std::uint32_t instruction);
-  [[nodiscard]] bool emit_flag_manipulation(std::uint32_t instruction);
-  [[nodiscard]] static bool valid_move_wide(std::uint32_t instruction) noexcept;
-  [[nodiscard]] static bool valid_shifted_register(std::uint32_t instruction,
-                                                   bool add_sub) noexcept;
-  [[nodiscard]] static bool
-  valid_extended_register(std::uint32_t instruction) noexcept;
-  [[nodiscard]] static bool
-  valid_logical_immediate(std::uint32_t instruction) noexcept;
-  [[nodiscard]] static bool valid_bitfield(std::uint32_t instruction) noexcept;
-  [[nodiscard]] static bool
-  valid_multiply_add(std::uint32_t instruction) noexcept;
-  [[nodiscard]] static bool
-  valid_bit_reverse_count(std::uint32_t instruction) noexcept;
-
-  [[nodiscard]] bool emit_basic_floating(std::uint32_t instruction);
-  [[nodiscard]] bool emit_fused_floating(std::uint32_t instruction);
-  [[nodiscard]] bool emit_integer_to_floating(std::uint32_t instruction);
-  [[nodiscard]] bool emit_floating_to_integer(std::uint32_t instruction);
-  [[nodiscard]] bool
-  emit_floating_javascript_convert(std::uint32_t instruction);
-  [[nodiscard]] bool emit_floating_precision_convert(std::uint32_t instruction);
-  [[nodiscard]] bool emit_floating_round(std::uint32_t instruction);
-  [[nodiscard]] bool emit_floating_unary(std::uint32_t instruction);
-  [[nodiscard]] bool emit_floating_horizontal(std::uint32_t instruction);
-  [[nodiscard]] bool emit_floating_reciprocal(std::uint32_t instruction);
-  [[nodiscard]] bool
-  host_supports_floating_type(std::uint32_t instruction) const;
-  void emit_floating_compare(std::uint32_t instruction, bool conditional);
-  void emit_floating_select(std::uint32_t instruction);
-  void emit_floating_move(std::uint32_t instruction, bool immediate);
-
-  [[nodiscard]] static bool
-  valid_simd_three_same_integer(std::uint32_t instruction) noexcept;
-  [[nodiscard]] bool emit_simd_bitwise_register(std::uint32_t instruction);
-  [[nodiscard]] bool emit_simd_three_same_integer(std::uint32_t instruction);
-  [[nodiscard]] bool emit_simd_arithmetic_narrow(std::uint32_t instruction);
-  [[nodiscard]] bool emit_simd_widening(std::uint32_t instruction);
-  [[nodiscard]] bool emit_simd_narrow_move(std::uint32_t instruction);
-  [[nodiscard]] bool
-  emit_simd_two_register_integer(std::uint32_t instruction);
-  [[nodiscard]] bool emit_simd_unsigned_estimate(std::uint32_t instruction);
-  [[nodiscard]] static bool
-  recognized_simd_fmulx(std::uint32_t instruction) noexcept;
-  [[nodiscard]] static bool
-  valid_simd_fmulx(std::uint32_t instruction) noexcept;
-  [[nodiscard]] bool emit_simd_fmulx(std::uint32_t instruction);
-  [[nodiscard]] bool emit_bfloat_dot(std::uint32_t instruction);
-  [[nodiscard]] bool emit_half_fused_long(std::uint32_t instruction);
-  [[nodiscard]] bool emit_bfloat_multiply_long(std::uint32_t instruction);
-  [[nodiscard]] bool emit_bfloat_matrix(std::uint32_t instruction);
-  [[nodiscard]] static bool
-  recognized_simd_dot(std::uint32_t instruction) noexcept;
-  [[nodiscard]] static bool
-  valid_simd_dot(std::uint32_t instruction) noexcept;
-  [[nodiscard]] bool emit_simd_dot(std::uint32_t instruction);
-  [[nodiscard]] static bool
-  recognized_simd_matrix(std::uint32_t instruction) noexcept;
-  [[nodiscard]] static bool
-  valid_simd_matrix(std::uint32_t instruction) noexcept;
-  [[nodiscard]] bool emit_simd_matrix(std::uint32_t instruction);
   [[nodiscard]] static bool
   recognized_simd_floating_indexed(std::uint32_t instruction) noexcept;
   [[nodiscard]] static bool
@@ -365,27 +277,6 @@ protected:
   recognized_simd_integer_indexed(std::uint32_t instruction) noexcept;
   [[nodiscard]] static bool
   valid_simd_integer_indexed(std::uint32_t instruction) noexcept;
-  [[nodiscard]] bool emit_simd_integer_indexed(std::uint32_t instruction);
-  [[nodiscard]] static bool
-  recognized_simd_rdm(std::uint32_t instruction) noexcept;
-  [[nodiscard]] static bool
-  valid_simd_rdm(std::uint32_t instruction) noexcept;
-  [[nodiscard]] bool emit_simd_rdm(std::uint32_t instruction);
-  [[nodiscard]] bool
-  emit_simd_floating_compare(std::uint32_t instruction);
-  [[nodiscard]] bool
-  emit_simd_floating_complex(std::uint32_t instruction);
-  [[nodiscard]] bool emit_simd_floating_indexed(std::uint32_t instruction);
-  [[nodiscard]] bool emit_simd_extract(std::uint32_t instruction);
-  [[nodiscard]] bool emit_simd_table_lookup(std::uint32_t instruction);
-  [[nodiscard]] bool emit_simd_permute(std::uint32_t instruction);
-
-  [[nodiscard]] bool emit_crc32(std::uint32_t instruction);
-  [[nodiscard]] bool emit_simd_aes(std::uint32_t instruction);
-  [[nodiscard]] bool emit_simd_pmull(std::uint32_t instruction);
-  [[nodiscard]] bool emit_simd_sha1_sha2(std::uint32_t instruction);
-  [[nodiscard]] bool emit_simd_sha512(std::uint32_t instruction);
-  [[nodiscard]] bool emit_simd_sha3(std::uint32_t instruction);
 
 private:
   static constexpr unsigned unbound_guest = 32U;
