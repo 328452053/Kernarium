@@ -451,8 +451,10 @@ fixed-layout in-place text file (`runtime/session_record.hpp`): `"running"`
 from boot until overwritten by any in-process end (so lingering `"running"` at
 next launch indicates external termination such as jetsam). Quoted console
 output strips installation identifiers (`androidboot.serialno`, `adb_key`,
-`timezone`, MAC addresses). Fixed slots carry periodic memory/run-figures
-checkpoints, storage settle counts, camera presentation/still failures,
+`timezone`, MAC addresses). State checkpoints finish on their own file before
+the runtime reuses its descriptor for the next session. Fixed slots carry
+periodic memory/run-figures checkpoints, storage settle counts, camera
+presentation/still failures,
 numeric-only user-network counters ([`../darwin/README.md`](../darwin/README.md)),
 and vCPU stall events from `uml-stall-watch` (`runtime/stall_watch.hpp`), which
 sleeps with no wakeups while all carriers are idle and calls no frameworks on
