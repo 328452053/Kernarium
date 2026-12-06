@@ -598,11 +598,8 @@ private:
 			true, 8});
 		list.push_back({"ldar x0, [x2]", engine, {0xc8df'fc40U}, true,
 			false, 8});
-		/* The JIT leaves STLR to its semantic path, which has no
-		 * inline probe. */
-		if (engine == Engine::gadgets)
-			list.push_back({"stlr x5, [x2]", engine, {0xc89f'fc45U},
-				false, true, 8});
+		list.push_back({"stlr x5, [x2]", engine, {0xc89f'fc45U}, false,
+			true, 8});
 		list.push_back({"ldxr x0, [x2]; stxr w4, x5, [x2]", engine,
 			{0xc85f'7c40U, 0xc804'7c45U}, true, true, 8, true});
 		list.push_back({"ldadd x1, x0, [x2]", engine, {0xf821'0040U},
