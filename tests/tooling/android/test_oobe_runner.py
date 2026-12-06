@@ -16,6 +16,7 @@ __import__("sys").dont_write_bytecode = True
 import argparse
 import importlib.util
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -1143,6 +1144,7 @@ class WaitBootedTests(unittest.TestCase):
 class LaunchCommandTests(unittest.TestCase):
     def command(self, **display) -> list[str]:
         options = argparse.Namespace(adb_port=5576, cpus=4, boot_timeout=100, release=None, emulator=None,
+                                     locale_speech_probe=None,
                                      **{"width": None, "height": None, "dpi": None, **display})
         with mock.patch.object(runner.subprocess, "Popen") as popen, tempfile.TemporaryDirectory() as scratch:
             runner.launch(options, Path(scratch), "wizard", "adb", [])
@@ -1156,6 +1158,54 @@ class LaunchCommandTests(unittest.TestCase):
         command = self.command(width=1179, height=2400, dpi=480)
         for name, value in (("--width", "1179"), ("--height", "2400"), ("--dpi", "480")):
             self.assertEqual(command[command.index(name) + 1], value)
+
+
+class LocaleSpeechTests(unittest.TestCase):
+    def test_locale_speech_boots_the_proof_directly_with_a_fresh_instance(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            scratch = Path(directory)
+            release = scratch / "proof"
+            release.mkdir()
+            manifest = release / "release-manifest.json"
+            options = runner.build_parser().parse_args([
+                "--release", str(release), "--emulator", "emulator",
+                "--locale-speech-probe", "probe.dex", "--adb-port", "5576",
+            ])
+            with mock.patch.object(runner.boot_android, "release_path", return_value=release), \
+                    mock.patch.object(runner.boot_android, "resolve_executable", return_value=Path("emulator")), \
+                    mock.patch.object(runner.boot_android, "ensure_loopback_port_available"), \
+                    mock.patch.object(runner.subprocess, "Popen") as popen:
+                manifest.write_text('{"acceptance":"accepted"}')
+                with self.assertRaisesRegex(runner.Failure, "unsigned proof"):
+                    runner.launch(options, scratch, "locale-speech", "adb", [])
+                popen.assert_not_called()
+                manifest.write_text('{"acceptance":"unsigned-proof"}')
+                runner.launch(options, scratch, "locale-speech", "adb", [])
+            instance = scratch / "locale-speech-instance"
+            self.assertTrue(instance.is_dir())
+            command = popen.call_args.args[0]
+            self.assertEqual(command[0], "emulator")
+            self.assertIn(f"--android-data-disk={instance / runner.boot_android.android_instance.DATA_DISK}",
+                          command)
+            self.assertIn("--audio-output=null", command)
+
+    def test_probe_requires_complete_nonzero_coverage_and_a_successful_exit(self) -> None:
+        success = "LOCALE SPEECH PASS: 84 language rows, 5 region rows in 1 lists"
+        for code, stdout in ((0, success), (1, success), (0, success.replace("84", "0")), (0, "PASS")):
+            with self.subTest(code=code, stdout=stdout):
+                device = mock.Mock(serial="127.0.0.1:5576")
+                device.run.side_effect = [subprocess.CompletedProcess([], 0, "pushed"),
+                                          subprocess.CompletedProcess([], code, stdout)]
+                with mock.patch.object(runner, "check_unprovisioned"), \
+                        mock.patch.object(runner, "ui_nodes"), \
+                        mock.patch.object(runner, "wizard_action", return_value=("tap", 1, 2)), \
+                        mock.patch.object(runner, "wait_for"), mock.patch("builtins.print"):
+                    if code == 0 and stdout == success:
+                        runner.locale_speech_guest(device, Path("probe.dex"))
+                    else:
+                        with self.assertRaisesRegex(runner.Failure, "locale speech probe exited"):
+                            runner.locale_speech_guest(device, Path("probe.dex"))
+                self.assertEqual(device.shell.call_args.args[0], f"rm -f {runner.LOCALE_SPEECH_DEX}")
 
 
 if __name__ == "__main__":
