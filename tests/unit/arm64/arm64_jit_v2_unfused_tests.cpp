@@ -4,10 +4,9 @@
  * or store-exclusive that is not a run's end (a word that is no middle
  * between them, a pair of another shape, a store with no load) is a unit of
  * its own or a unit's last word: the unit leaves through the terminal exit and
- * the dispatcher runs the word once the unit's publication has ended. Each row
- * runs the program on an executor of each backend, and the state must be the
- * architecture's and the legacy backend's: the registers, the memory, the
- * event and its fault report, and the monitor.
+ * the dispatcher runs the word once the unit's publication has ended. Deterministic rows compare registers, memory, exits and fault reports with
+ * the gadget engine. The retry rows allow architectural reservation loss
+ * and pin the committed result.
  */
 #include "arm64_jit_gadget_reference.hpp"
 
@@ -74,17 +73,67 @@ struct Cells final {
 	std::uint64_t high;
 };
 
-[[nodiscard]] Both run_with(const std::vector<std::uint32_t> &words,
-			    const arm64::CpuState &cpu, Cells memory,
-			    std::size_t pages = data_pages, bool writable = true)
+enum class ReferenceRun { exact, retry, fixed_outcome };
+
+void prepare_cells(Machine &machine, Cells memory)
 {
-	Machine machine{next_generation++, words, pages, writable};
 	machine.put_data64(slot_offset, memory.low);
 	machine.put_data64(slot_offset + 8U, memory.high);
 	machine.put_data64(other_offset, 0x0bad'cafe'0000'0001ULL);
+}
+
+[[nodiscard]] Result unfused_reference(const std::vector<std::uint32_t> &words,
+	arm64::CpuState cpu, Cells cells, std::size_t pages, bool writable,
+	std::size_t before_store, bool lose_reservation = false)
+{
+	Machine reference{next_generation++, words, pages, writable};
+	prepare_cells(reference, cells);
+	auto engine = uml::cpu::make_cpu_engine(uml::cpu::EngineKind::gadgets);
+	StaticGuestMemory memory;
+	/* Enter STXR at a request boundary with its software monitor live. */
+	for (std::size_t i = 0; i < before_store; ++i) {
+		const auto step = run_gadget_reference(*engine, memory, reference, cpu, true);
+		require(step.reason == uml::cpu::ExitReason::single_step &&
+			step.retired_instructions == 1);
+	}
+	if (lose_reservation)
+		cpu.clear_exclusive_monitor();
+	if (before_store != 0)
+		asm volatile("clrex" ::: "memory");
+	auto result = gadget_result(*engine, memory, reference, cpu);
+	result.executed += before_store;
+	return result;
+}
+
+void require_retry_completion(const Result &out, std::size_t words)
+{
+	require(out.event == Event::system_call);
+	require(out.executed >= words && (out.executed - 1) % (words - 1) == 0);
+	require(out.cpu.pc == code_base + words * sizeof(std::uint32_t));
+	require(out.cpu.registers[5] == 0);
+}
+
+[[nodiscard]] Both run_with(const std::vector<std::uint32_t> &words,
+			    const arm64::CpuState &cpu, Cells memory,
+			    std::size_t pages = data_pages, bool writable = true,
+			    ReferenceRun policy = ReferenceRun::exact,
+			    std::size_t before_store = 0)
+{
+	Machine machine{next_generation++, words, pages, writable};
+	prepare_cells(machine, memory);
 	auto executor = make_executor();
 	auto state = cpu;
-	return {.reference = {}, .v2 = run(executor, machine, state)};
+	Both result{.reference = {}, .v2 = run(executor, machine, state)};
+	if (policy == ReferenceRun::fixed_outcome)
+		return result;
+	result.reference = unfused_reference(words, cpu, memory, pages, writable,
+					     before_store);
+	if (policy == ReferenceRun::retry) {
+		require_retry_completion(result.reference, words.size());
+		require_retry_completion(result.v2, words.size());
+	}
+	require_same(result.reference, result.v2, policy == ReferenceRun::exact);
+	return result;
 }
 
 /* A retry loop with a word between the load and the store that is no
@@ -103,8 +152,7 @@ struct Cells final {
 	return words;
 }
 
-/* Every program of the rows leaves v2 with nothing it handed to the legacy
- * backend: the exclusives are its own units. */
+/* The program must have entered a v2 unit. */
 void require_all_v2(const Result &result)
 {
 	require(result.v2_counts.dispatches != 0);
@@ -123,7 +171,8 @@ void every_scalar_exclusive_completes_a_pair_the_run_does_not_fuse()
 					{add_sub_immediate(true, false, false, 3, 3, 1)},
 					store_exclusive(size, release, 5, 3, 1));
 				const auto old = 0x1122'3344'5566'77ffULL;
-				const auto result = run_with(words, start(), {old, 0});
+				const auto result = run_with(words, start(), {old, 0},
+					data_pages, true, ReferenceRun::retry);
 				const auto &v2 = result.v2;
 				require(v2.event == Event::system_call);
 				const unsigned bytes = 1U << size;
@@ -157,7 +206,8 @@ void every_pair_exclusive_completes_a_pair_the_run_does_not_fuse()
 					store_pair_exclusive(wide, release, 5, 3, 4, 1));
 				const std::uint64_t low = 0x1122'3344'5566'7788ULL;
 				const std::uint64_t high = 0x99aa'bbcc'ddee'ff00ULL;
-				const auto result = run_with(words, start(), {low, high});
+				const auto result = run_with(words, start(), {low, high},
+					data_pages, true, ReferenceRun::retry);
 				const auto &v2 = result.v2;
 				require(v2.event == Event::system_call);
 				if (wide) {
@@ -203,25 +253,25 @@ void a_store_exclusive_with_no_reservation_fails()
 		data_word(result.v2, slot_offset + 8U) == 2);
 }
 
-/* `passes` runs of one program on one legacy executor and one v2 executor
- * each, so that every run after the first is served from its cache: a
- * store-exclusive of the first run can lose its reservation to the
- * publication of the units after the load-exclusive, which the architecture
- * allows and a warm run does not do. */
+/* Reuse the v2 cache across passes. Cases that allow reservation loss on
+ * the cold pass compare against the corresponding independent gadget run. */
 [[nodiscard]] std::vector<Both> warm_runs(const std::vector<std::uint32_t> &words,
 					  const arm64::CpuState &cpu, Cells memory,
-					  std::size_t passes)
+					  std::size_t passes, std::size_t before_store = 0,
+					  bool cold_can_lose_reservation = false)
 {
 	std::vector<Both> results(passes);
 	Machine machine{next_generation++, words, data_pages};
 	auto executor = make_executor();
 	for (std::size_t pass = 0; pass < passes; ++pass) {
-		machine.put_data64(slot_offset, memory.low);
-		machine.put_data64(slot_offset + 8U, memory.high);
-		machine.put_data64(other_offset, 0x0bad'cafe'0000'0001ULL);
+		prepare_cells(machine, memory);
 		auto state = cpu;
-		auto result = run(executor, machine, state);
-		results[pass].v2 = std::move(result);
+		results[pass].v2 = run(executor, machine, state);
+		const bool cold_loss = cold_can_lose_reservation && pass == 0 &&
+			state.registers[5] == 1;
+		results[pass].reference = unfused_reference(
+			words, cpu, memory, data_pages, true, before_store, cold_loss);
+		require_same(results[pass].reference, results[pass].v2);
 	}
 	return results;
 }
@@ -290,7 +340,7 @@ void a_clrex_ends_the_reservation_and_clears_the_monitor()
 			add_sub_immediate(true, false, false, 3, 3, 1),
 			store_exclusive(3, false, 5, 3, 1),
 			load_exclusive(3, false, 4, 1), 0xd503'3f5fU, system_call};
-		const auto pairs = warm_runs(words, start(), {0x40, 0}, 3);
+		const auto pairs = warm_runs(words, start(), {0x40, 0}, 3, 3, true);
 		require(pairs[2].v2.cpu.registers[5] == 0);
 		require_clear_monitor(pairs[2].v2);
 	}
@@ -321,14 +371,14 @@ void a_clrex_ends_the_reservation_and_clears_the_monitor()
 		load_exclusive(3, false, 3, 1),
 		add_sub_immediate(true, false, false, 3, 3, 1),
 		store_exclusive(3, false, 5, 3, 1), system_call};
-	const auto pairs = warm_runs(kept, start(), {0x40, 0}, 3);
+	const auto pairs = warm_runs(kept, start(), {0x40, 0}, 3, 2, true);
 	require(pairs[2].v2.cpu.registers[5] == 0);
 	require(data_word(pairs[2].v2, slot_offset) == 0x41);
 }
 
 /* The words before an exclusive retire, the word and what follows it are the
  * dispatcher's and the next unit's: the retired count and the PC after each
- * word are the legacy backend's, in every place the word can be in a unit. */
+ * word agree with the gadget reference at each placement within a unit. */
 void the_words_before_an_exclusive_retire_and_it_ends_its_unit()
 {
 	const auto add = add_sub_immediate(true, false, false, 8, 8, 1);
@@ -342,7 +392,8 @@ void the_words_before_an_exclusive_retire_and_it_ends_its_unit()
 		words.push_back(system_call);
 		auto cpu = start();
 		cpu.registers[8] = 0;
-		const auto result = run_with(words, cpu, {5, 0});
+		const auto result = run_with(words, cpu, {5, 0}, data_pages, true,
+			ReferenceRun::exact, before + 3);
 		require(result.v2.event == Event::system_call);
 		require(result.v2.cpu.registers[8] == before + 1U);
 		require(data_word(result.v2, slot_offset) == 6);
@@ -354,7 +405,7 @@ void the_words_before_an_exclusive_retire_and_it_ends_its_unit()
 /* The faults of the load-exclusive and the store-exclusive: an unmapped
  * page, a misaligned address, a page the guest may not write. The event, the
  * fault address, its access and alignment flag, the PC and the retired count
- * are the legacy backend's, and the words before the fault retired. */
+ * agree with the gadget reference. Only the words before the fault retire. */
 void the_faults_of_an_unfused_exclusive_are_reported_at_the_word()
 {
 	const auto add = add_sub_immediate(true, false, false, 8, 8, 1);
@@ -395,8 +446,10 @@ void the_faults_of_an_unfused_exclusive_are_reported_at_the_word()
 			load_exclusive(3, false, 3, 1), load_x(9, 7),
 			add_sub_immediate(true, false, false, 3, 3, 1),
 			store_exclusive(3, false, 5, 3, 1), system_call};
-		const auto result = run_with(words, start(), {0x10, 0}, data_pages, false);
+		const auto result = run_with(words, start(), {0x10, 0}, data_pages, false,
+			ReferenceRun::exact, 3);
 		require(result.v2.event == Event::memory_fault);
+		require(result.v2.fault_address == slot);
 		require(result.v2.fault_access == uml::memory::Access::write);
 		require(result.v2.cpu.pc == code_base + 12U);
 		require(result.v2.executed == 3);
@@ -557,8 +610,8 @@ void a_signal_between_the_pair_loses_no_update()
 /* The words between a load-exclusive and its store-exclusive may include a
  * store to another word: the unit that holds the store and ends in the
  * store-exclusive runs as its tracked unit up to the store-exclusive while
- * the reservation is held, and the pair completes at its first attempt, as
- * the legacy backend completes it, with no site learned as long and no word
+ * the reservation is held. The pair completes at its first attempt,
+ * with no site learned as long and no word
  * run singly, cold and warm. */
 void a_store_before_the_store_exclusive_keeps_the_first_attempt()
 {
@@ -570,7 +623,7 @@ void a_store_before_the_store_exclusive_keeps_the_first_attempt()
 	auto cpu = start();
 	cpu.registers[8] = 0;
 	cpu.registers[10] = 0x1234;
-	const auto pairs = warm_runs(words, cpu, {0x40, 0}, 3);
+	const auto pairs = warm_runs(words, cpu, {0x40, 0}, 3, 7);
 	for (const auto &pair : pairs) {
 		for (const auto *side : {&pair.v2}) {
 			require(side->event == Event::system_call);
@@ -733,9 +786,7 @@ void casp_swaps_both_halves_in_every_register_mapping()
 	}
 }
 
-/* The program one word per dispatch on each backend, from the memory of
- * `run_with`: the legacy backend's single-instruction route and v2's
- * hand-over to it. */
+/* Run v2 one word per dispatch, from the same initial memory as run_with. */
 [[nodiscard]] std::array<Result, 2> single_stepped(
 	const std::vector<std::uint32_t> &words, const arm64::CpuState &initial,
 	Cells memory)
@@ -767,8 +818,7 @@ void casp_swaps_both_halves_in_every_register_mapping()
 
 /* CASP is FEAT_LSE: a guest that is not told of it gets the illegal
  * instruction at the word, with nothing retired for it, no register
- * written and no memory touched, on the unit's route, the legacy
- * backend's and a single step. The baseline pair exclusives stay. */
+ * written and no memory touched, in both plain and single-step dispatch. The baseline pair exclusives stay. */
 void casp_is_illegal_where_the_guest_has_no_lse()
 {
 	auto profile = capability_profiles().front();
@@ -790,13 +840,13 @@ void casp_is_illegal_where_the_guest_has_no_lse()
 				cpu.registers[4] = 0xaaaa'bbbb'cccc'ddddULL;
 				cpu.registers[5] = 0x1234'5678'9abc'def0ULL;
 				const auto word = casp(wide, acquire, release, 2, 4, 1);
-				/* Neither backend translates the word: v2 does not lower
-				 * it and the legacy backend rejects it as its own
-				 * illegal instruction. */
+				/* Check v2 against the advertised feature policy. The gadget
+				 * engine may emulate LSE under the injected host profile. */
 				require(!v2::lowers(word));
 				const std::vector<std::uint32_t> words{add, word, add, system_call};
 				const auto routes = [&] {
-					const auto pair = run_with(words, cpu, memory);
+					const auto pair = run_with(words, cpu, memory,
+						data_pages, true, ReferenceRun::fixed_outcome);
 					const auto stepped = single_stepped(words, cpu, memory);
 					return std::array<Result, 2>{pair.v2, stepped[1]};
 				}();
@@ -821,7 +871,8 @@ void casp_is_illegal_where_the_guest_has_no_lse()
 			{add_sub_immediate(true, false, false, 3, 3, 1),
 			 add_sub_immediate(true, false, false, 4, 4, 2)},
 			store_pair_exclusive(wide, false, 5, 3, 4, 1));
-		const auto result = run_with(words, start(), {0x10, 0x20});
+		const auto result = run_with(words, start(), {0x10, 0x20},
+			data_pages, true, ReferenceRun::retry);
 		require(result.v2.event == Event::system_call);
 		require(result.v2.cpu.registers[5] == 0);
 		require(data_word(result.v2, slot_offset, wide ? 8U : 4U) == 0x11U);
@@ -922,8 +973,7 @@ void casp_of_unusable_memory_faults_at_the_word()
 				require(v2.fault_alignment == (kind == Kind::misaligned));
 				if (kind != Kind::misaligned)
 					require(v2.fault_access == uml::memory::Access::write);
-				if (kind == Kind::unmapped)
-					require(v2.fault_address == unmapped);
+				require(v2.fault_address == cpu.registers[1]);
 				require_no_monitor(v2);
 				require_all_v2(v2);
 			}
@@ -971,8 +1021,7 @@ void casp_of_unusable_memory_faults_at_the_word()
 /* The units of a fused run lowered again from a prefix of their words, down
  * to one word: the run is split, its pair is the unfused pair of the helper
  * (a terminal exit), and the program completes its pair once per pass, at
- * every size of the builder, as the legacy backend does. Some size splits it
- * and some keeps it fused, so the rows see both. */
+ * every builder capacity tested. The rows exercise both fused and split runs. */
 void a_relower_that_splits_a_fused_run_completes_its_pair()
 {
 	const std::vector<std::uint32_t> scalar{
@@ -1137,8 +1186,7 @@ void a_load_exclusive_after_other_words_still_fuses_its_run()
 }
 
 /* Single-step: each dispatch retires one word, through every word of the loop
- * (the dispatcher's exclusives among them), and the state is the legacy
- * backend's. */
+ * (including the dispatcher's exclusives), with exact state and retirement. */
 void single_stepping_a_loop_with_exclusives_completes_it()
 {
 	const auto words = loop(load_exclusive(3, false, 3, 1),
