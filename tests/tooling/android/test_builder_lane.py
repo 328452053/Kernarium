@@ -1158,7 +1158,11 @@ SMS_APK_ENTRY = "SYSTEM_EXT/app/KernariumSms/KernariumSms.apk"
 SPEECH_APK_ENTRY = "SYSTEM_EXT/priv-app/KernariumSpeech/KernariumSpeech.apk"
 
 
-def speech_apk_fixture(binary_xml, variant: str | None) -> bytes:
+SPEECH_PAGE = "android.kernarium.speech.SpeechAboutActivity"
+
+
+def speech_apk_fixture(binary_xml, variant: str | None, *, page: bool) -> bytes:
+    """The speech engine's package; `page` is the host profile's, with the engine's description page."""
     element = binary_xml.Element
     manifest = {"package": "android.kernarium.speech"}
     if variant == "shared-user":
@@ -1175,23 +1179,58 @@ def speech_apk_fixture(binary_xml, variant: str | None) -> bytes:
         element("action", (("name", "android.intent.action.TTS_SERVICE"),)),
         element("category", (("name", "android.intent.category.DEFAULT"),)),
     ))
-    metadata = element("meta-data", (("name", "android.speech.tts"), ("resource", binary_xml.Reference(0x7F010000))))
+    # The metadata names the second xml resource of the table below (type 2, entry 1).
+    reference = 0x7F020002 if variant == "settings-other-resource" else 0x7F020001
+    metadata = element("meta-data", (("name", "android.speech.tts"), ("resource", binary_xml.Reference(reference))))
     query = "com.example.other" if variant == "wrong-query" else "com.reecedunn.espeak"
     children = [
         element("uses-sdk", (("targetSdkVersion", 37),)),
         element("queries", (), (element("package", (("name", query),)), element("intent", (), (
             element("action", (("name", "android.intent.action.TTS_SERVICE"),)),
         )))),
-        element("application", application, (element("service", service, (intent, metadata)),)),
     ]
+    activity = {"name": ".SpeechAboutActivity", "exported": True, "directBootAware": True}
+    activity.update({
+        "page-unexported": {"exported": False},
+        "page-not-direct-boot": {"directBootAware": False},
+        "page-disabled": {"enabled": False},
+        "page-renamed": {"name": ".OtherActivity"},
+        "page-permission": {"permission": "android.permission.BIND_TEXT_SERVICE"},
+        "page-process": {"process": ":page"},
+        "page-label": {"label": "Speech"},
+    }.get(variant, {}))
+    inside = {
+        "page-intent-filter": (element("intent-filter", (), (
+            element("action", (("name", "android.intent.action.VIEW"),)),)),),
+        "page-meta-data": (element("meta-data", (("name", "x"), ("value", "y"))),),
+    }.get(variant, ())
+    components = [element("service", service, (intent, metadata))]
+    if page and variant != "page-missing":
+        components.append(element("activity", tuple(activity.items()), inside))
+    if variant == "page-second":
+        components.append(element("activity", (("name", ".OtherActivity"), ("exported", False))))
+    if variant == "page-alias":
+        components.append(element("activity-alias", (("name", ".Alias"), ("targetActivity", ".SpeechAboutActivity"))))
+    children.append(element("application", application, tuple(components)))
     if variant == "permission":
         children.insert(0, element("uses-permission", (("name", "android.permission.INTERNET"),)))
     tree = element("manifest", tuple(manifest.items()), tuple(children))
     ids = dict(binary_xml.ATTRIBUTES, **ICONS_ATTRIBUTE_IDS)
-    ids.update(priority=0x0101001C, resource=0x01010025)
+    ids.update(priority=0x0101001C, resource=0x01010025, settingsActivity=0x01010225)
+    named = {"settings-unnamed": None, "settings-other": "android.kernarium.speech.OtherActivity",
+             "settings-relative": ".SpeechAboutActivity"}.get(variant, SPEECH_PAGE if page else None)
+    engine = element("tts-engine", () if named is None else (("settingsActivity", named),),
+                     (element("other"),) if variant == "settings-extra-element" else ())
     package = io.BytesIO()
     with zipfile.ZipFile(package, "w") as apk:
         apk.writestr("AndroidManifest.xml", binary_xml.encode_manifest(tree, ids))
+        if variant != "settings-no-table":
+            apk.writestr("resources.arsc", synthetic_resource_table(
+                [], files=[("decoy", "res/xml/decoy.xml"), ("tts_engine", "res/xml/engine.xml")],
+                compact=variant == "page-compact",
+                qualified=frozenset({"decoy", "tts_engine"}) if variant == "settings-qualified" else frozenset()))
+        apk.writestr("res/xml/decoy.xml", binary_xml.encode_manifest(element("tts-engine"), ids))
+        apk.writestr("res/xml/engine.xml", binary_xml.encode_manifest(engine, ids))
     return package.getvalue()
 
 
@@ -1366,11 +1405,12 @@ def synthetic_resource_table(
     arrays: list[tuple[str, list[str]]], *, utf8: bool = True,
     booleans: list[tuple[str, bool]] = (), compact: bool = False,
     integers: list[tuple[str, int]] = (), overlayable: bool = False, qualified: frozenset[str] = frozenset(),
-    strings: list[tuple[str, str | None]] = (),
+    strings: list[tuple[str, str | None]] = (), files: list[tuple[str, str]] = (),
 ) -> bytes:
     """A compiled resource table whose one package holds the given string-array resources, bool
-    resources, integer resources and plain string resources (the bools and integers as compact entries
-    when `compact` is set, as a recent aapt2 writes them), and an <overlayable> section when
+    resources, integer resources, plain string resources and xml `files` by name and package member (the
+    bools, integers and files as compact entries when `compact` is set, as a recent aapt2 writes them),
+    and an <overlayable> section when
     `overlayable` is set. A plain string whose text is None has a reference to another resource as its
     value, as `<string name=...>@string/other</string>` compiles. The resources named in `qualified`
     are defined under a resource configuration (portrait), not by default."""
@@ -1390,9 +1430,10 @@ def synthetic_resource_table(
                             0x100 if utf8 else 0, start, 0)
                 + struct.pack(f"<{len(strings)}I", *offsets) + data)
 
-    values = sorted({item for _, items in arrays for item in items} | {text for _, text in strings if text})
+    values = sorted({item for _, items in arrays for item in items} | {text for _, text in strings if text}
+                    | {member for _, member in files})
     names = ([name for name, _ in arrays] + [name for name, _ in booleans] + [name for name, _ in integers]
-             + [name for name, _ in strings])
+             + [name for name, _ in strings] + [name for name, _ in files])
     configuration = struct.pack("<I", 64) + b"\x00" * 60
     portrait = struct.pack("<I", 64) + b"\x00" * 8 + b"\x01" + b"\x00" * 51  # the orientation qualifier
     type_header = 20 + len(configuration)
@@ -1434,6 +1475,13 @@ def synthetic_resource_table(
                  else struct.pack("<HBBI", 8, 0, 0x01, 0x7F0A0001))  # TYPE_STRING, or TYPE_REFERENCE
         string_entries.append(struct.pack("<HHI", 8, 0, index) + value)
 
+    file_entries = []
+    for index, (_, member) in enumerate(files, start=len(arrays) + len(booleans) + len(integers) + len(strings)):
+        if compact:
+            file_entries.append(struct.pack("<HHI", index, 0x0300 | 0x08, values.index(member)))
+        else:
+            file_entries.append(struct.pack("<HHI", 8, 0, index) + struct.pack("<HBBI", 8, 0, 0x03, values.index(member)))
+
     def configured(type_id: int, entries: list[bytes], entry_names: list[str], *, always: bool) -> bytes:
         """The type's chunk of default definitions and, when some are qualified, a chunk of those."""
         plain = [entry for entry, name in zip(entries, entry_names) if name not in qualified]
@@ -1447,7 +1495,8 @@ def synthetic_resource_table(
     type_names = ["array"]
     for type_name, typed, typed_names in (("bool", bool_entries, [name for name, _ in booleans]),
                                           ("integer", integer_entries, [name for name, _ in integers]),
-                                          ("string", string_entries, [name for name, _ in strings])):
+                                          ("string", string_entries, [name for name, _ in strings]),
+                                          ("xml", file_entries, [name for name, _ in files])):
         if typed:
             type_names.append(type_name)
             chunks += configured(len(type_names), typed, typed_names, always=False)
@@ -3951,7 +4000,9 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     archive.writestr("META/apkcerts.txt", icons["apkcerts"] +
                                      f'name="KernariumSpeech.apk" certificate="{key}.x509.pem" '
                                      'partition="system_ext"\n')
-                archive.writestr(SPEECH_APK_ENTRY, speech_apk_fixture(_ORIENTATION_PROBE, speech_policy_variant))
+                archive.writestr(SPEECH_APK_ENTRY, speech_apk_fixture(
+                    _ORIENTATION_PROBE, speech_policy_variant,
+                    page=speech_profile or speech_policy_variant == "page-without-profile"))
                 # The overlay that releases the home app's pin: built for SDK 28, with the
                 # resource it sets in its table.
                 pinner_overlay = io.BytesIO()
@@ -4842,7 +4893,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
         # A recent aapt2 writes a resource that holds one value as a compact entry.
         compact_good = root / "compact-good.zip"
         write_fixture(compact_good, flip_variant="compact", camera_variant="compact",
-                      wifi_overlay_variant="compact")
+                      wifi_overlay_variant="compact", speech_policy_variant="page-compact")
         run_tool(verifier, "--target-files", compact_good, *kernel_options, check=True)
         # Signed target files are checked with --signed: the release certificate alone is trusted,
         # and only a user build is signed. The unsigned fixtures above hold the test certificate's
@@ -8299,6 +8350,22 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             ("speech-asks-permission", {"speech_policy_variant": "permission"}, "unexpected uses-permission element"),
             ("speech-other-uid", {"speech_policy_variant": "shared-user"}, "with its own UID"),
             ("speech-wrong-priority", {"speech_policy_variant": "wrong-priority"}, "expected the speech-engine intent filter"),
+            *((f"speech-{variant}", {"speech_policy_variant": variant}, "expected one manifest/application/activity")
+              for variant in ("page-missing", "page-second")),
+            *((f"speech-{variant}", {"speech_policy_variant": variant}, "expected the exported Direct Boot page")
+              for variant in ("page-unexported", "page-not-direct-boot", "page-disabled", "page-renamed")),
+            *((f"speech-page-{key}", {"speech_policy_variant": f"page-{key}"},
+               f"unexpected {key} attribute on the engine page") for key in ("permission", "process", "label")),
+            *((f"speech-page-{element}", {"speech_policy_variant": f"page-{element}"},
+               f"unexpected {element} element in the engine page") for element in ("intent-filter", "meta-data")),
+            ("speech-page-alias", {"speech_policy_variant": "page-alias"}, "unexpected activity-alias element"),
+            ("speech-page-without-host-profile", {"speech_profile": False,
+             "speech_policy_variant": "page-without-profile"}, "unexpected activity element"),
+            *((f"speech-{variant}", {"speech_policy_variant": variant}, "as its settingsActivity")
+              for variant in ("settings-unnamed", "settings-other", "settings-relative", "settings-extra-element",
+                              "settings-other-resource", "settings-qualified")),
+            ("speech-settings-no-table", {"speech_policy_variant": "settings-no-table"},
+             "has no readable speech-engine metadata"),
             ("speech-enables-backup", {"speech_policy_variant": "allow-backup"}, "with backups disabled"),
             ("speech-unexported", {"speech_policy_variant": "unexported"}, "expected the exported Direct Boot speech service"),
             ("speech-disabled-service", {"speech_policy_variant": "disabled-service"}, "speech service to be enabled"),

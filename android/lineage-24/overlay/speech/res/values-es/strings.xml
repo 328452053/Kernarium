@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="speech_about_description">Habla con las voces de este dispositivo; eSpeak NG lee los demás idiomas.</string>
+</resources>

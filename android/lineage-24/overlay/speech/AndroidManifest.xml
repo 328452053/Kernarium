@@ -18,5 +18,8 @@
             </intent-filter>
             <meta-data android:name="android.speech.tts" android:resource="@xml/tts_engine" />
         </service>
+        <activity android:name=".SpeechAboutActivity" android:exported="true"
+            android:directBootAware="true"
+            android:theme="@android:style/Theme.DeviceDefault.DayNight" />
     </application>
 </manifest>

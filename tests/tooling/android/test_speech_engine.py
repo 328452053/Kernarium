@@ -4,6 +4,7 @@
 
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -27,6 +28,7 @@ WIRE_FIXTURE = HERE.parents[2] / "tests/unit/andarium/fixtures/speech-golden-fra
 ANDROID = "{http://schemas.android.com/apk/res/android}"
 ENGINE = "android.kernarium.speech"
 ACTION = "android.intent.action.TTS_SERVICE"
+DESCRIPTION_FOLDERS = ["values", "values-es", "values-ja", "values-zh-rCN", "values-zh-rTW"]
 ENGINE_SOURCE = "SpeechEngine.java"
 SERVICE_SOURCE = "SpeechService.java"
 CHUNKS_SOURCE = "SpeechChunks.java"
@@ -187,7 +189,7 @@ def manifest() -> None:
     app = root.find("application")
     assert app.attrib == {ANDROID + "label": "iOS voices", ANDROID + "directBootAware": "true",
                           ANDROID + "allowBackup": "false"}
-    service, = list(app)
+    service, page = list(app)
     assert service.tag == "service"
     assert service.attrib == {ANDROID + "name": ".SpeechService", ANDROID + "exported": "true",
                               ANDROID + "directBootAware": "true"}
@@ -196,7 +198,30 @@ def manifest() -> None:
     assert [action.get(ANDROID + "name") for action in filt.findall("action")] == [ACTION]
     assert service.find("meta-data").attrib == {ANDROID + "name": "android.speech.tts",
                                                 ANDROID + "resource": "@xml/tts_engine"}
-    assert ET.parse(MODULE / "res/xml/tts_engine.xml").getroot().tag == "tts-engine"
+    assert page.tag == "activity" and not list(page)
+    assert page.attrib == {ANDROID + "name": ".SpeechAboutActivity", ANDROID + "exported": "true",
+                           ANDROID + "directBootAware": "true",
+                           ANDROID + "theme": "@android:style/Theme.DeviceDefault.DayNight"}
+    engine = ET.parse(MODULE / "res/xml/tts_engine.xml").getroot()
+    assert engine.tag == "tts-engine" and not list(engine)
+    assert engine.attrib == {ANDROID + "settingsActivity": f"{ENGINE}.SpeechAboutActivity"}
+
+
+def engine_page() -> None:
+    """The page is one paragraph with nothing to press, in each language it is written in."""
+    layout = ET.parse(MODULE / "res/layout/speech_about.xml").getroot()
+    assert layout.tag == "ScrollView" and layout.get(ANDROID + "fitsSystemWindows") == "true"
+    paragraph, = list(layout)
+    assert paragraph.tag == "TextView" and not list(paragraph)
+    assert paragraph.get(ANDROID + "text") == "@string/speech_about_description"
+    for name in ("autoLink", "textIsSelectable", "onClick", "clickable", "focusable"):
+        assert paragraph.get(ANDROID + name) is None
+    assert sorted(path.parent.name for path in MODULE.glob("res/values*/*.xml")) == DESCRIPTION_FOLDERS
+    for folder in DESCRIPTION_FOLDERS:
+        string, = ET.parse(MODULE / "res" / folder / "strings.xml").getroot()
+        assert string.tag == "string" and string.attrib == {"name": "speech_about_description"} and not list(string)
+        # aapt2 rejects a quote that is not escaped.
+        assert string.text and re.search(r"(?<!\\)['\"]", string.text) is None, folder
 
 
 def run(tools: dict[str, str], root: Path) -> None:
@@ -249,6 +274,7 @@ def main() -> int:
         if tools is None:
             return 77
         manifest()
+        engine_page()
         assert all("elapsedRealtime" not in path.read_text() for path in JAVA.glob("*.java"))
         assert "SystemClock.uptimeMillis()" in (JAVA / SERVICE_SOURCE).read_text()
         with tempfile.TemporaryDirectory(prefix="speech-engine-") as temp:

@@ -4,6 +4,15 @@
 from pathlib import Path
 
 STUBS = {
+    "app/Activity": """
+public class Activity {
+    protected void onCreate(android.os.Bundle saved) {}
+    public void setContentView(int layout) {}
+}""",
+    "kernarium/speech/R": """
+public final class R {
+    public static final class layout { public static final int speech_about = 1; }
+}""",
     "content/Context": """
 public class Context {
     public static final int RECEIVER_NOT_EXPORTED = 4;
