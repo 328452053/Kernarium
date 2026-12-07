@@ -108,6 +108,33 @@ final class AndroidAppIdentityHubTests {
         #expect(try await AndroidAppQuery().allEntities().isEmpty)
     }
 
+    // MARK: An erase of the virtual machine in use
+
+    @available(iOS 27.0, *)
+    @Test func theAppsEraseOfAVirtualMachineKeepsWhoseIconsTheyAreAndTheRecordOfEachIcon() async throws {
+        let work = VirtualMachineID()
+        try configure(owner: work)
+        let hub = AndroidAppsHub.shared
+        let model = model()
+        hub.attach(model)
+        model.androidApps.store = hub.store
+        model.androidApps.adoptCache()
+        let icon = "\(work.rawValue):\(comet.id)"
+        #expect(hub.store.record(forID: comet.id) != nil)
+        model.androidAppsErased()
+        // Nothing of Android is offered any more; the icons are still this virtual machine's.
+        #expect(hub.store.catalog() == nil)
+        #expect(hub.entities().isEmpty)
+        #expect(hub.ownership(of: icon) == .ours(comet.id))
+        // An icon made earlier still says what app it was, so that it can say the app is not in Android now.
+        #expect(hub.store.record(forID: comet.id)?.label == "Comet Hop")
+        #expect(hub.owner == work)
+        // Android is set up again and the app is installed again: the same icon is the app's.
+        try hub.store.apply(AndroidAppList(apps: ScriptedAndroidApps.sampleApps, digest: "d2"), at: Date())
+        #expect(hub.entities().map(\.id).contains(icon))
+        #expect(hub.ownership(of: icon) == .ours(comet.id))
+    }
+
     // MARK: Spotlight
 
     @Test func theSpotlightFingerprintIsTheOrdinaryOnesAsBeforeAndDiffersForEachVirtualMachine() throws {

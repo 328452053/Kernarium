@@ -21346,19 +21346,19 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "仮想マシン"
+            "value" : "仮想マシン一覧"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "虚拟机"
+            "value" : "全部虚拟机"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "虛擬機器"
+            "value" : "全部虛擬機器"
           }
         }
       }

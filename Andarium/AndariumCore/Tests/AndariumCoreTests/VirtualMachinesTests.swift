@@ -479,6 +479,25 @@ struct VirtualMachineStoreTests {
         #expect(try store.list() == [work])
     }
 
+    @Test func theAppsOwnEraseKeepsTheVirtualMachineItsRecordItsNameAndItsAppRecords() throws {
+        let library = Library()
+        let store = library.store()
+        let machine = try store.create(name: "Work")
+        try library.write("disk", to: InstanceFiles.dataDisk, in: machine.directory)
+        try library.write("state", to: InstanceFiles.stateFile, in: machine.directory)
+        try library.write("snapshot", to: "\(InstanceFiles.snapshotPrefix)1", in: machine.directory)
+        try library.write("{}", to: "AndroidApps/records.json", in: machine.directory)
+        try InstanceFiles(directory: machine.directory).removeAll()
+        // The guest's files are gone; the virtual machine, its name and the records of its icons are not.
+        #expect(!FileManager.default.fileExists(atPath: machine.directory.appendingPathComponent(InstanceFiles.dataDisk).path))
+        #expect(!FileManager.default.fileExists(atPath: machine.directory.appendingPathComponent(InstanceFiles.stateFile).path))
+        #expect(try store.list() == [machine])
+        #expect(FileManager.default.fileExists(atPath: machine.directory.appendingPathComponent("AndroidApps/records.json").path))
+        // It is not an empty folder the next start sweeps away.
+        #expect(store.removeEmptyUnclaimedFolders() == 0)
+        #expect(try store.list() == [machine])
+    }
+
     @Test func aDeleteThatCannotFinishIsGoneFromEveryListAndFinishesAtTheNextStart() throws {
         let library = Library()
         let disk = FaultyDisk()
