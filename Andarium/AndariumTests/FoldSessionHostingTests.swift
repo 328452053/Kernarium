@@ -1396,11 +1396,21 @@ struct FoldSessionHostingTests {
     /// pose, with the pose's safe area: the navigation stack Home puts it in
     /// lays out by the window the system has, which is not the pose's here, and
     /// its bar and strip are the captures'.
-    private func welcome(on pose: Pose, plain: Bool = false) async throws -> (column: CGRect, footer: CGRect, scrolls: Bool) {
+    private func welcome(
+        on pose: Pose, plain: Bool = false, withSection: Bool = false
+    ) async throws -> (column: CGRect, footer: CGRect, scrolls: Bool) {
         let lease = try await HostWindow.take()
         defer { lease.give() }
         let model = steadyModel()
         model.guest = nil
+        if withSection {
+            let folder = FileManager.default.temporaryDirectory
+                .appendingPathComponent("welcome-\(UUID().uuidString)", isDirectory: true)
+            let defaults = try #require(UserDefaults(suiteName: "welcome-\(UUID().uuidString)"))
+            model.machines = VirtualMachineSwitcher(
+                store: VirtualMachineStore(root: folder.appendingPathComponent("Guests", isDirectory: true)),
+                choice: VirtualMachineChoice(defaults: defaults), inUse: nil, forget: { _ in true })
+        }
         model.fold = plain ? nil : pose.reading
         let container = UIViewController()
         lease.window.rootViewController = container
@@ -1473,6 +1483,14 @@ struct FoldSessionHostingTests {
             let plain = try await welcome(on: pose, plain: true)
             #expect(!plain.scrolls, "with no hinge Welcome scrolls")
         }
+    }
+
+    /// With the Virtual machines section Welcome is in a scroll view in every pose, flat included: on the
+    /// smallest iPhone the section with a long name and a choice pending is taller than its place.
+    @Test(arguments: Pose.allCases)
+    func welcomeWithTheVirtualMachinesSectionIsInAScrollViewInEveryPose(_ pose: Pose) async throws {
+        let shown = try await welcome(on: pose, withSection: true)
+        #expect(shown.scrolls, "\(pose): Welcome with the section does not scroll")
     }
 
     /// Home's Start, as a screen reads it: the bar's button (not Start in
