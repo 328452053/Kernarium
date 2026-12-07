@@ -1,8 +1,9 @@
 # Andarium
 
 Andarium is the iOS application that runs one Android (LineageOS 24, Android
-17) guest on the Darwin runtime. Android ships inside the app; the user
-creates, sizes and erases the guest. [Kernarium](../Kernarium/README.md) stays
+17) guest at a time on the Darwin runtime. Android ships inside the app; the
+user keeps one or more virtual machines, and creates, sizes and erases the
+guest of each. [Kernarium](../Kernarium/README.md) stays
 the developer application for Linux guests and Android bundles. Andarium also
 runs on Apple silicon Macs in Designed for iPad mode (macOS 27.0 minimum via
 `LSMinimumSystemVersion`) and builds for the iOS Simulator, where the guest
@@ -252,9 +253,10 @@ controls are gated on runtime `Capabilities`.
   machine it is in; Spotlight and the Shortcuts list offer the apps of the one
   in use. Erase deletes the guest's files and keeps the virtual machine, its
   name and the records of its icons.
-- **Storage and updates.** Guest data lives in `Library/Guest/` (kept free of
-  spaces for UBD kernel arguments, `DiskPath`). The runtime creates and only
-  grows `data.img`; pending resizes apply at the next start (`Lifecycle.start`).
+- **Storage and updates.** Guest data lives in the virtual machine's folder,
+  `Library/Guest/` for the ordinary one (kept free of spaces for UBD kernel
+  arguments, `DiskPath`). The runtime creates and only grows `data.img`;
+  pending resizes apply at the next start (`Lifecycle.start`).
   `InstanceRules.decide` enforces the
   [guest instance contract](../android/lineage-24/README.md#guest-instance-storage),
   cloning `data.img` across updates until the updated Android boots. Erasing a
@@ -268,7 +270,7 @@ controls are gated on runtime `Capabilities`.
   settings only), Erase, or Try Again for an unreadable folder; only a
   confirmed Erase removes a first-release disk.
 - **Snapshots.** APFS clones of `data.img` plus `instance.json` under
-  `Library/Guest/Snapshots/` (`SnapshotStore`, `SnapshotDriver`,
+  `Snapshots/` in that folder (`SnapshotStore`, `SnapshotDriver`,
   `SnapshotWords`), retaining installation identity on restore. Create, Restore
   and Delete run only while stopped (Create also requires clean shutdown, no
   pending update, and APFS cloning); each has a single atomic rename commit
@@ -591,5 +593,6 @@ variables and `TEST_RUNNER_ANDARIUM_HOLD_SECONDS`
 ([`docs/testing.md`](../docs/testing.md#andarium)).
 
 Container `Documents` belongs to the harness (Andarium never deletes foreign
-files); `Library/Guest/` belongs to Andarium. Local network permission prompts
-require user interaction (`run_ios_device_android.py --wait-active`).
+files); `Library/Guest/` and the virtual machines in `Library/Guests/` belong
+to Andarium. Local network permission prompts require user interaction
+(`run_ios_device_android.py --wait-active`).
