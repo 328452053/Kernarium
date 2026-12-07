@@ -190,13 +190,15 @@ of all threads to the watch's log (with the file it was opening), records the
 state `error` (`stuck`; a start that stalled before it held the lock writes no
 record), and starts the same watch again with the same arguments (exec: the
 same pid; the lock closes with the old image, and the new watch adopts the host
-that serves and starts and stops nothing); the fourth stuck loop within an hour
-ends it with status 9. SIGTERM, SIGINT and SIGHUP set the watch's stop from a
-thread that reads them from a pipe, never inside a handler (a handler that sets
+that serves and starts and stops nothing). After three restarts in an hour, the
+watchdog reports degradation to stderr and waits an hour before trying again.
+It keeps retrying a stuck watch at most once an hour. A failed exec ends the
+watch. `status` shows degradation when it can read the current watch's report. SIGTERM, SIGINT and SIGHUP
+set the watch's stop from a thread that reads them from a pipe (a handler that sets
 the Event can deadlock on the lock `Event.wait` holds), and a watch told to end
-is ended by its watchdog WATCH_STOP_GRACE (45 s) after the poll that saw the
-request, whatever its loop does meanwhile. The watchdog's own steps (the log,
-the stacks, the record) each run in a helper left behind after 10 s, and a
+is ended by its watchdog with status 9 WATCH_STOP_GRACE (45 s) after the poll
+that saw the request, whatever its loop does meanwhile. The watchdog's own
+steps (the log, the stacks, the record) each run in a helper left behind after 10 s, and a
 request to end that arrives before the start, flush included, ends the watch
 instead; a watch told to end is gone within WATCH_STOP_BOUND, which is what the
 job's ExitTimeOut and `stop --force` wait for. SIGUSR1 writes the stacks of a
@@ -273,7 +275,7 @@ EXIT_WATCH_GAVE_UP = 5
 EXIT_WATCH_LOCKED = 6
 EXIT_WATCH_CANNOT_OBSERVE = 7
 EXIT_WATCH_REMAINDER = 8
-# The watch's own loop stopped turning, and it had been started again too often.
+# The watchdog had to end a watch that was told to stop.
 EXIT_WATCH_STUCK = 9
 # None of these is ios_device_reports.EXIT_REPORTS_SHORT (10), which `start`,
 # `launch`, `activate`, the supervisor and the watch end with when the device's
@@ -354,9 +356,9 @@ SEND_LIVENESS_EVERY = 10
 # WATCH_DOG_POLL: a loop that has not turned for WATCH_LOOP_STUCK dumps the
 # stacks of all its threads, records the state `error`, and starts the same
 # watch again (exec; the same pid), at most WATCH_MAX_REEXECS times in
-# WATCH_REEXEC_WINDOW, and then exits. A watch told to end that is still there
-# WATCH_STOP_GRACE after the poll that saw the request exits at once, whether
-# its loop turns or not.
+# WATCH_REEXEC_WINDOW, after which retries are spaced an hour apart. A watch
+# told to end that is still there WATCH_STOP_GRACE after the poll that saw
+# the request exits at once, whether its loop turns or not.
 WATCH_TURN_EVERY = 10
 WATCH_STUCK_AGE = 120
 # A watch process that holds no lock this long after it started is "not
@@ -386,6 +388,10 @@ WATCH_STOP_BOUND = (2 * WATCH_DOG_POLL + WATCH_STOP_GRACE
 # Set in the environment of a watch that started itself again: the times of the
 # starts in the last WATCH_REEXEC_WINDOW.
 REEXEC_VARIABLE = "KERNARIUM_AUTOMATION_WATCH_REEXECS"
+# Monotonic deadline carried through re-exec while the watchdog backs off.
+REEXEC_BACKOFF_VARIABLE = "KERNARIUM_AUTOMATION_WATCH_REEXEC_BACKOFF"
+REEXEC_RETRY_COUNT_VARIABLE = "KERNARIUM_AUTOMATION_WATCH_REEXEC_RETRY_COUNT"
+WATCH_DEGRADED_FILE = "watch-degraded.json"
 # How long a launch waits for another launch of the same device (`start` or
 # the watch) to finish its transition.
 LAUNCH_LOCK_WAIT = 300
@@ -1212,13 +1218,23 @@ class WatchRecord:
         self.path = state_dir(options) / "watch.json"
         self.data = read_watch_record(options)
         self.clock = clock or CLOCK
+        self.write_lock = threading.Lock()
 
-    def update(self, **fields):
+    def update(self, *, terminal=False, **fields):
         """Writes the fields. Each of the times a command or `status` judges
         a watch by is written with its monotonic companion (`turn_mono`,
         `quiet_mono`): wall time steps and jumps over a sleep of
         the Mac, and the monotonic clock, which every process of a boot
-        shares, does neither."""
+        shares, does neither. A watchdog writing just before exit or exec
+        leaves an in-flight turn's update alone."""
+        if not self.write_lock.acquire(blocking=not terminal):
+            return
+        try:
+            self._update(fields)
+        finally:
+            self.write_lock.release()
+
+    def _update(self, fields):
         mono = self.clock.monotonic()
         if "turn_at" in fields:
             fields.setdefault("turn_mono", mono)
@@ -1328,6 +1344,14 @@ def watch_summary(options):
         if record.get("since"):
             summary["since"] = time.strftime(
                 "%Y-%m-%d %H:%M:%S", time.localtime(record["since"]))
+    if pid and owner.get("pid") == pid and owner.get("invocation"):
+        report = read_json(state_path(options) / WATCH_DEGRADED_FILE)
+        turned = record.get("turn_mono", 0)
+        if (report.get("invocation") == owner["invocation"]
+                and isinstance(report.get("detail"), str)
+                and number(report.get("mono")) and number(turned)
+                and turned <= report["mono"] <= time.monotonic()):
+            summary["degraded"] = report["detail"]
     if pid is not None and (state in ACTIVE_STATES or state == NEEDS_APPROVAL):
         now, mono = time.time(), time.monotonic()
         turned = stamp_age(record, "turn_at", "turn_mono", now, mono)
@@ -4222,8 +4246,8 @@ class Watchdog(threading.Thread):
     can. Every `poll` s it asks the loop's stamp how long the loop has been
     idle: `limit` s idle is `fire("stuck", idle)`; once the watch was told to
     end, `grace` s from the first poll that saw the request is
-    `fire("stop", waited)`, whatever the loop does meanwhile. What `fire`
-    does is the watch's to say."""
+    `fire("stop", waited)`, whatever the loop does meanwhile. `fire` returns
+    False if the watchdog should keep polling."""
 
     def __init__(self, stamp, stop, fire, poll=None, limit=None, grace=None):
         super().__init__(name="watch-watchdog", daemon=True)
@@ -4255,8 +4279,7 @@ class Watchdog(threading.Thread):
     def run(self):
         while not self.done.wait(self.poll):
             verdict = self.verdict()
-            if verdict is not None:
-                self.fire(*verdict)
+            if verdict is not None and self.fire(*verdict) is not False:
                 return
 
     def close(self):
@@ -4269,10 +4292,10 @@ class Restarter:
     says what happened; then the watch starts itself again with the same
     arguments (exec: the same process, the lock released as the descriptor
     closes on exec, so the new one takes it and adopts the host that serves,
-    as any watch does, starting and stopping nothing), or, after
-    WATCH_MAX_REEXECS starts in WATCH_REEXEC_WINDOW, or when it was told to
-    end, ends instead. Nothing it does waits on the state directory, whose
-    files (the log among them) may be what the loop is stuck on: the report,
+    as any watch does, starting and stopping nothing). After WATCH_MAX_REEXECS
+    starts in WATCH_REEXEC_WINDOW it leaves the watchdog polling and spaces
+    retries an hour apart. The state directory's files (the log among them)
+    may be what the loop is stuck on: the report,
     the record and what is released before the start each run in a helper
     that is left behind when it does not return in
     WATCH_DOG_WRITE_WAIT, and the log is not tried again after one that did
@@ -4291,6 +4314,23 @@ class Restarter:
         self.clock = clock
         self.stop = stop
         self.silent = False
+        try:
+            self.retry_at = float(os.environ.get(REEXEC_BACKOFF_VARIABLE, "0"))
+        except ValueError:
+            self.retry_at = 0
+        if not 0 < self.retry_at - clock.monotonic() <= WATCH_REEXEC_WINDOW:
+            self.retry_at = 0
+        try:
+            self.retries = max(0, int(os.environ.get(REEXEC_RETRY_COUNT_VARIABLE, "0")))
+        except ValueError:
+            self.retries = 0
+        if not self.retry_at:
+            self.retries = 0
+        self.reported_at = None
+        self.reported_startup = None
+        self.degraded_write_lock = threading.Lock()
+        self.degraded_pending = None
+        self.degraded_writing = False
 
     @staticmethod
     def bounded(work, wait=None):
@@ -4324,7 +4364,34 @@ class Restarter:
 
     def write(self, **fields):
         if self.watch is not None:
-            self.bounded(lambda: self.watch.record.update(**fields))
+            self.bounded(lambda: self.watch.record.update(terminal=True, **fields))
+
+    def write_degraded(self, watch, mono, detail):
+        # A timed-out diagnostic can finish after a healthy turn publishes
+        # watch.json. Keep it separate and let a blocked writer pick up the
+        # latest report when it returns.
+        path = watch.record.path.with_name(WATCH_DEGRADED_FILE)
+        data = {"invocation": watch.invocation, "mono": mono, "detail": detail}
+        with self.degraded_write_lock:
+            self.degraded_pending = path, data
+            if self.degraded_writing:
+                return
+            self.degraded_writing = True
+
+        def publish():
+            while True:
+                with self.degraded_write_lock:
+                    if self.degraded_pending is None:
+                        self.degraded_writing = False
+                        return
+                    path, data = self.degraded_pending
+                    self.degraded_pending = None
+                try:
+                    write_json(path, data)
+                except OSError:
+                    pass
+
+        self.bounded(publish)
 
     def say(self, message):
         if self.silent:
@@ -4336,6 +4403,8 @@ class Restarter:
     def report(self, idle, kind):
         """The notice, the file being opened and the stacks, to the log, in
         one bounded step."""
+        if self.silent:
+            return
         opened = opening_text()
         where = ("the loop has not turned" if self.watch is not None
                  else "the start of the watch has not finished")
@@ -4356,26 +4425,57 @@ class Restarter:
         self.say("ending now")
         self.write(state=STOPPED, last_stuck={
             "time": now, "idle_s": round(idle), "action": "ended"}, detail=detail)
-        self.leave(0)
+        self.leave(EXIT_WATCH_STUCK)
 
     def __call__(self, kind, idle):
         now = self.clock.time()
-        self.report(idle, kind)
         if kind == "stop":
+            self.report(idle, kind)
             self.end(now, idle, "ended on request, and its loop did not end it")
             return
+        mono = self.clock.monotonic()
+        if self.retry_at and mono - idle >= self.retry_at:
+            # This stall began after the previous cooldown.
+            self.retry_at = 0
+            self.retries = 0
+        watch = self.watch
+        startup = watch is None
+        new_stall = (self.reported_at is None or mono - idle > self.reported_at
+                     or startup != self.reported_startup)
+        if self.retry_at > mono and not new_stall:
+            return None if self.end_instead(now, idle) else False
+
         recent = recent_reexecs(now)
+        cause = ("the start of the watch did not finish" if startup
+                 else "the loop did not turn")
+        cause = f"last cause: {cause} for {idle:.0f} s"
+        self.silent = False
+        entering = not self.retry_at and len(recent) >= WATCH_MAX_REEXECS
+        if entering or self.retry_at > mono:
+            if entering:
+                progress = f"{len(recent)} restarts in the last hour"
+            elif self.retries == 0:
+                progress = "waiting for the first retry"
+            elif self.retries == 1:
+                progress = "1 retry since back-off began"
+            else:
+                progress = f"{self.retries} retries since back-off began"
+            degraded = f"degraded: {progress}, {cause}"
+            self.say(degraded)
+            if entering:
+                self.retry_at = self.clock.monotonic() + WATCH_REEXEC_WINDOW
+            self.reported_at = mono
+            self.reported_startup = startup
+            self.report(idle, kind)
+            if watch is not None:
+                self.write_degraded(watch, mono, degraded)
+            return None if self.end_instead(now, idle) else False
+        if self.retry_at:
+            self.say(f"degraded: retry {self.retries + 1} after back-off, {cause}")
+        if new_stall:
+            self.report(idle, kind)
         detail = (f"stuck: the loop did not turn for {idle:.0f} s; its stacks "
                   "are in the watch's log")
-        if len(recent) >= WATCH_MAX_REEXECS:
-            self.say(f"{len(recent)} starts of the watch in the last "
-                     f"{WATCH_REEXEC_WINDOW // 60} minutes were not enough: ending")
-            self.write(state=WATCH_ERROR, reexecs=len(recent), last_stuck={
-                "time": now, "idle_s": round(idle), "action": "ended"},
-                detail=f"{detail}; {len(recent)} starts in the last "
-                       f"{WATCH_REEXEC_WINDOW // 60} minutes did not help, so it ends")
-            self.leave(EXIT_WATCH_STUCK)
-            return
         self.say("starting the watch again; the host that serves is not touched")
         self.write(state=WATCH_ERROR, reexecs=len(recent) + 1, last_stuck={
             "time": now, "idle_s": round(idle), "action": "restarted"},
@@ -4394,12 +4494,19 @@ class Restarter:
             if self.end_instead(now, idle):
                 return
         try:
+            if self.retry_at:
+                environment[REEXEC_BACKOFF_VARIABLE] = str(
+                    self.clock.monotonic() + WATCH_REEXEC_WINDOW)
+                environment[REEXEC_RETRY_COUNT_VARIABLE] = str(self.retries + 1)
+            else:
+                environment.pop(REEXEC_BACKOFF_VARIABLE, None)
+                environment.pop(REEXEC_RETRY_COUNT_VARIABLE, None)
             self.execute(sys.executable,
                          [sys.executable, str(SCRIPT), *self.options.argv],
                          environment)
         except OSError as error:
             self.say(f"cannot start the watch again ({error}): ending")
-            self.leave(EXIT_WATCH_STUCK)
+            self.leave(EXIT_FAILED)
 
 
 class Interrupts:
