@@ -46,6 +46,8 @@ device reset, so single-stream guests allocate only one audio-session client.
   stealing the session from an active app, sharing interruption state across
   outputs via `interruption_record.hpp`. Stale engines from lost routes are
   replaced and retried on a bounded schedule (`playback_output_recovery.hpp`).
+  A guest START that reaches an output in a restart wait requests an immediate
+  retry unless one is already in flight.
 
 ## Background
 
