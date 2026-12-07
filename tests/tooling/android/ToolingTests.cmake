@@ -671,3 +671,31 @@ uml_add_tooling_test(
         --also clang++
     LABELS android
     TIMEOUT 60)
+
+uml_add_tooling_test(
+    NAME android17-speech-engine
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_speech_engine.py
+    LABELS android
+    TIMEOUT 120)
+set_tests_properties(android17-speech-engine PROPERTIES SKIP_RETURN_CODE 77)
+
+uml_add_tooling_test(
+    NAME android17-speech-engine-skips-without-jdk17
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_jdk_requirement_skip.py
+        --runner ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_speech_engine.py
+        --ctest ${CMAKE_CTEST_COMMAND}
+        --build-dir ${CMAKE_BINARY_DIR}
+        --test android17-speech-engine
+        --subject "speech engine"
+        --minimum 17
+    LABELS android
+    TIMEOUT 60)
+
+uml_add_tooling_test(
+    NAME android17-speech-runner
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_speech_runner.py
+    LABELS android
+    TIMEOUT 30)

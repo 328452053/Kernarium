@@ -1,0 +1,729 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.example.andarium.speechprobe;
+
+import android.app.Activity;
+import android.app.Instrumentation;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.PackageManager;
+import android.media.AudioFormat;
+import android.os.Bundle;
+import android.os.ParcelFileDescriptor;
+import android.os.SystemClock;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
+import android.speech.tts.Voice;
+import android.system.Os;
+import java.io.ByteArrayOutputStream;
+import java.io.FileDescriptor;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+public final class SpeechProbe extends Instrumentation {
+    private static final String ENGINE = "android.kernarium.speech";
+    private static final String ESPEAK = "com.reecedunn.espeak";
+    private static final String SAMPLE = "The blue train stops at the next station.";
+    private static final String QUEUED =
+            "This brief synthetic sentence waits behind an unrelated caller until the engine finishes its work.";
+    private static final String LONG = "A blue train crosses the river before dawn. ".repeat(94);
+    private static final String FIRST_CHUNK = "Across the broad valley the morning train follows the river "
+            + "and carries its passengers toward a quiet village where they can walk through the open market "
+            + "and buy a basket of fresh apples before following the narrow path through the woods to the "
+            + "station beside the old stone bridge. ";
+    // Keep more than five seconds of the first chunk left at the second chunk's deadline.
+    private static final String LAST_CHUNK = "The last bell rings in the valley.";
+    private static final String COMMAND = "org.example.andarium.speechprobe.COMMAND";
+    private static final int FOUR_MIB = 4 * 1024 * 1024;
+    // eSpeak's pitch flutter persists between requests, so separate streams can differ slightly.
+    private static final int PCM_TOLERANCE_MS = 5;
+    private final ArrayBlockingQueue<Intent> commands = new ArrayBlockingQueue<>(1);
+    private Client holder;
+    private Client lossClient;
+    private Result lost;
+    private Client blocker;
+    private long firstChunkMillis;
+
+    @Override
+    public void onCreate(Bundle args) {
+        super.onCreate(args);
+        start();
+    }
+
+    @Override
+    public void onStart() {
+        BroadcastReceiver receiver = new BroadcastReceiver() {
+            @Override public void onReceive(Context context, Intent intent) {
+                commands.offer(intent);
+            }
+        };
+        Context context = getTargetContext();
+        context.registerReceiver(receiver, new IntentFilter(COMMAND), Context.RECEIVER_EXPORTED);
+        try {
+            Bundle ready = new Bundle();
+            ready.putString("verdict", "READY");
+            sendStatus(0, ready);
+            long deadline = SystemClock.uptimeMillis() + TimeUnit.MINUTES.toMillis(35);
+            while (SystemClock.uptimeMillis() < deadline) {
+                Intent command = commands.poll(7, TimeUnit.MINUTES);
+                if (command == null || "close".equals(command.getStringExtra("mode"))) {
+                    break;
+                }
+                Bundle reply = new Bundle();
+                reply.putInt("token", command.getIntExtra("token", -1));
+                try {
+                    run(command.getStringExtra("mode"), reply);
+                    reply.putString("verdict", "PASS");
+                } catch (Exception | AssertionError problem) {
+                    reply.putString("verdict", "FAIL");
+                    reply.putString("diagnostic", problem.toString());
+                }
+                sendStatus(0, reply);
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        } finally {
+            if (holder != null) {
+                holder.close();
+            }
+            if (lossClient != null) {
+                lossClient.close();
+            }
+            if (blocker != null) {
+                blocker.close();
+            }
+            context.unregisterReceiver(receiver);
+            finish(Activity.RESULT_OK, new Bundle());
+        }
+    }
+
+    private void run(String mode, Bundle output) throws Exception {
+        switch (mode) {
+            case "fresh": defaults(ESPEAK); break;
+            case "selected": defaults(ENGINE); break;
+            case "hold":
+                if (holder != null) {
+                    holder.close();
+                    holder = null;
+                }
+                holder = new Client(getTargetContext(), ENGINE);
+                break;
+            case "release":
+                if (holder != null) {
+                    holder.close();
+                    holder = null;
+                }
+                break;
+            case "latency": latency(output); break;
+            case "memfd": files(output); break;
+            case "slow": slow(output); break;
+            case "markup": markup(output); break;
+            case "markup-limit": markupLimit(); break;
+            case "cold": sample(output); break;
+            case "cold-controls": sampleControls(output); break;
+            case "busy": busy(output); break;
+            case "losing": losing(output); break;
+            case "pipeline-start": pipelineStart(output); break;
+            case "pipeline-end": pipelineEnd(output); break;
+            case "check-lost":
+                require(lost != null && lossClient != null, "no lost utterance to recheck");
+                lost.assertServiceError();
+                lossClient.close();
+                lost = null;
+                lossClient = null;
+                break;
+            case "unusable": unusable(output); break;
+            case "flush": flush(); break;
+            case "voices": voices(output); break;
+            default: throw new AssertionError("unknown speech probe mode");
+        }
+    }
+
+    private static void require(boolean condition, String diagnostic) {
+        if (!condition) {
+            throw new AssertionError(diagnostic);
+        }
+    }
+
+    private static MessageDigest sha256() {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException unavailable) {
+            throw new AssertionError("SHA-256 unavailable", unavailable);
+        }
+    }
+
+    private void defaults(String expected) throws Exception {
+        try (Client client = new Client(getTargetContext(), null)) {
+            require(expected.equals(client.tts.getDefaultEngine()), "wrong default engine");
+            Voice voice = client.tts.getVoice();
+            require(voice != null && voice.getName().endsWith("-x-espeak") == ENGINE.equals(expected),
+                    "wrong engine bound for the default client");
+            PackageManager pm = getTargetContext().getPackageManager();
+            CharSequence label = pm.getApplicationLabel(pm.getApplicationInfo(ENGINE, 0));
+            require("iOS voices".contentEquals(label), "unexpected engine label");
+        }
+    }
+
+    private void latency(Bundle output) throws Exception {
+        long[] directMs = new long[7];
+        long[] delegatedMs = new long[7];
+        var measured = new ArrayList<Result>();
+        var comparisons = new ArrayList<String>();
+        try (Client direct = new Client(getTargetContext(), ESPEAK);
+             Client delegated = new Client(getTargetContext(), ENGINE)) {
+            direct.configure(1f, Locale.US);
+            delegated.configure(1f, Locale.US);
+            for (int i = 0; i < directMs.length; i++) {
+                Result first = i % 2 == 0 ? direct.speak(SAMPLE, TextToSpeech.QUEUE_ADD) : null;
+                if (first != null) {
+                    first.success();
+                }
+                Result wrapped = delegated.speak(SAMPLE, TextToSpeech.QUEUE_ADD);
+                wrapped.success();
+                if (first == null) {
+                    first = direct.speak(SAMPLE, TextToSpeech.QUEUE_ADD);
+                    first.success();
+                }
+                comparisons.add(comparePcm(first.pcmFormat(), wrapped.pcmFormat()));
+                directMs[i] = first.timestampedStart() - first.submittedAt;
+                delegatedMs[i] = wrapped.timestampedStart() - wrapped.submittedAt;
+                measured.add(first);
+                measured.add(wrapped);
+            }
+            SystemClock.sleep(150);
+            for (Result result : measured) {
+                result.checkSuccess();
+            }
+        }
+        Arrays.sort(directMs);
+        Arrays.sort(delegatedMs);
+        int middle = directMs.length / 2;
+        output.putLong("direct_ms", directMs[middle]);
+        output.putLong("delegated_ms", delegatedMs[middle]);
+        output.putString("pcm", String.join("; ", comparisons));
+        require(delegatedMs[middle] <= directMs[middle] + 50, "speak start exceeds direct + 50 ms");
+    }
+
+    private void files(Bundle output) throws Exception {
+        try (Client direct = new Client(getTargetContext(), ESPEAK);
+             Client delegated = new Client(getTargetContext(), ENGINE)) {
+            direct.configure(1f, Locale.US);
+            delegated.configure(1f, Locale.US);
+            output.putString("pcm", comparePcm(direct.file(SAMPLE, 15), delegated.file(SAMPLE, 15)));
+        }
+    }
+
+    private void slow(Bundle output) throws Exception {
+        try (Client delegated = new Client(getTargetContext(), ENGINE)) {
+            delegated.configure(0.1f, Locale.US);
+            output.putLong("bytes", delegated.file(LONG.substring(0, 4000), 300).bytes());
+        }
+    }
+
+    private void markup(Bundle output) throws Exception {
+        String sentence = ("Steady daylight crosses the quiet countryside before morning ".repeat(4)
+                + "and slowly rises above the mountain beside a river. ");
+        String text = "<speak><prosody rate=\"x-slow\">" + sentence.repeat(2) + "</prosody></speak>";
+        try (Client direct = new Client(getTargetContext(), ESPEAK);
+             Client delegated = new Client(getTargetContext(), ENGINE)) {
+            direct.configure(1f, Locale.US);
+            delegated.configure(1f, Locale.US);
+            Pcm expected = direct.file(text, 25);
+            Pcm actual = delegated.file(text, 25);
+            output.putString("pcm", comparePcm(expected, actual));
+        }
+    }
+
+    private void markupLimit() throws Exception {
+        try (Client delegated = new Client(getTargetContext(), ENGINE)) {
+            delegated.configure(1f, Locale.US);
+            delegated.fileError("<speak>" + LONG.substring(0, 3000) + "</speak>", 25);
+        }
+    }
+
+    private void sample(Bundle output) throws Exception {
+        try (Client delegated = new Client(getTargetContext(), ENGINE)) {
+            require(ENGINE.equals(delegated.tts.getDefaultEngine()), "speech engine is not selected");
+            delegated.configure(1f, Locale.US);
+            FileSample wrapped = delegated.sample();
+            try (Client direct = new Client(getTargetContext(), ESPEAK)) {
+                direct.configure(1f, Locale.US);
+                FileSample plain = direct.sample();
+                output.putString("direct", plain.summary());
+                output.putString("delegated", wrapped.summary());
+                output.putInt("first_differing_offset", Arrays.mismatch(plain.pcm(), wrapped.pcm()));
+                output.putString("pcm", comparePcm(plain.format(), wrapped.format()));
+            }
+            output.putLong("bytes", wrapped.pcm().length);
+        }
+    }
+
+    private void sampleControls(Bundle output) throws Exception {
+        try (Client direct = new Client(getTargetContext(), ESPEAK)) {
+            direct.configure(1f, Locale.US);
+            FileSample directFirst = direct.sample();
+            FileSample directSecond = direct.sample();
+            output.putString("direct_first", directFirst.summary());
+            output.putString("direct_second", directSecond.summary());
+            output.putInt("direct_repeat_offset", Arrays.mismatch(directFirst.pcm(), directSecond.pcm()));
+            output.putString("pcm", comparePcm(directFirst.format(), directSecond.format()));
+        }
+    }
+
+    private static String comparePcm(Pcm direct, Pcm other) {
+        long delta = other.bytes() - direct.bytes();
+        String counts = "first=" + direct.bytes() + " bytes second=" + other.bytes() + " bytes delta="
+                + delta + " bytes";
+        require(direct.sampleRate() == other.sampleRate() && direct.encoding() == other.encoding()
+                && direct.channels() == other.channels(), "PCM formats differ: " + counts);
+        require(Math.abs(delta) * 1000 <= PCM_TOLERANCE_MS * direct.bytesPerSecond(),
+                "PCM duration difference exceeds " + PCM_TOLERANCE_MS + " ms: " + counts);
+        return counts;
+    }
+
+    private void busy(Bundle output) throws Exception {
+        try (Client busy = new Client(getTargetContext(), ESPEAK);
+             Client delegated = new Client(getTargetContext(), ENGINE)) {
+            require(ENGINE.equals(delegated.tts.getDefaultEngine()), "speech engine is not selected");
+            busy.configure(0.1f, Locale.FRANCE);
+            delegated.configure(1f, Locale.US);
+            // Several seconds of back-pressured playback without exhausting the next chunk's deadline.
+            Result blocker = busy.speak(LONG.substring(0, 40), TextToSpeech.QUEUE_ADD);
+            blocker.awaitStart();
+            Result pending = delegated.speak(SAMPLE, TextToSpeech.QUEUE_ADD);
+            blocker.success();
+            pending.success();
+            output.putLong("bytes", pending.bytes);
+        }
+    }
+
+    private void losing(Bundle output) throws Exception {
+        require(lossClient == null, "a lost utterance is still being observed");
+        try (Client busy = new Client(getTargetContext(), ESPEAK)) {
+            lossClient = new Client(getTargetContext(), ENGINE);
+            busy.configure(0.1f, Locale.FRANCE);
+            lossClient.configure(1f, Locale.US);
+            // Continuous playback keeps the single eSpeak synthesis thread occupied.
+            Result blocker = busy.speak(LONG.substring(0, 500), TextToSpeech.QUEUE_ADD);
+            blocker.awaitStart();
+            lost = lossClient.speak(QUEUED, TextToSpeech.QUEUE_ADD);
+            lost.await(30);
+            lost.assertServiceError();
+            output.putLong("error_at_ms", lost.terminalAt);
+            output.putLong("submitted_ms", lost.submittedAt);
+            output.putInt("utf16_units", QUEUED.length());
+        }
+    }
+
+    private void pipelineStart(Bundle output) throws Exception {
+        require(lossClient == null && blocker == null, "a lost utterance is still being observed");
+        blocker = new Client(getTargetContext(), ESPEAK);
+        lossClient = new Client(getTargetContext(), ENGINE);
+        blocker.configure(1f, Locale.US);
+        lossClient.configure(1f, Locale.US);
+        firstChunkMillis = blocker.file(FIRST_CHUNK, 15).millis();
+        Result shortBlocker = blocker.speak(SAMPLE, TextToSpeech.QUEUE_ADD);
+        shortBlocker.awaitStart();
+        lost = lossClient.speak(FIRST_CHUNK + LAST_CHUNK, TextToSpeech.QUEUE_ADD);
+        output.putInt("utf16_units", LAST_CHUNK.length());
+        output.putLong("first_chunk_ms", firstChunkMillis);
+    }
+
+    private void pipelineEnd(Bundle output) throws Exception {
+        require(lost != null && blocker != null, "no pipelined request pending");
+        try (Client busy = blocker) {
+            blocker = null;
+            busy.configure(0.1f, Locale.US);
+            busy.speak(LONG.substring(0, 500), TextToSpeech.QUEUE_ADD);
+            lost.await(30);
+            lost.assertServiceError();
+            output.putLong("started_ms", lost.timestampedStart());
+            output.putLong("error_at_ms", lost.terminalAt);
+        }
+    }
+
+    private void unusable(Bundle output) throws Exception {
+        try (Client client = new Client(getTargetContext(), ENGINE)) {
+            require(ENGINE.equals(client.tts.getDefaultEngine()), "unexpected fallback on init");
+            for (int iteration = 0; iteration < 3; iteration++) {
+                Result result = client.speak(SAMPLE, TextToSpeech.QUEUE_ADD);
+                result.expectServiceError(3);
+                require(result.terminalAt - result.submittedAt <= 2000, "unusable request took over 2 seconds");
+            }
+        }
+        output.putInt("errors", 3);
+    }
+
+    private void flush() throws Exception {
+        try (Client first = new Client(getTargetContext(), ENGINE);
+             Client second = new Client(getTargetContext(), ENGINE)) {
+            first.configure(1f, Locale.US);
+            second.configure(1f, Locale.US);
+            Result playback = second.speak(LONG.substring(0, 200), TextToSpeech.QUEUE_ADD);
+            playback.awaitStart();
+            Result removed = first.speak(SAMPLE, TextToSpeech.QUEUE_ADD);
+            Result replacement = first.speak(SAMPLE, TextToSpeech.QUEUE_FLUSH);
+            removed.await(15);
+            require(removed.stops == 1 && removed.errors == 0 && removed.dones == 0,
+                    "flush did not stop the first caller's previous utterance exactly once");
+            playback.success();
+            replacement.success();
+        }
+    }
+
+    private void voices(Bundle output) throws Exception {
+        try (Client direct = new Client(getTargetContext(), ESPEAK);
+             Client delegated = new Client(getTargetContext(), ENGINE)) {
+            Set<String> want = localeTags(direct.tts, false);
+            Set<String> got = localeTags(delegated.tts, true);
+            require(!want.isEmpty() && want.equals(got),
+                    "locale mismatch: direct-only " + difference(want, got) + ", delegated-only "
+                            + difference(got, want));
+            Set<Locale> requests = new LinkedHashSet<>();
+            for (Voice voice : direct.tts.getVoices()) {
+                requests.add(Locale.forLanguageTag(voice.getLocale().getLanguage()));
+            }
+            for (String tag : new String[] {"en-AU", "en-CA", "en-IN", "fr-CA", "pt-AO"}) {
+                requests.add(Locale.forLanguageTag(tag));
+            }
+            for (Locale locale : requests) {
+                direct.configure(1f, locale);
+                delegated.configure(1f, locale);
+                require(direct.tts.getVoice().getLocale().equals(delegated.tts.getVoice().getLocale()),
+                        "different default voice locale for " + locale.toLanguageTag());
+            }
+            output.putInt("voices", got.size());
+            output.putInt("selections", requests.size());
+        }
+    }
+
+    private static Set<String> difference(Set<String> left, Set<String> right) {
+        Set<String> missing = new TreeSet<>(left);
+        missing.removeAll(right);
+        return missing;
+    }
+
+    private static Set<String> localeTags(TextToSpeech client, boolean wrapper) {
+        Set<String> locales = new TreeSet<>();
+        Set<Voice> voices = client.getVoices();
+        require(voices != null, "engine provided no voice list");
+        for (Voice voice : voices) {
+            String tag = voice.getLocale().toLanguageTag();
+            require(wrapper ? voice.getName().equals(tag + "-x-espeak") : !voice.getName().endsWith("-x-espeak"),
+                    "voice list belongs to the wrong engine");
+            locales.add(tag);
+        }
+        return locales;
+    }
+
+    private static final class Result {
+        private final CountDownLatch started = new CountDownLatch(1);
+        private final CountDownLatch terminal = new CountDownLatch(1);
+        private final MessageDigest pcm = sha256();
+        private final List<String> callbackSequence;
+        private final ByteArrayOutputStream recordedPcm;
+        private final long submittedAt = SystemClock.uptimeMillis();
+        private long startedAt;
+        private long terminalAt;
+        private long bytes;
+        private int sampleRate;
+        private int channels;
+        private int encoding;
+        private int begins;
+        private int starts;
+        private int errors;
+        private int dones;
+        private int stops;
+        private int errorCode;
+        private int lateEvents;
+
+        Result(boolean recordPcm) {
+            callbackSequence = recordPcm ? new ArrayList<>() : null;
+            recordedPcm = recordPcm ? new ByteArrayOutputStream() : null;
+        }
+
+        private void record(String event) {
+            if (callbackSequence != null) {
+                callbackSequence.add(event);
+            }
+        }
+
+        synchronized void start() {
+            record("start");
+            countLateEvent();
+            if (++starts == 1) {
+                startedAt = SystemClock.uptimeMillis();
+            }
+            started.countDown();
+        }
+
+        synchronized void begin(int rate, int format, int channelCount) {
+            record("begin=" + rate + "/" + format + "/" + channelCount);
+            countLateEvent();
+            ++begins;
+            sampleRate = rate;
+            channels = channelCount;
+            encoding = format;
+        }
+
+        synchronized void audio(byte[] data) {
+            if (recordedPcm != null) {
+                record("pcm=" + data.length);
+                if (recordedPcm.size() + data.length < FOUR_MIB) {
+                    recordedPcm.writeBytes(data);
+                }
+            }
+            countLateEvent();
+            bytes += data.length;
+            pcm.update(data);
+        }
+
+        private void countLateEvent() {
+            if (terminal.getCount() == 0) {
+                ++lateEvents;
+            }
+        }
+
+        synchronized void done() {
+            record("done");
+            ++dones;
+            ended();
+        }
+
+        synchronized void error(int code) {
+            record("error=" + code);
+            ++errors;
+            errorCode = code;
+            ended();
+        }
+
+        synchronized void stopped() {
+            record("stop");
+            ++stops;
+            ended();
+        }
+
+        void ended() {
+            terminalAt = SystemClock.uptimeMillis();
+            terminal.countDown();
+        }
+
+        void await(long seconds) throws InterruptedException {
+            require(terminal.await(seconds, TimeUnit.SECONDS), "utterance did not report a terminal event");
+        }
+
+        void awaitStart() throws InterruptedException {
+            require(started.await(10, TimeUnit.SECONDS), "utterance did not start");
+        }
+
+        void success() throws InterruptedException {
+            await(20);
+            checkSuccess();
+        }
+
+        synchronized void checkSuccess() {
+            timestampedStart();
+            require(dones == 1 && errors == 0 && stops == 0 && begins == 1 && bytes > 0 && lateEvents == 0,
+                    "utterance was not synthesized exactly once");
+        }
+
+        synchronized long timestampedStart() {
+            require(starts == 1 && startedAt >= submittedAt && startedAt <= terminalAt,
+                    "utterance lacked exactly one timestamped start");
+            return startedAt;
+        }
+
+        void expectServiceError(int seconds) throws InterruptedException {
+            await(seconds);
+            SystemClock.sleep(150); // Give any duplicate terminal or stale PCM callback time to arrive.
+            assertServiceError();
+        }
+
+        synchronized void assertServiceError() {
+            require(errors == 1 && dones == 0 && stops == 0 && lateEvents == 0
+                    && errorCode == TextToSpeech.ERROR_SERVICE, "wrong service error sequence");
+        }
+
+        synchronized Pcm pcmFormat() {
+            require(bytes > 0 && sampleRate > 0 && encoding == AudioFormat.ENCODING_PCM_16BIT && channels == 1,
+                    "unexpected PCM format");
+            return new Pcm(bytes, sampleRate, encoding, channels);
+        }
+
+        synchronized Pcm compareFile(FileDescriptor fd) throws Exception {
+            checkSuccess();
+            Pcm format = pcmFormat();
+            byte[] header = new byte[44]; // Android's FileSynthesisCallback writes a canonical PCM WAV.
+            require(Os.pread(fd, header, 0, header.length, 0) == header.length, "missing WAV header");
+            require(header[0] == 'R' && header[1] == 'I' && header[2] == 'F' && header[3] == 'F'
+                    && header[36] == 'd' && header[37] == 'a' && header[38] == 't' && header[39] == 'a',
+                    "unexpected WAV chunks");
+            ByteBuffer wave = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN);
+            require(wave.getShort(20) == 1 && wave.getShort(22) == channels
+                    && wave.getInt(24) == sampleRate && wave.getShort(34) == 16,
+                    "WAV format differs from callback format");
+            require(bytes == Os.fstat(fd).st_size - header.length, "WAV length differs from callback bytes");
+            MessageDigest file = sha256();
+            byte[] block = new byte[8192];
+            long offset = header.length;
+            while (offset < bytes + header.length) {
+                int count = Os.pread(fd, block, 0, block.length, offset);
+                require(count > 0, "premature end of WAV");
+                file.update(block, 0, count);
+                offset += count;
+            }
+            byte[] digest = file.digest();
+            require(MessageDigest.isEqual(pcm.digest(), digest), "WAV PCM differs from callback PCM");
+            return format;
+        }
+
+        synchronized FileSample fileSample(Pcm checked) {
+            require(recordedPcm.size() == checked.bytes(), "incomplete PCM diagnostic");
+            return new FileSample(recordedPcm.toByteArray(), checked,
+                    String.join(",", callbackSequence));
+        }
+    }
+
+    private record Pcm(long bytes, int sampleRate, int encoding, int channels) {
+        long bytesPerSecond() {
+            return sampleRate * 2L * channels;
+        }
+
+        long millis() {
+            return bytes * 1000 / bytesPerSecond();
+        }
+    }
+
+    private record FileSample(byte[] pcm, Pcm format, String callbacks) {
+        String summary() {
+            return pcm.length + " bytes " + format.sampleRate() + " Hz " + format.millis()
+                    + " ms [" + callbacks + "]";
+        }
+    }
+
+    private static final class Client implements AutoCloseable {
+        private final TextToSpeech tts;
+        private final Map<String, Result> results = new HashMap<>();
+        private int sequence;
+
+        Client(Context context, String engine) throws InterruptedException {
+            CountDownLatch initialized = new CountDownLatch(1);
+            AtomicInteger status = new AtomicInteger();
+            tts = new TextToSpeech(context, result -> {
+                status.set(result);
+                initialized.countDown();
+            }, engine);
+            try {
+                require(initialized.await(10, TimeUnit.SECONDS) && status.get() == TextToSpeech.SUCCESS,
+                        "engine did not initialize");
+                if (engine != null) {
+                    Voice voice = tts.getVoice();
+                    require(voice != null && voice.getName().endsWith("-x-espeak") == ENGINE.equals(engine),
+                            "named client did not bind to the requested engine");
+                }
+                tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                    @Override public void onStart(String id) { result(id).start(); }
+                    @Override public void onDone(String id) { result(id).done(); }
+                    @SuppressWarnings("deprecation")
+                    @Override public void onError(String id) { result(id).error(TextToSpeech.ERROR); }
+                    @Override public void onError(String id, int code) { result(id).error(code); }
+                    @Override public void onStop(String id, boolean started) { result(id).stopped(); }
+                    @Override public void onBeginSynthesis(String id, int rate, int encoding, int channels) {
+                        result(id).begin(rate, encoding, channels);
+                    }
+                    @Override public void onAudioAvailable(String id, byte[] data) { result(id).audio(data); }
+                });
+            } catch (InterruptedException | AssertionError failure) {
+                close();
+                throw failure;
+            }
+        }
+
+        void configure(float rate, Locale locale) {
+            require(tts.setSpeechRate(rate) == TextToSpeech.SUCCESS && tts.setLanguage(locale) >= 0,
+                    "voice configuration failed");
+            require(tts.getVoice() != null && tts.getVoice().getLocale().getLanguage().equals(locale.getLanguage()),
+                    "unexpected voice language");
+        }
+
+        synchronized Result result(String id) {
+            Result result = results.get(id);
+            require(result != null, "callback had an unexpected utterance ID");
+            return result;
+        }
+
+        synchronized String addResult(boolean recordPcm) {
+            String id = Integer.toString(++sequence);
+            results.put(id, new Result(recordPcm));
+            return id;
+        }
+
+        Result speak(String text, int queue) {
+            String id = addResult(false);
+            require(tts.speak(text, queue, new Bundle(), id) == TextToSpeech.SUCCESS, "speak enqueue failed");
+            return result(id);
+        }
+
+        Pcm file(String text, int seconds) throws Exception {
+            return file(text, seconds, false, null);
+        }
+
+        void fileError(String text, int seconds) throws Exception {
+            file(text, seconds, true, null);
+        }
+
+        FileSample sample() throws Exception {
+            var sample = new ArrayList<FileSample>(1);
+            file(SAMPLE, 15, false, sample);
+            return sample.get(0);
+        }
+
+        private Pcm file(String text, int seconds, boolean expectError, List<FileSample> sample) throws Exception {
+            String id = addResult(sample != null);
+            FileDescriptor memfd = Os.memfd_create("speech-probe", 1); // MFD_CLOEXEC
+            try {
+                try (ParcelFileDescriptor owned = ParcelFileDescriptor.dup(memfd)) {
+                    require(tts.synthesizeToFile(text, new Bundle(), owned, id) == TextToSpeech.SUCCESS,
+                            "file synthesis enqueue failed");
+                }
+                Result result = result(id);
+                if (expectError) {
+                    result.expectServiceError(seconds);
+                    return null;
+                }
+                result.await(seconds);
+                SystemClock.sleep(150); // Give duplicate terminal or stale PCM callbacks time to arrive.
+                require(result.bytes < FOUR_MIB || text.length() == 4000, "short file exceeded 4 MiB");
+                Pcm checked = result.compareFile(memfd);
+                if (sample != null) {
+                    sample.add(result.fileSample(checked));
+                }
+                return checked;
+            } finally {
+                Os.close(memfd);
+            }
+        }
+
+        @Override public void close() {
+            tts.stop();
+            tts.shutdown();
+        }
+    }
+}
