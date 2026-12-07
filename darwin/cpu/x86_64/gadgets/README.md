@@ -47,8 +47,7 @@ Rules for changing the region:
 The ordinary bank handles every decoded shape; the register-baked bank
 (`engine/generate_baked.py`, `native_baked.hpp` — enumeration orders must
 change together) handles plain 64-bit forms without segment, address-size or
-`LOCK` overrides. `UML_X86_64_GADGET_BAKED=0` forces the ordinary bank for
-comparison.
+`LOCK` overrides.
 
 ## Stream and block contracts
 

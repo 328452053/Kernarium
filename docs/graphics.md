@@ -72,7 +72,7 @@ guest Vulkan -> Venus -> virglrenderer -> lavapipe -> readback
 - Guests see Virgl with OpenGL ES 3.2 and Venus on lavapipe, a virtual GPU
   without ray tracing whose DRM format modifiers are linear only; there is no
   GPU budget, and every scanout is a readback, a Vulkan one through its host
-  mapping (`renderer=software`). `UML_GPU_SOFTWARE_RENDERER` is derived solely
+  mapping. `UML_GPU_SOFTWARE_RENDERER` is derived solely
   from `ios-simulator`, apart from one unit-test variant of the device that
   only its test links; the architecture audit, prefix verifier and iOS
   packaging reject it, and Lavapipe, elsewhere.
