@@ -2,6 +2,7 @@
 
 import CoreGraphics
 import GuestHostCore
+import ObjectiveC
 import Testing
 import UIKit
 @testable import Andarium
@@ -52,6 +53,36 @@ private final class PenEvent: UIEvent {
     var predicted: [UITouch] = []
     override func coalescedTouches(for touch: UITouch) -> [UITouch]? { coalesced }
     override func predictedTouches(for touch: UITouch) -> [UITouch]? { predicted }
+}
+
+@MainActor
+private final class DisplayTransition: NSObject, UIViewControllerTransitionCoordinator {
+    let containerView = UIView()
+    let targetTransform = CGAffineTransform.identity
+    let presentationStyle = UIModalPresentationStyle.none
+    let isAnimated = true
+    let initiallyInteractive = false
+    let isInteractive = false
+    let isInterruptible = false
+    let isCancelled = false
+    let transitionDuration = 0.25
+    let percentComplete: CGFloat = 0
+    let completionVelocity: CGFloat = 0
+    let completionCurve = UIView.AnimationCurve.easeInOut
+
+    func viewController(forKey key: UITransitionContextViewControllerKey) -> UIViewController? { nil }
+    func view(forKey key: UITransitionContextViewKey) -> UIView? { nil }
+    func animate(
+        alongsideTransition animation: ((any UIViewControllerTransitionCoordinatorContext) -> Void)?,
+        completion: ((any UIViewControllerTransitionCoordinatorContext) -> Void)?
+    ) -> Bool { true }
+    func animateAlongsideTransition(
+        in view: UIView?,
+        animation: ((any UIViewControllerTransitionCoordinatorContext) -> Void)?,
+        completion: ((any UIViewControllerTransitionCoordinatorContext) -> Void)?
+    ) -> Bool { true }
+    func notifyWhenInteractionChanges(_ handler: @escaping (any UIViewControllerTransitionCoordinatorContext) -> Void) {}
+    func notifyWhenInteractionEnds(_ handler: @escaping (any UIViewControllerTransitionCoordinatorContext) -> Void) {}
 }
 
 /// What the display view does with an Apple Pencil's touches, through the view
@@ -271,6 +302,64 @@ struct GuestStylusViewTests {
     }
 
     // MARK: The mapping
+
+    @Test func aDisplayTransitionEndsHoverBeforeTheMappingChanges() {
+        let rig = Rig()
+        let controller = GuestDisplayViewController(metalView: rig.view)
+        let bounds = rig.view.bounds
+        rig.hover(PenHover(at: Self.at(100)))
+        #expect(rig.taken().map(\.inRange) == [true])
+
+        controller.viewWillTransition(to: CGSize(width: 300, height: 100), with: DisplayTransition())
+
+        #expect(rig.view.bounds == bounds)
+        #expect(rig.taken().map(\.inRange) == [false])
+        #expect(rig.state?.phase == .out)
+    }
+
+    @Test func onlyTheOwningSceneEndsHoverAndInactiveChangesCannotEnter() throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first {
+            $0.activationState == .foregroundActive
+        })
+        let window = try #require(scene.windows.first)
+        let rig = Rig()
+        let hover = PenHover(at: Self.at(100))
+        let center = NotificationCenter.default
+        rig.hover(hover)
+        #expect(rig.taken().map(\.inRange) == [true])
+        center.post(name: UIScene.willDeactivateNotification, object: scene)
+        #expect(rig.taken().isEmpty, "a scene that does not own the view")
+
+        window.addSubview(rig.view)
+        defer { rig.view.removeFromSuperview() }
+        #expect(rig.view.window?.windowScene === scene)
+        // The observer gets UIKit's notification on the main thread.
+        center.post(name: UIScene.willDeactivateNotification, object: scene)
+        #expect(rig.taken().map(\.inRange) == [false])
+
+        // Substitute the UIKit getter only for this scene and synchronous
+        // callback. The actual hover action still reads window.windowScene.
+        let getter = #selector(getter: UIScene.activationState)
+        let method = try #require(class_getInstanceMethod(type(of: scene), getter))
+        let original = method_getImplementation(method)
+        let read = unsafeBitCast(original, to: (@convention(c) (AnyObject, Selector) -> Int).self)
+        let inactive: @convention(block) (AnyObject) -> Int = { candidate in
+            candidate === scene ? UIScene.ActivationState.foregroundInactive.rawValue : read(candidate, getter)
+        }
+        let replacement = imp_implementationWithBlock(inactive)
+        hover.phase = .changed
+        do {
+            method_setImplementation(method, replacement)
+            defer {
+                method_setImplementation(method, original)
+                imp_removeBlock(replacement)
+            }
+            rig.hover(hover)
+            #expect(rig.taken().isEmpty)
+        }
+        rig.hover(hover)
+        #expect(rig.taken().map(\.inRange) == [true])
+    }
 
     @Test func aWindowWidenedWithTheGuestsDisplayAsItWasEndsTheStrokeAndItsTouchIsRetired() {
         let rig = Rig()

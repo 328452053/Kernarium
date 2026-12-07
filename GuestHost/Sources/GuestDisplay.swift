@@ -147,6 +147,7 @@ final class GuestDisplayViewController: UIViewController {
         to size: CGSize,
         with coordinator: UIViewControllerTransitionCoordinator
     ) {
+        metalView.endStylusHover()
         let (token, action) = resizeHold.transitionWillBegin()
         perform(action)
         super.viewWillTransition(to: size, with: coordinator)
@@ -989,6 +990,11 @@ extension GuestMetalView {
         stylus.release(stylusOwner)
     }
 
+    fileprivate func endStylusHover() {
+        guard let stylus, let stylusOwner else { return }
+        stylus.hoverEnded(stylusOwner)
+    }
+
     fileprivate func installStylusRecognizers() {
         if stylusHoverRecognizer == nil {
             let hover = UIHoverGestureRecognizer(target: self, action: #selector(pencilHovered(_:)))
@@ -1005,9 +1011,15 @@ extension GuestMetalView {
         if stylusObservers.isEmpty {
             stylusObservers = [
                 UIApplication.willResignActiveNotification, UIApplication.didEnterBackgroundNotification,
+                UIScene.willDeactivateNotification,
             ].map { name in
-                NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.releaseStylus() }
+                NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] notice in
+                    let scene = notice.object as? UIScene
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        if let scene, scene !== self.window?.windowScene { return }
+                        self.releaseStylus()
+                    }
                 }
             }
         }
@@ -1041,6 +1053,7 @@ extension GuestMetalView {
         guard let stylus, let stylusOwner else { return }
         switch recognizer.state {
         case .began, .changed:
+            if let scene = window?.windowScene, scene.activationState != .foregroundActive { return }
             guard let position = pointerMapping()?.position(of: recognizer.location(in: self)) else { return }
             let azimuth = recognizer.azimuthUnitVector(in: self)
             let height = Double(recognizer.zOffset)

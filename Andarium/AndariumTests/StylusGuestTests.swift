@@ -427,6 +427,28 @@ struct StylusGuestTests {
             view.stylus = state
             run = try #require(view.scriptedStylusRun(), "the view has no scripted owner")
         }
+
+        func requireHeld(_ variant: Variant) throws {
+            try #require(state.phase == (variant == .hover ? .hover : .contact))
+        }
+
+        /// Keep supplying UIKit's hover changes during asynchronous guest
+        /// setup. If it has already ended, the precondition must fail.
+        func whileHeld<T>(
+            _ variant: Variant, run: GuestStylusScriptRun, at x: Double,
+            _ body: @MainActor () async throws -> T
+        ) async throws -> T {
+            let samples = Task {
+                guard variant == .hover else { return }
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+                    guard !Task.isCancelled, state.phase == .hover else { return }
+                    run.perform(.hover(StylusGuestTests.pose(x, distance: 0.3)))
+                }
+            }
+            defer { samples.cancel() }
+            return try await body()
+        }
     }
 
     private func hold(_ variant: Variant, _ rig: Rig) async throws {
@@ -441,7 +463,6 @@ struct StylusGuestTests {
         } else {
             rig.run.perform(.hover(Self.pose(13000, distance: 0.3)))
         }
-        try await Task.sleep(for: .milliseconds(300))
     }
 
     /// Ends what `hold` began, the way UIKit does.
@@ -468,6 +489,7 @@ struct StylusGuestTests {
             await eventually { rig.state.isActive },
             "\(name): the stylus never became active (\(String(describing: rig.state.phase)))")
         try await hold(variant, rig)
+        try rig.requireHeld(variant)
         try await body(variant)
         try await Task.sleep(for: .milliseconds(400))
         // A finger 100 ms after.
@@ -530,10 +552,12 @@ struct StylusGuestTests {
                 }) { variant in
                     if variant == .touch {
                         rig.run.perform(.move(Self.pose(32767, inside: false)))
+                        #expect(state.phase == .out)
                         try await Task.sleep(for: .milliseconds(100))
                         rig.run.perform(.move(Self.pose(20000, force: 0.5)))
                     } else {
                         rig.run.perform(.hover(Self.pose(32767, distance: 0.3, inside: false)))
+                        #expect(state.phase == .out)
                         try await Task.sleep(for: .milliseconds(100))
                         rig.run.perform(.hover(Self.pose(20000, distance: 0.3)))
                     }
@@ -543,6 +567,7 @@ struct StylusGuestTests {
 
                 try await play("hover end", variant, rig) { variant in
                     rig.run.perform(.hoverEnd)
+                    #expect(state.phase == (variant == .hover ? .out : .contact))
                     try await Task.sleep(for: .milliseconds(100))
                     if variant == .touch { rig.run.perform(.up(nil)) }
                 }
@@ -579,10 +604,16 @@ struct StylusGuestTests {
                     }
                 }
                 try await play("squeeze on", variant, rig, checking: { trace in
-                    trace.sawButton ? nil : "no barrel button after the squeeze: \(trace.text)"
+                    let held = variant == .hover ? "Pb" : "Ptb"
+                    let released = variant == .hover ? "P" : "Pt"
+                    let changed = zip(trace.labels, trace.labels.dropFirst()).contains { $0 == held && $1 == released }
+                    return changed ? nil : "no barrel button release in range: \(trace.text)"
                 }) { variant in
                     rig.run.perform(.squeeze(.began, .application))
-                    try await Task.sleep(for: .milliseconds(150))
+                    try await rig.whileHeld(variant, run: rig.run, at: 13000) {
+                        try await Task.sleep(for: .milliseconds(150))
+                    }
+                    try rig.requireHeld(variant)
                     rig.run.perform(.squeeze(.ended, .application))
                     try await Task.sleep(for: .milliseconds(100))
                     try await finish(variant, rig)
@@ -591,39 +622,58 @@ struct StylusGuestTests {
                     trace.sawButton ? "the button came with the setting off: \(trace.text)" : nil
                 }) { variant in
                     rig.run.perform(.squeeze(.began, .ignore))
-                    try await Task.sleep(for: .milliseconds(150))
+                    try await rig.whileHeld(variant, run: rig.run, at: 13000) {
+                        try await Task.sleep(for: .milliseconds(150))
+                    }
+                    try rig.requireHeld(variant)
                     rig.run.perform(.squeeze(.ended, .ignore))
                     try await Task.sleep(for: .milliseconds(100))
                     try await finish(variant, rig)
                 }
                 // The squeeze is still down when the Pencil is let go of.
                 try await play("squeeze held at the release", variant, rig, checking: { trace in
-                    trace.sawButton ? nil : "no barrel button: \(trace.text)"
-                }) { _ in
+                    let held = variant == .hover ? "Pb" : "Ptb"
+                    return Array(trace.labels.suffix(2)) == [held, "-"]
+                        ? nil : "the held button did not go straight to neutral: \(trace.text)"
+                }) { variant in
                     rig.run.perform(.squeeze(.began, .application))
-                    try await Task.sleep(for: .milliseconds(150))
+                    try await rig.whileHeld(variant, run: rig.run, at: 13000) {
+                        try await Task.sleep(for: .milliseconds(150))
+                    }
+                    try rig.requireHeld(variant)
+                    #expect(state.button)
                     state.release()
+                    #expect(state.phase == .out)
+                    #expect(!state.button)
                 }
 
                 // Far more samples than the guest's queue holds, with the tip
                 // down (or the Pencil hovering) and the end after them.
                 try await play("overflow", variant, rig) { variant in
-                    for step in 0..<3000 {
+                    let count = 3000
+                    for step in 0..<count {
                         let x = 14000 + Double(step) * 4
                         rig.run.perform(variant == .touch
                             ? .move(Self.pose(x, force: 0.5)) : .hover(Self.pose(x, distance: 0.3)))
                     }
-                    try await Task.sleep(for: .milliseconds(1500))
+                    try await rig.whileHeld(variant, run: rig.run, at: 14000 + Double(count - 1) * 4) {
+                        try await Task.sleep(for: .milliseconds(1500))
+                    }
+                    try rig.requireHeld(variant)
                     try await finish(variant, rig)
                 }
 
                 // A display mode change releases it.
-                try await play("display mode change", variant, rig) { _ in
-                    let size = try await operations.shell("wm size", limit: .seconds(15)).text
+                try await play("display mode change", variant, rig) { variant in
+                    let size = try await rig.whileHeld(variant, run: rig.run, at: 13000) {
+                        try await operations.shell("wm size", limit: .seconds(15)).text
+                    }
                     let sizes = size.matches(of: #/([0-9]+)x([0-9]+)/#)
                     let pixels = try #require(sizes.last, "wm size: \(size)")
+                    try rig.requireHeld(variant)
                     rig.view.setGuestDisplay(
                         width: UInt32(try #require(Int(pixels.1))), height: UInt32(try #require(Int(pixels.2))))
+                    #expect(state.phase == .out)
                 }
 
                 // A view replaced with overlapping lifetimes: the new view
@@ -634,26 +684,32 @@ struct StylusGuestTests {
                     let device = try #require(MTLCreateSystemDefaultDevice(), "no Metal device")
                     let second = GuestMetalView(frame: .zero, device: device)
                     second.stylus = state
+                    #expect(state.phase == .out)
                     let secondRun = try #require(second.scriptedStylusRun())
                     try await Task.sleep(for: .milliseconds(150))
                     secondRun.perform(.hover(Self.pose(18000, distance: 0.3)))
                     if variant == .touch {
                         secondRun.perform(.down(Self.pose(18000, force: 0.5)))
                     }
-                    try await Task.sleep(for: .milliseconds(200))
+                    try rig.requireHeld(variant)
                     // The old view lets go late: its token is retired, so
                     // neither this nor what it still calls ends the new hold.
                     rig.view.stylus = nil
                     rig.run.perform(.hoverEnd)
                     rig.run.perform(.up(nil))
                     rig.run.perform(.cancel)
-                    try await Task.sleep(for: .milliseconds(300))
-                    try await rig.readers.collect()
+                    try rig.requireHeld(variant)
+                    try await rig.whileHeld(variant, run: secondRun, at: 18000) {
+                        try await Task.sleep(for: .milliseconds(100))
+                        try await rig.readers.collect()
+                    }
                     let middle = Trace(rig.readers.stylus)
                     #expect(
                         !middle.final.isNeutral && (variant == .hover ? middle.final.pen : middle.final.tip),
                         "view replacement \(variant.rawValue): the old view ended the new one's hold: \(middle.text)")
+                    try rig.requireHeld(variant)
                     second.stylus = nil
+                    #expect(state.phase == .out)
                     try rig.retake()
                 }
 
@@ -668,12 +724,14 @@ struct StylusGuestTests {
                     let second = GuestMetalView(frame: CGRect(x: 0, y: 0, width: 80, height: 80), device: device)
                     window.addSubview(second)
                     second.stylus = state
+                    #expect(state.phase == .out)
                     let secondRun = try #require(second.scriptedStylusRun())
                     try await Task.sleep(for: .milliseconds(150))
                     secondRun.perform(.hover(Self.pose(18000, distance: 0.3)))
                     if variant == .touch { secondRun.perform(.down(Self.pose(18000, force: 0.5))) }
-                    try await Task.sleep(for: .milliseconds(300))
+                    try rig.requireHeld(variant)
                     second.removeFromSuperview()
+                    #expect(state.phase == .out)
                     try await Task.sleep(for: .milliseconds(300))
                     try await rig.readers.collect()
                     let middle = Trace(rig.readers.stylus)
@@ -689,6 +747,7 @@ struct StylusGuestTests {
                 try await play("resign active", variant, rig) { _ in
                     let center = NotificationCenter.default
                     center.post(name: UIApplication.willResignActiveNotification, object: UIApplication.shared)
+                    #expect(state.phase == .out)
                     // UIKit may still report a hover change after the resign: the
                     // application is not the active one, so it goes nowhere.
                     rig.run.perform(.hover(Self.pose(21000, distance: 0.3)))
@@ -703,6 +762,7 @@ struct StylusGuestTests {
                 // Background, which pauses the guest, and the return.
                 try await play("background and return", variant, rig) { _ in
                     Self.leave()
+                    #expect(state.phase == .out)
                     try await Task.sleep(for: .seconds(8))
                     Self.returnToForeground()
                     // The application is back and the guest's resume may not have
@@ -732,10 +792,15 @@ struct StylusGuestTests {
                 try await readers.collect()
                 readers.take()
                 try await hold(variant, rig)
-                try await readers.collect()
+                try await rig.whileHeld(variant, run: rig.run, at: 13000) {
+                    _ = try await readers.collect()
+                }
                 let before = Trace(readers.take().stylus)
                 #expect(variant == .hover ? before.sawProximity : before.sawContact, "\(name): \(before.text)")
-                await readers.end()
+                try await rig.whileHeld(variant, run: rig.run, at: 13000) {
+                    await readers.end()
+                }
+                try rig.requireHeld(variant)
                 _ = try? await operations.shell("reboot", limit: .seconds(10))
                 func booted() async -> Bool? {
                     guard let result = try? await operations.shell("getprop sys.boot_completed", limit: .seconds(5))

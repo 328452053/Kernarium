@@ -193,12 +193,14 @@ struct RowDivider: View {
 
 // MARK: System
 
-/// The guest's system in one section, as four rows of one shape: CPU and
+/// The guest's system in one section, as rows of one shape: CPU and
 /// memory states the vCPUs and RAM, with Edit opening the sheet that changes
 /// them; Display states the guest's resolution and how much of the screen it
 /// takes, with Change opening their choices (`DisplayRow`); Storage states what
 /// the guest holds of its capacity under a bar, with Resize; Snapshots states
-/// how many there are and the space they use, with Manage opening them.
+/// how many there are and the space they use, with Manage opening them. Where
+/// the install has virtual machines to choose from, the row of them follows
+/// Snapshots (`VirtualMachineRow`), with its notes beneath the section.
 struct SystemSection: View {
     @Environment(AppModel.self) private var model
 
@@ -219,6 +221,14 @@ struct SystemSection: View {
                 StorageRow(guest: guest, stops: model.capacityStopsGiB, resize: { model.sheet = .resize })
                 RowDivider()
                 SnapshotsRow()
+                if let switcher = model.machines {
+                    RowDivider()
+                    VirtualMachineRow(switcher: switcher, inSystemSection: true)
+                }
+            } footer: {
+                if let switcher = model.machines {
+                    VirtualMachineNotes(switcher: switcher)
+                }
             }
         }
     }
@@ -258,7 +268,7 @@ extension VerticalAlignment {
     /// The middle of a row's title and the line under it. The icon tile and
     /// the button centre on it, so what hangs below the text (a bar and a
     /// note) never moves them off the words they belong to.
-    fileprivate static let headerCenter = VerticalAlignment(HeaderCenterID.self)
+    static let headerCenter = VerticalAlignment(HeaderCenterID.self)
 }
 
 /// One row of the Virtual machine section: the icon tile, the title with one
@@ -307,26 +317,37 @@ struct SystemRow<Below: View>: View {
 
     private var capsule: some View {
         Button(action: button.action) {
-            ZStack {
-                ForEach(SystemRowButton.allTitles, id: \.self) { Text($0).hidden() }
-                Text(button.title)
-            }
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(button.isEnabled ? Color.accentColor : Color(.tertiaryLabel))
-            .padding(.horizontal, 16)
-            .frame(minHeight: 34)
-            .background(
-                button.isEnabled ? Color.accentColor.opacity(0.13) : Color(.quaternarySystemFill),
-                in: .capsule
-            )
-            .contentShape(.capsule)
-            .fixedSize()
+            SystemCapsule(title: button.title, isEnabled: button.isEnabled)
         }
         .buttonStyle(.plain)
         .disabled(!button.isEnabled)
         .accessibilityIdentifier(button.identifier)
         .accessibilityLabel(button.accessibilityName ?? button.title)
         .accessibilityHint(button.accessibilityHint ?? "")
+    }
+}
+
+/// What a control at the end of a Virtual machine row draws: a capsule as wide
+/// as the widest title the section's buttons have (`SystemRowButton.allTitles`).
+struct SystemCapsule: View {
+    let title: String
+    var isEnabled = true
+
+    var body: some View {
+        ZStack {
+            ForEach(SystemRowButton.allTitles, id: \.self) { Text($0).hidden() }
+            Text(title)
+        }
+        .font(.subheadline.weight(.semibold))
+        .foregroundStyle(isEnabled ? Color.accentColor : Color(.tertiaryLabel))
+        .padding(.horizontal, 16)
+        .frame(minHeight: 34)
+        .background(
+            isEnabled ? Color.accentColor.opacity(0.13) : Color(.quaternarySystemFill),
+            in: .capsule
+        )
+        .contentShape(.capsule)
+        .fixedSize()
     }
 }
 

@@ -759,10 +759,18 @@ public:
     {
         if (!configured_ || !prepared_)
             return false;
-        // An adopted stream checks that the sink still runs. Keep its
-        // scheduled sound in place while the output is healthy.
-        if (running_ && !faulted_)
+        // An adopted stream keeps its scheduled sound on a healthy output.
+        if (running_ && !faulted_) {
+#if TARGET_OS_IPHONE
+            // The mute service owns recovery and any worker already at work.
+            if (routeWait_.waiting() &&
+                routeWait_.cause() == WaitCause::restart && !resumption_) {
+                nextHintPoll_ = Clock::now();
+                wake_->notify();
+            }
+#endif
             return true;
+        }
 #if TARGET_OS_IPHONE
         settleResumption();
 #endif

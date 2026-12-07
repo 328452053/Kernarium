@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: Apache-2.0
+type kernarium_speech, domain;
+typeattribute kernarium_speech coredomain;
+app_domain(kernarium_speech)
+
+# ActivityManager serves process attach, receiver registration and settings-provider lookup.
+allow kernarium_speech activity_service:service_manager find;
+# TtsEngines and the package-change receiver resolve the inner engine.
+allow kernarium_speech package_service:service_manager find;
+# TextToSpeech.SystemConnection opens its no-fallback engine session here.
+allow kernarium_speech texttospeech_service:service_manager find;
+# PlayerBase registers playback with AudioService. AudioTrack uses AudioFlinger.
+allow kernarium_speech audio_service:service_manager find;
+allow kernarium_speech audioserver_service:service_manager find;
+
+# GraphicsEnvironment probes for GPU reporting during process bind. Speech has no graphics.
+dontaudit kernarium_speech gpu_service:service_manager find;
+# ActivityThread initializes TrafficStats even for this network-free process.
+dontaudit kernarium_speech netstats_service:service_manager find;
+# ActivityThread's optional content capture callback returns when the service is absent.
+dontaudit kernarium_speech content_capture_service:service_manager find;
+# AudioTrack reports optional playback telemetry to MediaMetrics.
+dontaudit kernarium_speech mediametrics_service:service_manager find;
+# LoadedApk.removeContextRegistrations probes AppFunctionManager during service cleanup.
+dontaudit kernarium_speech app_function_service:service_manager find;
+
+neverallow kernarium_speech self:{ tcp_socket udp_socket vsock_socket } *;
