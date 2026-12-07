@@ -85,6 +85,42 @@ struct LocalizationTests {
         }
     }
 
+    /// The words for a screen reader that did not start, each naming TalkBack
+    /// and the button as the language titles it.
+    private static let didNotStartWords = [
+        "en": "The screen reader didn\u{2019}t start. Try Again turns on TalkBack instead.",
+        "zh-Hans": "屏幕阅读器未能启动。使用\u{201C}重试\u{201D}会改为开启TalkBack。",
+        "zh-Hant": "螢幕閱讀器無法啟動。使用「再試一次」會改為開啟TalkBack。",
+        "ja": "スクリーンリーダーが起動しませんでした。\u{201C}再試行\u{201D}で、代わりにTalkBackをオンにします。",
+        "es": "El lector de pantalla no se inició. Reintentar activa TalkBack en su lugar.",
+    ]
+
+    @Test(arguments: ["en"] + LocalizationTests.languages)
+    func aScreenReaderThatDidNotStartIsToldInTheLanguage(language: String) throws {
+        let said = text("The screen reader didn\u{2019}t start. Try Again turns on TalkBack instead.", in: language)
+        #expect(said == Self.didNotStartWords[language])
+        #expect(said.contains(text("Try Again", in: language)), "\(language) does not name its button: \(said)")
+        #expect(ScreenReaderWords.didntStart == Self.didNotStartWords["en"])
+    }
+
+    /// The failure VoiceOver is told is its title and its reason joined as the
+    /// language joins sentences: Chinese and Japanese put no space between.
+    @Test(arguments: ["en"] + LocalizationTests.languages)
+    func theScreenReadersFailureIsJoinedAsTheLanguageJoinsSentences(language: String) throws {
+        let path = try #require(Bundle.main.path(forResource: language, ofType: "lproj"), "\(language)")
+        let strings = try #require(Bundle(path: path), "\(language)")
+        let reason = try #require(Self.didNotStartWords[language])
+        let space = ["ja", "zh-Hans", "zh-Hant"].contains(language) ? "" : " "
+        let titles: [(Bool, String)] = [
+            (true, "Android\u{2019}s screen reader didn\u{2019}t turn on."),
+            (false, "Android\u{2019}s screen reader didn\u{2019}t turn off."),
+        ]
+        for (on, title) in titles {
+            let said = ScreenReaderWords.changeFailure(turningOn: on, reason: reason, in: strings)
+            #expect(said == text(String.LocalizationValue(title), in: language) + space + reason, "\(language)")
+        }
+    }
+
     /// The words of the Bluetooth setting as the owner approved them, by the row of the approval table (row 1, the
     /// prompt's text, is `theBluetoothPromptTextIsTheApprovedOne`; row 13, the feedback line, is English in every
     /// language): the English text, and what each language says.

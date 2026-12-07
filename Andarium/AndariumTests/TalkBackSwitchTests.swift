@@ -2,7 +2,9 @@
 import AndariumCore
 import AndariumCoreTestSupport
 import Foundation
+import SwiftUI
 import Testing
+import UIKit
 @testable import Andarium
 
 /// Android's screen reader in the session: the switch in Settings shows what
@@ -1532,6 +1534,111 @@ struct TalkBackSwitchTests {
         #expect(driver.screenReaderChanges.suffix(2) == [.init(on: false, service: other), .init(on: true, service: other)])
     }
 
+    /// Turns the reader on record on from the switch, which does not start.
+    private func missed(voiceOver: Bool = false) async throws -> (AppModel, StubDriver, Said) {
+        let (model, driver) = started(voiceOver: voiceOver)
+        let said = listen(to: model)
+        driver.screenReaderServicesWithoutTouchExploration = [other]
+        model.guest?.screenReader.lastReaders = [other]
+        _ = await read(model)
+        model.setScreenReader(true)
+        try await settle { model.session.reader.changing == nil && model.session.reader.failure != nil }
+        return (model, driver, said)
+    }
+
+    @Test func aRecordedReaderThatDoesNotStartSaysSoAndThatTryAgainTurnsOnTalkBack() async throws {
+        let (model, driver, said) = try await missed()
+        #expect(model.screenReaderRow == .failed(turningOn: true, reason: ScreenReaderWords.didntStart))
+        #expect(model.screenReaderRow.line == ScreenReaderWords.didntChange(turningOn: true))
+        #expect(model.screenReaderRow.offersTryAgain)
+        #expect(said.lines == [ScreenReaderWords.changeFailure(turningOn: true, reason: ScreenReaderWords.didntStart)])
+        // What the words promise, which Try Again does.
+        model.setScreenReader(true)
+        try await settle { model.session.reader.changing == nil && model.session.reader.isOn }
+        #expect(driver.screenReaderChanges == [.init(on: true, service: other), .init(on: true, service: talkBack)])
+        #expect(model.session.reader.state?.talkBackIsOn == true)
+    }
+
+    /// A reader that crashes as it starts may leave Android's list naming it
+    /// with accessibility off.
+    @Test func aRecordedReaderThatLeavesAccessibilityOffDidNotStart() async throws {
+        let (model, driver) = started()
+        model.guest?.screenReader.lastReaders = [other]
+        _ = await read(model)
+        driver.screenReaderChangeReport = ScreenReaderState(
+            installedService: talkBack, enabledServices: [other], accessibilitySetting: false)
+        model.setScreenReader(true)
+        try await settle { model.session.reader.changing == nil && model.session.reader.failure != nil }
+        #expect(model.screenReaderRow == .failed(turningOn: true, reason: ScreenReaderWords.didntStart))
+    }
+
+    /// Failures that are not the reader's, or where Try Again could not turn on
+    /// TalkBack.
+    enum OtherFailure: CaseIterable, Sendable {
+        /// Android is still booting: it is the virtual machine that is not ready.
+        case booting
+        /// The system has no TalkBack to turn on in the reader's place.
+        case noTalkBack
+        /// TalkBack, turned on after the reader did not start, did not turn on.
+        case talkBackAfterTheMiss
+        /// TalkBack, turned on in place of a reader that is gone, did not turn
+        /// on.
+        case talkBackForAGoneReader
+    }
+
+    @Test(arguments: OtherFailure.allCases)
+    func aFailureThatIsNotTheReadersKeepsItsWords(_ failure: OtherFailure) async throws {
+        let (model, driver) = started()
+        driver.screenReaderServicesWithoutTouchExploration = [other]
+        model.guest?.screenReader.lastReaders = [other]
+        _ = await read(model)
+        if failure == .talkBackAfterTheMiss {
+            model.setScreenReader(true)
+            try await settle { model.session.reader.changing == nil && model.session.reader.failure != nil }
+        }
+        if failure == .talkBackForAGoneReader { driver.screenReaderUninstalled = ["com.example.reader"] }
+        driver.screenReaderChangeReport = switch failure {
+        case .booting: guestWith([other], exploring: false, booted: false)
+        case .noTalkBack: ScreenReaderState(installedService: nil, enabledServices: [other], accessibilitySetting: true)
+        case .talkBackAfterTheMiss, .talkBackForAGoneReader: guestWith([])
+        }
+        let said = listen(to: model)
+        model.setScreenReader(true)
+        try await settle { model.session.reader.changing == nil && model.session.reader.failure != nil }
+        #expect(model.screenReaderRow == .failed(turningOn: true, reason: ScreenReaderWords.notReady))
+        #expect(said.lines == [ScreenReaderWords.changeFailure(turningOn: true, reason: ScreenReaderWords.notReady)])
+    }
+
+    /// Settings draws the reason under the switch, where VoiceOver reads it.
+    @Test func settingsShowsThatTheReaderDidNotStartUnderTheSwitch() async throws {
+        let (model, _, _) = try await missed()
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let container = UIViewController()
+        lease.window.rootViewController = container
+        let settings = UIHostingController(rootView: SessionSettingsSheet(large: true).environment(model))
+        container.addChild(settings)
+        settings.view.frame = CGRect(x: 0, y: 0, width: 390, height: 2600)
+        container.view.addSubview(settings.view)
+        settings.didMove(toParent: container)
+        defer {
+            settings.willMove(toParent: nil)
+            settings.view.removeFromSuperview()
+            settings.removeFromParent()
+        }
+        var labels: [String] = []
+        let deadline = ContinuousClock.now + .seconds(10)
+        while ContinuousClock.now < deadline, !labels.contains(where: { $0.contains(ScreenReaderWords.didntStart) }) {
+            try await Task.sleep(for: .milliseconds(250))
+            settings.view.setNeedsLayout()
+            settings.view.layoutIfNeeded()
+            labels = SideKeysTouchTests.elements(in: settings.view).map(\.label)
+        }
+        #expect(labels.contains { $0.contains(ScreenReaderWords.didntStart) }, "\(labels)")
+        #expect(!labels.contains { $0.contains(ScreenReaderWords.notReady) }, "\(labels)")
+        #expect(labels.contains(ScreenReaderWords.tryAgain), "\(labels)")
+    }
+
     @Test func aMissOfTheRecordedReaderIsOverWithTheRunAndTheNextRunAsksItFirst() async throws {
         let (model, driver) = started()
         driver.screenReaderServicesWithoutTouchExploration = [other]
@@ -1600,6 +1707,7 @@ struct TalkBackSwitchTests {
 
     @Test func afterAMissTheCardAsksAboutTalkBackAndItsTurnOnStartsIt() async throws {
         let (model, driver) = started(voiceOver: true)
+        let said = listen(to: model)
         driver.screenReaderServicesWithoutTouchExploration = [other]
         model.guest?.screenReader.lastReaders = [other]
         try await settle { model.session.reader.card == .ask }
@@ -1612,6 +1720,8 @@ struct TalkBackSwitchTests {
         #expect(!model.session.reader.isOn)
         #expect(model.screenReaderChoices.lastReaders == [other])
         #expect(model.screenReaderCardTitle == ScreenReaderWords.askTitle(offeringOwnReader: false))
+        #expect(model.session.reader.cardFailure == ScreenReaderWords.didntStart)
+        #expect(said.lines == [ScreenReaderWords.changeFailure(turningOn: true, reason: ScreenReaderWords.didntStart)])
         model.turnOnScreenReaderFromCard()
         try await settle { model.session.reader.isOn }
         #expect(driver.screenReaderChanges == [.init(on: true, service: other), .init(on: true, service: talkBack)])

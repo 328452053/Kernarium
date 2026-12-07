@@ -259,7 +259,7 @@ struct SessionSettingsSheet: View {
                                 .foregroundStyle(row.isFailure ? Color.red : Color.secondary)
                         }
                         if case .failed(_, let reason) = row {
-                            Text(reason)
+                            Text(reason.keepingTogether)
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                         }
