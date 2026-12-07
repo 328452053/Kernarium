@@ -151,6 +151,8 @@ struct SheetPresentationTests {
         let lease = try await HostWindow.take()
         defer { lease.give() }
         let controller = AndariumHostingController(rootView: SessionStandIn(model: model, large: large), model: model)
+        // The controller reads the display it is on, over the model's fold.
+        if let fold { controller.foldReader.stub = { fold } }
         lease.window.rootViewController = controller
         try await waitForSheet(of: controller)
         try await body { condition in
