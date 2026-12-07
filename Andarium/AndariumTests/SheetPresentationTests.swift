@@ -9,7 +9,8 @@ import UIKit
 
 /// Every sheet finds the model it reads, and Settings over a session keeps the
 /// session's status bar hidden, at either height. On a Mac (Designed for iPad)
-/// a sheet without either ends the application.
+/// a sheet without either ends the application. While VoiceOver runs, that
+/// Settings has the whole screen and nothing behind it takes a touch.
 @MainActor
 @Suite(.serialized)
 struct SheetPresentationTests {
@@ -90,5 +91,106 @@ struct SheetPresentationTests {
         #expect(lease.scene.statusBarManager?.isStatusBarHidden == true)
         controller.dismiss(animated: false)
         #expect(await eventually { controller.presentedViewController == nil })
+    }
+
+    // MARK: Settings and VoiceOver
+
+    /// VoiceOver as the model reads it, switched as the system switches it:
+    /// with its notification.
+    @MainActor
+    private final class VoiceOver {
+        var running: Bool
+
+        init(_ running: Bool) { self.running = running }
+
+        func turn(_ on: Bool) {
+            running = on
+            NotificationCenter.default.post(name: UIAccessibility.voiceOverStatusDidChangeNotification, object: nil)
+        }
+    }
+
+    /// The sheet over a window as UIKit has it.
+    private struct Settings {
+        let detents: Set<UISheetPresentationController.Detent.Identifier>
+        let selected: UISheetPresentationController.Detent.Identifier?
+        /// A touch at the top of the window reaches what is behind the sheet.
+        let behindTakesTouches: Bool
+        /// The sheet reaches the top of the window and most of the way down.
+        let tall: Bool
+        let wholeWidth: Bool
+
+        /// One height, the whole screen, and nothing behind it in reach.
+        var hasTheWholeScreen: Bool { detents == [.large] && !behindTakesTouches && tall && wholeWidth }
+        /// Both heights, at the lower one, over a screen that takes touches.
+        var isAtHalfHeight: Bool {
+            detents == [.medium, .large] && selected != .large && behindTakesTouches && !tall
+        }
+    }
+
+    private func settings(over controller: UIViewController, in window: UIWindow) -> Settings? {
+        guard let presented = controller.presentedViewController,
+              let sheet = presented.sheetPresentationController else { return nil }
+        let frame = presented.view.convert(presented.view.bounds, to: window)
+        let above = window.hitTest(CGPoint(x: window.bounds.midX, y: window.safeAreaInsets.top + 8), with: nil)
+        return Settings(
+            detents: Set(sheet.detents.map(\.identifier)), selected: sheet.selectedDetentIdentifier,
+            behindTakesTouches: above?.isDescendant(of: controller.view) == true,
+            tall: frame.minY < 100 && frame.maxY > window.bounds.maxY - 100,
+            wholeWidth: frame.width > window.bounds.width - 40)
+    }
+
+    /// Presents Settings over a session and hands `body` a wait for a state
+    /// of it.
+    private func overASession(
+        voiceOver: VoiceOver, large: Bool = false, fold: FoldReading? = nil,
+        _ body: (_ becomes: (@MainActor (Settings) -> Bool) async -> Bool) async throws -> Void
+    ) async throws {
+        let model = model(phase: .running(.normal))
+        model.fold = fold
+        model.voiceOverRunning = { voiceOver.running }
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let controller = AndariumHostingController(rootView: SessionStandIn(model: model, large: large), model: model)
+        lease.window.rootViewController = controller
+        try await waitForSheet(of: controller)
+        try await body { condition in
+            await eventually { settings(over: controller, in: lease.window).map(condition) == true }
+        }
+        controller.dismiss(animated: false)
+        #expect(await eventually { controller.presentedViewController == nil })
+    }
+
+    @Test(arguments: [false, true])
+    func underVoiceOverSessionSettingsHasTheWholeScreen(large: Bool) async throws {
+        try await overASession(voiceOver: VoiceOver(true), large: large) { becomes in
+            #expect(await becomes { $0.hasTheWholeScreen })
+        }
+    }
+
+    @Test func voiceOverTurningOnTakesSessionSettingsFromHalfHeightToTheWholeScreen() async throws {
+        let voiceOver = VoiceOver(false)
+        try await overASession(voiceOver: voiceOver) { becomes in
+            #expect(await becomes { $0.isAtHalfHeight })
+            voiceOver.turn(true)
+            #expect(await becomes { $0.hasTheWholeScreen })
+            // Off again: the half height is offered, and the sheet stays where it is.
+            voiceOver.turn(false)
+            #expect(await becomes { $0.detents == [.medium, .large] && $0.selected == .large && $0.tall })
+        }
+    }
+
+    @Test(arguments: FoldSessionHostingTests.Pose.keepingSheetHeights([.turnedBook]))
+    func underVoiceOverSessionSettingsLeavesTheFold(_ pose: FoldSessionHostingTests.Pose) async throws {
+        let voiceOver = VoiceOver(false)
+        try await overASession(voiceOver: voiceOver, fold: pose.reading) { becomes in
+            let atTheFold: (Settings) -> Bool = {
+                $0.detents.count == 1 && $0.detents != [.large] && $0.behindTakesTouches && !$0.tall
+            }
+            #expect(await becomes(atTheFold))
+            voiceOver.turn(true)
+            #expect(await becomes { $0.hasTheWholeScreen })
+            voiceOver.turn(false)
+            #expect(await becomes(atTheFold))
+        }
     }
 }
