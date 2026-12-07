@@ -129,6 +129,23 @@ class LauncherArgumentTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertIn(reason, result.stdout)
 
+    def test_no_network_and_identity_are_refused_before_installation(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="android-launcher-") as temporary:
+            root = Path(temporary)
+            disk = root / "data.img"
+            disk.write_bytes(b"existing disk")
+            identity = root / "identity.json"
+            for arguments in (("--no-network", f"--android-identity={identity}"),
+                              (f"--android-identity={identity}", "--no-network")):
+                with self.subTest(arguments):
+                    result = launch(f"--android-release={root}/no-release",
+                                    f"--android-data-disk={disk}",
+                                    *arguments)
+                    self.assertEqual(result.returncode, 1, result.stdout)
+                    self.assertIn("--no-network excludes --android-identity", result.stdout)
+                    self.assertEqual(disk.read_bytes(), b"existing disk")
+                    self.assertEqual(list(root.iterdir()), [disk])
+
 
 class LockedFolderTests(unittest.TestCase):
     """A guest locked with Andarium's key store is Andarium's to start: the raw launcher refuses

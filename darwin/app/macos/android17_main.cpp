@@ -7,6 +7,7 @@
 #include "camera/camera_layout.hpp"
 #include "options.hpp"
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <cstdint>
@@ -155,6 +156,7 @@ AndroidOptions parse_options(int argc, char *const argv[])
 	bool has_gnss = false;
 	bool has_video = false;
 	bool has_video_encoder = false;
+	bool no_network = false;
 	for (int index = 1; index < argc; ++index) {
 		const std::string_view argument =
 			argv[index] == nullptr ? std::string_view{} : argv[index];
@@ -288,6 +290,7 @@ AndroidOptions parse_options(int argc, char *const argv[])
 		has_gnss |= argument == "--gnss" || argument.starts_with("--location=");
 		has_video |= argument == "--video";
 		has_video_encoder |= argument == "--video-encoder";
+		no_network |= argument == "--no-network";
 		options.forwarded.emplace_back(argument);
 	}
 	if (options.release.empty())
@@ -304,6 +307,20 @@ AndroidOptions parse_options(int argc, char *const argv[])
 		throw std::invalid_argument(
 			"--android-identity excludes --android-serialno and --net-mac: "
 			"a run states its values or reads them from the file");
+	if (no_network) {
+		if (!options.identity_file.empty())
+			throw std::invalid_argument(
+				"--no-network excludes --android-identity");
+		for (const std::string_view option :
+		     {"--net-forward", "--app-net-forward", "--net-mac"}) {
+			const std::string prefix = std::string{option} + "=";
+			if (std::ranges::any_of(options.forwarded, [&](const auto &argument) {
+				    return argument.starts_with(prefix);
+			    }))
+				throw std::invalid_argument(
+					std::string{option} + " requires the user network");
+		}
+	}
 	if (!has_gpu)
 		options.forwarded.emplace_back("--gpu");
 	if (!has_gpu_display)
@@ -406,7 +423,7 @@ void print_usage()
 			"  --net-mac=aa:bb:cc:dd:ee:ff (eth0's unicast address; excludes\n"
 			"      --android-identity)\n"
 			"  --no-network (disable the host network provider, leaving guest\n"
-			"      eth0 without carrier or a default route)\n"
+			"      eth0 without carrier or a default route; excludes --android-identity)\n"
 			"  --gpu-dpi=N (also the guest density; 213 without it)\n"
 			"  ncpus=N (also the guest's timeout multiplier: 3 from six vCPUs,\n"
 			"      5 below)\n"
