@@ -887,9 +887,8 @@ class StuckWatchProcessTests(ProcessTestCase):
             {"WATCH_LOOP_STUCK": 3, "WATCH_DOG_POLL": 0.2},
             KERNARIUM_AUTOMATION_WATCH_REEXECS=seeded)
         self.block.write_text("")
-        self.device.wait(
-            lambda: self.record().get("last_stuck", {}).get("action") == "backing off",
-            30, "the watch backs off")
+        degraded = self.device.state_dir / self.device.udid / "watch-degraded.json"
+        self.device.wait(degraded.is_file, 30, "the watch backs off")
         self.assertIsNone(child.poll(), self.text(child))
         self.assertEqual(self.watcher(), child.pid)
         _, status = self.status()
