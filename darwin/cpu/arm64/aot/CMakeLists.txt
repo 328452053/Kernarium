@@ -228,11 +228,6 @@ if(UML_AOT_SOURCE STREQUAL "image")
         # The default layout is the product's.
         if(UML_AOT_COUNT_RETIRED)
             list(APPEND _uml_aot_generated_args --count-retired)
-            if(UML_AOT_COUNT_RUNS)
-                list(APPEND _uml_aot_generated_args --count-runs)
-            elseif(UML_AOT_COUNT_TAGS)
-                list(APPEND _uml_aot_generated_args --count-tags)
-            endif()
         endif()
         set(_uml_aot_fixture ${_uml_aot_dir}/fixture/libaotfixture.so)
         set(_uml_aot_oat_fixture ${_uml_aot_dir}/fixture/boot-fixture.oat)
@@ -426,8 +421,7 @@ function(_uml_aot_add_runtime TARGET DIAGNOSTICS)
         UML_MEMORY_COUNT_AUDIT=${DIAGNOSTICS}
         UML_AOT_KERNEL_STACK_BYTES=${_uml_aot_kernel_stack_bytes}
         UML_AOT_INSTANCE_CAPACITY=${UML_AOT_INSTANCE_CAPACITY}
-        UML_AOT_PAGE_STATE_RING=${UML_AOT_PAGE_STATE_RING}
-        UML_AOT_SHARED_VERDICTS=$<BOOL:${UML_AOT_SHARED_VERDICTS}>)
+        UML_AOT_PAGE_STATE_RING=${UML_AOT_PAGE_STATE_RING})
 endfunction()
 
 _uml_aot_add_runtime(uml_arm64_aot_runtime 0)

@@ -257,8 +257,15 @@ extension AppModel {
                     // The reader on record did not bind: the next turn-on is
                     // TalkBack's, so that a person who cannot see is not left
                     // asking for it.
-                    if on, !record.isEmpty, removed == record, !after.isOn { reader.recordedMissed = true }
-                    failScreenReader(reader, turningOn: on, reason: ScreenReaderWords.notReady)
+                    let missed = on && !record.isEmpty && removed == record && !after.isOn
+                    if missed { reader.recordedMissed = true }
+                    // The failure says the reader did not start, and that Try
+                    // Again turns on TalkBack, where Android has booted (before
+                    // that it is the virtual machine that is not ready) and
+                    // still has TalkBack.
+                    let didntStart = missed && after.bootCompleted && after.isInstalled
+                    failScreenReader(
+                        reader, turningOn: on, reason: didntStart ? ScreenReaderWords.didntStart : ScreenReaderWords.notReady)
                     return
                 }
                 reader.finishChange(after)

@@ -66,6 +66,9 @@ int runEmbeddedKernel(const std::vector<std::string> &command_line,
 /* Whether one of argv[1..argc) is exactly `argument`. */
 [[nodiscard]] bool has_argument(
 	int argc, char *const argv[], std::string_view argument);
+/* Recognize the bare flag and reject a valued spelling even during startup
+ * checks that run before preparing the Android installation or Linux initrd. */
+[[nodiscard]] bool parse_no_network_option(std::string_view argument);
 /* Whether the run only prints information (--help, --version or
  * --showconfig) and boots no guest. */
 [[nodiscard]] bool informational(int argc, char *const argv[]);
