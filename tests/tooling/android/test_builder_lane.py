@@ -3186,11 +3186,17 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     "vsock-attribute": "(typeattributeset speech_pair (kernarium_speech platform_app))\n"
                                        "(allow speech_pair init (vsock_socket (read)))\n",
                     "extra-service": "(allow kernarium_speech app_api_service (service_manager (find)))\n",
+                    "optional-service-allowed": "(typeattributeset speech_pair (kernarium_speech platform_app))\n"
+                                                "(allow speech_pair gpu_service (service_manager (find)))\n",
+                    "extra-dontaudit": "(dontaudit kernarium_speech app_api_service (service_manager (find)))\n",
                 }.get(speech_policy_variant, "")
                 for service in ("activity_service", "package_service", "texttospeech_service",
                                 "audio_service", "audioserver_service"):
                     if speech_policy_variant != f"no-{service}":
                         speech_policy += f"(allow kernarium_speech {service} (service_manager (find)))\n"
+                for service in ("gpu_service", "netstats_service", "content_capture_service", "mediametrics_service"):
+                    if speech_policy_variant != f"no-{service}":
+                        speech_policy += f"(dontaudit kernarium_speech {service} (service_manager (find)))\n"
                 # Platform, vendor and system_ext policy as the builder emits them: the
                 # platform's core domains, a vendor-owned property that only
                 # vendor_init sets, and the system-owned property adbd reports its host in.
@@ -8153,6 +8159,13 @@ def verify_target_files_fixtures(verifier: Path) -> None:
               for service in ("activity_service", "package_service", "texttospeech_service",
                               "audio_service", "audioserver_service")),
             ("speech-extra-service", {"speech_policy_variant": "extra-service"}, "unreviewed service_manager find"),
+            *((f"speech-no-{service}", {"speech_policy_variant": f"no-{service}"},
+               f"does not silence kernarium_speech {service} service_manager find")
+              for service in ("gpu_service", "netstats_service", "content_capture_service", "mediametrics_service")),
+            ("speech-optional-service-allowed", {"speech_policy_variant": "optional-service-allowed"},
+             "optional service_manager find"),
+            ("speech-extra-dontaudit", {"speech_policy_variant": "extra-dontaudit"},
+             "unreviewed service_manager dontaudit"),
             ("speech-asks-permission", {"speech_policy_variant": "permission"}, "unexpected uses-permission element"),
             ("speech-other-uid", {"speech_policy_variant": "shared-user"}, "with its own UID"),
             ("speech-wrong-priority", {"speech_policy_variant": "wrong-priority"}, "expected the speech-engine intent filter"),

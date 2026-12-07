@@ -6803,9 +6803,15 @@ def check_speech_policy(policies: tuple[bytes, ...], seapp_files: list[tuple[str
     exact = CilSets(policies, exact=True)
     required_services = {"activity_service", "package_service", "texttospeech_service",
                          "audio_service", "audioserver_service"}
+    optional_services = {"gpu_service", "netstats_service", "content_capture_service", "mediametrics_service"}
     found_services = set()
+    silenced_services = set()
     for index, policy in enumerate(policies):
         for source, target, rule_class, permissions in cil_rules(policy, CIL_ALLOW_RULE):
+            if (rule_class == b"service_manager" and b"find" in permissions
+                    and domain in exact.members(source.decode())
+                    and exact.members(target.decode()) & optional_services):
+                fail(f"policy grants {domain} an optional service_manager find")
             if rule_class == b"service_manager" and b"find" in permissions and source == domain.encode():
                 label = cil_type_name(target)
                 if label not in required_services or exact.members(target.decode()) != {label}:
@@ -6816,8 +6822,18 @@ def check_speech_policy(policies: tuple[bytes, ...], seapp_files: list[tuple[str
             if index == 0 and exact.members(source.decode()) >= SMS_ORDINARY_APP_DOMAINS | {domain}:
                 continue  # A platform grant inherited by the ordinary app domains.
             fail(f"{domain} has a dedicated vsock_socket allow rule")
+        for source, target, rule_class, permissions in cil_rules(policy, CIL_DONTAUDIT_RULE):
+            if index == 0 or rule_class != b"service_manager" or domain not in exact.members(source.decode()):
+                continue
+            label = cil_type_name(target)
+            if (source != domain.encode() or exact.members(target.decode()) != {label}
+                    or label not in optional_services or permissions != (b"find",)):
+                fail(f"policy has an unreviewed service_manager dontaudit for {domain} on {label}")
+            silenced_services.add(label)
     for label in sorted(required_services - found_services):
         fail(f"policy does not allow {domain} {label} service_manager find by named type")
+    for label in sorted(optional_services - silenced_services):
+        fail(f"policy does not silence {domain} {label} service_manager find by named type")
 
 
 def check_sms_policy(contexts: list[str], policies: tuple[bytes, ...], seapp_contexts: str,

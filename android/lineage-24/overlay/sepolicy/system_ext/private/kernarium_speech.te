@@ -13,4 +13,13 @@ allow kernarium_speech texttospeech_service:service_manager find;
 allow kernarium_speech audio_service:service_manager find;
 allow kernarium_speech audioserver_service:service_manager find;
 
+# GraphicsEnvironment probes for GPU reporting during process bind. Speech has no graphics.
+dontaudit kernarium_speech gpu_service:service_manager find;
+# ActivityThread initializes TrafficStats even for this network-free process.
+dontaudit kernarium_speech netstats_service:service_manager find;
+# ActivityThread's optional content capture callback returns when the service is absent.
+dontaudit kernarium_speech content_capture_service:service_manager find;
+# AudioTrack reports optional playback telemetry to MediaMetrics.
+dontaudit kernarium_speech mediametrics_service:service_manager find;
+
 neverallow kernarium_speech self:{ tcp_socket udp_socket vsock_socket } *;
