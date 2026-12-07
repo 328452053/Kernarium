@@ -195,15 +195,12 @@ struct RowDivider: View {
 
 /// The guest's system in one section, as rows of one shape: CPU and
 /// memory states the vCPUs and RAM, with Edit opening the sheet that changes
-/// them; Resolution states the guest's display, with Change opening its
-/// choices (`ResolutionRow`); Storage states what the guest holds of its
-/// capacity under a bar, with Resize; Snapshots states how many there are and
-/// the space they use, with Manage opening them. Where the device offers it
-/// (`AppModel.offersScreenArea`), the row that says how much of the screen the
-/// guest takes follows Resolution, which it changes the pixels of
-/// (`ScreenAreaRow`). Where the install has virtual machines to choose from, the
-/// row of them follows Snapshots (`VirtualMachineRow`), with its notes beneath
-/// the section.
+/// them; Display states the guest's resolution and how much of the screen it
+/// takes, with Change opening their choices (`DisplayRow`); Storage states what
+/// the guest holds of its capacity under a bar, with Resize; Snapshots states
+/// how many there are and the space they use, with Manage opening them. Where
+/// the install has virtual machines to choose from, the row of them follows
+/// Snapshots (`VirtualMachineRow`), with its notes beneath the section.
 struct SystemSection: View {
     @Environment(AppModel.self) private var model
 
@@ -219,11 +216,7 @@ struct SystemSection: View {
                     )
                 )
                 RowDivider()
-                ResolutionRow()
-                if model.offersScreenArea {
-                    RowDivider()
-                    ScreenAreaRow()
-                }
+                DisplayRow()
                 RowDivider()
                 StorageRow(guest: guest, stops: model.capacityStopsGiB, resize: { model.sheet = .resize })
                 RowDivider()
@@ -254,6 +247,8 @@ struct SystemRowButton {
     var accessibilityName: String?
     /// What VoiceOver says the button does, when its name does not.
     var accessibilityHint: String?
+    /// What Voice Control answers to, when the name VoiceOver says is not what is drawn; empty: that name.
+    var inputLabels: [String] = []
     var isEnabled = true
     let action: () -> Void
 
@@ -331,6 +326,19 @@ struct SystemRow<Below: View>: View {
         .accessibilityIdentifier(button.identifier)
         .accessibilityLabel(button.accessibilityName ?? button.title)
         .accessibilityHint(button.accessibilityHint ?? "")
+        .modifier(VoiceControlNames(names: button.inputLabels))
+    }
+}
+
+private struct VoiceControlNames: ViewModifier {
+    let names: [String]
+
+    func body(content: Content) -> some View {
+        if names.isEmpty {
+            content
+        } else {
+            content.accessibilityInputLabels(names)
+        }
     }
 }
 

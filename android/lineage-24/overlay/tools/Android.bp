@@ -193,3 +193,31 @@ cc_binary {
         "-Wextra",
     ],
 }
+
+cc_binary {
+    name: "kernarium_wide_render_targets",
+    srcs: [
+        "kernarium_wide_render_targets.cpp",
+        "kernarium_wide_render_targets_reader.cpp",
+        "kernarium_wide_render_targets_window.cpp",
+    ],
+    header_libs: ["vulkan_headers"],
+    shared_libs: [
+        "libEGL",
+        "libGLESv3",
+        "libbinder",
+        "libgui",
+        "liblog",
+        "libmediandk",
+        "libnativewindow",
+        "libui",
+        "libutils",
+        "libvulkan",
+    ],
+    cflags: [
+        "-Wall",
+        "-Werror",
+        "-Wextra",
+        "-DVK_USE_PLATFORM_ANDROID_KHR",
+    ],
+}

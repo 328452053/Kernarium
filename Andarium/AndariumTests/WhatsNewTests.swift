@@ -518,10 +518,10 @@ struct WhatsNewTests {
             "Info keeps it as written")
     }
 
-    /// Build 19's Screen area entry is announced where Home shows the Screen area row, by the same rule
+    /// Build 19's Screen area entry is announced where Display offers the screen area, by the same rule
     /// (`AppModel.offersScreenArea`), and Info lists it either way, as written. The rest of the release is told
     /// to every device.
-    @Test func theEntryAboutScreenAreaIsShownExactlyWhereHomeOffersTheRow() {
+    @Test func theEntryAboutScreenAreaIsShownExactlyWhereHomeOffersTheChoice() {
         var homeButton = ScreenFixtures.island()
         homeButton.safeArea = CGRect(x: 0, y: 0, width: 402, height: 874)
         homeButton.model = "iPhone14,6"
@@ -567,7 +567,7 @@ struct WhatsNewTests {
     private nonisolated final class Heard: @unchecked Sendable { var count = 0 }
 
     /// The scene reads the screen at its first layout, after the launch has decided the ribbon. Until then
-    /// the notes leave Screen area out, as Home leaves its row out; the launch's offer and record do not wait
+    /// the notes leave Screen area out, as Home's Display does; the launch's offer and record do not wait
     /// for the reading, and a draw that reads the notes hears the reading come, with no relaunch.
     @Test func theEntryAboutScreenAreaComesInWhenTheSceneReadsTheScreen() {
         withDefaults { defaults in
