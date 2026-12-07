@@ -5371,7 +5371,7 @@
         }
       }
     },
-    "Change display" : {
+    "Change display settings" : {
       "comment" : "What VoiceOver says for the Change button of the Display row.",
       "localizations" : {
         "es" : {
@@ -10807,7 +10807,7 @@
       }
     },
     "Native" : {
-      "comment" : "Name of the resolution that uses every pixel of this screen, shown after the resolution: 1206 × 2334 · Native.",
+      "comment" : "Name of the resolution that uses every pixel of this screen, shown after the density: 480 dpi · Native.",
       "localizations" : {
         "es" : {
           "stringUnit" : {

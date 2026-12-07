@@ -247,6 +247,8 @@ struct SystemRowButton {
     var accessibilityName: String?
     /// What VoiceOver says the button does, when its name does not.
     var accessibilityHint: String?
+    /// What Voice Control answers to, when the name VoiceOver says is not what is drawn; empty: that name.
+    var inputLabels: [String] = []
     var isEnabled = true
     let action: () -> Void
 
@@ -324,6 +326,19 @@ struct SystemRow<Below: View>: View {
         .accessibilityIdentifier(button.identifier)
         .accessibilityLabel(button.accessibilityName ?? button.title)
         .accessibilityHint(button.accessibilityHint ?? "")
+        .modifier(VoiceControlNames(names: button.inputLabels))
+    }
+}
+
+private struct VoiceControlNames: ViewModifier {
+    let names: [String]
+
+    func body(content: Content) -> some View {
+        if names.isEmpty {
+            content
+        } else {
+            content.accessibilityInputLabels(names)
+        }
     }
 }
 

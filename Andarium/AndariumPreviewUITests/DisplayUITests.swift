@@ -64,7 +64,7 @@ final class DisplayUITests: XCTestCase {
         for extra in [[], ["-displayEdges", "1"]] {
             let app = launchHome(extra)
             let button = app.buttons["home-display-change"]
-            XCTAssertEqual(button.label, "Change display")
+            XCTAssertEqual(button.label, "Change display settings")
             XCTAssertTrue(button.isHittable, "Change is not on the screen")
             XCTAssertGreaterThan(button.frame.minY, app.buttons["home-system-edit"].frame.minY, "the row is above CPU")
             let storage = app.buttons["home-storage-resize"]

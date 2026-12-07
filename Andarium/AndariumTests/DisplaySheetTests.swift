@@ -18,7 +18,7 @@ import UIKit
 @Suite(.serialized)
 struct DisplaySheetTests {
     private static let title = "Display"
-    private static let change = "Change display"
+    private static let change = "Change display settings"
     private static let footer = "Takes effect at the next start."
     private nonisolated static let phone = CGSize(width: 402, height: 778)
 
@@ -195,6 +195,37 @@ struct DisplaySheetTests {
         elements.filter { $0.label.contains(" dpi") }
     }
 
+    /// What Voice Control answers to for an element.
+    private static func inputLabels(_ element: Element) -> [String] {
+        element.node.accessibilityUserInputLabels ?? element.node.accessibilityAttributedUserInputLabels?.map(\.string) ?? []
+    }
+
+    /// The darkest grey, 0 black to 255 white, of the words drawn in a part of a screen area's row, `part` of its
+    /// height from the top: the words stand between the picture and the tick.
+    private static func darkest(_ element: Element, in view: UIView, _ part: ClosedRange<Double>) throws -> Int {
+        let screen = try #require(view.window?.screen)
+        let row = view.convert(element.node.accessibilityFrame, from: screen.coordinateSpace)
+        let words = CGRect(
+            x: row.minX + 76, y: row.minY + row.height * part.lowerBound,
+            width: row.width - 124, height: row.height * (part.upperBound - part.lowerBound))
+        let image = UIGraphicsImageRenderer(bounds: words).image { _ in
+            _ = view.drawHierarchy(in: view.bounds, afterScreenUpdates: true)
+        }
+        let drawn = try #require(image.cgImage)
+        var greys = [UInt8](repeating: 0, count: drawn.width * drawn.height)
+        let read = greys.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(
+                data: buffer.baseAddress, width: drawn.width, height: drawn.height, bitsPerComponent: 8,
+                bytesPerRow: drawn.width, space: CGColorSpaceCreateDeviceGray(),
+                bitmapInfo: CGImageAlphaInfo.none.rawValue)
+            else { return false }
+            context.draw(drawn, in: CGRect(x: 0, y: 0, width: drawn.width, height: drawn.height))
+            return true
+        }
+        try #require(read)
+        return Int(try #require(greys.min()))
+    }
+
     private func eventually(_ condition: () -> Bool) async -> Bool {
         let deadline = ContinuousClock.now + .seconds(10)
         while !condition(), ContinuousClock.now < deadline {
@@ -211,9 +242,9 @@ struct DisplaySheetTests {
 
     @Test func theRowsLineIsThePixelsAndTheScreenArea() throws {
         let layout = try #require(GuestDisplayLayout(scale: .factor(2), points: CGSize(width: 402, height: 874), nativeScale: 3))
-        #expect(DisplayWords.summary(layout: layout, area: .whole) == "804\u{00A0}\u{00D7}\u{00A0}1748\u{00A0}\u{00B7} Whole screen")
+        #expect(DisplayWords.summary(layout: layout, area: .whole) == "804\u{00A0}\u{00D7}\u{00A0}1748\u{00A0}\u{00B7} Whole\u{00A0}screen")
         #expect(DisplayWords.summary(layout: layout, area: nil) == "804\u{00A0}\u{00D7}\u{00A0}1748")
-        #expect(DisplayWords.summary(layout: nil, area: .bottom) == "Extend to bottom")
+        #expect(DisplayWords.summary(layout: nil, area: .bottom) == "Extend\u{00A0}to\u{00A0}bottom")
         #expect(DisplayWords.summary(layout: nil, area: nil) == "\u{00A0}", "a blank holds the line's height")
         #expect(DisplayWords.spokenSummary(layout: layout, area: .safeArea) == "Display, 804 by 1748, Safe area")
     }
@@ -330,6 +361,24 @@ struct DisplaySheetTests {
         }
     }
 
+    /// Voice Control answers to what is drawn: Change by its title as well as by its name, and a screen area's row
+    /// by the area's name, whether or not it can be picked.
+    @Test func voiceControlFindsChangeAndTheAreaRowsByWhatIsDrawn() async throws {
+        let model = model(screen: ScreenFixtures.island(), displayEdges: 0)
+        let home = try await HomeHost(model)
+        let row = try await home.home()
+        let change = try #require(row.first { $0.label == Self.change }, "\(row.map(\.label))")
+        #expect(Self.inputLabels(change) == ["Change", Self.change])
+        home.end()
+        let sheet = try await SheetHost(model)
+        defer { sheet.end() }
+        let elements = try await sheet.settled()
+        for name in ["Safe area", "Extend to bottom", "Whole screen"] {
+            let area = try #require(Self.choice(elements, name), "\(elements.map(\.label))")
+            #expect(Self.inputLabels(area) == [name], "\(name)")
+        }
+    }
+
     /// The row stands between CPU and memory and Storage, and needs a machine.
     @Test(arguments: [FoldSessionHostingTests.Pose.cover, .uprightFlat])
     func theRowStandsBeforeStorageAndNeedsAMachine(_ pose: FoldSessionHostingTests.Pose) async throws {
@@ -429,6 +478,26 @@ struct DisplaySheetTests {
                 #expect(whole.traits.contains(.notEnabled))
             }
         }
+    }
+
+    /// The line saying why a screen area cannot be picked is drawn as dark as the other rows' lines, and the
+    /// row's name stays dimmed.
+    @Test func theReasonAnAreaCannotBePickedIsNotDimmed() async throws {
+        let sheet = try await SheetHost(model(screen: ScreenFixtures.island(), displayEdges: 0))
+        defer { sheet.end() }
+        _ = try await sheet.settled()
+        let presented = try #require(sheet.home.presented)
+        presented.overrideUserInterfaceStyle = .light
+        let elements = try await sheet.settled()
+        let safe = try #require(Self.choice(elements, "Safe area"), "\(elements.map(\.label))")
+        let whole = try #require(Self.choice(elements, "Whole screen"), "\(elements.map(\.label))")
+        try #require(whole.traits.contains(.notEnabled))
+        let name = try Self.darkest(safe, in: presented.view, 0...0.45)
+        let dimmedName = try Self.darkest(whole, in: presented.view, 0...0.45)
+        let line = try Self.darkest(safe, in: presented.view, 0.55...1)
+        let reason = try Self.darkest(whole, in: presented.view, 0.55...1)
+        #expect(abs(reason - line) <= 24, "the reason is \(reason), another row's line \(line)")
+        #expect(dimmedName - name >= 100, "the name is \(dimmedName), another row's \(name)")
     }
 
     /// A display without a housing lists two, with lines that name no camera, whatever the release.
@@ -574,6 +643,38 @@ struct DisplaySheetTests {
         #expect(await eventually { model.sheet == nil })
         #expect(model.screenArea == .safeArea)
         #expect(model.chosenScale == .factor(1))
+
+        // Opened again, the sheet shows what is stored and not what was picked and left.
+        #expect(await eventually { sheet.home.presented == nil })
+        model.sheet = .display
+        elements = try await sheet.settled()
+        let area = try #require(Self.choice(elements, "Safe area"), "\(elements.map(\.label))")
+        #expect(area.traits.contains(.selected))
+        let ticked = Self.resolutions(elements).filter { $0.traits.contains(.selected) }.map(\.label)
+        #expect(ticked.count == 1 && ticked.first?.hasPrefix("402 by 778, 160 dpi") == true, "\(ticked)")
+    }
+
+    /// A swipe down is refused while there is a pick to lose, of the resolution or of the screen area, and taken
+    /// again once the tick is back where it was.
+    @Test func aSwipeDownDropsNoPick() async throws {
+        let model = model(screen: ScreenFixtures.island(), displayEdges: 1)
+        model.displayPointsDidChange(try #require(model.statedGuestSize))
+        let sheet = try await SheetHost(model)
+        defer { sheet.end() }
+        let elements = try await sheet.settled()
+        let presented = try #require(sheet.home.presented)
+        #expect(!presented.isModalInPresentation, "nothing is picked")
+        let rows = Self.resolutions(elements)
+        let ticked = try #require(rows.first { $0.traits.contains(.selected) })
+        let other = try #require(rows.first { !$0.traits.contains(.selected) })
+        try await sheet.tap(other.label)
+        #expect(await eventually { presented.isModalInPresentation }, "a swipe would drop the resolution")
+        try await sheet.tap(ticked.label)
+        #expect(await eventually { !presented.isModalInPresentation }, "the resolution is back")
+        try await sheet.tap("Safe area, ")
+        #expect(await eventually { presented.isModalInPresentation }, "a swipe would drop the screen area")
+        try await sheet.tap("Whole screen, ")
+        #expect(await eventually { !presented.isModalInPresentation }, "the screen area is back")
     }
 
     /// Save keeps what was changed and nothing else: an area alone leaves the resolution to its default, which a

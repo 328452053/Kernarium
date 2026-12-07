@@ -567,7 +567,7 @@ struct WhatsNewTests {
     private nonisolated final class Heard: @unchecked Sendable { var count = 0 }
 
     /// The scene reads the screen at its first layout, after the launch has decided the ribbon. Until then
-    /// the notes leave Screen area out, as Home leaves its row out; the launch's offer and record do not wait
+    /// the notes leave Screen area out, as Home's Display does; the launch's offer and record do not wait
     /// for the reading, and a draw that reads the notes hears the reading come, with no relaunch.
     @Test func theEntryAboutScreenAreaComesInWhenTheSceneReadsTheScreen() {
         withDefaults { defaults in

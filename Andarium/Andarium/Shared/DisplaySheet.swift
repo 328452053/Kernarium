@@ -9,14 +9,16 @@ import UIKit
 enum DisplayWords {
     static let title = String(localized: "Display")
     static let change = String(localized: "Change")
-    static let changeAccessibility = String(localized: "Change display")
+    static let changeAccessibility = String(localized: "Change display settings")
     static let footer = String(localized: "Takes effect at the next start.")
 
     /// The row's line under its title: "804 × 1748 · Whole screen", the screen
     /// area only where the device offers the choice. Neither known: a blank
-    /// that holds the line's height.
+    /// that holds the line's height. A narrow line breaks after the dot, never
+    /// inside the area's name.
     static func summary(layout: GuestDisplayLayout?, area: ScreenArea?) -> String {
-        let parts = [layout.map { ResolutionWords.pixels($0) }, area.map { ScreenAreaWords.name(of: $0) }].compactMap { $0 }
+        let name = area.map { ScreenAreaWords.name(of: $0).replacingOccurrences(of: " ", with: "\u{00A0}") }
+        let parts = [layout.map { ResolutionWords.pixels($0) }, name].compactMap { $0 }
         return parts.isEmpty ? "\u{00A0}" : ResolutionWords.joined(parts)
     }
 
@@ -47,6 +49,7 @@ struct DisplayRow: View {
             button: SystemRowButton(
                 title: DisplayWords.change, identifier: "home-display-change",
                 accessibilityName: DisplayWords.changeAccessibility,
+                inputLabels: [DisplayWords.change, DisplayWords.changeAccessibility],
                 isEnabled: model.resolutionChoices.hasChoice || model.offersScreenArea,
                 action: { model.sheet = .display }
             )
@@ -170,6 +173,8 @@ struct DisplaySheet: View {
         // when its detents change too.
         .presentationDetents(page ? [.large] : isPad ? [.height(height)] : [.medium, .large], selection: $detent)
         .presentationSizing(DisplaySheetSizing(page: page, height: height))
+        // A stray swipe down loses nothing: Cancel is what drops the picks.
+        .interactiveDismissDisabled(areaChanged || resolutionChanged)
         // VoiceOver runs as the sheet opens or turns on with it up. A phone's sheet stays at the full height when
         // VoiceOver turns off again, until it is dragged down.
         .onChange(of: voiceOver, initial: true) { _, on in
@@ -226,21 +231,26 @@ struct DisplaySheet: View {
             } label: {
                 areaRow(choice, on: display, available: available, selected: choice == shown)
             }
-            .buttonStyle(.plain)
+            .modifier(AreaRowButtonStyle(available: available))
             .disabled(!available)
             .accessibilityLabel(
                 "\(ScreenAreaWords.name(of: choice)), "
                     + (available ? ScreenAreaWords.line(of: choice, on: display) : ScreenAreaWords.unavailable))
+            // Voice Control matches what is drawn: "Tap Safe area" finds the row.
+            .accessibilityInputLabels([ScreenAreaWords.name(of: choice)])
             .accessibilityAddTraits(choice == shown ? .isSelected : [])
             .accessibilityIdentifier("screen-area-choice-\(choice.rawValue)")
         }
     }
 
     private func areaRow(_ choice: ScreenArea, on display: ScreenAreaDisplay, available: Bool, selected: Bool) -> some View {
-        HStack(spacing: 16) {
+        // A row that cannot be picked has its picture and name dimmed, and not the line that says why.
+        let dimmed = available ? 1.0 : 0.25
+        return HStack(spacing: 16) {
             ScreenAreaDiagram(device: ScreenAreaDiagram.Device(model: model), area: choice)
+                .opacity(dimmed)
             VStack(alignment: .leading, spacing: 2) {
-                Text(ScreenAreaWords.name(of: choice)).foregroundStyle(.primary)
+                Text(ScreenAreaWords.name(of: choice)).foregroundStyle(.primary).opacity(dimmed)
                 Text(available ? ScreenAreaWords.line(of: choice, on: display) : ScreenAreaWords.unavailable)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -256,7 +266,6 @@ struct DisplaySheet: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
         .contentShape(.rect)
-        .opacity(available ? 1 : 0.5)
     }
 
     // MARK: The resolution
@@ -304,6 +313,25 @@ struct DisplaySheet: View {
         .padding(.vertical, 8)
         .frame(minHeight: 60)
         .contentShape(.rect)
+    }
+}
+
+/// The plain style for a screen area that can be picked. The plain style dims
+/// the whole of a disabled button, so a row that cannot be picked has a style
+/// that draws it as it is, and dims its own parts.
+private struct AreaRowButtonStyle: ViewModifier {
+    let available: Bool
+
+    func body(content: Content) -> some View {
+        if available {
+            content.buttonStyle(.plain)
+        } else {
+            content.buttonStyle(AsDrawn())
+        }
+    }
+
+    private struct AsDrawn: ButtonStyle {
+        func makeBody(configuration: Configuration) -> some View { configuration.label }
     }
 }
 

@@ -36,7 +36,7 @@ enum ResolutionWords {
     }
 
     /// Words joined by a no-break space and a middle dot, so a line breaks
-    /// before the dot and not after it.
+    /// after the dot and not before it.
     static func joined(_ parts: [String]) -> String {
         parts.joined(separator: "\u{00A0}\u{00B7} ")
     }
