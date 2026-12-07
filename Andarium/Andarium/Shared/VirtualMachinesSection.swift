@@ -35,9 +35,11 @@ struct VirtualMachinesSection: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(switcher.inUseName)
                     .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("home-virtual-machine-name")
                 Text(VirtualMachineWords.inUse)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("home-virtual-machine-state")
                 if switcher.isChangePending {
                     Text(VirtualMachineWords.nextStart(switcher.nextName))
                         .font(.footnote)
@@ -55,6 +57,9 @@ struct VirtualMachinesSection: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
         .frame(minHeight: 54)
+        // The panel the row sits in, which a test measures the lines against.
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("home-virtual-machines-card")
     }
 
     private func menu(_ switcher: VirtualMachineSwitcher) -> some View {
@@ -94,6 +99,8 @@ struct VirtualMachinesSection: View {
         .buttonStyle(.bordered)
         .disabled(model.busy != nil || switcher.isDeleting || !switcher.isReadable)
         .accessibilityLabel(String(localized: "Choose virtual machine"))
+        // Voice Control matches what is drawn: "Tap Switch" finds it, as its name does.
+        .accessibilityInputLabels([String(localized: "Switch"), String(localized: "Choose virtual machine")])
         .accessibilityIdentifier("home-virtual-machines")
     }
 }
@@ -152,7 +159,7 @@ struct VirtualMachineAlerts: ViewModifier {
             ) {
                 Button("OK", role: .cancel) {}
             } message: {
-                Text(switcher?.failure?.message ?? "")
+                if let message = switcher?.failure?.message, !message.isEmpty { Text(message) }
             }
     }
 }

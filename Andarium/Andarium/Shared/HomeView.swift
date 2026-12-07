@@ -543,10 +543,12 @@ struct WelcomeView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        // While the device is bent a half can be shorter than the column: it
-        // scrolls only then.
+        // The column keeps its place while it fits. It scrolls where it does not:
+        // while the device is bent a half can be shorter than it, and on the smallest
+        // iPhone the Virtual machines section with a long name and a choice pending
+        // is taller than what is left under the heading.
         column
-            .scrollsWhenTall()
+            .scrollsWhenTall(always: true)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .onCardHalf(.welcome)
     }

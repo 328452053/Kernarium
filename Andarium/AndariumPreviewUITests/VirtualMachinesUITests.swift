@@ -230,4 +230,109 @@ final class VirtualMachinesUITests: XCTestCase {
         }
         XCTAssertLessThan(row(app).frame.maxY, start.frame.minY, "the row runs under Start")
     }
+
+    // MARK: The first-launch screen
+
+    /// Two names of the greatest length, so that the row has all its lines: the name in use over
+    /// two lines, "In use", and "Next start: ..." over two more.
+    private static let longName = "Weekend games and tests!"
+    private static let otherLongName = "Another long name here!"
+
+    private static let languages: [[String]] = [
+        ["en", "en_US"], ["zh-Hans", "zh_CN"], ["zh-Hant", "zh_TW"], ["ja", "ja_JP"], ["es", "es_ES"],
+    ]
+
+    @MainActor
+    private func launchWelcome(
+        language: [String] = ["en", "en_US"], machines: String? = nil, inUse: String? = nil, next: String? = nil
+    ) -> XCUIApplication {
+        let app = XCUIApplication()
+        var arguments = ["-AppleLanguages", "(\(language[0]))", "-AppleLocale", language[1], "-screen", "welcome"]
+        if let machines { arguments += ["-machines", machines] }
+        if let inUse { arguments += ["-machineInUse", inUse] }
+        if let next { arguments += ["-machineNext", next] }
+        app.launchArguments = arguments
+        app.launch()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 20), "the welcome screen did not open")
+        return app
+    }
+
+    private func overlap(_ a: CGRect, _ b: CGRect) -> Bool {
+        let both = a.intersection(b)
+        return !both.isNull && both.width > 1 && both.height > 1
+    }
+
+    private func element(_ app: XCUIApplication, _ identifier: String) -> XCUIElement {
+        app.descendants(matching: .any)[identifier].firstMatch
+    }
+
+    /// The first-launch screen is the way back from a virtual machine with no guest, and shows the
+    /// Virtual machines section under Set Up. With a long name in use and another chosen the row has
+    /// five lines; on the smallest iPhone (the gate runs this on the iPhone SE, 3rd generation) the
+    /// column used to shrink the card under its lines, which then drew over the heading and the notes
+    /// around it. Every line stays in the card, nothing of the card overlaps the text around it, and no
+    /// two texts of the screen overlap, in each language.
+    @MainActor
+    func testTheWelcomeScreensRowKeepsItsLinesInItsCardWithALongNameAndAChoicePending() {
+        let inside = [
+            "home-virtual-machine-name", "home-virtual-machine-state", "home-virtual-machine-next", "home-virtual-machines",
+        ]
+        for language in Self.languages {
+            let app = launchWelcome(
+                language: language, machines: "\(Self.longName),\(Self.otherLongName),Work",
+                inUse: Self.longName, next: Self.otherLongName)
+            let card = element(app, "home-virtual-machines-card")
+            XCTAssertTrue(card.waitForExistence(timeout: 20), "\(language[0]): no card")
+            let lines = inside.map { (id: $0, element: element(app, $0)) }
+            for line in lines {
+                XCTAssertTrue(line.element.exists, "\(language[0]): \(line.id) is not on the screen")
+                XCTAssertGreaterThan(line.element.frame.height, 8, "\(language[0]): \(line.id) has no height")
+                XCTAssertTrue(
+                    card.frame.insetBy(dx: -1, dy: -1).contains(line.element.frame),
+                    "\(language[0]): \(line.id) \(line.element.frame) is outside its card \(card.frame)")
+            }
+            // What is around the card: the heading, the notes, Set Up and the rest of the screen (not
+            // what the card holds, such as the word on its Switch button).
+            let own = Set(inside)
+            let others = app.staticTexts.allElementsBoundByIndex + app.buttons.allElementsBoundByIndex
+            let around = others.filter {
+                $0.frame.width > 1 && $0.frame.height > 1 && !own.contains($0.identifier)
+                    && !card.frame.insetBy(dx: -1, dy: -1).contains($0.frame)
+            }
+            XCTAssertGreaterThan(around.count, 3, "\(language[0]): the screen is missing its texts")
+            for other in around {
+                XCTAssertFalse(
+                    overlap(card.frame, other.frame),
+                    "\(language[0]): the card \(card.frame) overlaps \(other.label) \(other.frame)")
+            }
+            let texts = app.staticTexts.allElementsBoundByIndex.filter { $0.frame.width > 1 && $0.frame.height > 1 }
+            for (index, first) in texts.enumerated() {
+                for second in texts[(index + 1)...] {
+                    XCTAssertFalse(
+                        overlap(first.frame, second.frame),
+                        "\(language[0]): \(first.label) \(first.frame) overlaps \(second.label) \(second.frame)")
+                }
+            }
+            app.terminate()
+        }
+    }
+
+    /// Without the section (a harness's launch, and main's own welcome screen) the column fits and keeps
+    /// its place: everything on the screen, in order, and nothing to scroll.
+    @MainActor
+    func testTheWelcomeScreenWithoutTheSectionFitsAndKeepsItsPlace() {
+        let app = launchWelcome()
+        let setUp = app.buttons["Set up virtual machine"]
+        XCTAssertTrue(setUp.waitForExistence(timeout: 20))
+        XCTAssertFalse(element(app, "home-virtual-machines-card").exists)
+        let window = app.windows.firstMatch.frame
+        let title = app.staticTexts["No virtual machine yet"]
+        let free = app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'free on this'")).firstMatch
+        for item in [title, setUp, free] {
+            XCTAssertTrue(item.isHittable, "\(item.label) is not in view")
+            XCTAssertTrue(window.contains(item.frame), "\(item.label) \(item.frame) is outside \(window)")
+        }
+        XCTAssertLessThan(title.frame.maxY, setUp.frame.minY)
+        XCTAssertLessThan(setUp.frame.maxY, free.frame.minY)
+    }
 }
