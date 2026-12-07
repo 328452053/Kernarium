@@ -216,12 +216,65 @@ class SpeechRunnerTest(unittest.TestCase):
         ]
         self.assertEqual(runner.policy_denials("\n".join(audit), "u:r:untrusted_app_36:s0:c42,c56"), audit)
 
+    def test_policy_rejects_denial_during_shutdown(self):
+        marker = "12-07 08:09:33.915  101  101 I TtsProof: first-rows-end-62\n"
+        # Build 58's denial arrived after the row marker, with fixture identities.
+        denial = (
+            "12-07 08:09:34.170  102  102 I auditd  : avc:  denied  { find } for pid=103 "
+            "uid=10014 name=app_function scontext=u:r:kernarium_speech:s0:c14,c256,c512,c768 "
+            "tcontext=u:object_r:app_function_service:s0 tclass=service_manager permissive=0\n"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            private = Path(directory)
+            options = types.SimpleNamespace(release=private, emulator=private, adb_port=1, memory="4G",
+                                            boot_timeout=1)
+            emulator, capture = Mock(), Mock()
+            emulator.pid = 104
+            emulator.poll.return_value = capture.poll.return_value = None
+
+            def stop(process):
+                self.assertIs(process, emulator)
+                self.assertIsNone(capture.poll())
+                emulator.poll.return_value = 0
+
+            def drain(*, timeout):
+                self.assertGreater(timeout, 0)
+                self.assertEqual(emulator.poll(), 0)
+                with (private / "first-logcat.log").open("a") as stream:
+                    stream.write(denial)
+                capture.poll.return_value = 0
+
+            capture.wait.side_effect = drain
+            with (
+                patch.object(runner.subprocess, "Popen", side_effect=(emulator, capture)),
+                patch.object(runner.boot_android, "parse_arguments", return_value=options),
+                patch.object(runner.boot_android, "resolve_executable"),
+                patch.object(runner.boot_android, "release_path"),
+                patch.object(runner.boot_android, "emulator_command"),
+                patch.object(runner.boot_android, "wait_for_adb"),
+                patch.object(runner.boot_android, "wait_for_boot_completed", return_value=True),
+                patch.object(runner.boot_android, "provision_guest"),
+                patch.object(runner.boot_android, "stop_guest", side_effect=stop),
+                patch.object(runner.boot_android, "disconnect_adb"),
+                patch.object(runner.guest_tools, "check_color_crashes"),
+            ):
+                with runner.boot(options, Path("adb"), private, "first") as (_, log):
+                    log.path.write_text(marker)
+                    with self.assertRaisesRegex(runner.Failure, "still running"):
+                        runner.check_logs(log, "")
+                capture.terminate.assert_not_called()
+                with self.assertRaisesRegex(runner.Failure, "SELinux denied.*app_function"):
+                    runner.check_logs(log, "")
+
 
 def mutants() -> None:
     global runner
     canonical = runner
     source = Path(canonical.__file__).read_text()
     cases = (
+        ("end audit at the row marker", 'log.path.read_text(errors="replace"), espeak_context',
+         'log.path.read_text(errors="replace").split("first-rows-end", 1)[0], espeak_context',
+         "test_policy_rejects_denial_during_shutdown"),
         ("accept permissive test root",
          'shell(guest, "getenforce").strip() == "Enforcing", "test root must preserve SELinux enforcing"',
          'True, "test root must preserve SELinux enforcing"',

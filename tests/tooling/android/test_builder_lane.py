@@ -3194,7 +3194,8 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                                 "audio_service", "audioserver_service"):
                     if speech_policy_variant != f"no-{service}":
                         speech_policy += f"(allow kernarium_speech {service} (service_manager (find)))\n"
-                for service in ("gpu_service", "netstats_service", "content_capture_service", "mediametrics_service"):
+                for service in ("gpu_service", "netstats_service", "content_capture_service",
+                                "mediametrics_service", "app_function_service"):
                     if speech_policy_variant != f"no-{service}":
                         speech_policy += f"(dontaudit kernarium_speech {service} (service_manager (find)))\n"
                 # Platform, vendor and system_ext policy as the builder emits them: the
@@ -8161,7 +8162,8 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             ("speech-extra-service", {"speech_policy_variant": "extra-service"}, "unreviewed service_manager find"),
             *((f"speech-no-{service}", {"speech_policy_variant": f"no-{service}"},
                f"does not silence kernarium_speech {service} service_manager find")
-              for service in ("gpu_service", "netstats_service", "content_capture_service", "mediametrics_service")),
+              for service in ("gpu_service", "netstats_service", "content_capture_service",
+                              "mediametrics_service", "app_function_service")),
             ("speech-optional-service-allowed", {"speech_policy_variant": "optional-service-allowed"},
              "optional service_manager find"),
             ("speech-extra-dontaudit", {"speech_policy_variant": "extra-dontaudit"},

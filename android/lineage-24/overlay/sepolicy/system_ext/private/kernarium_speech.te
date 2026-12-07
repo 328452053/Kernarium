@@ -21,5 +21,7 @@ dontaudit kernarium_speech netstats_service:service_manager find;
 dontaudit kernarium_speech content_capture_service:service_manager find;
 # AudioTrack reports optional playback telemetry to MediaMetrics.
 dontaudit kernarium_speech mediametrics_service:service_manager find;
+# LoadedApk.removeContextRegistrations probes AppFunctionManager during service cleanup.
+dontaudit kernarium_speech app_function_service:service_manager find;
 
 neverallow kernarium_speech self:{ tcp_socket udp_socket vsock_socket } *;

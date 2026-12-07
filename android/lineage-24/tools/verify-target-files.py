@@ -6803,7 +6803,8 @@ def check_speech_policy(policies: tuple[bytes, ...], seapp_files: list[tuple[str
     exact = CilSets(policies, exact=True)
     required_services = {"activity_service", "package_service", "texttospeech_service",
                          "audio_service", "audioserver_service"}
-    optional_services = {"gpu_service", "netstats_service", "content_capture_service", "mediametrics_service"}
+    optional_services = {"gpu_service", "netstats_service", "content_capture_service",
+                         "mediametrics_service", "app_function_service"}
     found_services = set()
     silenced_services = set()
     for index, policy in enumerate(policies):

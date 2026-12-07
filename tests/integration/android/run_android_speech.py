@@ -151,20 +151,26 @@ class GuestLog:
         self.sequence = 0
 
     @contextmanager
-    def capture(self):
+    def capture(self, *, drain: bool):
         with self.path.open("wb") as stream:
             self.process = subprocess.Popen([self.guest.adb, "-s", self.guest.serial,
                 "logcat", "-b", "all", "-v", "threadtime"], stdin=subprocess.DEVNULL, stdout=stream, stderr=stream)
         try:
             yield self
         finally:
-            if self.process.poll() is None:
+            primary_failed = sys.exc_info()[0] is not None
+            if not drain and self.process.poll() is None:
                 self.process.terminate()
-                try:
-                    self.process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    self.process.kill()
-                    self.process.wait(timeout=5)
+            try:
+                self.process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait(timeout=5)
+                if drain and not primary_failed:
+                    raise Failure("continuous guest log collection did not reach EOF after shutdown")
+
+    def require_live(self) -> None:
+        require(self.process.poll() is None, "continuous guest log collection ended")
 
     def mark(self, name: str) -> int:
         self.sequence += 1
@@ -173,7 +179,7 @@ class GuestLog:
         shell(self.guest, f"log -t TtsProof {message}")
 
         def position() -> int | None:
-            require(self.process.poll() is None, "continuous guest log collection ended")
+            self.require_live()
             with self.path.open("rb") as stream:
                 stream.seek(offset)
                 for line in iter(stream.readline, b""):
@@ -184,7 +190,7 @@ class GuestLog:
         return until(f"guest log marker {name}", 8, position)
 
     def since(self, start: int, end: int | None = None) -> str:
-        require(self.process.poll() is None, "continuous guest log collection ended")
+        self.require_live()
         with self.path.open("rb") as stream:
             stream.seek(start)
             return stream.read(-1 if end is None else end - start).decode(errors="replace")
@@ -499,9 +505,9 @@ def policy_denials(log: str, espeak_context: str) -> list[str]:
     ]
 
 
-def check_logs(guest: Guest, log: str, espeak_context: str) -> None:
-    guest_tools.check_color_crashes(guest, primary_failed=False)
-    denials = policy_denials(log, espeak_context)
+def check_logs(log: GuestLog, espeak_context: str) -> None:
+    require(log.process.poll() is not None, "continuous guest log collection is still running")
+    denials = policy_denials(log.path.read_text(errors="replace"), espeak_context)
     require(not denials, f"SELinux denied speech operation: {denials[0] if denials else ''}")
 
 
@@ -608,15 +614,23 @@ def boot(options: argparse.Namespace, adb: Path, private: Path, attempt: str, *,
         boot_android.wait_for_adb(adb, serial, process, options.boot_timeout)
         guest = Guest(str(adb), serial, process, log, private / "unused-video.log",
                       guest_tools.Console(private / f"uml-kern{process.pid}", private))
-        with GuestLog(guest, private / f"{attempt}-logcat.log").capture() as guest_log:
-            if not boot_android.wait_for_boot_completed(adb, serial, process, options.boot_timeout):
-                raise Failure("guest did not complete boot")
-            if not locked and not root:
-                boot_android.provision_guest(adb, serial)
-            yield guest, guest_log
+        with GuestLog(guest, private / f"{attempt}-logcat.log").capture(drain=not root) as guest_log:
+            try:
+                if not boot_android.wait_for_boot_completed(adb, serial, process, options.boot_timeout):
+                    raise Failure("guest did not complete boot")
+                if not locked and not root:
+                    boot_android.provision_guest(adb, serial)
+                yield guest, guest_log
+                if not root:
+                    guest_log.require_live()
+            finally:
+                # Keep ADB and logcat attached while the emulator shuts down.
+                boot_android.stop_guest(process)
+        guest_tools.check_color_crashes(guest, primary_failed=False)
     finally:
         boot_android.disconnect_adb(adb, serial)
-        boot_android.stop_guest(process)
+        if process.poll() is None:
+            boot_android.stop_guest(process)
 
 
 def install_probe(guest: Guest, apk: Path) -> None:
@@ -675,14 +689,12 @@ def main() -> int:
         check_absent_package(options, adb)
         with tempfile.TemporaryDirectory(prefix="android-speech-", dir=options.work_dir) as directory:
             private = Path(directory)
-            with boot(options, adb, private, "first") as (guest, log):
+            with boot(options, adb, private, "first") as (guest, first_log):
                 install_probe(guest, options.probe_apk)
                 probe = Probe(guest, private / "instrumentation.log")
                 try:
                     require(probe.await_reply(0, 18)["verdict"] == "READY", "probe did not become ready")
-                    first = log.mark("first-rows-begin")
-                    espeak = rows(guest, probe, log)
-                    check_logs(guest, log.since(first, log.mark("first-rows-end")), espeak)
+                    first_espeak = rows(guest, probe, first_log)
                 finally:
                     probe.close()
                     guest_tools.check_color_crashes(guest, primary_failed=sys.exc_info()[0] is not None)
@@ -690,21 +702,23 @@ def main() -> int:
                 # This credential exists only on the disposable test disk. The second boot never enters it.
                 require("set" in shell(guest, "locksettings set-pin 4368"), "could not arm Direct Boot test")
                 shell(guest, "sync")
-            with boot(options, adb, private, "locked", locked=True) as (guest, log):
+            with boot(options, adb, private, "locked", locked=True) as (guest, locked_log):
                 try:
                     require(user_locked(guest),
                             "user was already unlocked at start of TalkBack Direct Boot row")
-                    pids = speech_from_talkback(guest, log, locked=True)
+                    pids = speech_from_talkback(guest, locked_log, locked=True)
                     require(user_locked(guest),
                             "user unlocked during the TalkBack Direct Boot row")
                     require(process_context(guest, ENGINE).split(":")[2] == "kernarium_speech", "wrong Direct Boot domain")
-                    end = log.mark("locked-row-end")
-                    check_talkback_switches(log, 0, end, pids)
+                    end = locked_log.mark("locked-row-end")
+                    check_talkback_switches(locked_log, 0, end, pids)
                     print("PASS 5 TalkBack spoke before first unlock", flush=True)
-                    check_logs(guest, log.since(0, end), process_context(guest, ESPEAK))
-                    print("PASS 9 no SELinux denials in either speech boot", flush=True)
+                    locked_espeak = process_context(guest, ESPEAK)
                 finally:
                     guest_tools.check_color_crashes(guest, primary_failed=sys.exc_info()[0] is not None)
+            check_logs(first_log, first_espeak)
+            check_logs(locked_log, locked_espeak)
+            print("PASS 9 no SELinux denials in either complete unrooted capture", flush=True)
     except (Failure, root_tools.Failure, boot_android.LauncherError,
             subprocess.SubprocessError, OSError, ValueError, ET.ParseError) as exc:
         print(f"FAIL Android speech proof: {exc}", file=sys.stderr)
