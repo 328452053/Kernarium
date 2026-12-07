@@ -125,10 +125,10 @@ struct AppEntry {
     /// An address the application would open elsewhere ("-recordOpenedAddress YES") is shown in an alert
     /// that names it instead, so a test reads where a button goes without the network.
     var recordOpenedAddress = false
-    /// The virtual machines Home's Virtual machines section shows
-    /// ("-machines Work,Games"), the one in use ("-machineInUse Work") and the
-    /// one chosen for the next start ("-machineNext Games"; "Default" names the
-    /// ordinary one); absent, the section is not drawn, as in a harness's launch.
+    /// The virtual machines Home shows ("-machines Work,Games"), the one in
+    /// use ("-machineInUse Work") and the one chosen for the next start
+    /// ("-machineNext Games"; "Default" names the ordinary one); absent, nothing
+    /// of them is drawn, as in a harness's launch.
     var machines: String?
     var machineInUse: String?
     var machineNext: String?
