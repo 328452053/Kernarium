@@ -331,7 +331,7 @@ executor's TLB and `StaticGuestMemory::fetch`.
   and remote writes invalidate it. Cross-library branches resolve via a
   per-executor cross table and verify target pages. Verified immutable physical
   pages may share verdicts across address spaces keyed by frame identity and
-  epoch (`UML_AOT_SHARED_VERDICTS=OFF` disables).
+  epoch.
 - **Execution boundary:** Enters only in canonical engine-equivalent state (no
   single-step, `PSTATE.SM=0`, no FP traps or AFP controls, no open exclusive
   monitor, TBI on, 16-byte SP); uninlined instructions and faults exit cleanly

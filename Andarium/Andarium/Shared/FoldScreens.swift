@@ -25,17 +25,18 @@ extension View {
     /// further: it covers the lower half only and the upper half stays in
     /// sight. Flat, upright or turned, a sheet is the system's, centred as on
     /// an iPad. `reachesBehind` lets touches reach what the sheet leaves
-    /// uncovered, as the session's Settings does over the guest. Apply it
-    /// outside the sheet's own presentation modifiers. It is handed the model
-    /// and does not read the environment: a sheet's presentation preferences
-    /// are read before the sheet inherits its presenter's environment, on a
-    /// Mac and in a harness that gives the presenter no model. A sheet decides
-    /// once, when it is presented, whether it takes the turned presentation,
-    /// and keeps that placement until it closes: moving the hinge or turning
-    /// the display with it open leaves its content, and what the person has
-    /// typed in it, in place.
-    func foldSheet(_ model: AppModel, reachesBehind: Bool = false) -> some View {
-        modifier(FoldSheetPresentation(model: model, reachesBehind: reachesBehind))
+    /// uncovered, as the session's Settings does over the guest. `fullHeight`
+    /// gives a turned sheet the whole height instead, and nothing behind it
+    /// takes a touch. Apply it outside the sheet's own presentation modifiers.
+    /// It is handed the model and does not read the environment: a sheet's
+    /// presentation preferences are read before the sheet inherits its
+    /// presenter's environment, on a Mac and in a harness that gives the
+    /// presenter no model. A sheet decides once, when it is presented, whether
+    /// it takes the turned presentation, and keeps that placement until it
+    /// closes: moving the hinge or turning the display with it open leaves its
+    /// content, and what the person has typed in it, in place.
+    func foldSheet(_ model: AppModel, reachesBehind: Bool = false, fullHeight: Bool = false) -> some View {
+        modifier(FoldSheetPresentation(model: model, reachesBehind: reachesBehind, fullHeight: fullHeight))
     }
 }
 
@@ -110,6 +111,7 @@ private struct ScrollsWhenTall: ViewModifier {
 private struct FoldSheetPresentation: ViewModifier {
     let model: AppModel
     let reachesBehind: Bool
+    let fullHeight: Bool
     /// Decided when the sheet is presented and never again: a branch on the
     /// live reading would move the content to another place in the view tree
     /// when the display turns, and SwiftUI would build it anew.
@@ -117,9 +119,10 @@ private struct FoldSheetPresentation: ViewModifier {
     /// The detent's height, kept up to date while the display is turned.
     @State private var height: CGFloat
 
-    init(model: AppModel, reachesBehind: Bool) {
+    init(model: AppModel, reachesBehind: Bool, fullHeight: Bool) {
         self.model = model
         self.reachesBehind = reachesBehind
+        self.fullHeight = fullHeight
         let height = model.fold.flatMap(FoldSheet.detentHeight)
         _turned = State(initialValue: height != nil)
         _height = State(initialValue: height ?? 0)
@@ -129,8 +132,8 @@ private struct FoldSheetPresentation: ViewModifier {
         if turned {
             content
                 .presentationSizing(.page)
-                .presentationDetents([.height(height)])
-                .presentationBackgroundInteraction(reachesBehind ? .enabled : .disabled)
+                .presentationDetents(fullHeight ? [.large] : [.height(height)])
+                .presentationBackgroundInteraction(reachesBehind && !fullHeight ? .enabled : .disabled)
                 .onChange(of: model.fold.flatMap(FoldSheet.detentHeight)) { _, next in
                     if let next, next != height { height = next }
                 }

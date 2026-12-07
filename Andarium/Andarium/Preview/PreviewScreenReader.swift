@@ -11,7 +11,7 @@ import Foundation
 /// nil there).
 @MainActor
 final class PreviewScreenReader: ScreenReaderStandIn {
-    enum Fault { case unreadable, refusesChange, slow, transfer, pending }
+    enum Fault { case unreadable, refusesChange, slow, transfer, pending, doesNotStart }
 
     /// The mock's other screen reader and a service that is not one: fixed
     /// examples, no real application's.
@@ -32,9 +32,11 @@ final class PreviewScreenReader: ScreenReaderStandIn {
         switch fault {
         case .slow: try await Task.sleep(for: .seconds(600))
         case .refusesChange: throw AdbFailure(.io(EIO), activity: .screenReader)
-        case .unreadable, .transfer, .pending, nil: break
+        case .unreadable, .transfer, .pending, .doesNotStart, nil: break
         }
-        let after = ScreenReader.state(afterTurningOn: on, services: services, state)
+        var after = ScreenReader.state(afterTurningOn: on, services: services, state)
+        // The mock's other reader is turned on and does not bind.
+        if fault == .doesNotStart, services.contains(Self.otherReader) { after.touchExploration = false }
         self.state = after
         return after
     }

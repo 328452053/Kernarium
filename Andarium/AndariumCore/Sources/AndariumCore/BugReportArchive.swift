@@ -167,9 +167,11 @@ public enum BugReportArchive {
 
 /// What Andarium adds to a bug report: the session records, the stalls and the
 /// network counts they hold in words and the system's exit and diagnostic
-/// reports MetricKit delivered, from `diagnostics`, with the application's
-/// container paths taken out; and what the guest's own counters say, when the
-/// caller read them.
+/// reports MetricKit delivered, with the application's container paths taken
+/// out; and what the guest's own counters say, when the caller read them. The
+/// session records are `diagnostics`' and so belong to one virtual machine;
+/// MetricKit's reports are the install's, kept in `metricKit` (by default
+/// `diagnostics`, where an install with one virtual machine keeps both).
 ///
 /// Every part is bounded: a session record to `SessionRecord.maximumBytes`, a
 /// report of the stalls to a few dozen events per session, a MetricKit report
@@ -197,7 +199,7 @@ public enum BugReportAttachments {
     /// (`PreviousSession.settleEarlierRun`), and one it could not is not carried.
     public static func entries(
         from diagnostics: URL, containers: [String], guest: [BugReportArchive.Entry] = [],
-        includingEarlierRun: Bool = false
+        includingEarlierRun: Bool = false, metricKit: URL? = nil
     ) -> [BugReportArchive.Entry] {
         var entries: [BugReportArchive.Entry] = []
         let files: [(String, String)] = [
@@ -244,7 +246,7 @@ public enum BugReportAttachments {
             entries.append(.init(name: cameraReport, data: Data(DiagnosticRedaction.redact(report, containers: containers).utf8)))
         }
         entries.append(contentsOf: guest)
-        let metrics = diagnostics.appendingPathComponent(metricKitDirectory)
+        let metrics = (metricKit ?? diagnostics).appendingPathComponent(metricKitDirectory)
         let reports = (try? FileManager.default.contentsOfDirectory(atPath: metrics.path)) ?? []
         for report in reports.sorted() where report.hasSuffix(".json") {
             // A longer report is cut, and so no longer JSON: the head is what
@@ -381,10 +383,11 @@ public enum BugReportAttachments {
     @discardableResult
     public static func attach(
         to file: URL, from diagnostics: URL, containers: [String], guest: [BugReportArchive.Entry] = [],
-        includingEarlierRun: Bool = false
+        includingEarlierRun: Bool = false, metricKit: URL? = nil
     ) -> Bool {
         let entries = entries(
-            from: diagnostics, containers: containers, guest: guest, includingEarlierRun: includingEarlierRun)
+            from: diagnostics, containers: containers, guest: guest, includingEarlierRun: includingEarlierRun,
+            metricKit: metricKit)
         do {
             try BugReportArchive.append(entries, to: file)
             return true
@@ -396,7 +399,7 @@ public enum BugReportAttachments {
 }
 
 /// The system's exit and diagnostic reports that MetricKit delivers, kept
-/// beside the session records, newest `limit` of them.
+/// in the install's folder, newest `limit` of them.
 public enum MetricKitReports {
     public static func keep(_ json: Data, named name: String, in diagnostics: URL, limit: Int = 30) {
         let directory = diagnostics.appendingPathComponent(BugReportAttachments.metricKitDirectory)
