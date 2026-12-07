@@ -27,7 +27,7 @@ Guest = guest_tools.Guest
 ENGINE = "android.kernarium.speech"
 ESPEAK = "com.reecedunn.espeak"
 SERVICE = f"{ENGINE}/.SpeechService"
-TALKBACK = "com.google.android.accessibility.talkback"
+TALKBACK = "com.android.talkback"
 TALKBACK_SERVICE = f"{TALKBACK}/com.google.android.marvin.talkback.TalkBackService"
 PROBE = "org.example.andarium.speechprobe"
 COUNTERS = frozenset({
@@ -429,6 +429,10 @@ def talkback(guest: Guest, enabled: bool) -> None:
           f"settings put secure accessibility_enabled {int(enabled)}")
 
 
+def user_locked(guest: Guest) -> bool:
+    return shell(guest, "am get-started-user-state 0").strip() == "RUNNING_LOCKED"
+
+
 def talkback_spoke(output: str, uid: int, pids: set[int]) -> bool:
     for match in re.finditer(r"\btts_speak_success\s*:\s*\[([^,]+),\s*(\d+),\s*(\d+),\s*(\d+),", output):
         engine, caller, pid, units = match.groups()
@@ -447,9 +451,9 @@ def talkback_failed_over(output: str, pids: set[int]) -> bool:
 def speech_from_talkback(guest: Guest, log: GuestLog, locked: bool) -> set[int]:
 
     def bound() -> bool | None:
-        output = shell(guest, "dumpsys -t 3 accessibility", timeout=5)
-        return True if any(TALKBACK in line and re.search(r"Service\[|Bound services", line, re.I)
-                           for line in output.splitlines()) else None
+        # The accessibility dump names bound services by their localized label.
+        output = shell(guest, f"dumpsys -t 3 activity -a services {TALKBACK_SERVICE}", timeout=5)
+        return True if re.search(r"\brequested=true received=true hasBound=true\b", output) else None
 
     until("bound TalkBack service", 18, bound)
     packages = shell(guest, f"pm list packages --user 0 -U {TALKBACK}")
@@ -653,10 +657,10 @@ def main() -> int:
                 shell(guest, "sync")
             with boot(options, adb, private, "locked", locked=True) as (guest, log):
                 try:
-                    require(shell(guest, "cmd user is-user-unlocked 0").strip() == "false",
+                    require(user_locked(guest),
                             "user was already unlocked at start of TalkBack Direct Boot row")
                     pids = speech_from_talkback(guest, log, locked=True)
-                    require(shell(guest, "cmd user is-user-unlocked 0").strip() == "false",
+                    require(user_locked(guest),
                             "user unlocked during the TalkBack Direct Boot row")
                     require(process_context(guest, ENGINE).split(":")[2] == "kernarium_speech", "wrong Direct Boot domain")
                     end = log.mark("locked-row-end")

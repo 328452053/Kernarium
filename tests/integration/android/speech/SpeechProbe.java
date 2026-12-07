@@ -16,6 +16,7 @@ import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
 import android.speech.tts.Voice;
 import android.system.Os;
+import java.io.ByteArrayOutputStream;
 import java.io.FileDescriptor;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -23,6 +24,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -43,7 +45,8 @@ public final class SpeechProbe extends Instrumentation {
             + "and carries its passengers toward a quiet village where they can walk through the open market "
             + "and buy a basket of fresh apples before following the narrow path through the woods to the "
             + "station beside the old stone bridge. ";
-    private static final String LAST_CHUNK = "The last small bell rings in the valley.";
+    // Keep more than five seconds of the first chunk left at the second chunk's deadline.
+    private static final String LAST_CHUNK = "The last bell rings in the valley.";
     private static final String COMMAND = "org.example.andarium.speechprobe.COMMAND";
     private static final int FOUR_MIB = 4 * 1024 * 1024;
     private final ArrayBlockingQueue<Intent> commands = new ArrayBlockingQueue<>(1);
@@ -129,6 +132,7 @@ public final class SpeechProbe extends Instrumentation {
             case "markup": markup(output); break;
             case "markup-limit": markupLimit(); break;
             case "cold": sample(output); break;
+            case "cold-controls": sampleControls(output); break;
             case "busy": busy(output); break;
             case "losing": losing(output); break;
             case "pipeline-start": pipelineStart(output); break;
@@ -177,6 +181,7 @@ public final class SpeechProbe extends Instrumentation {
         long[] directMs = new long[7];
         long[] delegatedMs = new long[7];
         var measured = new ArrayList<Result>();
+        String pcmMismatch = null;
         try (Client direct = new Client(getTargetContext(), ESPEAK);
              Client delegated = new Client(getTargetContext(), ENGINE)) {
             direct.configure(1f, Locale.US);
@@ -192,7 +197,10 @@ public final class SpeechProbe extends Instrumentation {
                     first = direct.speak(SAMPLE, TextToSpeech.QUEUE_ADD);
                     first.success();
                 }
-                require(first.bytes == wrapped.bytes && first.bytes > 0, "PCM byte count differs");
+                if (pcmMismatch == null && (first.bytes != wrapped.bytes || first.bytes == 0)) {
+                    pcmMismatch = "PCM byte count differs at sample " + (i + 1) + ": direct="
+                            + first.bytes + ", delegated=" + wrapped.bytes;
+                }
                 directMs[i] = first.timestampedStart() - first.submittedAt;
                 delegatedMs[i] = wrapped.timestampedStart() - wrapped.submittedAt;
                 measured.add(first);
@@ -205,9 +213,10 @@ public final class SpeechProbe extends Instrumentation {
         Arrays.sort(directMs);
         Arrays.sort(delegatedMs);
         int middle = directMs.length / 2;
-        require(delegatedMs[middle] <= directMs[middle] + 50, "speak start exceeds direct + 50 ms");
         output.putLong("direct_ms", directMs[middle]);
         output.putLong("delegated_ms", delegatedMs[middle]);
+        require(pcmMismatch == null, pcmMismatch);
+        require(delegatedMs[middle] <= directMs[middle] + 50, "speak start exceeds direct + 50 ms");
     }
 
     private void files(Bundle output) throws Exception {
@@ -256,12 +265,36 @@ public final class SpeechProbe extends Instrumentation {
         try (Client delegated = new Client(getTargetContext(), ENGINE)) {
             require(ENGINE.equals(delegated.tts.getDefaultEngine()), "speech engine is not selected");
             delegated.configure(1f, Locale.US);
-            long bytes = delegated.file(SAMPLE, 15).bytes();
+            FileSample wrapped = delegated.sample();
             try (Client direct = new Client(getTargetContext(), ESPEAK)) {
                 direct.configure(1f, Locale.US);
-                require(bytes == direct.file(SAMPLE, 15).bytes(), "recovered path differs from direct");
+                FileSample plain = direct.sample();
+                output.putString("direct", plain.summary());
+                output.putString("delegated", wrapped.summary());
+                output.putInt("first_differing_offset", Arrays.mismatch(plain.pcm(), wrapped.pcm()));
+                require(wrapped.pcm().length == plain.pcm().length, "recovered path differs from direct");
             }
-            output.putLong("bytes", bytes);
+            output.putLong("bytes", wrapped.pcm().length);
+        }
+    }
+
+    private void sampleControls(Bundle output) throws Exception {
+        try (Client direct = new Client(getTargetContext(), ESPEAK);
+             Client delegated = new Client(getTargetContext(), ENGINE)) {
+            direct.configure(1f, Locale.US);
+            delegated.configure(1f, Locale.US);
+            FileSample directFirst = direct.sample();
+            FileSample directSecond = direct.sample();
+            FileSample delegatedFirst = delegated.sample();
+            FileSample delegatedSecond = delegated.sample();
+            output.putString("direct_first", directFirst.summary());
+            output.putString("direct_second", directSecond.summary());
+            output.putString("delegated_first", delegatedFirst.summary());
+            output.putString("delegated_second", delegatedSecond.summary());
+            output.putInt("direct_repeat_offset", Arrays.mismatch(directFirst.pcm(), directSecond.pcm()));
+            output.putInt("delegated_repeat_offset",
+                    Arrays.mismatch(delegatedFirst.pcm(), delegatedSecond.pcm()));
+            output.putInt("direct_delegated_offset", Arrays.mismatch(directSecond.pcm(), delegatedFirst.pcm()));
         }
     }
 
@@ -404,6 +437,8 @@ public final class SpeechProbe extends Instrumentation {
         private final CountDownLatch started = new CountDownLatch(1);
         private final CountDownLatch terminal = new CountDownLatch(1);
         private final MessageDigest pcm = sha256();
+        private final List<String> callbackSequence;
+        private final ByteArrayOutputStream recordedPcm;
         private final long submittedAt = SystemClock.uptimeMillis();
         private long startedAt;
         private long terminalAt;
@@ -419,7 +454,19 @@ public final class SpeechProbe extends Instrumentation {
         private int errorCode;
         private int lateEvents;
 
+        Result(boolean recordPcm) {
+            callbackSequence = recordPcm ? new ArrayList<>() : null;
+            recordedPcm = recordPcm ? new ByteArrayOutputStream() : null;
+        }
+
+        private void record(String event) {
+            if (callbackSequence != null) {
+                callbackSequence.add(event);
+            }
+        }
+
         synchronized void start() {
+            record("start");
             countLateEvent();
             if (++starts == 1) {
                 startedAt = SystemClock.uptimeMillis();
@@ -428,6 +475,7 @@ public final class SpeechProbe extends Instrumentation {
         }
 
         synchronized void begin(int rate, int format, int channelCount) {
+            record("begin=" + rate + "/" + format + "/" + channelCount);
             countLateEvent();
             ++begins;
             sampleRate = rate;
@@ -436,6 +484,12 @@ public final class SpeechProbe extends Instrumentation {
         }
 
         synchronized void audio(byte[] data) {
+            if (recordedPcm != null) {
+                record("pcm=" + data.length);
+                if (recordedPcm.size() + data.length < FOUR_MIB) {
+                    recordedPcm.writeBytes(data);
+                }
+            }
             countLateEvent();
             bytes += data.length;
             pcm.update(data);
@@ -448,17 +502,20 @@ public final class SpeechProbe extends Instrumentation {
         }
 
         synchronized void done() {
+            record("done");
             ++dones;
             ended();
         }
 
         synchronized void error(int code) {
+            record("error=" + code);
             ++errors;
             errorCode = code;
             ended();
         }
 
         synchronized void stopped() {
+            record("stop");
             ++stops;
             ended();
         }
@@ -526,9 +583,21 @@ public final class SpeechProbe extends Instrumentation {
             require(MessageDigest.isEqual(pcm.digest(), digest), "WAV PCM differs from callback PCM");
             return new Pcm(bytes, bytes * 1000 / (sampleRate * 2L * channels), digest);
         }
+
+        synchronized FileSample fileSample(Pcm checked) {
+            require(recordedPcm.size() == checked.bytes(), "incomplete PCM diagnostic");
+            return new FileSample(recordedPcm.toByteArray(), sampleRate, checked.millis(),
+                    String.join(",", callbackSequence));
+        }
     }
 
     private record Pcm(long bytes, long millis, byte[] digest) {}
+
+    private record FileSample(byte[] pcm, int sampleRate, long millis, String callbacks) {
+        String summary() {
+            return pcm.length + " bytes " + sampleRate + " Hz " + millis + " ms [" + callbacks + "]";
+        }
+    }
 
     private static final class Client implements AutoCloseable {
         private final TextToSpeech tts;
@@ -581,28 +650,34 @@ public final class SpeechProbe extends Instrumentation {
             return result;
         }
 
-        synchronized String addResult() {
+        synchronized String addResult(boolean recordPcm) {
             String id = Integer.toString(++sequence);
-            results.put(id, new Result());
+            results.put(id, new Result(recordPcm));
             return id;
         }
 
         Result speak(String text, int queue) {
-            String id = addResult();
+            String id = addResult(false);
             require(tts.speak(text, queue, new Bundle(), id) == TextToSpeech.SUCCESS, "speak enqueue failed");
             return result(id);
         }
 
         Pcm file(String text, int seconds) throws Exception {
-            return file(text, seconds, false);
+            return file(text, seconds, false, null);
         }
 
         void fileError(String text, int seconds) throws Exception {
-            file(text, seconds, true);
+            file(text, seconds, true, null);
         }
 
-        private Pcm file(String text, int seconds, boolean expectError) throws Exception {
-            String id = addResult();
+        FileSample sample() throws Exception {
+            var sample = new ArrayList<FileSample>(1);
+            file(SAMPLE, 15, false, sample);
+            return sample.get(0);
+        }
+
+        private Pcm file(String text, int seconds, boolean expectError, List<FileSample> sample) throws Exception {
+            String id = addResult(sample != null);
             FileDescriptor memfd = Os.memfd_create("speech-probe", 1); // MFD_CLOEXEC
             try {
                 try (ParcelFileDescriptor owned = ParcelFileDescriptor.dup(memfd)) {
@@ -616,7 +691,11 @@ public final class SpeechProbe extends Instrumentation {
                 }
                 result.await(seconds);
                 require(result.bytes < FOUR_MIB || text.length() == 4000, "short file exceeded 4 MiB");
-                return result.compareFile(memfd);
+                Pcm checked = result.compareFile(memfd);
+                if (sample != null) {
+                    sample.add(result.fileSample(checked));
+                }
+                return checked;
             } finally {
                 Os.close(memfd);
             }
