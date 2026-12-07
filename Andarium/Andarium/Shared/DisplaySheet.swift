@@ -102,6 +102,8 @@ struct DisplaySheet: View {
     /// the sheet (a phone that unfolds).
     @State private var resolution: GuestDisplayScale?
     @State private var detent = PresentationDetent.large
+    /// VoiceOver has run with the sheet up.
+    @State private var voiceOverRan = false
 
     /// The screen area ticked in the sheet; nil where the device offers no choice of it. A pick that the display
     /// in use does not list (Extend to bottom, picked on a display with a housing, and the phone unfolds) is shown
@@ -123,6 +125,9 @@ struct DisplaySheet: View {
     var body: some View {
         let isPad = UIDevice.current.userInterfaceIdiom == .pad
         let areas = model.offersScreenArea ? model.screenAreaDisplay.map(ScreenArea.choices(on:)) ?? [] : []
+        // An iPad's sheet keeps the whole screen once VoiceOver ran with it up, as a phone's stays at full height.
+        let page = voiceOver || (isPad && voiceOverRan)
+        let height = Self.height(areas: areas.count, resolutions: model.resolutionChoices.count)
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
@@ -161,14 +166,17 @@ struct DisplaySheet: View {
                 }
             }
         }
-        // A form sheet on an iPad: a medium detent would make it a bottom sheet.
-        .presentationDetents(voiceOver || isPad ? [.large] : [.medium, .large], selection: $detent)
-        .presentationSizing(
-            DisplaySheetSizing(page: voiceOver, height: Self.height(areas: areas.count, resolutions: model.resolutionChoices.count)))
-        // VoiceOver turned on with the sheet up. It stays at the full height
-        // when VoiceOver turns off again, until it is dragged down.
-        .onChange(of: voiceOver) { _, on in
-            if on { detent = .large }
+        // A form sheet of its own height on an iPad. The system applies a new sizing to a sheet that is up only
+        // when its detents change too.
+        .presentationDetents(page ? [.large] : isPad ? [.height(height)] : [.medium, .large], selection: $detent)
+        .presentationSizing(DisplaySheetSizing(page: page, height: height))
+        // VoiceOver runs as the sheet opens or turns on with it up. A phone's sheet stays at the full height when
+        // VoiceOver turns off again, until it is dragged down.
+        .onChange(of: voiceOver, initial: true) { _, on in
+            if on {
+                detent = .large
+                voiceOverRan = true
+            }
         }
     }
 

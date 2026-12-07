@@ -259,17 +259,28 @@ struct SheetPresentationTests {
     }
 
     @Test func underVoiceOverTheDisplaySheetHasTheWholeScreen() async throws {
-        try await overHome(voiceOver: VoiceOver(true)) { becomes, _ in
+        let voiceOver = VoiceOver(true)
+        try await overHome(voiceOver: voiceOver) { becomes, _ in
             #expect(await becomes { $0.hasTheWholeScreen })
+            // Off again: an iPad's sheet keeps the whole screen, and a phone's offers the half height again.
+            voiceOver.turn(false)
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                #expect(await becomes { $0.hasTheWholeScreen })
+            } else {
+                #expect(await becomes { $0.detents == [.medium, .large] && $0.selected == .large && $0.tall })
+            }
         }
     }
 
-    /// Without VoiceOver the sheet opens at full height: on a phone it can be dragged to half height, and on an iPad
-    /// it is a form sheet. VoiceOver turning on takes it to the whole screen and, off again, leaves it there.
+    /// Without VoiceOver a phone's sheet opens at full height and can be dragged to half height, and an iPad's is a
+    /// form sheet of its own height. VoiceOver turning on takes it to the whole screen and, off again, leaves it at
+    /// full height.
     @Test func voiceOverTurningOnTakesTheDisplaySheetToTheWholeScreen() async throws {
         let voiceOver = VoiceOver(false)
         let pad = UIDevice.current.userInterfaceIdiom == .pad
-        let formSheet: @MainActor (SheetState) -> Bool = { $0.detents == [.large] && !$0.wholeWidth }
+        let formSheet: @MainActor (SheetState) -> Bool = {
+            $0.detents.count == 1 && $0.detents != [.large] && !$0.wholeWidth && !$0.tall
+        }
         try await overHome(voiceOver: voiceOver) { becomes, presentation in
             if pad {
                 #expect(await becomes(formSheet))
@@ -285,7 +296,7 @@ struct SheetPresentationTests {
             #expect(await becomes { $0.hasTheWholeScreen })
             voiceOver.turn(false)
             if pad {
-                #expect(await becomes(formSheet))
+                #expect(await becomes { $0.hasTheWholeScreen })
             } else {
                 #expect(await becomes { $0.detents == [.medium, .large] && $0.selected == .large && $0.tall })
             }
