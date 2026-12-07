@@ -242,17 +242,27 @@ controls are gated on runtime `Capabilities`.
   Choosing another on Home (`VirtualMachineSwitcher`) stores it for the next
   start and asks to close and reopen Andarium; the application never ends
   itself, and Home names the one in use and the one chosen. Only a person's own
-  launch, with no `ANDARIUM_GUEST_INSTANCE` and no launch setting, reads the
-  choice: every harness, test and probe launch, and an erase at launch, act on
-  the ordinary virtual machine. The one in use and the one chosen cannot be
-  deleted; a delete renames the folder first and a later start finishes one a
-  kill left. Diagnostics and the install's preferences are shared. A Home
-  Screen icon, Shortcuts action or Spotlight entry belongs to the virtual
-  machine it was made in (an entry made before there were several belongs to
-  the ordinary one): it opens there only, and elsewhere says which virtual
-  machine it is in; Spotlight and the Shortcuts list offer the apps of the one
-  in use. Erase deletes the guest's files and keeps the virtual machine, its
-  name and the records of its icons.
+  launch reads the choice (`AppEntry.readsSavedChoice`): one that states no
+  launch setting, the JIT, engine, debugger and haptics settings and
+  `ANDARIUM_GUEST_INSTANCE` included, and is no test or probe. Every other
+  launch, and an erase at launch, acts on the ordinary virtual machine. The one
+  in use and the one chosen cannot be deleted; a delete renames the folder
+  first, and a start finishes one a kill left, off the main actor. What a run
+  leaves for the next launch (the pause and edges markers, the session and
+  start records) belongs to the virtual machine that ran, the ordinary one's
+  staying in `Application Support`; MetricKit reports, the camera's colour data
+  and the install's preferences are shared. A Home Screen icon, Shortcuts
+  action or Spotlight entry belongs to the virtual machine it was made in (an
+  entry made before there were several belongs to the ordinary one): it opens
+  there only, and elsewhere says which virtual machine it is in and shows the
+  fallback picture, never this one's artwork; Spotlight and the Shortcuts list
+  offer the apps of the one in use. A harness's isolated instance offers and
+  opens none. A failed create or delete shows its title and, where the reason
+  is Andarium's own (a name taken or too long, the list unreadable), that
+  reason, never the system's sentence, which names a folder. The first-launch
+  screen scrolls where its column, with a long name and a choice pending, does
+  not fit the smallest iPhone. Erase deletes the guest's files and keeps the
+  virtual machine, its name and the records of its icons.
 - **Storage and updates.** Guest data lives in the virtual machine's folder,
   `Library/Guest/` for the ordinary one (kept free of spaces for UBD kernel
   arguments, `DiskPath`). The runtime creates and only grows `data.img`;
