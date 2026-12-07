@@ -225,6 +225,8 @@ Direct Boot. Its priority of −1 ranks below eSpeak NG, and the image leaves
 engine selection to Android and the user. It delegates synthesis to eSpeak NG
 without framework fallback, splitting text at sentence and clause boundaries
 when possible and limiting each chunk to less than 4 MiB of PCM.
+The [speech proof test](../../tests/integration/android/speech/README.md)
+checks the engine on an enforcing Android image.
 
 ### Game controllers
 
