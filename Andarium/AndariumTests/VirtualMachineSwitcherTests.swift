@@ -218,9 +218,33 @@ final class VirtualMachineSwitcherTests {
         #expect(await eventually { !machines.isDeleting })
         let failure = try #require(machines.failure)
         #expect(failure.title == String(localized: "The virtual machine could not be deleted"))
-        #expect(!failure.message.isEmpty && !failure.message.contains("Games"))
+        // The title says it: the system's sentence names the folder and an identifier no person has seen.
+        #expect(failure.message.isEmpty, "\(failure.message)")
         #expect(machines.machines.map(\.name) == ["Games"])
         #expect(forgotten.ids.isEmpty)
+    }
+
+    @Test func aCreateThatFailsShowsTheTitleAloneNotTheSystemsSentence() throws {
+        for step in ["makeDirectory", "write"] {
+            let guests = VirtualMachineStore(root: root.appendingPathComponent("Guests-\(step)"), disk: FailingDisk(failing: [step]))
+            let machines = switcher(store: guests)
+            machines.beginCreate()
+            machines.draft = "Games"
+            machines.create()
+            let failure = try #require(machines.failure, Comment(rawValue: step))
+            #expect(failure.title == String(localized: "The virtual machine could not be created"), Comment(rawValue: step))
+            #expect(failure.message.isEmpty, Comment(rawValue: "\(step): \(failure.message)"))
+        }
+    }
+
+    @Test func theWordsOfAFailureAreOursOrNone() {
+        #expect(VirtualMachineWords.message(for: VirtualMachineError.unreadable) == VirtualMachineWords.unreadable)
+        #expect(VirtualMachineWords.message(for: VirtualMachineError.refused(.exists)) == VirtualMachineWords.exists)
+        #expect(VirtualMachineWords.message(for: VirtualMachineError.refused(.tooLong)) == VirtualMachineWords.tooLong)
+        let raw = "\u{201C}e97c3ce1\u{201D} couldn\u{2019}t be moved because you don\u{2019}t have permission to access \u{201C}Guests\u{201D}."
+        #expect(VirtualMachineWords.message(for: VirtualMachineError.failed(raw)).isEmpty)
+        #expect(VirtualMachineWords.message(for: VirtualMachineError.notFound).isEmpty)
+        #expect(VirtualMachineWords.message(for: NSError(domain: NSCocoaErrorDomain, code: 513)).isEmpty)
     }
 
     @Test func aDeleteThatCannotFinishIsGoneFromTheListAndAsksNoAlert() async throws {
@@ -336,7 +360,12 @@ final class FailingDisk: VirtualMachineDisk, @unchecked Sendable {
     init(failing: Set<String>) { self.failing = failing }
 
     private func check(_ step: String) throws {
-        if failing.contains(step) { throw NSError(domain: NSPOSIXErrorDomain, code: Int(EIO)) }
+        // The system's own sentence names the folder, as the real ones do.
+        if failing.contains(step) {
+            throw NSError(
+                domain: NSPOSIXErrorDomain, code: Int(EIO),
+                userInfo: [NSLocalizedDescriptionKey: "A system sentence naming \u{201C}Guests\u{201D} and a folder."])
+        }
     }
 
     func entries(in directory: URL) throws -> [VirtualMachineDiskEntry] {

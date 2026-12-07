@@ -1561,17 +1561,24 @@ final class AppModel {
         set { lifecycle.notice = newValue }
     }
 
-    /// Where the session records and MetricKit's reports are kept: a bug
-    /// report carries them (`BugReportAttachments`).
+    /// Where the session records are kept: those of the virtual machine this
+    /// process runs, and no other's. A bug report carries them
+    /// (`BugReportAttachments`).
     var diagnosticsDirectory: URL?
+    /// Where MetricKit's reports are kept, which belong to the install and not
+    /// to a virtual machine; nil where they are beside the session records.
+    var metricKitDirectory: URL?
     /// The application's container paths, which never leave in a bug report.
     var diagnosticsContainers: [String] = []
 
     /// At launch: keeps `diagnostics` for bug reports and reads how the
     /// previous session ended (`PreviousSession`), before the next boot writes
     /// its own record. A bad end of a guest that still exists says so on Home.
-    func adoptDiagnostics(in diagnostics: URL, containers: [String], endedOutOfForeground: Bool) {
+    func adoptDiagnostics(
+        in diagnostics: URL, containers: [String], endedOutOfForeground: Bool, metricKit: URL? = nil
+    ) {
         diagnosticsDirectory = diagnostics
+        metricKitDirectory = metricKit
         diagnosticsContainers = containers
         // An earlier run a process before left there is not this process's.
         PreviousSession.settleEarlierRun(in: diagnostics)
@@ -2239,7 +2246,7 @@ final class AppModel {
         let location = locationReportEntry()
         let bluetooth = driver?.bluetoothReportEntry()
         let entitlements = EntitlementReport.entry(host.memoryEntitlements)
-        return { [driver, diagnosticsDirectory, diagnosticsContainers, plays = playsBugReport] update in
+        return { [driver, diagnosticsDirectory, metricKitDirectory, diagnosticsContainers, plays = playsBugReport] update in
             let file = if let driver, !plays {
                 try await driver.createBugReport(update: update)
             } else {
@@ -2254,7 +2261,7 @@ final class AppModel {
                 _ = await Task.detached(priority: .userInitiated) {
                     BugReportAttachments.attach(
                         to: file, from: diagnosticsDirectory, containers: diagnosticsContainers, guest: guest,
-                        includingEarlierRun: earlierRun)
+                        includingEarlierRun: earlierRun, metricKit: metricKitDirectory)
                 }.value
             }
             // A cancel that came as the report finished: nobody takes the file.

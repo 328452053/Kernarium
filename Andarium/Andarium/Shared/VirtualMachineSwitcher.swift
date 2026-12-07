@@ -38,14 +38,15 @@ nonisolated enum VirtualMachineWords {
         return ([inUse, Self.inUse] + (next.map { [nextStart($0)] } ?? [])).joined(separator: joint)
     }
 
-    /// What a failed step says. A name never appears in it.
+    /// What a failed step says besides its title: the reason where there is one of ours, and
+    /// nothing otherwise. The system's own sentence is never shown: it names the folder and
+    /// the identifier of the virtual machine, which no person has seen. A name never appears in it.
     static func message(for error: any Error) -> String {
         switch error as? VirtualMachineError {
         case .unreadable: unreadable
         case .refused(.exists): exists
         case .refused(.tooLong): tooLong
-        case let .failed(text): text
-        default: error.localizedDescription
+        default: ""
         }
     }
 }
@@ -68,6 +69,7 @@ final class VirtualMachineSwitcher {
 
     struct Failure: Equatable {
         let title: String
+        /// Empty where the title says all there is to say.
         let message: String
     }
 
@@ -95,7 +97,11 @@ final class VirtualMachineSwitcher {
     private(set) var isReadable = true
     /// The virtual machine the next start runs; nil is the ordinary one.
     private(set) var chosenID: VirtualMachineID?
+    /// A delete is under way: one the person confirmed, or one an earlier
+    /// process left half done that this start is finishing.
     private(set) var isDeleting = false
+    /// The recovery this start began (`finishPendingDeletes`); a test waits for it.
+    @ObservationIgnored private(set) var recovery: Task<Void, Never>?
 
     var creating = false
     /// What the name field holds. A character no field shows is dropped; a name
@@ -218,6 +224,26 @@ final class VirtualMachineSwitcher {
     }
 
     // MARK: Deleting
+
+    /// Finishes the deletes an earlier process left half done, off the main
+    /// actor: they remove whole disks and snapshots. The free space is read
+    /// again once they end, as it is after a delete the person made, and a
+    /// step that still fails is told without a name and tried again at the
+    /// next start. Delete is off while it runs.
+    func finishPendingDeletes() {
+        guard !isDeleting else { return }
+        isDeleting = true
+        let store = store
+        let forget = forget
+        recovery = Task {
+            let outcome = await Task.detached(priority: .utility) { store.finishPendingDeletes(forget: forget) }.value
+            isDeleting = false
+            if outcome.unfinished > 0 {
+                print("Andarium: \(outcome.unfinished) deleted virtual machine(s) still wait to be removed")
+            }
+            if outcome.finished + outcome.unfinished > 0 { storageChanged() }
+        }
+    }
 
     /// Why a virtual machine cannot be deleted now: it is the one in use, or
     /// the one chosen for the next start. nil where it can.

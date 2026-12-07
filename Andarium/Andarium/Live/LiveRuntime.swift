@@ -146,8 +146,9 @@ final class LiveRuntime: RuntimeDriver {
     /// neither stands.
     private var jitQuestionClockHeld = false
     private let keyStore: AdbKeyStore
-    /// Where the runtime records how each session ends, for the next launch.
-    private let sessionRecord: URL?
+    /// Where the runtime records how each session ends, for the next launch: the
+    /// virtual machine's own folder (`AppEntry.recordsDirectory`). Read by tests.
+    let sessionRecord: URL?
     /// Where the colour data a Bayer still teaches the camera is kept: beside
     /// the session records, outside the guest's disks, so an erase leaves it.
     private let cameraDirectory: URL?

@@ -62,12 +62,8 @@ struct AppEntry {
             overrides.screenArea = defaults.string(forKey: "screenArea").flatMap { ScreenArea(rawValue: $0) }
         }
         let persons = isPersonsLaunch(overrides: overrides, environment: environment)
-        // A setting the launch states, even one that is malformed and so ends in
-        // no override, makes it a harness's: it never reads the choice.
-        let statesSetting = LaunchOverrides.Setting.allCases.contains {
-            environment[LaunchOverrides.environmentName($0)] != nil
-        }
-        let reads = persons && !statesSetting
+        // The one predicate for a launch that reads the choice and offers the switcher.
+        let reads = readsSavedChoice(overrides: overrides, environment: environment)
         let target = VirtualMachineTarget.resolve(
             instance: overrides.instance, isPersonsLaunch: reads, store: store,
             choice: VirtualMachineChoice(defaults: defaults))
@@ -122,11 +118,17 @@ struct AppEntry {
         let target = Thread.isMainThread
             ? MainActor.assumeIsolated { processResolution().target }
             : DispatchQueue.main.sync { MainActor.assumeIsolated { processResolution().target } }
-        return switch target {
+        return hubLocation(for: target)
+    }
+
+    /// The cache and owner of the apps of the virtual machine `target` runs.
+    nonisolated static func hubLocation(for target: VirtualMachineTarget) -> AndroidAppsHub.Location {
+        switch target {
         case let .named(machine):
             AndroidAppsHub.Location(directory: appsDirectory(in: machine.directory), owner: machine.id)
         case let .isolated(instance):
-            AndroidAppsHub.Location(directory: appsDirectory(in: guestDirectory(instance: instance)), owner: nil)
+            AndroidAppsHub.Location(
+                directory: appsDirectory(in: guestDirectory(instance: instance)), owner: nil, isolated: true)
         case .ordinary:
             AndroidAppsHub.Location(directory: AndroidAppsHub.defaultDirectory(), owner: nil)
         }
@@ -163,24 +165,25 @@ struct AppEntry {
         return Self.guestDirectory(instance: overrides.instance)
     }
 
-    /// The switcher Home shows, for a launch that offers it. A start finishes
-    /// the deletes an earlier process left half done and removes the empty
-    /// folder a kill left between making a virtual machine's folder and its
-    /// record; a step that still fails is tried again at the next start.
+    /// The switcher Home shows, for a launch that offers it. A start removes the
+    /// empty folder a kill left between making a virtual machine's folder and
+    /// its record, and finishes, off the main actor, the deletes an earlier
+    /// process left half done (`VirtualMachineSwitcher.finishPendingDeletes`);
+    /// a step that still fails is tried again at the next start.
     @MainActor
-    func makeSwitcher(for model: AppModel) -> VirtualMachineSwitcher? {
+    func makeSwitcher(
+        for model: AppModel, freeSpace: @escaping @Sendable () -> UInt64 = { AppEntry.freeStorageBytes() }
+    ) -> VirtualMachineSwitcher? {
         guard let store = machineStore else { return nil }
         let defaults = defaults
         let forget: @Sendable (VirtualMachineID) -> Bool = { Self.forgetMachine($0, defaults: defaults) }
-        let pending = store.finishPendingDeletes(forget: forget)
-        if pending.unfinished > 0 {
-            print("Andarium: \(pending.unfinished) deleted virtual machine(s) still wait to be removed")
-        }
+        // Nothing is in such a folder, so this is quick; it runs before anything can make a folder.
         store.removeEmptyUnclaimedFolders()
         let named: VirtualMachine? = if case let .named(machine) = target { machine } else { nil }
         let switcher = VirtualMachineSwitcher(
             store: store, choice: VirtualMachineChoice(defaults: defaults), inUse: named, forget: forget)
-        switcher.storageChanged = { [weak model] in model?.host.freeStorageBytes = Self.freeStorageBytes() }
+        switcher.storageChanged = { [weak model] in model?.host.freeStorageBytes = freeSpace() }
+        switcher.finishPendingDeletes()
         return switcher
     }
 
@@ -243,7 +246,8 @@ struct AppEntry {
         // their own list of Android's apps beside their disks.
         if launch.instance != nil || target.machineID != nil {
             AndroidAppsHub.shared.configure(
-                directory: Self.appsDirectory(in: locations.directory), owner: target.machineID)
+                directory: Self.appsDirectory(in: locations.directory), owner: target.machineID,
+                isolated: launch.instance != nil)
         }
         let storage = TwoDiskStorage(
             locations: locations,
@@ -358,22 +362,25 @@ struct AppEntry {
         model.backgroundModes = BackgroundModesLaunch.availability(in: environment)
         model.bluetoothLE = BluetoothLELaunch.availability(in: environment)
 
-        // The install's own records are in one place whichever virtual machine
-        // runs (an isolated instance keeps its own); the markers of what a run
-        // left half done belong to the virtual machine.
-        let diagnosticsDirectory = launch.instance == nil ? Self.supportDirectory() : locations.directory
-        let markerDirectory = launch.instance == nil && target.machineID == nil ? Self.supportDirectory() : locations.directory
-        let marker = PauseMarker(url: markerDirectory.appendingPathComponent("pause.json"))
+        // What a run leaves for the next launch to read (the pause and edges
+        // markers, the session and start records and their copies) belongs to
+        // the virtual machine that ran: another's launch never ends, reports
+        // or repairs a run it did not make. MetricKit's reports and the
+        // camera's colour data are the install's, whichever virtual machine runs.
+        let recordsDirectory = Self.recordsDirectory(
+            instance: launch.instance, machine: target.machineID, guestFolder: locations.directory)
+        let installDirectory = launch.instance == nil ? Self.supportDirectory() : locations.directory
+        let marker = PauseMarker(url: recordsDirectory.appendingPathComponent("pause.json"))
         let closedInBackground = marker.consume()
         if closedInBackground, guest != nil {
             model.notice = .closedInBackground
             print("Andarium: the previous process ended out of the foreground; the guest starts again from boot")
         }
-        // The session records and MetricKit's reports live beside the marker.
-        let sessionRecord = diagnosticsDirectory.appendingPathComponent(BugReportAttachments.sessionRecord)
+        let sessionRecord = recordsDirectory.appendingPathComponent(BugReportAttachments.sessionRecord)
         model.adoptDiagnostics(
-            in: diagnosticsDirectory, containers: Self.containerPaths(), endedOutOfForeground: closedInBackground)
-        ExitReports.shared.start(keepingIn: diagnosticsDirectory)
+            in: recordsDirectory, containers: Self.containerPaths(), endedOutOfForeground: closedInBackground,
+            metricKit: installDirectory)
+        ExitReports.shared.start(keepingIn: installDirectory)
         if carried != nil {
             // A harness launch of an isolated instance may state the free space.
             let watched = launch.instance == nil
@@ -383,7 +390,7 @@ struct AppEntry {
             }
             // The colour data's folder: the boot reads it and the planner asks the runtime
             // about it, and the planner's figure is the boot's only while they are one value.
-            let calibration = diagnosticsDirectory.appendingPathComponent("Camera", isDirectory: true)
+            let calibration = installDirectory.appendingPathComponent("Camera", isDirectory: true)
             let runtime = LiveRuntime(
                 model: model, storage: storage, marker: marker, keyStore: adbKeyStore,
                 sessionRecord: sessionRecord,
@@ -400,7 +407,7 @@ struct AppEntry {
             model.releaseTakesEdgesAtBoot = carried?.bootOptions.edges == true
             // The boot that told it and did not reach Android's completion is remembered across a relaunch.
             model.edgesBootMarker = model.releaseTakesEdgesAtBoot
-                ? PauseMarker(url: markerDirectory.appendingPathComponent("edges-boot.json")) : nil
+                ? PauseMarker(url: recordsDirectory.appendingPathComponent("edges-boot.json")) : nil
             // Home shows the Bluetooth row only in a build that has it, for a release that names it, in a launch that
             // offers Bluetooth LE (`AppModel.bluetoothOffered`).
             model.bluetoothReleaseOffers = BluetoothFeature.offered(byRelease: runtime.bluetoothOffered)
@@ -616,6 +623,14 @@ struct AppEntry {
             Bundle.main.bundleURL.deletingLastPathComponent().path,
             FileManager.default.temporaryDirectory.path,
         ]
+    }
+
+    /// Where the records of one virtual machine's runs are kept: `Application
+    /// Support/` for the ordinary one, as earlier versions kept them (so a
+    /// record from before there were several is its own), the folder of a
+    /// named one or of an isolated instance otherwise.
+    static func recordsDirectory(instance: String?, machine: VirtualMachineID?, guestFolder: URL) -> URL {
+        instance == nil && machine == nil ? supportDirectory() : guestFolder
     }
 
     static func supportDirectory() -> URL {
