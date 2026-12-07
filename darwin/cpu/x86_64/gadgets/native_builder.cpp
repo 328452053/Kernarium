@@ -12,7 +12,6 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <optional>
 #include <stdexcept>
 #include <utility>
@@ -5321,15 +5320,6 @@ struct FlagState final {
  * with the access word, then the access entry, which finds the word in x23.
  */
 
-[[nodiscard]] bool baked_bank_enabled() noexcept
-{
-	static const bool enabled = []() noexcept {
-		const auto *value = std::getenv("UML_X86_64_GADGET_BAKED");
-		return value == nullptr || value[0] == '\0' || value[0] != '0';
-	}();
-	return enabled;
-}
-
 [[nodiscard]] std::optional<unsigned> baked_register_slot(
 	const Operand &operand) noexcept
 {
@@ -6010,7 +6000,7 @@ UML_X86_BAKED_CARRY_TABLES(decrement)
 	const FlagState &state, FlagState &produced, std::span<const Gadget> rest)
 {
 	produced = {};
-	if (!baked_bank_enabled() || mode != ExecutionMode::long64)
+	if (mode != ExecutionMode::long64)
 		return false;
 	const auto &instruction = gadget.instruction;
 	switch (instruction.operation) {
@@ -6087,7 +6077,7 @@ UML_X86_BAKED_CARRY_TABLES(decrement)
 	std::span<const Gadget> rest, FlagState &produced)
 {
 	const auto &instruction = gadget.instruction;
-	if (!baked_bank_enabled() || mode != ExecutionMode::long64 ||
+	if (mode != ExecutionMode::long64 ||
 		rest.size() < 2U || links.resolve == nullptr)
 		return false;
 	const bool compare = instruction.operation == Operation::compare;

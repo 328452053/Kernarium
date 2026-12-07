@@ -18033,6 +18033,35 @@
         }
       }
     },
+    "The screen reader didn’t start. Try Again turns on TalkBack instead." : {
+      "comment" : "Why Android's screen reader did not turn on, under the Screen reader switch in Settings and on the card that offers it: another screen reader than TalkBack, which the person last used, was turned on and did not start. \"Try Again\" is the button there; pressing it turns on TalkBack, the screen reader that comes with Android.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El lector de pantalla no se inició. Reintentar activa TalkBack en su lugar."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "スクリーンリーダーが起動しませんでした。“再試行”で、代わりにTalkBackをオンにします。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "屏幕阅读器未能启动。使用“重试”会改为开启TalkBack。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "螢幕閱讀器無法啟動。使用「再試一次」會改為開啟TalkBack。"
+          }
+        }
+      }
+    },
     "The screen reader replaces VoiceOver on Android’s screen." : {
       "comment" : "Footer under the Screen reader switch in Settings: while the switch is on, the screen reader of the Android system speaks, and VoiceOver does not, on the screen that shows Android.",
       "localizations" : {

@@ -237,17 +237,6 @@ private:
 	void *context_{};
 };
 
-[[nodiscard]] bool user_network_enabled() noexcept
-{
-#if UML_APP_HAS_SLIRP
-	const auto *disabled = std::getenv("UML_DISABLE_NETWORK");
-	return disabled == nullptr || disabled[0] == '\0' ||
-		disabled[0] == '0';
-#else
-	return false;
-#endif
-}
-
 template<std::size_t Size>
 char *append_host_fault_literal(char *output,
 				const char (&literal)[Size]) noexcept
@@ -477,6 +466,7 @@ struct PreparedArguments {
 		.x86_64_jit_step = uml::emulator::x86_64_jit_runtime};
 	std::string console_socket;
 	std::string serial_socket;
+	bool no_network{};
 	std::vector<std::string> net_forwards;
 	std::vector<AppForward> app_forwards;
 	/* --net-mac=: the hardware address of the guest's network interface, in
@@ -523,7 +513,7 @@ struct PreparedArguments {
 				video_encoder, hardware_input, input_script, camera,
 				camera_profile, camera_layout_auto, camera_tier,
 				camera_calibration_directory, console_socket,
-				serial_socket, net_forwards, app_forwards, net_mac,
+				serial_socket, no_network, net_forwards, app_forwards, net_mac,
 				vsock_forwards) ==
 			std::tie(other.gpu, other.gpu_budget, other.audio,
 				 other.audio_output, other.audio_input_host,
@@ -533,7 +523,8 @@ struct PreparedArguments {
 				 other.camera_profile, other.camera_layout_auto,
 				 other.camera_tier, other.camera_calibration_directory,
 				 other.console_socket, other.serial_socket,
-				 other.net_forwards, other.app_forwards, other.net_mac,
+				 other.no_network, other.net_forwards, other.app_forwards,
+				 other.net_mac,
 				 other.vsock_forwards);
 	}
 };
@@ -847,6 +838,8 @@ PreparedArguments prepare_host_arguments(
 					"--stats requires an interval of at least " +
 					std::to_string(minimum_stats_interval_ms) +
 					" milliseconds");
+		} else if (uml::app::parse_no_network_option(argument)) {
+			prepared.no_network = true;
 		} else if (valued("--net-forward=")) {
 			if (value.empty())
 				throw std::invalid_argument(
@@ -1300,7 +1293,7 @@ public:
 	 * fails. */
 	[[nodiscard]] bool create()
 	{
-		if (user_network_enabled()) {
+		if (UML_APP_HAS_SLIRP && !prepared_.no_network) {
 			try {
 				network_ = std::make_unique<AppNetwork>();
 				network_callbacks_ = network_->callbacks();
@@ -2284,6 +2277,13 @@ bool uml::app::has_argument(
 		if (argv[index] != nullptr && argument == argv[index])
 			return true;
 	return false;
+}
+
+bool uml::app::parse_no_network_option(std::string_view argument)
+{
+	if (argument.starts_with("--no-network="))
+		throw std::invalid_argument("--no-network takes no value");
+	return argument == "--no-network";
 }
 
 bool uml::app::informational(int argc, char *const argv[])
