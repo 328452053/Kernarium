@@ -7230,9 +7230,16 @@ def check_speech_relay_policy(policies: tuple[bytes, ...], sets: CilSets,
         (sets.members("appdomain") | {"shell", "system_server"}, SPEECH_RELAY, b"vsock_socket",
          cil_class_permissions(policies[0], b"vsock_socket")),
     ):
-        if not any(sources <= left and target in right and object_class == kind
-                   and (denied == (b"all",) or required <= set(denied))
-                   for left, right, kind, denied in neverallows):
+        # A source set can compile to separate rules. Check each source-permission
+        # pair so a permission denied to one domain cannot stand in for another.
+        uncovered = {(source, permission) for source in sources for permission in required}
+        for left, right, kind, denied in neverallows:
+            if target in right and object_class == kind:
+                permissions = required if denied == (b"all",) else required.intersection(denied)
+                uncovered.difference_update(
+                    (source, permission) for source in sources & left for permission in permissions
+                )
+        if uncovered:
             fail(f"speech relay lacks the {object_class.decode()} neverallow")
     check_relay_grants(SPEECH_RELAY, "speech", rules_of, build_variant)
 

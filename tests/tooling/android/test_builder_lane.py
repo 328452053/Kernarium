@@ -738,7 +738,25 @@ def sms_policy_fixture(verifier: Path, variant: str | None, build_variant: str =
     vsock_neverallow = common_socket + ("" if variant == "speech-relay-narrow-neverallow" else " recvfrom")
     if variant == "speech-relay-wildcard-neverallow":
         vsock_neverallow = "all"
-    plat += ("(class vsock_socket (recvfrom))\n(classcommon vsock_socket socket)\n"
+    vsock_class = "recvfrom"
+    vsock_rules = [("speech_vsock_denied", vsock_neverallow)]
+    if variant in {
+        "speech-relay-compiled-neverallow", "speech-relay-compiled-no-server",
+        "speech-relay-compiled-server-no-map", "speech-relay-compiled-no-vsock-neverallow",
+    }:
+        # The packaged CIL puts all vsock permissions in the common class and emits one rule
+        # per source token. Shell also belongs to appdomain in the packaged policy.
+        common_socket = ("ioctl read write create getattr setattr lock relabelfrom relabelto append map "
+                         "bind connect listen accept getopt setopt shutdown recvfrom sendto name_bind")
+        vsock_class = ""
+        vsock_rules = [(source, common_socket) for source in ("appdomain", "shell", "system_server")]
+        if variant == "speech-relay-compiled-no-server":
+            vsock_rules.pop()
+        elif variant == "speech-relay-compiled-server-no-map":
+            vsock_rules[-1] = ("system_server", common_socket.replace(" map", ""))
+        elif variant == "speech-relay-compiled-no-vsock-neverallow":
+            vsock_rules.clear()
+    plat += (f"(class vsock_socket ({vsock_class}))\n(classcommon vsock_socket socket)\n"
              f"(common socket ({common_socket}))\n")
     if variant == "speech-relay-no-vsock":
         speech_vsock = "getopt"
@@ -758,8 +776,9 @@ def sms_policy_fixture(verifier: Path, variant: str | None, build_variant: str =
         "(typeattributeset speech_vsock_denied (shell appdomain system_server))\n"
         f"(allow kernarium_speech_relay self (vsock_socket ({speech_vsock})))\n"
         "(allow kernarium_speech kernarium_speech_relay (unix_stream_socket (connectto)))\n"
-        f"(neverallow speech_vsock_denied kernarium_speech_relay (vsock_socket ({vsock_neverallow})))\n"
     )
+    for source, permissions in vsock_rules:
+        ext += f"(neverallow {source} kernarium_speech_relay (vsock_socket ({permissions})))\n"
     if variant != "speech-relay-socket-no-mls":
         ext += "(typeattributeset mlstrustedobject (kernarium_speech_socket))\n"
     if variant != "speech-relay-domain-no-mls":
@@ -4820,6 +4839,10 @@ def verify_target_files_fixtures(verifier: Path) -> None:
         good = root / "good.zip"
         write_fixture(good)
         run_tool(verifier, "--target-files", good, *kernel_options, check=True)
+        compiled = root / "speech-compiled-neverallow.zip"
+        write_fixture(compiled, sms_policy_variant="speech-relay-compiled-neverallow")
+        run_tool(verifier, "--target-files", compiled, *kernel_options, check=True)
+        print("PASS speech relay neverallows with separate compiled source rules")
         wildcard = root / "speech-vsock-wildcard.zip"
         write_fixture(wildcard, sms_policy_variant="speech-relay-wildcard-neverallow")
         run_tool(verifier, "--target-files", wildcard, *kernel_options, check=True)
@@ -8014,6 +8037,10 @@ def verify_target_files_fixtures(verifier: Path) -> None:
              "speech relay init service differs"),
             ("speech-relay-narrow-neverallow", {"sms_policy_variant": "speech-relay-narrow-neverallow"},
              "speech relay lacks the vsock_socket neverallow"),
+            *((variant, {"sms_policy_variant": variant}, "speech relay lacks the vsock_socket neverallow")
+              for variant in (
+                  "speech-relay-compiled-no-server", "speech-relay-compiled-server-no-map",
+                  "speech-relay-compiled-no-vsock-neverallow")),
             ("speech-relay-binder", {"sms_policy_variant": "speech-relay-binder"},
              "speech relay holds a forbidden binder grant"),
             ("speech-relay-file", {"sms_policy_variant": "speech-relay-file"},
@@ -8971,6 +8998,8 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                         f"target-files verifier did not reject the {label} fixture "
                         f"for {reason!r}: {result.stdout}"
                     )
+            if label.startswith("speech-relay-compiled-"):
+                print(f"PASS rejected mutant {label}: {result.stdout.strip()}")
 
 
 def verify_net_setup_tool(android_root: Path) -> None:
