@@ -1094,6 +1094,7 @@ def icons_fixture(verifier: Path, variant: str | None) -> dict:
 
 SMS_APK_ENTRY = "SYSTEM_EXT/app/KernariumSms/KernariumSms.apk"
 # The display edges helper (overlay/edges): its privileged application and the allowlist of its one privileged permission.
+SPEECH_APK_ENTRY = "SYSTEM_EXT/priv-app/KernariumSpeech/KernariumSpeech.apk"
 EDGES_APK_ENTRY = "SYSTEM_EXT/priv-app/KernariumEdges/KernariumEdges.apk"
 EDGES_ALLOWLIST_ENTRY = "SYSTEM_EXT/etc/permissions/privapp-permissions-android.kernarium.edges.xml"
 # Its exemption from battery saver, which SystemConfig reads from the partition's sysconfig directory.
@@ -2094,6 +2095,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                           net_policy_variant: str | None = None,
                           gamepad_policy_variant: str | None = None,
                           sms_policy_variant: str | None = None,
+                          speech_policy_variant: str | None = None,
                           sms_service_variant: str | None = None,
                           wifi_network_variant: str | None = None,
                           wifi_hal_variant: str | None = None,
@@ -3110,7 +3112,28 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 sms_policy = sms_policy_fixture(verifier, sms_policy_variant, build_variant)
                 icons = icons_fixture(verifier, icons_variant)
                 archive.writestr("SYSTEM/etc/selinux/plat_seapp_contexts", sms_policy["seapp_plat"] + icons["seapp_plat"])
-                archive.writestr("SYSTEM_EXT/etc/selinux/system_ext_seapp_contexts", sms_policy["seapp_ext"] + icons["seapp_ext"])
+                speech_seapp = ("user=_app seinfo=platform isPrivApp=true name=android.kernarium.speech "
+                                "domain=kernarium_speech type=app_data_file levelFrom=all\n")
+                if speech_policy_variant == "wildcard":
+                    speech_seapp = speech_seapp.replace("android.kernarium.speech ", "android.kernarium.speech* ")
+                if speech_policy_variant == "extra-package":
+                    speech_seapp += speech_seapp.replace("android.kernarium.speech", "android.kernarium.other")
+                archive.writestr(
+                    "SYSTEM_EXT/etc/selinux/system_ext_seapp_contexts",
+                    sms_policy["seapp_ext"] + icons["seapp_ext"] + speech_seapp,
+                )
+                speech_policy = "".join(
+                    f"(typeattributeset {attribute} (kernarium_speech))\n"
+                    for attribute in ("appdomain", "coredomain")
+                    if speech_policy_variant != f"no-{attribute}"
+                )
+                speech_policy += {
+                    "vsock-exception": "(typeattributeset unconstrained_vsock_violators (kernarium_speech))\n",
+                    "mls-trusted": "(typeattributeset mlstrustedsubject (kernarium_speech))\n",
+                    "vsock-direct": "(allow kernarium_speech init (vsock_socket (read)))\n",
+                    "vsock-attribute": "(typeattributeset speech_pair (kernarium_speech platform_app))\n"
+                                       "(allow speech_pair init (vsock_socket (read)))\n",
+                }.get(speech_policy_variant, "")
                 # Platform, vendor and system_ext policy as the builder emits them: the
                 # platform's core domains, a vendor-owned property that only
                 # vendor_init sets, and the system-owned property adbd reports its host in.
@@ -3239,7 +3262,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 )
                 archive.writestr(
                     "SYSTEM_EXT/etc/selinux/system_ext_sepolicy.cil",
-                    sms_policy["ext"]
+                    sms_policy["ext"] + speech_policy
                     + "(typeattributeset vendor_property_type (vendor_aware_available_prop ))\n"
                     # The report file's type (sysfs_gpu_memory.te) and what lmkd may do with it and
                     # with the directories of the virtio-gpu device that lead to it.
@@ -3450,7 +3473,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                                 "untrusted_app_29", "untrusted_app_25", "gmscore_app", "mediaprovider_app",
                                 "platform_app", "platform_app_36", "priv_app", "priv_app_36", "isolated_app",
                                 "ephemeral_app", "system_app", "sdk_sandbox_34", "sdk_sandbox_audit",
-                                "sdk_sandbox_next", "kernarium_sms",
+                                "sdk_sandbox_next", "kernarium_sms", "kernarium_speech",
                             )
                         )
                         if oldswitch_variant == "per-domain-reads"
@@ -8057,6 +8080,17 @@ def verify_target_files_fixtures(verifier: Path) -> None:
              "holds code without the class com.kernarium.media.Main"),
             ("media-command-jar-stripped", {"mediacmd_variant": "jar-stripped"},
              "kernarium_media.jar has no classes.dex and no preoptimized odex and vdex"),
+            ("speech-engine-missing", {"entries": {SPEECH_APK_ENTRY: None}},
+             "required entries are missing: .*SYSTEM_EXT/priv-app/KernariumSpeech/KernariumSpeech.apk"),
+            ("speech-wildcard", {"speech_policy_variant": "wildcard"}, "select kernarium_speech .*exactly"),
+            ("speech-extra-package", {"speech_policy_variant": "extra-package"}, "select kernarium_speech .*exactly"),
+            ("speech-not-appdomain", {"speech_policy_variant": "no-appdomain"}, "kernarium_speech is not in appdomain"),
+            ("speech-not-coredomain", {"speech_policy_variant": "no-coredomain"}, "kernarium_speech is not in coredomain"),
+            ("speech-vsock-exception", {"speech_policy_variant": "vsock-exception"},
+             "kernarium_speech is in unconstrained_vsock_violators"),
+            ("speech-mls-trusted", {"speech_policy_variant": "mls-trusted"}, "kernarium_speech is in mlstrustedsubject"),
+            ("speech-vsock-direct", {"speech_policy_variant": "vsock-direct"}, "dedicated vsock_socket allow"),
+            ("speech-vsock-attribute", {"speech_policy_variant": "vsock-attribute"}, "dedicated vsock_socket allow"),
             ("edges-helper-missing", {"entries": {EDGES_APK_ENTRY: None}},
              "required entries are missing: .*SYSTEM_EXT/priv-app/KernariumEdges/KernariumEdges.apk"),
             ("edges-allowlist-missing", {"entries": {EDGES_ALLOWLIST_ENTRY: None}},

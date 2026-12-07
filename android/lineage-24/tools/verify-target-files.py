@@ -399,6 +399,7 @@ REQUIRED_ENTRIES = {
     "SYSTEM_EXT/app/KernariumIcons/KernariumIcons.apk",
     # The display edges helper (overlay/edges) and the allowlist that grants it its one privileged permission.
     "SYSTEM_EXT/priv-app/KernariumEdges/KernariumEdges.apk",
+    "SYSTEM_EXT/priv-app/KernariumSpeech/KernariumSpeech.apk",
     "SYSTEM_EXT/etc/permissions/privapp-permissions-android.kernarium.edges.xml",
     # The helper's exemption from battery saver, which defers the job that takes a request.
     "SYSTEM_EXT/etc/sysconfig/power-save-android.kernarium.edges.xml",
@@ -4868,18 +4869,22 @@ def check_selinux_policy(
     check_lmkd_gpu_policy(contexts, (platform_policy, vendor_policy, system_ext_policy), vendor_policy)
     check_venus_option_policy(contexts, (platform_policy, vendor_policy, system_ext_policy))
     check_audio_ring_policy(contexts, (platform_policy, vendor_policy, system_ext_policy))
+    app_policies = (platform_policy, vendor_policy, system_ext_policy) + tuple(
+        read_small(archive, infos[name]) for name in APP_POLICY_CIL if name in infos
+    )
+    seapp_contexts = "\n".join(
+        read_small(archive, infos[name], PLATFORM_POLICY_LIMIT).decode("utf-8", errors="strict")
+        for name in SEAPP_CONTEXT_FILES
+        if name in infos
+    )
     check_sms_policy(
         contexts,
-        (platform_policy, vendor_policy, system_ext_policy)
-        + tuple(read_small(archive, infos[name]) for name in APP_POLICY_CIL if name in infos),
-        "\n".join(
-            read_small(archive, infos[name], PLATFORM_POLICY_LIMIT).decode("utf-8", errors="strict")
-            for name in SEAPP_CONTEXT_FILES
-            if name in infos
-        ),
+        app_policies,
+        seapp_contexts,
         read_small(archive, infos["SYSTEM_EXT/etc/selinux/system_ext_file_contexts"]),
         build_variant,
     )
+    check_speech_policy(app_policies, seapp_contexts)
 
 
 def media_codec_limit(codec: ET.Element, name: str) -> ET.Element:
@@ -6655,6 +6660,37 @@ class SmsRule(NamedTuple):
     @property
     def from_vendor(self) -> bool:
         return self.policy_index == 1
+
+
+def check_speech_policy(policies: tuple[bytes, ...], seapp_contexts: str) -> None:
+    """The packaged speech engine runs as a single named application without a vsock grant."""
+    domain = "kernarium_speech"
+    package = "android.kernarium.speech"
+    expected = {"user": "_app", "seinfo": "platform", "isPrivApp": "true", "name": package,
+                "domain": domain, "type": "app_data_file", "levelFrom": "all"}
+    entries = [
+        entry for entry in parse_seapp_contexts(seapp_contexts)
+        if entry.get("domain") == domain
+        or entry.get("name") == package
+    ]
+    if entries != [expected]:
+        fail(f"seapp_contexts must select {domain} for {package} exactly")
+    sets = CilSets(policies)
+    for attribute in ("appdomain", "coredomain"):
+        if domain not in sets.members(attribute):
+            fail(f"{domain} is not in {attribute}")
+    for attribute in ("unconstrained_vsock_violators", "mlstrustedsubject"):
+        if domain in sets.members(attribute):
+            fail(f"{domain} is in {attribute}")
+
+    exact = CilSets(policies, exact=True)
+    for index, policy in enumerate(policies):
+        for source, _, rule_class, _ in cil_rules(policy, CIL_ALLOW_RULE):
+            if rule_class != b"vsock_socket" or domain not in sets.members(cil_type_name(source)):
+                continue
+            if index == 0 and exact.members(source.decode()) >= SMS_ORDINARY_APP_DOMAINS | {domain}:
+                continue  # A platform grant inherited by the ordinary app domains.
+            fail(f"{domain} has a dedicated vsock_socket allow rule")
 
 
 def check_sms_policy(contexts: list[str], policies: tuple[bytes, ...], seapp_contexts: str,

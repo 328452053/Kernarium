@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: Apache-2.0
+type kernarium_speech, domain;
+typeattribute kernarium_speech coredomain;
+app_domain(kernarium_speech)
+
+# TextToSpeechService plays speak() output using AudioTrack in this process.
+allow kernarium_speech audioserver_service:service_manager find;
+
+neverallow kernarium_speech self:{ tcp_socket udp_socket vsock_socket } *;

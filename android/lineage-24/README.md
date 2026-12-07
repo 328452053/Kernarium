@@ -218,6 +218,14 @@ and SystemUI's back gesture ends above the bottom one (`p0007`).
 Tests: `android17-edges-helper` (`tests/tooling/android/test_edges_helper.py`)
 and `tests/integration/android/run_android_edges.py`.
 
+### Speech engine
+
+`android.kernarium.speech` appears as **iOS voices** and is available during
+Direct Boot. Its priority of −1 ranks below eSpeak NG, and the image leaves
+engine selection to Android and the user. It delegates synthesis to eSpeak NG
+without framework fallback, splitting text at sentence and clause boundaries
+when possible and limiting each chunk to less than 4 MiB of PCM.
+
 ### Game controllers
 
 `kernarium_gamepad` (`overlay/gamepad/`) starts at boot on non-recovery boots,

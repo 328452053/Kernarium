@@ -579,6 +579,9 @@ PRODUCT_PACKAGES += kernarium_stream_relay
 # The product property marks an image that carries the helper, which the
 # release manifest records as display_edges.
 PRODUCT_PACKAGES += KernariumEdges
+
+# Optional Android speech engine that delegates to eSpeak NG.
+PRODUCT_PACKAGES += KernariumSpeech
 PRODUCT_SYSTEM_EXT_PROPERTIES += ro.kernarium.display_edges=1
 # The overlay manager of the framework (route p0007) also takes the shape the
 # host states at boot (androidboot.kernarium.edges), so that the system comes
