@@ -160,6 +160,32 @@ class LauncherArgumentTests(unittest.TestCase):
                         self.assertIn("--no-network takes no value", result.stdout)
                     self.assertEqual(list(root.iterdir()), [])
 
+    def test_no_network_is_a_bare_flag_in_either_order(self) -> None:
+        for arguments in (("--no-network",),
+                          ("--no-network", "--no-network"),
+                          ("--android-serialno=TESTONLY123", "--no-network"),
+                          ("--no-network", "--android-serialno=TESTONLY123")):
+            with self.subTest(arguments):
+                result = launcher(*arguments)
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertIn("--no-network (disable the host network provider", result.stdout)
+
+    def test_no_network_and_network_settings_are_refused_before_installation(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="android-launcher-") as temporary:
+            root = Path(temporary)
+            for option, value in (("--net-forward", "tcp:127.0.0.1:55555-80"),
+                                  ("--app-net-forward", "55555-80"),
+                                  ("--net-mac", "02:00:00:00:00:01")):
+                setting = f"{option}={value}"
+                for arguments in (("--no-network", setting), (setting, "--no-network")):
+                    with self.subTest(arguments):
+                        result = launch(f"--android-release={root}/no-release",
+                                        f"--android-data-disk={root}/data.img",
+                                        *arguments)
+                        self.assertEqual(result.returncode, 1, result.stdout)
+                        self.assertIn(f"{option} requires the user network", result.stdout)
+                        self.assertEqual(list(root.iterdir()), [])
+
 
 class LockedFolderTests(unittest.TestCase):
     """A guest locked with Andarium's key store is Andarium's to start: the raw launcher refuses

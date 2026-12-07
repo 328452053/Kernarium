@@ -192,7 +192,11 @@ REFUSALS: list[tuple[list[str], str]] = [
      CONFIGURE + HARDWARE_INPUT_DISPLAY),
     (["--no-network", "--net-forward=tcp:127.0.0.1:55555-80"],
      "--net-forward requires the user network"),
+    (["--net-forward=tcp:127.0.0.1:55555-80", "--no-network"],
+     "--net-forward requires the user network"),
     (["--no-network", "--net-mac=02:00:00:00:00:01"],
+     "--net-mac requires the user network"),
+    (["--net-mac=02:00:00:00:00:01", "--no-network"],
      "--net-mac requires the user network"),
     (["--version", "--no-network=1"], NO_NETWORK_VALUE),
     (["--help", "--no-network=true"], NO_NETWORK_VALUE),
@@ -218,6 +222,9 @@ START_FAILURES: list[tuple[list[str], str]] = [
 # launcher parses them all and starts nothing.
 ACCEPTED: list[list[str]] = [
     ["--no-network"],
+    ["--no-network", "--no-network"],
+    ["--no-network", "quiet"],
+    ["quiet", "--no-network"],
     ["--gpu-display=vnc", "--gpu-vnc-bind=127.0.0.1", "--gpu-vnc-password=secret",
      "--gpu-vnc-port=0", "--gpu-width=800", "--gpu-height=600", "--gpu-dpi=96",
      "--net-forward=tcp:127.0.0.1:55555-80",
