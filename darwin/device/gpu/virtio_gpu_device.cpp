@@ -2,7 +2,6 @@
 
 #include "virtio_gpu_device.hpp"
 
-#include "display_activity_log.hpp"
 #include "edid_timing.hpp"
 #include "platform/frame_figures.hpp"
 #include "virtio_gpu_uml.h"
@@ -208,19 +207,6 @@ void reportNativeScanoutFallback() noexcept
             "blob names a host allocation and holds no pixels\n",
             stderr);
     }
-}
-
-[[nodiscard]] const char* presentOutcomeName(PresentOutcome outcome) noexcept
-{
-    switch (outcome) {
-    case PresentOutcome::unsupported:
-        return "unsupported";
-    case PresentOutcome::presented:
-        return "presented";
-    case PresentOutcome::dropped:
-        return "dropped";
-    }
-    return "unknown";
 }
 
 template<typename Structure>
@@ -681,7 +667,6 @@ void VirtioGpuDevice::releaseBlobScanout() noexcept
 
 void VirtioGpuDevice::clearScanout() noexcept
 {
-    displayActivityLog().record("scanout clear resource=%u", scanoutResource_);
     releaseBlobScanout();
     std::vector<std::uint8_t>().swap(readbackStaging_);
     scanoutResource_ = protocol::invalidResourceId;
@@ -2880,16 +2865,6 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
         UML_GPU_DISPLAY.setGuestScanoutMode(
             scanout->rectangle.width, scanout->rectangle.height);
         UML_GPU_DISPLAY.setGuestScanoutActive(true);
-        displayActivityLog().record(
-            "scanout set kind=%s resource=%u source=%ux%u rect=%ux%u+%u+%u",
-            virglResource != nullptr ? "virgl" : "2d",
-            scanout->resourceId,
-            width,
-            height,
-            scanout->rectangle.width,
-            scanout->rectangle.height,
-            scanout->rectangle.x,
-            scanout->rectangle.y);
         return success;
     }
 
@@ -2939,16 +2914,6 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
         const bool readback = scanoutResult != 0 || texture == nullptr;
 #if !UML_GPU_SOFTWARE_RENDERER
         if (readback && blob->second.venus) {
-            displayActivityLog().record(
-                "scanout set kind=blob resource=%u source=%ux%u format=%u "
-                "stride=%u offset=%u texture=none error=%d",
-                scanout->resourceId,
-                scanout->width,
-                scanout->height,
-                scanout->format,
-                scanout->strides[0],
-                scanout->offsets[0],
-                scanoutResult);
             return response(
                 *header, protocol::GpuResponse::errorInvalidParameter);
         }
@@ -2989,26 +2954,6 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
         }
         if (!readback || dimensionsChanged)
             std::vector<std::uint8_t>().swap(readbackStaging_);
-        displayActivityLog().record(
-            "scanout set kind=blob resource=%u source=%ux%u rect=%ux%u+%u+%u "
-            "format=%u stride=%u offset=%u texture=%p path=%s",
-            scanout->resourceId,
-            scanout->width,
-            scanout->height,
-            scanout->rectangle.width,
-            scanout->rectangle.height,
-            scanout->rectangle.x,
-            scanout->rectangle.y,
-            scanout->format,
-            scanout->strides[0],
-            scanout->offsets[0],
-            texture,
-#if UML_GPU_SOFTWARE_RENDERER
-            readback ? (blob->second.venus ? "mapped" : "virgl") : "metal");
-#else
-            readback ? "virgl" : "metal");
-#endif
-
         releaseBlobScanout();
         scanoutResource_ = scanout->resourceId;
         scanoutRectangle_ = scanout->rectangle;
@@ -3057,13 +3002,6 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
                 return response(*header, protocol::GpuResponse::okNoData);
             auto success = response(
                 *header, protocol::GpuResponse::okNoData);
-            displayActivityLog().record(
-                "flush kind=2d resource=%u damage=%ux%u+%u+%u path=cpu",
-                flush->resourceId,
-                damage->width,
-                damage->height,
-                damage->x,
-                damage->y);
             try {
                 UML_GPU_DISPLAY.update(
                     std::span<const std::uint8_t>(resource.pixels),
@@ -3135,36 +3073,11 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
                       .flipped = nativeTexture.bottomUp,
                   })
                 : PresentOutcome::unsupported;
-            displayActivityLog().record(
-                "flush kind=virgl resource=%u damage=%ux%u+%u+%u "
-                "texture=%p lookup=%d flipped=%d path=%s outcome=%s",
-                flush->resourceId,
-                damage->width,
-                damage->height,
-                damage->x,
-                damage->y,
-                nativeTexture.texture,
-                textureResult,
-                nativeTexture.bottomUp ? 1 : 0,
-                presentAccepted(outcome) ? "metal" : "cpu",
-                presentOutcomeName(outcome));
             if (presentAccepted(outcome)) {
                 /* A dropped frame is success for the guest: it renders on its
                  * own timeline and the host presents the newest frame it can. */
                 return success;
             }
-#else
-            /* The software renderer draws on the CPU and owns no Metal
-             * texture, so no lookup is made: every flush reads the resource
-             * back, which is its one presentation path. */
-            displayActivityLog().record(
-                "flush kind=virgl resource=%u damage=%ux%u+%u+%u "
-                "path=readback renderer=software",
-                flush->resourceId,
-                damage->width,
-                damage->height,
-                damage->x,
-                damage->y);
 #endif
             const auto result = presentReadback(
                 flush->resourceId, resource.format, *damage);
@@ -3223,32 +3136,8 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
                           .flipped = nativeTexture.bottomUp,
                       })
                     : PresentOutcome::unsupported;
-                displayActivityLog().record(
-                    "flush kind=blob resource=%u damage=%ux%u+%u+%u "
-                    "texture=%p lookup=%d flipped=%d path=%s outcome=%s",
-                    flush->resourceId,
-                    damage->width,
-                    damage->height,
-                    damage->x,
-                    damage->y,
-                    nativeTexture.texture,
-                    textureResult,
-                    nativeTexture.bottomUp ? 1 : 0,
-                    presentAccepted(outcome) ? "metal" : "readback",
-                    presentOutcomeName(outcome));
                 if (presentAccepted(outcome))
                     return success;
-#else
-                /* As for a classic Virgl resource: the software renderer owns
-                 * no Metal texture, so each flush reads the blob back. */
-                displayActivityLog().record(
-                    "flush kind=blob resource=%u damage=%ux%u+%u+%u "
-                    "path=readback renderer=software",
-                    flush->resourceId,
-                    damage->width,
-                    damage->height,
-                    damage->x,
-                    damage->y);
 #endif
                 const auto result = presentReadback(
                     flush->resourceId, scanoutFormat_, *damage);
@@ -3271,17 +3160,6 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
                       .damageHeight = damage->height,
                   })
                 : PresentOutcome::unsupported;
-            displayActivityLog().record(
-                "flush kind=blob resource=%u damage=%ux%u+%u+%u texture=%p "
-                "path=%s outcome=%s",
-                flush->resourceId,
-                damage->width,
-                damage->height,
-                damage->x,
-                damage->y,
-                scanoutTexture_,
-                presentAccepted(outcome) ? "metal" : "cpu",
-                presentOutcomeName(outcome));
             if (presentAccepted(outcome)) {
                 return success;
             }

@@ -2,7 +2,6 @@
 
 #include "vnc_display.hpp"
 
-#include "display_activity_log.hpp"
 
 #if UML_GPU_VNC_STARTUP_TESTING
 #include "vnc_display_testing.hpp"
@@ -335,14 +334,6 @@ void VncDisplay::applyGuestMode(
         stagingImage_.reset();
         metalReadback_->releaseStaging();
     }
-    displayActivityLog().record(
-        "vnc mode=%ux%u placement=%ux%u+%u+%u",
-        width,
-        height,
-        next.width,
-        next.height,
-        next.x,
-        next.y);
 }
 
 void VncDisplay::resetGuestSession() noexcept
@@ -443,10 +434,6 @@ void VncDisplay::update(
                 .height = staged.height,
             });
         if (!scanout) {
-            displayActivityLog().record(
-                "present display=vnc staging=failed mode=%ux%u",
-                mode.width,
-                mode.height);
             reportStagingFailure();
             return;
         }
@@ -513,11 +500,8 @@ PresentOutcome VncDisplay::presentMetal(
      * the scanout for the next client to read back when it connects. */
     if (stateClientCount(state) == 0) {
         idleFramesDropped_ = true;
-        const bool remembered = metalReadback_->remember(scanout, target);
+        (void)metalReadback_->remember(scanout, target);
         scanoutLock.unlock();
-        displayActivityLog().record(
-            "present display=vnc drop=no-client remembered=%d",
-            remembered ? 1 : 0);
         return PresentOutcome::dropped;
     }
     /* A Venus scanout is a Metal texture with no guest-visible virgl
@@ -528,10 +512,7 @@ PresentOutcome VncDisplay::presentMetal(
     const auto outcome = metalReadback_->present(
         scanout, target, stateConnectionEpoch(state));
     scanoutLock.unlock();
-    if (outcome != PresentOutcome::unsupported)
-        return outcome;
-    displayActivityLog().record("present display=vnc readback=rejected");
-    return PresentOutcome::unsupported;
+    return outcome;
 }
 
 void VncDisplay::presentStaged(
@@ -551,10 +532,8 @@ void VncDisplay::presentStaged(
     const auto outcome = metalReadback_->present(
         scanout, target, stateConnectionEpoch(state), ReadbackSource::staged);
     scanoutLock.unlock();
-    if (outcome == PresentOutcome::unsupported) {
-        displayActivityLog().record("present display=vnc staged=rejected");
+    if (outcome == PresentOutcome::unsupported)
         reportStagingFailure();
-    }
 }
 
 bool VncDisplay::needsFullCpuFallback() const noexcept
@@ -593,11 +572,7 @@ std::optional<std::uint32_t> VncDisplay::clientConnected() noexcept
          * pixel provides it on the guest's next flush. */
         if (count == 0 && std::exchange(idleFramesDropped_, false)) {
             staleEpoch_ = connected;
-            const bool refreshing = metalReadback_->refresh(connected);
-            displayActivityLog().record(
-                "vnc connect epoch=%u stale=1 refresh=%s",
-                connected,
-                refreshing ? "metal" : "next-flush");
+            (void)metalReadback_->refresh(connected);
         }
         return connected;
     }
@@ -637,10 +612,6 @@ void VncDisplay::releaseHeldClients() noexcept
         const bool current = fresh >= held.epoch;
         if (!current && now < held.deadline)
             return false;
-        if (!current) {
-            displayActivityLog().record(
-                "vnc hold expired epoch=%u", held.epoch);
-        }
         rfbStartOnHoldClient(held.client);
         return true;
     });
@@ -703,15 +674,6 @@ bool VncDisplay::publishMetalFrame(
         std::lock_guard geometryLock(geometryMutex_);
         const auto epoch = frameEpoch_.load(std::memory_order_relaxed);
         if (frame.target.epoch != epoch) {
-            displayActivityLog().record(
-                "vnc discard frame epoch=%llu current=%llu "
-                "placement=%ux%u+%u+%u",
-                static_cast<unsigned long long>(frame.target.epoch),
-                static_cast<unsigned long long>(epoch),
-                frame.target.placement.width,
-                frame.target.placement.height,
-                frame.target.placement.x,
-                frame.target.placement.y);
             return false;
         }
         const auto rectangle = framebuffer_.update(
