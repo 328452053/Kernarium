@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import re
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import time
@@ -78,9 +79,9 @@ RELAY_MUTANTS = {
     "relay-type-only-default": ("options", 'context == "u:r:system_server:s0"',
                                 'contextType(context) == "system_server"',
                                 "the default requires the exact SELinux context"),
-    "relay-guest-first": ("options", "return guestReady && hostReady",
-                          "return guestReady && hostReady && false",
-                          "replace a held host before pairing with a newly ready guest"),
+    "relay-guest-first": ("options", "return arrival == HostArrival::adopt || arrival == HostArrival::replaceHeld;",
+                          "return arrival == HostArrival::replaceHeld;",
+                          "adopt the first queued host before accepting the guest"),
 }
 
 
@@ -214,19 +215,25 @@ def main() -> int:
                         default=ROUTE / "Clipboard-bridge-the-eligible-foreground-user-in-system_server.patch")
     args = parser.parse_args()
 
-    tools = jdk_requirement.find_jdk("clipboard guest", MINIMUM_JAVA, ("clang++",))
-    if tools is None:
-        return jdk_requirement.SKIP
-    clang, java, javac = tools["clang++"], tools["java"], tools["javac"]
-
     with tempfile.TemporaryDirectory(prefix="clipboard-guest-") as directory:
         work = Path(directory)
-        if args.relay_mutants:
-            check_relay_mutants(clang, work)
-            return 0
-        if args.mutant in RELAY_MUTANTS or (not args.mutant and not args.scenario):
-            outcome = run_relay(clang, work, args.mutant)
-            if outcome or args.mutant:
+        if args.relay_mutants or args.mutant in RELAY_MUTANTS:
+            clang = shutil.which("clang++")
+            if clang is None:
+                print("SKIP clipboard relay mutants require clang++")
+                return jdk_requirement.SKIP
+            if args.relay_mutants:
+                check_relay_mutants(clang, work)
+                return 0
+            return run_relay(clang, work, args.mutant)
+
+        tools = jdk_requirement.find_jdk("clipboard guest", MINIMUM_JAVA, ("clang++",))
+        if tools is None:
+            return jdk_requirement.SKIP
+        clang, java, javac = tools["clang++"], tools["java"], tools["javac"]
+        if not args.mutant and not args.scenario:
+            outcome = run_relay(clang, work, None)
+            if outcome:
                 return outcome
         topic = args.topic.resolve()
         source = Path("services/core/java/com/android/server/clipboard")

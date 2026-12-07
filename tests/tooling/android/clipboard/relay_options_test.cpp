@@ -155,15 +155,22 @@ void checkHostArrivals() {
         require(hostReplacementDeadline(holding, now) == Clock::time_point::max(),
                 "a held host has no replacement deadline");
     }
-    require(hostListenerFirst(held, false, true, true, true),
-            "replace a held host before pairing with a newly ready guest");
+    // Hosts A and B and guest G are already queued. G stays queued while both hosts are serviced.
+    require(hostListenerFirst(held, false, false, true, true)
+                && hostArrival(held, false, false) == adopt,
+            "adopt the first queued host before accepting the guest");
+    require(hostListenerFirst(held, false, true, true, true)
+                && hostArrival(held, false, true) == replaceHeld,
+            "replace the first host with the second before accepting the guest");
+    require(!hostListenerFirst(held, false, true, true, false),
+            "accept the queued guest once the newest host is held");
+    require(!hostListenerFirst(defaults, false, false, true, true),
+            "ordinary listener order stays guest first from an empty state");
     require(!hostListenerFirst(defaults, false, true, true, true),
             "ordinary listener order stays guest first");
     require(!hostListenerFirst(held, true, true, true, true)
-                && !hostListenerFirst(held, false, false, true, true)
-                && !hostListenerFirst(held, false, true, false, true)
-                && !hostListenerFirst(held, false, true, true, false),
-            "listener order changes only for simultaneous readiness with a held host");
+                && !hostListenerFirst(held, false, true, false, true),
+            "host priority requires simultaneous readiness and no accepted guest");
 }
 
 }  // namespace

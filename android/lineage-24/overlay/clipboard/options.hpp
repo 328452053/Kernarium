@@ -130,8 +130,11 @@ inline HostArrival hostArrival(const Options& options, bool guestConnected, bool
 
 inline bool hostListenerFirst(const Options& options, bool guestConnected, bool hostConnected,
                               bool guestReady, bool hostReady) {
-    return guestReady && hostReady
-            && hostArrival(options, guestConnected, hostConnected) == HostArrival::replaceHeld;
+    if (guestConnected || !guestReady || !hostReady) {
+        return false;
+    }
+    const auto arrival = hostArrival(options, false, hostConnected);
+    return arrival == HostArrival::adopt || arrival == HostArrival::replaceHeld;
 }
 
 inline Clock::time_point hostReplacementDeadline(HostArrival arrival, Clock::time_point now) {

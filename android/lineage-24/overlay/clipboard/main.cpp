@@ -115,7 +115,7 @@ void run(const Profile& profile, const Options& options, int unixListener, int h
         }
         if (hostListenerFirst(options, monitor.get() >= 0, host.get() >= 0,
                               polls[0].revents & POLLIN, polls[1].revents & POLLIN)) {
-            // Repoll before pairing so any queued host replacement can take the held socket.
+            // Repoll before pairing so the guest gets the newest waiting host.
             auto next = acceptHost(hostListener);
             if (next.get() >= 0) {
                 host = std::move(next);
