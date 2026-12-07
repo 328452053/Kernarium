@@ -759,16 +759,18 @@ public:
     {
         if (!configured_ || !prepared_)
             return false;
-        // A restart wait keeps the stream running with its engine stopped.
-        // START retries that output and preserves a healthy adopted output.
+        // An adopted stream keeps its scheduled sound on a healthy output.
+        if (running_ && !faulted_) {
 #if TARGET_OS_IPHONE
-        const bool waitingForRestart =
-            routeWait_.waiting() && routeWait_.cause() == WaitCause::restart;
-#else
-        constexpr bool waitingForRestart = false;
+            // The mute service owns recovery and any worker already at work.
+            if (routeWait_.waiting() &&
+                routeWait_.cause() == WaitCause::restart && !resumption_) {
+                nextHintPoll_ = Clock::now();
+                wake_->notify();
+            }
 #endif
-        if (running_ && !faulted_ && !waitingForRestart)
             return true;
+        }
 #if TARGET_OS_IPHONE
         settleResumption();
 #endif
