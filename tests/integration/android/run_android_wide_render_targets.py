@@ -7,7 +7,9 @@ The check is `kernarium_wide_render_targets`
 shell user over adb. Fourteen config rows check which EGL configs an ordinary
 request, a recorder's and the composer's get; sixteen more render into
 RGBA_1010102 and RGBA_FP16 targets through EGL and Vulkan and read the values
-back, {egl, vulkan} x {rgba1010102, rgba16f} x {clear, draw, sample, compose}.
+back, {egl, vulkan} x {rgba1010102, rgba16f} x {clear, draw, sample, compose};
+four read rows, {egl, vulkan} x {rgba1010102, rgba16f}, render the six patches
+into a window that an AImageReader owns and read the newest image on the CPU.
 
 For each compose row the tool shows six patches on a full-screen layer of the
 format, prints a SHOWING line and waits for a line on standard input. The runner
@@ -17,6 +19,13 @@ SDR, so each shows the patch's colour clamped to it, within one code. Each
 compose row starts the patches at the next colour, so that a screen that still
 shows the row before does not pass.
 
+A read row judges its own pixels (the RGBA_FP16 patches; for RGBA_1010102 the
+NDK's refusal of a plane, which is not a pass of pixels) and requires that the
+lock leaves the process's descriptors as they were. It prints "READING <row>"
+before the lock, which can end the tool: the tool then exits with a signal's
+status (128 + the signal) and prints no last line, and that is the failure of
+the row named by the last READING line, not a lost tool.
+
 The runner fails when:
 
 - the tool exits non-zero or its last line is not PASS, or a line is none of the
@@ -24,9 +33,9 @@ The runner fails when:
   tests/tooling/android/test_wide_render_targets_runner.py reads captured
   output of both);
 - any row says FAIL, or a row has no line, or has two, or one the runner does
-  not know;
+  not know, or the tool died in a read row;
 - a compose row passed without a SHOWING line, or the screen never showed its
-  patches;
+  patches, or a read row passed without a READING line;
 - the last line's counts do not match the lines;
 - the output does not end with exactly one exit marker after the last line (the
   shell wrapper appends it), or adb itself exits non-zero.
@@ -88,6 +97,8 @@ TOOL_SECONDS = 900
 APIS = ("egl", "vulkan")
 FORMATS = ("rgba1010102", "rgba16f")
 STEPS = ("clear", "draw", "sample", "compose")
+# The rows that read a rendered window back on the CPU, in the tool's order (last, because their lock can end the tool).
+READ_ROWS = tuple(f"{api}-{layout}-read" for api in APIS for layout in FORMATS)
 # The requests of the config rows, each alone, as a recorder makes it and as the composer does.
 REQUESTS = ("rgb888", "rgb565", "hwui")
 REQUEST_VARIANTS = ("", "-recordable", "-target")
@@ -102,6 +113,7 @@ COMPOSE_ROWS = tuple(f"{api}-{layout}-compose" for api in APIS for layout in FOR
 EXIT_LINE = re.compile(re.escape(EXIT_MARKER) + r"(\d+)")
 ROW_LINE = re.compile(r"^(PASS|FAIL) ([a-z][a-z0-9-]*): (.+)$")
 SHOWING_LINE = re.compile(r"^SHOWING ([a-z][a-z0-9-]*) (\d+)x(\d+) patches (\d+) (\d+)$")
+READING_LINE = re.compile(r"^READING ([a-z][a-z0-9-]*)$")
 FINAL_LINE = re.compile(r"^(PASS|FAIL): (\d+) rows, (\d+) failed$")
 
 
@@ -112,7 +124,8 @@ def config_rows() -> list[str]:
 
 
 def required_rows() -> list[str]:
-    return config_rows() + [f"{api}-{layout}-{step}" for api in APIS for layout in FORMATS for step in STEPS]
+    return (config_rows() + [f"{api}-{layout}-{step}" for api in APIS for layout in FORMATS for step in STEPS]
+            + list(READ_ROWS))
 
 
 def patches_of(row: str) -> tuple[tuple[int, int, int], ...]:
@@ -134,6 +147,7 @@ class Showing:
 class Report:
     rows: list[tuple[str, str, str]] = dataclasses.field(default_factory=list)  # verdict, name, what was seen
     showing: list[Showing] = dataclasses.field(default_factory=list)
+    reading: list[str] = dataclasses.field(default_factory=list)  # the rows the tool began to read, in order
     final: tuple[str, int, int] | None = None
     exit_status: int | None = None
 
@@ -170,6 +184,10 @@ def parse(output: str) -> Report:
         if showing:
             report.showing.append(showing)
             continue
+        reading = READING_LINE.match(line)
+        if reading:
+            report.reading.append(reading.group(1))
+            continue
         row = ROW_LINE.match(line)
         if row:
             report.rows.append((row.group(1), row.group(2), row.group(3)))
@@ -178,10 +196,34 @@ def parse(output: str) -> Report:
     return report
 
 
+def died_reading(report: Report) -> str | None:
+    """The row whose lock ended the tool: a READING line without its row line, and no last line."""
+    if report.final is not None or report.exit_status is None or report.exit_status <= 128:
+        return None
+    printed = {name for _, name, _ in report.rows}
+    pending = [name for name in report.reading if name not in printed]
+    return pending[-1] if pending else None
+
+
+def signal_name(status: int) -> str:
+    try:
+        return signal.Signals(status - 128).name
+    except ValueError:
+        return f"signal {status - 128}"
+
+
 def layout_problems(report: Report) -> list[str]:
     """Rows missing, repeated or unknown, and counts or a status that disagree with them."""
     if report.final is None:
-        return ["the tool printed no last line (it did not finish)"]
+        row = died_reading(report)
+        if row is None:
+            return ["the tool printed no last line (it did not finish)"]
+        printed = {name for _, name, _ in report.rows}
+        later = [name for name in required_rows() if name not in printed and name != row]
+        return ([f"{row} FAIL: the tool died of {signal_name(report.exit_status)} (exit status "
+                 f"{report.exit_status}) while it read the pixels"]
+                + [f"{name} FAIL: {seen}" for outcome, name, seen in report.rows if outcome != "PASS"]
+                + ([f"not run, the tool had died: {', '.join(later)}"] if later else []))
     problems: list[str] = []
     verdict, total, failed = report.final
     if report.exit_status is None:
@@ -215,6 +257,8 @@ def evaluate(report: Report, screens: collections.abc.Mapping[str, str]) -> list
     problems += [f"{name} FAIL: {seen}" for outcome, name, seen in report.rows if outcome != "PASS"]
     shown = {showing.row for showing in report.showing}
     for outcome, name, _ in report.rows:
+        if name in READ_ROWS and outcome == "PASS" and name not in report.reading:
+            problems.append(f"{name} passed without reading its window")
         if not name.endswith("-compose") or outcome != "PASS":
             continue
         if name not in shown:
@@ -235,7 +279,7 @@ def withheld_reason(name: str) -> str | None:
         return re.escape(f"no config of visual {visual}")
     if name.startswith(("config-wide-", "egl-")):
         return re.escape(f"no config of {sizes} among 0 (EGL_EXT_pixel_format_float not advertised)")
-    if name.endswith("-compose"):
+    if name.endswith(("-compose", "-read")):
         return rf"the surface does not offer format {vulkan} for sRGB among \d+ formats; format {vulkan}"
     return rf"AHardwareBuffer_allocate returned -?\d+ \(isSupported 0, RGBA_8888 1\); format {vulkan}"
 
@@ -263,6 +307,7 @@ def evaluate_withheld(report: Report) -> list[str]:
         elif not re.fullmatch(reason, seen):
             problems.append(f"{name} failed for another reason: {seen}")
     problems += [f"{showing.row} showed a window" for showing in report.showing]
+    problems += [f"{name} began to read a window although its format is withheld" for name in report.reading]
     return problems
 
 

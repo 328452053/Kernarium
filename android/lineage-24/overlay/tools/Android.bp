@@ -198,6 +198,7 @@ cc_binary {
     name: "kernarium_wide_render_targets",
     srcs: [
         "kernarium_wide_render_targets.cpp",
+        "kernarium_wide_render_targets_reader.cpp",
         "kernarium_wide_render_targets_window.cpp",
     ],
     header_libs: ["vulkan_headers"],
@@ -207,6 +208,7 @@ cc_binary {
         "libbinder",
         "libgui",
         "liblog",
+        "libmediandk",
         "libnativewindow",
         "libui",
         "libutils",

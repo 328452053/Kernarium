@@ -22,6 +22,7 @@ import contextlib
 import importlib.util
 import io
 from pathlib import Path
+import shlex
 import socket
 import struct
 import sys
@@ -40,8 +41,8 @@ runner = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = runner
 SPEC.loader.exec_module(runner)
 
-ROWS = 30
-FAILING_WITHHELD = 20
+ROWS = 34
+FAILING_WITHHELD = 24
 SUMMARY = f"PASS: {ROWS} rows, 0 failed\n"
 
 
@@ -85,6 +86,10 @@ class OutputTests(unittest.TestCase):
         self.assertEqual(report.showing[0], runner.Showing("egl-rgba1010102-compose", 720, 1280, 200, 100))
         self.assertEqual(report.final, ("PASS", ROWS, 0))
         self.assertEqual(report.exit_status, 0)
+        self.assertEqual(report.reading, list(runner.READ_ROWS))
+        self.assertEqual(runner.READ_ROWS, ("egl-rgba1010102-read", "egl-rgba16f-read",
+                                            "vulkan-rgba1010102-read", "vulkan-rgba16f-read"))
+        self.assertEqual(runner.required_rows()[-4:], list(runner.READ_ROWS))
         self.assertEqual(runner.evaluate(report, good_screens(report)), [])
 
     def test_a_guest_that_offers_neither_fails_every_row_of_the_formats(self) -> None:
@@ -139,6 +144,55 @@ class OutputTests(unittest.TestCase):
         text = replacing(fixture("with-formats.txt"), "PASS: ", "")
         self.assertEqual(problems(text), ["the tool printed no last line (it did not finish)"])
 
+    def test_a_read_row_that_failed_or_passed_without_reading(self) -> None:
+        text = fixture("with-formats.txt")
+        failed = replacing(text, "PASS vulkan-rgba16f-read:", "FAIL vulkan-rgba16f-read: patch 0 is (0, 0, 0)\n")
+        self.assertIn("vulkan-rgba16f-read FAIL: patch 0 is (0, 0, 0)", problems(failed))
+        for row in runner.READ_ROWS:
+            with self.subTest(row=row):
+                self.assertIn(f"{row} passed without reading its window",
+                              problems(replacing(text, f"READING {row}", "")))
+
+    def test_a_tool_that_died_in_a_read_row_failed_that_row(self) -> None:
+        text = fixture("with-formats.txt")
+        for row, later in (("egl-rgba16f-read", "vulkan-rgba1010102-read, vulkan-rgba16f-read"),
+                           ("vulkan-rgba16f-read", None)):
+            for status, name in ((134, "SIGABRT"), (139, "SIGSEGV")):
+                with self.subTest(row=row, status=status):
+                    kept = text[:text.index(f"READING {row}") + len(f"READING {row}\n")]
+                    found = problems(kept + f"{runner.EXIT_MARKER}{status}\n")
+                    expected = [f"{row} FAIL: the tool died of {name} (exit status {status}) while it read the pixels"]
+                    if later:
+                        expected.append(f"not run, the tool had died: {later}")
+                    self.assertEqual(found, expected)
+
+    def test_a_tool_that_died_is_charged_to_the_row_it_was_reading_last(self) -> None:
+        text = replacing(fixture("with-formats.txt"), "PASS egl-rgba1010102-read:", "")
+        kept = text[:text.index("READING egl-rgba16f-read") + len("READING egl-rgba16f-read\n")]
+        self.assertEqual(problems(kept + f"{runner.EXIT_MARKER}134\n")[0],
+                         "egl-rgba16f-read FAIL: the tool died of SIGABRT (exit status 134) while it read the pixels")
+
+    def test_a_tool_that_died_names_the_failures_before_it(self) -> None:
+        text = replacing(fixture("with-formats.txt"), "PASS vulkan-rgba16f-draw:",
+                         "FAIL vulkan-rgba16f-draw: case 2 read 1; format 97\n")
+        kept = text[:text.index("READING vulkan-rgba1010102-read") + len("READING vulkan-rgba1010102-read\n")]
+        self.assertEqual(problems(kept + f"{runner.EXIT_MARKER}134\n")[:2], [
+            "vulkan-rgba1010102-read FAIL: the tool died of SIGABRT (exit status 134) while it read the pixels",
+            "vulkan-rgba16f-draw FAIL: case 2 read 1; format 97"])
+
+    def test_a_death_that_is_not_in_a_read_row_is_an_unfinished_tool(self) -> None:
+        text = fixture("with-formats.txt")
+        unfinished = ["the tool printed no last line (it did not finish)"]
+        # Dead before any read row, in a row with no READING line, with an ordinary status, or after the last row.
+        before = text[:text.index("READING egl-rgba1010102-read")]
+        self.assertEqual(problems(before + f"{runner.EXIT_MARKER}134\n"), unfinished)
+        kept = text[:text.index("READING egl-rgba16f-read") + len("READING egl-rgba16f-read\n")]
+        self.assertEqual(problems(kept + f"{runner.EXIT_MARKER}1\n"), unfinished)
+        self.assertEqual(problems(kept + f"{runner.EXIT_MARKER}128\n"), unfinished)
+        done = replacing(text, "PASS: ", "")
+        self.assertEqual(problems(done), unfinished)
+        self.assertEqual(problems(replacing(done, runner.EXIT_MARKER, f"{runner.EXIT_MARKER}134\n")), unfinished)
+
     def test_a_line_that_is_none_of_the_tools(self) -> None:
         text = fixture("with-formats.txt")
         for broken in ("Segmentation fault\n" + text, text + "PASS egl-rgba16f-sample: again\n",
@@ -172,6 +226,15 @@ class WithheldTests(unittest.TestCase):
         self.assertIn("egl-rgba16f-clear passed on a host that cannot render to its format", found)
         self.assertIn("vulkan-rgba16f-compose showed a window", found)
 
+    def test_a_read_row_that_began_to_read(self) -> None:
+        text = fixture("without-formats.txt")
+        found = self.evaluate(text.replace("FAIL egl-rgba16f-read:", "READING egl-rgba16f-read\nFAIL egl-rgba16f-read:"))
+        self.assertEqual(found, ["egl-rgba16f-read began to read a window although its format is withheld"])
+        text = replacing(text, "FAIL vulkan-rgba1010102-read:", "READING vulkan-rgba1010102-read\n")
+        text = text.replace("kernarium-exit=1", "kernarium-exit=134")
+        text = text[:text.index("FAIL: ")] + "kernarium-exit=134\n"
+        self.assertTrue(self.evaluate(text)[0].startswith("vulkan-rgba1010102-read FAIL: the tool died of SIGABRT"))
+
     def test_a_row_that_failed_for_another_reason(self) -> None:
         for row, seen in (
                 ("vulkan-rgba16f-sample", "Vulkan does not start: no device"),
@@ -186,6 +249,8 @@ class WithheldTests(unittest.TestCase):
                  "the surface does not offer RGBA_8888 for sRGB among 0 formats; format 97"),
                 ("vulkan-rgba16f-compose",
                  "the surface does not offer format 64 for sRGB among 3 formats; format 97"),
+                ("vulkan-rgba16f-read", "the surface does not offer format 64 for sRGB among 3 formats; format 97"),
+                ("egl-rgba16f-read", "no config of 16/16/16/16 among 1 (EGL_EXT_pixel_format_float not advertised)"),
                 ("egl-rgba16f-clear", "no config of 16/16/16/16 among 1 (EGL_EXT_pixel_format_float not advertised)"),
                 ("config-attributes-rgba16f", "no config of visual 43")):
             with self.subTest(row=row, seen=seen):
@@ -344,6 +409,15 @@ time.sleep(60)
 """
 
 
+# A tool that is killed by a signal in the middle of a read row, as the image's is by fdsan, behind the same
+# wrapper as the adb shell command's. SIGTERM stands for SIGABRT, which would leave a crash report on the host.
+DYING_TOOL = """
+import os, signal
+print("READING egl-rgba16f-read", flush=True)
+os.kill(os.getpid(), signal.SIGTERM)
+"""
+
+
 def unused_port() -> int:
     """A loopback port with nothing listening: the display is unavailable."""
     with socket.socket() as probe:
@@ -401,6 +475,17 @@ class ExchangeTests(unittest.TestCase):
         problem = runner.read_screen(showing, unused_port(), seconds=1)
         self.assertLess(time.monotonic() - started, 1.5)
         self.assertIn("no frame from the VNC display", problem)
+
+    def test_a_tool_that_dies_in_a_read_row_is_that_rows_failure(self) -> None:
+        wrapper = [sys.executable, "-B", "-c", DYING_TOOL]
+        command = ["sh", "-c", " ".join(shlex.quote(word) for word in wrapper) + f"; echo {runner.EXIT_MARKER}$?"]
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            report, screens = runner.run_tool(command, lambda showing, deadline: "", 30)
+        self.assertEqual((report.reading, report.exit_status, screens), (["egl-rgba16f-read"], 143, {}))
+        found = runner.layout_problems(report)
+        self.assertEqual(found[0], "egl-rgba16f-read FAIL: the tool died of SIGTERM (exit status 143) while it "
+                                   "read the pixels")
+        self.assertNotIn("the tool printed no last line (it did not finish)", found)
 
     def test_a_failing_adb(self) -> None:
         with self.assertRaisesRegex(runner.Failure, "adb shell exited 3"):

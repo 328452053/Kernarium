@@ -32,5 +32,13 @@ PASS vulkan-rgba16f-clear: format 97, image R -0.5,0.25,1.5,4 A 1,0.5,0.25,1
 PASS vulkan-rgba16f-draw: format 97, image R -0.5,0.25,1.5,4 A 1,0.5,0.25,1
 PASS vulkan-rgba16f-sample: format 97, sampled R -0.5,0.25,1.5,4 A 1,0.5,0.25,1
 PASS vulkan-rgba16f-compose: format 97, 4 frames of 720x1280 presented
-PASS: 30 rows, 0 failed
+READING egl-rgba1010102-read
+PASS egl-rgba1010102-read: config 73 (10/10/10/2 fixed), window format 43, 4 frames of 720x400 presented, 3 images acquired, image format 43 720x400, 30 descriptors open before the lock and 30 after, AImage_getPlaneData refused the plane (-10004), no pixels read
+READING egl-rgba16f-read
+PASS egl-rgba16f-read: config 97 (16/16/16/16 float), window format 22, 4 frames of 720x400 presented, 3 images acquired, image format 22 720x400, 30 descriptors open before the lock and 30 after, row stride 720 pixels, pixel stride 1, patches (0,128,255) (0,128,255) (64,128,191) (128,128,128) (255,128,0) (255,128,0)
+READING vulkan-rgba1010102-read
+PASS vulkan-rgba1010102-read: format 64, 4 frames of 720x400 presented, 4 images acquired, image format 43 720x400, 49 descriptors open before the lock and 49 after, AImage_getPlaneData refused the plane (-10004), no pixels read
+READING vulkan-rgba16f-read
+PASS vulkan-rgba16f-read: format 97, 4 frames of 720x400 presented, 4 images acquired, image format 22 720x400, 49 descriptors open before the lock and 49 after, row stride 720 pixels, pixel stride 1, patches (0,128,255) (0,128,255) (64,128,191) (128,128,128) (255,128,0) (255,128,0)
+PASS: 34 rows, 0 failed
 kernarium-exit=0

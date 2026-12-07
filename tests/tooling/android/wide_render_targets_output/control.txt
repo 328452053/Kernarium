@@ -8,5 +8,9 @@ PASS vulkan-rgba8888-clear: format 37, image R 0,0,64,128,255,255 A 0,85,170,255
 PASS vulkan-rgba8888-draw: format 37, image R 0,0,64,128,255,255 A 0,85,170,255,255,0
 PASS vulkan-rgba8888-sample: format 37, sampled R 0,0,64,128,255,255 A 0,85,170,255,255,0
 PASS vulkan-rgba8888-compose: format 37, 4 frames of 720x1280 presented
-PASS: 8 rows, 0 failed
+READING egl-rgba8888-read
+PASS egl-rgba8888-read: config 1 (8/8/8/8 fixed), window format 1, 4 frames of 720x400 presented, 3 images acquired, image format 1 720x400, 30 descriptors open before the lock and 30 after, row stride 2880 bytes, pixel stride 4, patches (0,128,255) (0,128,255) (64,128,191) (128,128,128) (255,128,0) (255,128,0)
+READING vulkan-rgba8888-read
+PASS vulkan-rgba8888-read: format 37, 4 frames of 720x400 presented, 4 images acquired, image format 1 720x400, 49 descriptors open before the lock and 49 after, row stride 2880 bytes, pixel stride 4, patches (0,128,255) (0,128,255) (64,128,191) (128,128,128) (255,128,0) (255,128,0)
+PASS: 10 rows, 0 failed
 kernarium-exit=0

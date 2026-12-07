@@ -297,7 +297,7 @@ endif()
 # (kernarium_wide_render_targets): EGL configs and Vulkan formats of
 # RGBA_1010102 and RGBA_FP16 are rendered to, read back and shown on screen,
 # where the host's scanout of the composed 8-bit picture is read over the
-# launcher's VNC display. It boots Android with the macOS launcher, so it is
+# launcher's VNC display, and read on the CPU from an image reader's window. It boots Android with the macOS launcher, so it is
 # opt-in: name the release under test.
 set(UML_ANDROID_WIDE_RENDER_TARGETS_RELEASE "" CACHE PATH
     "Installed Android release directory that the android-wide-render-targets test boots")

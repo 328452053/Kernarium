@@ -19,11 +19,11 @@
  * Checks which EGL configs the 10-bit and half-float formats get and renders
  * into targets of them through EGL and Vulkan.
  *
- * Thirty rows, one line each, then a count line:
+ * Thirty-four rows, one line each, then a count line:
  *
  *   PASS egl-rgba1010102-clear: <the chosen config or format, and the codes read>
  *   FAIL vulkan-rgba16f-draw: <why>; <what was chosen and read>
- *   PASS: 30 rows, 0 failed
+ *   PASS: 34 rows, 0 failed
  *
  * Fourteen config rows come first: config-first-{rgb888,rgb565,hwui}, alone and
  * -recordable and -target, require that an eight-bit config is the first one an
@@ -42,8 +42,19 @@
  * composed screen. The compose row itself reports that the frames were
  * presented; the caller judges the pixels.
  *
- * --configs-only runs the config rows alone. --control runs the eight rows of
- * the render targets on RGBA_8888, which proves the method.
+ * Four read rows come last, {egl, vulkan} x {rgba1010102, rgba16f}: the same six
+ * patches go to a window that an AImageReader owns, and the row reads the newest
+ * image on the CPU through AImage_getPlaneData, which locks the buffer with the
+ * fence its producer queued it with. It prints "READING <row>" first, because a
+ * lock that goes wrong can end the process, and the row it names is then the one
+ * that failed. rgba16f is read back and judged (its row stride is in pixels, the
+ * rows are eight bytes a pixel); the NDK has no plane layout for rgba1010102 and
+ * refuses the plane, which that row asserts instead of reading pixels. Each also
+ * requires that the lock leaves the process's open descriptors as they were.
+ *
+ * --configs-only runs the config rows alone. --control runs the ten rows of
+ * the render targets on RGBA_8888 (the eight of the others and the two read
+ * rows), which proves the method.
  * Exit status 0 if every row passed.
  */
 
@@ -64,6 +75,7 @@
 #include <android/native_window.h>
 #include <vulkan/vulkan.h>
 
+#include "kernarium_wide_render_targets_reader.h"
 #include "kernarium_wide_render_targets_spirv.h"
 #include "kernarium_wide_render_targets_window.h"
 
@@ -75,6 +87,10 @@ constexpr int kPatches = 6;
 constexpr int kPatchTop = 200;
 constexpr int kPatchHeight = 100;
 constexpr int kFrames = 4;
+/* The window of a read row, and how long it waits for the reader's first image. */
+constexpr int kReadWidth = 720;
+constexpr int kReadHeight = 400;
+constexpr int kReadWaitMilliseconds = 5000;
 
 struct Format {
     const char* name;
@@ -229,6 +245,94 @@ float halfToFloat(uint16_t half) {
                                       : ldexpf(1.0f + static_cast<float>(mantissa) / 1024.0f,
                                                exponent - 15);
     return (half & 0x8000) != 0 ? -value : value;
+}
+
+/*
+ * Reads the newest image of the reader window and judges its six patches. The
+ * 8-bit control's bytes and the half-float values are compared at each patch's
+ * centre with what the compose rows draw, clamped to 0..1, within one code.
+ * RGBA_1010102 has no plane layout in the NDK: its row asserts the refusal.
+ */
+void judgeReadBack(const Format& format, const ReaderPixels& pixels, Row* row) {
+    row->seen.add(", %d images acquired, image format %d %dx%d, %d descriptors open before the lock "
+                  "and %d after",
+                  pixels.images, pixels.format, pixels.width, pixels.height,
+                  pixels.descriptorsBefore, pixels.descriptorsAfter);
+    if (pixels.format != static_cast<int>(format.hal) || pixels.width != kReadWidth ||
+        pixels.height != kReadHeight) {
+        row->fail("the image is format %d %dx%d, not format %u %dx%d", pixels.format, pixels.width,
+                  pixels.height, format.hal, kReadWidth, kReadHeight);
+    }
+    if (pixels.descriptorsAfter != pixels.descriptorsBefore) {
+        row->fail("the lock changed the open descriptors from %d to %d", pixels.descriptorsBefore,
+                  pixels.descriptorsAfter);
+    }
+    if (format.hal == AHARDWAREBUFFER_FORMAT_R10G10B10A2_UNORM) {
+        if (pixels.planeStatus == 0) {
+            row->fail("AImage_getPlaneData returned %d bytes for RGBA_1010102, which the NDK "
+                      "refused when this row was written: read them here",
+                      pixels.length);
+        } else {
+            row->seen.add(", AImage_getPlaneData refused the plane (%d), no pixels read",
+                          pixels.planeStatus);
+        }
+        return;
+    }
+    if (pixels.planeStatus != 0 || pixels.data == nullptr) {
+        row->fail("AImage_getPlaneData returned %d", pixels.planeStatus);
+        return;
+    }
+    const bool half = format.hal == AHARDWAREBUFFER_FORMAT_R16G16B16A16_FLOAT;
+    const int bytesPerPixel = half ? 8 : 4;
+    /* The NDK reports this format's row stride in pixels, and the 8-bit one's in bytes. */
+    const bool inPixels = half && pixels.rowStride < pixels.width * bytesPerPixel;
+    const long rowBytes = inPixels ? static_cast<long>(pixels.rowStride) * bytesPerPixel
+                                   : pixels.rowStride;
+    row->seen.add(", row stride %d %s, pixel stride %d, patches", pixels.rowStride,
+                  inPixels ? "pixels" : "bytes", pixels.pixelStride);
+    if (rowBytes < static_cast<long>(pixels.width) * bytesPerPixel) {
+        row->fail("the row stride %d is shorter than a row of %d pixels", pixels.rowStride,
+                  pixels.width);
+        return;
+    }
+    const uint8_t* line = pixels.data + (kPatchTop + kPatchHeight / 2) * rowBytes;
+    for (int i = 0; i < kPatches; ++i) {
+        const int x = i * pixels.width / kPatches + pixels.width / (2 * kPatches);
+        int got[3];
+        int wanted[3];
+        bool matches = true;
+        for (int channel = 0; channel < 3; ++channel) {
+            float value;
+            if (half) {
+                uint16_t bits;
+                memcpy(&bits, line + (x * 4 + channel) * 2, sizeof(bits));
+                value = halfToFloat(bits);
+            } else {
+                value = static_cast<float>(line[x * 4 + channel]) / 255.0f;
+            }
+            got[channel] = static_cast<int>(clamp01(value) * 255.0f + 0.5f);
+            wanted[channel] = static_cast<int>(clamp01(kUnormCases[i][channel]) * 255.0f + 0.5f);
+            matches = matches && abs(got[channel] - wanted[channel]) <= 1;
+        }
+        row->seen.add(" (%d,%d,%d)", got[0], got[1], got[2]);
+        if (!matches) {
+            row->fail("patch %d is (%d,%d,%d), not (%d,%d,%d)", i, got[0], got[1], got[2],
+                      wanted[0], wanted[1], wanted[2]);
+        }
+    }
+}
+
+/* The marker comes first: the lock can end the process, and the runner names the row it was in. */
+void readBackRow(const Format& format, const char* name, Row* row) {
+    printf("READING %s\n", name);
+    fflush(stdout);
+    ReaderPixels pixels;
+    const char* problem = readReaderWindow(kReadWaitMilliseconds, &pixels);
+    if (problem != nullptr) {
+        row->fail("%s", problem);
+        return;
+    }
+    judgeReadBack(format, pixels, row);
 }
 
 void announceWindow(const char* name, const TestWindow& window, int holdSeconds) {
@@ -790,14 +894,21 @@ void eglBufferRows(const Egl& egl, const Format& format, Row* clear, Row* draw, 
     eglDestroyContext(egl.display, context);
 }
 
-void eglComposeRow(const Egl& egl, const Format& format, const char* name, int shift,
-                   int holdSeconds, Row* row) {
+/*
+ * Renders the six patches into a window of the format: a layer of the screen that the caller
+ * reads (readBack false), or a window that an AImageReader owns, which this row reads.
+ */
+void eglWindowRow(const Egl& egl, const Format& format, const char* name, int shift,
+                  int holdSeconds, bool readBack, Row* row) {
     EGLConfig config = nullptr;
     if (!chooseConfig(egl, format, EGL_WINDOW_BIT, &config, row)) {
         return;
     }
     TestWindow window;
-    const char* problem = showTestWindow(static_cast<int>(format.hal), &window);
+    const char* problem =
+            readBack ? openReaderWindow(static_cast<int>(format.hal), kReadWidth, kReadHeight,
+                                        &window)
+                     : showTestWindow(static_cast<int>(format.hal), &window);
     if (problem != nullptr) {
         row->fail("%s", problem);
         return;
@@ -844,13 +955,21 @@ void eglComposeRow(const Egl& egl, const Format& format, const char* name, int s
         row->seen.add(", %d frames of %dx%d presented", presented, width, height);
         if (!row->failed) {
             glFinish();
-            announceWindow(name, window, holdSeconds);
+            if (readBack) {
+                readBackRow(format, name, row);
+            } else {
+                announceWindow(name, window, holdSeconds);
+            }
         }
     }
     eglMakeCurrent(egl.display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     eglDestroySurface(egl.display, surface);
     eglDestroyContext(egl.display, context);
-    closeTestWindow();
+    if (readBack) {
+        closeReaderWindow();
+    } else {
+        closeTestWindow();
+    }
 }
 
 /* ---------------------------------------------------------------- Vulkan */
@@ -1505,7 +1624,7 @@ void vkBufferRows(const Vulkan& vk, const Format& format, Row* clear, Row* draw,
 }
 
 void vkPresentPatches(const Vulkan& vk, const Format& format, const char* name, TestWindow window,
-                      VkSurfaceKHR surface, int shift, int holdSeconds, Row* row) {
+                      VkSurfaceKHR surface, int shift, int holdSeconds, bool readBack, Row* row) {
     VkBool32 supported = VK_FALSE;
     VkSurfaceCapabilitiesKHR capabilities = {};
     VkSurfaceFormatKHR formats[64];
@@ -1665,7 +1784,11 @@ void vkPresentPatches(const Vulkan& vk, const Format& format, const char* name, 
     }
     row->seen.add(", %d frames of %dx%d presented", presented, window.width, window.height);
     if (!row->failed) {
-        announceWindow(name, window, holdSeconds);
+        if (readBack) {
+            readBackRow(format, name, row);
+        } else {
+            announceWindow(name, window, holdSeconds);
+        }
     }
 
     vkDeviceWaitIdle(vk.device);
@@ -1679,11 +1802,14 @@ void vkPresentPatches(const Vulkan& vk, const Format& format, const char* name, 
     vkDestroySwapchainKHR(vk.device, swapchain, nullptr);
 }
 
-void vkComposeRow(const Vulkan& vk, const Format& format, const char* name, int shift,
-                  int holdSeconds, Row* row) {
+void vkWindowRow(const Vulkan& vk, const Format& format, const char* name, int shift,
+                 int holdSeconds, bool readBack, Row* row) {
     row->seen.add("format %d", static_cast<int>(format.vk));
     TestWindow window;
-    const char* problem = showTestWindow(static_cast<int>(format.hal), &window);
+    const char* problem =
+            readBack ? openReaderWindow(static_cast<int>(format.hal), kReadWidth, kReadHeight,
+                                        &window)
+                     : showTestWindow(static_cast<int>(format.hal), &window);
     if (problem != nullptr) {
         row->fail("%s", problem);
         return;
@@ -1694,10 +1820,14 @@ void vkComposeRow(const Vulkan& vk, const Format& format, const char* name, int 
     VkSurfaceKHR surface = VK_NULL_HANDLE;
     if (vkOk(vkCreateAndroidSurfaceKHR(vk.instance, &info, nullptr, &surface),
              "vkCreateAndroidSurfaceKHR", row)) {
-        vkPresentPatches(vk, format, name, window, surface, shift, holdSeconds, row);
+        vkPresentPatches(vk, format, name, window, surface, shift, holdSeconds, readBack, row);
         vkDestroySurfaceKHR(vk.instance, surface, nullptr);
     }
-    closeTestWindow();
+    if (readBack) {
+        closeReaderWindow();
+    } else {
+        closeTestWindow();
+    }
 }
 
 /* ------------------------------------------------------------- the rows */
@@ -1731,7 +1861,7 @@ int run(bool configs, const Format* formats, int formatCount, int holdSeconds) {
             char name[64];
             snprintf(name, sizeof(name), "egl-%s-compose", format.name);
             eglBufferRows(egl, format, &rows[0], &rows[1], &rows[2]);
-            eglComposeRow(egl, format, name, i, holdSeconds, &rows[3]);
+            eglWindowRow(egl, format, name, i, holdSeconds, false, &rows[3]);
         } else {
             for (Row& row : rows) {
                 row.fail("EGL does not start: error 0x%x", eglGetError());
@@ -1752,13 +1882,37 @@ int run(bool configs, const Format* formats, int formatCount, int holdSeconds) {
             char name[64];
             snprintf(name, sizeof(name), "vulkan-%s-compose", format.name);
             vkBufferRows(vk, format, &rows[0], &rows[1], &rows[2]);
-            vkComposeRow(vk, format, name, formatCount + i, holdSeconds, &rows[3]);
+            vkWindowRow(vk, format, name, formatCount + i, holdSeconds, false, &rows[3]);
         } else {
             for (Row& row : rows) {
                 row.fail("Vulkan does not start: %s", startup.why.data);
             }
         }
         reportRows("vulkan", format, rows);
+    }
+
+    /* Last, because a lock that goes wrong can end the process and every row before it is printed. */
+    for (int i = 0; i < formatCount; ++i) {
+        char name[64];
+        snprintf(name, sizeof(name), "egl-%s-read", formats[i].name);
+        Row row;
+        if (eglReady) {
+            eglWindowRow(egl, formats[i], name, 0, 0, true, &row);
+        } else {
+            row.fail("EGL does not start: error 0x%x", eglGetError());
+        }
+        report(name, row);
+    }
+    for (int i = 0; i < formatCount; ++i) {
+        char name[64];
+        snprintf(name, sizeof(name), "vulkan-%s-read", formats[i].name);
+        Row row;
+        if (vulkanReady) {
+            vkWindowRow(vk, formats[i], name, 0, 0, true, &row);
+        } else {
+            row.fail("Vulkan does not start: %s", startup.why.data);
+        }
+        report(name, row);
     }
     return finish();
 }
