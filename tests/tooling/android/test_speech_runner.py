@@ -45,7 +45,7 @@ class SpeechRunnerTest(unittest.TestCase):
                 patch.object(runner, "shell") as shell,
                 patch.object(runner.root_tools, "Launch", return_value=rooted),
                 patch.object(runner.root_tools, "set_up_magisk_app"),
-                patch.object(runner.root_tools, "grant_shell_su", return_value="uid=0(root)"),
+                patch.object(runner.root_tools, "grant_shell_su", return_value="uid=0(root)") as grant,
                 patch.object(runner, "install_probe"),
                 patch.object(runner, "select_engine"),
                 patch.object(runner, "Probe", return_value=probe),
@@ -54,7 +54,15 @@ class SpeechRunnerTest(unittest.TestCase):
                 patch.object(runner, "check_logs") as check_policy,
                 patch("sys.stdout", new=io.StringIO()),
             ):
-                shell.side_effect = ["Enforcing", "Enforcing", "", "Enforcing"]
+                permissive_after_grant = False
+
+                def shell_reply(_guest, command):
+                    if command == "getenforce":
+                        return "Permissive" if permissive_after_grant and grant.called else "Enforcing"
+                    self.assertEqual(command, f"pm list packages --user 0 {runner.ESPEAK}")
+                    return ""
+
+                shell.side_effect = shell_reply
                 runner.check_absent_package(options, Path("adb"))
                 rooted.su.assert_called_once_with(f"pm uninstall --user 0 {runner.ESPEAK}")
                 probe.run.assert_any_call("unusable")
@@ -62,7 +70,8 @@ class SpeechRunnerTest(unittest.TestCase):
                 self.assertFalse(visited[0].exists())
 
                 rooted.su.reset_mock()
-                shell.side_effect = ["Enforcing", "Permissive", "", "Enforcing"]
+                grant.reset_mock()
+                permissive_after_grant = True
                 with self.assertRaisesRegex(runner.Failure, "test root must preserve"):
                     runner.check_absent_package(options, Path("adb"))
                 rooted.su.assert_not_called()
