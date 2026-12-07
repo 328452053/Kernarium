@@ -381,11 +381,13 @@ show the end screen and require reopening the app.
   use [GuestHost](../GuestHost/README.md); idle side keys fade to Settings'
   opacity unless accessibility settings keep them solid (`SideKeysFade`).
   VoiceOver switches the display to a direct-touch element while Android's
-  screen reader is active. Hardware keyboards (HID usages, `CapsLockReconciler`,
-  `HardwareInputPolicy`) and iPad pointer/mouse (optional "Use the pointer as
-  touch", pointer capture via Game Controller) plug dynamically once booted.
-  Resolution offers 1.0, 0.5 steps, and Native (`ResolutionChoices`,
-  `DisplayOptions`); native host allocations share the iOS process memory limit.
+  screen reader is active. While VoiceOver runs, Settings over a session has the
+  full height only, so that the display behind takes none of its touches.
+  Hardware keyboards (HID usages, `CapsLockReconciler`, `HardwareInputPolicy`)
+  and iPad pointer/mouse (optional "Use the pointer as touch", pointer capture
+  via Game Controller) plug dynamically once booted. Resolution offers 1.0, 0.5
+  steps, and Native (`ResolutionChoices`, `DisplayOptions`); native host
+  allocations share the iOS process memory limit.
 - **JIT and AOT.** On iPhone/iPad (never Simulator, Mac, or Vision Pro), Home's
   JIT status prepares executable memory when StikDebug attaches (or via
   `stikdebug://enable-jit`, `Jit.swift`, `JitDebugger.swift`; Debug builds
