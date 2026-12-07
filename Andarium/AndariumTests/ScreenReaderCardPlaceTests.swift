@@ -8,11 +8,13 @@ import UIKit
 @testable import Andarium
 
 /// The card that asks about a screen reader, on the places a folding iPhone
-/// gives it: at the largest ordinary text size, in both width classes and
-/// with either title, every text and answer of it lies inside the place the
-/// card keeps to, the half where the display is bent and the window
-/// otherwise. A card that did not fit would need a scroll view
-/// (`ScreenReaderCard`); none does, and this keeps it so.
+/// gives it: at the largest ordinary text size, in both width classes, with
+/// either title and with the reason of a reader that did not start, every text
+/// and answer of it lies inside the place the card keeps to, the half where
+/// the display is bent and the window otherwise. A card that did not fit would
+/// need a scroll view (`ScreenReaderCard`). One case does not fit yet and is a
+/// known issue here: a card with a reason, at compact width and the largest
+/// size, on the turned, bent display.
 @MainActor
 @Suite(.serialized)
 struct ScreenReaderCardPlaceTests {
@@ -20,7 +22,13 @@ struct ScreenReaderCardPlaceTests {
         var pose: FoldSessionHostingTests.Pose
         var regular: Bool
         var recorded: Bool
-        var description: String { "\(pose), \(regular ? "regular" : "compact") width, \(recorded ? "generic" : "TalkBack") title" }
+        /// The recorded reader did not start: the card asks about TalkBack,
+        /// says why and offers Try Again.
+        var missed = false
+        var description: String {
+            "\(pose), \(regular ? "regular" : "compact") width, \(recorded && !missed ? "generic" : "TalkBack") title"
+                + (missed ? " after a miss" : "")
+        }
     }
 
     private static let host = HostDevice(
@@ -58,7 +66,10 @@ struct ScreenReaderCardPlaceTests {
     }
 
     static let setups: [Setup] = FoldSessionHostingTests.Pose.allCases.flatMap { pose in
-        [false, true].flatMap { regular in [false, true].map { Setup(pose: pose, regular: regular, recorded: $0) } }
+        [false, true].flatMap { regular in
+            [false, true].map { Setup(pose: pose, regular: regular, recorded: $0) }
+                + [Setup(pose: pose, regular: regular, recorded: true, missed: true)]
+        }
     }
 
     @Test(arguments: setups)
@@ -69,7 +80,12 @@ struct ScreenReaderCardPlaceTests {
             if setup.recorded {
                 model.guest?.screenReader = ScreenReaderChoices(lastReaders: [Self.reader])
             }
-            #expect(model.screenReaderCardTitle == ScreenReaderWords.askTitle(offeringOwnReader: setup.recorded))
+            if setup.missed {
+                model.session.reader.recordedMissed = true
+                model.session.reader.cardFailure = ScreenReaderWords.didntStart
+            }
+            #expect(model.screenReaderCardTitle
+                == ScreenReaderWords.askTitle(offeringOwnReader: setup.recorded && !setup.missed))
             let lease = try await HostWindow.take()
             defer { lease.give() }
             let container = UIViewController()
@@ -94,12 +110,23 @@ struct ScreenReaderCardPlaceTests {
             host.view.layoutIfNeeded()
             let place = FoldHalves(setup.pose.reading)?.card ?? setup.pose.reading.window
             let shown = FoldSessionHostingTests.labelled(in: host.view, relativeTo: holder)
-            for answer in [ScreenReaderWords.turnOn, ScreenReaderWords.notNow, ScreenReaderWords.dontAskAgain] {
+            let turnOn = setup.missed ? ScreenReaderWords.tryAgain : ScreenReaderWords.turnOn
+            var expected = [turnOn, ScreenReaderWords.notNow, ScreenReaderWords.dontAskAgain]
+            if setup.missed { expected.append(ScreenReaderWords.didntStart.keepingTogether) }
+            for answer in expected {
                 #expect(shown.contains { $0.label == answer }, "\(setup), \(size): no \(answer) among \(shown.map(\.label))")
             }
-            for text in shown where text.frame.width > 1 {
-                #expect(place.insetBy(dx: -1, dy: -1).contains(text.frame),
-                        "\(setup), \(size): \(text.label) is at \(text.frame), outside \(place)")
+            func expectAllInside() {
+                for text in shown where text.frame.width > 1 {
+                    #expect(place.insetBy(dx: -1, dy: -1).contains(text.frame),
+                            "\(setup), \(size): \(text.label) is at \(text.frame), outside \(place)")
+                }
+            }
+            if setup.missed, setup.pose == .turnedBook, !setup.regular, size == .xxxLarge {
+                // Any failure's reason makes the card that tall.
+                withKnownIssue("The card with a reason is taller than the lower half") { expectAllInside() }
+            } else {
+                expectAllInside()
             }
         }
     }

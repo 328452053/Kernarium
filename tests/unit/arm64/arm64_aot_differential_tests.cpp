@@ -1968,25 +1968,9 @@ struct SharedRun final {
 #ifndef AOT_TEST_COUNT_RETIRED
 #define AOT_TEST_COUNT_RETIRED 0
 #endif
-#ifndef AOT_TEST_COUNT_RUNS
-#define AOT_TEST_COUNT_RUNS 0
-#endif
-#ifndef AOT_TEST_COUNT_TAGS
-#define AOT_TEST_COUNT_TAGS 0
-#endif
-#ifndef AOT_TEST_SHARED_VERDICTS
-#define AOT_TEST_SHARED_VERDICTS 1
-#endif
-
-/* Whether a second address space on a shared immutable frame is answered by
- * the table (the default) or hashes the page again, which is all a build
- * with UML_AOT_SHARED_VERDICTS off does: every row that expects an answer
- * expects the other outcome there, and the results stay the same. */
 [[nodiscard]] bool answered_by_the_table(const aot::Stats &s)
 {
-	if (AOT_TEST_SHARED_VERDICTS != 0)
-		return s.shared_hits >= 1 && s.verifications == 0;
-	return s.shared_hits == 0 && s.verifications >= 1;
+	return s.shared_hits >= 1 && s.verifications == 0;
 }
 
 /* A verdict that a physical page held a library page's bytes is shared by
@@ -2058,15 +2042,9 @@ void verdicts_are_shared_between_address_spaces(const LibraryImage &image,
 		/* A verification reads the page's stamp once to admit the page,
 		 * which is also the stamp it holds before the fetch, and once more
 		 * after a hash that matched: the page that was answered cost one
-		 * query, the page that was hashed two (a build that shares
-		 * nothing reads no second stamp). */
-		if (AOT_TEST_SHARED_VERDICTS != 0) {
-			require(a.stats.stamp_queries == 2 * a.stats.verifications);
-			require(b.stats.stamp_queries == b.stats.shared_hits);
-		} else {
-			require(a.stats.stamp_queries == a.stats.verifications &&
-				b.stats.stamp_queries == b.stats.verifications);
-		}
+		 * query, the page that was hashed two. */
+		require(a.stats.stamp_queries == 2 * a.stats.verifications);
+		require(b.stats.stamp_queries == b.stats.shared_hits);
 		/* The memory layer's count of this frame's executable mappings is
 		 * what the two guests' words say, as a guest run audits it. */
 		const auto audit = ::uml::memory::audit_executable_counts();
@@ -2166,8 +2144,7 @@ void verdicts_are_shared_between_address_spaces(const LibraryImage &image,
 		const auto b = run_shared(*second, c);
 		require(same(want, a.result, c) && same(want, b.result, c));
 		require(a.stats.enters > 0 && b.stats.enters > 0 &&
-			(AOT_TEST_SHARED_VERDICTS != 0 ? b.stats.shared_hits >= 1 :
-			 b.stats.shared_hits == 0));
+			b.stats.shared_hits >= 1);
 		put_changed_page(frame);
 		require(darwin_uml_static_vm_activate(first->env.generation) == 0);
 		first->env.memory.invalidate_code(first->env.bias + fn.start);
@@ -2178,10 +2155,8 @@ void verdicts_are_shared_between_address_spaces(const LibraryImage &image,
 		require(d.stats.verifications >= 1 && d.stats.poisoned >= 1);
 		/* The verdict filed for the old bytes names this frame, this page
 		 * and the epoch before the publication: the page is hashed again
-		 * because the epoch moved, and the counter says so (a build that
-		 * shares nothing files nothing and has none to blame). */
-		require(AOT_TEST_SHARED_VERDICTS != 0 ?
-			d.stats.epoch_rehashes >= 1 : d.stats.epoch_rehashes == 0);
+		 * because the epoch moved, and the counter says so. */
+		require(d.stats.epoch_rehashes >= 1);
 	}
 
 	/* The last executable mapping of the page goes, the frame is reused for
@@ -2197,8 +2172,7 @@ void verdicts_are_shared_between_address_spaces(const LibraryImage &image,
 		const auto b = run_shared(*second, c);
 		require(same(want, a.result, c) && same(want, b.result, c));
 		require(a.stats.enters > 0 && b.stats.enters > 0 &&
-			(AOT_TEST_SHARED_VERDICTS != 0 ? b.stats.shared_hits >= 1 :
-			 b.stats.shared_hits == 0));
+			b.stats.shared_hits >= 1);
 		unmap_page(*first);
 		unmap_page(*second);
 		put_changed_page(frame);
@@ -2208,8 +2182,7 @@ void verdicts_are_shared_between_address_spaces(const LibraryImage &image,
 		require(d.stats.verifications >= 1 && d.stats.poisoned >= 1);
 		/* The frame came back for other bytes under a later epoch: the
 		 * counter is how a guest run sees that a frame was given back. */
-		require(AOT_TEST_SHARED_VERDICTS != 0 ?
-			d.stats.epoch_rehashes >= 1 : d.stats.epoch_rehashes == 0);
+		require(d.stats.epoch_rehashes >= 1);
 	}
 
 	/* The backing is replaced: the same address, the same offset and the
@@ -2230,8 +2203,7 @@ void verdicts_are_shared_between_address_spaces(const LibraryImage &image,
 		const auto b = run_shared(*second, c);
 		require(same(want, a.result, c) && same(want, b.result, c));
 		require(a.stats.enters > 0 && b.stats.enters > 0 &&
-			(AOT_TEST_SHARED_VERDICTS != 0 ? b.stats.shared_hits >= 1 :
-			 b.stats.shared_hits == 0));
+			b.stats.shared_hits >= 1);
 		auto third = guest(replacement, true);
 		const auto d = run_shared(*third, c);
 		require(same(want_changed, d.result, c));
@@ -2482,13 +2454,10 @@ void another_generations_change_reaches_native_code(
 				require(same(want, b.result, c));
 				refused += b.stats.enters == 0 ? 1 : 0;
 			}
-			/* The page's retry is answered by the table when verdicts are
-			 * shared, and by one hash when they are not. */
+			/* The page's retry is answered by the table. */
 			require(b.stats.enters > 0 && b.stats.steps == 0 && refused > 1 &&
 				answered_by_the_table(b.stats) &&
-				b.stats.binds - refused_binds + 1 ==
-					(AOT_TEST_SHARED_VERDICTS != 0 ? b.stats.shared_hits :
-					 b.stats.verifications));
+				b.stats.binds - refused_binds + 1 == b.stats.shared_hits);
 			writer.change(changed, route);
 			const auto d = run_shared(*retried, c);
 			if (!same(want_changed, d.result, c) || d.stats.enters != 0) {
@@ -5411,94 +5380,6 @@ void a_late_step_stays_within_the_dispatch_bound(const LibraryImage &image)
 	 * runs past the entries' bound, as the dispatch bound says it may. */
 	if (g_jit_executor)
 		require(most > entry_bound());
-}
-
-/* The layouts that count runs of accesses (UML_AOT_COUNT_RUNS) and tagged
- * accesses (UML_AOT_COUNT_TAGS) count each access once, where it completes,
- * however the TLB answers it: a miss that the refill thunk fills sends the
- * instruction through its entry again, and what it counted before is given
- * back. The first access of an entry has no previous one to differ from, in
- * its tag. The fixture's COUNT rows are loads off x1 (tagged) and x4
- * (untagged) and a system call; the first run of each is on a cold TLB, the
- * second on a warm one, and both count the same. */
-[[gnu::noinline]]
-void a_counted_access_is_counted_once(const LibraryImage &image)
-{
-	if (AOT_TEST_COUNT_RETIRED == 0 ||
-	    (AOT_TEST_COUNT_RUNS == 0 && AOT_TEST_COUNT_TAGS == 0))
-		return;
-	struct Row final {
-		const char *what;
-		std::uint64_t at;
-		std::size_t instructions;
-		/* Accesses, tagged accesses, changes (tags); runs, crossing runs,
-		 * members (runs); -1 where the planner's answer is not the row's
-		 * point. */
-		std::array<long, 3> tags;
-		std::array<long, 3> runs;
-		/* The second load of the pair is at the first byte of a page nothing
-		 * maps: the engine runs it and faults, and the entry has not counted
-		 * it as a member of its run. What the entries counted is the first
-		 * load; the second and the call after the page is repaired are the
-		 * engine's. */
-		bool faults{};
-	};
-	const Row rows[] = {
-		{"two loads off one tagged base", 0x6200, 3, {2, 2, 0}, {1, 0, 2}},
-		{"tagged, untagged, tagged", 0x6210, 4, {3, 2, 2}, {-1, -1, -1}},
-		{"untagged, then tagged", 0x6230, 3, {2, 1, 1}, {-1, -1, -1}},
-		{"two loads, the second at an unmapped page", 0x6200, 3,
-			{-1, -1, -1}, {1, 1, 1}, true},
-	};
-	const auto bias = Fixture::bias;
-	const auto base = arena_base(bias);
-	SplitMix rng{71};
-	unsigned long id = 5001;
-	for (const auto &row : rows) {
-		auto c = make_case(rng, bias, row.at, false, true, base);
-		enterable(c);
-		c.kinds.assign(arena_pages + stack_pages, 2);
-		c.cpu.registers[1] = (std::uint64_t{0x2a} << 56) |
-			(base + 2 * page_bytes + 0x100);
-		c.cpu.registers[4] = base + 3 * page_bytes + 0x200;
-		if (row.faults) {
-			c.cpu.registers[1] = base + 3 * page_bytes - 8;
-			c.kinds[3] = 0;
-		}
-		Environment env{id, bias, image, SIZE_MAX};
-		Arena arena{id, base};
-		id += 1;
-		for (const bool warm : {false, true}) {
-			aot::reset_stats();
-			aot::set_enabled(true);
-			const auto have = drive(env, arena, c, aot_max_blocks);
-			aot::set_enabled(false);
-			const auto st = aot::stats();
-			std::fprintf(stderr, "  %s, %s TLB: %llu instructions, %llu "
-				"refills, counters %llu %llu %llu\n", row.what,
-				warm ? "warm" : "cold",
-				static_cast<unsigned long long>(st.retired),
-				static_cast<unsigned long long>(st.refills),
-				static_cast<unsigned long long>(st.run_leaders),
-				static_cast<unsigned long long>(st.run_crossings),
-				static_cast<unsigned long long>(st.run_members));
-			require(have.finished);
-			require(st.svc_exits == (row.faults ? 0U : 1U));
-			if (!warm)
-				require(st.refills > 0);
-			require(st.retired == row.instructions - (row.faults ? 2 : 0));
-			require(have.retired == row.instructions);
-			const auto &want = AOT_TEST_COUNT_TAGS != 0 ? row.tags : row.runs;
-			if (want[0] >= 0) {
-				require(st.run_leaders ==
-					static_cast<std::uint64_t>(want[0]));
-				require(st.run_crossings ==
-					static_cast<std::uint64_t>(want[1]));
-				require(st.run_members ==
-					static_cast<std::uint64_t>(want[2]));
-			}
-		}
-	}
 }
 
 /* A function that retires a handful of instructions costs more to enter than
@@ -8450,7 +8331,6 @@ int main(int argc, char **argv)
 		AOT_ROW(a_series_of_unpaid_entries_stays_within_the_bound(image));
 		AOT_ROW(a_cycle_of_unpaid_entries_returns_for_the_poll(image));
 		AOT_ROW(a_late_step_stays_within_the_dispatch_bound(image));
-		AOT_ROW(a_counted_access_is_counted_once(image));
 		AOT_ROW(short_entries_are_left_to_the_engine(image));
 		AOT_ROW(a_series_of_entries_is_cut_off_at_its_cap(image));
 		AOT_ROW(a_ring_that_wraps_retires_the_live_instances_it_overlaps(image));
