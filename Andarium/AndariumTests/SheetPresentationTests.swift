@@ -127,6 +127,8 @@ struct SheetPresentationTests {
         let selected: UISheetPresentationController.Detent.Identifier?
         /// A touch outside the sheet reaches what is behind it.
         let behindTakesTouches: Bool
+        /// Where the sheet is in the window.
+        let frame: CGRect
         /// The sheet reaches the top of the window and most of the way down.
         let tall: Bool
         let wholeWidth: Bool
@@ -154,6 +156,7 @@ struct SheetPresentationTests {
             behindTakesTouches: outside.contains {
                 window.hitTest($0, with: nil)?.isDescendant(of: controller.view) == true
             },
+            frame: frame,
             tall: frame.minY < 100 && frame.maxY > window.bounds.maxY - 100,
             wholeWidth: frame.width > window.bounds.width - 40)
     }
@@ -189,14 +192,35 @@ struct SheetPresentationTests {
     }
 
     @Test func voiceOverTurningOnTakesSessionSettingsFromHalfHeightToTheWholeScreen() async throws {
+        // Where an ordinary sheet is at its full height. The system decides: on an iPad, iOS 26 gives a card in
+        // the middle of the screen and iOS 27 one that reaches from near the top to the bottom.
+        var full = CGRect.null
+        try await overASession(voiceOver: VoiceOver(false), large: true) { becomes in
+            #expect(await becomes {
+                full = $0.frame
+                return $0.selected == .large
+            })
+        }
         let voiceOver = VoiceOver(false)
         try await overASession(voiceOver: voiceOver) { becomes in
-            #expect(await becomes { $0.isAtHalfHeight })
+            var half = CGRect.null
+            #expect(await becomes {
+                half = $0.frame
+                return $0.isAtHalfHeight
+            })
+            #expect(full.height > half.height + 100, "the full height \(full) over the half height \(half)")
             voiceOver.turn(true)
             #expect(await becomes { $0.hasTheWholeScreen })
-            // Off again: the half height is offered, and the sheet stays where it is.
+            // Off again: the half height is offered, and the sheet stays at the full height.
             voiceOver.turn(false)
-            #expect(await becomes { $0.detents == [.medium, .large] && $0.selected == .large && $0.tall })
+            var after = CGRect.null
+            let stayed = await becomes {
+                after = $0.frame
+                return $0.detents == [.medium, .large] && $0.selected == .large
+                    && abs(after.minY - full.minY) < 1 && abs(after.height - full.height) < 1
+                    && abs(after.minX - full.minX) < 1 && abs(after.width - full.width) < 1
+            }
+            #expect(stayed, "after VoiceOver the sheet is at \(after), an ordinary full height at \(full)")
         }
     }
 
