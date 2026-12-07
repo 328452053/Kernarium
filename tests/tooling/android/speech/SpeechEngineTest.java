@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 package android.kernarium.speech;
 
+import android.os.PersistableBundle;
+import android.text.style.TtsSpan;
+
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.io.IOException;
@@ -74,12 +77,20 @@ public final class SpeechEngineTest {
         private final int outcome;
         private final int pcmBytes;
         private final List<String> texts = new ArrayList<>();
+        boolean lateRange;
 
         DirectHost(Rig rig, int outcome, int pcmBytes) {
+            this(rig, outcome, pcmBytes, true);
+        }
+
+        DirectHost(Rig rig, int outcome, int pcmBytes, boolean pair) {
             this.outcome = outcome;
             this.pcmBytes = pcmBytes;
             session = new SpeechSession(rig, () -> {}, () -> false, () -> Locale.US, new SpeechSession.Counts(), 0);
             flush();
+            if (!pair) {
+                return;
+            }
             frame(SpeechWire.Kind.HELLO_H, 0, 0, new SpeechWire.HelloHost(1, 0, 22050, 1, 1, 0));
             frame(SpeechWire.Kind.VOICES, 0, 0, new SpeechWire.Tags(List.of("en-US")));
             frame(SpeechWire.Kind.AVAIL, 0, 0, new SpeechWire.Availability(1, 0));
@@ -102,6 +113,8 @@ public final class SpeechEngineTest {
             }
         }
 
+        @Override public boolean paired() { return session.paired(); }
+
         @Override public boolean serves(Locale locale) { return session.serves(locale); }
 
         @Override public SpeechEngine.HostTicket submit(Object owner, Locale locale, String text, int rate, int pitch) {
@@ -111,14 +124,23 @@ public final class SpeechEngineTest {
             texts.add(text);
             frame(SpeechWire.Kind.ACK, chunk.request, chunk.number, new SpeechWire.Ack(0, 0));
             if (pcmBytes > 0) {
-                if (texts.size() == 1) {
+                if (texts.size() == 1 && !lateRange) {
                     frame(SpeechWire.Kind.RANGE, chunk.request, chunk.number, new SpeechWire.Range(4, 7, 0));
                 }
                 frame(SpeechWire.Kind.PCM, chunk.request, chunk.number, new SpeechWire.Samples(new byte[pcmBytes]));
             }
-            frame(SpeechWire.Kind.DONE, chunk.request, chunk.number, new SpeechWire.Done(texts.size() == 1 ? outcome : 0,
-                    pcmBytes / 2));
+            if (!lateRange) {
+                finish(chunk, texts.size() == 1 ? outcome : 0);
+            }
             return new SpeechEngine.HostTicket(session, chunk);
+        }
+
+        void finish(long request, long chunk, int result) {
+            frame(SpeechWire.Kind.DONE, request, chunk, new SpeechWire.Done(result, pcmBytes / 2));
+        }
+
+        void finish(SpeechSession.Chunk chunk, int result) {
+            finish(chunk.request, chunk.number, result);
         }
 
         @Override public void stop(Object owner, boolean finish) {
@@ -170,7 +192,59 @@ public final class SpeechEngineTest {
             check(output.success && output.bytes == 12 && rig.texts.equals(List.of("one two three")),
                     "empty host completion did not delegate the whole chunk");
         }
+        for (boolean loss : new boolean[] {false, true}) {
+            try (Rig rig = new Rig()) {
+                rig.engine.start();
+                var host = new DirectHost(rig, 0, 8192);
+                host.lateRange = true;
+                rig.engine.attachHost(host, ignored -> null, () -> Locale.US);
+                var output = new Output();
+                output.onAudio = () -> {
+                    output.onAudio = null;
+                    host.frame(SpeechWire.Kind.RANGE, 1, 1, new SpeechWire.Range(4, 7, 0));
+                    if (loss) {
+                        host.session.close("io");
+                    } else {
+                        host.finish(1, 1, 0);
+                    }
+                };
+                rig.request("one two three", 100, false, output);
+                check(output.success && output.ranges.equals(List.of("0:4:7")), "late range never reached the callback");
+                check(rig.texts.equals(loss ? List.of("two three") : List.of()), "late range lost the loss checkpoint");
+            }
+        }
+        try (Rig rig = new Rig()) {
+            rig.engine.start();
+            var host = new DirectHost(rig, 0, 0);
+            rig.engine.attachHost(host, ignored -> null, () -> Locale.US);
+            var text = new SpeechLanguagesTest.SpannedText("+123", new TtsSpan(TtsSpan.TYPE_TELEPHONE,
+                    new PersistableBundle()), 0, 4);
+            var output = rig.request(text, 100, false);
+            check(output.success && host.texts.equals(List.of("123"))
+                    && rig.texts.stream().map(Object::toString).toList().equals(List.of("+123")),
+                    "zero-progress fallback did not send the full original telephone text");
+        }
+        unpairedRouting();
         System.out.println("PASS speech engine host routing: dormant inner engine, checkpoint fallback and truncation");
+        System.out.println("PASS unpaired inner submissions, late output ranges and original telephone fallback");
+    }
+
+    private static void unpairedRouting() {
+        try (Rig baseline = new Rig(); Rig held = new Rig()) {
+            baseline.engine.start();
+            held.engine.start();
+            var host = new DirectHost(held, 0, 8, false);
+            held.engine.attachHost(host, ignored -> null, () -> Locale.US);
+            for (String text : List.of("", "ກ", "a 中文", "<speak>test</speak>")) {
+                baseline.texts.clear();
+                held.texts.clear();
+                Output expected = baseline.request(text, 100, false);
+                Output actual = held.request(text, 100, false);
+                check(actual.success == expected.success && actual.bytes == expected.bytes
+                        && held.texts.equals(baseline.texts) && held.texts.equals(List.of(text))
+                        && host.texts.isEmpty(), "unpaired routing changed the stage-2a submission");
+            }
+        }
     }
 
     private static final class ManualTimers extends ScheduledThreadPoolExecutor {

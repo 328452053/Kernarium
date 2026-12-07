@@ -16,6 +16,7 @@ import stat
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path, PurePosixPath
 
 _ARTIFACTS = str(Path(__file__).resolve().parents[3] / "kernel/common/artifacts")
@@ -36,6 +37,38 @@ require_integer = _CHECKS.require_integer
 require_hex = _CHECKS.require_hex
 safe_relative = _CHECKS.safe_relative
 parse_env = _CHECKS.parse_env
+
+SPEECH_PROPERTY = "ro.kernarium.speech"
+SPEECH_PROPERTIES_ENTRY = "SYSTEM_EXT/etc/build.prop"
+SPEECH_RELAY_ENTRY = "SYSTEM_EXT/bin/kernarium_speech_relay"
+SPEECH_INIT_ENTRY = "SYSTEM_EXT/etc/init/kernarium_speech.rc"
+
+
+def speech_version(archive: zipfile.ZipFile) -> int | None:
+    """The optional host profile, as declared by the packaged property and files."""
+    values = []
+    installed = set()
+    for info in archive.infolist():
+        name = info.filename
+        if name in (SPEECH_RELAY_ENTRY, SPEECH_INIT_ENTRY) and not info.is_dir():
+            installed.add(name)
+        if (info.is_dir() or PurePosixPath(name).name not in {"build.prop", "default.prop", "prop.default"}):
+            continue
+        if info.file_size > 1 << 20:
+            fail(f"property file is unexpectedly large: {name}")
+        for line in archive.read(info).decode("utf-8", errors="strict").splitlines():
+            key, equals, value = line.partition("=")
+            if equals and key.strip() == SPEECH_PROPERTY:
+                values.append((name, value.strip()))
+    if not values and not installed:
+        return None
+    if values != [(SPEECH_PROPERTIES_ENTRY, "1")]:
+        fail(f"the speech relay profile must set exactly {SPEECH_PROPERTY}=1 in {SPEECH_PROPERTIES_ENTRY}")
+    missing = {SPEECH_RELAY_ENTRY, SPEECH_INIT_ENTRY} - installed
+    if missing:
+        fail(f"the speech relay profile is missing {', '.join(sorted(missing))}")
+    return 1
+
 
 # Schema 7 records the object IDs of the release's input paths (outer.input_trees,
 # android/lineage-24/support/release/input-paths.tsv). Schema 8 may also carry the

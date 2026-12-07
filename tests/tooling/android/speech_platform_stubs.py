@@ -14,7 +14,8 @@ public class Context {
     public void unregisterReceiver(BroadcastReceiver receiver) { registered = null; }
     public void dispatchBroadcast(Intent intent) { registered.onReceive(this, intent); }
     public android.content.pm.PackageManager getPackageManager() { return packages; }
-    public <T> T getSystemService(Class<T> type) { return null; }
+    public static Object service;
+    public <T> T getSystemService(Class<T> type) { return type.isInstance(service) ? type.cast(service) : null; }
 }""",
     "content/BroadcastReceiver": """
 public abstract class BroadcastReceiver {
@@ -101,7 +102,8 @@ public class Handler {
 public class HandlerThread extends Thread {
     public HandlerThread(String name) { super(name); }
     protected void onLooperPrepared() {}
-    @Override public void start() {}
+    public static Runnable onStart = () -> {};
+    @Override public void start() { onStart.run(); }
     public boolean quitSafely() { return true; }
 }""",
     "os/Looper": """
@@ -139,6 +141,13 @@ public class ParcelFileDescriptor implements AutoCloseable {
 public class PatternMatcher { public static final int PATTERN_LITERAL = 0; }""",
     "os/Process": """
 public class Process { public static int myUid() { return 10001; } }""",
+    "os/SystemProperties": """
+public final class SystemProperties {
+    public static int speech;
+    public static int getInt(String key, int fallback) {
+        return key.equals("ro.kernarium.speech") && speech != 0 ? speech : fallback;
+    }
+}""",
     "os/SystemClock": """
 public class SystemClock {
     public static long elapsedRealtime() { return java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime()); }
@@ -161,6 +170,7 @@ public class SynthesisRequest {
     private final int rate;
     private final int pitch;
     private final int callerUid;
+    public String language = "eng", country = "USA";
     public SynthesisRequest(CharSequence text, int rate) {
         this(text, rate, 100, 10002);
     }
@@ -172,8 +182,8 @@ public class SynthesisRequest {
     }
     public CharSequence getCharSequenceText() { return text; }
     public String getVoiceName() { return ""; }
-    public String getLanguage() { return "eng"; }
-    public String getCountry() { return "USA"; }
+    public String getLanguage() { return language; }
+    public String getCountry() { return country; }
     public String getVariant() { return ""; }
     public int getSpeechRate() { return rate; }
     public int getPitch() { return pitch; }
@@ -315,9 +325,19 @@ public final class PersistableBundle {}""",
     "view/accessibility/AccessibilityManager": """
 public class AccessibilityManager {
     public interface TouchExplorationStateChangeListener { void onTouchExplorationStateChanged(boolean enabled); }
-    public boolean isTouchExplorationEnabled() { return false; }
-    public boolean addTouchExplorationStateChangeListener(TouchExplorationStateChangeListener listener) { return true; }
-    public boolean removeTouchExplorationStateChangeListener(TouchExplorationStateChangeListener listener) { return true; }
+    public boolean enabled;
+    public boolean sampled;
+    public TouchExplorationStateChangeListener listener;
+    public boolean isTouchExplorationEnabled() { sampled = true; return enabled; }
+    public boolean addTouchExplorationStateChangeListener(TouchExplorationStateChangeListener callback) {
+        listener = callback;
+        return true;
+    }
+    public boolean removeTouchExplorationStateChangeListener(TouchExplorationStateChangeListener callback) {
+        if (listener != callback) throw new AssertionError("unexpected touch-exploration listener");
+        listener = null;
+        return true;
+    }
 }""",
     "com/android/internal/app/LocaleStore": """
 public class LocaleStore {

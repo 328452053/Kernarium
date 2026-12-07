@@ -39,9 +39,10 @@ final class SpeechSessionTest {
         final SpeechWire.FrameInput input = new SpeechWire.FrameInput();
         Object owner;
         SpeechSession.Chunk chunk;
+        boolean touchExploration;
 
         Rig(int gap) {
-            session = new SpeechSession(clock, () -> {}, () -> false, () -> Locale.JAPAN,
+            session = new SpeechSession(clock, () -> {}, () -> touchExploration, () -> Locale.JAPAN,
                     new SpeechSession.Counts(), gap);
         }
 
@@ -64,7 +65,8 @@ final class SpeechSessionTest {
         void pair() throws Exception {
             write(Kind.HELLO_G);
             read(Kind.HELLO_H, 0, 0, new SpeechWire.HelloHost(1, 0, RATE, 1, 1, 0));
-            write(Kind.READER);
+            check(write(Kind.READER).frame.body().equals(new SpeechWire.Reader(touchExploration ? 1 : 0)),
+                    "the first READER did not report actual touch exploration");
             write(Kind.PREWARM);
             read(Kind.VOICES, 0, 0, new SpeechWire.Tags(java.util.List.of("en-US")));
             read(Kind.AVAIL, 0, 0, new SpeechWire.Availability(1, 0));
@@ -109,6 +111,11 @@ final class SpeechSessionTest {
         lossAndCredit();
         ordering();
         finishWritesStop();
+        finishWithdrawsZeroByteWrite();
+        stoppedAnswers();
+        lateRanges();
+        markerWakesOutputWithoutAnotherFrame();
+        readerAndLoad();
         rollover();
         versions();
         rangesAndRefusals();
@@ -343,6 +350,147 @@ final class SpeechSessionTest {
         var stop = rig.write(Kind.STOP);
         check(stop.frame.header().request() == 1 && stop.frame.header().chunk() == 0, "finish did not stop this request");
         finishing.get(1, TimeUnit.SECONDS);
+    }
+
+    private static void finishWithdrawsZeroByteWrite() throws Exception {
+        Rig rig = new Rig(0);
+        rig.clock.waiting = new CountDownLatch(1);
+        rig.pair();
+        rig.submit("unsent");
+        var selected = rig.session.nextWrite();
+        check(selected != null && selected.bytes.position() == 0, "test did not select the zero-byte SPEAK");
+        var finishing = new FutureTask<Void>(() -> {
+            rig.session.stop(rig.owner, true);
+            return null;
+        });
+        var thread = new Thread(finishing, "finish-unsent-speech-test");
+        thread.setDaemon(true);
+        thread.start();
+        check(rig.clock.waiting.await(1, TimeUnit.SECONDS), "finish did not wait for the writer");
+        check(rig.session.nextWrite() == null, "zero-byte SPEAK or its STOP reached the writer");
+        try {
+            finishing.get(1, TimeUnit.SECONDS);
+        } catch (java.util.concurrent.TimeoutException lostWake) {
+            throw new AssertionError("finish did not wake when both writes were withdrawn", lostWake);
+        }
+        check(!rig.session.closed(), "withdrawal closed the connection");
+    }
+
+    private static void stoppedAnswers() throws Exception {
+        Rig rig = new Rig(0);
+        rig.pair();
+        for (int request = 1; request <= 2; request++) {
+            rig.owner = new Object();
+            rig.start("first 😀");
+            rig.session.stop(rig.owner, false);
+            rig.write(Kind.STOP);
+        }
+        rig.owner = new Object();
+        check(rig.start("third").frame.header().request() == 3, "two stopped answers prevented the next request");
+        for (int request = 1; request <= 2; request++) {
+            rig.read(Kind.ACK, request, 1, new SpeechWire.Ack(0, 0));
+            rig.read(Kind.RANGE, request, 1, new SpeechWire.Range(0, 2, 0));
+            rig.read(Kind.PCM, request, 1, new SpeechWire.Samples(new byte[8]));
+            rig.read(Kind.DONE, request, 1, new SpeechWire.Done(1, 4));
+        }
+        rig.ack(0);
+        rig.pcm(8);
+        rig.consume(8);
+        rig.read(Kind.DONE, 3, 1, new SpeechWire.Done(0, 4));
+        check(rig.session.result(rig.chunk).end() == SpeechSession.End.COMPLETE && !rig.session.closed(),
+                "stopped tails affected the third request");
+
+        Rig buffered = new Rig(0);
+        buffered.pair();
+        buffered.start("buffered speech");
+        buffered.ack(0);
+        for (int index = 0; index < 100; index++) {
+            buffered.pcm(2);
+        }
+        var formerQueue = buffered.chunk.pcm;
+        buffered.session.stop(buffered.owner, false);
+        check(buffered.chunk.pcm.isEmpty() && buffered.chunk.pcm != formerQueue,
+                "a stopped answer kept the PCM queue's backing storage");
+
+        Rig flooded = new Rig(0);
+        flooded.pair();
+        int admitted = 0;
+        for (int index = 0; index < 700; index++) {
+            flooded.owner = new Object();
+            flooded.submit("test");
+            if (flooded.chunk == null) {
+                break;
+            }
+            flooded.write(Kind.SPEAK);
+            flooded.session.stop(flooded.owner, false);
+            flooded.write(Kind.STOP);
+            admitted++;
+        }
+        check(admitted > 50 && admitted < 700 && !flooded.session.closed(),
+                "stopped answer memory was unbounded or disconnected the host");
+        flooded.read(Kind.ACK, 1, 1, new SpeechWire.Ack(1, 3));
+        check(flooded.start("test").frame.header().request() == admitted + 1,
+                "draining an answer did not restore admission");
+    }
+
+    private static void lateRanges() throws Exception {
+        for (boolean loss : new boolean[] {false, true}) {
+            Rig rig = new Rig(0);
+            rig.pair();
+            rig.start("one two three");
+            rig.ack(0);
+            rig.pcm(8192);
+            rig.consume(8192);
+            var marker = new SpeechWire.Range(4, 7, 500);
+            rig.read(Kind.RANGE, 1, 1, marker);
+            if (loss) {
+                rig.session.close("io");
+            } else {
+                rig.read(Kind.DONE, 1, 1, new SpeechWire.Done(0, 4096));
+            }
+            var output = rig.session.take(rig.chunk);
+            check(output != null && output.pcm() == null && output.ranges().equals(java.util.List.of(marker)),
+                    "a late marker was lost after the last PCM was consumed");
+            check(rig.session.take(rig.chunk) == null && rig.session.result(rig.chunk).resume() == 4,
+                    "a late marker was repeated or omitted at the checkpoint");
+        }
+    }
+
+    private static void markerWakesOutputWithoutAnotherFrame() throws Exception {
+        Rig rig = new Rig(0);
+        rig.clock.waiting = new CountDownLatch(1);
+        rig.pair();
+        rig.start("one two three");
+        rig.ack(0);
+        rig.pcm(8);
+        rig.consume(8);
+        var draining = new FutureTask<>(() -> rig.session.take(rig.chunk));
+        var thread = new Thread(draining, "speech-marker-wake-test");
+        thread.setDaemon(true);
+        thread.start();
+        check(rig.clock.waiting.await(1, TimeUnit.SECONDS), "output thread did not wait");
+        var marker = new SpeechWire.Range(4, 7, 0);
+        rig.read(Kind.RANGE, 1, 1, marker);
+        try {
+            check(draining.get(500, TimeUnit.MILLISECONDS).ranges().equals(java.util.List.of(marker)),
+                    "the marker did not reach the waiting output");
+        } catch (java.util.concurrent.TimeoutException lostWake) {
+            throw new AssertionError("the marker did not wake the waiting output", lostWake);
+        }
+    }
+
+    private static void readerAndLoad() throws Exception {
+        Rig rig = new Rig(0);
+        rig.touchExploration = true;
+        rig.pair();
+        rig.touchExploration = false;
+        rig.session.touchChanged();
+        check(rig.write(Kind.READER).frame.body().equals(new SpeechWire.Reader(0)), "READER change was lost");
+        rig.session.touchChanged();
+        check(!rig.session.wantsWrite(), "unchanged READER repeated");
+        rig.session.prewarm(SpeechVoices.requested("eng", "USA", "synthetic"));
+        check(rig.write(Kind.PREWARM).frame.body().equals(new SpeechWire.Tags(java.util.List.of("en-US"))),
+                "loading a listed locale did not prewarm its reduced tag");
     }
 
     private static void rollover() throws Exception {

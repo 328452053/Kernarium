@@ -500,7 +500,8 @@ CLIPBOARD_DEVICE_RULES = (
 )
 
 
-def sms_policy_fixture(verifier: Path, variant: str | None, build_variant: str = "user") -> dict[str, str]:
+def sms_policy_fixture(verifier: Path, variant: str | None, build_variant: str = "user",
+                       *, speech_profile: bool = True) -> dict[str, str]:
     """The text message service's part of the policy a target-files fixture carries: the platform's vsock
     and property rules as the reviewed lists give them, the service's own domain, data type and rules (as
     overlay/sepolicy/system_ext/private/kernarium_sms.te makes them), the seapp_contexts lines and the property
@@ -733,6 +734,9 @@ def sms_policy_fixture(verifier: Path, variant: str | None, build_variant: str =
     if variant == "clipboard-system-server-vsock":
         ext += "(allow system_server kernarium_stream_relay (vsock_socket (getopt)))\n"
     speech_vsock = "create bind listen accept read write shutdown getattr getopt"
+    common_socket = speech_vsock + " connect setopt ioctl"
+    plat += ("(class vsock_socket (recvfrom))\n(classcommon vsock_socket socket)\n"
+             f"(common socket ({common_socket}))\n")
     if variant == "speech-relay-no-vsock":
         speech_vsock = "getopt"
     if variant == "speech-relay-no-listen":
@@ -750,7 +754,8 @@ def sms_policy_fixture(verifier: Path, variant: str | None, build_variant: str =
         f"(allow kernarium_speech_relay self (vsock_socket ({speech_vsock})))\n"
         "(allow kernarium_speech kernarium_speech_relay (unix_stream_socket (connectto)))\n"
         "(neverallow speech_file_denied kernarium_speech_socket (sock_file (write append)))\n"
-        f"(neverallow speech_vsock_denied kernarium_speech_relay (vsock_socket ({speech_vsock} connect setopt)))\n"
+        "(neverallow speech_vsock_denied kernarium_speech_relay (vsock_socket "
+        f"({common_socket}{'' if variant == 'speech-relay-narrow-neverallow' else ' recvfrom'})))\n"
     )
     if variant != "speech-relay-socket-no-core":
         ext += "(typeattributeset coredomain_socket (kernarium_speech_socket))\n"
@@ -760,6 +765,14 @@ def sms_policy_fixture(verifier: Path, variant: str | None, build_variant: str =
         ext += "(neverallow speech_stream_denied kernarium_speech_relay (unix_stream_socket (connectto)))\n"
     if variant == "speech-relay-shell-connect":
         ext += "(allow shell kernarium_speech_relay (unix_stream_socket (connectto)))\n"
+    if variant == "speech-relay-binder":
+        ext += "(allow kernarium_speech_relay system_server (binder (call)))\n"
+    if variant == "speech-relay-file":
+        ext += "(allow kernarium_speech_relay app_data_file (file (read)))\n"
+    if not speech_profile or variant == "speech-relay-no-policy":
+        ext = "\n".join(line for line in ext.splitlines() if "kernarium_speech" not in line) + "\n"
+    if variant == "speech-relay-orphan-policy":
+        ext += "(type kernarium_speech_socket)\n"
     # Build 4 and accepted r34 compile the same platform aiseal_use(system_server) rule.
     aiseal_permissions = "read write getattr getopt"
     aiseal_rule = f"(allow system_server aisealhostservice (vsock_socket ({aiseal_permissions})))\n"
@@ -791,9 +804,11 @@ def sms_policy_fixture(verifier: Path, variant: str | None, build_variant: str =
     sepolicy = verifier.parents[1] / "overlay/sepolicy/system_ext/private"
     property_context += "\n".join(line for line in (sepolicy / "property_contexts").read_text().splitlines()
                                    if "kernarium_clipboard" in line) + "\n"
+    relay_labels = ("kernarium_stream_relay", "kernarium_clipboard")
+    if speech_profile and variant != "speech-relay-no-policy":
+        relay_labels += ("kernarium_speech",)
     file_context += "\n".join(line for line in (sepolicy / "file_contexts").read_text().splitlines()
-                              if any(label in line for label in ("kernarium_stream_relay", "kernarium_clipboard",
-                                                                 "kernarium_speech"))) + "\n"
+                              if any(label in line for label in relay_labels)) + "\n"
     # What each variant adds: one defect.
     if variant == "listener-through-attribute":
         ext += ("(typeattributeset base_typeattr_77 (untrusted_app))\n"
@@ -2170,6 +2185,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                           gamepad_policy_variant: str | None = None,
                           sms_policy_variant: str | None = None,
                           speech_policy_variant: str | None = None,
+                          speech_profile: bool = True,
                           sms_service_variant: str | None = None,
                           wifi_network_variant: str | None = None,
                           wifi_hal_variant: str | None = None,
@@ -2289,6 +2305,8 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             # on the options it lacks and not on a difference.
             kernel_config.write_text(kernel_config_text(kernel_config_variant))
             with zipfile.ZipFile(path, "w") as archive:
+                if speech_profile:
+                    archive.writestr("SYSTEM_EXT/etc/build.prop", "ro.kernarium.speech=1\n")
                 archive.writestr("BOOT/kernel", kernel.read_bytes())
                 archive.writestr("INIT_BOOT/RAMDISK/init", b"init")
                 archive.writestr("META/init_boot_filesystem_config.txt", "")
@@ -3181,9 +3199,9 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                         else "/(system_ext|system/system_ext)/bin/kernarium_keyboard_default\\.sh  "
                         "u:object_r:kernarium_keyboard_default_exec:s0\n"
                     )
-                    + sms_policy_fixture(verifier, sms_policy_variant)["file_context"],
+                    + sms_policy_fixture(verifier, sms_policy_variant, speech_profile=speech_profile)["file_context"],
                 )
-                sms_policy = sms_policy_fixture(verifier, sms_policy_variant, build_variant)
+                sms_policy = sms_policy_fixture(verifier, sms_policy_variant, build_variant, speech_profile=speech_profile)
                 icons = icons_fixture(verifier, icons_variant)
                 lower_speech = ("user=_app seinfo=platform isPrivApp=true name=android.kernarium.* "
                                 "domain=platform_app type=app_data_file levelFrom=user\n")
@@ -3211,7 +3229,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 speech_policy = "".join(
                     f"(typeattributeset {attribute} (kernarium_speech))\n"
                     for attribute in ("appdomain", "coredomain", "mlstrustedsubject")
-                    if speech_policy_variant != f"no-{attribute}"
+                    if speech_policy_variant != f"no-{attribute}" and (speech_profile or attribute != "mlstrustedsubject")
                 )
                 speech_policy += {
                     "vsock-exception": "(typeattributeset unconstrained_vsock_violators (kernarium_speech))\n",
@@ -3225,7 +3243,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 }.get(speech_policy_variant, "")
                 for service in ("activity_service", "accessibility_service", "package_service", "texttospeech_service",
                                 "audio_service", "audioserver_service"):
-                    if speech_policy_variant != f"no-{service}":
+                    if speech_policy_variant != f"no-{service}" and (speech_profile or service != "accessibility_service"):
                         speech_policy += f"(allow kernarium_speech {service} (service_manager (find)))\n"
                 for service in ("gpu_service", "netstats_service", "content_capture_service",
                                 "mediametrics_service", "app_function_service"):
@@ -3900,7 +3918,9 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     (verifier.parents[1] / "overlay/edges/power-save-android.kernarium.edges.xml").read_bytes())
                 # The text message service: the holder, the init script, the waker's script and the application.
                 for entry, payload in sms_service_fixture(verifier, sms_service_variant).items():
-                    if payload is not None:
+                    if payload is not None and (speech_profile or entry not in {
+                        "SYSTEM_EXT/bin/kernarium_speech_relay", "SYSTEM_EXT/etc/init/kernarium_speech.rc"
+                    }):
                         archive.writestr(entry, payload)
                 # The icon renderer: its own manifest, and its line of the package signing table.
                 for entry, payload in icons["entries"].items():
@@ -4770,6 +4790,9 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                         synthetic_apex(),
                     )
             if entries:
+                props = "SYSTEM_EXT/etc/build.prop"
+                if speech_profile and props in entries and entries[props] is not None:
+                    entries = {**entries, props: entries[props] + b"\nro.kernarium.speech=1\n"}
                 adjust_archive(path, entries)
             if corrupt_member:
                 corrupt_archive_member(path, corrupt_member)
@@ -4777,6 +4800,9 @@ def verify_target_files_fixtures(verifier: Path) -> None:
         good = root / "good.zip"
         write_fixture(good)
         run_tool(verifier, "--target-files", good, *kernel_options, check=True)
+        legacy = root / "no-host-speech.zip"
+        write_fixture(legacy, speech_profile=False)
+        run_tool(verifier, "--target-files", legacy, *kernel_options, check=True)
         # The Bluetooth files the overlay really installs, with their comments and layout, are what the
         # verifier accepts: the texts above are minimal, and the cases below change them.
         overlay_root = verifier.parents[1] / "overlay"
@@ -7937,6 +7963,22 @@ def verify_target_files_fixtures(verifier: Path) -> None:
              "clipboard relay holds a forbidden binder grant"),
             ("clipboard-system-server-vsock", {"sms_policy_variant": "clipboard-system-server-vsock"},
              "system_server holds an unexpected vsock right"),
+            ("speech-relay-no-property", {"entries": {"SYSTEM_EXT/etc/build.prop": None}},
+             "speech relay profile must set exactly ro.kernarium.speech=1"),
+            ("speech-relay-no-binary", {"entries": {"SYSTEM_EXT/bin/kernarium_speech_relay": None}},
+             "speech relay profile is missing SYSTEM_EXT/bin/kernarium_speech_relay"),
+            ("speech-relay-no-init", {"entries": {"SYSTEM_EXT/etc/init/kernarium_speech.rc": None}},
+             "speech relay profile is missing SYSTEM_EXT/etc/init/kernarium_speech.rc"),
+            ("speech-relay-orphan-policy", {"speech_profile": False, "sms_policy_variant": "speech-relay-orphan-policy"},
+             "speech relay policy is present without the speech relay profile"),
+            ("speech-relay-no-policy", {"sms_policy_variant": "speech-relay-no-policy"},
+             "create, bind or listen.*reviewed and missing: .*kernarium_speech_relay"),
+            ("speech-relay-narrow-neverallow", {"sms_policy_variant": "speech-relay-narrow-neverallow"},
+             "speech relay lacks the vsock_socket neverallow"),
+            ("speech-relay-binder", {"sms_policy_variant": "speech-relay-binder"},
+             "speech relay holds a forbidden binder grant"),
+            ("speech-relay-file", {"sms_policy_variant": "speech-relay-file"},
+             "speech relay holds a forbidden file grant"),
             ("speech-relay-no-vsock", {"sms_policy_variant": "speech-relay-no-vsock"},
              "create, bind or listen.*reviewed and missing: .*kernarium_speech_relay"),
             ("speech-relay-no-listen", {"sms_policy_variant": "speech-relay-no-listen"},

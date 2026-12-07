@@ -131,10 +131,15 @@ final class SpeechLanguagesTest {
                 "picker did not share both the language and region labels");
     }
 
-    private record SpannedText(String text, Object span, int start, int end) implements Spanned {
+    record SpannedText(String text, Object span, int start, int end) implements Spanned {
         @Override public int length() { return text.length(); }
         @Override public char charAt(int index) { return text.charAt(index); }
-        @Override public CharSequence subSequence(int from, int to) { return text.subSequence(from, to); }
+        @Override public CharSequence subSequence(int from, int to) {
+            String substring = text.substring(from, to);
+            return from < end && to > start
+                    ? new SpannedText(substring, span, Math.max(0, start - from), Math.min(to, end) - from)
+                    : substring;
+        }
         @Override public String toString() { return text; }
         @Override public int getSpanStart(Object value) { return value == span ? start : -1; }
         @Override public int getSpanEnd(Object value) { return value == span ? end : -1; }

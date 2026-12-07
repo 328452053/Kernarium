@@ -16,10 +16,19 @@ import java.util.function.Supplier;
 
 final class SpeechEngine {
     record Format(int sampleRate, int encoding, int channels) {}
-    record Request(CharSequence text, Locale locale, int rate, int pitch, boolean nested) {}
+    record Request(CharSequence text, Locale locale, Locale localLocale, int rate, int pitch, boolean nested) {
+        Request(CharSequence text, Locale locale, int rate, int pitch, boolean nested) {
+            this(text, locale, locale, rate, pitch, nested);
+        }
+
+        Request forInner() {
+            return new Request(text, localLocale, rate, pitch, nested);
+        }
+    }
     record HostTicket(SpeechSession session, SpeechSession.Chunk chunk) {}
 
     interface Host {
+        boolean paired();
         boolean serves(Locale locale);
         HostTicket submit(Object owner, Locale locale, String text, int rate, int pitch);
         void stop(Object owner, boolean finish);
@@ -434,8 +443,8 @@ final class SpeechEngine {
 
     private boolean render(Run active, Request request, Sink sink) throws InterruptedException {
         HostRouting route = hostRouting;
-        if (route == null || !SpeechText.canRouteToHost(request.text())) {
-            return renderInner(active, request, sink, 0);
+        if (route == null || !route.host().paired() || !SpeechText.canRouteToHost(request.text())) {
+            return renderInner(active, request.forInner(), sink, -1);
         }
         Locale system = route.systemLocale().get();
         var runs = SpeechAndroidText.runs(request.text(), request.locale(), system, route.pickerName());
@@ -485,8 +494,8 @@ final class SpeechEngine {
                         continue;
                     }
                 }
-                int from = SpeechChunks.plainStart(text.toString(), prepared.sourceOffset(start));
-                int to = prepared.sourceOffset(end);
+                int from = SpeechChunks.plainStart(text.toString(), prepared.fallbackOffset(start));
+                int to = prepared.fallbackOffset(end);
                 int offset = sourceStart < 0 ? -1 : sourceStart + from;
                 if (!renderFallback(active, request, text.subSequence(from, to), offset, language, system, sink)) {
                     return false;
@@ -511,6 +520,7 @@ final class SpeechEngine {
         try {
             SpeechSession.Output block;
             while (!aborted(active) && !sink.output.stopped() && (block = session.take(chunk)) != null) {
+                byte[] pcm = block.pcm();
                 boolean accepted = false;
                 try {
                     if (!sink.start(format)) {
@@ -523,12 +533,14 @@ final class SpeechEngine {
                             sink.range(frameBase + range.sample(), sourceStart + start, sourceStart + end);
                         }
                     }
-                    accepted = sink.audio(block.pcm());
+                    accepted = pcm == null || sink.audio(pcm);
                     if (!accepted) {
                         return null;
                     }
                 } finally {
-                    session.consumed(chunk, block.pcm().length, accepted);
+                    if (pcm != null) {
+                        session.consumed(chunk, pcm.length, accepted);
+                    }
                 }
             }
             if (aborted(active) || sink.output.stopped()) {

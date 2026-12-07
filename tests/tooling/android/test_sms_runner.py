@@ -289,37 +289,39 @@ u:r:system_app:s0              system         950    300   10000   1000 0       
     SERVICE = "u:r:kernarium_sms:s0           system         900    300   10000   1000 0                   0 S android.kernarium.sms\n"
 
     def test_the_listener_inventory(self) -> None:
-        self.assertEqual([p.name for p in runner.parse_ps(self.PS)][-2:], ["kernarium_speech_relay", "com.android.settings"])
-        # The holder is required; the service is allowed and not required: at idle there is no process of it.
-        self.assertEqual(runner.inventory_problems(self.PS), [])
-        self.assertEqual(runner.inventory_problems(self.PS + self.SERVICE), [])
-        extra = self.PS + "u:r:virtualizationservice:s0   system   960  1  1 1 0 0 S virtmgr\n"
+        legacy = "\n".join(line for line in self.PS.splitlines() if "kernarium_speech_relay" not in line) + "\n"
+        self.assertEqual(runner.inventory_problems(legacy + self.SERVICE), [])
+        self.assertEqual(runner.inventory_problems(self.PS + self.SERVICE, True), [])
+        self.assertIn("no process runs in kernarium_speech_relay", runner.inventory_problems(legacy, True))
+        self.assertIn("kernarium_speech_relay (pid 350) runs in kernarium_speech_relay, which may use vsock",
+                      runner.inventory_problems(self.PS))
+        extra = legacy + "u:r:virtualizationservice:s0   system   960  1  1 1 0 0 S virtmgr\n"
         self.assertIn("virtmgr (pid 960) runs in virtualizationservice, which may use vsock",
                       runner.inventory_problems(extra))
         self.assertIn("a crosvm process runs (pid 961)",
-                      runner.inventory_problems(self.PS + "u:r:crosvm:s0  system  961  1  1 1 0 0 S crosvm\n"))
+                      runner.inventory_problems(legacy + "u:r:crosvm:s0  system  961  1  1 1 0 0 S crosvm\n"))
         self.assertIn("no process runs in kernarium_sms_listener",
-                      runner.inventory_problems(self.PS.replace("kernarium_sms_listener:s0", "system_app:s0")))
-        # The service may not create a vsock socket any more, so a domain list that names it is not the policy's.
+                      runner.inventory_problems(legacy.replace("kernarium_sms_listener:s0", "system_app:s0")))
         self.assertNotIn("kernarium_sms", runner.VSOCK_TYPES)
         self.assertIn("kernarium_sms_listener", runner.VSOCK_TYPES & runner.RUNNING_VSOCK_TYPES)
-        self.assertIn("kernarium_speech_relay", runner.VSOCK_TYPES & runner.RUNNING_VSOCK_TYPES)
+        self.assertIn("kernarium_speech_relay", runner.VSOCK_TYPES)
 
     def test_the_port_inventory(self) -> None:
-        usual = set(range(5555, 5561)) | {5564}
-        clipboard = usual | {5562}
-        self.assertEqual(runner.port_problems(usual, False), [])
-        self.assertEqual(runner.port_problems(clipboard, True), [])
-        self.assertEqual(runner.port_problems(usual, True), ["vsock port 5562 did not answer"])
-        self.assertEqual(runner.port_problems(clipboard, False),
-                         ["vsock port 5562 answered and is not one of the guest's"])
-        for listening, enabled in ((usual, False), (clipboard, True)):
-            self.assertEqual(runner.port_problems(listening | {5563}, enabled),
+        ordinary = set(range(5555, 5561))
+        for speech in (True, False):
+            usual = ordinary | ({5564} if speech else set())
+            clipboard = usual | {5562}
+            self.assertEqual(runner.port_problems(usual, False, speech), [])
+            self.assertEqual(runner.port_problems(clipboard, True, speech), [])
+            self.assertEqual(runner.port_problems(usual, True, speech), ["vsock port 5562 did not answer"])
+            self.assertEqual(runner.port_problems(clipboard, False, speech),
+                             ["vsock port 5562 answered and is not one of the guest's"])
+            self.assertEqual(runner.port_problems(usual | {5563}, False, speech),
                              ["vsock port 5563 answered and is not one of the guest's"])
-            self.assertEqual(runner.port_problems(listening - {5560}, enabled),
-                             ["vsock port 5560 did not answer"])
-            self.assertEqual(runner.port_problems(listening - {5564}, enabled),
-                             ["vsock port 5564 did not answer"])
+            self.assertEqual(runner.port_problems(usual - {5560}, False, speech), ["vsock port 5560 did not answer"])
+        self.assertEqual(runner.port_problems(ordinary, False, True), ["vsock port 5564 did not answer"])
+        self.assertEqual(runner.port_problems(ordinary | {5564}, False, False),
+                         ["vsock port 5564 answered and is not one of the guest's"])
 
     def test_adb_server_replies(self) -> None:
         self.assertEqual(runner.smart_request("host:transport:x"), b"0010host:transport:x")
@@ -1848,7 +1850,7 @@ class OnDemandTests(unittest.TestCase):
             def probe_call(self, call: str, seconds: float = 0) -> str:
                 return "vm: refused"
 
-        usual = set(range(5555, 5561)) | {5564}
+        usual = set(range(5555, 5561))
         for setting, listens, problem in (
             ("1", True, None), ("0", False, None), ("", False, None),
             ("1", False, "vsock port 5562 did not answer"),
@@ -1868,6 +1870,39 @@ class OnDemandTests(unittest.TestCase):
                     stack.enter_context(mock.patch.object(runner, "open_vsock_through_adbd",
                         side_effect=lambda serial, port: "OKAY" if port in answering else "FAIL"))
                     stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+                    if problem:
+                        with self.assertRaisesRegex(runner.Failure, problem):
+                            runner.row_g6(run)
+                    else:
+                        runner.row_g6(run)
+
+    def test_g6_checks_both_halves_of_the_packaged_speech_profile(self) -> None:
+        class Guest6(SimulatedGuest):
+            def probe_call(self, call: str, seconds: float = 0) -> str:
+                return "vm: refused"
+
+        speech_process = "u:r:kernarium_speech_relay:s0 nobody 78 1 1 1 0 0 S kernarium_speech_relay\n"
+        for capability, process, port, problem in (
+            ("", False, False, None),
+            ("1", True, True, None),
+            ("1", True, False, "vsock port 5564 did not answer"),
+            ("1", False, True, "no process runs in kernarium_speech_relay"),
+            ("", True, True, "which may use vsock"),
+            ("2", False, False, "speech relay property must be absent or 1"),
+        ):
+            with self.subTest(capability=capability, process=process, port=port):
+                simulation = Simulation()
+                simulation.property_output = {"getprop ro.kernarium.speech": capability,
+                                              "ps -A -Z": PS_AT_IDLE + (speech_process if process else "")}
+                guest = Guest6(simulation)
+                run = runner.Run(SimpleNamespace(variant="messaging", adbd_vsock_forward=True), guest, {})
+                answering = set(range(5555, 5561)) | ({5564} if port else set())
+                with (
+                    mock.patch.object(runner, "VSOCK_PORTS", range(5555, 5565)),
+                    mock.patch.object(runner, "open_vsock_through_adbd",
+                                      side_effect=lambda serial, number: "OKAY" if number in answering else "FAIL"),
+                    contextlib.redirect_stdout(io.StringIO()),
+                ):
                     if problem:
                         with self.assertRaisesRegex(runner.Failure, problem):
                             runner.row_g6(run)

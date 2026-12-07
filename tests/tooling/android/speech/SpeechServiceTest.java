@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 package android.kernarium.speech;
 
+import android.content.Context;
 import android.content.Intent;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.Process;
+import android.os.SystemProperties;
 import android.speech.tts.SynthesisCallback;
 import android.speech.tts.SynthesisRequest;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.TextToSpeechService;
+import android.view.accessibility.AccessibilityManager;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.util.List;
@@ -167,7 +171,70 @@ final class SpeechServiceTest {
         throw new AssertionError("missing service counter " + field);
     }
 
+    private static void hostStartup() throws Exception {
+        var accessibility = new AccessibilityManager();
+        accessibility.enabled = true;
+        Context.service = accessibility;
+        SystemProperties.speech = 1;
+        var service = new SpeechService();
+        var sampled = SpeechService.class.getDeclaredField("touchExploring");
+        sampled.setAccessible(true);
+        var started = new CountDownLatch(1);
+        HandlerThread.onStart = () -> {
+            try {
+                check(accessibility.sampled && accessibility.listener != null && sampled.getBoolean(service),
+                        "touch exploration was not registered and true before the reader started");
+                started.countDown();
+            } catch (IllegalAccessException denied) {
+                throw new AssertionError(denied);
+            }
+        };
+        try {
+            service.onCreate();
+            var inner = take(TextToSpeech.constructed, "host startup fixture did not connect to eSpeak");
+            check(started.getCount() == 0, "the enabled speech profile started no reader");
+            accessibility.listener.onTouchExplorationStateChanged(false);
+            check(!sampled.getBoolean(service), "service ignored the touch exploration change");
+            legacyLocaleSelection(service, inner);
+        } finally {
+            service.onDestroy();
+            HandlerThread.onStart = () -> {};
+            Context.service = null;
+            SystemProperties.speech = 0;
+        }
+
+        var legacy = new SpeechService();
+        var unexpectedReader = new CountDownLatch(1);
+        HandlerThread.onStart = unexpectedReader::countDown;
+        try {
+            legacy.onCreate();
+            var inner = take(TextToSpeech.constructed, "legacy startup fixture did not connect to eSpeak");
+            check(unexpectedReader.getCount() == 1, "legacy image started a host reader");
+            legacyLocaleSelection(legacy, inner);
+        } finally {
+            legacy.onDestroy();
+            HandlerThread.onStart = () -> {};
+        }
+    }
+
+    private static void legacyLocaleSelection(SpeechService service, TextToSpeech inner) throws Exception {
+        inner.initialize(TextToSpeech.SUCCESS);
+        var request = new SynthesisRequest("a 中文", 100);
+        request.language = "fra";
+        request.country = "USA";
+        var output = new Callback(false);
+        var task = start(service, request, output);
+        var spoken = take(inner.submissions, "legacy French request did not reach eSpeak");
+        complete(inner, spoken.id());
+        await(task);
+        check(Locale.FRANCE.equals(take(inner.languages, "legacy French locale was not loaded")),
+                "unpaired request did not use stage 2a's French default");
+        check(spoken.text().toString().equals("a 中文") && inner.submissions.isEmpty()
+                && output.successes == 1, "unpaired adapter changed or split the original text");
+    }
+
     static void run() throws Exception {
+        hostStartup();
         var service = new SpeechService();
         service.onCreate();
         TextToSpeech client = take(TextToSpeech.constructed, "inner connection did not start");

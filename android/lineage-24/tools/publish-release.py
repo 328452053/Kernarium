@@ -37,6 +37,7 @@ from release_common import (  # noqa: E402
     read_routes,
     require_release_build_variant,
     root_record,
+    speech_version,
     tracked_identity,
     verify_disk_boot_payloads,
     verify_kernel_config,
@@ -163,7 +164,6 @@ def display_edges_boot(archive: zipfile.ZipFile, display_edges: int | None) -> b
 
 # The media bridge's reader tool, and the property that names the protocol version it speaks (the same file).
 MEDIA_BRIDGE_COMMAND = "SYSTEM_EXT/bin/kernarium_media"
-SPEECH_RELAY = "SYSTEM_EXT/bin/kernarium_speech_relay"
 
 
 def media_bridge_version(archive: zipfile.ZipFile) -> int | None:
@@ -181,19 +181,6 @@ def media_bridge_version(archive: zipfile.ZipFile) -> int | None:
         return None
     if re.fullmatch(r"[1-9]", text) is None:
         fail(f"the image's ro.kernarium.media_bridge is not a protocol version from 1 to 9: {text}")
-    return int(text)
-
-
-def speech_version(archive: zipfile.ZipFile) -> int | None:
-    names = archive.namelist()
-    key = "ro.kernarium.speech"
-    text = read_properties(archive, SYSTEM_EXT_PROPERTIES).get(key) if SYSTEM_EXT_PROPERTIES in names else None
-    if text is None:
-        if SPEECH_RELAY in names:
-            fail(f"the image carries {SPEECH_RELAY} but {SYSTEM_EXT_PROPERTIES} sets no {key}")
-        return None
-    if re.fullmatch(r"[1-9]", text) is None:
-        fail(f"the image's {key} is not a protocol version from 1 to 9: {text}")
     return int(text)
 
 

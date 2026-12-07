@@ -23,8 +23,8 @@ final class SpeechSession {
     private static final int PROGRESS_MILLIS = 250;
     private static final int[] FIRST_MILLIS = {150, 333, 303, 333};
     private static final long MAX_ID = 0xffffffffL;
-    // A stopped answer can precede the open one. Their frames remain in wire order.
-    private static final int MAX_ANSWERS = 2;
+    // Answer records retain only bounded validation state after their output is discarded.
+    private static final int ANSWER_MEMORY = 128 * 1024;
 
     enum End { COMPLETE, TRUNCATED, FAILED, REFUSED, TIMEOUT, LOSS, STOPPED }
 
@@ -73,11 +73,12 @@ final class SpeechSession {
     static final class Chunk {
         final long request;
         final long number;
-        final BitSet splitPairs;
-        final byte[] rangeCounts;
+        private final int textUnits;
+        private final BitSet splitPairs;
+        private final byte[] rangeCounts;
         final TreeMap<Integer, SpeechWire.Range> markers = new TreeMap<>();
-        final BitSet forwarded = new BitSet();
-        final ArrayDeque<byte[]> pcm = new ArrayDeque<>();
+        private BitSet forwarded = new BitSet();
+        ArrayDeque<byte[]> pcm = new ArrayDeque<>();
         private final Object owner;
         private long deadline = Long.MAX_VALUE;
         private long pausedAt = -1;
@@ -95,13 +96,18 @@ final class SpeechSession {
             this.owner = owner;
             this.request = request;
             this.number = number;
-            rangeCounts = new byte[text.length()];
-            splitPairs = new BitSet(text.length());
+            textUnits = text.length();
+            rangeCounts = new byte[(textUnits + 3) / 4];
+            splitPairs = new BitSet(textUnits);
             for (int index = 1; index < text.length(); index++) {
                 if (Character.isSurrogatePair(text.charAt(index - 1), text.charAt(index))) {
                     splitPairs.set(index);
                 }
             }
+        }
+        int answerMemory() {
+            // Include the record, buffers' headers and the worst-case scalar-boundary bitmap.
+            return 256 + rangeCounts.length + (textUnits + 7) / 8;
         }
     }
 
@@ -130,6 +136,7 @@ final class SpeechSession {
     private final int deliveryGap;
     private final ArrayDeque<Write> pending = new ArrayDeque<>();
     private final ArrayDeque<Chunk> answers = new ArrayDeque<>();
+    private int answerMemory;
     private Write writing;
     private Chunk open;
     private Chunk outputChunk;
@@ -185,17 +192,17 @@ final class SpeechSession {
         if (!SpeechWire.validSpeak(body)) {
             return null;
         }
-        if (answers.size() >= MAX_ANSWERS) {
-            close("control_queue");
-            return null;
-        }
         long request = lastOwner == owner ? lastRequest : lastRequest + 1;
         long number = lastOwner == owner ? lastChunk + 1 : 1;
         if (request > MAX_ID || number > MAX_ID) {
             close("id_exhausted");
             return null;
         }
-        open = new Chunk(owner, request, number, text);
+        var chunk = new Chunk(owner, request, number, text);
+        if (answerMemory + chunk.answerMemory() > ANSWER_MEMORY) {
+            return null;
+        }
+        open = chunk;
         outputChunk = open;
         enqueue(frame(Kind.SPEAK, request, number, body), open, false);
         return open;
@@ -251,6 +258,7 @@ final class SpeechSession {
                 open = null;
             }
             end(chunk, End.REFUSED);
+            notifyAll();
         }
         return writing;
     }
@@ -270,6 +278,7 @@ final class SpeechSession {
             lastChunk = chunk.number;
             chunk.submitted = true;
             answers.addLast(chunk);
+            answerMemory += chunk.answerMemory();
             if (!chunk.stopped) {
                 chunk.deadline = now + ACK_MILLIS + deliveryGap;
             }
@@ -390,14 +399,19 @@ final class SpeechSession {
     }
 
     private void range(Chunk chunk, SpeechWire.Range range) throws SpeechWire.InvalidFrame {
-        require(range.end() <= chunk.rangeCounts.length, "range");
+        require(range.end() <= chunk.textUnits, "range");
         int start = (int) range.start();
-        require(++chunk.rangeCounts[start] <= 3, "range_count");
+        int slot = start / 4;
+        int shift = (start % 4) * 2;
+        int count = (chunk.rangeCounts[slot] >>> shift) & 3;
+        require(count < 3, "range_count");
+        chunk.rangeCounts[slot] += (byte) (1 << shift);
         if (chunk.splitPairs.get(start) || chunk.splitPairs.get((int) range.end())) {
             return;
         }
         if (!chunk.stopped) {
             chunk.markers.put(start, range);
+            notifyAll();
         }
     }
 
@@ -410,6 +424,7 @@ final class SpeechSession {
 
     private void terminal(Chunk chunk, End result) {
         answers.removeFirst();
+        answerMemory -= chunk.answerMemory();
         if (open == chunk) {
             open = null;
         }
@@ -425,24 +440,26 @@ final class SpeechSession {
     }
 
     synchronized Output take(Chunk chunk) throws InterruptedException {
-        while (chunk.pcm.isEmpty() && chunk.end == null) {
+        while (true) {
+            byte[] pcm = chunk.pcm.pollFirst();
+            long through = chunk.acceptedSamples + (pcm == null ? 0 : pcm.length / 2);
+            var ranges = new ArrayList<SpeechWire.Range>();
+            for (var marker : chunk.markers.values()) {
+                int start = (int) marker.start();
+                if (marker.sample() < through && !chunk.forwarded.get(start)) {
+                    chunk.forwarded.set(start);
+                    ranges.add(marker);
+                }
+            }
+            if (pcm != null || !ranges.isEmpty()) {
+                ranges.sort(java.util.Comparator.comparingLong(SpeechWire.Range::sample));
+                return new Output(pcm, ranges);
+            }
+            if (chunk.end != null) {
+                return null;
+            }
             clock.await(this, 1000);
         }
-        byte[] pcm = chunk.pcm.pollFirst();
-        if (pcm == null) {
-            return null;
-        }
-        long through = chunk.acceptedSamples + pcm.length / 2;
-        var ranges = new ArrayList<SpeechWire.Range>();
-        for (var marker : chunk.markers.values()) {
-            int start = (int) marker.start();
-            if (marker.sample() < through && !chunk.forwarded.get(start)) {
-                chunk.forwarded.set(start);
-                ranges.add(marker);
-            }
-        }
-        ranges.sort(java.util.Comparator.comparingLong(SpeechWire.Range::sample));
-        return new Output(pcm, ranges);
     }
 
     synchronized void consumed(Chunk chunk, int bytes, boolean accepted) {
@@ -457,11 +474,10 @@ final class SpeechSession {
     }
 
     synchronized Result result(Chunk chunk) {
-        if (outputChunk == chunk) {
-            outputChunk = null;
-        }
-        return new Result(chunk.end, SpeechCheckpoint.resumeOffset(chunk.markers.values(),
+        var result = new Result(chunk.end, SpeechCheckpoint.resumeOffset(chunk.markers.values(),
                 chunk.acceptedSamples, SpeechWire.SAMPLE_RATE));
+        discardOutput(chunk);
+        return result;
     }
 
     synchronized void discardOutput(Chunk chunk) {
@@ -473,7 +489,9 @@ final class SpeechSession {
             taken += bytes;
             buffered -= bytes;
         }
+        chunk.pcm = new ArrayDeque<>(0);
         chunk.markers.clear();
+        chunk.forwarded = new BitSet();
         credit();
     }
 
@@ -596,6 +614,7 @@ final class SpeechSession {
         pending.clear();
         writing = null;
         answers.clear();
+        answerMemory = 0;
         lastOwner = null;
         notifyAll();
         signal.run();

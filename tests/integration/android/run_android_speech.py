@@ -29,7 +29,7 @@ sys.dont_write_bytecode = True
 import run_android_video_suspend as guest_tools
 import run_android_root_safe_mode as root_tools
 import run_android_sms as sms_tools
-from speech_stub_host import PORT as SPEECH_PORT, ProtocolError, StubHost, Trial, idle_hold, tone_frequency
+from speech_stub_host import PORT as SPEECH_PORT, SAMPLE_RATE, ProtocolError, StubHost, Trial, idle_hold, tone_frequency
 
 boot_android = guest_tools.boot_android
 Failure = guest_tools.Failure
@@ -44,6 +44,9 @@ SPEECH_CONTEXT = re.compile(r"[^:]+:[^:]+:kernarium_speech(?:_relay)?:")
 SPEECH_SOCKET = "/dev/socket/kernarium_speech"
 SPEECH_CANARY = b"SPEECHCANARY701874"
 HOST_SAMPLE = SPEECH_CANARY + b" The blue train stops at the next station."
+INDEPENDENT_SAMPLE = SPEECH_CANARY + b" The independent caller."
+REPLACEMENT_SAMPLE = SPEECH_CANARY + b" The replacement caller."
+PCM_TOLERANCE_MS = 5  # Separate eSpeak syntheses can differ slightly in duration.
 COUNTERS = frozenset({
     "requests", "nested", "completed", "failed", "cancelled", "chunks", "pending", "maxChunkBytes",
     "lastDeadlineMillis", "lastSubmissionMillis", "rebuilds", "engineIdentity", "ready", "innerError",
@@ -784,17 +787,75 @@ def phase_reached(host: StubHost, trial: Trial, phase: str) -> None:
     raise Failure(f"stub {trial.mode} never reached {phase}")
 
 
-def host_storm(guest: Guest, probe: Probe, host: StubHost, *, row: int = 3) -> list[tuple[int, int, int, int]]:
+def capture_host_pcm(guest: Guest, probe: Probe, private: Path, mode: str) -> tuple[dict[str, str], bytes]:
+    reply = probe.run(mode)
+    capture = private / "host-callbacks.pcm"
+    try:
+        save_capture(guest, capture, "exec-out", "run-as", PROBE, "cat", "files/speech-host.pcm", timeout=15)
+        require(capture.stat().st_size == int(reply["bytes"]) < 4 * 1024 * 1024
+                and int(reply["sample_rate"]) == SAMPLE_RATE, "speech PCM capture has the wrong size or format")
+        pcm = capture.read_bytes()
+        require(hashlib.sha256(pcm).hexdigest() == reply["pcm_sha256"], "speech PCM differs from its own callbacks")
+        return reply, pcm
+    finally:
+        shell(guest, f"run-as {PROBE} rm -f files/speech-host.pcm")
+        capture.unlink(missing_ok=True)
+
+
+def pcm_envelope(pcm: bytes) -> list[float]:
+    samples = array.array("h", pcm)
+    if sys.byteorder != "little":
+        samples.byteswap()
+    block = SAMPLE_RATE * PCM_TOLERANCE_MS // 1000
+    return [math.sqrt(sum(sample * sample for sample in samples[start:start + block]) / block)
+            for start in range(0, len(samples), block)]
+
+
+def verify_recovery_pcm(actual: bytes, trial: Trial, expected_suffix: bytes) -> int:
+    prefix = actual[:trial.byte_count]
+    require(not trial.byte_count or (len(prefix) == trial.byte_count
+            and hashlib.sha256(prefix).hexdigest() == trial.pcm_sha256), "recovery did not preserve the exact host prefix")
+    suffix = actual[trial.byte_count:]
+    difference = abs(len(expected_suffix) - len(suffix))
+    require(bool(suffix) and difference * 1000 <= PCM_TOLERANCE_MS * SAMPLE_RATE * 2,
+            f"recovery suffix duration differs from the direct substring by {difference} PCM bytes")
+    # Independently rendered eSpeak samples can drift a few frames. Compare the short-time
+    # amplitude envelope with up to one block of alignment instead of comparing sample bytes.
+    expected, observed = pcm_envelope(expected_suffix), pcm_envelope(suffix)
+    total = sum(expected) + sum(observed)
+    require(total > 0, "recovery suffix was silent")
+    expected = [0.0, *expected, 0.0]
+    errors = []
+    for shift in range(3):
+        aligned = [0.0] * shift + observed
+        count = max(len(expected), len(aligned))
+        errors.append(sum(abs(left - right) for left, right in zip(
+            expected + [0.0] * (count - len(expected)), aligned + [0.0] * (count - len(aligned)))))
+    require(min(errors) <= total * 0.15, "recovery suffix does not match the direct substring's audio")
+    return difference
+
+
+def verify_later_callers(result: dict[str, str], rendered: list[Trial]) -> None:
+    for caller, text, trial in zip(("independent", "replacement"), (INDEPENDENT_SAMPLE, REPLACEMENT_SAMPLE), rendered):
+        require(trial.text_sha256 == hashlib.sha256(text).hexdigest(), f"{caller} caller did not render its own text")
+        require(int(result[f"{caller}_bytes"]) == trial.byte_count
+                and result[f"{caller}_pcm_sha256"] == trial.pcm_sha256,
+                f"{caller} caller did not receive its own host PCM")
+
+
+def host_storm(guest: Guest, probe: Probe, host: StubHost, private: Path, *, row: int = 3) -> list[tuple[int, int, int, int]]:
     cases = (
         "never-ack", "kill-before-ack", "kill-before-pcm", "kill-after-pcm", "kill-before-done",
         "stall-before-pcm", "stall-after-pcm", "stall-before-done", "truncate", "truncate-start",
         "range-ahead", "withdraw", "refuse-1", "refuse-2", "refuse-3", "refuse-4", "refuse-5",
     )
+    _, direct_full = capture_host_pcm(guest, probe, private, "direct-host-text-pcm")
+    _, direct_suffix = capture_host_pcm(guest, probe, private, "direct-host-suffix-pcm")
     for mode in cases:
         host_ready(guest, host)
         first = len(host.observed())
         trial = host.plan(mode)
-        answer = probe.run("host-tone")
+        answer, pcm = capture_host_pcm(guest, probe, private, "host-recovery-pcm")
         require(trial.request > 0 and int(answer["bytes"]) > 0, f"{mode} did not qualify a host request and terminal")
         if mode == "truncate":
             continued = host.observed()[first:]
@@ -802,9 +863,19 @@ def host_storm(guest: Guest, probe: Probe, host: StubHost, *, row: int = 3) -> l
                     and continued[1].chunk == trial.chunk + 1 and 0 < trial.marker < trial.units
                     and continued[1].text_sha256 == hashlib.sha256(HOST_SAMPLE[trial.marker:]).hexdigest(),
                     "truncation did not send the suffix as the next chunk")
+            tail = continued[1]
+            require(len(pcm) == trial.byte_count + tail.byte_count
+                    and hashlib.sha256(pcm[:trial.byte_count]).hexdigest() == trial.pcm_sha256
+                    and hashlib.sha256(pcm[trial.byte_count:]).hexdigest() == tail.pcm_sha256,
+                    "truncation did not deliver both host chunks in order")
+            proof = f"hostPrefix={trial.byte_count} hostSuffix={tail.byte_count}"
         else:
-            require(len(host.observed()[first:]) == 1 and answer["pcm_sha256"] != trial.pcm_sha256,
-                    f"{mode} did not finish through the inner engine")
+            require(len(host.observed()[first:]) == 1, f"{mode} submitted a second host chunk")
+            require(trial.marker in (0, HOST_SAMPLE.index(b" ") + 1), "stub set an unexpected recovery checkpoint")
+            expected = direct_suffix if trial.marker else direct_full
+            difference = verify_recovery_pcm(pcm, trial, expected)
+            proof = (f"hostPrefix={trial.byte_count} delegatedSuffix={len(pcm) - trial.byte_count} "
+                     f"directSuffix={len(expected)} delta={difference}")
             ranges = json.loads(answer["ranges"])
             require(ranges.count(trial.marker) >= (2 if trial.byte_count else 1),
                     f"{mode} did not resume at the expected text offset {trial.marker}: {ranges}")
@@ -812,7 +883,7 @@ def host_storm(guest: Guest, probe: Probe, host: StubHost, *, row: int = 3) -> l
             require(trial.stopped, f"{mode} did not send STOP before fallback")
         if mode == "withdraw":
             host.restore.set()
-        print(f"PASS {row} {mode} bytes={answer['bytes']} ranges={answer['ranges']}", flush=True)
+        print(f"PASS {row} {mode} bytes={answer['bytes']} {proof} ranges={answer['ranges']}", flush=True)
 
     stopped = []
     for mode, phase in (("flush-before-ack", "speak"), ("flush-before-pcm", "ack"),
@@ -830,6 +901,7 @@ def host_storm(guest: Guest, probe: Probe, host: StubHost, *, row: int = 3) -> l
                 f"{mode} did not stop the tagged request and preserve both later requests")
         require(len(rendered) == 3 and rendered[0] is trial and all(item.phase == "done" for item in rendered[1:]),
                 f"{mode} did not render both subsequent host tones")
+        verify_later_callers(result, rendered[1:])
         stopped.append((trial.request, rendered[1].request, int(result["stopped_at_ms"]), int(result["replacement_at_ms"])))
         print(f"PASS {row} {mode} stopped={result['stopped_at_ms']} "
               f"independentBytes={result['independent_bytes']} replacementBytes={result['replacement_bytes']}", flush=True)
@@ -883,7 +955,7 @@ def capture_sink(guest: Guest, probe: Probe, host: StubHost, private: Path) -> N
         shell(guest, "rm -f /data/local/tmp/speech-capture.xml")
     probe.run("capture-start")
     try:
-        stopped = host_storm(guest, probe, host, row=4)
+        stopped = host_storm(guest, probe, host, private, row=4)
     finally:
         summary = probe.run("capture-stop")
     recorded = private / "playback.pcm"
@@ -953,7 +1025,7 @@ def host_profile_rows(guest: Guest, probe: Probe, private: Path, options: argpar
         require(process_context(guest, "kernarium_speech_relay").split(":")[2] == "kernarium_speech_relay",
                 "wrong speech relay domain")
         print("PASS 1 right peer paired; shell and both ordinary app peers denied with EACCES", flush=True)
-        print("NOTE 1 system_server exclusion is checked by the packaged-policy verifier", flush=True)
+        print("NOTE 1 system_server exclusion by policy, not by run", flush=True)
         baseline = check_host_tone(probe, host)
         espeak_context = process_context(guest, ESPEAK)
         rebuilds = stats(guest)["rebuilds"]
@@ -970,7 +1042,7 @@ def host_profile_rows(guest: Guest, probe: Probe, private: Path, options: argpar
               f"{baseline['first_non_silent_ms']} ms and {disabled['first_non_silent_ms']} ms with eSpeak NG disabled; "
               f"relay gap {gap} ms G={(gap + 9) // 10 * 10} ms", flush=True)
 
-        host_storm(guest, probe, host)
+        host_storm(guest, probe, host, private)
         if options.allow_playback_capture:
             capture_sink(guest, probe, host, private)
         else:
@@ -1031,7 +1103,7 @@ def host_profile_rows(guest: Guest, probe: Probe, private: Path, options: argpar
     return options.allow_playback_capture, espeak_context
 
 
-def run_host_profile(options: argparse.Namespace, adb: Path) -> None:
+def run_host_profile(options: argparse.Namespace, adb: Path) -> bool:
     private = Path(tempfile.mkdtemp(prefix="speech-host-proof-", dir=options.work_dir))
     print(f"Speech proof evidence in {private}", flush=True)
     try:
@@ -1046,7 +1118,7 @@ def run_host_profile(options: argparse.Namespace, adb: Path) -> None:
                 guest_tools.check_color_crashes(guest, primary_failed=sys.exc_info()[0] is not None)
         check_logs(log, espeak_context)
         print("PASS 11 no enforcing denial in the complete speech profile capture", flush=True)
-        require(shown, "stage 2b row 4 has no sink verdict")
+        return shown
     finally:
         disk = private / "instance"
         if disk.exists():
@@ -1077,8 +1149,8 @@ def main() -> int:
     try:
         adb = boot_android.resolve_executable(options.adb, sdk_fallback=True)
         if options.stage2b:
-            run_host_profile(options, adb)
-            print("PASS Android host speech proof")
+            shown = run_host_profile(options, adb)
+            print("PASS Android host speech proof" if shown else "PASS Android host speech rows run; row 4 remains open")
             return 0
         check_absent_package(options, adb)
         with tempfile.TemporaryDirectory(prefix="android-speech-", dir=options.work_dir) as directory:

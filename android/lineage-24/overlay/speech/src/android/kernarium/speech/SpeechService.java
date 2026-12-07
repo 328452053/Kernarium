@@ -13,6 +13,7 @@ import android.os.ParcelFileDescriptor;
 import android.os.PatternMatcher;
 import android.os.Process;
 import android.os.SystemClock;
+import android.os.SystemProperties;
 import android.speech.tts.SynthesisCallback;
 import android.speech.tts.SynthesisRequest;
 import android.speech.tts.TextToSpeech;
@@ -92,13 +93,15 @@ public final class SpeechService extends TextToSpeechService {
         filter.addDataSchemeSpecificPart(SpeechEngine.ESPEAK, PatternMatcher.PATTERN_LITERAL);
         registerReceiver(packages, filter, Context.RECEIVER_NOT_EXPORTED);
         engine.start();
-        accessibility = getSystemService(AccessibilityManager.class);
-        var picker = new SpeechPickerNames(storageContext);
-        host = new SpeechHost(clock, () -> touchExploring, SpeechAndroidText::systemLocale);
-        engine.attachHost(host, picker::find, SpeechAndroidText::systemLocale);
-        if (accessibility != null) {
-            accessibility.addTouchExplorationStateChangeListener(touchExploration);
-            touchExploration.onTouchExplorationStateChanged(accessibility.isTouchExplorationEnabled());
+        if (SystemProperties.getInt("ro.kernarium.speech", 0) == 1) {
+            accessibility = getSystemService(AccessibilityManager.class);
+            if (accessibility != null) {
+                accessibility.addTouchExplorationStateChangeListener(touchExploration);
+                touchExploring = accessibility.isTouchExplorationEnabled();
+            }
+            var picker = new SpeechPickerNames(storageContext);
+            host = new SpeechHost(clock, () -> touchExploring, SpeechAndroidText::systemLocale);
+            engine.attachHost(host, picker::find, SpeechAndroidText::systemLocale);
         }
     }
 
@@ -244,19 +247,21 @@ public final class SpeechService extends TextToSpeechService {
 
     @Override
     protected void onSynthesizeText(SynthesisRequest request, SynthesisCallback callback) {
+        Locale namedInner = SpeechVoices.byName(request.getVoiceName());
+        Locale local = namedInner != null ? namedInner
+                : SpeechVoices.match(request.getLanguage(), request.getCountry(), request.getVariant());
+        if (local == null) {
+            local = SpeechVoices.DEFAULT;
+        }
         Locale locale = SpeechVoices.fromHostName(request.getVoiceName());
         if (locale == null) {
-            locale = SpeechVoices.byName(request.getVoiceName());
-        }
-        if (locale == null) {
-            locale = SpeechText.canRouteToHost(request.getCharSequenceText())
-                    ? SpeechVoices.requested(request.getLanguage(), request.getCountry(), request.getVariant())
-                    : SpeechVoices.match(request.getLanguage(), request.getCountry(), request.getVariant());
+            locale = namedInner != null ? namedInner
+                    : SpeechVoices.requested(request.getLanguage(), request.getCountry(), request.getVariant());
         }
         if (locale == null || locale.getLanguage().isEmpty()) {
-            locale = SpeechVoices.DEFAULT;
+            locale = local;
         }
-        engine.synthesize(request, new SpeechEngine.Request(request.getCharSequenceText(), locale,
+        engine.synthesize(request, new SpeechEngine.Request(request.getCharSequenceText(), locale, local,
                         request.getSpeechRate(), Math.max(1, request.getPitch()),
                         request.getCallerUid() == Process.myUid()),
                 new SpeechEngine.Output() {

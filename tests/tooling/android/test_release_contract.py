@@ -181,10 +181,13 @@ def check_media_bridge_property(android_root: Path) -> None:
     relay = "SYSTEM_EXT/bin/kernarium_speech_relay"
     if module.speech_version(only_edges) is not None:
         fail("an image without a speech property records a speech version")
-    with archive({properties: "ro.kernarium.speech=1\n", relay: "binary"}) as target:
+    init = "SYSTEM_EXT/etc/init/kernarium_speech.rc"
+    with archive({properties: "ro.kernarium.speech=1\n", relay: "binary", init: "profile"}) as target:
         if module.speech_version(target) != 1 or module.media_bridge_version(target) is not None:
             fail("the speech property must publish its own protocol version")
-    for entries in ({relay: "binary"}, {properties: "ro.kernarium.speech=10\n", relay: "binary"}):
+    for entries in ({relay: "binary"}, {init: "profile"}, {properties: "ro.kernarium.speech=1\n"},
+                    {properties: "ro.kernarium.speech=1\n", relay: "binary"},
+                    {properties: "ro.kernarium.speech=10\n", relay: "binary", init: "profile"}):
         with archive(entries) as target:
             expect_failure(lambda: module.speech_version(target), "a speech relay without a valid version")
 

@@ -70,6 +70,8 @@ public final class SpeechProbe extends Instrumentation {
     private static final String SAMPLE = "The blue train stops at the next station.";
     private static final String SPEECH_CANARY = "SPEECHCANARY701874";
     private static final String HOST_SAMPLE = SPEECH_CANARY + " " + SAMPLE;
+    private static final String INDEPENDENT_SAMPLE = SPEECH_CANARY + " The independent caller.";
+    private static final String REPLACEMENT_SAMPLE = SPEECH_CANARY + " The replacement caller.";
     private static final String QUEUED =
             "This brief synthetic sentence waits behind an unrelated caller until the engine finishes its work.";
     private static final String LONG = "A blue train crosses the river before dawn. ".repeat(94);
@@ -200,7 +202,10 @@ public final class SpeechProbe extends Instrumentation {
             case "unusable": unusable(output); break;
             case "flush": flush(); break;
             case "voices": voices(output); break;
-            case "host-tone": hostTone(output); break;
+            case "host-tone": hostTone(output, false); break;
+            case "host-recovery-pcm": hostTone(output, true); break;
+            case "direct-host-text-pcm": directHostText(output, HOST_SAMPLE); break;
+            case "direct-host-suffix-pcm": directHostText(output, SAMPLE); break;
             case "host-fallback-unusable": hostFallbackUnusable(); break;
             case "host-start": hostStart(); break;
             case "host-flush": hostFlush(output); break;
@@ -435,10 +440,31 @@ public final class SpeechProbe extends Instrumentation {
         return voice.getName().endsWith("-x-espeak") || voice.getName().endsWith("-x-host");
     }
 
-    private void hostTone(Bundle output) throws Exception {
+    private void hostTone(Bundle output, boolean record) throws Exception {
         try (Client delegated = new Client(getTargetContext(), ENGINE)) {
             delegated.configure(1f, Locale.US);
-            hostSample(delegated.speak(HOST_SAMPLE, TextToSpeech.QUEUE_ADD), output);
+            Result result = delegated.speak(HOST_SAMPLE, TextToSpeech.QUEUE_ADD, record);
+            hostSample(result, output);
+            if (record) {
+                writeHostPcm(result);
+            }
+        }
+    }
+
+    private void directHostText(Bundle output, String text) throws Exception {
+        try (Client direct = new Client(getTargetContext(), ESPEAK)) {
+            direct.configure(1f, Locale.US);
+            Result result = direct.speak(text, TextToSpeech.QUEUE_ADD, true);
+            hostSample(result, output);
+            writeHostPcm(result);
+        }
+    }
+
+    private void writeHostPcm(Result result) throws IOException {
+        byte[] pcm = result.pcm();
+        require(pcm.length == result.pcmFormat().bytes(), "recorded host PCM was truncated");
+        try (var stream = getTargetContext().openFileOutput("speech-host.pcm", Context.MODE_PRIVATE)) {
+            stream.write(pcm);
         }
     }
 
@@ -475,8 +501,8 @@ public final class SpeechProbe extends Instrumentation {
         try (Client callerA = hostCaller; Client callerB = hostOther) {
             hostCaller = null;
             hostOther = null;
-            Result independent = callerB.speak(HOST_SAMPLE, TextToSpeech.QUEUE_ADD);
-            Result replacement = callerA.speak(HOST_SAMPLE, TextToSpeech.QUEUE_FLUSH);
+            Result independent = callerB.speak(INDEPENDENT_SAMPLE, TextToSpeech.QUEUE_ADD);
+            Result replacement = callerA.speak(REPLACEMENT_SAMPLE, TextToSpeech.QUEUE_FLUSH);
             hostResult.await(10);
             independent.success();
             replacement.success();
@@ -484,6 +510,8 @@ public final class SpeechProbe extends Instrumentation {
             output.putLong("stopped_at_ms", hostResult.terminalAt);
             output.putLong("independent_bytes", independent.bytes);
             output.putLong("replacement_bytes", replacement.bytes);
+            output.putString("independent_pcm_sha256", independent.pcmSha256());
+            output.putString("replacement_pcm_sha256", replacement.pcmSha256());
             output.putLong("replacement_at_ms", replacement.terminalAt);
         } finally {
             hostResult = null;
@@ -971,9 +999,14 @@ public final class SpeechProbe extends Instrumentation {
             return format;
         }
 
+        synchronized byte[] pcm() {
+            require(recordedPcm != null && recordedPcm.size() == bytes, "incomplete PCM capture");
+            return recordedPcm.toByteArray();
+        }
+
         synchronized FileSample fileSample(Pcm checked) {
-            require(recordedPcm.size() == checked.bytes(), "incomplete PCM diagnostic");
-            return new FileSample(recordedPcm.toByteArray(), checked,
+            require(bytes == checked.bytes(), "incomplete PCM diagnostic");
+            return new FileSample(pcm(), checked,
                     String.join(",", callbackSequence));
         }
     }
@@ -1060,7 +1093,11 @@ public final class SpeechProbe extends Instrumentation {
         }
 
         Result speak(CharSequence text, int queue) {
-            String id = addResult(false);
+            return speak(text, queue, false);
+        }
+
+        Result speak(CharSequence text, int queue, boolean recordPcm) {
+            String id = addResult(recordPcm);
             require(tts.speak(text, queue, new Bundle(), id) == TextToSpeech.SUCCESS, "speak enqueue failed");
             return result(id);
         }

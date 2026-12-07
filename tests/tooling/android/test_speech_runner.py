@@ -225,6 +225,60 @@ class SpeechRunnerTest(unittest.TestCase):
         with self.assertRaisesRegex(runner.Failure, "missed the independent caller"):
             runner.verify_sink(array.array("h", [0] * 4096), rate, 0, 0, stopped)
 
+    def test_recovery_requires_its_exact_prefix_and_independent_suffix(self):
+        prefix = wire.tone(1, 0, 2048)
+        wanted = wire.tone(2, 0, 2048) * 2 + bytes(4096)
+        drifted = wanted[:-20]
+        trial = wire.Trial("kill-after-pcm", byte_count=len(prefix), pcm_sha256=hashlib.sha256(prefix).hexdigest())
+        self.assertEqual(runner.verify_recovery_pcm(prefix + drifted, trial, wanted), 20)
+        with self.assertRaisesRegex(runner.Failure, "exact host prefix"):
+            runner.verify_recovery_pcm(bytes(len(prefix)) + drifted, trial, wanted)
+        with self.assertRaisesRegex(runner.Failure, "does not match"):
+            runner.verify_recovery_pcm(prefix + bytes(4096) + wire.tone(2, 0, 2048) * 2, trial, wanted)
+        with self.assertRaisesRegex(runner.Failure, "suffix duration"):
+            try:
+                runner.verify_recovery_pcm(prefix + wanted + bytes(224), trial, wanted)
+            except runner.Failure as failed:
+                self.assertIn("suffix duration", str(failed))
+                raise
+
+    def test_flush_requires_each_callers_own_pcm(self):
+        trials = [wire.Trial("normal", text_sha256=hashlib.sha256(text).hexdigest(), byte_count=8192,
+                             pcm_sha256=str(index)) for index, text in
+                  enumerate((runner.INDEPENDENT_SAMPLE, runner.REPLACEMENT_SAMPLE))]
+        result = {"independent_bytes": "8192", "replacement_bytes": "8192",
+                  "independent_pcm_sha256": "0", "replacement_pcm_sha256": "1"}
+        runner.verify_later_callers(result, trials)
+        for caller in ("independent", "replacement"):
+            with self.assertRaisesRegex(runner.Failure, f"{caller} caller did not receive"):
+                runner.verify_later_callers({**result, f"{caller}_pcm_sha256": "old-request"}, trials)
+
+    def test_unshown_sink_does_not_fail_successful_rows(self):
+        @contextmanager
+        def boot(_options, _adb, _private, _attempt, *, speech_forward):
+            self.assertTrue(speech_forward)
+            yield Mock(), Mock()
+
+        probe = Mock()
+        probe.await_reply.return_value = {"verdict": "READY"}
+        with tempfile.TemporaryDirectory() as directory:
+            options = types.SimpleNamespace(work_dir=Path(directory), probe_apk=Path("probe.apk"))
+            with (
+                patch.object(runner, "boot", boot),
+                patch.object(runner, "install_probe"),
+                patch.object(runner, "Probe", return_value=probe),
+                patch.object(runner, "host_profile_rows", return_value=(False, "espeak")),
+                patch.object(runner, "check_logs") as audit,
+                patch.object(runner.guest_tools, "check_color_crashes"),
+                patch("sys.stdout", new=io.StringIO()),
+            ):
+                try:
+                    self.assertFalse(runner.run_host_profile(options, Path("adb")))
+                except runner.Failure as failed:
+                    self.fail(str(failed))
+                audit.assert_called_once()
+                probe.close.assert_called_once()
+
     def test_han_expectation_uses_the_reported_guest_locale(self):
         for locale, tag in (("en-US", "zh-CN"), ("ja-JP", "ja"), ("zh-Hant", "zh-TW"),
                             ("zh-Hant-MO", "zh-HK"), ("zh-Hant-HK", "zh-HK"), ("zh-Hans-CN", "zh-CN")):
@@ -543,6 +597,17 @@ def mutants() -> None:
     canonical = runner
     source = Path(canonical.__file__).read_text()
     cases = (
+        ("accept an inexact recovery prefix", "hashlib.sha256(prefix).hexdigest() == trial.pcm_sha256", "True",
+         "test_recovery_requires_its_exact_prefix_and_independent_suffix"),
+        ("accept the wrong recovery words", "min(errors) <= total * 0.15", "True",
+         "test_recovery_requires_its_exact_prefix_and_independent_suffix"),
+        ("accept the wrong recovery duration", "difference * 1000 <= PCM_TOLERANCE_MS * SAMPLE_RATE * 2", "True",
+         "test_recovery_requires_its_exact_prefix_and_independent_suffix"),
+        ("accept PCM for the wrong caller", 'result[f"{caller}_pcm_sha256"] == trial.pcm_sha256', "True",
+         "test_flush_requires_each_callers_own_pcm"),
+        ("fail completed rows when sink is unshown", "return shown",
+         'require(shown, "stage 2b row 4 has no sink verdict"); return shown',
+         "test_unshown_sink_does_not_fail_successful_rows"),
         ("sink accepts an old tone", "not tone_is_present(window, sample_rate, prior)", "True",
          "test_sink_requires_independent_tone_and_rejects_stopped_tone"),
         ("sink accepts a silent capture", "tone_is_present(window, sample_rate, later)", "True",

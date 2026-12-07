@@ -86,6 +86,11 @@ final class SpeechHost implements SpeechEngine.Host {
         return link == null ? List.of() : link.state.voices();
     }
 
+    @Override public boolean paired() {
+        Link link = current;
+        return link != null && link.state.paired();
+    }
+
     @Override public boolean serves(Locale locale) {
         Link link = current;
         return link != null && link.state.serves(locale);

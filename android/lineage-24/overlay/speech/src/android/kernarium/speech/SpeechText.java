@@ -10,9 +10,13 @@ final class SpeechText {
     enum Style { VERBATIM, DIGITS, TELEPHONE }
     record Span(int start, int end, Style style) {}
 
-    record Prepared(String text, int[] sourceBoundaries) {
+    record Prepared(String text, int[] sourceBoundaries, int[] fallbackBoundaries) {
         int sourceOffset(int offset) {
             return sourceBoundaries[offset];
+        }
+
+        int fallbackOffset(int offset) {
+            return fallbackBoundaries[offset];
         }
     }
 
@@ -25,33 +29,38 @@ final class SpeechText {
     static Prepared prepare(String original, List<Span> spans) {
         var output = new StringBuilder(original.length());
         int[] boundaries = new int[2 * original.length() + 1];
+        int[] fallback = new int[boundaries.length];
         int cursor = 0;
         for (Span span : spans.stream().sorted(Comparator.comparingInt(Span::start)).toList()) {
             if (span.start() < cursor || span.end() <= span.start() || span.end() > original.length()
                     || splitsCodePoint(original, span.start()) || splitsCodePoint(original, span.end())) {
                 continue;
             }
-            copy(output, boundaries, original, cursor, span.start());
+            copy(output, boundaries, fallback, original, cursor, span.start());
             if (span.style() == Style.TELEPHONE) {
-                telephone(output, boundaries, original, span.start(), span.end());
+                telephone(output, boundaries, fallback, original, span.start(), span.end());
             } else {
                 for (int index = span.start(); index < span.end();) {
                     if (index > span.start()) {
                         output.append(' ');
                         boundaries[output.length()] = index;
+                        fallback[output.length()] = index;
                     }
                     int end = index + Character.charCount(original.codePointAt(index));
-                    copy(output, boundaries, original, index, end);
+                    copy(output, boundaries, fallback, original, index, end);
                     index = end;
                 }
             }
             cursor = span.end();
         }
-        copy(output, boundaries, original, cursor, original.length());
-        return new Prepared(output.toString(), Arrays.copyOf(boundaries, output.length() + 1));
+        copy(output, boundaries, fallback, original, cursor, original.length());
+        // Fallback partitions the original text, including characters elided on the wire.
+        fallback[output.length()] = original.length();
+        int units = output.length() + 1;
+        return new Prepared(output.toString(), Arrays.copyOf(boundaries, units), Arrays.copyOf(fallback, units));
     }
 
-    private static void telephone(StringBuilder output, int[] boundaries, String text, int start, int end) {
+    private static void telephone(StringBuilder output, int[] boundaries, int[] fallback, String text, int start, int end) {
         boolean wroteDigit = false;
         boolean separator = false;
         for (int index = start; index < end;) {
@@ -61,8 +70,9 @@ final class SpeechText {
                 if (separator) {
                     output.append(' ');
                     boundaries[output.length()] = index;
+                    fallback[output.length()] = fallback[output.length() - 1];
                 }
-                copy(output, boundaries, text, index, next);
+                copy(output, boundaries, fallback, text, index, next);
                 wroteDigit = true;
                 separator = false;
             } else if (wroteDigit) {
@@ -71,11 +81,11 @@ final class SpeechText {
             index = next;
         }
         if (!wroteDigit) {
-            copy(output, boundaries, text, start, end);
+            copy(output, boundaries, fallback, text, start, end);
         }
     }
 
-    private static void copy(StringBuilder output, int[] boundaries, String text, int start, int end) {
+    private static void copy(StringBuilder output, int[] boundaries, int[] fallback, String text, int start, int end) {
         if (start == end) {
             return;
         }
@@ -83,6 +93,7 @@ final class SpeechText {
         for (int index = start; index < end; index++) {
             output.append(text.charAt(index));
             boundaries[output.length()] = index + 1;
+            fallback[output.length()] = index + 1;
         }
     }
 
