@@ -7,8 +7,9 @@ import Foundation
 /// that asks about it and on Android's display. The control is titled "Screen
 /// reader"; the card offers "TalkBack", which a person looks for by that name,
 /// or the reader the guest last used, which it does not name; every
-/// explanation says "Android's screen reader", whichever one is on. Each text
-/// is the one shown and the one VoiceOver speaks.
+/// explanation says "Android's screen reader", whichever one is on, except the
+/// one that says a screen reader did not start and names the TalkBack that Try
+/// Again turns on. Each text is the one shown and the one VoiceOver speaks.
 nonisolated enum ScreenReaderWords {
     // MARK: Settings
 
@@ -35,6 +36,11 @@ nonisolated enum ScreenReaderWords {
     static var tryAgain: String { String(localized: "Try Again") }
     static var noReader: String { String(localized: "This system image has no screen reader for Android.") }
     static var notReady: String { String(localized: "The virtual machine isn\u{2019}t ready yet. Try again in a moment.") }
+    /// Why a turn-on of the reader on record failed: Android has booted and the
+    /// reader did not bind (`ScreenReaderSession.recordedMissed`).
+    static var didntStart: String {
+        String(localized: "The screen reader didn\u{2019}t start. Try Again turns on TalkBack instead.", comment: "Why Android's screen reader did not turn on, under the Screen reader switch in Settings and on the card that offers it: another screen reader than TalkBack, which the person last used, was turned on and did not start. \"Try Again\" is the button there; pressing it turns on TalkBack, the screen reader that comes with Android.")
+    }
     /// Under the switch while a screen reader is on and the switch cannot say
     /// which of several services it is.
     static var turnOffInAndroid: String {
@@ -54,11 +60,12 @@ nonisolated enum ScreenReaderWords {
             : String(localized: "Android\u{2019}s screen reader is off.")
     }
 
-    /// The failure as it is said: what did not happen, then why.
-    static func changeFailure(turningOn on: Bool, reason: String) -> String {
-        let title = on ? String(localized: "Android\u{2019}s screen reader didn\u{2019}t turn on.")
-            : String(localized: "Android\u{2019}s screen reader didn\u{2019}t turn off.")
-        return "\(title) \(reason)"
+    /// The failure as it is said: what did not happen, then why. `bundle` holds
+    /// the language's words.
+    static func changeFailure(turningOn on: Bool, reason: String, in bundle: Bundle = .main) -> String {
+        let title = on ? String(localized: "Android\u{2019}s screen reader didn\u{2019}t turn on.", bundle: bundle)
+            : String(localized: "Android\u{2019}s screen reader didn\u{2019}t turn off.", bundle: bundle)
+        return sentences(title, reason, in: bundle)
     }
 
     // MARK: The card
@@ -84,8 +91,8 @@ nonisolated enum ScreenReaderWords {
         }
     }
     /// Two sentences as one text, joined as the language joins sentences.
-    static func sentences(_ first: String, _ second: String) -> String {
-        String(localized: "\(first) \(second)")
+    static func sentences(_ first: String, _ second: String, in bundle: Bundle = .main) -> String {
+        String(localized: "\(first) \(second)", bundle: bundle)
     }
     static var turnOn: String { String(localized: "Turn On") }
     static var notNow: String { String(localized: "Not Now") }

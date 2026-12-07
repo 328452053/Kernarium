@@ -76,8 +76,9 @@ struct AppEntry {
     /// "booting" for Android that has not finished booting, "missing" for a
     /// system without one, "unreadable" for a guest whose answer never comes,
     /// "fails" for one that refuses a change, "slow" for a change that takes
-    /// long and "transfer" for a file transfer that holds the channel; absent,
-    /// the system carries it and it is off.
+    /// long, "transfer" for a file transfer that holds the channel and
+    /// "doesNotStart" for "recorded" whose reader does not start when turned
+    /// on; absent, the system carries it and it is off.
     var talkBack: String?
     /// What the preview does of its own once the mock guest has been read:
     /// "change" turns the screen reader on from Settings' switch, "card" from
@@ -338,9 +339,10 @@ struct AppEntry {
         case "several":
             mockReader.state.enabledServices = [PreviewScreenReader.otherService, PreviewScreenReader.otherReader]
             mockReader.state.touchExploration = true
-        case "recorded":
+        case "recorded", "doesNotStart":
             // Off, the guest's last reader another one than TalkBack.
             model.guest?.screenReader = ScreenReaderChoices(lastReaders: [PreviewScreenReader.otherReader])
+            if talkBack == "doesNotStart" { mockReader.fault = .doesNotStart }
         case "setup":
             mockReader.state.setupComplete = false
         case "booting":
