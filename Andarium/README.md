@@ -233,6 +233,25 @@ controls are gated on runtime `Capabilities`.
   again (`EntitlementNotice.explaining`), and a report line that names the
   capability. The failure screen's column scrolls where the text size makes
   it taller than the screen.
+- **Virtual machines.** A process runs one virtual machine. The ordinary one
+  keeps `Library/Guest/` and the install's earlier keys and records; each
+  other one (`VirtualMachines.swift`, a name of up to 24 characters in any
+  language) is a folder `Library/Guests/<identifier>/` with its own guest,
+  snapshots, app catalogue, ADB key and remembered text-message sender.
+  Choosing another on Home (`VirtualMachineSwitcher`) stores it for the next
+  start and asks to close and reopen Andarium; the application never ends
+  itself, and Home names the one in use and the one chosen. Only a person's own
+  launch, with no `ANDARIUM_GUEST_INSTANCE` and no launch setting, reads the
+  choice: every harness, test and probe launch, and an erase at launch, act on
+  the ordinary virtual machine. The one in use and the one chosen cannot be
+  deleted; a delete renames the folder first and a later start finishes one a
+  kill left. Diagnostics and the install's preferences are shared. A Home
+  Screen icon, Shortcuts action or Spotlight entry belongs to the virtual
+  machine it was made in (an entry made before there were several belongs to
+  the ordinary one): it opens there only, and elsewhere says which virtual
+  machine it is in; Spotlight and the Shortcuts list offer the apps of the one
+  in use. Erase deletes the guest's files and keeps the virtual machine, its
+  name and the records of its icons.
 - **Storage and updates.** Guest data lives in `Library/Guest/` (kept free of
   spaces for UBD kernel arguments, `DiskPath`). The runtime creates and only
   grows `data.img`; pending resizes apply at the next start (`Lifecycle.start`).
