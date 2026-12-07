@@ -258,9 +258,10 @@ struct DisplaySheet: View {
         let chosen = shownResolution
         let points = shownArea.map { model.displayPoints(for: $0) } ?? model.displayPoints
         let order = Array((0..<choices.count).reversed())
+        // A row takes everything from `choices`: the screen's list can shrink while a row of the old one is drawn.
         return ForEach(order, id: \.self) { index in
             if index != order.first { Divider().padding(.leading, 54) }
-            let layout = model.resolutionLayout(at: index, points: points)
+            let layout = model.resolutionLayout(of: choices.scale(at: index), points: points)
             let dotsPerInch = GuestDisplayLayout.dotsPerInch(
                 factor: choices.scale(at: index).resolved(nativeScale: choices.nativeScale) ?? 1)
             Button { resolution = choices.scale(at: index) } label: {

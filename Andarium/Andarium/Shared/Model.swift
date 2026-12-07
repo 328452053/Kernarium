@@ -256,13 +256,13 @@ final class AppModel {
     }
     /// The guest's display as the next start lays it out at the choice at
     /// `index` of `resolutionChoices`; nil until the display's size is known.
-    func resolutionLayout(at index: Int) -> GuestDisplayLayout? { resolutionLayout(at: index, points: displayPoints) }
-    /// The same of a display `points` large.
-    func resolutionLayout(at index: Int, points: CGSize?) -> GuestDisplayLayout? {
-        let choices = resolutionChoices
-        return points.flatMap {
-            GuestDisplayLayout(scale: choices.scale(at: index), points: $0, nativeScale: screenNativeScale)
-        }
+    func resolutionLayout(at index: Int) -> GuestDisplayLayout? {
+        resolutionLayout(of: resolutionChoices.scale(at: index), points: displayPoints)
+    }
+    /// The guest's display at `scale` on a display `points` large; nil while
+    /// the size is not known.
+    func resolutionLayout(of scale: GuestDisplayScale, points: CGSize?) -> GuestDisplayLayout? {
+        points.flatMap { GuestDisplayLayout(scale: scale, points: $0, nativeScale: screenNativeScale) }
     }
     /// The index of `resolution` among the choices.
     var resolutionIndex: Int { resolutionChoices.index(nearest: resolution) }
