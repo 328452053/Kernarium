@@ -278,9 +278,10 @@ public final class GuestStylusState {
                     // The tip came back over the display: a new stroke.
                     beginContact(pose)
                 }
-            } else if phase == .contact {
-                // Over the edge: the last point on it, then the lift.
+            } else {
                 hoverActive = false
+                guard phase == .contact else { continue }
+                // Over the edge: the last point on it, then the lift.
                 sendContact(pose)
                 sendOut()
                 phase = .out

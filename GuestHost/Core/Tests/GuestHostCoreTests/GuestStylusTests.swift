@@ -398,9 +398,9 @@ struct GuestStylusTransitionTests {
         #expect(shapes(run.taken()) == [Shape(inRange: true, contact: false, eraser: true, button: true)])
     }
 
-    enum OutsideContact: Sendable { case move, hover, lift, endWhileOut }
+    enum OutsideContact: Sendable { case move, hover, lift, endWhileOut, moveWhileOut }
 
-    @Test(arguments: [OutsideContact.move, .hover, .lift, .endWhileOut])
+    @Test(arguments: [OutsideContact.move, .hover, .lift, .endWhileOut, .moveWhileOut])
     func outsideContactEvidenceClearsTheHoverNote(edge: OutsideContact) {
         let run = Run()
         let inside = pose(100, 100)
@@ -419,19 +419,29 @@ struct GuestStylusTransitionTests {
             run.time.step = 0
             run.state.touchEnded(run.owner, touch: finger, pose: outside)
             #expect(shapes(run.taken()) == [.out])
-        case .endWhileOut:
+        case .endWhileOut, .moveWhileOut:
             run.state.touchMoved(run.owner, touch: finger, poses: [outside])
-            _ = run.taken()
+            #expect(shapes(run.taken()) == [.touch, .out])
             run.state.hoverChanged(run.owner, pose: inside)
             #expect(run.state.hoverActive)
-            run.state.touchEnded(run.owner, touch: finger, pose: outside)
-            #expect(run.taken().isEmpty)
+            if edge == .endWhileOut {
+                run.state.touchEnded(run.owner, touch: finger, pose: outside)
+                #expect(run.taken().isEmpty)
+            } else {
+                run.state.touchMoved(run.owner, touch: finger, poses: [outside])
+                #expect(run.taken().isEmpty)
+                run.state.touchMoved(run.owner, touch: finger, poses: [inside])
+                run.state.touchEnded(run.owner, touch: finger, pose: inside)
+                #expect(shapes(run.taken()) == [.touch, .out])
+            }
         }
         #expect(!run.state.hoverActive)
         if edge == .move || edge == .hover {
             run.state.touchEnded(run.owner, touch: finger, pose: inside)
             #expect(shapes(run.taken()) == [.out])
         }
+        run.state.hoverChanged(run.owner, pose: inside)
+        #expect(shapes(run.taken()) == [.hover])
     }
 
     @Test func hoverDoesNotResumeAtALiftOutsideTheDisplay() {
