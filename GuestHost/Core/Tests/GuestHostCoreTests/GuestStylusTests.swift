@@ -26,20 +26,53 @@ private final class Run {
         }
     }
 
+    @MainActor
+    final class HoverTime {
+        struct Wake {
+            let deadline: ContinuousClock.Instant
+            let action: @MainActor () -> Void
+            let task: Task<Void, Never>
+        }
+
+        private var now = ContinuousClock.now
+        private(set) var wake: Wake?
+
+        func read() -> ContinuousClock.Instant { now }
+
+        func sleep(until deadline: ContinuousClock.Instant, wake action: @escaping @MainActor () -> Void)
+            -> Task<Void, Never>
+        {
+            let task = Task<Void, Never> {}
+            wake = Wake(deadline: deadline, action: action, task: task)
+            return task
+        }
+
+        func advance(_ duration: Duration) {
+            now += duration
+            if let wake, wake.deadline <= now {
+                self.wake = nil
+                if !wake.task.isCancelled { wake.action() }
+            }
+        }
+    }
+
+    let hoverTime: HoverTime
     let time: Time
 
     init() {
         let box = Box()
         let time = Time()
+        let hoverTime = HoverTime()
         let state = GuestStylusState(
             sink: {
                 box.samples.append($0)
                 time.now += time.stall
-            }, clock: { time.read() })
+            }, clock: { time.read() }, hoverClock: hoverTime.read, hoverSleep: hoverTime.sleep)
         self.state = state
         owner = state.attach()
         self.box = box
         self.time = time
+        self.hoverTime = hoverTime
     }
 
     private let box: Box
@@ -271,49 +304,134 @@ struct GuestStylusTransitionTests {
         #expect(shapes(run.taken()) == [.out])
     }
 
-    @Test(arguments: [false, true])
-    func hoverWithoutAnEndExpires(crossingContact: Bool) async throws {
-        let run = Run()
-        run.state.hoverChanged(run.owner, pose: pose(100, 100, distance: 0.6))
-        if crossingContact {
-            run.state.touchBegan(run.owner, touch: finger, pose: pose(100, 100))
-            try await Task.sleep(for: .milliseconds(400))
-            #expect(run.state.phase == .contact)
-            #expect(shapes(run.taken()) == [.hover, .touch])
-            run.state.touchEnded(run.owner, touch: finger, pose: pose(100, 100))
-        }
-        #expect(shapes(run.taken()) == [.hover])
-        #expect(run.state.phase == .hover)
+    enum HoverEntry: Sendable { case direct, refresh, lift }
 
-        let deadline = ContinuousClock.now + .seconds(1)
-        while run.state.phase == .hover, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(20))
+    @Test(arguments: [HoverEntry.direct, .refresh, .lift])
+    func hoverExpiresAtTheBoundary(entry: HoverEntry) {
+        let run = Run()
+        let changed = pose(110, 100, distance: 0.6)
+        run.state.hoverChanged(run.owner, pose: changed)
+        switch entry {
+        case .direct: break
+        case .refresh:
+            run.hoverTime.advance(.milliseconds(100))
+            // A stationary sample still confirms proximity.
+            run.state.hoverChanged(run.owner, pose: changed)
+        case .lift:
+            run.state.touchBegan(run.owner, touch: finger, pose: changed)
+            run.hoverTime.advance(.seconds(1))
+            #expect(run.state.phase == .contact)
+            run.state.touchEnded(run.owner, touch: finger, pose: changed)
         }
-        #expect(shapes(run.taken()) == [.out])
+        let before = run.taken()
+        #expect(before.last.map(Shape.init) == .hover)
+        #expect(before.last?.distance == (entry == .lift ? 0 : 0.6))
+
+        run.hoverTime.advance(.milliseconds(249))
+        #expect(run.taken().isEmpty)
+        #expect(run.state.phase == .hover)
+        run.hoverTime.advance(.milliseconds(1))
+        let exit = run.taken()
+        #expect(shapes(exit) == [.out])
+        #expect(exit.first?.x == 110)
         #expect(!run.state.hoverActive)
         run.state.hoverEnded(run.owner)
         #expect(run.taken().isEmpty)
 
-        run.state.hoverChanged(run.owner, pose: pose(110, 100, distance: 0.4))
-        let returned = run.taken()
-        #expect(shapes(returned) == [.hover])
-        #expect(returned.first?.distance == 0.4)
-        run.state.release()
+        run.state.hoverChanged(run.owner, pose: changed)
+        #expect(shapes(run.taken()) == [.hover])
     }
 
-    @Test func hoverSamplesKeepTheToolInRange() async throws {
+    @Test func aCancelledHoverWakeCannotEndTheNextStroke() throws {
         let run = Run()
-        // Together these span the silence interval, with a fresh
-        // sample well before each deadline. The position can stay still.
-        for _ in 0..<8 {
-            run.state.hoverChanged(run.owner, pose: pose(100, 100, distance: 0.6))
-            try await Task.sleep(for: .milliseconds(50))
+        run.state.hoverChanged(run.owner, pose: pose(100, 100))
+        let old = try #require(run.hoverTime.wake)
+        run.state.touchBegan(run.owner, touch: finger, pose: pose(100, 100))
+        _ = run.taken()
+        #expect(old.task.isCancelled)
+        run.hoverTime.advance(.milliseconds(250))
+        old.action()
+        #expect(run.state.phase == .contact)
+        #expect(run.state.hoverActive)
+        #expect(run.taken().isEmpty)
+        run.state.touchEnded(run.owner, touch: finger, pose: nil)
+        #expect(shapes(run.taken()) == [.hover])
+    }
+
+    @Test(arguments: [false, true])
+    func releaseCancelsExpiry(deactivate: Bool) throws {
+        let run = Run()
+        run.state.hoverChanged(run.owner, pose: pose(100, 100))
+        let armed = try #require(run.hoverTime.wake)
+        _ = run.taken()
+        if deactivate {
+            run.state.isActive = false
+        } else {
+            run.state.release()
         }
-        let samples = run.taken()
-        #expect(shapes(samples) == Array(repeating: .hover, count: 8))
-        #expect(samples.allSatisfy { $0.distance == 0.6 })
-        run.state.hoverEnded(run.owner)
         #expect(shapes(run.taken()) == [.out])
+        #expect(armed.task.isCancelled)
+        run.hoverTime.advance(.milliseconds(250))
+        armed.action()
+        #expect(run.taken().isEmpty)
+    }
+
+    @Test func deallocationCancelsExpiry() throws {
+        let armed = try { () -> Run.HoverTime.Wake in
+            let run = Run()
+            run.state.hoverChanged(run.owner, pose: pose(100, 100))
+            return try #require(run.hoverTime.wake)
+        }()
+        #expect(armed.task.isCancelled)
+    }
+
+    @Test func expiryReleasesTheEraserAndButtonWithoutRenewingProximity() {
+        let run = Run()
+        run.state.doubleTap(run.owner, action: .application)
+        run.state.hoverChanged(run.owner, pose: pose(100, 100))
+        run.hoverTime.advance(.milliseconds(249))
+        run.state.squeeze(run.owner, phase: .began, action: .application)
+        #expect(run.taken().last?.button == true)
+        run.hoverTime.advance(.milliseconds(1))
+        #expect(shapes(run.taken()) == [.out])
+        run.state.hoverChanged(run.owner, pose: pose(100, 100))
+        #expect(shapes(run.taken()) == [Shape(inRange: true, contact: false, eraser: true, button: true)])
+    }
+
+    enum OutsideContact: Sendable { case move, hover, lift, endWhileOut }
+
+    @Test(arguments: [OutsideContact.move, .hover, .lift, .endWhileOut])
+    func outsideContactEvidenceClearsTheHoverNote(edge: OutsideContact) {
+        let run = Run()
+        let inside = pose(100, 100)
+        let outside = pose(0, 100, inside: false)
+        run.state.hoverChanged(run.owner, pose: inside)
+        run.state.touchBegan(run.owner, touch: finger, pose: inside)
+        _ = run.taken()
+        switch edge {
+        case .move:
+            run.state.touchMoved(run.owner, touch: finger, poses: [outside, inside])
+            #expect(shapes(run.taken()) == [.touch, .out, .touch])
+        case .hover:
+            run.state.hoverChanged(run.owner, pose: outside)
+            #expect(run.taken().isEmpty)
+        case .lift:
+            run.time.step = 0
+            run.state.touchEnded(run.owner, touch: finger, pose: outside)
+            #expect(shapes(run.taken()) == [.out])
+        case .endWhileOut:
+            run.state.touchMoved(run.owner, touch: finger, poses: [outside])
+            _ = run.taken()
+            run.state.hoverChanged(run.owner, pose: inside)
+            #expect(run.state.hoverActive)
+            run.state.touchEnded(run.owner, touch: finger, pose: outside)
+            #expect(run.taken().isEmpty)
+        }
+        #expect(!run.state.hoverActive)
+        if edge == .move || edge == .hover {
+            run.state.touchEnded(run.owner, touch: finger, pose: inside)
+            #expect(shapes(run.taken()) == [.out])
+        }
     }
 
     @Test func hoverDoesNotResumeAtALiftOutsideTheDisplay() {
@@ -388,7 +506,25 @@ struct GuestStylusTransitionTests {
         run.state.touchBegan(run.owner, touch: finger, pose: pose(0, 200, inside: false))
         run.state.touchEnded(run.owner, touch: finger, pose: pose(0, 200, inside: false))
         _ = run.taken()
-        #expect(run.state.hoverActive)
+        #expect(!run.state.hoverActive) // The letterbox ended proximity; a fresh callback can enter.
+        run.state.hoverChanged(run.owner, pose: pose(120, 100))
+        #expect(shapes(run.taken()) == [.hover])
+    }
+
+    @Test(arguments: [false, true])
+    func anOutsideTouchCannotLeaveHoverForTheNextStroke(endsOutside: Bool) {
+        let run = Run()
+        run.state.hoverChanged(run.owner, pose: pose(100, 100))
+        run.state.touchBegan(run.owner, touch: finger, pose: pose(0, 200, inside: false))
+        #expect(shapes(run.taken()) == [.hover, .out])
+        if endsOutside {
+            run.state.touchEnded(run.owner, touch: finger, pose: pose(0, 200, inside: false))
+            run.state.touchBegan(run.owner, touch: finger, pose: pose(120, 100))
+        } else {
+            run.state.touchMoved(run.owner, touch: finger, poses: [pose(120, 100)])
+        }
+        run.state.touchEnded(run.owner, touch: finger, pose: pose(120, 100))
+        #expect(shapes(run.taken()) == [.touch, .out])
         run.state.hoverChanged(run.owner, pose: pose(120, 100))
         #expect(shapes(run.taken()) == [.hover])
     }

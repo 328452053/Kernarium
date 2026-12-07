@@ -156,8 +156,14 @@ public final class GuestStylusState {
     /// report as it arrives.
     private var lastReport = -Double.infinity
     private let clock: () -> Double
-    private var hoverDeadline = ContinuousClock.now
+    typealias HoverSleep = @MainActor (
+        ContinuousClock.Instant, @escaping @MainActor () -> Void
+    ) -> Task<Void, Never>
+    private let hoverClock: () -> ContinuousClock.Instant
+    private let hoverSleep: HoverSleep
+    private var hoverDeadline: ContinuousClock.Instant
     private var hoverExpiry: Task<Void, Never>?
+    private var hoverGeneration: UInt64 = 0
 
     // UIKit can go silent on an edge flick or a lift out of range. The
     // measured live hover stream delivered samples about every 17 ms.
@@ -172,10 +178,28 @@ public final class GuestStylusState {
     public static let liftSampleSpacing: Double = 0.004
 
     /// `clock` reads seconds on a monotonic clock, not `systemUptime`.
-    public init(sink: @escaping Sink, clock: @escaping () -> Double = { MonotonicClock.continuousSeconds() }) {
+    public convenience init(sink: @escaping Sink, clock: @escaping () -> Double = { MonotonicClock.continuousSeconds() }) {
+        self.init(sink: sink, clock: clock, hoverClock: { .now }, hoverSleep: { deadline, wake in
+            Task {
+                do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+                guard !Task.isCancelled else { return }
+                wake()
+            }
+        })
+    }
+
+    init(
+        sink: @escaping Sink, clock: @escaping () -> Double,
+        hoverClock: @escaping () -> ContinuousClock.Instant, hoverSleep: @escaping HoverSleep
+    ) {
         self.sink = sink
         self.clock = clock
+        self.hoverClock = hoverClock
+        self.hoverSleep = hoverSleep
+        hoverDeadline = hoverClock()
     }
+
+    isolated deinit { hoverExpiry?.cancel() }
 
     // MARK: Owners
 
@@ -230,11 +254,14 @@ public final class GuestStylusState {
     public func touchBegan(_ owner: Owner, touch identity: AnyHashable, pose: GuestStylusPose?) {
         guard owns(owner), isActive, touch == nil, !staleTouches.contains(identity) else { return }
         touch = identity
-        guard let pose = pose.flatMap(valid), pose.inside else {
-            // The tip came down where the guest has no display: the hover it
-            // held ends here, since the hover's own end is dropped while a
-            // touch is tracked and this touch never makes contact to lift.
+        guard let pose = pose.flatMap(valid) else {
+            // With no mapped point, end the guest's hover and keep tracking
+            // the touch in case a later sample has a position.
             endHover()
+            return
+        }
+        guard pose.inside else {
+            clearHover()
             return
         }
         beginContact(pose)
@@ -267,9 +294,9 @@ public final class GuestStylusState {
         guard staleTouches.remove(identity) == nil else { return }
         guard touch == identity else { return }
         touch = nil
-        guard isActive, phase == .contact else { return }
         let pose = pose.flatMap(valid)
         if pose?.inside == false { hoverActive = false }
+        guard isActive, phase == .contact else { return }
         if let pose, let current, pose.x != current.x || pose.y != current.y,
             clock() - lastReport >= Self.liftSampleSpacing
         {
@@ -321,23 +348,27 @@ public final class GuestStylusState {
     }
 
     private func refreshHoverExpiry() {
-        hoverDeadline = ContinuousClock.now + Self.hoverSilence
+        hoverDeadline = hoverClock() + Self.hoverSilence
         // Keep one sleeping task. A new sample moves its deadline without
         // creating a task at the rate of hover callbacks.
         guard hoverExpiry == nil else { return }
-        hoverExpiry = Task { [weak self] in
-            while let deadline = self?.hoverDeadline {
-                do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
-                guard !Task.isCancelled else { return }
-                if self?.hoverDeadline == deadline {
-                    self?.clearHover()
-                    return
-                }
+        sleepUntilHoverExpiry()
+    }
+
+    private func sleepUntilHoverExpiry() {
+        let generation = hoverGeneration
+        hoverExpiry = hoverSleep(hoverDeadline) { [weak self] in
+            guard let self, self.hoverGeneration == generation else { return }
+            if self.hoverClock() < self.hoverDeadline {
+                self.sleepUntilHoverExpiry()
+            } else {
+                self.clearHover()
             }
         }
     }
 
     private func stopHoverExpiry() {
+        hoverGeneration &+= 1
         hoverExpiry?.cancel()
         hoverExpiry = nil
     }
