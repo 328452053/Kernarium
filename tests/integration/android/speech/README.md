@@ -19,7 +19,7 @@ with the proof release as `UML_ANDROID_SPEECH_RELEASE` and
 The host-profile proof uses the same probe and the SMS proof DEX with
 `run_android_speech.py --stage2b`. Its stub plays synthetic PCM through
 the guest relay, and it opens the engine's description page through
-Android's speech settings lookup. The sink check uses Android's one-time
+Android's speech settings lookup, with night mode off and on. The sink check uses Android's one-time
 MediaProjection permission in the disposable guest. The
 `--allow-playback-capture` option authorizes that prompt for this test.
 

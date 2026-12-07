@@ -1004,20 +1004,56 @@ def check_engine_page(hierarchy: str, description: str) -> None:
             "the engine page's paragraph is not below its title")
 
 
+def night_mode(guest: Guest, value: str = "") -> str:
+    """Android's night mode as its uimode command reports it, after setting `value` if one is given."""
+    report = shell(guest, f"cmd uimode night {value}".rstrip())
+    mode = re.search(r"Night mode: (\w+)", report)
+    require(mode is not None and value in ("", mode[1]), f"night mode is not {value or 'readable'}: {report!r}")
+    return mode[1]
+
+
+def light_status_bars(report: str) -> bool | None:
+    """Whether `dumpsys window windows` holds light status bars for the engine page; None without its window."""
+    header = rf"^ *Window #\d+ Window\{{\S+ u\d+ {re.escape(ENGINE_PAGE)}\}}:\n"
+    states = set()
+    for window in re.finditer(header + r"((?: {4}.*\n)*)", report, re.M):
+        if "mAttrs=" in window[1]:
+            # The window manager prints no apr line for a window with no appearance flag.
+            appearance = re.search(r"^ *apr=(.*)$", window[1], re.M)
+            states.add(appearance is not None and "LIGHT_STATUS_BARS" in appearance[1].split())
+    return states.pop() if len(states) == 1 else None
+
+
+def expect_status_bars(guest: Guest, light: bool) -> None:
+    until(f"{'light' if light else 'no light'} status bars on the engine page with night mode "
+          f"{'off' if light else 'on'}", 15,
+          lambda: True if light_status_bars(shell(guest, "dumpsys window windows")) is light else None)
+
+
 def engine_page_row(guest: Guest, probe: Probe) -> None:
     shell(guest, "input keyevent KEYCODE_WAKEUP && wm dismiss-keyguard")
-    component = probe.run("settings-page")["component"]
-    require(component == ENGINE_PAGE, f"Android's speech settings would open {component}")
+    prior = night_mode(guest)
+    try:
+        night_mode(guest, "no")
+        component = probe.run("settings-page")["component"]
+        require(component == ENGINE_PAGE, f"Android's speech settings would open {component}")
 
-    def read() -> str | None:
-        path = "/data/local/tmp/kernarium-speech-page.xml"
-        report = shell(guest, f"uiautomator dump {path} && cat {path}", timeout=10)
-        _, _, xml = report.partition("<?xml")
-        return "<?xml" + xml if f'package="{ENGINE}"' in xml else None
+        def read() -> str | None:
+            path = "/data/local/tmp/kernarium-speech-page.xml"
+            report = shell(guest, f"uiautomator dump {path} && cat {path}", timeout=10)
+            _, _, xml = report.partition("<?xml")
+            return "<?xml" + xml if f'package="{ENGINE}"' in xml else None
 
-    check_engine_page(until("the speech engine page", 20, read), page_description())
+        check_engine_page(until("the speech engine page", 20, read), page_description())
+        # The page draws behind the status bar, so its theme decides whether the icons can be read.
+        expect_status_bars(guest, light=True)
+        night_mode(guest, "yes")
+        expect_status_bars(guest, light=False)
+    finally:
+        night_mode(guest, prior)
     shell(guest, "input keyevent KEYCODE_HOME")
-    print("PASS 10 Android's settings intent opened the engine page with its title and one paragraph", flush=True)
+    print("PASS 10 Android's settings intent opened the engine page with its title, one paragraph and "
+          "status bars that follow night mode", flush=True)
 
 
 def expected_han(locale: str) -> str:

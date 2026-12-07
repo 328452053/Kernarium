@@ -183,6 +183,52 @@ def scroll(*children: str) -> str:
     return view("android.widget.ScrollView", *children)
 
 
+def window(appearance: str, title: str = runner.ENGINE_PAGE, number: int = 3) -> str:
+    """One window of `dumpsys window windows`, in the shape the pinned release prints."""
+    apr = f"      apr={appearance}\n" if appearance else ""
+    return (f"  Window #{number} Window{{1a2b3c{number} u0 {title}}}:\n"
+            "    mDisplayId=0 taskId=12 mSession=Session{5d6e7f8 900:u0a10100}\n"
+            "    mAttrs={(0,0)(fillxfill) sim={adjust=resize} ty=BASE_APPLICATION\n"
+            "      fl=LAYOUT_IN_SCREEN DRAWS_SYSTEM_BAR_BACKGROUNDS\n"
+            f"{apr}"
+            "      bhv=DEFAULT}\n"
+            "    Requested w=1080 h=2400 mLayoutSeq=7\n")
+
+
+def windows(*shown: str) -> str:
+    return "WINDOW MANAGER WINDOWS (dumpsys window windows)\n" + "".join(shown)
+
+
+class ThemedGuest:
+    """The shell of a guest whose engine page takes these appearance flags in each night mode."""
+
+    def __init__(self, theme: dict[str, str], tree: str, mode: str = "auto", stuck: bool = False):
+        self.theme, self.tree, self.mode, self.stuck = theme, tree, mode, stuck
+        self.commands: list[str] = []
+
+    def shell(self, guest, command: str, timeout: int = 15) -> str:
+        self.commands.append(command)
+        if command.startswith("cmd uimode night"):
+            value = command.removeprefix("cmd uimode night").strip()
+            if value and not self.stuck:
+                self.mode = value
+            return f"Night mode: {self.mode}\n"
+        if command == "dumpsys window windows":
+            return windows(window(self.theme.get(self.mode, "")))
+        return f"UI hierchary dumped\n{self.tree}"
+
+
+# Theme.DeviceDefault.Settings: dark icons over the light bar, light icons in night mode.
+SETTINGS_THEME = {"no": "LIGHT_STATUS_BARS LIGHT_NAVIGATION_BARS", "yes": ""}
+
+
+def once(description: str, seconds: float, poll):
+    result = poll()
+    if result is None:
+        raise runner.Failure(f"timed out waiting for {description}")
+    return result
+
+
 class SpeechRunnerTest(unittest.TestCase):
     def test_engine_page_is_the_title_and_one_paragraph(self):
         runner.check_engine_page(page(scroll(paragraph())), PARAGRAPH)
@@ -227,18 +273,50 @@ class SpeechRunnerTest(unittest.TestCase):
                 self.assertEqual(runner.page_description(), "This device's voices.")
         self.assertNotIn("\\", runner.page_description())
 
+    def engine_page_run(self, themed: ThemedGuest, component: str = "SpeechAboutActivity") -> Mock:
+        probe = Mock()
+        probe.run.return_value = {"component": f"{runner.ENGINE}/{runner.ENGINE}.{component}"}
+        with patch.object(runner, "shell", themed.shell), patch.object(runner, "until", once), \
+                patch("builtins.print"):
+            runner.engine_page_row(Mock(), probe)
+        return probe
+
     def test_engine_page_row_opens_what_the_settings_intent_names(self):
         tree = page(scroll(paragraph(runner.page_description())))
-        probe = Mock()
-        with patch.object(runner, "shell", return_value=f"UI hierchary dumped\n{tree}") as shell, \
-                patch("builtins.print"):
-            probe.run.return_value = {"component": f"{runner.ENGINE}/{runner.ENGINE}.SpeechAboutActivity"}
-            runner.engine_page_row(Mock(), probe)
-            probe.run.assert_called_once_with("settings-page")
-            self.assertEqual(shell.call_args.args[1], "input keyevent KEYCODE_HOME")
-            probe.run.return_value = {"component": f"{runner.ENGINE}/{runner.ENGINE}.Other"}
-            with self.assertRaisesRegex(runner.Failure, "would open"):
-                runner.engine_page_row(Mock(), probe)
+        themed = ThemedGuest(SETTINGS_THEME, tree)
+        self.engine_page_run(themed).run.assert_called_once_with("settings-page")
+        self.assertEqual(themed.commands[-1], "input keyevent KEYCODE_HOME")
+        with self.assertRaisesRegex(runner.Failure, "would open"):
+            self.engine_page_run(ThemedGuest(SETTINGS_THEME, tree), "Other")
+
+    def test_engine_page_row_requires_status_bars_that_follow_night_mode(self):
+        tree = page(scroll(paragraph(runner.page_description())))
+        themed = ThemedGuest(SETTINGS_THEME, tree)
+        self.engine_page_run(themed)
+        self.assertEqual([command for command in themed.commands if command.startswith("cmd uimode")],
+                         ["cmd uimode night", "cmd uimode night no", "cmd uimode night yes", "cmd uimode night auto"])
+        # The plain day-night theme leaves white icons on the light bar; a light-only one leaves dark on dark.
+        for theme, problem in (({}, "timed out waiting for light status bars.*night mode off"),
+                               ({"no": "LIGHT_STATUS_BARS", "yes": "LIGHT_STATUS_BARS"},
+                                "timed out waiting for no light status bars.*night mode on")):
+            themed = ThemedGuest(theme, tree, mode="yes")
+            with self.assertRaisesRegex(runner.Failure, problem):
+                self.engine_page_run(themed)
+            self.assertEqual(themed.mode, "yes")
+        with self.assertRaisesRegex(runner.Failure, "night mode is not no"):
+            self.engine_page_run(ThemedGuest(SETTINGS_THEME, tree, mode="yes", stuck=True))
+
+    def test_light_status_bars_are_the_engine_page_windows_own(self):
+        other = window("LIGHT_STATUS_BARS", title="StatusBar", number=1)
+        light = "LIGHT_STATUS_BARS LIGHT_NAVIGATION_BARS"
+        self.assertIs(runner.light_status_bars(windows(window(light))), True)
+        for appearance in ("", "LIGHT_NAVIGATION_BARS FORCE_LIGHT_NAVIGATION_BARS"):
+            self.assertIs(runner.light_status_bars(windows(other, window(appearance), other)), False)
+        # Absent, leaving, unread, or two windows that disagree: no verdict yet.
+        for report in (windows(other), windows(window(light, title=f"{runner.ENGINE_PAGE} EXITING")),
+                       windows(window(light).replace("mAttrs=", "mOther=")),
+                       windows(window(light), window("", number=4))):
+            self.assertIsNone(runner.light_status_bars(report))
 
     def test_wire_matches_frozen_fixture(self):
         fixture = Path(__file__).resolve().parents[2] / "unit/andarium/fixtures/speech-golden-frames.txt"
@@ -700,6 +778,13 @@ def mutants() -> None:
          "require(True,", "test_engine_page_rejects_a_paragraph_behind_the_title"),
         ("open any settings activity", "require(component == ENGINE_PAGE,", "require(True,",
          "test_engine_page_row_opens_what_the_settings_intent_names"),
+        ("accept any status bar appearance", 'shell(guest, "dumpsys window windows")) is light else None)',
+         'shell(guest, "dumpsys window windows")) is not None else None)',
+         "test_engine_page_row_requires_status_bars_that_follow_night_mode"),
+        ("skip the night mode appearance", "        expect_status_bars(guest, light=False)\n", "",
+         "test_engine_page_row_requires_status_bars_that_follow_night_mode"),
+        ("read another window's appearance", "{re.escape(ENGINE_PAGE)}", "[^}}]+",
+         "test_light_status_bars_are_the_engine_page_windows_own"),
         ("accept an inexact recovery prefix", "hashlib.sha256(prefix).hexdigest() == trial.pcm_sha256", "True",
          "test_recovery_requires_its_exact_prefix_and_independent_suffix"),
         ("accept the wrong recovery words", "min(errors) <= total * 0.15", "True",
