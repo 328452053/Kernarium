@@ -88,14 +88,10 @@ public enum VirtualMachineName {
     }
 
     /// What the field keeps while the person types: the characters a name may
-    /// hold, up to its length.
-    public static func clamped(_ typed: String) -> String {
-        var kept = ""
-        for character in typed where !character.unicodeScalars.contains(where: isUnusable) {
-            guard kept.count < maximumLength else { break }
-            kept.append(character)
-        }
-        return kept
+    /// hold. The length is not cut here: a field that is cut shows what it was
+    /// typed, and so `refusal` says it is too long.
+    public static func stripped(_ typed: String) -> String {
+        String(typed.filter { !$0.unicodeScalars.contains(where: isUnusable) })
     }
 
     /// Why `typed` cannot name a virtual machine next to those named `names`

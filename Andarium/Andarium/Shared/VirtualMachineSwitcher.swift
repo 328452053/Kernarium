@@ -26,6 +26,9 @@ nonisolated enum VirtualMachineWords {
             comment: "Both arguments are names of virtual machines, as the person gave them: first the one chosen for the next start, then the one in use now.")
     }
     static var exists: String { String(localized: "A virtual machine with that name already exists.") }
+    /// The message of the name dialog (a message cannot change while the dialog is up), and the
+    /// reason a name that is too long is refused.
+    static var tooLong: String { String(localized: "A name can have up to 24 characters.") }
     static var unreadable: String { String(localized: "The list of virtual machines could not be read.") }
 
     /// What VoiceOver reads for the row: the name, that it is in use, and the
@@ -40,6 +43,7 @@ nonisolated enum VirtualMachineWords {
         switch error as? VirtualMachineError {
         case .unreadable: unreadable
         case .refused(.exists): exists
+        case .refused(.tooLong): tooLong
         case let .failed(text): text
         default: error.localizedDescription
         }
@@ -94,10 +98,13 @@ final class VirtualMachineSwitcher {
     private(set) var isDeleting = false
 
     var creating = false
+    /// What the name field holds. A character no field shows is dropped; a name
+    /// that is too long stays as typed, which turns Create off, as a field that
+    /// cuts its text does not show the cut.
     var draft = "" {
         didSet {
-            let clamped = VirtualMachineName.clamped(draft)
-            if clamped != draft { draft = clamped }
+            let stripped = VirtualMachineName.stripped(draft)
+            if stripped != draft { draft = stripped }
         }
     }
     var pendingDelete: VirtualMachine?
@@ -158,7 +165,6 @@ final class VirtualMachineSwitcher {
     /// The names a new one may not take: the ordinary one's, in English and in
     /// the language shown, and those of the others.
     private var reservedNames: [String] { [VirtualMachineWords.defaultName, "Default"] }
-    private var takenNames: [String] { reservedNames + machines.map(\.name) }
 
     // MARK: Making
 
@@ -172,13 +178,11 @@ final class VirtualMachineSwitcher {
         draft = ""
     }
 
-    /// Why the name typed so far cannot be used, once there is a name.
-    var draftRefusal: VirtualMachineName.Refusal? {
-        VirtualMachineName.trimmed(draft).isEmpty ? nil : VirtualMachineName.refusal(draft, among: takenNames)
-    }
-
+    /// Whether the name typed so far can be a name at all: there is one, and it
+    /// is not too long. Whether another virtual machine has it is known to the
+    /// store, and a Create that finds it says so in an alert and keeps the name.
     var canCreate: Bool {
-        isReadable && !VirtualMachineName.trimmed(draft).isEmpty && draftRefusal == nil
+        isReadable && VirtualMachineName.refusal(draft, among: []) == nil
     }
 
     func create() {

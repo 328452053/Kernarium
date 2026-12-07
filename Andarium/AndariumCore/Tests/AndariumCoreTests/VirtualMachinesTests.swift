@@ -212,11 +212,13 @@ struct VirtualMachineNameTests {
         }
     }
 
-    @Test func typingKeepsTheUsableCharactersUpToTheLength() {
-        #expect(VirtualMachineName.clamped("ab\ncd\u{202E}ef") == "abcdef")
-        #expect(VirtualMachineName.clamped(String(repeating: "x", count: 40)).count == 24)
-        #expect(VirtualMachineName.clamped("  Work ") == "  Work ")
-        #expect(VirtualMachineName.clamped(String(repeating: "工", count: 30)).count == 24)
+    @Test func typingKeepsTheUsableCharactersAndLeavesTheLengthToTheRefusal() {
+        #expect(VirtualMachineName.stripped("ab\ncd\u{202E}ef") == "abcdef")
+        #expect(VirtualMachineName.stripped("  Work ") == "  Work ")
+        #expect(VirtualMachineName.stripped("工作😀") == "工作😀")
+        let long = String(repeating: "x", count: 40)
+        #expect(VirtualMachineName.stripped(long) == long)
+        #expect(refusal(long) == .tooLong)
     }
 }
 

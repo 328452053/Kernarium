@@ -239,24 +239,40 @@ final class VirtualMachineSwitcherTests {
 
     // MARK: Make
 
-    @Test func theNameFieldClampsAndCreateIsOffForAnEmptyTakenOrReservedName() throws {
+    @Test func createIsOffForAnEmptyOrTooLongNameAndTheFieldDropsWhatNoFieldShows() throws {
         _ = try make("Work")
         let machines = switcher()
         machines.beginCreate()
         #expect(machines.creating && !machines.canCreate)
         machines.draft = "   "
-        #expect(!machines.canCreate && machines.draftRefusal == nil, "an empty name is not an error, it is nothing yet")
-        for taken in ["work", "WORK", " Work ", "Default", "default", VirtualMachineWords.defaultName.uppercased()] {
-            machines.draft = taken
-            #expect(!machines.canCreate && machines.draftRefusal == .exists, "\(taken)")
-        }
-        machines.draft = String(repeating: "n", count: 40)
-        #expect(machines.draft.count == VirtualMachineName.maximumLength)
+        #expect(!machines.canCreate, "an empty name is nothing to create")
+        // A name that is too long stays as typed (the field shows it), turns Create off and is not cut.
+        machines.draft = String(repeating: "n", count: VirtualMachineName.maximumLength)
         #expect(machines.canCreate)
+        machines.draft = String(repeating: "n", count: VirtualMachineName.maximumLength + 1)
+        #expect(machines.draft.count == VirtualMachineName.maximumLength + 1)
+        #expect(!machines.canCreate)
         machines.draft = "a\nb"
         #expect(machines.draft == "ab")
         machines.draft = "工作"
         #expect(machines.canCreate)
+    }
+
+    @Test func aTakenOrReservedNameIsRefusedByCreateWithItsReasonAndStaysInTheField() throws {
+        _ = try make("Work")
+        let machines = switcher()
+        for taken in ["work", "WORK", " Work ", "Default", "default", VirtualMachineWords.defaultName.uppercased()] {
+            machines.beginCreate()
+            machines.draft = taken
+            #expect(machines.canCreate, "\(taken)")
+            machines.create()
+            let failure = try #require(machines.failure, "\(taken)")
+            #expect(failure.title == String(localized: "The virtual machine could not be created"))
+            #expect(failure.message == VirtualMachineWords.exists, "\(taken)")
+            #expect(!machines.creating && machines.draft == taken, "the name was thrown away")
+            machines.failure = nil
+        }
+        #expect(machines.machines.map(\.name) == ["Work"])
     }
 
     @Test func aCreateMakesTheVirtualMachineAndAFailedOneKeepsTheNameInTheField() throws {

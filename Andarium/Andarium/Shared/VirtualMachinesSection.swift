@@ -120,7 +120,7 @@ struct VirtualMachineAlerts: ViewModifier {
                     .disabled(!(switcher?.canCreate ?? false))
                 Button("Cancel", role: .cancel) { switcher?.cancelCreate() }
             } message: {
-                if switcher?.draftRefusal == .exists { Text(VirtualMachineWords.exists) }
+                Text(VirtualMachineWords.tooLong)
             }
             .alert(
                 String(localized: "Close and reopen Andarium"),

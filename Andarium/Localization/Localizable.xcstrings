@@ -1620,6 +1620,34 @@
         }
       }
     },
+    "A name can have up to 24 characters." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El nombre puede tener hasta 24 caracteres."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "名前は24文字までです。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "名称最多可以有24个字符。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "名稱最多可以有24個字元。"
+          }
+        }
+      }
+    },
     "A name can use only letters A–Z, digits and spaces." : {
       "localizations" : {
         "es" : {
