@@ -117,7 +117,7 @@ public class SynthesisRequest {
     public int getCallerUid() { return callerUid; }
 }""",
     "speech/tts/TextToSpeech": """
-public class TextToSpeech {
+public final class TextToSpeech {
     public static final int SUCCESS = 0, ERROR = -1, STOPPED = -2, ERROR_SERVICE = -4;
     public static class Engine {
         public static final String INTENT_ACTION_TTS_SERVICE = "tts";
