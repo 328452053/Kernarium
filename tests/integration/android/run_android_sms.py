@@ -39,7 +39,8 @@ service ends 30 s after the last message. The runner has four modes, each one bo
   build, where the shell cannot stat it; with su the file is read too); H6 adbd's reverse forward on vsock as the stock image has it;
   H9 the kernel's vsock configuration. G2e (a reverse forward onto vsock, and onto ``acceptfd:``, with the
   service running and with it disabled and stopped) needs the adbd topic of the AOSP patches, and G7 (the
-  development launch) is not a gate: each is opt-in.
+  development launch) is not a gate: each is opt-in. C1 (with ``--clipboard``) boots with the clipboard bridge
+  enabled and receives the monitor's first frame over a host vsock forward.
 - ``record`` (a release image): the record's rows over this channel. I1 a process ended between sends, I2 a
   clean power-off and a start on the same data image (the holder starts, nothing runs at idle, the service reads
   its record directory's label and is denied no directory, a retry and a new message are answered), I4 fifty rounds, each of which ends a process with ``am force-stop`` at a varying
@@ -100,6 +101,7 @@ SPEC.loader.exec_module(boot_android)
 GOLDEN = REPOSITORY / "tests" / "unit" / "andarium" / "fixtures" / "sms-golden-frames.txt"
 DEFAULT_ADB_PORT = 5578
 SMS_PORT = 5560
+CLIPBOARD_PORT = 5562
 PACKAGE = "android.kernarium.sms"
 PROBE_PACKAGE = "org.example.andarium.smsprobe"
 TAG = "AndariumSms"
@@ -537,6 +539,8 @@ def option_problem(options: argparse.Namespace) -> str | None:
     if options.mode == "delivery" and options.variant == "no-provider":
         return ("--mode delivery checks that each message is stored: it needs the SMS provider, "
                 "so not --variant no-provider")
+    if options.clipboard and options.mode != "channel":
+        return "--clipboard requires --mode channel"
     return None
 
 
@@ -833,6 +837,7 @@ NEEDS = {
     "stock-adbd": "describes the stock adbd, which the adbd topic changes: run it without --adbd-topic",
     "kernel-config": "needs --kernel-config, the accepted kernel bundle's kernel/config",
     "g7": "records a residual and restarts adbd on a TCP port: run it with --g7",
+    "clipboard": "needs a clipboard-enabled boot: run it with --clipboard",
     "no-provider": "needs the image variant with no SMS provider: run it with --variant no-provider",
     "proof": "needs su: run it with --mode proof on a userdebug proof build",
     "vsock-forward": "NOT SHOWN on a guest whose adbd forwards to vsock only to its own port 5555 (both images do; "
@@ -871,6 +876,7 @@ ROWS = (
     Row("G5", "channel", "the session's and the holder's memory cost are reported"),
     Row("G6", "channel", "no process of an unreviewed vsock domain and no virtual machine; the port sweep through "
         "adbd only with --adbd-vsock-forward", ("H10", "H13")),
+    Row("C1", "channel", "the clipboard monitor sends HELLO_G through the relay within 2 s", (), "clipboard"),
     Row("G7", "channel", "the development launch's residual, recorded", (), "g7"),
     Row("G8", "channel", "the shell and an application cannot create a vsock socket"),
     Row("G9", "channel", "the shell cannot move adbd's listener"),
@@ -1692,6 +1698,19 @@ def row_g6(run: Run) -> None:
         raise Failure("; ".join(problems))
 
 
+def row_c1(run: Run) -> None:
+    guest = run.guest
+    if guest.shell("getprop ro.boot.kernarium.clipboard").strip() != "1":
+        raise Failure("Android did not boot with the clipboard bridge enabled")
+    port = vsock_forward_port(guest.log, guest.process, CLIPBOARD_PORT)
+    deadline = time.monotonic() + 2
+    with socket.create_connection(("127.0.0.1", port), timeout=2) as connection:
+        hello = recv_exactly(connection, 44, deadline)
+    # clipboard-golden-frames.txt: HELLO_G has no body or flags.
+    if len(hello) != 44 or struct.unpack_from("<IBBH", hello) != (40, 1, 17, 0):
+        raise Failure("the clipboard relay did not send a complete HELLO_G within 2 s")
+
+
 def row_g7(run: Run) -> None:
     """Not a gate: what adbd does on ``adb tcpip 5560`` while the service holds the port, and after a crash."""
     guest = run.guest
@@ -2053,7 +2072,8 @@ ROW_FUNCTIONS: dict[str, Callable[[Run], None]] = {
     "N1": row_n1, "N2": row_n2, "N3": row_n3, "N4": row_n4, "N5": row_n5, "N6": row_n6,
     "D1": row_d1, "D2": row_d2, "D3": row_d3,
     "G1": row_g1, "G2a": row_g2a, "G2b": row_g2b, "G2c": row_g2c, "G2d": row_g2d, "G2e": row_g2e, "G3": row_g3,
-    "G4": row_g4, "G5": row_g5, "G6": row_g6, "G7": row_g7, "G8": row_g8, "G9": row_g9, "H6": row_h6, "H9": row_h9,
+    "G4": row_g4, "G5": row_g5, "G6": row_g6, "C1": row_c1, "G7": row_g7, "G8": row_g8, "G9": row_g9,
+    "H6": row_h6, "H9": row_h9,
     "I1": row_i1, "I2": row_i2, "I3": row_i3, "I4": row_i4, "I5": row_i5, "I6": row_i6, "I7": row_i7, "I8": row_i8,
     "I9": row_i9,
 }
@@ -2106,6 +2126,8 @@ def start_guest(options: argparse.Namespace, adb: str, private: pathlib.Path) ->
             None if identity is None else boot_android.data_capacity(boot_options, identity)),
         f"--vsock-forward=127.0.0.1:0-{SMS_PORT}",
     ]
+    if options.clipboard:
+        command += ["androidboot.kernarium.clipboard=1", f"--vsock-forward=127.0.0.1:0-{CLIPBOARD_PORT}"]
     log = private / "emulator.log"
     stream = log.open("wb")
     environment = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
@@ -2148,6 +2170,8 @@ def available_needs(options: argparse.Namespace) -> set[str]:
         needs.add("kernel-config")
     if options.g7:
         needs.add("g7")
+    if options.clipboard:
+        needs.add("clipboard")
     if options.adbd_vsock_forward:
         needs.add("vsock-forward")
     if options.variant == "no-provider":
@@ -2182,6 +2206,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--adbd-topic", action="store_true",
                         help="the image has the adbd topic of the AOSP patches (G2e instead of H6)")
     parser.add_argument("--g7", action="store_true", help="also record the development launch (G7)")
+    parser.add_argument("--clipboard", action="store_true", help="enable and check the clipboard relay (C1)")
     parser.add_argument("--adbd-vsock-forward", action="store_true",
                         help="adbd forwards to vsock ports other than its own (G2b, G2c, G2d and G6's port sweep)")
     parser.add_argument("--cpus", type=int, default=4)

@@ -459,7 +459,7 @@ class CatalogueTests(unittest.TestCase):
 
     def test_what_a_run_without_the_extras_skips(self) -> None:
         run, skipped = runner.plan_rows("channel", {"stock-adbd"})
-        self.assertEqual([row.name for row, _ in skipped], ["G2b", "G2c", "G2d", "G2e", "G7", "H9"])
+        self.assertEqual([row.name for row, _ in skipped], ["G2b", "G2c", "G2d", "G2e", "C1", "G7", "H9"])
         # The rows that no run of this guest can make are reported as not shown, with the reason, not as not run.
         reasons = {row.name: reason for row, reason in skipped}
         for name in ("G2b", "G2c", "G2d"):
@@ -472,9 +472,9 @@ class CatalogueTests(unittest.TestCase):
         self.assertIn("G9", [row.name for row in run])
         self.assertIn("H6", [row.name for row in run])
         run, skipped = runner.plan_rows("channel", {"adbd-topic", "kernel-config", "g7"})
-        self.assertEqual([row.name for row, _ in skipped], ["G2b", "G2c", "G2d", "H6"])
+        self.assertEqual([row.name for row, _ in skipped], ["G2b", "G2c", "G2d", "C1", "H6"])
         run, skipped = runner.plan_rows("channel", {"adbd-topic", "kernel-config", "g7", "vsock-forward"})
-        self.assertEqual([row.name for row, _ in skipped], ["H6"])
+        self.assertEqual([row.name for row, _ in skipped], ["C1", "H6"])
         run, skipped = runner.plan_rows("record", set())
         self.assertEqual([row.name for row, _ in skipped], ["I7"])
         run, skipped = runner.plan_rows("proof", set())
@@ -490,6 +490,9 @@ class CatalogueTests(unittest.TestCase):
         self.assertEqual(runner.available_needs(options), {"stock-adbd", "vsock-forward"})
         options = runner.build_parser().parse_args(["--mode", "proof"])
         self.assertEqual(runner.available_needs(options), {"stock-adbd", "proof"})
+        options = runner.build_parser().parse_args(["--clipboard"])
+        run, _ = runner.plan_rows(options.mode, runner.available_needs(options))
+        self.assertIn("C1", [row.name for row in run])
 
     def test_the_row_listing_runs(self) -> None:
         output = io.StringIO()
@@ -661,7 +664,7 @@ class StartFailureTests(unittest.TestCase):
             return process
 
         options = SimpleNamespace(instance=None, release=None, emulator=None, adb_port=5599, cpus=2,
-                                  memory="2G", boot_timeout=5, proof_image=proof_image)
+                                  memory="2G", boot_timeout=5, proof_image=proof_image, clipboard=False)
         steps = {
             "wait_for_adb": mock.DEFAULT,
             "wait_for_boot_completed": True,

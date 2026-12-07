@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+#include "options.hpp"
+
+#include <array>
+#include <cstdio>
+#include <cstdlib>
+#include <initializer_list>
+
+using namespace kernarium::relay;
+
+namespace {
+
+void require(bool condition, const char* message) {
+    if (!condition) {
+        std::fprintf(stderr, "FAIL clipboard relay options: %s\n", message);
+        std::exit(1);
+    }
+}
+
+std::optional<Arguments> parse(std::initializer_list<const char*> options) {
+    std::array<const char*, 11> argv{"relay", "5562", "kernarium_clipboard", "-", "1", "44", "393264"};
+    std::copy(options.begin(), options.end(), argv.begin() + 7);
+    return parseArguments(static_cast<int>(7 + options.size()), argv.data());
+}
+
+void checkArguments() {
+    const auto defaults = parse({});
+    require(defaults && defaults->options.peerType.empty() && !defaults->options.peerApp
+                && !defaults->options.holdHost, "six arguments select the clipboard defaults");
+    const auto& profile = defaults->profile;
+    require(profile.port == 5562 && profile.magic.empty() && profile.version == 1
+                && profile.header == 44 && profile.maximum == 393264
+                && std::string_view(defaults->socketName) == "kernarium_clipboard",
+            "the clipboard profile and socket name are preserved");
+
+    constexpr const char* type = "--peer-type=example_0";
+    constexpr const char* app = "--peer-app";
+    constexpr const char* hold = "--hold-host";
+    const auto typed = parse({type});
+    require(typed && typed->options.peerType == "example_0" && !typed->options.peerApp
+                && !typed->options.holdHost, "type alone");
+    const auto held = parse({hold});
+    require(held && held->options.peerType.empty() && !held->options.peerApp
+                && held->options.holdHost, "hold alone");
+    const auto typedApp = parse({app, type});
+    require(typedApp && typedApp->options.peerType == "example_0" && typedApp->options.peerApp
+                && !typedApp->options.holdHost, "app and type");
+    const auto typedHeld = parse({hold, type});
+    require(typedHeld && typedHeld->options.peerType == "example_0" && !typedHeld->options.peerApp
+                && typedHeld->options.holdHost, "hold and type");
+    for (const auto order : {std::array{type, app, hold}, std::array{type, hold, app},
+                             std::array{app, type, hold}, std::array{app, hold, type},
+                             std::array{hold, type, app}, std::array{hold, app, type}}) {
+        const auto args = parse({order[0], order[1], order[2]});
+        require(args && args->options.peerType == "example_0" && args->options.peerApp
+                    && args->options.holdHost, "options in any order");
+    }
+
+    require(!parse({app}) && !parse({app, hold}), "app requires a type");
+    require(!parse({type, "--peer-type=other"}), "repeated type");
+    require(!parse({type, app, app}), "repeated app");
+    require(!parse({hold, hold}), "repeated hold");
+    require(!parse({type, app, hold, "--extra"}), "too many arguments");
+    for (const auto* bad : {"--unknown", "--peer-type", "--peer-type=", "--peer-type=A",
+                            "--peer-type=a-b", "--peer-type=a:b", "--peer-type=a b",
+                            "--peer-app=true", "--hold-host=true"}) {
+        require(!parse({bad}), "unknown or malformed option");
+    }
+    const std::array badProfile{"relay", "5562x", "relay_socket", "-", "1", "44", "393264"};
+    require(!parseArguments(6, badProfile.data()), "missing positional argument");
+    require(!parseArguments(7, badProfile.data()), "malformed port");
+}
+
+void checkPeers() {
+    constexpr std::string_view system = "u:r:system_server:s0";
+    constexpr std::string_view app = "u:r:example_0:s0:c1,c256,c512,c768";
+    const auto defaults = parse({})->options;
+    require(acceptsPeer(defaults, 1000, system), "default system_server");
+    require(!acceptsPeer(defaults, 1000, "u:r:system_server:s0:c1")
+                && !acceptsPeer(defaults, 1000, "u:r:system_server:s1"),
+            "the default requires the exact SELinux context");
+    require(!acceptsPeer(defaults, 1000, app) && !acceptsPeer(defaults, 10000, system),
+            "the default checks UID and context");
+
+    const auto typed = parse({"--peer-type=example_0"})->options;
+    require(acceptsPeer(typed, 1000, app) && acceptsPeer(typed, 1000, "u:r:example_0:s1-s2:c0.c4"),
+            "type matching accepts MLS levels and categories");
+    require(!acceptsPeer(typed, 10000, app) && !acceptsPeer(typed, 101000, app)
+                && !acceptsPeer(typed, 1000, system),
+            "type alone still requires UID 1000 and the requested type");
+    for (const auto* bad : {"", "example_0", "u:r:example_0", "u:r:example_0:", ":r:example_0:s0",
+                            "u::example_0:s0", "u:r::s0", "u:r:example_00:s0",
+                            "example_0:r:wrong:s0", "u:r:wrong:s0:example_0"}) {
+        require(!acceptsPeer(typed, 1000, bad), "malformed context or wrong type");
+    }
+
+    const auto apps = parse({"--peer-type=example_0", "--peer-app"})->options;
+    for (const auto uid : {10000, 19999, 110001}) {
+        require(acceptsPeer(apps, uid, app), "application UID at the boundary or in another user");
+    }
+    for (const auto uid : {9999, 20000, 29999, 90000, 99999, 0, 1000, 109999, 120000}) {
+        require(!acceptsPeer(apps, uid, app), "UID outside the application range");
+    }
+    require(!acceptsPeer(apps, 10000, system), "an application UID must match the requested type");
+}
+
+void checkHostArrivals() {
+    using enum HostArrival;
+    struct Case {
+        bool guestConnected;
+        bool hostConnected;
+        HostArrival normal;
+        HostArrival holding;
+    };
+    const auto defaults = parse({})->options;
+    const auto held = parse({"--hold-host"})->options;
+    const Clock::time_point now{std::chrono::seconds(10)};
+    for (const Case test : {Case{false, false, drop, adopt}, Case{false, true, drop, replaceHeld},
+                            Case{true, false, adopt, adopt}, Case{true, true, resetWithDeadline, resetAndHold}}) {
+        const auto normal = hostArrival(defaults, test.guestConnected, test.hostConnected);
+        const auto holding = hostArrival(held, test.guestConnected, test.hostConnected);
+        require(normal == test.normal, "ordinary host arrival");
+        require(holding == test.holding, "host arrival with hold enabled");
+        const auto expected = test.guestConnected && test.hostConnected
+                ? now + std::chrono::seconds(2) : Clock::time_point::max();
+        require(hostReplacementDeadline(normal, now) == expected,
+                "only an ordinary pair replacement starts the 2 s deadline");
+        require(hostReplacementDeadline(holding, now) == Clock::time_point::max(),
+                "a held host has no replacement deadline");
+    }
+}
+
+}  // namespace
+
+int main() {
+    checkArguments();
+    checkPeers();
+    checkHostArrivals();
+    std::puts("PASS clipboard relay options, peer checks, and host arrivals");
+}

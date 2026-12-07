@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Run the guest monitor and relay framing against host-side platform fakes."""
+"""Run the guest monitor, relay framing, and relay options on the host."""
 
 from __future__ import annotations
 
@@ -58,8 +58,17 @@ MONITOR_MUTANTS = {
                      "if (delay < 1000) mEvents.postDelayed(() -> completeSwitch(user, session,"),
 }
 RELAY_MUTANTS = {
-    "relay-length": (" || length > profile_.maximum - 4", ""),
-    "relay-hangup": ("if (monitorClosed != hostClosed)", "if (!monitorClosed && !hostClosed)"),
+    "relay-length": ("frame", " || length > profile_.maximum - 4", ""),
+    "relay-hangup": ("frame", "if (monitorClosed != hostClosed)", "if (!monitorClosed && !hostClosed)"),
+    "relay-app-start": ("options", "appId >= kAppStart", "appId >= kAppStart - 1"),
+    "relay-app-end": ("options", "appId <= kAppEnd", "appId <= kAppEnd + 1"),
+    "relay-app-without-type": ("options", "if (options.peerApp && options.peerType.empty())", "if (false)"),
+    "relay-repeat-option": ("options", 'option == "--hold-host" && !options.holdHost', 'option == "--hold-host"'),
+    "relay-held-deadline": ("options", "arrival == HostArrival::resetWithDeadline ?",
+                            "(arrival == HostArrival::resetWithDeadline || arrival == HostArrival::resetAndHold) ?"),
+    "relay-unrequested-hold": ("options", "return HostArrival::drop;", "return HostArrival::adopt;"),
+    "relay-type-only-default": ("options", 'context == "u:r:system_server:s0"',
+                                'contextType(context) == "system_server"'),
 }
 
 
@@ -147,6 +156,27 @@ def run_bounded(command: list[str], work: Path) -> int:
     return child.returncode
 
 
+def run_relay(clang: str, work: Path, mutant: str | None) -> int:
+    headers = RELAY
+    suites = ("frame", "options")
+    if mutant:
+        suite, before, after = RELAY_MUTANTS[mutant]
+        suites = (suite,)
+        headers = work
+        header = f"{suite}.hpp"
+        (work / header).write_text(mutate((RELAY / header).read_text(), before, after))
+
+    for suite in suites:
+        name = f"relay_{suite}_test"
+        executable = work / name
+        compile_or_apply([clang, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-I", str(headers), "-I", str(RELAY),
+                          str(HARNESS / f"{name}.cpp"), "-o", str(executable)], work)
+        outcome = run_bounded([str(executable)], work)
+        if outcome:
+            return outcome
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--fixture", type=Path, default=FIXTURE)
@@ -164,15 +194,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="clipboard-guest-") as directory:
         work = Path(directory)
         if args.mutant in RELAY_MUTANTS or (not args.mutant and not args.scenario):
-            header = RELAY
-            if args.mutant:
-                header = work
-                code = (RELAY / "frame.hpp").read_text()
-                (work / "frame.hpp").write_text(mutate(code, *RELAY_MUTANTS[args.mutant]))
-            relay = work / "relay_frame_test"
-            compile_or_apply([clang, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-I", str(header),
-                              str(HARNESS / "relay_frame_test.cpp"), "-o", str(relay)], work)
-            outcome = run_bounded([str(relay)], work)
+            outcome = run_relay(clang, work, args.mutant)
             if outcome or args.mutant:
                 return outcome
         topic = args.topic.resolve()
