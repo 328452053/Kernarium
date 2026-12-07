@@ -559,6 +559,7 @@ void an_overflowed_registry_fails_the_fence_closed()
 	for (std::size_t index = 0;
 	     index < uml::runtime::kernel_thread_capacity + 8; ++index) {
 		pthread_t thread;
+		const auto started = std::chrono::steady_clock::now();
 		require(uml::runtime::kernel_pthread_create(&thread, nullptr,
 			[](void *argument) -> void * {
 				auto *flag = static_cast<std::atomic<bool> *>(argument);
@@ -566,6 +567,10 @@ void an_overflowed_registry_fails_the_fence_closed()
 					nap(1000);
 				return nullptr;
 			}, &release) == 0, "creating a parked thread");
+		/* A table that really is full fails at once; a creator that waited
+		 * for a slot would wait out its retry bound of seconds. */
+		require(std::chrono::steady_clock::now() - started <
+			std::chrono::seconds{2}, "a full registry must not make a creator wait");
 		threads.push_back(thread);
 	}
 	ThreadFence fence;
