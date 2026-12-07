@@ -29,14 +29,14 @@ The descriptor is closed exactly once on every path:
    closed here and the lock fails with -errno.
  - a format outside the YCbCr set: the original goes to lockAsync(),
    which closes it.
- - a null buffer or output, or an opaque format: the original is closed
-   here. These two returns used to leave it open.
+ - a null buffer or output (in either overload), or an opaque format: the
+   original is closed here. These returns used to leave it open.
 ---
- core/jni/android_media_Utils.cpp | 35 +++++++++++++++++++++++++++++++-
- 1 file changed, 34 insertions(+), 1 deletion(-)
+ core/jni/android_media_Utils.cpp | 36 +++++++++++++++++++++++++++++++-
+ 1 file changed, 35 insertions(+), 1 deletion(-)
 
 diff --git a/core/jni/android_media_Utils.cpp b/core/jni/android_media_Utils.cpp
-index b0718b5283f73488482d4b7f32778cce3fa7a3f1..97c07c1e9723816613c0e94c01a976bf04710f28 100644
+index b0718b5283f73488482d4b7f32778cce3fa7a3f1..72250c9a0483ebf979fffe1cf2e5f5aec04065a2 100644
 --- a/core/jni/android_media_Utils.cpp
 +++ b/core/jni/android_media_Utils.cpp
 @@ -29,6 +29,11 @@
@@ -119,3 +119,11 @@ index b0718b5283f73488482d4b7f32778cce3fa7a3f1..97c07c1e9723816613c0e94c01a976bf
      }
  
      // lockAsyncYCbCr for YUV is unsuccessful.
+@@ -776,6 +809,7 @@ status_t lockImageFromBuffer(BufferItem* bufferItem, uint32_t inUsage,
+     ALOGV("%s: Try to lock the BufferItem", __FUNCTION__);
+     if (bufferItem == nullptr || outputImage == nullptr) {
+         ALOGE("Input BufferItem or output LockedImage is NULL!");
++        closeFence(fenceFd);
+         return BAD_VALUE;
+     }
+ 
