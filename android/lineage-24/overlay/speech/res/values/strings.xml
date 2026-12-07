@@ -2,6 +2,6 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <resources>
     <string name="speech_about_description">Uses your Apple device\'s voices, and eSpeak NG for other languages.</string>
-    <string name="speech_about_other_user">Uses eSpeak NG for this user. Your Apple device\'s voices work for the main user only.</string>
+    <string name="speech_about_other_user">Uses eSpeak NG for this user. Your Apple device\'s voices work for the owner user only.</string>
     <string name="speech_about_language" translatable="false">en</string>
 </resources>

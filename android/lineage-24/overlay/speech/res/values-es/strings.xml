@@ -2,6 +2,6 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <resources>
     <string name="speech_about_description">Este motor usa las voces de tu dispositivo Apple y, para los demás idiomas, eSpeak NG.</string>
-    <string name="speech_about_other_user">Este motor usa eSpeak NG para este usuario. Las voces de tu dispositivo Apple solo funcionan para el usuario principal.</string>
+    <string name="speech_about_other_user">Para este usuario se usa eSpeak NG. Las voces de tu dispositivo Apple solo funcionan con el usuario propietario.</string>
     <string name="speech_about_language" translatable="false">es</string>
 </resources>
