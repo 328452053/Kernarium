@@ -496,24 +496,13 @@ std::array<std::atomic<std::uint64_t>, 8> dispatch_finds{};
 /* Refills by what the TLB entry held when the thunk asked: nothing at all
  * (a first touch, or a flush), the page the other kind holds, a page of the
  * same kind, a page of the other kind, the page itself already, a crossing of
- * a page boundary; and, per site, how many of each. The second index tells
+ * a page boundary. The second index tells
  * whether the TLB's generation or change count had moved since this thread's
  * previous refill. */
 constexpr std::size_t refill_cause_count = 6;
 std::array<std::array<std::atomic<std::uint64_t>, 2>, refill_cause_count>
 	refill_causes{};
 std::array<std::atomic<std::uint64_t>, 2> refill_kinds{};
-constexpr std::size_t refill_pc_slots = 32768;
-std::array<std::atomic<std::uint64_t>, refill_pc_slots> refill_pc_key{};
-std::array<std::array<std::atomic<std::uint64_t>, refill_cause_count>,
-	refill_pc_slots> refill_pc_count{};
-/* The last conflicting refill of each site: the page it asked for and the
- * page the entry held, one pair at a time: a sequence number (odd while a
- * writer holds the slot) lets a reader take both of one refill, and a writer
- * that finds the slot held drops its sample. */
-std::array<std::array<std::atomic<std::uint64_t>, 2>, refill_pc_slots>
-	refill_pc_last{};
-std::array<std::atomic<std::uint64_t>, refill_pc_slots> refill_pc_seq{};
 std::atomic<bool> reporter_started{false};
 /* The audit of the executable-mapping counts of the memory layer, run by the
  * reporter thread: audits that held every address space at once, those that
@@ -1089,60 +1078,6 @@ void write_report() noexcept
 		(void)std::remove(part.c_str());
 }
 
-/* The per-site refill histogram, to the file DARWIN_UML_AOT_REPORT_PC names
- * (when it is set), made beside it and renamed over it like the report: one
- * line per site, `refill_site <library> <guest offset in hex> <total> <the
- * six causes of counters::refill_causes> last <page asked for> <page held>`,
- * the last two from the site's last conflicting refill. */
-void write_refill_sites() noexcept
-{
-	const char *path = std::getenv("DARWIN_UML_AOT_REPORT_PC");
-	if (path == nullptr)
-		return;
-	const std::string part = std::string{path} + ".part";
-	std::FILE *file = std::fopen(part.c_str(), "w");
-	if (file == nullptr)
-		return;
-	for (std::size_t slot = 0; slot < counters::refill_pc_slots; ++slot) {
-		const auto key = counters::refill_pc_key[slot].load(
-			std::memory_order_relaxed);
-		if (key == 0)
-			continue;
-		unsigned long long total = 0, each[counters::refill_cause_count];
-		for (std::size_t cause = 0; cause < counters::refill_cause_count;
-		     ++cause) {
-			each[cause] = counters::refill_pc_count[slot][cause].load(
-				std::memory_order_relaxed);
-			total += each[cause];
-		}
-		unsigned long long wanted = 0, held = 0;
-		for (int attempt = 0; attempt < 8; ++attempt) {
-			const auto before = counters::refill_pc_seq[slot].load(
-				std::memory_order_acquire);
-			if ((before & 1U) != 0)
-				continue;
-			const auto a = counters::refill_pc_last[slot][0].load(
-				std::memory_order_relaxed);
-			const auto b = counters::refill_pc_last[slot][1].load(
-				std::memory_order_relaxed);
-			std::atomic_thread_fence(std::memory_order_acquire);
-			if (counters::refill_pc_seq[slot].load(
-				    std::memory_order_relaxed) == before) {
-				wanted = a;
-				held = b;
-				break;
-			}
-		}
-		std::fprintf(file, "refill_site %llu %llx %llu %llu %llu %llu %llu "
-			"%llu %llu last %llx %llx\n", (key >> 40) - 1,
-			static_cast<unsigned long long>(key & ((1ULL << 40) - 1)), total,
-			each[0], each[1], each[2], each[3], each[4], each[5], wanted,
-			held);
-	}
-	if (std::fclose(file) != 0 || std::rename(part.c_str(), path) != 0)
-		(void)std::remove(part.c_str());
-}
-
 void start_reporter() noexcept
 {
 	if (std::getenv("DARWIN_UML_AOT_REPORT") == nullptr ||
@@ -1158,8 +1093,6 @@ void start_reporter() noexcept
 				if (tick % 4 == 0)
 					run_count_audit();
 				write_report();
-				if (tick % 8 == 7)
-					write_refill_sites();
 			}
 		}).detach();
 	} catch (...) {
@@ -1284,28 +1217,10 @@ std::uint64_t mops(CpuState *cpu, ::uml::memory::Tlb *tlb,
 }
 
 #if UML_AOT_DIAGNOSTICS
-/* The library whose unit holds the code at `blob_offset` (units lie in
- * library order), or no_library. */
-[[nodiscard]] std::uint32_t library_of_unit_offset(
-	std::size_t blob_offset) noexcept
-{
-	const auto &dir = directory();
-	std::uint32_t low = 0, high = dir.libraries;
-	while (low < high) {
-		const auto middle = low + (high - low) / 2;
-		if (dir.library(middle).unit_offset <= blob_offset)
-			low = middle + 1;
-		else
-			high = middle;
-	}
-	return low == 0 ? no_library : low - 1;
-}
-
 /* What the TLB entry holds when a refill is asked for, as a cause (see
- * counters::refill_causes). `site` is the instruction's byte offset in its
- * library's entry table, the thunk's T1. */
+ * counters::refill_causes). */
 void note_refill(const void *tlb_pointer, std::uint64_t address,
-	std::uint64_t code, std::uint64_t site, const void *caller) noexcept
+	std::uint64_t code) noexcept
 {
 	const auto &tlb = *static_cast<const ::uml::memory::Tlb *>(tlb_pointer);
 	const auto kind = code & 0xff;
@@ -1313,7 +1228,6 @@ void note_refill(const void *tlb_pointer, std::uint64_t address,
 	if (bytes > 1)
 		address -= bytes - 1;
 	std::size_t cause;
-	std::uint64_t held = 0;
 	if ((address & (page_size - 1)) + bytes > page_size) {
 		cause = 5;
 	} else {
@@ -1327,10 +1241,8 @@ void note_refill(const void *tlb_pointer, std::uint64_t address,
 			cause = 4;
 		else if (same == empty)
 			cause = other == empty ? 0 : other == page ? 1 : 3;
-		else {
+		else
 			cause = 2;
-			held = same;
-		}
 	}
 	thread_local const void *last_tlb = nullptr;
 	thread_local std::uint64_t last_generation = 0, last_changes = 0;
@@ -1341,40 +1253,6 @@ void note_refill(const void *tlb_pointer, std::uint64_t address,
 	last_changes = tlb.changes;
 	counters::refill_causes[cause][moved].fetch_add(1, std::memory_order_relaxed);
 	counters::refill_kinds[kind & 1].fetch_add(1, std::memory_order_relaxed);
-	const auto library = library_of_unit_offset(
-		static_cast<std::size_t>(static_cast<const std::uint8_t *>(caller) -
-			uml_aot_blob));
-	if (library == no_library)
-		return;
-	const std::uint64_t key = ((std::uint64_t{library} + 1) << 40) |
-		(directory().library(library).table_base + site);
-	std::size_t slot = (key * 0x9e3779b97f4a7c15ULL) >> 49;
-	for (std::size_t probe = 0; probe < 32; ++probe) {
-		const auto at = (slot + probe) % counters::refill_pc_slots;
-		auto seen = counters::refill_pc_key[at].load(std::memory_order_relaxed);
-		if (seen == 0)
-			counters::refill_pc_key[at].compare_exchange_strong(seen, key);
-		if (counters::refill_pc_key[at].load(std::memory_order_relaxed) == key) {
-			counters::refill_pc_count[at][cause].fetch_add(
-				1, std::memory_order_relaxed);
-			if (cause == 2) {
-				auto seq = counters::refill_pc_seq[at].load(
-					std::memory_order_relaxed);
-				if ((seq & 1U) == 0 &&
-				    counters::refill_pc_seq[at].compare_exchange_strong(
-					    seq, seq + 1, std::memory_order_acquire)) {
-					counters::refill_pc_last[at][0].store(
-						address >> DARWIN_UML_GUEST_PAGE_SHIFT,
-						std::memory_order_relaxed);
-					counters::refill_pc_last[at][1].store(
-						held, std::memory_order_relaxed);
-					counters::refill_pc_seq[at].store(
-						seq + 2, std::memory_order_release);
-				}
-			}
-			return;
-		}
-	}
 }
 #endif
 
@@ -1480,23 +1358,10 @@ Target lookup_by_scan(const CrossTable *table, std::uint64_t address) noexcept
 #endif
 
 #if UML_AOT_DIAGNOSTICS
-/* The refill thunk's call, with the instruction's slot (the thunk's T1,
- * x27, which a callee keeps) as a fourth argument: the trampoline below puts
- * it in x3 and branches, so the return address stays the thunk's. */
-extern "C" std::uint64_t uml_aot_refill_site(void *tlb, std::uint64_t address,
-	std::uint64_t code, std::uint64_t site) noexcept;
-asm(".text\n"
-    ".p2align 2\n"
-    ".globl _uml_aot_refill_diag\n"
-    "_uml_aot_refill_diag:\n"
-    "\tmov x3, x27\n"
-    "\tb _uml_aot_refill_site\n");
 extern "C" std::uint64_t uml_aot_refill_diag(void *tlb, std::uint64_t address,
-	std::uint64_t code) noexcept;
-extern "C" std::uint64_t uml_aot_refill_site(void *tlb, std::uint64_t address,
-	std::uint64_t code, std::uint64_t site) noexcept
+	std::uint64_t code) noexcept
 {
-	note_refill(tlb, address, code, site, __builtin_return_address(0));
+	note_refill(tlb, address, code);
 	return refill(tlb, address, code);
 }
 #endif
@@ -1940,11 +1805,6 @@ void reset_stats() noexcept
 			counter.store(0, std::memory_order_relaxed);
 	for (auto &counter : counters::refill_kinds)
 		counter.store(0, std::memory_order_relaxed);
-	for (auto &counter : counters::refill_pc_key)
-		counter.store(0, std::memory_order_relaxed);
-	for (auto &row : counters::refill_pc_count)
-		for (auto &counter : row)
-			counter.store(0, std::memory_order_relaxed);
 }
 
 } // namespace diagnostics
