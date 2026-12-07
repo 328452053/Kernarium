@@ -466,7 +466,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "«%1$@» se iniciará la próxima vez que abras Andarium. Hasta entonces sigue usando «%2$@»."
+            "value" : "«%1$@» se iniciará la próxima vez que abras Andarium. Hasta entonces, Andarium sigue usando «%2$@»."
           }
         },
         "ja" : {
