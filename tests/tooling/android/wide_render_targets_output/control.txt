@@ -1,0 +1,12 @@
+SHOWING egl-rgba8888-compose 720x1280 patches 200 100
+PASS egl-rgba8888-clear: config 1 (8/8/8/8 fixed), pbuffer R 0,0,64,128,255,255 A 0,85,170,255,255,0, hardware buffer R 0,0,64,128,255,255 A 0,85,170,255,255,0
+PASS egl-rgba8888-draw: config 1 (8/8/8/8 fixed), pbuffer R 0,0,64,128,255,255 A 0,85,170,255,255,0, hardware buffer R 0,0,64,128,255,255 A 0,85,170,255,255,0
+PASS egl-rgba8888-sample: config 1 (8/8/8/8 fixed), sampled R 0,0,64,128,255,255 A 0,85,170,255,255,0
+PASS egl-rgba8888-compose: config 1 (8/8/8/8 fixed), window format 1, 4 frames of 720x1280 presented
+SHOWING vulkan-rgba8888-compose 720x1280 patches 200 100
+PASS vulkan-rgba8888-clear: format 37, image R 0,0,64,128,255,255 A 0,85,170,255,255,0
+PASS vulkan-rgba8888-draw: format 37, image R 0,0,64,128,255,255 A 0,85,170,255,255,0
+PASS vulkan-rgba8888-sample: format 37, sampled R 0,0,64,128,255,255 A 0,85,170,255,255,0
+PASS vulkan-rgba8888-compose: format 37, 4 frames of 720x1280 presented
+PASS: 8 rows, 0 failed
+kernarium-exit=0

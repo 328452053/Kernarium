@@ -1,0 +1,22 @@
+SHOWING egl-rgba1010102-compose 720x1280 patches 200 100
+PASS egl-rgba1010102-clear: config 73 (10/10/10/2 fixed), pbuffer R 0,0,256,512,1023,1023 A 0,1,2,3,3,0, hardware buffer R 0,0,256,512,1023,1023 A 0,1,2,3,3,0
+PASS egl-rgba1010102-draw: config 73 (10/10/10/2 fixed), pbuffer R 0,0,256,512,1023,1023 A 0,1,2,3,3,0, hardware buffer R 0,0,256,512,1023,1023 A 0,1,2,3,3,0
+PASS egl-rgba1010102-sample: config 73 (10/10/10/2 fixed), sampled R 0,0,256,512,1023,1023 A 0,1,2,3,3,0
+PASS egl-rgba1010102-compose: config 73 (10/10/10/2 fixed), window format 43, 4 frames of 720x1280 presented
+SHOWING egl-rgba16f-compose 720x1280 patches 200 100
+PASS egl-rgba16f-clear: config 97 (16/16/16/16 float), pbuffer R -0.5,0.25,1.5,4 A 1,0.5,0.25,1, hardware buffer R -0.5,0.25,1.5,4 A 1,0.5,0.25,1
+PASS egl-rgba16f-draw: config 97 (16/16/16/16 float), pbuffer R -0.5,0.25,1.5,4 A 1,0.5,0.25,1, hardware buffer R -0.5,0.25,1.5,4 A 1,0.5,0.25,1
+PASS egl-rgba16f-sample: config 97 (16/16/16/16 float), sampled R -0.5,0.25,1.5,4 A 1,0.5,0.25,1
+PASS egl-rgba16f-compose: config 97 (16/16/16/16 float), window format 22, 4 frames of 720x1280 presented
+SHOWING vulkan-rgba1010102-compose 720x1280 patches 200 100
+PASS vulkan-rgba1010102-clear: format 64, image R 0,0,256,512,1023,1023 A 0,1,2,3,3,0
+PASS vulkan-rgba1010102-draw: format 64, image R 0,0,256,512,1023,1023 A 0,1,2,3,3,0
+PASS vulkan-rgba1010102-sample: format 64, sampled R 0,0,256,512,1023,1023 A 0,1,2,3,3,0
+PASS vulkan-rgba1010102-compose: format 64, 4 frames of 720x1280 presented
+SHOWING vulkan-rgba16f-compose 720x1280 patches 200 100
+PASS vulkan-rgba16f-clear: format 97, image R -0.5,0.25,1.5,4 A 1,0.5,0.25,1
+PASS vulkan-rgba16f-draw: format 97, image R -0.5,0.25,1.5,4 A 1,0.5,0.25,1
+PASS vulkan-rgba16f-sample: format 97, sampled R -0.5,0.25,1.5,4 A 1,0.5,0.25,1
+PASS vulkan-rgba16f-compose: format 97, 4 frames of 720x1280 presented
+PASS: 16 rows, 0 failed
+kernarium-exit=0

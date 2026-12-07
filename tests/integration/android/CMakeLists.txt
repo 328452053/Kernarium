@@ -293,6 +293,27 @@ if(UML_ANDROID_RGB888_BUFFERS_RELEASE AND TARGET uml-darwin-android17)
         RESOURCE_GROUPS cpus:4)
 endif()
 
+# The image's 10-bit and half-float render targets
+# (kernarium_wide_render_targets): EGL configs and Vulkan formats of
+# RGBA_1010102 and RGBA_FP16 are rendered to, read back and shown on screen,
+# where the host's scanout of the composed 8-bit picture is read over the
+# launcher's VNC display. It boots Android with the macOS launcher, so it is
+# opt-in: name the release under test.
+set(UML_ANDROID_WIDE_RENDER_TARGETS_RELEASE "" CACHE PATH
+    "Installed Android release directory that the android-wide-render-targets test boots")
+if(UML_ANDROID_WIDE_RENDER_TARGETS_RELEASE AND TARGET uml-darwin-android17)
+    uml_add_integration_test(
+        NAME android-wide-render-targets
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/run_android_wide_render_targets.py
+            --release ${UML_ANDROID_WIDE_RENDER_TARGETS_RELEASE}
+            --emulator $<TARGET_FILE:uml-darwin-android17>
+        LABELS guest;boot;android
+        TIMEOUT 3600
+        PROCESSORS 4
+        RESOURCE_GROUPS cpus:4)
+endif()
+
 # The host's hardware keyboard and mouse (the image's device configuration,
 # the on-screen keyboard default and the pointer capture LED of the input
 # topic): the runner plays the display's user over the launcher's VNC display

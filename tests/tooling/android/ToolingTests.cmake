@@ -219,6 +219,15 @@ uml_add_tooling_test(
     LABELS android
     TIMEOUT 60)
 
+# The 10-bit and half-float runner's reading of what the image's check prints,
+# its judgment of the composed screen, and the ways a run can be wrong.
+uml_add_tooling_test(
+    NAME android17-wide-render-targets-runner
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_wide_render_targets_runner.py
+    LABELS android
+    TIMEOUT 60)
+
 uml_add_tooling_test(
     NAME android17-installation-identity-runner
     COMMAND ${Python3_EXECUTABLE} -B

@@ -1,0 +1,396 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Run the image's 10-bit and half-float render-target check in an Android guest.
+
+The check is `kernarium_wide_render_targets`
+(android/lineage-24/overlay/tools/kernarium_wide_render_targets.cpp), run as the
+shell user over adb. It renders into RGBA_1010102 and RGBA_FP16 targets through
+EGL and Vulkan and reads the values back: sixteen rows, {egl, vulkan} x
+{rgba1010102, rgba16f} x {clear, draw, sample, compose}.
+
+For each compose row the tool shows six patches on a full-screen layer of the
+format, prints a SHOWING line and waits for a line on standard input. The runner
+then reads the guest's composed screen from the launcher's VNC display, which is
+the scanout the host presents, and judges the patch centres: the screen is 8-bit
+SDR, so each shows the patch's colour clamped to it, within one code.
+
+The runner fails when:
+
+- the tool exits non-zero or its last line is not PASS, or a line is none of the
+  layout the tool documents (the tool's output and this parser change together;
+  tests/tooling/android/test_wide_render_targets_runner.py reads captured
+  output of both);
+- any row says FAIL, or a row has no line, or has two, or one the runner does
+  not know;
+- a compose row passed without a SHOWING line, or the screen never showed its
+  patches;
+- the last line's counts do not match the lines;
+- the output does not end with exactly one exit marker after the last line (the
+  shell wrapper appends it), or adb itself exits non-zero.
+
+The guest is the release on a fresh data disk, started with the macOS launcher
+(tools/boot_android.py), or any running guest named by --serial together with
+the VNC port of its launcher. Every wait has a deadline and the launcher is
+stopped through its own process on any exit.
+"""
+
+from __future__ import annotations
+# Standalone runners must not leave source-adjacent bytecode caches.
+__import__("sys").dont_write_bytecode = True
+
+import argparse
+import collections.abc
+import dataclasses
+import os
+import pathlib
+import queue
+import re
+import shutil
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import run_android_guest_proc as guest_proc  # noqa: E402
+from run_android_guest_proc import Failure  # noqa: E402
+import run_android_keymouse as rfb  # noqa: E402
+
+sys.path.insert(0, str(guest_proc.REPOSITORY / "tests" / "integration" / "support"))
+import slot_ports  # noqa: E402
+
+# Outside a guest slot: ports of its own, beside the other runners' (test_slot_port_defaults.py).
+DEFAULT_ADB_PORT = 5593
+DEFAULT_VNC_PORT = 5995
+VNC_OFFSET = 1
+TOOL = "kernarium_wide_render_targets"
+EXIT_MARKER = "kernarium-exit="
+# The tool's own bound on each compose row's wait, the screen's bound to show the patches, and the whole run's.
+HOLD_SECONDS = 120
+GRAB_SECONDS = 60
+TOOL_SECONDS = 900
+
+APIS = ("egl", "vulkan")
+FORMATS = ("rgba1010102", "rgba16f")
+STEPS = ("clear", "draw", "sample", "compose")
+# The six patches of a compose row on the 8-bit screen, left to right, and the tolerance of each channel.
+PATCHES = ((0, 128, 255), (0, 128, 255), (64, 128, 191), (128, 128, 128), (255, 128, 0), (255, 128, 0))
+TOLERANCE = 1
+
+EXIT_LINE = re.compile(re.escape(EXIT_MARKER) + r"(\d+)")
+ROW_LINE = re.compile(r"^(PASS|FAIL) ([a-z][a-z0-9-]*): (.+)$")
+SHOWING_LINE = re.compile(r"^SHOWING ([a-z][a-z0-9-]*) (\d+)x(\d+) patches (\d+) (\d+)$")
+FINAL_LINE = re.compile(r"^(PASS|FAIL): (\d+) rows, (\d+) failed$")
+
+
+def required_rows() -> list[str]:
+    return [f"{api}-{layout}-{step}" for api in APIS for layout in FORMATS for step in STEPS]
+
+
+@dataclasses.dataclass(frozen=True)
+class Showing:
+    row: str
+    width: int
+    height: int
+    top: int
+    patch_height: int
+
+
+@dataclasses.dataclass
+class Report:
+    rows: list[tuple[str, str, str]] = dataclasses.field(default_factory=list)  # verdict, name, what was seen
+    showing: list[Showing] = dataclasses.field(default_factory=list)
+    final: tuple[str, int, int] | None = None
+    exit_status: int | None = None
+
+
+def showing_of(line: str) -> Showing | None:
+    match = SHOWING_LINE.match(line)
+    if not match:
+        return None
+    return Showing(match.group(1), *(int(match.group(index)) for index in range(2, 6)))
+
+
+def parse(output: str) -> Report:
+    """The tool's lines as a report. A line that is none of the documented ones is a failure."""
+    report = Report()
+    for number, line in enumerate(output.splitlines(), 1):
+        if not line.strip():
+            continue
+        if report.exit_status is not None:
+            # The marker is the terminal line: a second marker, or anything after it, is not the wrapper's output.
+            raise Failure(f"line {number} follows the exit marker: {line!r}")
+        if line.startswith(EXIT_MARKER):
+            marker = EXIT_LINE.fullmatch(line)
+            if not marker:
+                raise Failure(f"line {number} is a malformed exit marker: {line!r}")
+            report.exit_status = int(marker.group(1))
+            continue
+        if report.final is not None:
+            raise Failure(f"line {number} follows the last line: {line!r}")
+        final = FINAL_LINE.match(line)
+        if final:
+            report.final = (final.group(1), int(final.group(2)), int(final.group(3)))
+            continue
+        showing = showing_of(line)
+        if showing:
+            report.showing.append(showing)
+            continue
+        row = ROW_LINE.match(line)
+        if row:
+            report.rows.append((row.group(1), row.group(2), row.group(3)))
+            continue
+        raise Failure(f"line {number} is none of the tool's lines: {line!r}")
+    return report
+
+
+def evaluate(report: Report, screens: collections.abc.Mapping[str, str]) -> list[str]:
+    """What is wrong with a report and the screens of its compose rows (a row's empty string is a good one)."""
+    if report.final is None:
+        return ["the tool printed no last line (it did not finish)"]
+    problems: list[str] = []
+    verdict, total, failed = report.final
+    if report.exit_status is None:
+        problems.append("the exit status of the tool was not read")
+    elif (report.exit_status == 0) != (verdict == "PASS"):
+        problems.append(f"the tool exited {report.exit_status} but its last line says {verdict}")
+    if verdict != "PASS":
+        problems.append(f"the last line says {verdict}")
+    counts: dict[str, int] = {}
+    for outcome, name, seen in report.rows:
+        counts[name] = counts.get(name, 0) + 1
+        if outcome != "PASS":
+            problems.append(f"{name} FAIL: {seen}")
+    problems += [f"{name} was printed {count} times" for name, count in counts.items() if count > 1]
+    problems += [f"the row {name} has no line" for name in required_rows() if name not in counts]
+    unknown = sorted(set(counts) - set(required_rows()))
+    if unknown:
+        problems.append("rows the runner does not know: " + ", ".join(unknown))
+    failures = sum(1 for outcome, _, _ in report.rows if outcome != "PASS")
+    if len(report.rows) != total or failures != failed:
+        problems.append(f"the last line counts {total} rows and {failed} failed, the lines hold "
+                        f"{len(report.rows)} and {failures}")
+    shown = {showing.row for showing in report.showing}
+    for outcome, name, _ in report.rows:
+        if not name.endswith("-compose") or outcome != "PASS":
+            continue
+        if name not in shown:
+            problems.append(f"{name} passed without showing its window")
+        elif name not in screens:
+            problems.append(f"{name}: the screen was not read")
+        elif screens[name]:
+            problems.append(f"{name}: {screens[name]}")
+    return problems
+
+
+def summary(report: Report, screens: collections.abc.Mapping[str, str]) -> str:
+    lines = [f"{outcome} {name}: {seen}" for outcome, name, seen in report.rows]
+    lines += [f"screen of {name}: {problem or 'the six patches'}" for name, problem in screens.items()]
+    passed = sum(1 for outcome, _, _ in report.rows if outcome == "PASS")
+    lines.append(f"{passed} of {len(report.rows)} rows passed ({len(required_rows())} required)")
+    return "\n".join(lines)
+
+
+def judge_screen(showing: Showing, width: int, height: int, frame: bytes) -> str:
+    """What is wrong with the patch centres of a BGRX frame; the empty string when they are right."""
+    if (width, height) != (showing.width, showing.height):
+        return f"the screen is {width}x{height}, the window {showing.width}x{showing.height}"
+    y = showing.top + showing.patch_height // 2
+    if y >= height:
+        return f"the screen's {height} lines do not reach the patches at line {y}"
+    wrong = []
+    for index, wanted in enumerate(PATCHES):
+        x = index * width // len(PATCHES) + width // (2 * len(PATCHES))
+        offset = (y * width + x) * 4
+        got = (frame[offset + 2], frame[offset + 1], frame[offset])
+        if any(abs(seen - expected) > TOLERANCE for seen, expected in zip(got, wanted)):
+            wrong.append(f"patch {index} is {got}, not {wanted}")
+    return "; ".join(wrong)
+
+
+def grab_screen(port: int, seconds: float = 30) -> tuple[int, int, bytes]:
+    """One whole frame of the launcher's VNC display, as BGRX bytes."""
+    with socket.create_connection(("127.0.0.1", port), timeout=seconds) as connection:
+        def read(count: int) -> bytes:
+            return rfb.read_exactly(connection, count)
+
+        width, height, _ = rfb.handshake(read, connection.sendall)
+        # SetPixelFormat (32 bits, little endian, red at bit 16), SetEncodings (raw), the whole frame.
+        connection.sendall(struct.pack(">BxxxBBBBHHHBBBxxx", 0, 32, 24, 0, 1, 255, 255, 255, 16, 8, 0))
+        connection.sendall(struct.pack(">BxHi", 2, 1, 0))
+        connection.sendall(rfb.update_request(False, 0, 0, width, height))
+        frame = bytearray(width * height * 4)
+        received = 0
+        while received < width * height:
+            message = read(1)[0]
+            if message == 2:  # Bell
+                continue
+            if message == 3:  # ServerCutText
+                read(struct.unpack(">3xI", read(7))[0])
+                continue
+            if message != 0:
+                raise rfb.RfbError(f"unexpected server message {message}")
+            (rectangles,) = struct.unpack(">xH", read(3))
+            for _ in range(rectangles):
+                x, y, wide, high, encoding = struct.unpack(">HHHHi", read(12))
+                if encoding != 0 or x + wide > width or y + high > height:
+                    raise rfb.RfbError(f"unexpected rectangle {x},{y} {wide}x{high} encoding {encoding}")
+                data = read(wide * high * 4)
+                for line in range(high):
+                    start = ((y + line) * width + x) * 4
+                    frame[start:start + wide * 4] = data[line * wide * 4:(line + 1) * wide * 4]
+                received += wide * high
+    return width, height, bytes(frame)
+
+
+def read_screen(showing: Showing, port: int, seconds: float = GRAB_SECONDS) -> str:
+    """The screen's judgment once it shows the patches, or its last one after the deadline."""
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            problem = judge_screen(showing, *grab_screen(port))
+        except (OSError, rfb.RfbError) as error:
+            problem = f"no frame from the VNC display: {error}"
+        if not problem or time.monotonic() >= deadline:
+            return problem
+        time.sleep(2)
+
+
+def run_tool(command: list[str], screen: collections.abc.Callable[[Showing], str],
+             seconds: float = TOOL_SECONDS) -> tuple[Report, dict[str, str]]:
+    """Runs the tool, reading the screen at each SHOWING line and then answering it."""
+    process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               text=True, errors="replace")
+    lines: queue.Queue[str | None] = queue.Queue()
+    errors: list[str] = []
+
+    def forward() -> None:
+        for line in process.stdout:
+            lines.put(line)
+        lines.put(None)
+
+    readers = [threading.Thread(target=forward, daemon=True),
+               threading.Thread(target=lambda: errors.extend(process.stderr), daemon=True)]
+    for reader in readers:
+        reader.start()
+    output: list[str] = []
+    screens: dict[str, str] = {}
+    deadline = time.monotonic() + seconds
+    try:
+        while True:
+            try:
+                line = lines.get(timeout=max(0.0, deadline - time.monotonic()))
+            except queue.Empty:
+                raise Failure(f"the tool did not finish within {seconds:.0f} s") from None
+            if line is None:
+                break
+            output.append(line)
+            print(line, end="", flush=True)
+            showing = showing_of(line.rstrip("\n"))
+            if showing:
+                screens[showing.row] = screen(showing)
+                try:
+                    process.stdin.write("\n")
+                    process.stdin.flush()
+                except OSError:
+                    pass  # The tool gave up waiting; its lines say what happened.
+        status = process.wait(timeout=max(1.0, deadline - time.monotonic()))
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=30)
+        for reader in readers:
+            reader.join(timeout=10)
+        for stream in (process.stdin, process.stdout, process.stderr):
+            try:
+                stream.close()
+            except OSError:
+                pass
+    text = "".join(errors).strip()
+    if text:
+        print("stderr:\n" + text, file=sys.stderr)
+    if status != 0:
+        # The tool's own status is the marker's; a non-zero adb status is adb's (device gone, transport error).
+        raise Failure(f"adb shell exited {status}: {text[-300:]}")
+    return parse("".join(output)), screens
+
+
+def check(device: guest_proc.Device, vnc_port: int) -> None:
+    print(f"guest: {device.shell('getprop ro.build.fingerprint')}")
+    # A screen that is off shows no layer.
+    device.shell("input keyevent KEYCODE_WAKEUP")
+    device.shell("svc power stayon true")
+    command = [device.adb, "-s", device.serial, "shell",
+               f"{TOOL} --hold-seconds {HOLD_SECONDS}; echo {EXIT_MARKER}$?"]
+    report, screens = run_tool(command, lambda showing: read_screen(showing, vnc_port))
+    print("-- report --\n" + summary(report, screens))
+    problems = evaluate(report, screens)
+    if problems:
+        raise Failure("; ".join(problems))
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--release", type=pathlib.Path, help="release directory (default: the accepted release)")
+    parser.add_argument("--serial", help="a running guest (host:port); no guest is launched")
+    parser.add_argument("--adb", default="adb")
+    parser.add_argument("--emulator", type=pathlib.Path, help="the Android macOS executable (the launcher's default)")
+    parser.add_argument("--adb-port", type=int,
+                        default=slot_ports.slot_port(slot_ports.ADB_OFFSET, DEFAULT_ADB_PORT),
+                        help="loopback port the launcher forwards adbd to (default: the guest slot's first port)")
+    parser.add_argument("--vnc-port", type=int, default=slot_ports.slot_port(VNC_OFFSET, DEFAULT_VNC_PORT),
+                        help="loopback port of the launcher's VNC display (default: the guest slot's second port)")
+    parser.add_argument("--cpus", type=int, default=4)
+    parser.add_argument("--boot-timeout", type=int, default=900)
+    return parser
+
+
+def main() -> int:
+    options = build_parser().parse_args()
+    adb = shutil.which(options.adb) or options.adb
+    guest: subprocess.Popen | None = None
+    for name in guest_proc.TERMINATION_SIGNALS:
+        signal.signal(name, guest_proc.terminate_on_signal)
+    with tempfile.TemporaryDirectory(prefix="android-wide-render-targets-") as scratch_name:
+        scratch = pathlib.Path(scratch_name)
+        serial = options.serial or f"127.0.0.1:{options.adb_port}"
+        log_path = scratch / "launcher.log"
+        try:
+            if not options.serial:
+                launch = [sys.executable, str(guest_proc.LAUNCHER), "--instance", str(scratch / "instance"),
+                          "--adb", adb, "--adb-port", str(options.adb_port), "--display", "vnc",
+                          "--vnc-port", str(options.vnc_port), "--cpus", str(options.cpus),
+                          "--boot-timeout", str(options.boot_timeout), "--audio-output", "null"]
+                if options.release:
+                    launch += ["--release", str(options.release)]
+                if options.emulator:
+                    launch += ["--emulator", str(options.emulator)]
+                with open(log_path, "wb") as log:
+                    guest = subprocess.Popen(launch, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                             env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+            device = guest_proc.Device(adb, serial)
+            guest_proc.wait_booted(device, options.boot_timeout, guest)
+            check(device, options.vnc_port)
+            print("PASS")
+            return 0
+        except (Failure, subprocess.TimeoutExpired, OSError) as problem:
+            print(f"FAIL: {problem!r}", file=sys.stderr)
+            if log_path.is_file():
+                print("launcher log tail:\n" + "\n".join(log_path.read_text(errors="replace").splitlines()[-30:]),
+                      file=sys.stderr)
+            return 1
+        finally:
+            for name in guest_proc.TERMINATION_SIGNALS:
+                signal.signal(name, signal.SIG_IGN)
+            if guest is not None:
+                guest_proc.stop_launcher(guest)
+                subprocess.run([adb, "disconnect", serial], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=30, check=False)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

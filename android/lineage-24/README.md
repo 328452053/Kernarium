@@ -535,7 +535,8 @@ image-format query and its hardware-buffer format properties say so.
 Where the host renders them, apps get 10-bit (`RGBA_1010102`) and half-float
 (`RGBA_FP16`) EGL window and pbuffer configs and Vulkan images and swapchains,
 and EGL advertises `EGL_EXT_pixel_format_float`. The screen stays 8-bit SDR:
-neither format is scanned out, so Android composes such windows itself.
+neither format is scanned out, so Android composes such windows itself
+(`kernarium_wide_render_targets`).
 
 ## Hardware video encoding and decoding
 

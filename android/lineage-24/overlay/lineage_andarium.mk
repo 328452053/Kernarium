@@ -692,6 +692,13 @@ PRODUCT_ARTIFACT_PATH_REQUIREMENT_ALLOWED_LIST += system/bin/kernarium_ahb_rgb88
 PRODUCT_PACKAGES += kernarium_egl_configs
 PRODUCT_ARTIFACT_PATH_REQUIREMENT_ALLOWED_LIST += system/bin/kernarium_egl_configs
 
+# A check of the 10-bit and half-float render targets: it renders into
+# RGBA_1010102 and RGBA_FP16 through EGL and Vulkan, reads the values back and
+# shows a window of each on screen, so a guest that stops offering either, or
+# that loses range or precision, fails the run.
+PRODUCT_PACKAGES += kernarium_wide_render_targets
+PRODUCT_ARTIFACT_PATH_REQUIREMENT_ALLOWED_LIST += system/bin/kernarium_wide_render_targets
+
 # Hardware video encoding and decoding. The host's VideoToolbox encoders and
 # decoders reach the guest as V4L2 stateful devices, and external/v4l2_codec2
 # exposes them through Codec2: its service is the vendor Codec2 store beside the
