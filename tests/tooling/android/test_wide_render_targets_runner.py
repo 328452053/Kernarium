@@ -22,6 +22,7 @@ import contextlib
 import importlib.util
 import io
 from pathlib import Path
+import re
 import shlex
 import socket
 import struct
@@ -47,7 +48,9 @@ SUMMARY = f"PASS: {ROWS} rows, 0 failed\n"
 
 
 def fixture(name: str) -> str:
-    return (FIXTURES / name).read_text()
+    """The captured output. A line that starts with "# " is a note about the capture, not the tool's."""
+    return "".join(line for line in (FIXTURES / name).read_text().splitlines(keepends=True)
+                   if not line.startswith("# "))
 
 
 def good_screens(report) -> dict[str, str]:
@@ -153,6 +156,26 @@ class OutputTests(unittest.TestCase):
                 self.assertIn(f"{row} passed without reading its window",
                               problems(replacing(text, f"READING {row}", "")))
 
+    def test_a_read_row_that_passed_must_say_what_it_read_and_judged(self) -> None:
+        text = fixture("with-formats.txt")
+        lines = {row: next(line for line in text.splitlines(keepends=True) if line.startswith(f"PASS {row}:"))
+                 for row in runner.READ_ROWS}
+        for row, line in lines.items():
+            with self.subTest(row=row, what="a fence"):
+                self.assertEqual(problems(text), [])
+                for broken in (re.sub(r"\d+ with an acquire fence", "0 with an acquire fence", line),
+                               re.sub(r"\d+ with an acquire fence", "images without a fence", line)):
+                    self.assertEqual(problems(replacing(text, f"PASS {row}:", broken)),
+                                     [f"{row} passed without an image that carried an acquire fence"])
+            with self.subTest(row=row, what="its judgment"):
+                if "rgba1010102" in row:
+                    cut = line.replace("refused the plane (-10004) after the lock", "refused the plane (-30003)")
+                    expected = f"{row} passed without the plane's refusal (-10004) after a successful lock"
+                else:
+                    cut = line.replace("patches (", "pictures (")
+                    expected = f"{row} passed without judging patches"
+                self.assertEqual(problems(replacing(text, f"PASS {row}:", cut)), [expected])
+
     def test_a_tool_that_died_in_a_read_row_failed_that_row(self) -> None:
         text = fixture("with-formats.txt")
         for row, later in (("egl-rgba16f-read", "vulkan-rgba1010102-read, vulkan-rgba16f-read"),
@@ -161,7 +184,8 @@ class OutputTests(unittest.TestCase):
                 with self.subTest(row=row, status=status):
                     kept = text[:text.index(f"READING {row}") + len(f"READING {row}\n")]
                     found = problems(kept + f"{runner.EXIT_MARKER}{status}\n")
-                    expected = [f"{row} FAIL: the tool died of {name} (exit status {status}) while it read the pixels"]
+                    expected = [f"{row} FAIL: the tool died of {name} (exit status {status}) during this row, "
+                                f"which it had begun to read"]
                     if later:
                         expected.append(f"not run, the tool had died: {later}")
                     self.assertEqual(found, expected)
@@ -170,15 +194,43 @@ class OutputTests(unittest.TestCase):
         text = replacing(fixture("with-formats.txt"), "PASS egl-rgba1010102-read:", "")
         kept = text[:text.index("READING egl-rgba16f-read") + len("READING egl-rgba16f-read\n")]
         self.assertEqual(problems(kept + f"{runner.EXIT_MARKER}134\n")[0],
-                         "egl-rgba16f-read FAIL: the tool died of SIGABRT (exit status 134) while it read the pixels")
+                         "egl-rgba16f-read FAIL: the tool died of SIGABRT (exit status 134) during this row, "
+                         "which it had begun to read")
 
     def test_a_tool_that_died_names_the_failures_before_it(self) -> None:
         text = replacing(fixture("with-formats.txt"), "PASS vulkan-rgba16f-draw:",
                          "FAIL vulkan-rgba16f-draw: case 2 read 1; format 97\n")
         kept = text[:text.index("READING vulkan-rgba1010102-read") + len("READING vulkan-rgba1010102-read\n")]
         self.assertEqual(problems(kept + f"{runner.EXIT_MARKER}134\n")[:2], [
-            "vulkan-rgba1010102-read FAIL: the tool died of SIGABRT (exit status 134) while it read the pixels",
+            "vulkan-rgba1010102-read FAIL: the tool died of SIGABRT (exit status 134) during this row, "
+            "which it had begun to read",
             "vulkan-rgba16f-draw FAIL: case 2 read 1; format 97"])
+
+    def test_a_death_is_the_rows_not_the_pixel_reads(self) -> None:
+        # A signal in the judge or the teardown, after the plane was read, ends the tool before the row's line
+        # as well: all the runner knows is the row. It must not say where in the row.
+        text = fixture("with-formats.txt")
+        kept = text[:text.index("READING vulkan-rgba16f-read") + len("READING vulkan-rgba16f-read\n")]
+        found = problems(kept + f"{runner.EXIT_MARKER}139\n")
+        self.assertEqual(len(found), 1)
+        self.assertIn("vulkan-rgba16f-read FAIL: the tool died of SIGSEGV", found[0])
+        for words in ("while it read", "in the lock", "reading the pixels"):
+            self.assertNotIn(words, found[0])
+
+    def test_the_signals_are_the_guests_not_the_hosts(self) -> None:
+        # The guest is Linux on arm64. The host's numbering differs: 7 is SIGEMT here and SIGBUS there.
+        expected = ("SIGHUP SIGINT SIGQUIT SIGILL SIGTRAP SIGABRT SIGBUS SIGFPE SIGKILL SIGUSR1 SIGSEGV SIGUSR2 "
+                    "SIGPIPE SIGALRM SIGTERM SIGSTKFLT SIGCHLD SIGCONT SIGSTOP SIGTSTP SIGTTIN SIGTTOU SIGURG "
+                    "SIGXCPU SIGXFSZ SIGVTALRM SIGPROF SIGWINCH SIGIO SIGPWR SIGSYS").split()
+        for number, name in enumerate(expected, 1):
+            with self.subTest(number=number):
+                self.assertEqual(runner.signal_name(128 + number), name)
+        for number, name in ((7, "SIGBUS"), (10, "SIGUSR1"), (12, "SIGUSR2"), (31, "SIGSYS")):
+            self.assertEqual(runner.signal_name(128 + number), name)
+        self.assertEqual(runner.signal_name(128 + 40), "signal 40")
+        text = fixture("with-formats.txt")
+        kept = text[:text.index("READING egl-rgba16f-read") + len("READING egl-rgba16f-read\n")]
+        self.assertIn("died of SIGBUS (exit status 135)", problems(kept + f"{runner.EXIT_MARKER}135\n")[0])
 
     def test_a_death_that_is_not_in_a_read_row_is_an_unfinished_tool(self) -> None:
         text = fixture("with-formats.txt")
@@ -483,8 +535,8 @@ class ExchangeTests(unittest.TestCase):
             report, screens = runner.run_tool(command, lambda showing, deadline: "", 30)
         self.assertEqual((report.reading, report.exit_status, screens), (["egl-rgba16f-read"], 143, {}))
         found = runner.layout_problems(report)
-        self.assertEqual(found[0], "egl-rgba16f-read FAIL: the tool died of SIGTERM (exit status 143) while it "
-                                   "read the pixels")
+        self.assertEqual(found[0], "egl-rgba16f-read FAIL: the tool died of SIGTERM (exit status 143) during "
+                                   "this row, which it had begun to read")
         self.assertNotIn("the tool printed no last line (it did not finish)", found)
 
     def test_a_failing_adb(self) -> None:

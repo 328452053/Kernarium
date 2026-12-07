@@ -20,11 +20,13 @@ compose row starts the patches at the next colour, so that a screen that still
 shows the row before does not pass.
 
 A read row judges its own pixels (the RGBA_FP16 patches; for RGBA_1010102 the
-NDK's refusal of a plane, which is not a pass of pixels) and requires that the
-lock leaves the process's descriptors as they were. It prints "READING <row>"
-before the lock, which can end the tool: the tool then exits with a signal's
-status (128 + the signal) and prints no last line, and that is the failure of
-the row named by the last READING line, not a lost tool.
+NDK's refusal of a plane with its exact code, which is not a pass of pixels) and
+requires that the plane call leaves the process's descriptors as they were. It
+prints "READING <row>" before the lock, which can end the tool: the tool then
+exits with a signal's status (128 + the signal) and prints no last line, and
+that is the failure of the row named by the last READING line, not a lost tool.
+The runner says the tool died during that row: the lock, the judge and the
+teardown that follow are all within it.
 
 The runner fails when:
 
@@ -35,7 +37,9 @@ The runner fails when:
 - any row says FAIL, or a row has no line, or has two, or one the runner does
   not know, or the tool died in a read row;
 - a compose row passed without a SHOWING line, or the screen never showed its
-  patches, or a read row passed without a READING line;
+  patches, or a read row passed without a READING line, without an image that
+  carried an acquire fence, or without what it judges (the patches, or the
+  10-bit refusal's code);
 - the last line's counts do not match the lines;
 - the output does not end with exactly one exit marker after the last line (the
   shell wrapper appends it), or adb itself exits non-zero.
@@ -205,11 +209,18 @@ def died_reading(report: Report) -> str | None:
     return pending[-1] if pending else None
 
 
+# The guest is Linux on arm64: its numbers differ from the host's (7 is SIGBUS there, SIGEMT here).
+LINUX_SIGNALS = {
+    1: "SIGHUP", 2: "SIGINT", 3: "SIGQUIT", 4: "SIGILL", 5: "SIGTRAP", 6: "SIGABRT", 7: "SIGBUS",
+    8: "SIGFPE", 9: "SIGKILL", 10: "SIGUSR1", 11: "SIGSEGV", 12: "SIGUSR2", 13: "SIGPIPE",
+    14: "SIGALRM", 15: "SIGTERM", 16: "SIGSTKFLT", 17: "SIGCHLD", 18: "SIGCONT", 19: "SIGSTOP",
+    20: "SIGTSTP", 21: "SIGTTIN", 22: "SIGTTOU", 23: "SIGURG", 24: "SIGXCPU", 25: "SIGXFSZ",
+    26: "SIGVTALRM", 27: "SIGPROF", 28: "SIGWINCH", 29: "SIGIO", 30: "SIGPWR", 31: "SIGSYS",
+}
+
+
 def signal_name(status: int) -> str:
-    try:
-        return signal.Signals(status - 128).name
-    except ValueError:
-        return f"signal {status - 128}"
+    return LINUX_SIGNALS.get(status - 128, f"signal {status - 128}")
 
 
 def layout_problems(report: Report) -> list[str]:
@@ -221,7 +232,7 @@ def layout_problems(report: Report) -> list[str]:
         printed = {name for _, name, _ in report.rows}
         later = [name for name in required_rows() if name not in printed and name != row]
         return ([f"{row} FAIL: the tool died of {signal_name(report.exit_status)} (exit status "
-                 f"{report.exit_status}) while it read the pixels"]
+                 f"{report.exit_status}) during this row, which it had begun to read"]
                 + [f"{name} FAIL: {seen}" for outcome, name, seen in report.rows if outcome != "PASS"]
                 + ([f"not run, the tool had died: {', '.join(later)}"] if later else []))
     problems: list[str] = []
@@ -247,6 +258,19 @@ def layout_problems(report: Report) -> list[str]:
     return problems
 
 
+def read_row_problem(name: str, seen: str) -> str | None:
+    """What a passing read row's line does not say: it read an image that carried a fence, and what it judged."""
+    fenced = re.search(r"(\d+) with an acquire fence", seen)
+    if fenced is None or int(fenced.group(1)) < 1:
+        return f"{name} passed without an image that carried an acquire fence"
+    if "rgba1010102" in name:
+        if "refused the plane (-10004) after the lock" not in seen:
+            return f"{name} passed without the plane's refusal (-10004) after a successful lock"
+    elif "patches (" not in seen:
+        return f"{name} passed without judging patches"
+    return None
+
+
 def evaluate(report: Report, screens: collections.abc.Mapping[str, str]) -> list[str]:
     """What is wrong with a report and the screens of its compose rows (a row's empty string is a good one)."""
     problems = layout_problems(report)
@@ -256,9 +280,13 @@ def evaluate(report: Report, screens: collections.abc.Mapping[str, str]) -> list
         problems.append(f"the last line says {report.final[0]}")
     problems += [f"{name} FAIL: {seen}" for outcome, name, seen in report.rows if outcome != "PASS"]
     shown = {showing.row for showing in report.showing}
-    for outcome, name, _ in report.rows:
+    for outcome, name, seen in report.rows:
         if name in READ_ROWS and outcome == "PASS" and name not in report.reading:
             problems.append(f"{name} passed without reading its window")
+        elif name in READ_ROWS and outcome == "PASS":
+            problem = read_row_problem(name, seen)
+            if problem:
+                problems.append(problem)
         if not name.endswith("-compose") or outcome != "PASS":
             continue
         if name not in shown:

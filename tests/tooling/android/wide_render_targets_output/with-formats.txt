@@ -1,3 +1,5 @@
+# TO BE REPLACED with a capture of this tool on an image that carries the lock fix: the read rows below were
+# printed by the tool in a guest whose image lacks the fix, with the fix emulated by a preload.
 PASS config-first-rgb888: config 25 (8/8/8/0), visual 2
 PASS config-first-rgb888-recordable: config 25 (8/8/8/0), visual 2
 PASS config-first-rgb888-target: config 25 (8/8/8/0), visual 2
@@ -33,12 +35,12 @@ PASS vulkan-rgba16f-draw: format 97, image R -0.5,0.25,1.5,4 A 1,0.5,0.25,1
 PASS vulkan-rgba16f-sample: format 97, sampled R -0.5,0.25,1.5,4 A 1,0.5,0.25,1
 PASS vulkan-rgba16f-compose: format 97, 4 frames of 720x1280 presented
 READING egl-rgba1010102-read
-PASS egl-rgba1010102-read: config 73 (10/10/10/2 fixed), window format 43, 4 frames of 720x400 presented, 3 images acquired, image format 43 720x400, 30 descriptors open before the lock and 30 after, AImage_getPlaneData refused the plane (-10004), no pixels read
+PASS egl-rgba1010102-read: config 73 (10/10/10/2 fixed), window format 43, 16 frames of 720x400 presented, 16 images acquired, 16 with an acquire fence, the one read still pending, image format 43 720x400, 27 descriptors open before the plane call and 27 after, hardware buffer format 43 720x400 stride 720 pixels, AImage_getPlaneData refused the plane (-10004) after the lock, no pixels read
 READING egl-rgba16f-read
-PASS egl-rgba16f-read: config 97 (16/16/16/16 float), window format 22, 4 frames of 720x400 presented, 3 images acquired, image format 22 720x400, 30 descriptors open before the lock and 30 after, row stride 720 pixels, pixel stride 1, patches (0,128,255) (0,128,255) (64,128,191) (128,128,128) (255,128,0) (255,128,0)
+PASS egl-rgba16f-read: config 97 (16/16/16/16 float), window format 22, 16 frames of 720x400 presented, 16 images acquired, 16 with an acquire fence, the one read still pending, image format 22 720x400, 27 descriptors open before the plane call and 27 after, hardware buffer format 22 720x400 stride 720 pixels, NDK plane row stride 720, pixel stride 1, length 288000, patches (0,128,255) (0,128,255) (64,128,191) (128,128,128) (255,128,0) (255,128,0)
 READING vulkan-rgba1010102-read
-PASS vulkan-rgba1010102-read: format 64, 4 frames of 720x400 presented, 4 images acquired, image format 43 720x400, 49 descriptors open before the lock and 49 after, AImage_getPlaneData refused the plane (-10004), no pixels read
+PASS vulkan-rgba1010102-read: format 64, 16 frames of 720x400 presented, 16 images acquired, 16 with an acquire fence, the one read still pending, image format 43 720x400, 53 descriptors open before the plane call and 53 after, hardware buffer format 43 720x400 stride 720 pixels, AImage_getPlaneData refused the plane (-10004) after the lock, no pixels read
 READING vulkan-rgba16f-read
-PASS vulkan-rgba16f-read: format 97, 4 frames of 720x400 presented, 4 images acquired, image format 22 720x400, 49 descriptors open before the lock and 49 after, row stride 720 pixels, pixel stride 1, patches (0,128,255) (0,128,255) (64,128,191) (128,128,128) (255,128,0) (255,128,0)
+PASS vulkan-rgba16f-read: format 97, 16 frames of 720x400 presented, 16 images acquired, 16 with an acquire fence, the one read still pending, image format 22 720x400, 53 descriptors open before the plane call and 53 after, hardware buffer format 22 720x400 stride 720 pixels, NDK plane row stride 720, pixel stride 1, length 288000, patches (0,128,255) (0,128,255) (64,128,191) (128,128,128) (255,128,0) (255,128,0)
 PASS: 34 rows, 0 failed
 kernarium-exit=0

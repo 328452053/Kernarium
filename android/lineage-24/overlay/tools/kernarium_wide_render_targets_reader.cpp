@@ -18,9 +18,12 @@
 /* The AImageReader window of kernarium_wide_render_targets. */
 
 #include <fcntl.h>
+#include <poll.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <unistd.h>
 
+#include <android/hardware_buffer.h>
 #include <media/NdkImage.h>
 #include <media/NdkImageReader.h>
 
@@ -30,44 +33,80 @@ namespace {
 
 constexpr int kImages = 4;
 constexpr int kDescriptorLimit = 4096;
-constexpr int kListenerSettleMilliseconds = 100;
+/* How long to wait for the listener to go quiet, in tens of milliseconds. */
+constexpr int kQuietTries = 300;
 
 AImageReader* gReader = nullptr;
 /*
- * The newest image the listener acquired. The listener's thread stores into it
- * and the reading thread takes from it, each with one atomic exchange, so that
- * whichever has an image owns it alone.
+ * The newest image that carried an acquire fence. The listener's thread stores
+ * into it and the reading thread takes from it, each with one atomic exchange,
+ * so that whichever has an image owns it alone.
  */
-AImage* gNewest = nullptr;
+AImage* gFenced = nullptr;
+/* Whether that image's fence had signalled when it was acquired. */
+int gFencedSignalled = 0;
 /* The image whose pixels the caller was given. */
 AImage* gHeld = nullptr;
+int gHeldSignalled = 0;
 int gAcquired = 0;
+int gWithFence = 0;
+/* Set before the listener's last wait; a call that sees it returns at once, touching nothing. */
+int gStop = 0;
 /* How many listener calls are running: the listener's thread releases images and so opens and closes descriptors. */
 int gInside = 0;
 
+/* A call counts itself in before it reads gStop, and the stopper sets gStop before it reads the count. */
 struct Inside {
-    Inside() { __atomic_fetch_add(&gInside, 1, __ATOMIC_ACQ_REL); }
-    ~Inside() { __atomic_fetch_sub(&gInside, 1, __ATOMIC_ACQ_REL); }
+    Inside() { __atomic_fetch_add(&gInside, 1, __ATOMIC_SEQ_CST); }
+    ~Inside() { __atomic_fetch_sub(&gInside, 1, __ATOMIC_SEQ_CST); }
 };
+
+/* 0 pending, 1 signalled, -1 not a descriptor that can be a fence. */
+int fenceState(int descriptor) {
+    if (descriptor < 0) {
+        return -1;
+    }
+    struct pollfd state = {descriptor, POLLIN, 0};
+    const int ready = poll(&state, 1, 0);
+    if (ready < 0 || (state.revents & POLLNVAL) != 0) {
+        return -1;
+    }
+    return ready > 0 ? 1 : 0;
+}
 
 void onImageAvailable(void* /*context*/, AImageReader* reader) {
     Inside inside;
+    if (__atomic_load_n(&gStop, __ATOMIC_SEQ_CST) != 0) {
+        return;
+    }
     AImage* image = nullptr;
-    if (AImageReader_acquireLatestImage(reader, &image) != AMEDIA_OK || image == nullptr) {
+    int fence = -1;
+    if (AImageReader_acquireLatestImageAsync(reader, &image, &fence) != AMEDIA_OK ||
+        image == nullptr) {
+        if (fence >= 0) {
+            close(fence);
+        }
         return;
     }
     __atomic_fetch_add(&gAcquired, 1, __ATOMIC_RELAXED);
-    AImage* older = __atomic_exchange_n(&gNewest, image, __ATOMIC_ACQ_REL);
+    const int state = fenceState(fence);
+    if (fence >= 0) {
+        close(fence);
+    }
+    if (state < 0) {
+        /* A frame without a fence leaves the lock nothing to hand over: wait for another. */
+        AImage_delete(image);
+        return;
+    }
+    __atomic_fetch_add(&gWithFence, 1, __ATOMIC_RELAXED);
+    __atomic_store_n(&gFencedSignalled, state, __ATOMIC_RELAXED);
+    AImage* older = __atomic_exchange_n(&gFenced, image, __ATOMIC_ACQ_REL);
     if (older != nullptr) {
         AImage_delete(older);
     }
 }
 
-/* Registered at the end, in place of onImageAvailable, so that no image is stored once the reader closes. */
-void ignoreImage(void* /*context*/, AImageReader* /*reader*/) {}
-
 AImageReader_ImageListener gListener = {nullptr, onImageAvailable};
-AImageReader_ImageListener gQuiet = {nullptr, ignoreImage};
 
 int countDescriptors() {
     int open = 0;
@@ -79,12 +118,31 @@ int countDescriptors() {
     return open;
 }
 
+/*
+ * Stops the listener and waits until no call of it is running, so that nothing but the caller
+ * acquires, releases or opens a descriptor from here on. A callback the reader queued earlier
+ * still runs, and returns at once. False if a call did not finish in time.
+ */
+bool silenceListener() {
+    __atomic_store_n(&gStop, 1, __ATOMIC_SEQ_CST);
+    for (int tries = 0; tries < kQuietTries; ++tries) {
+        if (__atomic_load_n(&gInside, __ATOMIC_SEQ_CST) == 0) {
+            return true;
+        }
+        usleep(10 * 1000);
+    }
+    return __atomic_load_n(&gInside, __ATOMIC_SEQ_CST) == 0;
+}
+
 }  // namespace
 
 const char* openReaderWindow(int format, int width, int height, TestWindow* opened) {
     if (gReader != nullptr) {
         return "a reader window is already open";
     }
+    __atomic_store_n(&gStop, 0, __ATOMIC_SEQ_CST);
+    gAcquired = 0;
+    gWithFence = 0;
     if (AImageReader_new(width, height, format, kImages, &gReader) != AMEDIA_OK ||
         gReader == nullptr) {
         gReader = nullptr;
@@ -110,63 +168,72 @@ const char* readReaderWindow(int waitMilliseconds, ReaderPixels* pixels) {
         return "no reader window is open";
     }
     int waited = 0;
-    while (__atomic_load_n(&gNewest, __ATOMIC_ACQUIRE) == nullptr) {
+    while (__atomic_load_n(&gFenced, __ATOMIC_ACQUIRE) == nullptr) {
         if (waited >= waitMilliseconds) {
-            return "no image reached the reader";
+            pixels->images = __atomic_load_n(&gAcquired, __ATOMIC_RELAXED);
+            return pixels->images == 0
+                           ? "no image reached the reader"
+                           : "no frame carried an acquire fence, so the lock was not tried with one";
         }
         usleep(10 * 1000);
         waited += 10;
     }
-    /*
-     * The frames are all queued. Stop the listener and wait out a call that began before that, so
-     * that the descriptor counts around the lock are not moved by its thread.
-     */
-    AImageReader_setImageListener(gReader, &gQuiet);
-    usleep(kListenerSettleMilliseconds * 1000);
-    for (int idle = 0; __atomic_load_n(&gInside, __ATOMIC_ACQUIRE) != 0 && idle < 200; ++idle) {
-        usleep(10 * 1000);
+    if (!silenceListener()) {
+        return "the reader's listener did not finish a call, so the descriptors cannot be counted";
     }
     if (gHeld != nullptr) {
         AImage_delete(gHeld);
+        gHeld = nullptr;
     }
-    gHeld = __atomic_exchange_n(&gNewest, nullptr, __ATOMIC_ACQ_REL);
+    gHeld = __atomic_exchange_n(&gFenced, nullptr, __ATOMIC_ACQ_REL);
     if (gHeld == nullptr) {
         return "no image reached the reader";
     }
+    gHeldSignalled = __atomic_load_n(&gFencedSignalled, __ATOMIC_RELAXED);
     pixels->images = __atomic_load_n(&gAcquired, __ATOMIC_RELAXED);
+    pixels->fencedImages = __atomic_load_n(&gWithFence, __ATOMIC_RELAXED);
+    pixels->fenceSignalled = gHeldSignalled != 0;
     AImage_getFormat(gHeld, &pixels->format);
     AImage_getWidth(gHeld, &pixels->width);
     AImage_getHeight(gHeld, &pixels->height);
+    AHardwareBuffer* buffer = nullptr;
+    if (AImage_getHardwareBuffer(gHeld, &buffer) == AMEDIA_OK && buffer != nullptr) {
+        AHardwareBuffer_Desc description = {};
+        AHardwareBuffer_describe(buffer, &description);
+        pixels->described = true;
+        pixels->bufferFormat = description.format;
+        pixels->bufferWidth = description.width;
+        pixels->bufferHeight = description.height;
+        pixels->bufferStride = description.stride;
+    }
     uint8_t* data = nullptr;
     pixels->descriptorsBefore = countDescriptors();
     pixels->planeStatus = AImage_getPlaneData(gHeld, 0, &data, &pixels->length);
     pixels->descriptorsAfter = countDescriptors();
     if (pixels->planeStatus == AMEDIA_OK) {
         pixels->data = data;
-        AImage_getPlaneRowStride(gHeld, 0, &pixels->rowStride);
-        AImage_getPlanePixelStride(gHeld, 0, &pixels->pixelStride);
+        pixels->rowStrideStatus = AImage_getPlaneRowStride(gHeld, 0, &pixels->rowStride);
+        pixels->pixelStrideStatus = AImage_getPlanePixelStride(gHeld, 0, &pixels->pixelStride);
     }
     return nullptr;
 }
 
+/* The images go before the reader that they belong to: deleting one takes the reader's lock. */
 void closeReaderWindow() {
     if (gReader == nullptr) {
         return;
     }
-    AImageReader_setImageListener(gReader, &gQuiet);
+    if (!silenceListener()) {
+        fprintf(stderr, "the reader's listener did not finish a call before the reader closed\n");
+    }
     if (gHeld != nullptr) {
         AImage_delete(gHeld);
         gHeld = nullptr;
     }
-    AImage* newest = __atomic_exchange_n(&gNewest, nullptr, __ATOMIC_ACQ_REL);
-    if (newest != nullptr) {
-        AImage_delete(newest);
+    AImage* fenced = __atomic_exchange_n(&gFenced, nullptr, __ATOMIC_ACQ_REL);
+    if (fenced != nullptr) {
+        AImage_delete(fenced);
     }
     AImageReader_delete(gReader);
     gReader = nullptr;
-    newest = __atomic_exchange_n(&gNewest, nullptr, __ATOMIC_ACQ_REL);
-    if (newest != nullptr) {
-        AImage_delete(newest);
-    }
-    gAcquired = 0;
 }

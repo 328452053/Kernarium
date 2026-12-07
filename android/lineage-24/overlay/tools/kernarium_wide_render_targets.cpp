@@ -43,14 +43,21 @@
  * presented; the caller judges the pixels.
  *
  * Four read rows come last, {egl, vulkan} x {rgba1010102, rgba16f}: the same six
- * patches go to a window that an AImageReader owns, and the row reads the newest
- * image on the CPU through AImage_getPlaneData, which locks the buffer with the
- * fence its producer queued it with. It prints "READING <row>" first, because a
- * lock that goes wrong can end the process, and the row it names is then the one
- * that failed. rgba16f is read back and judged (its row stride is in pixels, the
- * rows are eight bytes a pixel); the NDK has no plane layout for rgba1010102 and
- * refuses the plane, which that row asserts instead of reading pixels. Each also
- * requires that the lock leaves the process's open descriptors as they were.
+ * patches go to a window that an AImageReader owns, and the row reads an image
+ * on the CPU through AImage_getPlaneData, which locks the buffer with the fence
+ * its producer queued it with. The row reads an image that carried an acquire
+ * fence (frames without one are skipped, and the row fails if none had one),
+ * and prints "READING <row>" first, because a lock that goes wrong can end the
+ * process, and the row it names is then the one that failed.
+ *
+ * rgba16f requires that the lock and AImage_getPlaneData succeed, and judges the
+ * six patches at eight bytes a pixel, with every offset bounded by the hardware
+ * buffer's own stride, height and format; what the NDK reports for the plane's
+ * strides and length is printed and not judged. The NDK has no plane layout for
+ * rgba1010102: that row requires the refusal AMEDIA_ERROR_INVALID_PARAMETER, which
+ * follows a lock that worked, and fails on any other code or on a plane. Each row
+ * also requires that the plane call leaves the process's open descriptors as they
+ * were.
  *
  * --configs-only runs the config rows alone. --control runs the ten rows of
  * the render targets on RGBA_8888 (the eight of the others and the two read
@@ -73,6 +80,7 @@
 #include <GLES2/gl2ext.h>
 #include <android/hardware_buffer.h>
 #include <android/native_window.h>
+#include <media/NdkMediaError.h>
 #include <vulkan/vulkan.h>
 
 #include "kernarium_wide_render_targets_reader.h"
@@ -87,6 +95,8 @@ constexpr int kPatches = 6;
 constexpr int kPatchTop = 200;
 constexpr int kPatchHeight = 100;
 constexpr int kFrames = 4;
+/* A read row renders more, so that it can skip frames that carry no fence. */
+constexpr int kReadFrames = 16;
 /* The window of a read row, and how long it waits for the reader's first image. */
 constexpr int kReadWidth = 720;
 constexpr int kReadHeight = 400;
@@ -248,56 +258,116 @@ float halfToFloat(uint16_t half) {
 }
 
 /*
- * Reads the newest image of the reader window and judges its six patches. The
- * 8-bit control's bytes and the half-float values are compared at each patch's
- * centre with what the compose rows draw, clamped to 0..1, within one code.
- * RGBA_1010102 has no plane layout in the NDK: its row asserts the refusal.
+ * Judges the image the reader window gave. The half-float values and the 8-bit control's bytes
+ * are compared at each patch's centre with what the compose rows draw, clamped to 0..1, within one
+ * code. RGBA_1010102 has no plane layout in the NDK: its row asserts the refusal.
+ *
+ * The 8-bit control is judged on the NDK's own report: its strides and length are real. The
+ * half-float rows are judged on the hardware buffer's description, because what the NDK reports
+ * for that format is not its layout; they print the report without judging it.
  */
 void judgeReadBack(const Format& format, const ReaderPixels& pixels, Row* row) {
-    row->seen.add(", %d images acquired, image format %d %dx%d, %d descriptors open before the lock "
-                  "and %d after",
-                  pixels.images, pixels.format, pixels.width, pixels.height,
-                  pixels.descriptorsBefore, pixels.descriptorsAfter);
+    row->seen.add(", %d images acquired, %d with an acquire fence, the one read %s, image format "
+                  "%d %dx%d, %d descriptors open before the plane call and %d after",
+                  pixels.images, pixels.fencedImages,
+                  pixels.fenceSignalled ? "already signalled" : "still pending", pixels.format,
+                  pixels.width, pixels.height, pixels.descriptorsBefore, pixels.descriptorsAfter);
     if (pixels.format != static_cast<int>(format.hal) || pixels.width != kReadWidth ||
         pixels.height != kReadHeight) {
         row->fail("the image is format %d %dx%d, not format %u %dx%d", pixels.format, pixels.width,
                   pixels.height, format.hal, kReadWidth, kReadHeight);
     }
+    if (!pixels.described) {
+        row->fail("the image has no hardware buffer to describe");
+        return;
+    }
+    row->seen.add(", hardware buffer format %u %ux%u stride %u pixels", pixels.bufferFormat,
+                  pixels.bufferWidth, pixels.bufferHeight, pixels.bufferStride);
+    if (pixels.bufferFormat != format.hal || pixels.bufferWidth != kReadWidth ||
+        pixels.bufferHeight != kReadHeight || pixels.bufferStride < pixels.bufferWidth) {
+        row->fail("the hardware buffer is format %u %ux%u stride %u, not format %u %dx%d with a "
+                  "stride of at least its width",
+                  pixels.bufferFormat, pixels.bufferWidth, pixels.bufferHeight,
+                  pixels.bufferStride, format.hal, kReadWidth, kReadHeight);
+        return;
+    }
     if (pixels.descriptorsAfter != pixels.descriptorsBefore) {
-        row->fail("the lock changed the open descriptors from %d to %d", pixels.descriptorsBefore,
-                  pixels.descriptorsAfter);
+        row->fail("AImage_getPlaneData changed the open descriptors from %d to %d",
+                  pixels.descriptorsBefore, pixels.descriptorsAfter);
     }
     if (format.hal == AHARDWAREBUFFER_FORMAT_R10G10B10A2_UNORM) {
-        if (pixels.planeStatus == 0) {
-            row->fail("AImage_getPlaneData returned %d bytes for RGBA_1010102, which the NDK "
-                      "refused when this row was written: read them here",
+        /* The refusal of a plane that does not exist, which comes after a lock that worked. */
+        if (pixels.planeStatus == AMEDIA_OK) {
+            row->fail("AImage_getPlaneData gave a plane of %d bytes for RGBA_1010102, which the "
+                      "NDK has no layout for: judge its layout and pixels here",
                       pixels.length);
+        } else if (pixels.planeStatus != AMEDIA_ERROR_INVALID_PARAMETER) {
+            row->fail("AImage_getPlaneData returned %d for RGBA_1010102, not %d, the refusal of a "
+                      "plane that does not exist (%d is a lock that failed)",
+                      pixels.planeStatus, AMEDIA_ERROR_INVALID_PARAMETER,
+                      AMEDIA_IMGREADER_CANNOT_LOCK_IMAGE);
         } else {
-            row->seen.add(", AImage_getPlaneData refused the plane (%d), no pixels read",
+            row->seen.add(", AImage_getPlaneData refused the plane (%d) after the lock, no pixels "
+                          "read",
                           pixels.planeStatus);
         }
         return;
     }
-    if (pixels.planeStatus != 0 || pixels.data == nullptr) {
+    if (pixels.planeStatus != AMEDIA_OK) {
         row->fail("AImage_getPlaneData returned %d", pixels.planeStatus);
         return;
     }
-    const bool half = format.hal == AHARDWAREBUFFER_FORMAT_R16G16B16A16_FLOAT;
-    const int bytesPerPixel = half ? 8 : 4;
-    /* The NDK reports this format's row stride in pixels, and the 8-bit one's in bytes. */
-    const bool inPixels = half && pixels.rowStride < pixels.width * bytesPerPixel;
-    const long rowBytes = inPixels ? static_cast<long>(pixels.rowStride) * bytesPerPixel
-                                   : pixels.rowStride;
-    row->seen.add(", row stride %d %s, pixel stride %d, patches", pixels.rowStride,
-                  inPixels ? "pixels" : "bytes", pixels.pixelStride);
-    if (rowBytes < static_cast<long>(pixels.width) * bytesPerPixel) {
-        row->fail("the row stride %d is shorter than a row of %d pixels", pixels.rowStride,
-                  pixels.width);
+    if (pixels.data == nullptr) {
+        row->fail("AImage_getPlaneData returned no pointer");
         return;
     }
-    const uint8_t* line = pixels.data + (kPatchTop + kPatchHeight / 2) * rowBytes;
+    row->seen.add(", NDK plane row stride %d, pixel stride %d, length %d", pixels.rowStride,
+                  pixels.pixelStride, pixels.length);
+    if (pixels.rowStrideStatus != AMEDIA_OK || pixels.pixelStrideStatus != AMEDIA_OK) {
+        row->seen.add(" (stride queries returned %d and %d)", pixels.rowStrideStatus,
+                      pixels.pixelStrideStatus);
+    }
+    const bool half = format.hal == AHARDWAREBUFFER_FORMAT_R16G16B16A16_FLOAT;
+    const long bytesPerPixel = half ? 8 : 4;
+    const int width = static_cast<int>(pixels.bufferWidth);
+    const int height = static_cast<int>(pixels.bufferHeight);
+    const int sampleRow = kPatchTop + kPatchHeight / 2;
+    if (width <= 0 || height <= 0 || sampleRow >= height) {
+        row->fail("the image is %dx%d: the patches are not in it", width, height);
+        return;
+    }
+    long rowBytes;
+    long span;
+    if (half) {
+        rowBytes = static_cast<long>(pixels.bufferStride) * bytesPerPixel;
+        span = rowBytes * height;
+    } else {
+        if (pixels.rowStrideStatus != AMEDIA_OK || pixels.pixelStrideStatus != AMEDIA_OK) {
+            row->fail("the stride queries returned %d and %d", pixels.rowStrideStatus,
+                      pixels.pixelStrideStatus);
+            return;
+        }
+        if (pixels.pixelStride != bytesPerPixel ||
+            pixels.rowStride < static_cast<long>(width) * bytesPerPixel) {
+            row->fail("the strides do not fit %d pixels of %ld bytes: row stride %d, pixel stride %d",
+                      width, bytesPerPixel, pixels.rowStride, pixels.pixelStride);
+            return;
+        }
+        rowBytes = pixels.rowStride;
+        span = pixels.length;
+    }
+    const long lastX = (kPatches - 1) * width / kPatches + width / (2 * kPatches);
+    /* The last byte read is the third channel's top byte of the last patch. */
+    const long lastByte = sampleRow * rowBytes + lastX * bytesPerPixel + (half ? 5 : 2);
+    if (lastByte >= span) {
+        row->fail("the last sampled byte, at offset %ld, is outside the %ld bytes of the %s", lastByte,
+                  span, half ? "hardware buffer" : "plane");
+        return;
+    }
+    row->seen.add(", patches");
+    const uint8_t* line = pixels.data + sampleRow * rowBytes;
     for (int i = 0; i < kPatches; ++i) {
-        const int x = i * pixels.width / kPatches + pixels.width / (2 * kPatches);
+        const int x = i * width / kPatches + width / (2 * kPatches);
         int got[3];
         int wanted[3];
         bool matches = true;
@@ -934,7 +1004,8 @@ void eglWindowRow(const Egl& egl, const Format& format, const char* name, int sh
         window.height = height;
         glViewport(0, 0, width, height);
         int presented = 0;
-        for (; presented < kFrames; ++presented) {
+        const int frames = readBack ? kReadFrames : kFrames;
+        for (; presented < frames; ++presented) {
             glDisable(GL_SCISSOR_TEST);
             glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
             glClear(GL_COLOR_BUFFER_BIT);
@@ -1723,7 +1794,8 @@ void vkPresentPatches(const Vulkan& vk, const Format& format, const char* name, 
     }
 
     int presented = 0;
-    for (; ready && presented < kFrames; ++presented) {
+    const int frames = readBack ? kReadFrames : kFrames;
+    for (; ready && presented < frames; ++presented) {
         uint32_t index = 0;
         const VkResult got = vkAcquireNextImageKHR(vk.device, swapchain, 5000000000ull, acquired,
                                                    VK_NULL_HANDLE, &index);

@@ -554,9 +554,9 @@ Where the host renders them, apps get 10-bit (`RGBA_1010102`) and half-float
 and EGL advertises `EGL_EXT_pixel_format_float`. A request that an 8-bit config
 satisfies gets that one first, and neither wide config is recordable or a
 framebuffer target. The screen stays 8-bit SDR: neither format is scanned out,
-so Android composes such windows itself. An `AImageReader` on such a window
-reads half-float pixels on the CPU; the NDK offers no plane of a 10-bit one
-(`kernarium_wide_render_targets`).
+so Android composes such windows itself. A CPU read of such a window through
+an `AImageReader` locks the buffer with its producer's fence without ending the
+process; the NDK offers no plane of a 10-bit one (`kernarium_wide_render_targets`).
 
 ## Hardware video encoding and decoding
 
