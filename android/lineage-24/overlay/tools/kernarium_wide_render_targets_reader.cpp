@@ -93,8 +93,9 @@ int fenceState(int descriptor) {
 /*
  * Takes every frame that is queued, one at a time, and closes the fence each hands back once. It does
  * not use AImageReader_acquireLatestImageAsync: with two frames queued that call leaks the first
- * frame's fence and returns the second's while the library's own Fence for the discarded frame owns
- * that descriptor too, so a caller that closes it aborts under fdsan.
+ * frame's fence and returns the second's after handing it to the discarded frame as its release
+ * fence, so the number is already closed or owned by another object when it comes back, and a
+ * caller that polls and closes it drops a frame or aborts under fdsan.
  */
 void onImageAvailable(void* /*context*/, AImageReader* reader) {
     Inside inside;
