@@ -23,16 +23,20 @@ LANGUAGE_TEST = HERE / "speech/SpeechLanguagesTest.java"
 CHECKPOINT_TEST = HERE / "speech/SpeechCheckpointTest.java"
 WIRE_TEST = HERE / "speech/SpeechWireTest.java"
 SESSION_TEST = HERE / "speech/SpeechSessionTest.java"
+ABOUT_TEST = HERE / "speech/SpeechAboutTest.java"
 FIXTURE = HERE / "speech/espeak-locales.txt"
 WIRE_FIXTURE = HERE.parents[2] / "tests/unit/andarium/fixtures/speech-golden-frames.txt"
 ANDROID = "{http://schemas.android.com/apk/res/android}"
 ENGINE = "android.kernarium.speech"
 ACTION = "android.intent.action.TTS_SERVICE"
-DESCRIPTION_FOLDERS = ["values", "values-es", "values-ja", "values-zh-rCN", "values-zh-rTW"]
+# The folders of the page's texts, each with the language tag it declares for them.
+DESCRIPTION_LANGUAGES = {"values": "en", "values-es": "es", "values-ja": "ja", "values-zh-rCN": "zh-CN",
+                         "values-zh-rTW": "zh-TW"}
 ENGINE_SOURCE = "SpeechEngine.java"
 SERVICE_SOURCE = "SpeechService.java"
 CHUNKS_SOURCE = "SpeechChunks.java"
 VOICES_SOURCE = "SpeechVoices.java"
+ABOUT_SOURCE = "SpeechAboutActivity.java"
 MUTANTS = {
     "no deadline": (ENGINE_SOURCE, "now >= chunk.deadline && end", "now < 0 && end"),
     "no utterance id check": (ENGINE_SOURCE, " || !chunk.id.equals(id)", ""),
@@ -185,6 +189,11 @@ MUTANTS = {
         "if (false)"),
     "finish returns before STOP write": ("SpeechSession.java", "if (finish && !closed && waitingForStop(owner))",
                                          "if (false)"),
+    "another user reads about host voices": (ABOUT_SOURCE, "UserHandle.myUserId() == UserHandle.USER_SYSTEM", "true"),
+    "the system user reads about eSpeak NG alone": (ABOUT_SOURCE,
+        "UserHandle.myUserId() == UserHandle.USER_SYSTEM", "false"),
+    "paragraph declares no language": (ABOUT_SOURCE, "text.setSpan(", "if (false) text.setSpan("),
+    "language covers part of the paragraph": (ABOUT_SOURCE, "0, text.length(), Spanned", "0, 1, Spanned"),
 }
 
 
@@ -196,7 +205,7 @@ def manifest() -> None:
     assert root.find("queries/intent/action").get(ANDROID + "name") == ACTION
     app = root.find("application")
     assert app.attrib == {ANDROID + "label": "iOS voices", ANDROID + "directBootAware": "true",
-                          ANDROID + "allowBackup": "false"}
+                          ANDROID + "allowBackup": "false", ANDROID + "supportsRtl": "true"}
     service, page = list(app)
     assert service.tag == "service"
     assert service.attrib == {ANDROID + "name": ".SpeechService", ANDROID + "exported": "true",
@@ -209,7 +218,7 @@ def manifest() -> None:
     assert page.tag == "activity" and not list(page)
     assert page.attrib == {ANDROID + "name": ".SpeechAboutActivity", ANDROID + "exported": "true",
                            ANDROID + "directBootAware": "true",
-                           ANDROID + "theme": "@android:style/Theme.DeviceDefault.DayNight"}
+                           ANDROID + "theme": "@android:style/Theme.DeviceDefault.Settings"}
     engine = ET.parse(MODULE / "res/xml/tts_engine.xml").getroot()
     assert engine.tag == "tts-engine" and not list(engine)
     assert engine.attrib == {ANDROID + "settingsActivity": f"{ENGINE}.SpeechAboutActivity"}
@@ -221,15 +230,22 @@ def engine_page() -> None:
     assert layout.tag == "ScrollView" and layout.get(ANDROID + "fitsSystemWindows") == "true"
     paragraph, = list(layout)
     assert paragraph.tag == "TextView" and not list(paragraph)
-    assert paragraph.get(ANDROID + "text") == "@string/speech_about_description"
+    assert paragraph.get(ANDROID + "id") == "@+id/speech_about_text"
+    # The activity chooses the text for its Android user.
+    assert paragraph.get(ANDROID + "text") is None
     for name in ("autoLink", "textIsSelectable", "onClick", "clickable", "focusable"):
         assert paragraph.get(ANDROID + name) is None
-    assert sorted(path.parent.name for path in MODULE.glob("res/values*/*.xml")) == DESCRIPTION_FOLDERS
-    for folder in DESCRIPTION_FOLDERS:
-        string, = ET.parse(MODULE / "res" / folder / "strings.xml").getroot()
-        assert string.tag == "string" and string.attrib == {"name": "speech_about_description"} and not list(string)
+    assert sorted(path.parent.name for path in MODULE.glob("res/values*/*.xml")) == sorted(DESCRIPTION_LANGUAGES)
+    for folder, language in DESCRIPTION_LANGUAGES.items():
+        strings = list(ET.parse(MODULE / "res" / folder / "strings.xml").getroot())
+        assert [(string.tag, string.attrib) for string in strings] == [
+            ("string", {"name": "speech_about_description"}),
+            ("string", {"name": "speech_about_other_user"}),
+            ("string", {"name": "speech_about_language", "translatable": "false"})], folder
         # aapt2 rejects a quote that is not escaped.
-        assert string.text and re.search(r"(?<!\\)['\"]", string.text) is None, folder
+        assert all(not list(string) and string.text and re.search(r"(?<!\\)['\"]", string.text) is None
+                   for string in strings), folder
+        assert strings[2].text == language, folder
 
 
 def run(tools: dict[str, str], root: Path) -> None:
@@ -238,7 +254,7 @@ def run(tools: dict[str, str], root: Path) -> None:
     classes = root / "classes"
     javac = [tools["javac"], "-J-Xmx160m", "--release", "17", "-Xlint:all", "-Werror"]
     subprocess.run([*javac, "-d", classes, *sources, *stubs, TEST, ADAPTER_TEST, LANGUAGE_TEST,
-                    CHECKPOINT_TEST, WIRE_TEST, SESSION_TEST],
+                    CHECKPOINT_TEST, WIRE_TEST, SESSION_TEST, ABOUT_TEST],
                    check=True, timeout=20)
     java = [tools["java"], "-Xmx128m", "-cp"]
     entry = ["android.kernarium.speech.SpeechEngineTest", FIXTURE]
@@ -247,13 +263,15 @@ def run(tools: dict[str, str], root: Path) -> None:
     wire_entry = ["android.kernarium.speech.SpeechWireTest", WIRE_FIXTURE]
     java_wire = [java[0], "-Djava.locale.useOldISOCodes=true", *java[1:]]
     session_entry = ["android.kernarium.speech.SpeechSessionTest", WIRE_FIXTURE]
+    about_entry = ["android.kernarium.speech.SpeechAboutTest"]
     subprocess.run([*java, classes, *entry], check=True, timeout=12)
     subprocess.run([*java, classes, *language_entry], check=True, timeout=8)
     subprocess.run([*java, classes, *checkpoint_entry], check=True, timeout=8)
     subprocess.run([*java_wire, classes, *wire_entry], check=True, timeout=8)
     subprocess.run([*java, classes, *session_entry], check=True, timeout=8)
+    subprocess.run([*java, classes, *about_entry], check=True, timeout=8)
     targets = {"SpeechCheckpoint.java": checkpoint_entry, "SpeechText.java": language_entry,
-               "SpeechWire.java": wire_entry, "SpeechSession.java": session_entry}
+               "SpeechWire.java": wire_entry, "SpeechSession.java": session_entry, ABOUT_SOURCE: about_entry}
 
     for index, (label, (name, original, replacement)) in enumerate(MUTANTS.items()):
         source = (JAVA / name).read_text()

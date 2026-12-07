@@ -2,4 +2,6 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <resources>
     <string name="speech_about_description">この Apple デバイスの音声で読み上げます。他の言語は eSpeak NG が読み上げます。</string>
+    <string name="speech_about_other_user">このユーザーでは eSpeak NG が読み上げます。この Apple デバイスの音声を使えるのはメインユーザーのみです。</string>
+    <string name="speech_about_language" translatable="false">ja</string>
 </resources>

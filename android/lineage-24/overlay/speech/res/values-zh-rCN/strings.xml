@@ -2,4 +2,6 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <resources>
     <string name="speech_about_description">使用这台 Apple 设备的语音朗读，其他语言由 eSpeak NG 朗读。</string>
+    <string name="speech_about_other_user">此用户使用 eSpeak NG 朗读。这台 Apple 设备的语音仅供主要用户使用。</string>
+    <string name="speech_about_language" translatable="false">zh-CN</string>
 </resources>
