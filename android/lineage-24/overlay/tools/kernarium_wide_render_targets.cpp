@@ -420,9 +420,14 @@ void wideConfigRow(const Egl& egl, const Format& format, Row* row) {
     }
 }
 
-/* How many configs an explicit window request for the format returns with attribute true. */
+/*
+ * How many configs an explicit window request for the format returns, with
+ * attribute (unless EGL_NONE) asked to be true. The renderable type is asked
+ * for: its default, ES1, is one no config deeper than eight bits has.
+ */
 EGLint countWide(const Egl& egl, const Format& format, EGLint attribute) {
     const EGLint attributes[] = {
+            EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
             EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_RED_SIZE, format.bits[0],
             EGL_GREEN_SIZE, format.bits[1], EGL_BLUE_SIZE, format.bits[2],
             EGL_ALPHA_SIZE, format.bits[3], EGL_COLOR_COMPONENT_TYPE_EXT,
@@ -532,6 +537,9 @@ void configRows(const Egl& egl, bool eglReady) {
         Row row;
         if (start(&row)) {
             attributesRow(egl, visuals, EGL_FALSE, &row);
+            if (!row.failed && countWide(egl, format, EGL_NONE) <= 0) {
+                row.fail("the plain request returns no config");
+            }
             for (int i = 1; !row.failed && i < 3; ++i) {
                 const EGLint count = countWide(egl, format, variants[i].attribute);
                 if (count != 0) {
