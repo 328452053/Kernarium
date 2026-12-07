@@ -189,6 +189,10 @@ REFUSALS: list[tuple[list[str], str]] = [
     (["--hardware-input"], CONFIGURE + HARDWARE_INPUT_DISPLAY),
     (["--hardware-input", "--gpu-display=offscreen"],
      CONFIGURE + HARDWARE_INPUT_DISPLAY),
+    (["--no-network", "--net-forward=tcp:127.0.0.1:55555-80"],
+     "--net-forward requires the user network"),
+    (["--no-network", "--net-mac=02:00:00:00:00:01"],
+     "--net-mac requires the user network"),
     ([AOT_RELEASE], AOT_RELEASE_REFUSAL),
     (["--aot=on", AOT_RELEASE], AOT_RELEASE_REFUSAL),
     (["--aot-release="], AOT_RELEASE_REFUSAL),
@@ -207,6 +211,7 @@ START_FAILURES: list[tuple[list[str], str]] = [
 # Informational runs (--version) that every host device option may join: the
 # launcher parses them all and starts nothing.
 ACCEPTED: list[list[str]] = [
+    ["--no-network"],
     ["--gpu-display=vnc", "--gpu-vnc-bind=127.0.0.1", "--gpu-vnc-password=secret",
      "--gpu-vnc-port=0", "--gpu-width=800", "--gpu-height=600", "--gpu-dpi=96",
      "--net-forward=tcp:127.0.0.1:55555-80",
@@ -248,7 +253,6 @@ def run(
 ) -> subprocess.CompletedProcess[str]:
     """One launch, in a $TMPDIR of its own, which it must leave empty."""
     environment = dict(os.environ, TMPDIR=str(scratch))
-    environment.pop("UML_DISABLE_NETWORK", None)
     result = subprocess.run(
         [str(emulator), NO_ROOTFS, *arguments],
         stdin=subprocess.DEVNULL,
@@ -297,6 +301,9 @@ def check(emulator: pathlib.Path) -> None:
                     f"(status {result.returncode}):\n{result.stderr}"
                 )
         print("ok: an informational run parses every host option, starts and refuses no device")
+        if "--no-network" not in run(emulator, scratch, ["--help"]).stderr:
+            raise CaseFailure("--help omits --no-network")
+        print("ok: --help lists --no-network")
 
 
 def check_gnss_test_launcher(emulator: pathlib.Path) -> None:

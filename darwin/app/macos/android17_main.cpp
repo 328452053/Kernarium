@@ -409,6 +409,7 @@ void print_usage()
 			"      its own; excludes --android-identity)\n"
 			"  --net-mac=aa:bb:cc:dd:ee:ff (eth0's unicast address; excludes\n"
 			"      --android-identity)\n"
+			"  --no-network (omit the user network device)\n"
 			"  --gpu-dpi=N (also the guest density; 213 without it)\n"
 			"  ncpus=N (also the guest's timeout multiplier: 3 from six vCPUs,\n"
 			"      5 below)\n"

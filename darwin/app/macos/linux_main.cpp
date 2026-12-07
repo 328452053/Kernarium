@@ -243,6 +243,7 @@ void print_usage()
 {
 	std::fputs(
 		"Guest boot options:\n"
+		"  --no-network                    omit the user network device\n"
 		"  --guest-init=/host/file         per-run /init (default: the "
 		"built-in init)\n"
 		"  --guest-file=/archive/path=/host/file\n"

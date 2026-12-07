@@ -108,7 +108,8 @@ devices and display geometry live in
 ### User network
 
 The SLiRP provider (`device/network/slirp/`) owns the user network using the
-maintained libslirp series ([`../dependencies/README.md`](../dependencies/README.md)):
+maintained libslirp series ([`../dependencies/README.md`](../dependencies/README.md)).
+Use `--no-network` on the macOS launcher to omit the user network device.
 
 - **Forwards and link:** host forwards survive provider reopen without removing
   the guest NIC, filesystem socket paths clean up on exit, guest MAC is
