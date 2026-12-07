@@ -173,15 +173,7 @@ struct RootView: View {
         .animation(.easeInOut(duration: 0.2), value: model.busy != nil)
         .animation(.easeInOut(duration: 0.2), value: model.spacePause != nil)
         .animation(.easeInOut(duration: 0.2), value: model.session.reader.card)
-        .alert(
-            model.alert?.title ?? "",
-            isPresented: Binding(get: { model.alert != nil }, set: { if !$0 { model.alert = nil } }),
-            presenting: model.alert
-        ) { _ in
-            Button("OK", role: .cancel) {}
-        } message: { alert in
-            Text(alert.message.keepingTogether)
-        }
+        .rootAlert()
         .legacyInstallAlert()
         #if FEEDBACK_MAIL
         // The sheet the boot screen's notice opens: over every phase, so a
@@ -197,6 +189,32 @@ struct RootView: View {
             model.launchApplied = true
             await entry.applyDeferred(to: model)
         }
+    }
+}
+
+/// The screens' alert (`AppModel.alert`). UIKit refuses it while a sheet is
+/// coming or going or another alert or a share sheet is up, and SwiftUI does
+/// not ask again: it is offered until it shows, and only its button puts it
+/// away.
+private struct RootAlert: ViewModifier {
+    @Environment(AppModel.self) private var model
+    /// The alert is taken away for a moment so that it is presented again.
+    @State private var withdrawn = false
+
+    func body(content: Content) -> some View {
+        content
+            .alert(
+                model.alert?.title ?? "",
+                isPresented: Binding(get: { model.alert != nil && !withdrawn }, set: { _ in }),
+                presenting: model.alert
+            ) { _ in
+                Button("OK", role: .cancel) { model.alert = nil }
+            } message: { alert in
+                Text(alert.message.keepingTogether)
+            }
+            .task(id: model.alert?.id) {
+                await PresentedAlert.offer($withdrawn, while: { model.alert != nil }, unless: { PresentedAlert.holdsTheScreen })
+            }
     }
 }
 
@@ -232,21 +250,14 @@ private struct LegacyInstallAlert: ViewModifier {
 
 extension LegacyInstallAlert {
     /// UIKit refuses an alert while a popover (the side keys' tip) or a sheet is
-    /// coming or going, and SwiftUI does not ask again: while the question
-    /// stands and no alert is up, the alert is withdrawn and offered again. An
-    /// alert that is up, whoever's it is, is left alone: UIKit shows ours after it.
+    /// coming or going, and SwiftUI does not ask again: the alert is offered
+    /// while the question stands. An alert that is up, whoever's it is, is left
+    /// alone: UIKit shows ours after it.
     fileprivate func presentUntilShown() async {
-        // The question's own life bounds the loop: its id is the task's, so an
+        // The question's own life bounds the offer: its id is the task's, so an
         // answer, the overlay's Cancel or the guest ending cancels the task.
-        defer { withdrawn = false }
-        while model.legacyInstallQuestion != nil {
-            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
-            guard model.legacyInstallQuestion != nil else { return }
-            guard !Self.alertIsUp else { continue }
-            withdrawn = true
-            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
-            withdrawn = false
-        }
+        await PresentedAlert.offer($withdrawn, while: { model.legacyInstallQuestion != nil }, unless: { PresentedAlert.isUp })
+        guard !Task.isCancelled, model.legacyInstallQuestion == nil else { return }
         await takeDownAlertOfGoneQuestion()
     }
 
@@ -264,28 +275,51 @@ extension LegacyInstallAlert {
     }
 
     private static var topAlert: UIAlertController? { PresentedAlert.top }
-    private static var alertIsUp: Bool { PresentedAlert.isUp }
 }
 
-/// What UIKit shows of alerts now, for the questions that must not stand
-/// without one.
+/// What UIKit presents now, for the alerts and questions that must not stand
+/// without being on screen.
 enum PresentedAlert {
-    /// The UIKit alert that is the topmost presentation of a window now, if one is.
-    static var top: UIAlertController? {
-        for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
-            for window in scene.windows {
-                var top = window.rootViewController
-                while let next = top?.presentedViewController { top = next }
-                if let alert = top as? UIAlertController { return alert }
-            }
-        }
-        return nil
+    /// What each window presents now, from its root up.
+    private static var chains: [[UIViewController]] {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+            .compactMap(\.rootViewController)
+            .map { Array(sequence(first: $0, next: \.presentedViewController).dropFirst()) }
     }
+
+    /// The UIKit alert that is the topmost presentation of a window now, if one is.
+    static var top: UIAlertController? { chains.lazy.compactMap { $0.last as? UIAlertController }.first }
 
     /// Whether a UIKit alert is the topmost presentation of any window now.
     static var isUp: Bool { top != nil }
+
+    /// Whether a window presents something the screens' alert waits for: an
+    /// alert, or a share sheet the person is using.
+    static var holdsTheScreen: Bool {
+        chains.joined().contains { $0 is UIAlertController || $0 is UIActivityViewController }
+    }
+
+    /// Whether any window presents anything now.
+    static var anythingIsPresented: Bool { chains.contains { !$0.isEmpty } }
+
+    /// Takes an alert away and offers it again, every half second while it
+    /// `stands`, unless something it waits for is `held` on screen.
+    static func offer(_ withdrawn: Binding<Bool>, while stands: () -> Bool, unless held: () -> Bool) async {
+        defer { withdrawn.wrappedValue = false }
+        while stands() {
+            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+            guard stands() else { return }
+            guard !held() else { continue }
+            withdrawn.wrappedValue = true
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            withdrawn.wrappedValue = false
+        }
+    }
 }
 
 extension View {
+    fileprivate func rootAlert() -> some View { modifier(RootAlert()) }
     fileprivate func legacyInstallAlert() -> some View { modifier(LegacyInstallAlert()) }
 }
