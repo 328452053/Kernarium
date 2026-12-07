@@ -195,7 +195,11 @@ public final class SpeechSession {
     }
 
     public func voicesChanged() {
-        work.voices.update(env.voiceList)
+        refreshVoices()
+    }
+
+    private func refreshVoices(excluding unavailableID: String? = nil) {
+        work.voices.update(env.voiceList.filter { $0.identifier != unavailableID })
         let identifiers = Set(work.voices.eligible.map(\.identifier))
         env.renderer.retainVoices(identifiers)
         voices.current = work.voices.tags
@@ -276,9 +280,20 @@ public final class SpeechSession {
         guard isAvailable else { refuse(.unavailable, id: id); return }
         guard work.limits.allowSpeak(at: env.now) else { refuse(.limit, id: id); return }
         guard active == nil else { refuse(.busy, id: id); return }
-        guard let voice = work.voices.select(fields.tag) else { refuse(.noVoice, id: id); return }
+        guard var voice = work.voices.select(fields.tag) else { refuse(.noVoice, id: id); return }
         let token = work.nextToken()
-        guard let start = env.renderer.prepare(voice: voice, token: token, prewarm: false) else { refuse(.noVoice, id: id); return }
+        let start: Wire.StartClass
+        if let prepared = env.renderer.prepare(voice: voice, token: token, prewarm: false) {
+            start = prepared
+        } else {
+            refreshVoices(excluding: voice.identifier)
+            guard phase == .paired else { return }
+            guard let freshVoice = work.voices.select(fields.tag),
+                  let prepared = env.renderer.prepare(voice: freshVoice, token: token, prewarm: false)
+            else { refuse(.noVoice, id: id); return }
+            voice = freshVoice
+            start = prepared
+        }
         let chunk = Chunk(id: id, token: token, voice: voice, startClass: start, text: fields.text)
         active = chunk
         work.counters.record(.accepted)

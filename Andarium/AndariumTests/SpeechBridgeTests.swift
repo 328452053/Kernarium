@@ -80,9 +80,15 @@ final class SpeechBridgeTests {
 
         let oldPeer = try await connect(guest)
         let oldGeneration = try await pair(oldPeer)
-        try oldPeer.speak(oldGeneration, request: 1)
+        try oldPeer.speak(oldGeneration, request: 1, text: "One two.")
         #expect(try await oldPeer.read().body == .accepted(.cold))
         try #require(synths.count == 1 && synths[0].writes.count == 1)
+        synths[0].word(write: 0, start: 0, offset: 0)
+        synths[0].word(write: 0, start: 4, offset: 44)
+        try synths[0].emit(write: 0, frames: 64)
+        #expect(try await oldPeer.read().body == .range(start: 0, end: 3, sample: 0))
+        #expect(try await oldPeer.read().body == .range(start: 4, end: 7, sample: 22))
+        guard case .pcm = try await oldPeer.read().body else { Issue.record("missing old chunk PCM"); return }
         bridge.setAskable(false)
         #expect(synths[0].stops == 1)
 

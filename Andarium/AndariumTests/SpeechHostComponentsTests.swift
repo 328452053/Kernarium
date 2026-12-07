@@ -158,15 +158,7 @@ struct SpeechHostComponentsTests {
     }
 
     @Test func warmClassFollowsRendererFailureAndEviction() async throws {
-        var seen = Set<String>()
-        var voices: [SpeechVoice] = []
-        for voice in SpeechRenderer.availableVoices() where voice.eligible {
-            guard seen.insert(voice.identifier).inserted,
-                  AVSpeechSynthesisVoice(identifier: voice.identifier) != nil else { continue }
-            voices.append(voice)
-            if voices.count == 5 { break }
-        }
-        try #require(voices.count == 5)
+        let voices = try installedVoices(count: 5)
         var made: [ControlledSpeechSynthesizer] = []
         let renderer = SpeechRenderer(makeSynthesizer: {
             let synth = ControlledSpeechSynthesizer()
@@ -192,7 +184,7 @@ struct SpeechHostComponentsTests {
         render(2)
         try made[0].emit(write: 1, frames: 0)
         try await until { failed }
-        #expect(renderer.prepare(voice: voices[0], token: 3, prewarm: false) == .afterStop)
+        #expect(renderer.prepare(voice: voices[0], token: 3, prewarm: false) == .coldAfterStop)
         renderer.stop(token: 3)
         renderer.replaceAfterStopTimeout(token: 2)
         #expect(renderer.prepare(voice: voices[0], token: 4, prewarm: false) == .coldAfterStop)
@@ -211,6 +203,68 @@ struct SpeechHostComponentsTests {
         #expect(renderer.prepare(voice: voices[0], token: 9, prewarm: false) == .coldAfterStop)
     }
 
+    @Test func completedVoiceWarmthBelongsToTheSelectedSynthesizer() async throws {
+        let voices = try installedVoices(count: 2)
+        let a = voices[0]
+        let b = voices[1]
+        var synths: [ControlledSpeechSynthesizer] = []
+        let renderer = SpeechRenderer(makeSynthesizer: {
+            let synth = ControlledSpeechSynthesizer()
+            synths.append(synth)
+            return synth
+        })
+        defer { renderer.release() }
+
+        var finished = 0
+        func render(_ token: UInt64) {
+            renderer.render("Test.", rate: SpeechRate(rate: 100, pitch: 100), token: token, room: nil,
+                            submitted: {}) { _, event in
+                if case .finished = event { finished += 1 }
+            }
+        }
+        func complete(slot: Int, write: Int, count: Int) async throws {
+            try #require(synths.indices.contains(slot) && synths[slot].writes.indices.contains(write))
+            try synths[slot].emit(write: write, frames: 64)
+            try synths[slot].emit(write: write, frames: 0)
+            try await until { finished == count }
+        }
+
+        #expect(renderer.prepare(voice: a, token: 1, prewarm: false) == .cold)
+        render(1)
+        try await complete(slot: 0, write: 0, count: 1)
+        #expect(renderer.prepare(voice: a, token: 2, prewarm: false) == .warm)
+        render(2)
+        renderer.stop(token: 2)
+
+        #expect(renderer.prepare(voice: b, token: 3, prewarm: false) == .coldAfterStop)
+        render(3)
+        try await complete(slot: 1, write: 0, count: 2)
+        // A first completed on slot 0. Slot 1 has only completed B.
+        #expect(renderer.prepare(voice: a, token: 4, prewarm: false) == .cold)
+        render(4)
+        try await complete(slot: 1, write: 1, count: 3)
+        #expect(renderer.prepare(voice: b, token: 5, prewarm: false) == .warm)
+        render(5)
+        renderer.stop(token: 5)
+
+        #expect(renderer.prepare(voice: b, token: 6, prewarm: false) == .coldAfterStop)
+        renderer.stop(token: 6)
+        #expect(renderer.prepare(voice: a, token: 7, prewarm: false) == .afterStop)
+    }
+
+    private func installedVoices(count: Int) throws -> [SpeechVoice] {
+        var seen = Set<String>()
+        var voices: [SpeechVoice] = []
+        for voice in SpeechRenderer.availableVoices() where voice.eligible {
+            guard seen.insert(voice.identifier).inserted,
+                  AVSpeechSynthesisVoice(identifier: voice.identifier) != nil else { continue }
+            voices.append(voice)
+            if voices.count == count { break }
+        }
+        try #require(voices.count == count)
+        return voices
+    }
+
     @Test func rendererInventoryIncludesSystemVoiceTagsAndTraits() {
         let system = AVSpeechSynthesisVoice.speechVoices()
         let inventory = SpeechRenderer.availableVoices()
@@ -224,30 +278,140 @@ struct SpeechHostComponentsTests {
         }
     }
 
-    @Test(arguments: [false, true])
-    func markerSamplesFollowTheAssociatedBuffer(utteranceRelative: Bool) async throws {
+    struct MarkerCase: CustomStringConvertible, Sendable {
+        enum Step: Sendable {
+            case buffer(AVAudioFrameCount)
+            case word(start: Int, frameOffset: Int)
+        }
+        let description: String
+        let steps: [Step]
+        let expected: [Int: UInt32]
+        var loss = false
+
+        static let all: [Self] = [
+            .init(description: "buffer-relative before its buffer",
+                  steps: [.word(start: 0, frameOffset: 12), .buffer(64),
+                          .word(start: 4, frameOffset: 40), .buffer(64)],
+                  expected: [0: 12]),
+            .init(description: "buffer-relative after its buffer",
+                  steps: [.buffer(64), .word(start: 0, frameOffset: 40), .buffer(16)],
+                  expected: [0: 40]),
+            .init(description: "buffer-relative after last buffer",
+                  steps: [.buffer(64), .word(start: 0, frameOffset: 18)],
+                  expected: [0: 18]),
+            .init(description: "buffer-relative short utterance, smaller first buffer",
+                  steps: [.buffer(8), .word(start: 0, frameOffset: 10), .buffer(16)],
+                  expected: [:]),
+            .init(description: "buffer-relative with connection loss",
+                  steps: [.word(start: 0, frameOffset: 0), .word(start: 4, frameOffset: 22), .buffer(64)],
+                  expected: [0: 0, 4: 22], loss: true),
+            .init(description: "cumulative before its buffer",
+                  steps: [.word(start: 0, frameOffset: 4), .buffer(64), .buffer(64),
+                          .word(start: 4, frameOffset: 144), .buffer(64)],
+                  expected: [0: 4, 4: 144]),
+            .init(description: "cumulative after its buffer, including a late earlier word",
+                  steps: [.buffer(64), .buffer(64), .word(start: 0, frameOffset: 20),
+                          .word(start: 4, frameOffset: 90), .buffer(32), .word(start: 8, frameOffset: 145)],
+                  expected: [0: 20, 4: 90, 8: 145]),
+            .init(description: "cumulative after last buffer",
+                  steps: [.buffer(64), .buffer(64), .word(start: 0, frameOffset: 90)],
+                  expected: [0: 90]),
+            .init(description: "cumulative short utterance, smaller first buffer",
+                  steps: [.buffer(8), .word(start: 0, frameOffset: 12), .buffer(16)],
+                  expected: [:]),
+            .init(description: "cumulative with connection loss",
+                  steps: [.word(start: 0, frameOffset: 0), .word(start: 4, frameOffset: 22), .buffer(64),
+                          .buffer(64), .word(start: 8, frameOffset: 90), .buffer(16),
+                          .word(start: 12, frameOffset: 10)],
+                  expected: [0: 0, 4: 22, 8: 90], loss: true),
+            .init(description: "one late large offset leaves ambiguous words dropped",
+                  steps: [.buffer(64), .buffer(64), .word(start: 0, frameOffset: 20),
+                          .word(start: 4, frameOffset: 90)],
+                  expected: [4: 90]),
+            .init(description: "two words with the same late offset do not establish a convention",
+                  steps: [.buffer(64), .buffer(64), .word(start: 0, frameOffset: 20),
+                          .word(start: 4, frameOffset: 90), .word(start: 8, frameOffset: 90)],
+                  expected: [4: 90, 8: 90]),
+            .init(description: "an offset at a buffer boundary can still be relative",
+                  steps: [.buffer(16), .buffer(64), .word(start: 0, frameOffset: 64), .buffer(8)],
+                  expected: [:]),
+        ]
+    }
+
+    @Test(arguments: MarkerCase.all)
+    func markerPositionsUseOnlyKnownSamples(_ row: MarkerCase) async throws {
         let voice = try #require(SpeechRenderer.availableVoices().first { $0.eligible && $0.tag == "en-US" })
         let synth = ControlledSpeechSynthesizer()
         let renderer = SpeechRenderer(makeSynthesizer: { synth })
-        let rate = SpeechRate(rate: 100, pitch: 100)
-        var observed: [UInt32] = []
+        var observed: [Int: UInt32] = [:]
         var finished = false
+        var emittedFrames = 0
         defer { renderer.release() }
         try #require(renderer.prepare(voice: voice, token: 1, prewarm: false) == .cold)
-        renderer.render("One two three", rate: rate, token: 1, room: nil, submitted: {}) { _, event in
-            if case .word(_, _, let sample) = event { observed.append(sample) }
+        renderer.render("One two six end.", rate: SpeechRate(rate: 100, pitch: 100), token: 1, room: nil,
+                        submitted: {}) { _, event in
+            if case let .word(start, _, sample) = event { observed[Int(start)] = sample }
+            if case let .pcm(bytes, _, _) = event { emittedFrames += bytes.count / 2 }
             if case .finished = event { finished = true }
         }
-        try synth.emit(write: 0, frames: 64)
-        synth.word(write: 0, start: 0, offset: utteranceRelative ? 0 : 8)
-        try synth.emit(write: 0, frames: 64)
-        synth.word(write: 0, start: 4, offset: utteranceRelative ? 300 : 16)
-        try synth.emit(write: 0, frames: 64)
-        synth.word(write: 0, start: 8, offset: utteranceRelative ? 400 : 18)
-        try synth.emit(write: 0, frames: 64)
-        try synth.emit(write: 0, frames: 0)
+        var frames = 0
+        for step in row.steps {
+            switch step {
+            case .buffer(let count):
+                frames += Int(count)
+                try synth.emit(write: 0, frames: count)
+            case let .word(start, offset):
+                synth.word(write: 0, start: start, offset: 2 * offset)
+            }
+        }
+        if row.loss {
+            try await until { emittedFrames == frames }
+            #expect(observed == row.expected)
+            renderer.stop(token: 1)
+            #expect(!finished)
+        } else {
+            try synth.emit(write: 0, frames: 0)
+            try await until { finished }
+            #expect(observed == row.expected)
+        }
+    }
+
+    @Test func replaysRecordedSimulatorMarkerCallbacks() async throws {
+        let voice = try #require(SpeechRenderer.availableVoices().first { $0.eligible && $0.tag == "en-US" })
+        let synth = ControlledSpeechSynthesizer()
+        let renderer = SpeechRenderer(makeSynthesizer: { synth })
+        defer { renderer.release() }
+        var observed: [Int: UInt32] = [:]
+        var finished = false
+        try #require(renderer.prepare(voice: voice, token: 1, prewarm: false) == .cold)
+        renderer.render("One two three. Four five six.", rate: SpeechRate(rate: 100, pitch: 100),
+                        token: 1, room: nil, submitted: {}) { _, event in
+            if case let .word(start, _, sample) = event { observed[Int(start)] = sample }
+            if case .finished = event { finished = true }
+        }
+
+        // Trace records the source rate and width, then 0/frame-count or
+        // 1/text-start/text-length/byte-offset; zero frames mark completion.
+        let fixture = try fixture(named: "speech-simulator-marker-order.txt").split(separator: "\n")
+        let header = try #require(fixture.first).split(separator: " ").compactMap { Int($0) }
+        try #require(header == [22050, 4])
+        for line in fixture.dropFirst() {
+            let fields = line.split(separator: " ")
+            let values = fields.compactMap { Int($0) }
+            try #require(values.count == fields.count)
+            switch values.first {
+            case 0:
+                try #require(values.count == 2)
+                try synth.emit(write: 0, frames: try #require(AVAudioFrameCount(exactly: values[1])), float: true)
+            case 1:
+                try #require(values.count == 4)
+                synth.word(write: 0, start: values[1], length: values[2], offset: values[3])
+            default:
+                Issue.record("Unrecognized marker trace event")
+            }
+        }
         try await until { finished }
-        #expect(observed == (utteranceRelative ? [0, 150, 200] : [68, 136, 201]))
+        #expect(observed == [0: 0, 4: 6380, 8: 11220, 15: 25080, 20: 31460, 25: 38940])
     }
 
     @Test func silentCheckRunsOnlyAtIdleForegroundHome() async throws {
@@ -329,10 +493,12 @@ struct SpeechHostComponentsTests {
         try #require(condition())
     }
 
-    private func goldenFixture() throws -> String {
+    private func goldenFixture() throws -> String { try fixture(named: "speech-golden-frames.txt") }
+
+    private func fixture(named name: String) throws -> String {
         var url = URL(fileURLWithPath: #filePath)
         for _ in 0..<3 { url.deleteLastPathComponent() }
-        url.append(path: "tests/unit/andarium/fixtures/speech-golden-frames.txt")
+        url.append(path: "tests/unit/andarium/fixtures/\(name)")
         return try String(contentsOf: url, encoding: .utf8)
     }
 
@@ -382,18 +548,23 @@ final class ControlledSpeechSynthesizer: SpeechSynthesizing {
 
     func stop() { stops += 1 }
 
-    func word(write: Int, start: Int, offset: Int) {
-        markerCallbacks[write]([AVSpeechSynthesisMarker(wordRange: NSRange(location: start, length: 3),
+    func word(write: Int, start: Int, length: Int = 3, offset: Int) {
+        markerCallbacks[write]([AVSpeechSynthesisMarker(wordRange: NSRange(location: start, length: length),
                                                         atByteSampleOffset: offset)])
     }
 
-    func emit(write: Int, frames: AVAudioFrameCount) throws {
-        let format = try #require(AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 22050,
-                                                  channels: 1, interleaved: false))
+    func emit(write: Int, frames: AVAudioFrameCount, float: Bool = false) throws {
+        let format = try #require(AVAudioFormat(commonFormat: float ? .pcmFormatFloat32 : .pcmFormatInt16,
+                                               sampleRate: 22050, channels: 1, interleaved: false))
         let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: max(frames, 1)))
         buffer.frameLength = frames
-        let samples = try #require(buffer.int16ChannelData)
-        for frame in 0..<Int(frames) { samples[0][frame] = 1234 }
+        if float {
+            let samples = try #require(buffer.floatChannelData)
+            samples[0].update(repeating: 0.1, count: Int(frames))
+        } else {
+            let samples = try #require(buffer.int16ChannelData)
+            samples[0].update(repeating: 1234, count: Int(frames))
+        }
         writes[write](buffer)
     }
 }

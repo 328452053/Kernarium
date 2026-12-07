@@ -16,6 +16,8 @@ public final class FakeSpeechRenderer: SpeechRendering {
     public var deferSubmission = false
     public var onRender: (@MainActor (String, SpeechVoice, UInt64) -> Void)?
     public var warmVoiceIDs: Set<String> = []
+    public var unavailableVoiceIDs: Set<String> = []
+    public private(set) var preparedVoiceIDs: [String] = []
     private var prepared: (voice: SpeechVoice, token: UInt64, prewarm: Bool)?
     private var active: (voice: SpeechVoice, token: UInt64, prewarm: Bool, produced: Bool)?
     private var afterStop = false
@@ -25,7 +27,8 @@ public final class FakeSpeechRenderer: SpeechRendering {
     public init() {}
 
     public func prepare(voice: SpeechVoice, token: UInt64, prewarm: Bool) -> SpeechProtocol.StartClass? {
-        guard prepared == nil, active == nil else { return nil }
+        preparedVoiceIDs.append(voice.identifier)
+        guard prepared == nil, active == nil, !unavailableVoiceIDs.contains(voice.identifier) else { return nil }
         prepared = (voice, token, prewarm)
         let warm = warmVoiceIDs.contains(voice.identifier)
         return afterStop ? (warm ? .afterStop : .coldAfterStop) : (warm ? .warm : .cold)

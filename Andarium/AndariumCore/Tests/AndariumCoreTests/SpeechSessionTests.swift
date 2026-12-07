@@ -349,6 +349,33 @@ struct SpeechSessionTests {
         #expect(rig.voiceListReads == 2)
     }
 
+    @Test(arguments: [true, false], [true, false])
+    func refreshesVanishedVoiceAndRetriesExactlyOnce(fallbackAvailable: Bool, stillListed: Bool) throws {
+        let rig = Environment()
+        let enhanced = FakeSpeechVoices.enhanced
+        let standard = FakeSpeechVoices.english
+        rig.voiceList = [enhanced, standard]
+        let session = try paired(rig)
+        if !stillListed { rig.voiceList = [standard] }
+        rig.fake.unavailableVoiceIDs = fallbackAvailable ? [enhanced.identifier] : [enhanced.identifier, standard.identifier]
+
+        try speak(1, session)
+        #expect(rig.voiceListReads == 2)
+        #expect(rig.fake.preparedVoiceIDs == [enhanced.identifier, standard.identifier])
+        if fallbackAvailable {
+            #expect(rig.sent.last?.body == .accepted(.cold))
+            #expect(rig.fake.selected == [standard])
+            rig.fake.emit(.finished)
+            try speak(2, session)
+            #expect(rig.voiceListReads == 2)
+            #expect(rig.fake.preparedVoiceIDs == [enhanced.identifier, standard.identifier, standard.identifier])
+            #expect(rig.fake.selected == [standard, standard])
+        } else {
+            #expect(rig.sent.last?.body == .refused(.noVoice))
+            #expect(rig.fake.tokens.isEmpty)
+        }
+    }
+
     @Test func currentMajorClosesIfAFrameArrivesDuringHelloWait() throws {
         let work = SpeechHostResources()
         for _ in 0..<5 { _ = work.limits.sessionWait(at: 0) }

@@ -36,7 +36,7 @@ final class SpeechRenderer: SpeechRendering {
 
     private struct RetainedVoice {
         let voice: AVSpeechSynthesisVoice
-        var warmedBy: ObjectIdentifier?
+        var warmedBy: Set<ObjectIdentifier> = []
     }
 
     private struct PreparedRender {
@@ -104,9 +104,12 @@ final class SpeechRenderer: SpeechRendering {
               resolved.voiceTraits.intersection([.isPersonalVoice, .isNoveltyVoice]).isEmpty
         else { return nil }
         let retained = voices.first { $0.voice.identifier == voice.identifier }
-        let warm = retained?.warmedBy != nil
+        let renderSlot = !prewarm && afterStop && alternate ? 1 - slot : slot
+        let warm = synthesizers[renderSlot].map { synth in
+            retained?.warmedBy.contains(ObjectIdentifier(synth)) == true
+        } ?? false
         prepared = PreparedRender(token: token, voice: retained?.voice ?? resolved,
-                                  slot: !prewarm && afterStop && alternate ? 1 - slot : slot, prewarm: prewarm)
+                                  slot: renderSlot, prewarm: prewarm)
         if afterStop { return warm ? .afterStop : .coldAfterStop }
         return warm ? .warm : .cold
     }
@@ -142,7 +145,7 @@ final class SpeechRenderer: SpeechRendering {
                 self.current = nil
                 if current.produced, self.synthesizers.contains(where: { $0 === current.synthesizer }),
                    let index = self.voices.firstIndex(where: { $0.voice.identifier == current.voice }) {
-                    self.voices[index].warmedBy = ObjectIdentifier(current.synthesizer)
+                    self.voices[index].warmedBy.insert(ObjectIdentifier(current.synthesizer))
                 }
             case .failed, .truncated:
                 if current.isPrewarm { self.cancelPrewarm(token: token) }
@@ -201,7 +204,7 @@ final class SpeechRenderer: SpeechRendering {
         guard let slot = synthesizers.firstIndex(where: { $0 === synthesizer }) else { return false }
         synthesizers[slot] = nil
         let identity = ObjectIdentifier(synthesizer)
-        for index in voices.indices where voices[index].warmedBy == identity { voices[index].warmedBy = nil }
+        for index in voices.indices { voices[index].warmedBy.remove(identity) }
         return true
     }
 
@@ -225,12 +228,13 @@ private nonisolated final class Callbacks: Sendable {
 
     private struct LocatedWord {
         let word: Word
-        let base: Int
+        let frame: Int
+    }
+
+    private struct SourceFormat {
         let bytesPerFrame: Int
         let sampleRate: Double
     }
-
-    private enum MarkerBasis { case buffer, utterance }
 
     private struct State {
         var pending: [SpeechRenderEvent] = []
@@ -245,7 +249,11 @@ private nonisolated final class Callbacks: Sendable {
         var firstBufferTime: TimeInterval?
         var waitingMarkers: [Word] = []
         var unresolvedMarkers: [LocatedWord] = []
-        var markerBasis: MarkerBasis?
+        var waitingForSamples: [LocatedWord] = []
+        var cumulativeWitnesses: [LocatedWord] = []
+        var sourceFormat: SourceFormat?
+        var largestBufferFrames = 0
+        var largestShiftedBufferFrames: Int?
     }
 
     private static let maxBytes = 2 * 1024 * 1024
@@ -276,6 +284,8 @@ private nonisolated final class Callbacks: Sendable {
             $0.pending.removeAll()
             $0.waitingMarkers.removeAll()
             $0.unresolvedMarkers.removeAll()
+            $0.waitingForSamples.removeAll()
+            $0.cumulativeWitnesses.removeAll()
             $0.pendingBytes = 0
         }
         _ = processing.withLockIfAvailable { $0 = nil }
@@ -350,61 +360,93 @@ private nonisolated final class Callbacks: Sendable {
                 let start = marker.textRange.location
                 let (end, overflow) = start.addingReportingOverflow(marker.textRange.length)
                 guard !overflow, start >= 0, end > start, end <= textUnits, marker.byteSampleOffset >= 0 else { continue }
+                // A delayed position for this text start must not supersede a newer one.
+                state.waitingMarkers.removeAll { $0.start == start }
+                state.waitingForSamples.removeAll { $0.word.start == start }
+                state.unresolvedMarkers.removeAll { $0.word.start == start }
+                state.cumulativeWitnesses.removeAll { $0.word.start == start }
                 state.waitingMarkers.append(Word(start: start, end: end, offset: marker.byteSampleOffset))
             }
         }
     }
 
     private func locateMarkers(in pcm: AVAudioPCMBuffer, state: inout State) {
-        // Associate each queued batch at buffer entry. Conversion and
-        // delivery do not change the source buffer's starting frame.
         let base = state.sourceFrames
         let frames = Int(pcm.frameLength)
-        state.sourceFrames += frames
         let width = Int(pcm.format.streamDescription.pointee.mBytesPerFrame)
-        let (bytes, overflow) = frames.multipliedReportingOverflow(by: width)
-        guard width > 0, !overflow else { state.waitingMarkers.removeAll(); return }
-        for marker in state.waitingMarkers {
-            let location = LocatedWord(word: marker, base: base, bytesPerFrame: width,
-                                       sampleRate: pcm.format.sampleRate)
-            if let basis = state.markerBasis {
-                if basis == .utterance || marker.offset <= bytes { addMarker(location, basis: basis, to: &state) }
-                continue
+        let rate = pcm.format.sampleRate
+        guard width > 0, rate > 0 else { return }
+        if let format = state.sourceFormat {
+            guard format.bytesPerFrame == width, format.sampleRate == rate else { return }
+        } else {
+            state.sourceFormat = SourceFormat(bytesPerFrame: width, sampleRate: rate)
+        }
+        state.largestBufferFrames = max(state.largestBufferFrames, frames)
+        if base > 0 { state.largestShiftedBufferFrames = max(state.largestShiftedBufferFrames ?? 0, frames) }
+        state.sourceFrames = base + frames
+        resolveWaitingMarkers(state: &state)
+        emitReadyMarkers(state: &state)
+    }
+
+    private func resolveWaitingMarkers(state: inout State) {
+        guard let format = state.sourceFormat else { return }
+        for word in state.waitingMarkers {
+            let marker = LocatedWord(word: word, frame: word.offset / format.bytesPerFrame)
+            // Without a buffer ID a word can refer to any earlier buffer, or to
+            // the next delivery. Any fitting buffer above frame zero can shift it.
+            if let largest = state.largestShiftedBufferFrames, marker.frame <= largest {
+                state.unresolvedMarkers.append(marker)
+            } else {
+                state.waitingForSamples.append(marker)
             }
-            // The SDK describes offsets into the buffer. The Simulator provider gave
-            // byte offsets into the entire utterance, even several callbacks
-            // ahead of where the samples arrive. Hold ambiguous initial words
-            // until a subsequent offset distinguishes the two conventions.
-            let firstStart = state.unresolvedMarkers.first?.word.start
-            state.unresolvedMarkers.append(location)
-            if marker.offset > bytes {
-                resolveMarkers(as: .utterance, state: &state)
-            } else if let firstStart, marker.start != firstStart, marker.offset / width < base {
-                resolveMarkers(as: .buffer, state: &state)
+            if !state.cumulativeWitnesses.contains(where: { $0.frame == marker.frame }) {
+                state.cumulativeWitnesses.append(marker)
+                state.cumulativeWitnesses.sort { $0.frame > $1.frame }
+                if state.cumulativeWitnesses.count > 2 { state.cumulativeWitnesses.removeLast() }
             }
         }
         state.waitingMarkers.removeAll(keepingCapacity: true)
     }
 
-    private func resolveMarkers(as basis: MarkerBasis, state: inout State) {
-        state.markerBasis = basis
-        for marker in state.unresolvedMarkers { addMarker(marker, basis: basis, to: &state) }
-        state.unresolvedMarkers.removeAll()
+    private func emitReadyMarkers(state: inout State) {
+        let ready = state.waitingForSamples.filter { $0.frame < state.sourceFrames }
+        state.waitingForSamples.removeAll { $0.frame < state.sourceFrames }
+        for marker in ready {
+            if let largest = state.largestShiftedBufferFrames, marker.frame <= largest {
+                state.unresolvedMarkers.append(marker)
+            } else {
+                addMarker(marker, to: &state)
+            }
+        }
     }
 
-    private func addMarker(_ marker: LocatedWord, basis: MarkerBasis, to state: inout State) {
-        guard let sample = rate.markerSample(
-            byteOffset: marker.word.offset, bufferBase: basis == .buffer ? marker.base : 0,
-            bytesPerFrame: marker.bytesPerFrame, sampleRate: marker.sampleRate)
+    private func addMarker(_ marker: LocatedWord, to state: inout State) {
+        guard let format = state.sourceFormat, let sample = rate.markerSample(
+            byteOffset: marker.word.offset, bufferBase: 0,
+            bytesPerFrame: format.bytesPerFrame, sampleRate: format.sampleRate)
         else { return }
         state.pending.append(.word(start: UInt32(marker.word.start), end: UInt32(marker.word.end), sample: sample))
     }
 
     private func finish(_ event: SpeechRenderEvent, state: inout State) {
-        if !state.unresolvedMarkers.isEmpty { resolveMarkers(as: .buffer, state: &state) }
+        if case .finished = event {
+            resolveWaitingMarkers(state: &state)
+            emitReadyMarkers(state: &state)
+        }
+        // The Simulator probe measured whole-utterance offsets. Two distinct
+        // in-utterance offsets that fit no completed buffer establish that convention.
+        if case .finished = event, state.cumulativeWitnesses.count == 2,
+           state.cumulativeWitnesses.allSatisfy({ $0.frame > state.largestBufferFrames && $0.frame < state.sourceFrames }) {
+            for marker in state.unresolvedMarkers where marker.frame < state.sourceFrames {
+                addMarker(marker, to: &state)
+            }
+        }
         state.pending.append(event)
         state.ended = true
         state.waitingMarkers.removeAll()
+        state.waitingForSamples.removeAll()
+        state.unresolvedMarkers.removeAll()
+        state.cumulativeWitnesses.removeAll()
     }
 
     private func needsDrain(_ state: inout State) -> Bool {
