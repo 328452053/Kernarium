@@ -50,9 +50,9 @@ struct VirtualMachineRow: View {
             }
         }
         .padding(.horizontal, 16)
-        // The row's bounds, which tests measure the lines against: without a
-        // frame of its own the element below is only as large as what it holds.
         .frame(minHeight: 54)
+        // The panel the row sits in on the first-launch screen, which a test
+        // measures the lines against.
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("home-virtual-machines-card")
         .id("virtual-machines")

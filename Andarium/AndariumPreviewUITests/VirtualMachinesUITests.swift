@@ -232,31 +232,34 @@ final class VirtualMachinesUITests: XCTestCase {
         XCTAssertLessThan(row(app).frame.maxY, start.frame.minY, "the row runs under Start")
     }
 
-    /// On Home the row is the Virtual machine section's: it follows Snapshots with no panel or heading
-    /// of its own, its button is as wide as the section's others and its notes are beneath. With two
-    /// names of the greatest length and a choice pending (the gate runs this on the iPhone SE, 3rd
-    /// generation) every line stays in the row, which stays above Start.
+    /// On Home the row is the Virtual machine section's: it follows Snapshots with no heading of its own,
+    /// its button is as wide as the section's others and its notes are beneath. With two names of the
+    /// greatest length and a choice pending (the gate runs this on the iPhone SE, 3rd generation) every
+    /// line stays between Snapshots above and the notes below, and above Start. (On Home the row's
+    /// element is only as large as what it holds, so the lines are measured against those neighbours.)
     @MainActor
     func testOnHomeTheRowFollowsSnapshotsInTheVirtualMachineSection() {
         let app = launch(
             inUse: Self.longName, next: Self.otherLongName, machines: "\(Self.longName),\(Self.otherLongName),Work")
         let snapshots = app.buttons["home-snapshots-manage"]
         let button = app.buttons["home-virtual-machines"]
-        let card = element(app, "home-virtual-machines-card")
         XCTAssertTrue(snapshots.waitForExistence(timeout: 10))
         XCTAssertFalse(app.staticTexts["Virtual machines"].exists, "the row has a heading of its own")
-        XCTAssertGreaterThan(card.frame.minY, snapshots.frame.maxY, "the row \(card.frame) is not below Snapshots")
-        XCTAssertLessThan(card.frame.minY - snapshots.frame.maxY, 30, "something is between Snapshots and the row")
         XCTAssertEqual(button.frame.width, snapshots.frame.width, accuracy: 0.5, "the button is not the section's width")
         XCTAssertEqual(button.frame.maxX, snapshots.frame.maxX, accuracy: 0.5, "the button is not on the section's edge")
+        let note = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Close and reopen Andarium to start'"))
+            .firstMatch
+        XCTAssertTrue(note.exists, "no note beneath the section")
+        let start = app.buttons["home-start"]
         for id in ["home-virtual-machine-name", "home-virtual-machine-state", "home-virtual-machine-next", "home-virtual-machines"] {
             let line = element(app, id).frame
             XCTAssertGreaterThan(line.height, 8, "\(id) has no height")
-            XCTAssertTrue(card.frame.insetBy(dx: -1, dy: -1).contains(line), "\(id) \(line) is outside the row \(card.frame)")
+            XCTAssertGreaterThan(line.minY, snapshots.frame.maxY, "\(id) \(line) is not below Snapshots")
+            XCTAssertLessThan(line.maxY, note.frame.minY, "\(id) \(line) runs into the notes at \(note.frame)")
+            XCTAssertLessThan(line.maxY, start.frame.minY, "\(id) \(line) runs under Start")
         }
-        let note = app.staticTexts["Each virtual machine has its own apps, accounts and files."]
-        XCTAssertGreaterThan(note.frame.minY, card.frame.maxY - 1, "the note is not beneath the row")
-        XCTAssertLessThan(card.frame.maxY, app.buttons["home-start"].frame.minY, "the row runs under Start")
+        let name = element(app, "home-virtual-machine-name").frame
+        XCTAssertLessThan(name.minY - snapshots.frame.maxY, 40, "something is between Snapshots and the row")
     }
 
     // MARK: The first-launch screen
