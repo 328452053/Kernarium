@@ -879,21 +879,20 @@ class StuckWatchProcessTests(ProcessTestCase):
         gone = json.loads(self.run_wrapped({"WATCH_START_LATE": 0}, "status").stdout)
         self.assertNotIn("starting", gone["watch"])
 
-    def test_the_fourth_stuck_loop_in_an_hour_ends_the_watch(self) -> None:
-        # Rule: after 3 starts again in an hour the watch exits instead, with
-        # its own status, and leaves the host alone.
+    def test_the_fourth_stuck_loop_in_an_hour_backs_off(self) -> None:
+        # The degraded watch keeps its lock and leaves the serving host alone.
         now = time.time()
         seeded = ",".join(str(now - age) for age in (300, 200, 100))
         child, nonce, _ = self.serving_watch(
             {"WATCH_LOOP_STUCK": 3, "WATCH_DOG_POLL": 0.2},
             KERNARIUM_AUTOMATION_WATCH_REEXECS=seeded)
         self.block.write_text("")
-        self.assertEqual(child.wait(timeout=60), 9, self.text(child))
-        record = self.record()
-        self.assertEqual(record["state"], "error")
-        self.assertIn("did not help", record["detail"])
-        self.assertEqual(record["last_stuck"]["action"], "ended")
-        self.assertIsNone(self.watcher())
+        degraded = self.device.state_dir / self.device.udid / "watch-degraded.json"
+        self.device.wait(degraded.is_file, 30, "the watch backs off")
+        self.assertIsNone(child.poll(), self.text(child))
+        self.assertEqual(self.watcher(), child.pid)
+        _, status = self.status()
+        self.assertIn("degraded: 3 restarts in the last hour", status["watch"]["degraded"])
         self.assertEqual(len(self.device.invocations()), 1)
         self.assertTrue(self.device.serving(nonce))
 
@@ -910,7 +909,7 @@ class StuckWatchProcessTests(ProcessTestCase):
         time.sleep(3)
         self.assertIsNone(child.poll())
         child.send_signal(signal.SIGTERM)
-        self.assertEqual(child.wait(timeout=30), 0, self.text(child))
+        self.assertEqual(child.wait(timeout=30), 9, self.text(child))
         record = self.record()
         self.assertEqual(record["state"], "stopped")
         self.assertEqual(record["last_stuck"]["action"], "ended")

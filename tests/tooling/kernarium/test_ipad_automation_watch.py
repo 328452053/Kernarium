@@ -5525,6 +5525,23 @@ class WatchdogTests(unittest.TestCase):
         dog.join(2)
         self.assertFalse(dog.is_alive())
 
+    def test_a_running_watchdog_polls_again_after_false(self) -> None:
+        fired = []
+        stamp = automation.LoopStamp(automation.Clock())
+
+        def fire(kind, idle):
+            fired.append((kind, idle))
+            return False if len(fired) < 3 else None
+
+        dog = automation.Watchdog(stamp, self.stop, fire, poll=0.02, limit=0)
+        dog.start()
+        self.addCleanup(dog.close)
+        dog.join(5)
+        self.assertFalse(dog.is_alive())
+        self.assertEqual([kind for kind, _ in fired], ["stuck"] * 3)
+        for (_, earlier), (_, later) in zip(fired, fired[1:]):
+            self.assertGreaterEqual(later - earlier, 0.01)
+
 
 class RestarterTests(unittest.TestCase):
     """What the watchdog does once it fired: stacks, record, start again."""
@@ -5541,20 +5558,65 @@ class RestarterTests(unittest.TestCase):
         environment.start()
         self.addCleanup(environment.stop)
         os.environ.pop(automation.REEXEC_VARIABLE, None)
+        os.environ.pop(automation.REEXEC_BACKOFF_VARIABLE, None)
+        os.environ.pop(automation.REEXEC_RETRY_COUNT_VARIABLE, None)
+        self.real_log = automation.log
         for name, value in (
                 ("log", self.messages.append),
                 ("dump_stacks", lambda: self.messages.append("STACKS"))):
             patcher = mock.patch.object(automation, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
-        self.watch = automation.Watch(self.options, threading.Event())
-        self.restarter = automation.Restarter(
+        self.clock = ManualClock()
+        self.watch = automation.Watch(self.options, threading.Event(), clock=self.clock)
+        self.watch.invocation = "fixture-watch"
+        self.lock_path = self.watch.record.path.with_name("watch.lock")
+        automation.write_json(self.lock_path, {
+            "pid": os.getpid(), "invocation": self.watch.invocation})
+        self.exec_times: list[float] = []
+        self.restarter = self.new_restarter()
+
+    def new_restarter(self):
+        def execute(*what):
+            self.exec_times.append(self.clock.monotonic())
+            self.calls.append(("exec", *what))
+
+        return automation.Restarter(
             self.options, self.watch, before_exec=lambda: self.calls.append(("before",)),
-            execute=lambda *what: self.calls.append(("exec", *what)),
-            leave=lambda code: self.calls.append(("leave", code)))
+            execute=execute, leave=lambda code: self.calls.append(("leave", code)),
+            clock=self.clock, stop=self.watch.stop)
+
+    def seed_restarts(self, *ages):
+        os.environ[automation.REEXEC_VARIABLE] = ",".join(
+            str(self.clock.time() - age) for age in ages)
+
+    def poll_watchdog(self, *steps):
+        dog = automation.Watchdog(automation.LoopStamp(self.clock),
+                                  self.watch.stop, self.restarter)
+        polls = iter(steps)
+
+        def wait(_):
+            elapsed = next(polls, None)
+            if elapsed is None:
+                return True
+            self.clock.advance(elapsed)
+            return False
+
+        with mock.patch.object(dog.done, "wait", side_effect=wait):
+            dog.run()
 
     def record(self) -> dict:
         return automation.read_watch_record(self.options)
+
+    def status(self, pid=os.getpid()):
+        stdout = io.StringIO()
+        with (contextlib.redirect_stdout(stdout),
+              mock.patch.object(automation, "watcher_pid", return_value=pid),
+              mock.patch.object(automation, "starting_watches", return_value=[]),
+              mock.patch.object(automation.time, "monotonic", self.clock.monotonic),
+              mock.patch.object(automation, "host_state", return_value=None)):
+            self.assertEqual(automation.command_status(self.options), automation.EXIT_NO_HOST)
+        return json.loads(stdout.getvalue())["watch"]
 
     def test_a_stuck_loop_dumps_stacks_records_the_state_and_starts_again(self) -> None:
         self.restarter("stuck", 612)
@@ -5573,36 +5635,228 @@ class RestarterTests(unittest.TestCase):
         self.assertEqual(record["last_stuck"]["action"], "restarted")
         self.assertEqual(record["reexecs"], 1)
 
-    def test_three_starts_in_an_hour_are_allowed_and_the_next_ends_the_watch(self) -> None:
-        now = time.time()
-        os.environ[automation.REEXEC_VARIABLE] = ",".join(
-            str(now - age) for age in (50, 40))
+    def test_t4_after_three_restarts_the_watch_retries_once_an_hour(self) -> None:
+        self.seed_restarts(50, 40)
         self.restarter("stuck", 700)
         self.assertEqual(self.calls[-1][0], "exec")
-        times = self.calls[-1][3][automation.REEXEC_VARIABLE].split(",")
-        self.assertEqual(len(times), 3)
+        environment = self.calls[-1][3]
+        self.assertEqual(len(environment[automation.REEXEC_VARIABLE].split(",")), 3)
         self.calls.clear()
-        os.environ[automation.REEXEC_VARIABLE] = ",".join(
-            str(now - age) for age in (50, 40, 30))
-        self.restarter("stuck", 700)
-        self.assertEqual(self.calls, [("leave", automation.EXIT_WATCH_STUCK)])
-        record = self.record()
-        self.assertEqual(record["state"], automation.WATCH_ERROR)
-        self.assertIn("did not help", record["detail"])
-        self.assertEqual(record["last_stuck"]["action"], "ended")
+        os.environ.update(environment)
+        self.restarter = self.new_restarter()
+
+        limit = automation.WATCH_LOOP_STUCK
+        hour = 3600
+        began = self.clock.monotonic()
+        self.poll_watchdog(limit, hour - 1, 1)
+        self.assertEqual([call[0] for call in self.calls], ["before", "exec"])
+        self.assertEqual(self.exec_times[-1], began + limit + hour)
+
+        for _ in range(2):
+            previous = self.exec_times[-1]
+            os.environ.update(self.calls[-1][3])
+            self.calls.clear()
+            self.restarter = self.new_restarter()
+            self.poll_watchdog(limit, hour - limit - 1, 1)
+            self.assertEqual([call[0] for call in self.calls], ["before", "exec"])
+            self.assertEqual(self.exec_times[-1], previous + hour)
+
+        degraded = [message for message in self.messages if "degraded:" in message]
+        self.assertEqual(len(degraded), 6)
+        self.assertIn("degraded: 3 restarts in the last hour, last cause: "
+                      "the loop did not turn for 600 s", degraded[0])
+        for index, message in enumerate(degraded[1::2], 1):
+            self.assertIn(f"degraded: retry {index} after back-off", message)
+        self.assertIn("1 retry since back-off began", degraded[2])
+        self.assertIn("2 retries since back-off began", degraded[4])
+
+    def test_t6_degraded_reaches_stderr_even_while_the_record_write_is_held(self) -> None:
+        self.seed_restarts(50, 40, 30)
+        self.watch.record.update(state=automation.WATCHING, turn_at=self.clock.time())
+        entered, release, saved = threading.Event(), threading.Event(), threading.Event()
+        write_json = automation.write_json
+
+        def held_write(path, data):
+            entered.set()
+            if release.wait(5):
+                write_json(path, data)
+                saved.set()
+
+        job_log = io.StringIO()
+        with (contextlib.redirect_stderr(job_log),
+              mock.patch.object(automation, "log", self.real_log),
+              mock.patch.object(automation, "write_json", side_effect=held_write),
+              mock.patch.object(automation, "WATCH_DOG_WRITE_WAIT", 0.1)):
+            try:
+                self.assertIs(self.restarter("stuck", 700), False)
+                self.assertTrue(entered.wait(5))
+                self.assertFalse(saved.is_set())
+                self.assertNotIn("degraded", self.status())
+                self.assertIn("degraded: 3 restarts in the last hour, last cause: "
+                              "the loop did not turn for 700 s", job_log.getvalue())
+            finally:
+                release.set()
+                self.assertTrue(saved.wait(5))
+
+        self.assertIn("3 restarts in the last hour", self.status()["degraded"])
+        self.clock.advance(1)
+        self.watch.turn()
+        self.assertNotIn("degraded", self.status())
+
+    def test_a_late_diagnostic_cannot_roll_back_a_published_turn(self) -> None:
+        self.seed_restarts(50, 40, 30)
+        self.watch.record.update(state=automation.WATCHING, turn_at=self.clock.time())
+        self.clock.advance(automation.WATCH_LOOP_STUCK)
+        serialized, release, published = (threading.Event() for _ in range(3))
+        replace = os.replace
+
+        def delayed_replace(source, destination):
+            if threading.current_thread() is threading.main_thread():
+                return replace(source, destination)
+            serialized.set()
+            if release.wait(5):
+                replace(source, destination)
+                published.set()
+
+        with (mock.patch.object(os, "replace", side_effect=delayed_replace),
+              mock.patch.object(automation, "WATCH_DOG_WRITE_WAIT", 0.1)):
+            try:
+                self.assertIs(self.restarter("stuck", automation.WATCH_LOOP_STUCK), False)
+                self.assertTrue(serialized.wait(5))
+                self.clock.advance(1)
+                self.watch.turn()
+                self.watch.record.update(restarts=2, restart_times=[self.clock.time()])
+                current = self.record()
+                self.assertEqual(current["turn_mono"], self.clock.monotonic())
+            finally:
+                release.set()
+                self.assertTrue(published.wait(5))
+        self.assertEqual(self.record(), current)
+        self.assertNotIn("degraded", self.status())
+
+    def test_a_new_stall_inside_backoff_reports_once_and_keeps_the_deadline(self) -> None:
+        limit = automation.WATCH_LOOP_STUCK
+        self.watch.record.update(state=automation.WATCHING, turn_at=self.clock.time())
+        self.clock.advance(limit)
+        self.seed_restarts(50, 40, 30)
+        self.assertIs(self.restarter("stuck", limit), False)
+        deadline = self.clock.monotonic() + 3600
+
+        self.clock.advance(10)
+        self.watch.turn()
+        self.assertNotIn("degraded", self.status())
+        self.clock.advance(limit)
+        self.messages.clear()
+        self.assertIs(self.restarter("stuck", limit), False)
+        self.assertIn("waiting for the first retry", self.status().get("degraded", ""))
+        self.clock.advance(1)
+        self.assertIs(self.restarter("stuck", limit + 1), False)
+        self.assertEqual(self.messages.count("STACKS"), 1)
+        self.assertEqual(sum("degraded:" in message for message in self.messages), 1)
+
+        elapsed = deadline - self.clock.monotonic()
+        self.clock.advance(elapsed)
+        self.restarter("stuck", limit + 1 + elapsed)
+        self.assertEqual(self.exec_times, [deadline])
+        self.assertEqual(self.messages.count("STACKS"), 1)
+
+    def test_a_new_stall_after_backoff_uses_normal_restart_accounting(self) -> None:
+        limit = automation.WATCH_LOOP_STUCK
+        self.seed_restarts(50, 40, 30)
+        self.assertIs(self.restarter("stuck", limit), False)
+
+        self.clock.advance(3601)
+        self.watch.turn()
+        self.clock.advance(limit)
+        self.messages.clear()
+        self.restarter("stuck", limit)
+        self.assertEqual(self.exec_times, [self.clock.monotonic()])
+        self.assertNotIn(automation.REEXEC_BACKOFF_VARIABLE, self.calls[-1][3])
+        self.assertNotIn(automation.REEXEC_RETRY_COUNT_VARIABLE, self.calls[-1][3])
+        self.assertEqual(self.messages.count("STACKS"), 1)
+        self.assertFalse(any("degraded:" in message for message in self.messages))
+
+    def test_an_inherited_backoff_reports_a_stalled_start_before_retrying(self) -> None:
+        limit = automation.WATCH_LOOP_STUCK
+        self.clock.advance(limit)
+        self.seed_restarts(50, 40, 30)
+        self.assertIs(self.restarter("stuck", limit), False)
+        self.clock.advance(3600)
+        self.restarter("stuck", limit + 3600)
+        previous = self.exec_times[-1]
+        os.environ.update(self.calls[-1][3])
+
+        self.restarter = self.new_restarter()
+        self.restarter.watch = None
+        self.messages.clear()
+        before = self.record()
+        self.poll_watchdog(limit, 1, 3599 - limit)
+        self.assertEqual(self.exec_times[-1], previous + 3600)
+        self.assertEqual(self.record(), before)
+        self.assertEqual(self.messages.count("STACKS"), 1)
+        self.assertTrue(any("1 retry since back-off began, last cause: the start "
+                            "of the watch did not finish" in message
+                            for message in self.messages))
+        self.assertNotIn("degraded", self.status(pid=None))
+
+    def test_old_degradation_is_hidden_from_a_new_lock_holder(self) -> None:
+        self.seed_restarts(50, 40, 30)
+        self.assertIs(self.restarter("stuck", 700), False)
+        self.assertIn("degraded", self.status())
+        self.assertNotIn("degraded", self.status(pid=0))
+        # Check the interval after lock acquisition and before the new turn,
+        # including a reboot whose uptime now overlaps the old report.
+        automation.write_json(self.lock_path, {
+            "pid": os.getpid(), "invocation": "new-fixture-watch"})
+        self.assertNotIn("degraded", self.status())
+
+    def test_backoff_deadline_must_be_finite_and_in_the_next_hour(self) -> None:
+        now = self.clock.monotonic()
+        for raw in ("bogus", "nan", "inf", "-inf", str(now), str(now - 1),
+                    str(now + 3601)):
+            with self.subTest(raw=raw):
+                os.environ[automation.REEXEC_BACKOFF_VARIABLE] = raw
+                self.assertEqual(self.new_restarter().retry_at, 0)
+        os.environ[automation.REEXEC_BACKOFF_VARIABLE] = str(now + 3600)
+        self.assertEqual(self.new_restarter().retry_at, now + 3600)
+
+    def test_a_stalled_log_is_reopened_for_a_new_stall_or_retry(self) -> None:
+        for next_stall in (True, False):
+            with self.subTest(next_stall=next_stall):
+                self.messages.clear()
+                self.seed_restarts(50, 40, 30)
+                restarter = self.new_restarter()
+                # The degraded notice times out. The sidecar remains writable.
+                with mock.patch.object(restarter, "bounded",
+                                       side_effect=[False, True, True]) as work:
+                    self.assertIs(restarter("stuck", 600), False)
+                    self.assertEqual(work.call_count, 2)
+                self.assertTrue(restarter.silent)
+                if next_stall:
+                    self.clock.advance(610)
+                    self.assertIs(restarter("stuck", 600), False)
+                    self.assertIn("STACKS", self.messages)
+                else:
+                    self.clock.advance(3600)
+                    restarter("stuck", 4200)
+                    self.assertTrue(any("degraded: retry 1" in message
+                                        for message in self.messages))
+                self.assertFalse(restarter.silent)
 
     def test_starts_older_than_the_window_do_not_count(self) -> None:
-        now = time.time()
-        os.environ[automation.REEXEC_VARIABLE] = ",".join(
-            str(now - automation.WATCH_REEXEC_WINDOW - age) for age in (10, 20, 30, 40))
+        self.seed_restarts(*(automation.WATCH_REEXEC_WINDOW + age
+                             for age in (10, 20, 30, 40)))
         self.restarter("stuck", 700)
         self.assertEqual(self.calls[-1][0], "exec")
         self.assertEqual(
             len(self.calls[-1][3][automation.REEXEC_VARIABLE].split(",")), 1)
 
     def test_a_watch_told_to_end_ends_and_is_not_started_again(self) -> None:
-        self.restarter("stop", 75)
-        self.assertEqual(self.calls, [("leave", 0)])
+        self.seed_restarts(50, 40, 30)
+        self.assertIs(self.restarter("stuck", 700), False)
+        self.watch.stop.set()
+        self.poll_watchdog(1, automation.WATCH_STOP_GRACE)
+        self.assertEqual(self.calls, [("leave", automation.EXIT_WATCH_STUCK)])
         record = self.record()
         self.assertEqual(record["state"], automation.STOPPED)
         self.assertEqual(record["last_stuck"]["action"], "ended")
@@ -5617,7 +5871,7 @@ class RestarterTests(unittest.TestCase):
             execute=lambda *what: self.calls.append(("exec", *what)),
             leave=lambda code: self.calls.append(("leave", code)), stop=stop)
         restarter("stuck", 700)
-        self.assertEqual(self.calls, [("leave", 0)])
+        self.assertEqual(self.calls, [("leave", automation.EXIT_WATCH_STUCK)])
         self.assertEqual(self.record()["state"], automation.STOPPED)
         self.assertEqual(self.record()["last_stuck"]["action"], "ended")
 
@@ -5628,7 +5882,7 @@ class RestarterTests(unittest.TestCase):
             self.options, self.watch, execute=refuse,
             leave=lambda code: self.calls.append(("leave", code)))
         restarter("stuck", 700)
-        self.assertEqual(self.calls, [("leave", automation.EXIT_WATCH_STUCK)])
+        self.assertEqual(self.calls, [("leave", automation.EXIT_FAILED)])
 
     def test_the_dump_names_the_file_being_opened(self) -> None:
         # What a stack cannot say: the path the blocked thread was opening.
@@ -5669,11 +5923,11 @@ class RestarterTests(unittest.TestCase):
         self.calls.clear()
         os.environ[automation.REEXEC_VARIABLE] = ",".join(
             str(time.time() - age) for age in (50, 40, 30))
-        starting("stuck", 700)
-        self.assertEqual(self.calls, [("leave", automation.EXIT_WATCH_STUCK)])
-        self.calls.clear()
+        self.assertIs(starting("stuck", 700), False)
+        self.assertEqual(self.calls, [])
+        self.assertTrue(any("degraded: 3 restarts" in message for message in self.messages))
         starting("stop", 75)
-        self.assertEqual(self.calls, [("leave", 0)])
+        self.assertEqual(self.calls, [("leave", automation.EXIT_WATCH_STUCK)])
         self.assertEqual(self.record(), before)
 
 
@@ -5999,7 +6253,7 @@ class StopRaceTests(unittest.TestCase):
             leave=lambda code: self.calls.append(("leave", code)), stop=self.stop)
         restarter("stuck", 700)
         self.assertIn(2, steps)
-        self.assertEqual(self.calls, [("leave", 0)])
+        self.assertEqual(self.calls, [("leave", automation.EXIT_WATCH_STUCK)])
         record = automation.read_watch_record(self.options)
         self.assertEqual(record["state"], automation.STOPPED)
         self.assertEqual(record["last_stuck"]["action"], "ended")
@@ -6080,7 +6334,7 @@ class StopRaceTests(unittest.TestCase):
         the request comes while its first report runs, as it begins or as it
         ends. The report takes `report_takes` and does return unless `stalled`;
         every other step (the notice, the record) never answers. The watch
-        leaves with status 0: it ended on request."""
+        leaves with status 9: it ended on request."""
         clock = ManualClock()
         stamp = automation.LoopStamp(clock)
         arrived: list[float] = []
@@ -6115,7 +6369,7 @@ class StopRaceTests(unittest.TestCase):
         self.assertEqual(verdict[0], "stuck")
         restarter(*verdict)
         self.assertEqual(self.calls, [])
-        self.assertEqual(codes, [0])
+        self.assertEqual(codes, [automation.EXIT_WATCH_STUCK])
         self.assertEqual(len(left), 1)
         return left[0] - arrived[0]
 
@@ -6415,7 +6669,8 @@ class SafeLogTests(unittest.TestCase):
                                           daemon=True)
                 runner.start()
                 self.assertTrue(done.wait(10), f"{kind} is held back by the log")
-                self.assertEqual(calls, [("leave", 0)] if kind == "stop" else ["exec"])
+                expected = [("leave", automation.EXIT_WATCH_STUCK)] if kind == "stop" else ["exec"]
+                self.assertEqual(calls, expected)
             release.set()
             time.sleep(0.3)  # the helpers left behind finish while the patches hold
 
