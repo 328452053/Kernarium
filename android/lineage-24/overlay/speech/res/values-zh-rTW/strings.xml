@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <resources>
-    <string name="speech_about_description">使用此裝置的聲音朗讀；其他語言由eSpeak NG朗讀。</string>
+    <string name="speech_about_description">使用這部 Apple 裝置的語音朗讀，其他語言由 eSpeak NG 朗讀。</string>
 </resources>

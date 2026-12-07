@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <resources>
-    <string name="speech_about_description">Speaks with this device\'s voices; eSpeak NG reads other languages.</string>
+    <string name="speech_about_description">Uses your Apple device\'s voices, and eSpeak NG for other languages.</string>
 </resources>
