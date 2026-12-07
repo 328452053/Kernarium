@@ -4,11 +4,15 @@ package android.kernarium.speech;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.MissingResourceException;
 
 final class SpeechVoices {
     static final Locale DEFAULT = Locale.US;
     private static final String SUFFIX = "-x-espeak";
+    private static final String HOST_SUFFIX = "-x-host";
+    private static final Map<String, String> LANGUAGE_CODES = codes(Locale.getISOLanguages(), true);
+    private static final Map<String, String> COUNTRY_CODES = codes(Locale.getISOCountries(), false);
 
     // Primary languages in the pinned eSpeak NG Android voice data. eSpeak exposes
     // only the locales with both ISO3 codes and applies these Android locale fixes.
@@ -72,6 +76,54 @@ final class SpeechVoices {
 
     static String name(Locale locale) {
         return locale.toLanguageTag() + SUFFIX;
+    }
+
+    static String hostName(Locale locale) {
+        return SpeechWire.languageTag(locale) + HOST_SUFFIX;
+    }
+
+    static Locale fromHostName(String name) {
+        if (name == null || !name.endsWith(HOST_SUFFIX)) {
+            return null;
+        }
+        String tag = name.substring(0, name.length() - HOST_SUFFIX.length());
+        return SpeechWire.validTag(tag.getBytes(java.nio.charset.StandardCharsets.US_ASCII))
+                ? Locale.forLanguageTag(tag) : null;
+    }
+
+    private static Map<String, String> codes(String[] codes, boolean language) {
+        var result = new HashMap<String, String>();
+        for (String code : codes) {
+            Locale locale = Locale.forLanguageTag(language ? code : "und-" + code);
+            try {
+                String key = language ? locale.getISO3Language() : locale.getISO3Country();
+                result.put(key, code);
+            } catch (MissingResourceException ignored) {
+                // A two-letter code can lack a corresponding ISO3 code in the platform data.
+            }
+        }
+        return Map.copyOf(result);
+    }
+
+    @SuppressWarnings("deprecation") // The Android TTS triple also permits legacy variants.
+    static Locale requested(String language, String country, String variant) {
+        String lang = language == null ? "" : language.toLowerCase(Locale.ROOT);
+        String region = country == null ? "" : country.toUpperCase(Locale.ROOT);
+        return new Locale(LANGUAGE_CODES.getOrDefault(lang, lang), COUNTRY_CODES.getOrDefault(region, region),
+                variant == null ? "" : variant);
+    }
+
+    static Locale hostMatch(Locale requested, List<Locale> offered) {
+        Locale match = null;
+        for (Locale locale : offered) {
+            if (locale.equals(requested)) {
+                return locale;
+            }
+            if (match == null && SpeechLanguages.availableFromHost(requested, List.of(locale))) {
+                match = locale;
+            }
+        }
+        return match;
     }
 
     static Locale byName(String name) {

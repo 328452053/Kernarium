@@ -10,6 +10,7 @@ import android.speech.tts.TextToSpeech;
 import android.speech.tts.TextToSpeechService;
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
@@ -242,13 +243,15 @@ final class SpeechServiceTest {
         var client = take(TextToSpeech.constructed, "inner connection did not start");
         client.initialize(TextToSpeech.SUCCESS);
         try {
-            var first = new SynthesisRequest("stopped before entry", 100);
-            var stopped = new Callback(file);
-            stopped.frameworkStop();
-            service.onStop(first);
-            await(start(service, first, stopped));
-            check(client.submissions.isEmpty() && stopped.stops == 1 && stopped.errors == 0 && stopped.successes == 0,
-                    "stop after callback publication was lost");
+            for (String text : List.of("stopped before entry", "<speak>stopped before entry</speak>")) {
+                var first = new SynthesisRequest(text, 100);
+                var stopped = new Callback(file);
+                stopped.frameworkStop();
+                service.onStop(first);
+                await(start(service, first, stopped));
+                check(client.submissions.isEmpty() && stopped.stops == 1 && stopped.errors == 0 && stopped.successes == 0,
+                        "stop after callback publication was lost");
+            }
 
             var prior = new SynthesisRequest("caller A", 100);
             var priorOutput = new Callback(file);
@@ -285,7 +288,7 @@ final class SpeechServiceTest {
             check(blockedOutput.errors == 0 && blockedOutput.successes == 0 && blockedOutput.stops == 1,
                     "error overwrote the framework stop");
             check(counter(service, "completed") == 1 && counter(service, "failed") == 0
-                    && counter(service, "cancelled") == 3, "framework stop was not counted as cancelled");
+                    && counter(service, "cancelled") == 4, "framework stop was not counted as cancelled");
 
             var failed = new SynthesisRequest("inner error after format", 100);
             var failedOutput = new Callback(file);

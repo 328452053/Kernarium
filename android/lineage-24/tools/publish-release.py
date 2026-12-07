@@ -163,6 +163,7 @@ def display_edges_boot(archive: zipfile.ZipFile, display_edges: int | None) -> b
 
 # The media bridge's reader tool, and the property that names the protocol version it speaks (the same file).
 MEDIA_BRIDGE_COMMAND = "SYSTEM_EXT/bin/kernarium_media"
+SPEECH_RELAY = "SYSTEM_EXT/bin/kernarium_speech_relay"
 
 
 def media_bridge_version(archive: zipfile.ZipFile) -> int | None:
@@ -180,6 +181,19 @@ def media_bridge_version(archive: zipfile.ZipFile) -> int | None:
         return None
     if re.fullmatch(r"[1-9]", text) is None:
         fail(f"the image's ro.kernarium.media_bridge is not a protocol version from 1 to 9: {text}")
+    return int(text)
+
+
+def speech_version(archive: zipfile.ZipFile) -> int | None:
+    names = archive.namelist()
+    key = "ro.kernarium.speech"
+    text = read_properties(archive, SYSTEM_EXT_PROPERTIES).get(key) if SYSTEM_EXT_PROPERTIES in names else None
+    if text is None:
+        if SPEECH_RELAY in names:
+            fail(f"the image carries {SPEECH_RELAY} but {SYSTEM_EXT_PROPERTIES} sets no {key}")
+        return None
+    if re.fullmatch(r"[1-9]", text) is None:
+        fail(f"the image's {key} is not a protocol version from 1 to 9: {text}")
     return int(text)
 
 
@@ -544,6 +558,7 @@ def main() -> None:
         ]
 
         media_bridge = media_bridge_version(archive)
+        speech = speech_version(archive)
 
         temporary_parent = Path(tempfile.mkdtemp(
             prefix=f".{directory_name}.", dir=release_root
@@ -658,6 +673,7 @@ def main() -> None:
                     "abi_list": abi_list,
                     **({"display_edges": display_edges} if display_edges is not None else {}),
                     **({"media_bridge": media_bridge} if media_bridge is not None else {}),
+                    **({"speech": speech} if speech is not None else {}),
                     **({"boot_options": boot_options} if boot_options else {}),
                 },
                 "source": {**source, "routes": source_routes},

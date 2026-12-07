@@ -178,6 +178,15 @@ def check_media_bridge_property(android_root: Path) -> None:
     if module.display_edges_version(only_edges) != 1 or module.media_bridge_version(only_edges) is not None:
         fail("an image with only the display edges property records a media bridge version")
 
+    relay = "SYSTEM_EXT/bin/kernarium_speech_relay"
+    if module.speech_version(only_edges) is not None:
+        fail("an image without a speech property records a speech version")
+    with archive({properties: "ro.kernarium.speech=1\n", relay: "binary"}) as target:
+        if module.speech_version(target) != 1 or module.media_bridge_version(target) is not None:
+            fail("the speech property must publish its own protocol version")
+    for entries in ({relay: "binary"}, {properties: "ro.kernarium.speech=10\n", relay: "binary"}):
+        with archive(entries) as target:
+            expect_failure(lambda: module.speech_version(target), "a speech relay without a valid version")
 
 def embedded_artifact_check(root: Path):
     """scripts/check-embedded-artifacts.py as a module: the one place that
@@ -849,7 +858,17 @@ def main() -> None:
                 label,
             )
         manifest_path.write_text(json.dumps(original))
-        # An unknown key of the section is still refused: the optional keys are the four.
+        for version in (1, 9, 0, 10, True, "1", None):
+            manifest = copy.deepcopy(original)
+            manifest["android"]["speech"] = version
+            manifest_path.write_text(json.dumps(manifest))
+            if type(version) is int and 1 <= version <= 9:
+                verify_release(release_root, android_root, semantic=False)
+            else:
+                expect_failure(lambda: verify_release(release_root, android_root, semantic=False),
+                               f"invalid speech protocol version {version!r}")
+        manifest_path.write_text(json.dumps(original))
+        # An unknown key of the Android section is still refused.
         manifest = copy.deepcopy(original)
         manifest["android"]["boot_option"] = ["safe_mode"]
         manifest_path.write_text(json.dumps(manifest))

@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: Apache-2.0
+
+type kernarium_speech_relay, domain;
+typeattribute kernarium_speech_relay coredomain;
+typeattribute kernarium_speech_relay unconstrained_vsock_violators;
+type kernarium_speech_relay_exec, exec_type, system_file_type, file_type;
+type kernarium_speech_socket, file_type, coredomain_socket;
+
+init_daemon_domain(kernarium_speech_relay)
+allow init kernarium_speech_relay:unix_stream_socket { create bind };
+allow kernarium_speech_relay self:unix_stream_socket { listen accept read write getattr getopt };
+allow kernarium_speech_relay self:vsock_socket { create bind listen accept read write shutdown getattr getopt };
+unix_socket_connect(kernarium_speech, kernarium_speech, kernarium_speech_relay)
+
+neverallow { domain -kernarium_speech } kernarium_speech_socket:sock_file { write append };
+neverallow { domain -kernarium_speech_relay -kernarium_speech } kernarium_speech_relay:unix_stream_socket connectto;
+neverallow { shell appdomain system_server } kernarium_speech_relay:vsock_socket *;

@@ -3,6 +3,8 @@ package android.kernarium.speech;
 
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
@@ -39,6 +41,7 @@ public final class SpeechEngineTest {
         int terminal;
         boolean success;
         Runnable onAudio;
+        final List<String> ranges = new ArrayList<>();
 
         @Override public boolean start(SpeechEngine.Format format) {
             check(PCM.equals(format), "format");
@@ -55,11 +58,119 @@ public final class SpeechEngineTest {
             return true;
         }
         @Override public boolean stopped() { return false; }
+        @Override public void range(int frames, int start, int end) {
+            ranges.add(frames + ":" + start + ":" + end);
+        }
         @Override public SpeechEngine.Outcome finished(boolean succeeded) {
             check(++terminal == 1, "second terminal call");
             success = succeeded;
             return succeeded ? SpeechEngine.Outcome.COMPLETED : SpeechEngine.Outcome.FAILED;
         }
+    }
+
+    private static final class DirectHost implements SpeechEngine.Host {
+        private final SpeechSession session;
+        private final SpeechWire.FrameInput codec = new SpeechWire.FrameInput();
+        private final int outcome;
+        private final int pcmBytes;
+        private final List<String> texts = new ArrayList<>();
+
+        DirectHost(Rig rig, int outcome, int pcmBytes) {
+            this.outcome = outcome;
+            this.pcmBytes = pcmBytes;
+            session = new SpeechSession(rig, () -> {}, () -> false, () -> Locale.US, new SpeechSession.Counts(), 0);
+            flush();
+            frame(SpeechWire.Kind.HELLO_H, 0, 0, new SpeechWire.HelloHost(1, 0, 22050, 1, 1, 0));
+            frame(SpeechWire.Kind.VOICES, 0, 0, new SpeechWire.Tags(List.of("en-US")));
+            frame(SpeechWire.Kind.AVAIL, 0, 0, new SpeechWire.Availability(1, 0));
+            flush();
+        }
+
+        private void flush() {
+            for (var write = session.nextWrite(); write != null; write = session.nextWrite()) {
+                write.bytes.position(write.bytes.limit());
+                session.written(write);
+            }
+        }
+
+        private void frame(SpeechWire.Kind kind, long request, long chunk, SpeechWire.Body body) {
+            try {
+                byte[] data = SpeechWire.encode(new SpeechWire.Frame(new SpeechWire.Header(kind, 1, request, chunk), body));
+                codec.accept(ByteBuffer.wrap(data), session::receive);
+            } catch (IOException error) {
+                throw new AssertionError(error);
+            }
+        }
+
+        @Override public boolean serves(Locale locale) { return session.serves(locale); }
+
+        @Override public SpeechEngine.HostTicket submit(Object owner, Locale locale, String text, int rate, int pitch) {
+            var chunk = session.submit(owner, locale, text, rate, pitch);
+            check(chunk != null, "could not submit test host chunk");
+            flush();
+            texts.add(text);
+            frame(SpeechWire.Kind.ACK, chunk.request, chunk.number, new SpeechWire.Ack(0, 0));
+            if (pcmBytes > 0) {
+                if (texts.size() == 1) {
+                    frame(SpeechWire.Kind.RANGE, chunk.request, chunk.number, new SpeechWire.Range(4, 7, 0));
+                }
+                frame(SpeechWire.Kind.PCM, chunk.request, chunk.number, new SpeechWire.Samples(new byte[pcmBytes]));
+            }
+            frame(SpeechWire.Kind.DONE, chunk.request, chunk.number, new SpeechWire.Done(texts.size() == 1 ? outcome : 0,
+                    pcmBytes / 2));
+            return new SpeechEngine.HostTicket(session, chunk);
+        }
+
+        @Override public void stop(Object owner, boolean finish) {
+            session.stop(owner, false);
+            flush();
+        }
+    }
+
+    private static void hostRouting() {
+        try (Rig rig = new Rig()) {
+            rig.initResult = false;
+            rig.engine.start();
+            var host = new DirectHost(rig, 0, 8);
+            rig.engine.attachHost(host, ignored -> null, () -> Locale.US);
+            var output = rig.request("one two three", 100, false);
+            check(output.success && output.begin == 1 && output.terminal == 1 && output.bytes == 8
+                    && rig.texts.isEmpty(), "unusable eSpeak gated an eligible host run");
+        }
+        try (Rig rig = new Rig()) {
+            rig.engine.start();
+            var host = new DirectHost(rig, 3, 8192);
+            rig.engine.attachHost(host, ignored -> null, () -> Locale.US);
+            rig.submit = id -> {
+                rig.events.begin(id, PCM);
+                rig.events.range(id, 0, 3, 0);
+                rig.events.audio(id, new byte[12]);
+                rig.events.finished(id, true);
+            };
+            var output = rig.request("one two three", 100, false);
+            check(output.success && output.begin == 1 && output.terminal == 1 && output.bytes == 8204,
+                    "fallback did not continue the same framework output");
+            check(rig.texts.equals(List.of("two three")), "fallback did not start at the accepted checkpoint");
+            check(output.ranges.equals(List.of("0:4:7", "4096:4:7")), "range offsets lost the host prefix");
+        }
+        try (Rig rig = new Rig()) {
+            rig.engine.start();
+            var host = new DirectHost(rig, 2, 8192);
+            rig.engine.attachHost(host, ignored -> null, () -> Locale.US);
+            var output = rig.request("one two three", 100, false);
+            check(output.success && output.bytes == 16384 && output.begin == 1 && output.terminal == 1
+                    && host.texts.equals(List.of("one two three", "two three")) && rig.texts.isEmpty(),
+                    "truncation did not send the suffix as the next host chunk");
+        }
+        try (Rig rig = new Rig()) {
+            rig.engine.start();
+            var host = new DirectHost(rig, 0, 0);
+            rig.engine.attachHost(host, ignored -> null, () -> Locale.US);
+            var output = rig.request("one two three", 100, false);
+            check(output.success && output.bytes == 12 && rig.texts.equals(List.of("one two three")),
+                    "empty host completion did not delegate the whole chunk");
+        }
+        System.out.println("PASS speech engine host routing: dormant inner engine, checkpoint fallback and truncation");
     }
 
     private static final class ManualTimers extends ScheduledThreadPoolExecutor {
@@ -720,6 +831,7 @@ public final class SpeechEngineTest {
         rateAndEmptyFormat();
         byteLimitAndDump();
         voices(Path.of(args[0]));
+        hostRouting();
         SpeechServiceTest.run();
         System.out.println("PASS speech engine: deadlines, gaps, markup, bounded queue, voices and counters");
     }

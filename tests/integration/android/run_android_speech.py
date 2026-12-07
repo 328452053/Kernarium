@@ -5,22 +5,31 @@
 from __future__ import annotations
 
 import argparse
+import array
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 import os
+import hashlib
+import json
+import math
 import re
+import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 import time
-from typing import Callable, TypeVar
+from typing import BinaryIO, Callable, TypeVar
 import xml.etree.ElementTree as ET
+import zipfile
 
 sys.dont_write_bytecode = True
 
 import run_android_video_suspend as guest_tools
 import run_android_root_safe_mode as root_tools
+import run_android_sms as sms_tools
+from speech_stub_host import PORT as SPEECH_PORT, ProtocolError, StubHost, Trial, idle_hold, tone_frequency
 
 boot_android = guest_tools.boot_android
 Failure = guest_tools.Failure
@@ -31,6 +40,10 @@ SERVICE = f"{ENGINE}/.SpeechService"
 TALKBACK = "com.android.talkback"
 TALKBACK_SERVICE = f"{TALKBACK}/com.google.android.marvin.talkback.TalkBackService"
 PROBE = "org.example.andarium.speechprobe"
+SPEECH_CONTEXT = re.compile(r"[^:]+:[^:]+:kernarium_speech(?:_relay)?:")
+SPEECH_SOCKET = "/dev/socket/kernarium_speech"
+SPEECH_CANARY = b"SPEECHCANARY701874"
+HOST_SAMPLE = SPEECH_CANARY + b" The blue train stops at the next station."
 COUNTERS = frozenset({
     "requests", "nested", "completed", "failed", "cancelled", "chunks", "pending", "maxChunkBytes",
     "lastDeadlineMillis", "lastSubmissionMillis", "rebuilds", "engineIdentity", "ready", "innerError",
@@ -100,13 +113,15 @@ def read_replies(text: str) -> dict[int, dict[str, str]]:
 
 
 class Probe:
-    def __init__(self, guest: Guest, log: Path):
+    def __init__(self, guest: Guest, log: Path, *, user: int | None = None):
         self.guest = guest
         self.log = log
         self.token = 0
+        self.user = user
         with log.open("wb") as stream:
             self.process = subprocess.Popen([
                 guest.adb, "-s", guest.serial, "shell", "am", "instrument", "-w", "-r",
+                *(["--user", str(user)] if user is not None else []),
                 f"{PROBE}/.SpeechProbe",
             ], stdin=subprocess.DEVNULL, stdout=stream, stderr=stream)
 
@@ -122,7 +137,8 @@ class Probe:
 
     def send(self, mode: str) -> int:
         self.token += 1
-        shell(self.guest, f"am broadcast -a {PROBE}.COMMAND -p {PROBE} "
+        user = "" if self.user is None else f"--user {self.user} "
+        shell(self.guest, f"am broadcast {user}-a {PROBE}.COMMAND -p {PROBE} "
               f"--es mode {mode} --ei token {self.token}")
         return self.token
 
@@ -247,6 +263,17 @@ def process_context(guest: Guest, package: str) -> str:
 def assert_identity(counters: dict[str, int]) -> None:
     require(bool(counters) and counters["nested"] == 0 and counters["engineIdentity"] in (0, 1),
             "nested request, unexpected bound engine, or missing counters")
+
+
+def check_shell_peer(guest: Guest, vsock_probe: Path) -> None:
+    dex = "/data/local/tmp/speech-vsockprobe.dex"
+    adb_text(guest, "push", str(vsock_probe), dex, timeout=60)
+    try:
+        result = shell(guest, f"CLASSPATH={dex} app_process /system/bin VsockProbe unix {SPEECH_SOCKET}",
+                       timeout=10).strip()
+        require(result == "connect: errno=13 EACCES", "shell probe did not get EACCES from the speech socket")
+    finally:
+        shell(guest, f"rm -f {dex}")
 
 
 def restore_espeak(guest: Guest) -> None:
@@ -500,7 +527,7 @@ def policy_denials(log: str, espeak_context: str) -> list[str]:
     return [
         line for line in log.splitlines() if re.search(r"\bavc:\s+denied\b", line)
         and re.search(r"\bpermissive=0\b", line)
-        and any(context.startswith(("u:r:kernarium_speech:", "u:object_r:kernarium_speech:"))
+        and any(SPEECH_CONTEXT.match(context)
                 or context == espeak_context for context in re.findall(r"\b[st]context=(\S+)", line))
     ]
 
@@ -509,6 +536,40 @@ def check_logs(log: GuestLog, espeak_context: str) -> None:
     require(log.process.poll() is not None, "continuous guest log collection is still running")
     denials = policy_denials(log.path.read_text(errors="replace"), espeak_context)
     require(not denials, f"SELinux denied speech operation: {denials[0] if denials else ''}")
+
+
+def contains_canary(stream: BinaryIO, canary: bytes) -> bool:
+    tail = b""
+    for part in iter(lambda: stream.read(65536), b""):
+        block = tail + part
+        if canary in block:
+            return True
+        tail = block[-(len(canary) - 1):] if len(canary) > 1 else b""
+    return False
+
+
+def check_canary(canary: bytes, captures: dict[str, Path], bugreport: Path) -> None:
+    require(bool(canary), "missing speech privacy canary")
+    for name, path in captures.items():
+        with path.open("rb") as stream:
+            require(not contains_canary(stream, canary), f"speech text leaked into {name}")
+    with zipfile.ZipFile(bugreport) as report:
+        members = [info for info in report.infolist() if not info.is_dir()]
+        require(bool(members), "empty speech bugreport")
+        for info in members:
+            with report.open(info) as stream:
+                require(not contains_canary(stream, canary), "speech text leaked into the bugreport")
+
+
+@contextmanager
+def forced_idle(guest: Guest):
+    shell(guest, "dumpsys deviceidle force-idle")
+    try:
+        require(shell(guest, "cmd deviceidle get deep").strip() == "IDLE",
+                "guest did not enter forced deep idle")
+        yield
+    finally:
+        shell(guest, "dumpsys deviceidle unforce")
 
 
 def rows(guest: Guest, probe: Probe, log: GuestLog) -> str:
@@ -592,7 +653,7 @@ def rows(guest: Guest, probe: Probe, log: GuestLog) -> str:
 
 @contextmanager
 def boot(options: argparse.Namespace, adb: Path, private: Path, attempt: str, *,
-         locked: bool = False, root: bool = False):
+         locked: bool = False, root: bool = False, speech_forward: bool = False):
     launch = boot_android.parse_arguments([
         "--release", str(options.release), "--emulator", str(options.emulator),
         "--instance", str(private / "instance"), "--adb-port", str(options.adb_port),
@@ -605,6 +666,8 @@ def boot(options: argparse.Namespace, adb: Path, private: Path, attempt: str, *,
     data = private / "instance"
     data.mkdir(exist_ok=True)
     command = boot_android.emulator_command(launch, release, data / boot_android.android_instance.DATA_DISK, emulator)
+    if speech_forward:
+        command.append(f"--vsock-forward=127.0.0.1:0-{SPEECH_PORT}")
     log = private / f"{attempt}.log"
     with log.open("wb") as stream:
         process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=stream, stderr=stream,
@@ -669,6 +732,327 @@ def check_absent_package(options: argparse.Namespace, adb: Path) -> None:
     print("PASS rooted absence subcase: eSpeak NG removed for user 0 under enforcing SELinux", flush=True)
 
 
+def host_stats(guest: Guest) -> dict[str, int]:
+    text = shell(guest, f"dumpsys -t 2 activity service {SERVICE}", timeout=4)
+    return {key: int(value) for key, value in re.findall(r"\b(host[A-Za-z0-9_]+)=(\d+)\b", text)}
+
+
+def host_ready(guest: Guest, host: StubHost) -> None:
+    def ready() -> bool | None:
+        host.check()
+        return True if host.paired.is_set() and host_stats(guest).get("hostAvailable") == 1 else None
+    until("paired and available speech host", 36, ready)
+
+
+def check_second_user_peer(guest: Guest, private: Path) -> None:
+    created = shell(guest, "pm create-user SpeechProofPeer", timeout=20)
+    match = re.search(r"Success: created user id (\d+)", created)
+    require(match is not None and int(match[1]) > 0, "could not create disposable speech proof user")
+    user = int(match[1])
+    try:
+        require("Success" in shell(guest, f"am start-user -w {user}", timeout=30),
+                "could not start disposable speech proof user")
+        installed = shell(guest, f"cmd package install-existing --user {user} {PROBE}")
+        require(f"installed for user: {user}" in installed, "probe was not installed for the second user")
+        peer = Probe(guest, private / "second-user-instrumentation.log", user=user)
+        try:
+            require(peer.await_reply(0, 18)["verdict"] == "READY", "second user probe did not start")
+            require(peer.run("relay-denied")["socket"] == "EACCES", "second user connected to the speech relay")
+        finally:
+            peer.close()
+    finally:
+        require("Success" in shell(guest, f"pm remove-user {user}", timeout=30),
+                "could not remove disposable speech proof user")
+
+
+def check_host_tone(probe: Probe, host: StubHost) -> dict[str, str]:
+    trial = host.plan("normal")
+    reply = probe.run("host-tone")
+    require(trial.phase == "done" and trial.tag == "en-US" and int(reply["sample_rate"]) == 22050
+            and int(reply["bytes"]) == trial.byte_count and reply["pcm_sha256"] == trial.pcm_sha256,
+            "the Android callbacks did not contain exactly this host tone")
+    return reply
+
+
+def phase_reached(host: StubHost, trial: Trial, phase: str) -> None:
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        host.check()
+        if trial.phase == phase:
+            return
+        time.sleep(0.005)
+    raise Failure(f"stub {trial.mode} never reached {phase}")
+
+
+def host_storm(guest: Guest, probe: Probe, host: StubHost, *, row: int = 3) -> list[tuple[int, int, int, int]]:
+    cases = (
+        "never-ack", "kill-before-ack", "kill-before-pcm", "kill-after-pcm", "kill-before-done",
+        "stall-before-pcm", "stall-after-pcm", "stall-before-done", "truncate", "truncate-start",
+        "range-ahead", "withdraw", "refuse-1", "refuse-2", "refuse-3", "refuse-4", "refuse-5",
+    )
+    for mode in cases:
+        host_ready(guest, host)
+        first = len(host.observed())
+        trial = host.plan(mode)
+        answer = probe.run("host-tone")
+        require(trial.request > 0 and int(answer["bytes"]) > 0, f"{mode} did not qualify a host request and terminal")
+        if mode == "truncate":
+            continued = host.observed()[first:]
+            require(len(continued) == 2 and continued[1].request == trial.request
+                    and continued[1].chunk == trial.chunk + 1 and 0 < trial.marker < trial.units
+                    and continued[1].text_sha256 == hashlib.sha256(HOST_SAMPLE[trial.marker:]).hexdigest(),
+                    "truncation did not send the suffix as the next chunk")
+        else:
+            require(len(host.observed()[first:]) == 1 and answer["pcm_sha256"] != trial.pcm_sha256,
+                    f"{mode} did not finish through the inner engine")
+            ranges = json.loads(answer["ranges"])
+            require(ranges.count(trial.marker) >= (2 if trial.byte_count else 1),
+                    f"{mode} did not resume at the expected text offset {trial.marker}: {ranges}")
+        if mode in ("stall-before-pcm", "stall-after-pcm", "stall-before-done"):
+            require(trial.stopped, f"{mode} did not send STOP before fallback")
+        if mode == "withdraw":
+            host.restore.set()
+        print(f"PASS {row} {mode} bytes={answer['bytes']} ranges={answer['ranges']}", flush=True)
+
+    stopped = []
+    for mode, phase in (("flush-before-ack", "speak"), ("flush-before-pcm", "ack"),
+                        ("flush-after-pcm", "pcm"), ("flush-before-done", "pcm")):
+        host_ready(guest, host)
+        first = len(host.observed())
+        trial = host.plan(mode)
+        start = probe.send("host-start")
+        phase_reached(host, trial, phase)
+        flush = probe.send("host-flush")
+        probe.result(start, 18)
+        result = probe.result(flush, 35)
+        rendered = host.observed()[first:]
+        require(trial.stopped and int(result["independent_bytes"]) > 0 and int(result["replacement_bytes"]) > 0,
+                f"{mode} did not stop the tagged request and preserve both later requests")
+        require(len(rendered) == 3 and rendered[0] is trial and all(item.phase == "done" for item in rendered[1:]),
+                f"{mode} did not render both subsequent host tones")
+        stopped.append((trial.request, rendered[1].request, int(result["stopped_at_ms"]), int(result["replacement_at_ms"])))
+        print(f"PASS {row} {mode} stopped={result['stopped_at_ms']} "
+              f"independentBytes={result['independent_bytes']} replacementBytes={result['replacement_bytes']}", flush=True)
+    return stopped
+
+
+def tone_is_present(pcm: array.array, sample_rate: int, request: int) -> bool:
+    # Use overlapping blocks long enough to distinguish neighboring stub frequencies.
+    block = sample_rate * 32 // 1000
+    angle = 2 * math.pi * tone_frequency(request) / sample_rate
+    cosines = tuple(math.cos(angle * index) for index in range(block))
+    sines = tuple(math.sin(angle * index) for index in range(block))
+    for first in range(0, len(pcm) - block + 1, block // 2):
+        window = pcm[first:first + block]
+        power = sum(sample * sample for sample in window)
+        if power < 64 * 64 * block:
+            continue
+        sine = sum(sample * phase for sample, phase in zip(window, sines))
+        cosine = sum(sample * phase for sample, phase in zip(window, cosines))
+        if 2 * (sine * sine + cosine * cosine) >= 0.8 * block * power:
+            return True
+    return False
+
+
+def verify_sink(pcm: array.array, sample_rate: int, anchor_frame: int, anchor_nanos: int,
+                stopped: list[tuple[int, int, int, int]]) -> None:
+    for prior, later, stop_ms, done_ms in stopped:
+        start = anchor_frame + (stop_ms * 1_000_000 - anchor_nanos) * sample_rate // 1_000_000_000
+        end = anchor_frame + (done_ms * 1_000_000 - anchor_nanos) * sample_rate // 1_000_000_000
+        require(0 <= start < end <= len(pcm), "playback capture did not span the stop interval")
+        window = pcm[start:end]
+        require(tone_is_present(window, sample_rate, later), "capture missed the independent caller's tone")
+        require(not tone_is_present(window, sample_rate, prior), "stopped request's tone followed onStop at the sink")
+
+
+def capture_sink(guest: Guest, probe: Probe, host: StubHost, private: Path) -> None:
+    shell(guest, f"pm grant {PROBE} android.permission.RECORD_AUDIO")
+    probe.run("capture-request")
+
+    def approval_button() -> tuple[int, int] | None:
+        shell(guest, "uiautomator dump /data/local/tmp/speech-capture.xml", timeout=8)
+        tree = shell(guest, "cat /data/local/tmp/speech-capture.xml")
+        if "screen_share_dialog_title" not in tree or "Speech proof" not in tree:
+            return None
+        return node_center(tree, "resource-id", "android:id/button1")
+
+    try:
+        x, y = until("speech proof MediaProjection prompt", 15, approval_button)
+        shell(guest, f"input tap {x} {y}")
+    finally:
+        shell(guest, "rm -f /data/local/tmp/speech-capture.xml")
+    probe.run("capture-start")
+    try:
+        stopped = host_storm(guest, probe, host, row=4)
+    finally:
+        summary = probe.run("capture-stop")
+    recorded = private / "playback.pcm"
+    try:
+        save_capture(guest, recorded, "exec-out", "run-as", PROBE, "cat", "files/speech-playback.pcm", timeout=35)
+        data = array.array("h", recorded.read_bytes())
+        if sys.byteorder != "little":
+            data.byteswap()
+        require(len(data) == int(summary["samples"]), "playback capture sample count differs")
+        verify_sink(data, int(summary["sample_rate"]), int(summary["anchor_frame"]), int(summary["anchor_nanos"]), stopped)
+    finally:
+        shell(guest, f"run-as {PROBE} rm -f files/speech-playback.pcm")
+        recorded.unlink(missing_ok=True)
+    print(f"PASS 4 independent tones seen and {len(stopped)} stopped tones absent at the sink", flush=True)
+
+
+def expected_han(locale: str) -> str:
+    language, *rest = locale.split("-")
+    region = next((part for part in rest if len(part) == 2 or part.isdecimal()), "")
+    if region in ("HK", "MO"):
+        return "zh-HK"
+    if region == "TW" or (not region and "Hant" in rest):
+        return "zh-TW"
+    return "ja" if language == "ja" else "zh-CN"
+
+
+def save_capture(guest: Guest, path: Path, *arguments: str, timeout: int) -> None:
+    with path.open("wb") as stream:
+        result = subprocess.run([guest.adb, "-s", guest.serial, *arguments], stdin=subprocess.DEVNULL,
+                                stdout=stream, stderr=subprocess.STDOUT, timeout=timeout)
+    require(result.returncode == 0, f"could not collect {path.name}")
+
+
+def host_canary(guest: Guest, private: Path) -> None:
+    captures = {name: private / f"privacy-{name}.log" for name in ("logcat", "dumpsys", "crash")}
+    save_capture(guest, captures["logcat"], "logcat", "-b", "all", "-d", timeout=45)
+    save_capture(guest, captures["dumpsys"], "shell", "dumpsys", timeout=60)
+    prior = pid_values(shell(guest, f"pidof {ENGINE} || true"))
+    require(bool(prior), "speech engine absent before the canary crash")
+    save_capture(guest, captures["crash"], "shell", "am", "crash", "--user", "0", ENGINE, timeout=15)
+    until("forced speech engine crash", 10,
+          lambda: True if not prior.intersection(pid_values(shell(guest, f"pidof {ENGINE} || true"))) else None)
+    with captures["crash"].open("ab") as stream:
+        log = guest.adb_run("logcat", "-b", "crash", "-d", timeout=20)
+        require(log.returncode == 0, "could not collect engine crash log")
+        stream.write(log.stdout)
+    report = private / "privacy-bugreport.zip"
+    save_capture(guest, private / "privacy-bugreport.log", "bugreport", str(report), timeout=190)
+    require(report.is_file(), "bugreportz did not return an archive")
+    check_canary(SPEECH_CANARY, captures, report)
+    print("PASS 9 canary absent from all logcat buffers, dumpsys, bugreport and crash", flush=True)
+
+
+def host_profile_rows(guest: Guest, probe: Probe, private: Path, options: argparse.Namespace) -> tuple[bool, str]:
+    require(shell(guest, "getenforce").strip() == "Enforcing", "proof guest must enforce SELinux")
+    require(shell(guest, "getprop ro.kernarium.speech").strip() == "1", "guest has no speech protocol 1 property")
+    require(probe.run("relay-denied")["socket"] == "EACCES", "ordinary app connected to the speech relay")
+    check_shell_peer(guest, options.vsockprobe_dex)
+    check_second_user_peer(guest, private)
+    port = sms_tools.vsock_forward_port(guest.log, guest.process, SPEECH_PORT)
+    select_engine(guest)
+    probe.run("hold")
+    host = StubHost(port)
+    try:
+        host_ready(guest, host)
+        require(process_context(guest, ENGINE).split(":")[2] == "kernarium_speech", "wrong speech engine domain")
+        require(process_context(guest, "kernarium_speech_relay").split(":")[2] == "kernarium_speech_relay",
+                "wrong speech relay domain")
+        print("PASS 1 right peer paired; shell and both ordinary app peers denied with EACCES", flush=True)
+        print("NOTE 1 system_server exclusion is checked by the packaged-policy verifier", flush=True)
+        baseline = check_host_tone(probe, host)
+        espeak_context = process_context(guest, ESPEAK)
+        rebuilds = stats(guest)["rebuilds"]
+        try:
+            changed = shell(guest, f"pm disable-user --user 0 {ESPEAK}")
+            require("disabled-user" in changed, "eSpeak NG did not become disabled")
+            disabled = check_host_tone(probe, host)
+            probe.run("host-fallback-unusable")
+        finally:
+            restore_espeak(guest)
+        wait_for_rebuild(guest, rebuilds)
+        gap = host_stats(guest)["hostLongestGapMillis"]
+        print(f"PASS 2 host tone {baseline['bytes']} bytes; first non-silent PCM "
+              f"{baseline['first_non_silent_ms']} ms and {disabled['first_non_silent_ms']} ms with eSpeak NG disabled; "
+              f"relay gap {gap} ms G={(gap + 9) // 10 * 10} ms", flush=True)
+
+        host_storm(guest, probe, host)
+        if options.allow_playback_capture:
+            capture_sink(guest, probe, host, private)
+        else:
+            print("NOT SHOWN 4 MediaProjection approval for this disposable guest was not requested", flush=True)
+        for mode in ("over-credit", "flood"):
+            host_ready(guest, host)
+            baseline = host_stats(guest).get("hostProtocolErrors", 0)
+            trial = host.plan(mode)
+            probe.run("host-tone")
+            require(trial.request > 0 and host_stats(guest).get("hostProtocolErrors", 0) > baseline,
+                    f"{mode} did not close for a protocol error")
+            print(f"PASS 5 {mode} closed and used eSpeak NG", flush=True)
+    finally:
+        host.close()
+        probe.run("release")
+
+    shell(guest, f"am force-stop --user 0 {ENGINE}")
+    until("engine absent before hold", 10, lambda: True if not shell(guest, f"pidof {ENGINE} || true").strip() else None)
+    held = socket.create_connection(("127.0.0.1", port), timeout=4)
+    try:
+        seconds = idle_hold(held, 60)
+        require(not shell(guest, f"pidof {ENGINE} || true").strip(), "engine started during the hold")
+        print(f"PASS 6 original host connection held for {seconds:.3f} s with no engine process", flush=True)
+        host = StubHost(port, connection=held)
+        try:
+            probe.run("hold")
+            host_ready(guest, host)
+            with forced_idle(guest):
+                check_host_tone(probe, host)
+            print("PASS 7 exact host tone while forced deep idle", flush=True)
+
+            before = len(host.observed())
+            probe.run("host-language")
+            tags = [trial.tag for trial in host.observed()[before:]]
+            require(tags == ["en-US", "fr-FR"], f"LocaleSpan selected the wrong host languages: {tags}")
+            before = len(host.observed())
+            han = probe.run("host-han")
+            tags = [trial.tag for trial in host.observed()[before:]]
+            require(tags == ["en-US", expected_han(han["system_locale"])],
+                    f"Han was not sent under its system language rule: {tags}")
+            before = len(host.observed())
+            probe.run("host-picker")
+            picker = [trial.tag for trial in host.observed()[before:]]
+            require(len(picker) == 2 and picker[0] == "en-US" and picker[1] in ("ja", "ja-JP"),
+                    f"the Japanese picker name used the wrong tag: {picker}")
+            before = len(host.observed())
+            probe.run("host-character")
+            runs = host.observed()[before:]
+            require(len(runs) == 2 and runs[1].tag == "en-US"
+                    and runs[1].text_sha256 == hashlib.sha256(b"LAO LETTER KO").hexdigest(),
+                    "the single character did not use its English Unicode name")
+            print(f"PASS 8 LocaleSpan, picker, Han and Unicode name; system Han tag {tags[1]}", flush=True)
+            host_canary(guest, private)
+        finally:
+            host.close()
+    finally:
+        held.close()
+    return options.allow_playback_capture, espeak_context
+
+
+def run_host_profile(options: argparse.Namespace, adb: Path) -> None:
+    private = Path(tempfile.mkdtemp(prefix="speech-host-proof-", dir=options.work_dir))
+    print(f"Speech proof evidence in {private}", flush=True)
+    try:
+        with boot(options, adb, private, "host", speech_forward=True) as (guest, log):
+            install_probe(guest, options.probe_apk)
+            probe = Probe(guest, private / "host-instrumentation.log")
+            try:
+                require(probe.await_reply(0, 18)["verdict"] == "READY", "speech probe did not start")
+                shown, espeak_context = host_profile_rows(guest, probe, private, options)
+            finally:
+                probe.close()
+                guest_tools.check_color_crashes(guest, primary_failed=sys.exc_info()[0] is not None)
+        check_logs(log, espeak_context)
+        print("PASS 11 no enforcing denial in the complete speech profile capture", flush=True)
+        require(shown, "stage 2b row 4 has no sink verdict")
+    finally:
+        disk = private / "instance"
+        if disk.exists():
+            shutil.rmtree(disk)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--release", type=Path, required=True)
@@ -679,13 +1063,23 @@ def main() -> int:
     parser.add_argument("--boot-timeout", type=int, default=600)
     parser.add_argument("--memory", default="4G")
     parser.add_argument("--work-dir", type=Path)
+    parser.add_argument("--stage2b", action="store_true", help="qualify the host speech relay profile")
+    parser.add_argument("--vsockprobe-dex", type=Path)
+    parser.add_argument("--allow-playback-capture", action="store_true",
+                        help="approve the test-only MediaProjection prompt in this disposable guest")
     options = parser.parse_args()
     if not options.probe_apk.is_file():
         parser.error("missing speech probe APK")
     if options.boot_timeout < 1:
         parser.error("--boot-timeout must be positive")
+    if options.stage2b and (options.vsockprobe_dex is None or not options.vsockprobe_dex.is_file()):
+        parser.error("stage 2b requires the sealed vsockprobe DEX")
     try:
         adb = boot_android.resolve_executable(options.adb, sdk_fallback=True)
+        if options.stage2b:
+            run_host_profile(options, adb)
+            print("PASS Android host speech proof")
+            return 0
         check_absent_package(options, adb)
         with tempfile.TemporaryDirectory(prefix="android-speech-", dir=options.work_dir) as directory:
             private = Path(directory)
@@ -719,8 +1113,8 @@ def main() -> int:
             check_logs(first_log, first_espeak)
             check_logs(locked_log, locked_espeak)
             print("PASS 9 no SELinux denials in either complete unrooted capture", flush=True)
-    except (Failure, root_tools.Failure, boot_android.LauncherError,
-            subprocess.SubprocessError, OSError, ValueError, ET.ParseError) as exc:
+    except (Failure, root_tools.Failure, boot_android.LauncherError, sms_tools.Failure, ProtocolError,
+            subprocess.SubprocessError, OSError, ValueError, ET.ParseError, zipfile.BadZipFile) as exc:
         print(f"FAIL Android speech proof: {exc}", file=sys.stderr)
         return 1
     print("PASS Android speech proof")

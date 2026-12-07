@@ -567,12 +567,13 @@ VSOCK_TYPES = frozenset({
     "socket_vsock_proxy", "storageproxyd_system", "tombstone_transmit", "traced",
     "trusty_security_vm_launcher_early_virtmgr", "untrusted_app_all_virtualizationmanager",
     "virtualizationmanager_vendor", "virtualizationservice", "virtualizationservice_virtualizationmanager",
-    "vmlauncher_app", "kernarium_sms_listener", "kernarium_stream_relay"})
+    "vmlauncher_app", "kernarium_sms_listener", "kernarium_stream_relay", "kernarium_speech_relay"})
 RUNNING_VSOCK_TYPES = frozenset({
     "adbd", "traced", "kernarium_gamepad", "hal_vibrator_default", "hal_thermal_default", "hal_sensors_default",
-    "hal_camera_default", "hal_graphics_composer_default", "kernarium_sms_listener", "kernarium_stream_relay"})
+    "hal_camera_default", "hal_graphics_composer_default", "kernarium_sms_listener", "kernarium_stream_relay",
+    "kernarium_speech_relay"})
 # The vsock ports that answer from inside the guest: adbd's, and the host-only daemons' and the service's.
-EXPECTED_PORTS = frozenset(range(5555, 5561))
+EXPECTED_PORTS = frozenset(range(5555, 5561)) | {5564}
 VSOCK_PORTS = range(1, 65536)
 
 

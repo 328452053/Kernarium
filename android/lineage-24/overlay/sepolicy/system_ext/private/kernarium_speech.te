@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 type kernarium_speech, domain;
 typeattribute kernarium_speech coredomain;
+# Apps enter with per-user categories; the speech relay socket is at s0.
+typeattribute kernarium_speech mlstrustedsubject;
 app_domain(kernarium_speech)
 
 # ActivityManager serves process attach, receiver registration and settings-provider lookup.
@@ -12,6 +14,8 @@ allow kernarium_speech texttospeech_service:service_manager find;
 # PlayerBase registers playback with AudioService. AudioTrack uses AudioFlinger.
 allow kernarium_speech audio_service:service_manager find;
 allow kernarium_speech audioserver_service:service_manager find;
+# The host session reports changes in AccessibilityManager's touch exploration state.
+allow kernarium_speech accessibility_service:service_manager find;
 
 # GraphicsEnvironment probes for GPU reporting during process bind. Speech has no graphics.
 dontaudit kernarium_speech gpu_service:service_manager find;

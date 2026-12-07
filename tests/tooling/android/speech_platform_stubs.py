@@ -14,6 +14,7 @@ public class Context {
     public void unregisterReceiver(BroadcastReceiver receiver) { registered = null; }
     public void dispatchBroadcast(Intent intent) { registered.onReceive(this, intent); }
     public android.content.pm.PackageManager getPackageManager() { return packages; }
+    public <T> T getSystemService(Class<T> type) { return null; }
 }""",
     "content/BroadcastReceiver": """
 public abstract class BroadcastReceiver {
@@ -49,6 +50,38 @@ public class PackageManager {
         return engineAvailable ? java.util.List.of(new Object()) : java.util.List.of();
     }
 }""",
+    "content/res/Resources": """
+public class Resources {
+    private static final Resources SYSTEM = new Resources();
+    private final Configuration configuration = new Configuration();
+    public static Resources getSystem() { return SYSTEM; }
+    public Configuration getConfiguration() { return configuration; }
+}""",
+    "content/res/Configuration": """
+public class Configuration {
+    private android.os.LocaleList locales = new android.os.LocaleList(java.util.Locale.US);
+    public android.os.LocaleList getLocales() { return locales; }
+    public void setLocales(android.os.LocaleList updated) { locales = updated; }
+}""",
+    "icu/util/ULocale": """
+public final class ULocale {
+    private final java.util.Locale locale;
+    private ULocale(java.util.Locale locale) { this.locale = locale; }
+    public static ULocale forLocale(java.util.Locale locale) { return new ULocale(locale); }
+    public static ULocale addLikelySubtags(ULocale locale) { return locale; }
+    public String getScript() { return locale.getScript().isEmpty() ? "Latn" : locale.getScript(); }
+}""",
+    "net/LocalSocket": """
+public class LocalSocket implements java.io.Closeable {
+    public void connect(LocalSocketAddress address) throws java.io.IOException {}
+    public java.io.FileDescriptor getFileDescriptor() { return new java.io.FileDescriptor(); }
+    public void close() throws java.io.IOException {}
+}""",
+    "net/LocalSocketAddress": """
+public class LocalSocketAddress {
+    public enum Namespace { ABSTRACT, RESERVED, FILESYSTEM }
+    public LocalSocketAddress(String name, Namespace namespace) {}
+}""",
     "os/Bundle": """
 public class Bundle {
     private final java.util.Map<String, Integer> values = new java.util.HashMap<>();
@@ -61,11 +94,40 @@ public class Handler {
             new java.util.concurrent.LinkedBlockingQueue<>();
     public Handler(Looper looper) {}
     public boolean post(Runnable callback) { return posts.add(callback); }
+    public boolean postDelayed(Runnable callback, long delayMillis) { return posts.add(callback); }
+    public void removeCallbacks(Runnable callback) { posts.remove(callback); }
 } """,
+    "os/HandlerThread": """
+public class HandlerThread extends Thread {
+    public HandlerThread(String name) { super(name); }
+    protected void onLooperPrepared() {}
+    @Override public void start() {}
+    public boolean quitSafely() { return true; }
+}""",
     "os/Looper": """
 public class Looper {
     public static Looper getMainLooper() { return new Looper(); }
+    public static Looper myLooper() { return getMainLooper(); }
+    public static MessageQueue myQueue() { return new MessageQueue(); }
 } """,
+    "os/MessageQueue": """
+public class MessageQueue {
+    public interface OnFileDescriptorEventListener {
+        int EVENT_INPUT = 1, EVENT_OUTPUT = 2, EVENT_ERROR = 4;
+        int onFileDescriptorEvents(java.io.FileDescriptor fd, int events);
+    }
+    public void addOnFileDescriptorEventListener(java.io.FileDescriptor fd, int events,
+            OnFileDescriptorEventListener listener) {}
+    public void removeOnFileDescriptorEventListener(java.io.FileDescriptor fd) {}
+}""",
+    "os/LocaleList": """
+public final class LocaleList {
+    private final java.util.List<java.util.Locale> locales;
+    public LocaleList(java.util.Locale... locales) { this.locales = java.util.List.of(locales); }
+    public boolean isEmpty() { return locales.isEmpty(); }
+    public java.util.Locale get(int index) { return index < locales.size() ? locales.get(index) : null; }
+    public static boolean isPseudoLocale(java.util.Locale locale) { return false; }
+}""",
     "os/ParcelFileDescriptor": """
 public class ParcelFileDescriptor implements AutoCloseable {
     public static ParcelFileDescriptor dup(java.io.FileDescriptor fd) throws java.io.IOException {
@@ -91,6 +153,7 @@ public interface SynthesisCallback {
     int done();
     boolean hasStarted();
     boolean hasFinished();
+    default void rangeStart(int frame, int start, int end) {}
 }""",
     "speech/tts/SynthesisRequest": """
 public class SynthesisRequest {
@@ -119,6 +182,7 @@ public class SynthesisRequest {
     "speech/tts/TextToSpeech": """
 public final class TextToSpeech {
     public static final int SUCCESS = 0, ERROR = -1, STOPPED = -2, ERROR_SERVICE = -4;
+    public static final int LANG_AVAILABLE = 0, LANG_COUNTRY_AVAILABLE = 1, LANG_COUNTRY_VAR_AVAILABLE = 2;
     public static class Engine {
         public static final String INTENT_ACTION_TTS_SERVICE = "tts";
         public static final String KEY_PARAM_RATE = "rate", KEY_PARAM_PITCH = "pitch";
@@ -195,10 +259,11 @@ public abstract class UtteranceProgressListener {
     @Deprecated public abstract void onError(String id);
     public void onError(String id, int code) { onError(id); }
     public void onStop(String id, boolean started) {}
+    public void onRangeStart(String id, int start, int end, int frame) {}
 }""",
     "speech/tts/Voice": """
 public class Voice {
-    public static final int QUALITY_NORMAL = 300, LATENCY_NORMAL = 300;
+    public static final int QUALITY_NORMAL = 300, QUALITY_HIGH = 400, LATENCY_NORMAL = 300;
     public Voice(String name, java.util.Locale locale, int quality, int latency, boolean network,
             java.util.Set<String> features) {}
 }""",
@@ -208,17 +273,75 @@ public class Os {
         return new java.io.FileDescriptor();
     }
     public static void close(java.io.FileDescriptor fd) throws ErrnoException {}
+    public static int fcntlInt(java.io.FileDescriptor fd, int command, int flags) throws ErrnoException { return 0; }
+    public static int read(java.io.FileDescriptor fd, java.nio.ByteBuffer bytes)
+            throws ErrnoException, java.io.InterruptedIOException { return 0; }
+    public static int write(java.io.FileDescriptor fd, java.nio.ByteBuffer bytes)
+            throws ErrnoException, java.io.InterruptedIOException { return 0; }
 }""",
     "system/ErrnoException": """
-public class ErrnoException extends Exception { private static final long serialVersionUID = 1; }""",
+public class ErrnoException extends Exception {
+    private static final long serialVersionUID = 1;
+    public final int errno;
+    public ErrnoException(String function, int errno) { super(function); this.errno = errno; }
+}""",
+    "system/OsConstants": """
+public final class OsConstants {
+    public static final int F_GETFL = 3, F_SETFL = 4, O_NONBLOCK = 2048, EAGAIN = 11, EINTR = 4;
+}""",
+    "text/Spanned": """
+public interface Spanned extends CharSequence {
+    <T> T[] getSpans(int start, int end, Class<T> kind);
+    int getSpanStart(Object span);
+    int getSpanEnd(Object span);
+}""",
+    "text/style/LocaleSpan": """
+public class LocaleSpan {
+    private final java.util.Locale locale;
+    public LocaleSpan(java.util.Locale locale) { this.locale = locale; }
+    public java.util.Locale getLocale() { return locale; }
+}""",
+    "text/style/TtsSpan": """
+public class TtsSpan {
+    public static final String TYPE_VERBATIM = "android.type.verbatim";
+    public static final String TYPE_DIGITS = "android.type.digits";
+    public static final String TYPE_TELEPHONE = "android.type.telephone";
+    private final String type;
+    public TtsSpan(String type, android.os.PersistableBundle args) { this.type = type; }
+    public String getType() { return type; }
+}""",
+    "os/PersistableBundle": """
+public final class PersistableBundle {}""",
+    "view/accessibility/AccessibilityManager": """
+public class AccessibilityManager {
+    public interface TouchExplorationStateChangeListener { void onTouchExplorationStateChanged(boolean enabled); }
+    public boolean isTouchExplorationEnabled() { return false; }
+    public boolean addTouchExplorationStateChangeListener(TouchExplorationStateChangeListener listener) { return true; }
+    public boolean removeTouchExplorationStateChangeListener(TouchExplorationStateChangeListener listener) { return true; }
+}""",
+    "com/android/internal/app/LocaleStore": """
+public class LocaleStore {
+    public record LocaleInfo(java.util.Locale locale, String name, String country) {
+        public java.util.Locale getLocale() { return locale; }
+        public String getFullNameNative() { return name; }
+        public String getFullCountryNameNative() { return country; }
+    }
+    public static java.util.Set<LocaleInfo> getLevelLocales(android.content.Context context,
+            java.util.Set<String> excluded, LocaleInfo parent, boolean translatedOnly) {
+        if (!translatedOnly) throw new AssertionError("include untranslated locales");
+        if (parent == null) return java.util.Set.of(new LocaleInfo(java.util.Locale.JAPANESE, "日本語", ""));
+        return java.util.Set.of(new LocaleInfo(java.util.Locale.JAPAN, "日本語 (日本)", "日本"));
+    }
+}""",
 }
 
 
 def write_stubs(root: Path) -> list[Path]:
     paths = []
     for name, body in STUBS.items():
-        path = root / "android" / f"{name}.java"
+        qualified = name if name.startswith("com/") else f"android/{name}"
+        path = root / f"{qualified}.java"
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(f"package android.{name.rsplit('/', 1)[0].replace('/', '.')};\n{body}\n")
+        path.write_text(f"package {qualified.rsplit('/', 1)[0].replace('/', '.')};\n{body}\n")
         paths.append(path)
     return paths

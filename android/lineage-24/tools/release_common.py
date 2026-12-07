@@ -172,9 +172,11 @@ ANDROID_KEYS = {
 # The same holds for the boot options: the names of what a start of the image can
 # take beyond the ordinary one, which the publisher derives from the image. The
 # host offers an option only where the release names it.
-ANDROID_OPTIONAL_KEYS = {"abi_list", "display_edges", "media_bridge", "boot_options"}
+# Speech records the major version advertised by the image's speech relay.
+ANDROID_OPTIONAL_KEYS = {"abi_list", "display_edges", "media_bridge", "speech", "boot_options"}
 DISPLAY_EDGES_VERSIONS = range(1, 10)
 MEDIA_BRIDGE_VERSIONS = range(1, 10)
+SPEECH_VERSIONS = range(1, 10)
 ABI_NAME_RE = re.compile(r"[a-z0-9_]+(?:-[a-z0-9_]+)*")
 # The boot options a release may name, each with the target-files entry that makes
 # the image take it: "safe_mode" is the init file that turns the host's safe-mode
@@ -353,6 +355,10 @@ def validate_manifest(value: object) -> dict:
                 or version not in MEDIA_BRIDGE_VERSIONS
             ):
                 fail("android.media_bridge is not an integer from 1 to 9")
+        if "speech" in android:
+            version = android["speech"]
+            if isinstance(version, bool) or not isinstance(version, int) or version not in SPEECH_VERSIONS:
+                fail("android.speech is not an integer from 1 to 9")
         if "boot_options" in android:
             boot_options = android["boot_options"]
             if (

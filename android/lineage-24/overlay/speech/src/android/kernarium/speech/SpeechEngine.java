@@ -3,17 +3,29 @@ package android.kernarium.speech;
 
 import java.io.PrintWriter;
 import java.util.ArrayDeque;
+import java.util.List;
 import java.util.Locale;
+import java.util.function.Function;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 final class SpeechEngine {
     record Format(int sampleRate, int encoding, int channels) {}
     record Request(CharSequence text, Locale locale, int rate, int pitch, boolean nested) {}
+    record HostTicket(SpeechSession session, SpeechSession.Chunk chunk) {}
+
+    interface Host {
+        boolean serves(Locale locale);
+        HostTicket submit(Object owner, Locale locale, String text, int rate, int pitch);
+        void stop(Object owner, boolean finish);
+    }
+
+    private record HostRouting(Host host, Function<String, Locale> pickerName, Supplier<Locale> systemLocale) {}
 
     interface Clock {
         long millis();
@@ -38,6 +50,7 @@ final class SpeechEngine {
         void begin(String id, Format format);
         void audio(String id, byte[] pcm);
         void finished(String id, boolean success);
+        default void range(String id, int start, int end, int frames) {}
     }
 
     interface Output {
@@ -45,6 +58,7 @@ final class SpeechEngine {
         boolean audio(byte[] pcm, BooleanSupplier cancelled);
         boolean stopped();
         Outcome finished(boolean success);
+        default void range(int frames, int start, int end) {}
     }
 
     enum Outcome { COMPLETED, FAILED, CANCELLED }
@@ -61,6 +75,7 @@ final class SpeechEngine {
     private final Executor worker;
     private final ScheduledExecutorService timers;
     private final Clock clock;
+    private volatile HostRouting hostRouting;
 
     // The worker owns the framework client and is the only thread that calls it.
     // Never hold this monitor over Binder, an output callback, or shutdown.
@@ -99,6 +114,7 @@ final class SpeechEngine {
 
     private static final class Run {
         final Object request;
+        final Object hostToken = new Object();
         boolean cancelled;
         boolean failed;
         Chunk chunk;
@@ -109,10 +125,17 @@ final class SpeechEngine {
         }
     }
 
+    void attachHost(Host host, Function<String, Locale> pickerName, Supplier<Locale> systemLocale) {
+        hostRouting = new HostRouting(host, pickerName, systemLocale);
+    }
+
     private static final class Chunk {
         final String id;
         final long generation;
         final ArrayDeque<byte[]> pcm = new ArrayDeque<>();
+        final ArrayDeque<SpeechWire.Range> ranges = new ArrayDeque<>();
+        final int textUnits;
+        final int textOffset;
         long deadline;
         long bytes;
         Format format;
@@ -120,10 +143,12 @@ final class SpeechEngine {
         End end;
         ScheduledFuture<?> timer;
 
-        Chunk(String id, long generation, long deadline) {
+        Chunk(String id, long generation, long deadline, int textUnits, int textOffset) {
             this.id = id;
             this.generation = generation;
             this.deadline = deadline;
+            this.textUnits = textUnits;
+            this.textOffset = textOffset;
         }
     }
 
@@ -331,8 +356,8 @@ final class SpeechEngine {
         }
         boolean success = false;
         try {
-            if (!request.nested() && ready(active)) {
-                success = render(active, request, output);
+            if (!request.nested()) {
+                success = render(active, request, new Sink(active, output));
             }
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
@@ -350,6 +375,10 @@ final class SpeechEngine {
             run = null;
             wasCancelled = active.cancelled;
         }
+        HostRouting route = hostRouting;
+        if (route != null) {
+            route.host().stop(active.hostToken, true);
+        }
         // The framework callback serializes finishing against its own stop. The stop hook can
         // still be queued on the Binder thread after the active request is cleared.
         Outcome outcome = wasCancelled ? Outcome.CANCELLED : output.finished(success);
@@ -362,19 +391,219 @@ final class SpeechEngine {
         }
     }
 
-    private boolean render(Run active, Request request, Output output) throws InterruptedException {
+    private final class Sink {
+        private final Run active;
+        private final Output output;
+        private Format format;
+        private long frames;
+
+        Sink(Run active, Output output) {
+            this.active = active;
+            this.output = output;
+        }
+
+        boolean start(Format reported) {
+            if (reported == null || aborted(active)) {
+                return false;
+            }
+            if (format != null) {
+                return format.equals(reported);
+            }
+            if (!output.start(reported)) {
+                return false;
+            }
+            format = reported;
+            return true;
+        }
+
+        boolean audio(byte[] pcm) {
+            if (aborted(active) || output.stopped() || !output.audio(pcm, () -> aborted(active) || output.stopped())) {
+                return false;
+            }
+            int width = format.encoding() == 2 ? 2 : format.encoding() == 4 ? 4 : 1;
+            frames += pcm.length / (width * format.channels());
+            return true;
+        }
+
+        void range(long at, int start, int end) {
+            if (at <= Integer.MAX_VALUE && start < end && !aborted(active) && !output.stopped()) {
+                output.range((int) at, start, end);
+            }
+        }
+    }
+
+    private boolean render(Run active, Request request, Sink sink) throws InterruptedException {
+        HostRouting route = hostRouting;
+        if (route == null || !SpeechText.canRouteToHost(request.text())) {
+            return renderInner(active, request, sink, 0);
+        }
+        Locale system = route.systemLocale().get();
+        var runs = SpeechAndroidText.runs(request.text(), request.locale(), system, route.pickerName());
+        for (var run : runs) {
+            if (aborted(active) || sink.output.stopped()) {
+                return false;
+            }
+            CharSequence text = request.text().subSequence(run.start(), run.end());
+            Locale hostLocale = SpeechLanguages.hostLocale(run.locale(), system);
+            boolean success;
+            if (route.host().serves(hostLocale)) {
+                success = renderHost(active, request, route.host(), text, run.start(), hostLocale, run.locale(), system, sink);
+            } else {
+                success = renderWithoutHost(active, request, route.host(), text, run.start(), run.locale(), system, sink);
+            }
+            if (!success) {
+                return false;
+            }
+        }
+        return sink.format != null;
+    }
+
+    private boolean renderHost(Run active, Request request, Host host, CharSequence text, int sourceStart,
+            Locale voice, Locale language, Locale system, Sink sink) throws InterruptedException {
+        var prepared = SpeechAndroidText.prepare(text);
+        var pieces = new SpeechChunks(prepared.text(), voice, budgetRate(request.rate()));
+        int end = 0;
+        while (pieces.hasNext()) {
+            int start = end;
+            end += pieces.next().length();
+            while (start < end) {
+                if (aborted(active) || sink.output.stopped()) {
+                    return false;
+                }
+                HostTicket ticket = submitHost(active, host, voice, prepared.text().substring(start, end), request);
+                if (ticket != null) {
+                    var result = drainHost(active, sink, ticket, prepared, sourceStart, start);
+                    if (result == null) {
+                        return false;
+                    }
+                    int prior = start;
+                    start = SpeechChunks.plainStart(prepared.text(), start + result.resume());
+                    if (result.end() == SpeechSession.End.COMPLETE) {
+                        break;
+                    }
+                    if (result.end() == SpeechSession.End.TRUNCATED && start > prior) {
+                        continue;
+                    }
+                }
+                int from = SpeechChunks.plainStart(text.toString(), prepared.sourceOffset(start));
+                int to = prepared.sourceOffset(end);
+                int offset = sourceStart < 0 ? -1 : sourceStart + from;
+                if (!renderFallback(active, request, text.subSequence(from, to), offset, language, system, sink)) {
+                    return false;
+                }
+                break;
+            }
+        }
+        return sink.format != null && !aborted(active);
+    }
+
+    private synchronized HostTicket submitHost(Run active, Host host, Locale voice, String text, Request request) {
+        return aborted(active) ? null : host.submit(active.hostToken, voice, text, request.rate(), request.pitch());
+    }
+
+    private SpeechSession.Result drainHost(Run active, Sink sink, HostTicket ticket, SpeechText.Prepared prepared,
+            int sourceStart, int textOffset) throws InterruptedException {
+        var session = ticket.session();
+        var chunk = ticket.chunk();
+        long frameBase = sink.frames;
+        var format = new Format(SpeechWire.SAMPLE_RATE, 2, 1);
+        boolean drained = false;
+        try {
+            SpeechSession.Output block;
+            while (!aborted(active) && !sink.output.stopped() && (block = session.take(chunk)) != null) {
+                boolean accepted = false;
+                try {
+                    if (!sink.start(format)) {
+                        return null;
+                    }
+                    if (sourceStart >= 0) {
+                        for (var range : block.ranges()) {
+                            int start = prepared.sourceOffset(textOffset + (int) range.start());
+                            int end = prepared.sourceOffset(textOffset + (int) range.end());
+                            sink.range(frameBase + range.sample(), sourceStart + start, sourceStart + end);
+                        }
+                    }
+                    accepted = sink.audio(block.pcm());
+                    if (!accepted) {
+                        return null;
+                    }
+                } finally {
+                    session.consumed(chunk, block.pcm().length, accepted);
+                }
+            }
+            if (aborted(active) || sink.output.stopped()) {
+                return null;
+            }
+            drained = true;
+            return session.result(chunk);
+        } finally {
+            if (!drained) {
+                session.discardOutput(chunk);
+            }
+        }
+    }
+
+    private static Locale innerVoice(Locale language) {
+        Locale inner = SpeechLanguages.innerLocale(language);
+        return SpeechVoices.match(inner.getLanguage(), inner.getCountry(), inner.getVariant());
+    }
+
+    private boolean renderWithoutHost(Run active, Request request, Host host, CharSequence text, int offset,
+            Locale language, Locale system, Sink sink) throws InterruptedException {
+        if (innerVoice(language) == null) {
+            Locale nearest = SpeechLanguages.nearest(language);
+            if (nearest != null && host.serves(nearest)) {
+                return renderHost(active, request, host, text, offset, nearest, language, system, sink);
+            }
+            if (nearest == null || innerVoice(nearest) == null) {
+                var standIn = SpeechLanguages.standIn(text.toString(), language, system);
+                Locale voice = SpeechLanguages.hostLocale(standIn.locale(), system);
+                if (host.serves(voice)) {
+                    return renderHost(active, request, host, standIn.text(), -1, voice, standIn.locale(), system, sink);
+                }
+            }
+        }
+        return renderFallback(active, request, text, offset, language, system, sink);
+    }
+
+    private boolean renderFallback(Run active, Request request, CharSequence text, int offset, Locale language,
+            Locale system, Sink sink) throws InterruptedException {
+        Locale voice = innerVoice(language);
+        if (voice == null) {
+            Locale nearest = SpeechLanguages.nearest(language);
+            if (nearest != null) {
+                voice = innerVoice(nearest);
+            }
+        }
+        if (voice == null) {
+            var standIn = SpeechLanguages.standIn(text.toString(), language, system);
+            text = standIn.text();
+            offset = -1;
+            voice = innerVoice(standIn.locale());
+            if (voice == null) {
+                voice = SpeechVoices.DEFAULT;
+            }
+        }
+        return renderInner(active, new Request(text, voice, request.rate(), request.pitch(), false), sink, offset);
+    }
+
+    private boolean renderInner(Run active, Request request, Sink sink, int sourceOffset) throws InterruptedException {
+        if (aborted(active) || !ready(active)) {
+            return false;
+        }
         SpeechChunks text = new SpeechChunks(request.text(), request.locale(), budgetRate(request.rate()));
-        Format format = null;
-        Chunk chunk = submit(active, request, text.hasNext() ? text.next() : request.text());
+        Chunk chunk = submit(active, request, text.hasNext() ? text.next() : request.text(), sourceOffset);
         while (chunk != null) {
             Chunk next = null;
+            long frameBase = sink.frames;
             while (true) {
                 byte[] pcm;
                 Format reported;
+                List<SpeechWire.Range> ranges;
                 synchronized (this) {
                     active.draining = chunk;
-                    while (!aborted(active) && chunk.end == null && chunk.pcm.isEmpty()
-                            && (format != null || chunk.format == null)) {
+                    while (!aborted(active) && chunk.end == null && chunk.pcm.isEmpty() && chunk.ranges.isEmpty()
+                            && (sink.format != null || chunk.format == null)) {
                         long now = comparisonTime();
                         if (!deadlineReached(chunk, now)) {
                             clock.await(this, Math.min(CHECK_MILLIS, chunk.deadline - now));
@@ -385,41 +614,37 @@ final class SpeechEngine {
                     }
                     if (chunk.end == End.SUCCESS && next == null && text.hasNext()) {
                         // Pipeline one chunk ahead while delivering the previous chunk's tail.
-                        next = submit(active, request, text.next());
+                        int nextOffset = chunk.textOffset < 0 ? -1 : chunk.textOffset + chunk.textUnits;
+                        next = submit(active, request, text.next(), nextOffset);
                         if (next == null) {
                             return false;
                         }
                     }
                     pcm = chunk.pcm.poll();
                     reported = chunk.format;
-                    if (pcm == null && chunk.end == End.SUCCESS) {
+                    ranges = List.copyOf(chunk.ranges);
+                    chunk.ranges.clear();
+                    if (pcm == null && ranges.isEmpty() && chunk.end == End.SUCCESS) {
                         break;
                     }
                 }
-                if (reported == null || (format != null && !format.equals(reported))) {
+                if (!sink.start(reported)) {
                     return false;
                 }
-                if (format == null) {
-                    format = reported;
-                    if (aborted(active) || !output.start(format)) {
-                        return false;
-                    }
+                for (var range : ranges) {
+                    sink.range(frameBase + range.sample(), chunk.textOffset + (int) range.start(),
+                            chunk.textOffset + (int) range.end());
                 }
-                if (pcm != null && (aborted(active) || !output.audio(pcm, () -> aborted(active)))) {
+                if (pcm != null && !sink.audio(pcm)) {
                     return false;
                 }
             }
-            if (format == null) {
-                format = chunk.format;
-                if (aborted(active) || !output.start(format)) {
-                    return false;
-                }
-            } else if (!format.equals(chunk.format)) {
+            if (!sink.start(chunk.format)) {
                 return false;
             }
             chunk = next;
         }
-        return format != null && !aborted(active);
+        return sink.format != null && !aborted(active);
     }
 
     private synchronized boolean aborted(Run active) {
@@ -434,14 +659,14 @@ final class SpeechEngine {
         return Math.max(10, callerRate);
     }
 
-    private synchronized Chunk submit(Run active, Request request, CharSequence text) {
+    private synchronized Chunk submit(Run active, Request request, CharSequence text, int textOffset) {
         if (aborted(active) || connection != Connection.READY) {
             return null;
         }
         long bound = SpeechChunks.deadlineMillis(text.length(), budgetRate(request.rate()));
         long now = comparisonTime();
         lastComparison = now;
-        Chunk chunk = new Chunk(Long.toString(++nextId), generation, now + bound);
+        Chunk chunk = new Chunk(Long.toString(++nextId), generation, now + bound, text.length(), textOffset);
         active.chunk = chunk;
         ++chunks;
         lastDeadlineMillis = bound;
@@ -571,10 +796,12 @@ final class SpeechEngine {
         ++endings[reason.ordinal()];
         if (reason != End.SUCCESS) {
             chunk.pcm.clear();
+            chunk.ranges.clear();
             if (run != null && run.chunk == chunk) {
                 run.failed = true;
                 if (run.draining != null) {
                     run.draining.pcm.clear();
+                    run.draining.ranges.clear();
                 }
             }
         }
@@ -619,6 +846,10 @@ final class SpeechEngine {
             run.cancelled = true;
             if (run.chunk != null && end(run.chunk, End.CANCEL)) {
                 stopInner(run.chunk.generation, true);
+            }
+            HostRouting route = hostRouting;
+            if (route != null) {
+                route.host().stop(run.hostToken, false);
             }
             notifyAll();
         }
@@ -672,6 +903,18 @@ final class SpeechEngine {
                 maxChunkBytes = Math.max(maxChunkBytes, chunk.bytes);
                 chunk.pcm.add(pcm);
                 SpeechEngine.this.notifyAll();
+            }
+        }
+
+        @Override
+        public void range(String id, int start, int end, int frames) {
+            synchronized (SpeechEngine.this) {
+                Chunk chunk = current(id);
+                if (chunk != null && chunk.textOffset >= 0 && start >= 0 && start < end && end <= chunk.textUnits
+                        && frames >= 0 && chunk.ranges.size() < chunk.textUnits) {
+                    chunk.ranges.add(new SpeechWire.Range(start, end, frames));
+                    SpeechEngine.this.notifyAll();
+                }
             }
         }
 

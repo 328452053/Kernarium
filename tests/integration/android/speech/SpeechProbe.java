@@ -3,21 +3,47 @@ package org.example.andarium.speechprobe;
 
 import android.app.Activity;
 import android.app.Instrumentation;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.Service;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
+import android.content.pm.ServiceInfo;
+import android.media.AudioAttributes;
 import android.media.AudioFormat;
+import android.media.AudioPlaybackCaptureConfiguration;
+import android.media.AudioRecord;
+import android.media.AudioTimestamp;
+import android.media.MediaRecorder;
+import android.media.projection.MediaProjection;
+import android.media.projection.MediaProjectionConfig;
+import android.media.projection.MediaProjectionManager;
+import android.net.LocalSocket;
+import android.net.LocalSocketAddress;
 import android.os.Bundle;
+import android.os.Build;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
 import android.speech.tts.Voice;
 import android.system.Os;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.style.LocaleSpan;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.FileDescriptor;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.security.MessageDigest;
@@ -33,13 +59,17 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 public final class SpeechProbe extends Instrumentation {
     private static final String ENGINE = "android.kernarium.speech";
     private static final String ESPEAK = "com.reecedunn.espeak";
     private static final String SAMPLE = "The blue train stops at the next station.";
+    private static final String SPEECH_CANARY = "SPEECHCANARY701874";
+    private static final String HOST_SAMPLE = SPEECH_CANARY + " " + SAMPLE;
     private static final String QUEUED =
             "This brief synthetic sentence waits behind an unrelated caller until the engine finishes its work.";
     private static final String LONG = "A blue train crosses the river before dawn. ".repeat(94);
@@ -53,12 +83,18 @@ public final class SpeechProbe extends Instrumentation {
     private static final int FOUR_MIB = 4 * 1024 * 1024;
     // eSpeak's pitch flutter persists between requests, so separate streams can differ slightly.
     private static final int PCM_TOLERANCE_MS = 5;
+    private static final ArrayBlockingQueue<ProjectionResult> PROJECTIONS = new ArrayBlockingQueue<>(1);
     private final ArrayBlockingQueue<Intent> commands = new ArrayBlockingQueue<>(1);
     private Client holder;
     private Client lossClient;
     private Result lost;
     private Client blocker;
     private long firstChunkMillis;
+    private Recording microphone;
+    private Recording playback;
+    private Client hostCaller;
+    private Client hostOther;
+    private Result hostResult;
 
     @Override
     public void onCreate(Bundle args) {
@@ -99,6 +135,13 @@ public final class SpeechProbe extends Instrumentation {
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
         } finally {
+            if (microphone != null) {
+                microphone.capturing.set(false);
+            }
+            if (playback != null) {
+                playback.capturing.set(false);
+                context.stopService(new Intent(context, CaptureService.class));
+            }
             if (holder != null) {
                 holder.close();
             }
@@ -107,6 +150,12 @@ public final class SpeechProbe extends Instrumentation {
             }
             if (blocker != null) {
                 blocker.close();
+            }
+            if (hostCaller != null) {
+                hostCaller.close();
+            }
+            if (hostOther != null) {
+                hostOther.close();
             }
             context.unregisterReceiver(receiver);
             finish(Activity.RESULT_OK, new Bundle());
@@ -151,6 +200,56 @@ public final class SpeechProbe extends Instrumentation {
             case "unusable": unusable(output); break;
             case "flush": flush(); break;
             case "voices": voices(output); break;
+            case "host-tone": hostTone(output); break;
+            case "host-fallback-unusable": hostFallbackUnusable(); break;
+            case "host-start": hostStart(); break;
+            case "host-flush": hostFlush(output); break;
+            case "host-language": hostLanguage(output); break;
+            case "host-han": hostHan(output); break;
+            case "host-picker": hostPicker(output); break;
+            case "host-character": hostCharacter(output); break;
+            case "relay-denied": relayDenied(output); break;
+            case "capture-request":
+                PROJECTIONS.clear();
+                getTargetContext().startActivity(new Intent(getTargetContext(), CaptureActivity.class)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                break;
+            case "capture-start":
+                require(playback == null, "playback capture already started");
+                ProjectionResult grant = PROJECTIONS.poll(8, TimeUnit.SECONDS);
+                require(grant != null && grant.projection() != null, "MediaProjection permission unavailable");
+                playback = new Recording(getTargetContext().getFileStreamPath("speech-playback.pcm"), grant.projection());
+                playback.start();
+                break;
+            case "capture-stop":
+                require(playback != null, "playback capture not started");
+                try {
+                    CaptureSummary summary = playback.finish();
+                    require(summary.samples() > 0 && summary.nanoTime() > 0, "playback timing was unavailable");
+                    output.putInt("samples", summary.samples());
+                    output.putInt("sample_rate", Recording.SAMPLE_RATE);
+                    output.putLong("anchor_frame", summary.frame());
+                    output.putLong("anchor_nanos", summary.nanoTime());
+                } finally {
+                    playback = null;
+                    getTargetContext().stopService(new Intent(getTargetContext(), CaptureService.class));
+                }
+                break;
+            case "record-start":
+                require(microphone == null, "recording already started");
+                Recording recording = new Recording(getTargetContext().getFileStreamPath("speech-microphone.pcm"), null);
+                recording.start();
+                microphone = recording;
+                break;
+            case "record-stop":
+                require(microphone != null, "recording not started");
+                Recording stopped = microphone;
+                microphone = null;
+                int samples = stopped.finish().samples();
+                require(samples > 0, "microphone returned no samples");
+                output.putInt("samples", samples);
+                output.putInt("sample_rate", Recording.SAMPLE_RATE);
+                break;
             default: throw new AssertionError("unknown speech probe mode");
         }
     }
@@ -158,6 +257,157 @@ public final class SpeechProbe extends Instrumentation {
     private static void require(boolean condition, String diagnostic) {
         if (!condition) {
             throw new AssertionError(diagnostic);
+        }
+    }
+
+    private static void relayDenied(Bundle output) throws IOException {
+        try (LocalSocket socket = new LocalSocket()) {
+            try {
+                socket.connect(new LocalSocketAddress("kernarium_speech", LocalSocketAddress.Namespace.RESERVED));
+            } catch (IOException denied) {
+                require("Permission denied".equals(denied.getMessage()), "speech relay failure was not EACCES");
+                output.putString("socket", "EACCES");
+                return;
+            }
+            throw new AssertionError("probe app connected to the speech relay");
+        }
+    }
+
+    private static final class Recording {
+        static final int SAMPLE_RATE = 48_000;
+        private static final int MAX_SAMPLES = 3 * 60 * SAMPLE_RATE;
+        final AtomicBoolean capturing = new AtomicBoolean(true);
+        private final CountDownLatch started = new CountDownLatch(1);
+        private final FutureTask<CaptureSummary> result;
+        private final File file;
+        private final MediaProjection projection;
+
+        Recording(File file, MediaProjection projection) {
+            this.file = file;
+            this.projection = projection;
+            result = new FutureTask<>(this::record);
+        }
+
+        void start() throws Exception {
+            new Thread(() -> {
+                result.run();
+                started.countDown();
+            }, "speech-probe-recording").start();
+            if (!started.await(8, TimeUnit.SECONDS)) {
+                capturing.set(false);
+                throw new AssertionError("recording did not start");
+            }
+            if (result.isDone()) {
+                result.get();
+            }
+        }
+
+        CaptureSummary finish() throws Exception {
+            capturing.set(false);
+            return result.get(8, TimeUnit.SECONDS);
+        }
+
+        private CaptureSummary record() throws Exception {
+            var format = new AudioFormat.Builder().setSampleRate(SAMPLE_RATE)
+                    .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build();
+            var builder = new AudioRecord.Builder().setAudioFormat(format);
+            if (projection == null) {
+                builder.setAudioSource(MediaRecorder.AudioSource.MIC);
+            } else {
+                builder.setAudioPlaybackCaptureConfig(new AudioPlaybackCaptureConfiguration.Builder(projection)
+                        .addMatchingUsage(AudioAttributes.USAGE_MEDIA).build());
+            }
+            var audio = builder.build();
+            try (var output = new FileOutputStream(file)) {
+                audio.startRecording();
+                require(audio.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING, "recording did not start");
+                started.countDown();
+                long deadline = SystemClock.uptimeMillis() + TimeUnit.MINUTES.toMillis(3);
+                var buffer = new short[2048];
+                var bytes = ByteBuffer.allocate(buffer.length * 2).order(ByteOrder.LITTLE_ENDIAN);
+                int total = 0;
+                while (capturing.get() && total < MAX_SAMPLES && SystemClock.uptimeMillis() < deadline) {
+                    int collected = audio.read(buffer, 0, Math.min(buffer.length, MAX_SAMPLES - total),
+                            AudioRecord.READ_NON_BLOCKING);
+                    require(collected >= 0, "recording sample read failed");
+                    if (collected == 0) {
+                        Thread.sleep(10);
+                        continue;
+                    }
+                    bytes.clear();
+                    for (int index = 0; index < collected; index++) {
+                        bytes.putShort(buffer[index]);
+                    }
+                    output.write(bytes.array(), 0, bytes.position());
+                    total += collected;
+                }
+                var timestamp = new AudioTimestamp();
+                if (projection != null) {
+                    require(audio.getTimestamp(timestamp, AudioTimestamp.TIMEBASE_MONOTONIC) == 0,
+                            "playback capture did not return a monotonic timestamp");
+                }
+                return new CaptureSummary(total, timestamp.framePosition, timestamp.nanoTime);
+            } finally {
+                audio.release();
+            }
+        }
+    }
+
+    private record CaptureSummary(int samples, long frame, long nanoTime) {}
+    private record ProjectionResult(MediaProjection projection) {}
+
+    public static final class CaptureActivity extends Activity {
+        @Override @SuppressWarnings("deprecation")
+        protected void onCreate(Bundle saved) {
+            super.onCreate(saved);
+            var manager = getSystemService(MediaProjectionManager.class);
+            Intent request = Build.VERSION.SDK_INT >= 34
+                    ? manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+                    : manager.createScreenCaptureIntent();
+            startActivityForResult(request, 1);
+        }
+
+        @Override @SuppressWarnings("deprecation")
+        protected void onActivityResult(int request, int result, Intent data) {
+            super.onActivityResult(request, result, data);
+            if (request == 1 && result == RESULT_OK && data != null) {
+                startForegroundService(new Intent(this, CaptureService.class).putExtra("permission", data));
+            } else {
+                PROJECTIONS.offer(new ProjectionResult(null));
+            }
+            finish();
+        }
+    }
+
+    public static final class CaptureService extends Service {
+        private MediaProjection projection;
+
+        @Override public IBinder onBind(Intent intent) { return null; }
+
+        @Override public int onStartCommand(Intent intent, int flags, int id) {
+            String channel = "speech-probe-capture";
+            getSystemService(NotificationManager.class).createNotificationChannel(
+                    new NotificationChannel(channel, "Speech proof", NotificationManager.IMPORTANCE_LOW));
+            startForeground(1, new Notification.Builder(this, channel).setContentTitle("Speech proof playback capture")
+                    .setSmallIcon(android.R.drawable.ic_btn_speak_now).build(),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
+            Intent grant = intent.getParcelableExtra("permission", Intent.class);
+            projection = getSystemService(MediaProjectionManager.class).getMediaProjection(Activity.RESULT_OK, grant);
+            if (projection != null) {
+                projection.registerCallback(new MediaProjection.Callback() {
+                    @Override public void onStop() { stopSelf(); }
+                }, new Handler(Looper.getMainLooper()));
+            }
+            PROJECTIONS.offer(new ProjectionResult(projection));
+            return START_NOT_STICKY;
+        }
+
+        @Override public void onDestroy() {
+            if (projection != null) {
+                projection.stop();
+            }
+            super.onDestroy();
         }
     }
 
@@ -173,11 +423,103 @@ public final class SpeechProbe extends Instrumentation {
         try (Client client = new Client(getTargetContext(), null)) {
             require(expected.equals(client.tts.getDefaultEngine()), "wrong default engine");
             Voice voice = client.tts.getVoice();
-            require(voice != null && voice.getName().endsWith("-x-espeak") == ENGINE.equals(expected),
+            require(voice != null && wrapperVoice(voice) == ENGINE.equals(expected),
                     "wrong engine bound for the default client");
             PackageManager pm = getTargetContext().getPackageManager();
             CharSequence label = pm.getApplicationLabel(pm.getApplicationInfo(ENGINE, 0));
             require("iOS voices".contentEquals(label), "unexpected engine label");
+        }
+    }
+
+    private static boolean wrapperVoice(Voice voice) {
+        return voice.getName().endsWith("-x-espeak") || voice.getName().endsWith("-x-host");
+    }
+
+    private void hostTone(Bundle output) throws Exception {
+        try (Client delegated = new Client(getTargetContext(), ENGINE)) {
+            delegated.configure(1f, Locale.US);
+            hostSample(delegated.speak(HOST_SAMPLE, TextToSpeech.QUEUE_ADD), output);
+        }
+    }
+
+    private void hostFallbackUnusable() throws Exception {
+        try (Client delegated = new Client(getTargetContext(), ENGINE)) {
+            delegated.configure(1f, Locale.GERMANY);
+            delegated.speak(SPEECH_CANARY + " Ein kurzer Satz.", TextToSpeech.QUEUE_ADD).expectServiceError(3);
+        }
+    }
+
+    private static void hostSample(Result sample, Bundle output) throws InterruptedException {
+        sample.success();
+        Pcm format = sample.pcmFormat();
+        output.putLong("bytes", format.bytes());
+        output.putInt("sample_rate", format.sampleRate());
+        output.putLong("first_non_silent_ms", sample.firstNonSilentMillis());
+        output.putString("pcm_sha256", sample.pcmSha256());
+        output.putString("ranges", sample.rangeOffsets());
+    }
+
+    private void hostStart() throws InterruptedException {
+        require(hostCaller == null, "host storm caller still bound");
+        hostCaller = new Client(getTargetContext(), ENGINE);
+        hostCaller.configure(1f, Locale.US);
+        hostCaller.capturable();
+        hostOther = new Client(getTargetContext(), ENGINE);
+        hostOther.configure(1f, Locale.US);
+        hostOther.capturable();
+        hostResult = hostCaller.speak(HOST_SAMPLE, TextToSpeech.QUEUE_ADD);
+    }
+
+    private void hostFlush(Bundle output) throws InterruptedException {
+        require(hostCaller != null && hostOther != null && hostResult != null, "host storm callers not started");
+        try (Client callerA = hostCaller; Client callerB = hostOther) {
+            hostCaller = null;
+            hostOther = null;
+            Result independent = callerB.speak(HOST_SAMPLE, TextToSpeech.QUEUE_ADD);
+            Result replacement = callerA.speak(HOST_SAMPLE, TextToSpeech.QUEUE_FLUSH);
+            hostResult.await(10);
+            independent.success();
+            replacement.success();
+            hostResult.checkStopped();
+            output.putLong("stopped_at_ms", hostResult.terminalAt);
+            output.putLong("independent_bytes", independent.bytes);
+            output.putLong("replacement_bytes", replacement.bytes);
+            output.putLong("replacement_at_ms", replacement.terminalAt);
+        } finally {
+            hostResult = null;
+        }
+    }
+
+    private void hostLanguage(Bundle output) throws Exception {
+        try (Client delegated = new Client(getTargetContext(), ENGINE)) {
+            delegated.configure(1f, Locale.US);
+            String english = SPEECH_CANARY + " Hello. ";
+            var text = new SpannableString(english + "Bonjour.");
+            text.setSpan(new LocaleSpan(Locale.FRANCE), english.length(), text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            hostSample(delegated.speak(text, TextToSpeech.QUEUE_ADD), output);
+        }
+    }
+
+    private void hostHan(Bundle output) throws Exception {
+        try (Client delegated = new Client(getTargetContext(), ENGINE)) {
+            delegated.configure(1f, Locale.US);
+            hostSample(delegated.speak(SPEECH_CANARY + " 中文", TextToSpeech.QUEUE_ADD), output);
+            output.putString("system_locale", android.content.res.Resources.getSystem().getConfiguration()
+                    .getLocales().get(0).toLanguageTag());
+        }
+    }
+
+    private void hostCharacter(Bundle output) throws Exception {
+        try (Client delegated = new Client(getTargetContext(), ENGINE)) {
+            delegated.configure(1f, Locale.US);
+            hostSample(delegated.speak(SPEECH_CANARY + ", ກ", TextToSpeech.QUEUE_ADD), output);
+        }
+    }
+
+    private void hostPicker(Bundle output) throws Exception {
+        try (Client delegated = new Client(getTargetContext(), ENGINE)) {
+            delegated.configure(1f, Locale.US);
+            hostSample(delegated.speak(SPEECH_CANARY + ", 日本語", TextToSpeech.QUEUE_ADD), output);
         }
     }
 
@@ -437,11 +779,13 @@ public final class SpeechProbe extends Instrumentation {
         private final CountDownLatch started = new CountDownLatch(1);
         private final CountDownLatch terminal = new CountDownLatch(1);
         private final MessageDigest pcm = sha256();
+        private final ArrayList<Integer> rangeOffsets = new ArrayList<>();
         private final List<String> callbackSequence;
         private final ByteArrayOutputStream recordedPcm;
         private final long submittedAt = SystemClock.uptimeMillis();
         private long startedAt;
         private long terminalAt;
+        private long firstNonSilentAt = -1;
         private long bytes;
         private int sampleRate;
         private int channels;
@@ -491,8 +835,27 @@ public final class SpeechProbe extends Instrumentation {
                 }
             }
             countLateEvent();
+            if (firstNonSilentAt < 0) {
+                for (byte value : data) {
+                    if (value != 0) {
+                        firstNonSilentAt = SystemClock.uptimeMillis();
+                        break;
+                    }
+                }
+            }
             bytes += data.length;
             pcm.update(data);
+        }
+
+        synchronized void range(int start) {
+            countLateEvent();
+            if (rangeOffsets.size() < 32) {
+                rangeOffsets.add(start);
+            }
+        }
+
+        synchronized String rangeOffsets() {
+            return rangeOffsets.toString();
         }
 
         private void countLateEvent() {
@@ -544,10 +907,24 @@ public final class SpeechProbe extends Instrumentation {
                     "utterance was not synthesized exactly once");
         }
 
+        synchronized void checkStopped() {
+            require(stops == 1 && errors == 0 && dones == 0 && lateEvents == 0, "wrong stopped callback sequence");
+        }
+
         synchronized long timestampedStart() {
             require(starts == 1 && startedAt >= submittedAt && startedAt <= terminalAt,
                     "utterance lacked exactly one timestamped start");
             return startedAt;
+        }
+
+        synchronized long firstNonSilentMillis() {
+            require(firstNonSilentAt >= submittedAt && firstNonSilentAt <= terminalAt,
+                    "utterance did not report non-silent PCM before its terminal");
+            return firstNonSilentAt - submittedAt;
+        }
+
+        synchronized String pcmSha256() {
+            return String.format(Locale.ROOT, "%064x", new BigInteger(1, pcm.digest()));
         }
 
         void expectServiceError(int seconds) throws InterruptedException {
@@ -635,7 +1012,7 @@ public final class SpeechProbe extends Instrumentation {
                         "engine did not initialize");
                 if (engine != null) {
                     Voice voice = tts.getVoice();
-                    require(voice != null && voice.getName().endsWith("-x-espeak") == ENGINE.equals(engine),
+                    require(voice != null && wrapperVoice(voice) == ENGINE.equals(engine),
                             "named client did not bind to the requested engine");
                 }
                 tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
@@ -649,6 +1026,7 @@ public final class SpeechProbe extends Instrumentation {
                         result(id).begin(rate, encoding, channels);
                     }
                     @Override public void onAudioAvailable(String id, byte[] data) { result(id).audio(data); }
+                    @Override public void onRangeStart(String id, int start, int end, int frame) { result(id).range(start); }
                 });
             } catch (InterruptedException | AssertionError failure) {
                 close();
@@ -663,6 +1041,12 @@ public final class SpeechProbe extends Instrumentation {
                     "unexpected voice language");
         }
 
+        void capturable() {
+            require(tts.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()) == TextToSpeech.SUCCESS,
+                    "could not select capturable playback usage");
+        }
+
         synchronized Result result(String id) {
             Result result = results.get(id);
             require(result != null, "callback had an unexpected utterance ID");
@@ -675,7 +1059,7 @@ public final class SpeechProbe extends Instrumentation {
             return id;
         }
 
-        Result speak(String text, int queue) {
+        Result speak(CharSequence text, int queue) {
             String id = addResult(false);
             require(tts.speak(text, queue, new Bundle(), id) == TextToSpeech.SUCCESS, "speak enqueue failed");
             return result(id);

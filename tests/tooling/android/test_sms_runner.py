@@ -281,6 +281,7 @@ u:r:traced:s0                  traced         310      1   10000   1000 0       
 u:r:kernarium_gamepad:s0       nobody         320      1   10000   1000 0                   0 S kernarium_gamepad
 u:r:hal_thermal_default:s0     system         330      1   10000   1000 0                   0 S thermal
 u:r:kernarium_sms_listener:s0  nobody         340      1   10000   1000 0                   0 S kernarium_sms_listener
+u:r:kernarium_speech_relay:s0  nobody         350      1   10000   1000 0                   0 S kernarium_speech_relay
 u:r:system_app:s0              system         950    300   10000   1000 0                   0 S com.android.settings
 """
 
@@ -288,7 +289,7 @@ u:r:system_app:s0              system         950    300   10000   1000 0       
     SERVICE = "u:r:kernarium_sms:s0           system         900    300   10000   1000 0                   0 S android.kernarium.sms\n"
 
     def test_the_listener_inventory(self) -> None:
-        self.assertEqual([p.name for p in runner.parse_ps(self.PS)][-2:], ["kernarium_sms_listener", "com.android.settings"])
+        self.assertEqual([p.name for p in runner.parse_ps(self.PS)][-2:], ["kernarium_speech_relay", "com.android.settings"])
         # The holder is required; the service is allowed and not required: at idle there is no process of it.
         self.assertEqual(runner.inventory_problems(self.PS), [])
         self.assertEqual(runner.inventory_problems(self.PS + self.SERVICE), [])
@@ -302,9 +303,10 @@ u:r:system_app:s0              system         950    300   10000   1000 0       
         # The service may not create a vsock socket any more, so a domain list that names it is not the policy's.
         self.assertNotIn("kernarium_sms", runner.VSOCK_TYPES)
         self.assertIn("kernarium_sms_listener", runner.VSOCK_TYPES & runner.RUNNING_VSOCK_TYPES)
+        self.assertIn("kernarium_speech_relay", runner.VSOCK_TYPES & runner.RUNNING_VSOCK_TYPES)
 
     def test_the_port_inventory(self) -> None:
-        usual = set(range(5555, 5561))
+        usual = set(range(5555, 5561)) | {5564}
         clipboard = usual | {5562}
         self.assertEqual(runner.port_problems(usual, False), [])
         self.assertEqual(runner.port_problems(clipboard, True), [])
@@ -316,6 +318,8 @@ u:r:system_app:s0              system         950    300   10000   1000 0       
                              ["vsock port 5563 answered and is not one of the guest's"])
             self.assertEqual(runner.port_problems(listening - {5560}, enabled),
                              ["vsock port 5560 did not answer"])
+            self.assertEqual(runner.port_problems(listening - {5564}, enabled),
+                             ["vsock port 5564 did not answer"])
 
     def test_adb_server_replies(self) -> None:
         self.assertEqual(runner.smart_request("host:transport:x"), b"0010host:transport:x")
@@ -1844,7 +1848,7 @@ class OnDemandTests(unittest.TestCase):
             def probe_call(self, call: str, seconds: float = 0) -> str:
                 return "vm: refused"
 
-        usual = set(range(5555, 5561))
+        usual = set(range(5555, 5561)) | {5564}
         for setting, listens, problem in (
             ("1", True, None), ("0", False, None), ("", False, None),
             ("1", False, "vsock port 5562 did not answer"),
@@ -1860,7 +1864,7 @@ class OnDemandTests(unittest.TestCase):
                 run = runner.Run(SimpleNamespace(variant="messaging", adbd_vsock_forward=True), guest, {})
                 answering = usual | ({5562} if listens else set())
                 with contextlib.ExitStack() as stack:
-                    stack.enter_context(mock.patch.object(runner, "VSOCK_PORTS", range(5555, 5564)))
+                    stack.enter_context(mock.patch.object(runner, "VSOCK_PORTS", range(5555, 5565)))
                     stack.enter_context(mock.patch.object(runner, "open_vsock_through_adbd",
                         side_effect=lambda serial, port: "OKAY" if port in answering else "FAIL"))
                     stack.enter_context(contextlib.redirect_stdout(io.StringIO()))

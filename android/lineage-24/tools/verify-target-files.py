@@ -265,6 +265,11 @@ SAFE_MODE_LINES = [
 
 
 SPEECH_APK = "SYSTEM_EXT/priv-app/KernariumSpeech/KernariumSpeech.apk"
+SPEECH_RELAY = "kernarium_speech_relay"
+SPEECH_RELAY_BINARY = "/system_ext/bin/kernarium_speech_relay"
+SPEECH_SOCKET = "/dev/socket/kernarium_speech"
+SPEECH_SOCKET_TYPE = "kernarium_speech_socket"
+SPEECH_INIT_RC = "SYSTEM_EXT/etc/init/kernarium_speech.rc"
 SPEECH_PACKAGE = "android.kernarium.speech"
 REQUIRED_ENTRIES = {
     "VENDOR/bin/hw/android.hardware.sensors-service.multihal",
@@ -397,6 +402,8 @@ REQUIRED_ENTRIES = {
     "SYSTEM_EXT/etc/init/kernarium_sms_listener.rc",
     "SYSTEM_EXT/bin/kernarium_stream_relay",
     "SYSTEM_EXT/etc/init/kernarium_clipboard.rc",
+    "SYSTEM_EXT/bin/kernarium_speech_relay",
+    SPEECH_INIT_RC,
     # The application that draws the launcher applications' icons for kernarium_apps (overlay/app_icons).
     "SYSTEM_EXT/app/KernariumIcons/KernariumIcons.apk",
     # The display edges helper (overlay/edges) and the allowlist that grants it its one privileged permission.
@@ -6793,15 +6800,14 @@ def check_speech_policy(policies: tuple[bytes, ...], seapp_files: list[tuple[str
                for rank, entry in matches if rank == highest for field in fields):
             fail(f"seapp_contexts precedence changes the speech app's {fields[0]} mapping")
     sets = CilSets(policies)
-    for attribute in ("appdomain", "coredomain"):
+    for attribute in ("appdomain", "coredomain", "mlstrustedsubject"):
         if domain not in sets.members(attribute):
             fail(f"{domain} is not in {attribute}")
-    for attribute in ("unconstrained_vsock_violators", "mlstrustedsubject"):
-        if domain in sets.members(attribute):
-            fail(f"{domain} is in {attribute}")
+    if domain in sets.members("unconstrained_vsock_violators"):
+        fail(f"{domain} is in unconstrained_vsock_violators")
 
     exact = CilSets(policies, exact=True)
-    required_services = {"activity_service", "package_service", "texttospeech_service",
+    required_services = {"activity_service", "accessibility_service", "package_service", "texttospeech_service",
                          "audio_service", "audioserver_service"}
     optional_services = {"gpu_service", "netstats_service", "content_capture_service",
                          "mediametrics_service", "app_function_service"}
@@ -6881,14 +6887,14 @@ def check_sms_policy(contexts: list[str], policies: tuple[bytes, ...], seapp_con
         return found
 
     creators = holders({"create", "bind", "listen"})
-    reviewed = VSOCK_SOCKET_TYPES | {SMS_LISTENER, CLIP_RELAY}
+    reviewed = VSOCK_SOCKET_TYPES | {SMS_LISTENER, CLIP_RELAY, SPEECH_RELAY}
     if creators != reviewed:
         fail(
             "the types that may create, bind or listen on a vsock socket are not the reviewed ones "
             f"(unreviewed: {sorted(creators - reviewed)}; reviewed and missing: {sorted(reviewed - creators)})"
         )
     listeners = holders({"listen"})
-    reviewed_listeners = (VSOCK_SOCKET_TYPES - VSOCK_TYPES_WITHOUT_LISTEN) | {SMS_LISTENER, CLIP_RELAY}
+    reviewed_listeners = (VSOCK_SOCKET_TYPES - VSOCK_TYPES_WITHOUT_LISTEN) | {SMS_LISTENER, CLIP_RELAY, SPEECH_RELAY}
     if listeners != reviewed_listeners:
         fail(
             "the types that may listen on a vsock socket are not the reviewed ones "
@@ -7026,6 +7032,7 @@ def check_sms_policy(contexts: list[str], policies: tuple[bytes, ...], seapp_con
         if other is None or other.get("domain") != "system_app":
             fail(f"seapp_contexts select {other} for {package}: it stays in system_app")
     check_clipboard_policy(contexts, policies, sets, rules_of, file_contexts, build_variant)
+    check_speech_relay_policy(policies, sets, rules_of, file_contexts)
 
 
 def check_clipboard_policy(contexts: list[str], policies: tuple[bytes, ...], sets: CilSets,
@@ -7103,6 +7110,93 @@ def check_clipboard_policy(contexts: list[str], policies: tuple[bytes, ...], set
             if reviewed is not None and (rule.targets is None or any(
                     rule.permissions - reviewed.get(target, frozenset()) for target in rule.targets)):
                 fail(f"clipboard relay holds an unreviewed {object_class} grant")
+
+
+def check_speech_relay_policy(policies: tuple[bytes, ...], sets: CilSets,
+                              rules_of: Callable[[str], list[SmsRule]], file_contexts: bytes) -> None:
+    engine = "kernarium_speech"
+    for path, label in ((SPEECH_RELAY_BINARY, SPEECH_RELAY + "_exec"), (SPEECH_SOCKET, SPEECH_SOCKET_TYPE)):
+        if file_context_label(file_contexts, path) != f"u:object_r:{label}:s0":
+            fail(f"speech relay file contexts must label {path} as {label}")
+    if (SPEECH_RELAY not in sets.members("coredomain")
+            or SPEECH_RELAY not in sets.members("unconstrained_vsock_violators")
+            or SPEECH_RELAY in sets.members("appdomain")):
+        fail("speech relay must be a plain core domain with direct vsock access")
+    for name, attributes in (
+        (SPEECH_RELAY + "_exec", ("exec_type", "system_file_type", "file_type")),
+        (SPEECH_SOCKET_TYPE, ("coredomain_socket", "file_type")),
+    ):
+        if any(name not in sets.members(attribute) for attribute in attributes):
+            fail(f"speech relay is missing required attributes for {name}")
+    permissions = set()
+    allowed = CLIP_VSOCK_REQUIRED | {"getattr"}
+    for rule in rules_of("vsock_socket"):
+        if SPEECH_RELAY in rule.sources:
+            if (rule.targets is not None and rule.targets != {SPEECH_RELAY}) or rule.permissions - allowed:
+                fail("speech relay holds unexpected vsock rights")
+            permissions.update(rule.permissions)
+        if rule.targets and SPEECH_RELAY in rule.targets and rule.sources - {SPEECH_RELAY} and not (
+                rule.from_platform and (rule.source, rule.target, rule.permissions) == SMS_PLATFORM_VSOCK_GRANT):
+            fail("another domain holds rights on the speech relay's vsock socket")
+    if permissions != allowed:
+        fail("speech relay lacks required vsock rights")
+
+    for target, object_class, watched, required in (
+        (SPEECH_SOCKET_TYPE, "sock_file", {"write", "append"}, "write"),
+        (SPEECH_RELAY, "unix_stream_socket", {"connectto"}, "connectto"),
+    ):
+        clients = set()
+        usable = False
+        for rule in rules_of(object_class):
+            if rule.targets and target in rule.targets and rule.permissions & watched:
+                clients.update(rule.sources)
+                usable |= engine in rule.sources and required in rule.permissions
+        if clients != {engine}:
+            fail(f"speech relay {object_class} client must be only {engine}: {sorted(clients)}")
+        if not usable:
+            fail(f"speech engine lacks {required} on the speech relay {object_class}")
+
+    neverallows = [
+        (sets.members(cil_type_name(source)), sets.members(cil_type_name(target)), object_class, permissions)
+        for policy in policies
+        for source, target, object_class, permissions in cil_rules(policy, CIL_NEVERALLOW_RULE)
+        if target in (SPEECH_SOCKET_TYPE.encode(), SPEECH_RELAY.encode())
+    ]
+    for sources, target, object_class, required in (
+        (sets.members("domain") - {engine}, SPEECH_SOCKET_TYPE, b"sock_file", {b"write", b"append"}),
+        (sets.members("domain") - {engine, SPEECH_RELAY}, SPEECH_RELAY, b"unix_stream_socket", {b"connectto"}),
+        (sets.members("appdomain") | {"shell", "system_server"}, SPEECH_RELAY, b"vsock_socket",
+         {permission.encode() for permission in allowed | {"connect", "setopt"}}),
+    ):
+        if not any(sources <= left and target in right and object_class == kind
+                   and required <= set(denied) for left, right, kind, denied in neverallows):
+            fail(f"speech relay lacks the {object_class.decode()} neverallow")
+
+
+def check_speech_relay_init(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo]) -> None:
+    engine = "kernarium_speech"
+    expected = [
+        ["service", engine, SPEECH_RELAY_BINARY, "5564", engine, "KSPH", "1", "24", "16384",
+         f"--peer-type={engine}", "--peer-app", "--hold-host"],
+        ["class", "main"],
+        ["user", "nobody"],
+        ["group", "nobody"],
+        ["socket", engine, "stream", "0666", "system", "system", f"u:r:{SPEECH_RELAY}:s0"],
+    ]
+    for name, info in infos.items():
+        if "/etc/init/" not in name or not name.endswith(".rc"):
+            continue
+        commands = init_commands(read_small(archive, info).decode("utf-8", errors="strict"))
+        if name == SPEECH_INIT_RC:
+            if commands != expected:
+                fail("speech relay init service differs from the reviewed profile")
+        elif any(SPEECH_RELAY_BINARY in fields
+                 or fields[:2] == ["service", engine]
+                 or (fields[0] in {"start", "exec_start", "restart", "enable"} and fields[1:] == [engine])
+                 or (len(fields) == 3 and fields[0] == "setprop"
+                     and fields[1] in {"ctl.start", "ctl.restart"} and fields[2] == engine)
+                 for fields in commands):
+            fail(f"{name} declares a second speech relay")
 
 
 def check_clipboard_init(payload: str) -> None:
@@ -8386,6 +8480,7 @@ def main() -> None:
         check_edges_power_save(archive, infos)
         check_sms_service_files(archive, infos)
         check_clipboard_service_files(archive, infos)
+        check_speech_relay_init(archive, infos)
         check_cas_hal(archive, infos)
         check_wifi_hals(archive, infos)
         check_adbd_launch_properties(archive, infos)
