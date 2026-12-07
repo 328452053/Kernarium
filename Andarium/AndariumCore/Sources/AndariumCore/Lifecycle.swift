@@ -37,7 +37,7 @@ public enum StartVerdict: Equatable, Sendable {
 /// A clean power-off returns to Home. A failed run requires a fresh process;
 /// a restart Android asks for happens inside the run.
 public struct Lifecycle: Equatable, Sendable {
-    /// Andarium holds at most one guest.
+    /// A process holds at most one guest: that of its virtual machine.
     public var guest: Guest?
     /// Moves only through the methods below in the application; the preview
     /// and the tests set it to reach a screen directly.
@@ -57,7 +57,7 @@ public struct Lifecycle: Equatable, Sendable {
     }
 
     /// Erase guest: nothing is left of the guest, its choices included, and
-    /// the application is where it was before the first one was set up.
+    /// the virtual machine is as it was before a guest was set up in it.
     public mutating func erase() {
         guest = nil
         notice = nil
