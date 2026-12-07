@@ -2,7 +2,6 @@
 
 #include "vnc_display.hpp"
 
-
 #if UML_GPU_VNC_STARTUP_TESTING
 #include "vnc_display_testing.hpp"
 #endif
@@ -500,7 +499,7 @@ PresentOutcome VncDisplay::presentMetal(
      * the scanout for the next client to read back when it connects. */
     if (stateClientCount(state) == 0) {
         idleFramesDropped_ = true;
-        (void)metalReadback_->remember(scanout, target);
+        metalReadback_->remember(scanout, target);
         scanoutLock.unlock();
         return PresentOutcome::dropped;
     }
@@ -525,7 +524,7 @@ void VncDisplay::presentStaged(
      * that connects later reads the staged image then. */
     if (stateClientCount(state) == 0) {
         idleFramesDropped_ = true;
-        (void)metalReadback_->remember(
+        metalReadback_->remember(
             scanout, target, ReadbackSource::staged);
         return;
     }
@@ -572,7 +571,7 @@ std::optional<std::uint32_t> VncDisplay::clientConnected() noexcept
          * pixel provides it on the guest's next flush. */
         if (count == 0 && std::exchange(idleFramesDropped_, false)) {
             staleEpoch_ = connected;
-            (void)metalReadback_->refresh(connected);
+            metalReadback_->refresh(connected);
         }
         return connected;
     }

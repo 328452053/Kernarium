@@ -593,7 +593,7 @@ struct MetalReadbackState final :
                           : PresentOutcome::presented;
     }
 
-    bool remember(
+    void remember(
         const MetalScanout& scanout,
         ReadbackTarget target,
         ReadbackSource source) noexcept
@@ -605,28 +605,25 @@ struct MetalReadbackState final :
         latest.reset();
         if (running)
             latest = std::move(next);
-        return latest.has_value();
     }
 
-    bool refresh(std::uint32_t generation) noexcept
+    void refresh(std::uint32_t generation) noexcept
     {
         std::lock_guard lock(mutex);
         if (!running || !latest)
-            return false;
+            return;
         auto next = std::move(*latest);
         latest.reset();
         next.generation = generation;
         placeLocked(next);
         if (!inFlight) {
-            if (scheduleLocked(std::move(next)))
-                return true;
-            coverNext = true;
-            return false;
+            if (!scheduleLocked(std::move(next)))
+                coverNext = true;
+            return;
         }
         if (pending)
             absorb(next, *pending);
         pending = std::move(next);
-        return true;
     }
 
     void forget() noexcept
@@ -807,17 +804,17 @@ PresentOutcome MetalReadback::present(
     return state_->present(scanout, target, generation, source);
 }
 
-bool MetalReadback::remember(
+void MetalReadback::remember(
     const MetalScanout& scanout,
     ReadbackTarget target,
     ReadbackSource source) noexcept
 {
-    return state_->remember(scanout, target, source);
+    state_->remember(scanout, target, source);
 }
 
-bool MetalReadback::refresh(std::uint32_t generation) noexcept
+void MetalReadback::refresh(std::uint32_t generation) noexcept
 {
-    return state_->refresh(generation);
+    state_->refresh(generation);
 }
 
 void MetalReadback::forget() noexcept
