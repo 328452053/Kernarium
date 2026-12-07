@@ -693,5 +693,7 @@ private struct PresentedSessionSettings: View {
                 for: UIAccessibility.voiceOverStatusDidChangeNotification)) { _ in
                 voiceOver = model.voiceOverRunning()
             }
+            // A change between reading it in `init` and listening above is not heard.
+            .onAppear { voiceOver = model.voiceOverRunning() }
     }
 }

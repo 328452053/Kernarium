@@ -100,8 +100,20 @@ struct SheetPresentationTests {
     @MainActor
     private final class VoiceOver {
         var running: Bool
+        /// A change nothing tells the sheet of: VoiceOver is on from the second read, with no notification.
+        var turnsOnAfterTheFirstRead = false
 
         init(_ running: Bool) { self.running = running }
+
+        func read() -> Bool {
+            defer {
+                if turnsOnAfterTheFirstRead {
+                    turnsOnAfterTheFirstRead = false
+                    running = true
+                }
+            }
+            return running
+        }
 
         func turn(_ on: Bool) {
             running = on
@@ -154,7 +166,7 @@ struct SheetPresentationTests {
     ) async throws {
         let model = model(phase: .running(.normal))
         model.fold = fold
-        model.voiceOverRunning = { voiceOver.running }
+        model.voiceOverRunning = { voiceOver.read() }
         let lease = try await HostWindow.take()
         defer { lease.give() }
         let controller = AndariumHostingController(rootView: SessionStandIn(model: model, large: large), model: model)
@@ -185,6 +197,16 @@ struct SheetPresentationTests {
             // Off again: the half height is offered, and the sheet stays where it is.
             voiceOver.turn(false)
             #expect(await becomes { $0.detents == [.medium, .large] && $0.selected == .large && $0.tall })
+        }
+    }
+
+    /// VoiceOver turns on after the sheet read it and before it listened for the change, which no notification
+    /// reaches: it is read again as the sheet appears.
+    @Test func voiceOverTurningOnBeforeTheSheetListensIsReadWhenItAppears() async throws {
+        let voiceOver = VoiceOver(false)
+        voiceOver.turnsOnAfterTheFirstRead = true
+        try await overASession(voiceOver: voiceOver) { becomes in
+            #expect(await becomes { $0.hasTheWholeScreen })
         }
     }
 
