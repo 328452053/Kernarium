@@ -617,6 +617,7 @@ nonisolated final class AndroidAppsHub: @unchecked Sendable {
     private var writerKept: AndroidAppsIndexWriter?
     private var ownerKept: VirtualMachineID?
     private var lookupKept: @Sendable (VirtualMachineID) -> MachineAnswer = AndroidAppsHub.lookUpMachine
+    private var locateKept: @Sendable () -> Location = AppEntry.hubLocation
 
     /// Where the cache is and which virtual machine it belongs to; nil owner
     /// is the ordinary one.
@@ -667,27 +668,33 @@ nonisolated final class AndroidAppsHub: @unchecked Sendable {
     /// support folder for the ordinary one, and where a launch put it otherwise.
     /// A process the system starts only to answer a query has no model yet, and
     /// reads the same launch the entry will (`AppEntry.hubLocation`).
-    var store: AndroidAppStore {
-        lock.withLock {
-            loadLocation()
-            return kept ?? AndroidAppStore(directory: Self.defaultDirectory())
-        }
-    }
+    var store: AndroidAppStore { located().store }
 
     /// The virtual machine this process runs; nil is the ordinary one.
-    var owner: VirtualMachineID? {
-        lock.withLock {
-            loadLocation()
-            return ownerKept
+    var owner: VirtualMachineID? { located().owner }
+
+    /// The cache and its owner, read from the launch when nothing set them. The
+    /// lock is not held while the launch is asked: the answer is read on the
+    /// main thread, which takes the lock too, so holding it would stop both.
+    private func located() -> (store: AndroidAppStore, owner: VirtualMachineID?) {
+        let (known, ask) = lock.withLock { (kept.map { (store: $0, owner: ownerKept) }, locateKept) }
+        if let known { return known }
+        let found = ask()
+        return lock.withLock {
+            // A launch that put the cache somewhere meanwhile stands.
+            let store = kept ?? AndroidAppStore(directory: found.directory)
+            if kept == nil {
+                kept = store
+                ownerKept = found.owner
+            }
+            return (store: store, owner: ownerKept)
         }
     }
 
-    /// Reads the location from the launch when nothing set one. The lock is held.
-    private func loadLocation() {
-        guard kept == nil else { return }
-        let location = AppEntry.hubLocation()
-        kept = AndroidAppStore(directory: location.directory)
-        ownerKept = location.owner
+    /// Where the launch says the cache is; a test replaces it.
+    var locate: @Sendable () -> Location {
+        get { lock.withLock { locateKept } }
+        set { lock.withLock { locateKept = newValue } }
     }
 
     /// Puts the cache somewhere else (an isolated test guest, a virtual machine

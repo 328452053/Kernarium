@@ -3,6 +3,7 @@
 import AndariumCore
 import AndariumCoreTestSupport
 import Foundation
+import os
 import Testing
 @testable import Andarium
 
@@ -234,5 +235,25 @@ final class AndroidAppIdentityHubTests {
         // The same answer from the main thread.
         let main = AppEntry.hubLocation()
         #expect(main.owner == location.owner && main.directory == location.directory)
+    }
+
+    /// A query asks the hub on a thread of its own, and the launch is read on the
+    /// main thread, which takes the hub's lock too: the hub holds none while it asks.
+    @Test func theHubHoldsNoLockWhileItAsksWhereTheCacheIs() {
+        let hub = AndroidAppsHub()
+        let cache = directory()
+        let answered = OSAllocatedUnfairLock(initialState: false)
+        hub.locate = { [unowned hub] in
+            let taken = DispatchSemaphore(value: 0)
+            DispatchQueue.global(qos: .userInteractive).async {
+                _ = hub.hostOffers
+                taken.signal()
+            }
+            let came = taken.wait(timeout: .now() + 5) == .success
+            answered.withLock { $0 = came }
+            return AndroidAppsHub.Location(directory: cache, owner: nil)
+        }
+        #expect(hub.store.directory == cache)
+        #expect(answered.withLock { $0 }, "another thread could not take the hub's lock")
     }
 }
