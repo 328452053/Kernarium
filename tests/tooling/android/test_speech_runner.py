@@ -3,8 +3,10 @@
 """Exercise speech proof verdicts without an Android guest."""
 
 from pathlib import Path
+from contextlib import contextmanager
 import io
 import sys
+import tempfile
 import types
 import unittest
 from unittest.mock import Mock, patch
@@ -20,6 +22,52 @@ WRAPPER_BIND = "12-07 03:59:12.451  3020  612 I TextToSpeech: Sucessfully bound 
 
 
 class SpeechRunnerTest(unittest.TestCase):
+    def test_absence_uses_root_only_in_disposable_enforcing_guest(self):
+        guest = Mock()
+        rooted = Mock()
+        rooted.su.return_value = "Success"
+        probe = Mock()
+        probe.await_reply.return_value = {"verdict": "READY"}
+        visited = []
+
+        @contextmanager
+        def boot(options, adb, private, attempt, *, root):
+            self.assertTrue(root)
+            self.assertEqual(attempt, "absent")
+            self.assertTrue(private.is_dir())
+            visited.append(private)
+            yield guest, None
+
+        with tempfile.TemporaryDirectory() as directory:
+            options = types.SimpleNamespace(work_dir=Path(directory), probe_apk=Path("probe.apk"))
+            with (
+                patch.object(runner, "boot", boot),
+                patch.object(runner, "shell") as shell,
+                patch.object(runner.root_tools, "Launch", return_value=rooted),
+                patch.object(runner.root_tools, "set_up_magisk_app"),
+                patch.object(runner.root_tools, "grant_shell_su", return_value="uid=0(root)"),
+                patch.object(runner, "install_probe"),
+                patch.object(runner, "select_engine"),
+                patch.object(runner, "Probe", return_value=probe),
+                patch.object(runner, "stats", return_value={"nested": 0, "engineIdentity": 0}),
+                patch.object(runner.guest_tools, "check_color_crashes"),
+                patch.object(runner, "check_logs") as check_policy,
+                patch("sys.stdout", new=io.StringIO()),
+            ):
+                shell.side_effect = ["Enforcing", "Enforcing", "", "Enforcing"]
+                runner.check_absent_package(options, Path("adb"))
+                rooted.su.assert_called_once_with(f"pm uninstall --user 0 {runner.ESPEAK}")
+                probe.run.assert_any_call("unusable")
+                check_policy.assert_not_called()
+                self.assertFalse(visited[0].exists())
+
+                rooted.su.reset_mock()
+                shell.side_effect = ["Enforcing", "Permissive"]
+                with self.assertRaisesRegex(runner.Failure, "test root must preserve"):
+                    runner.check_absent_package(options, Path("adb"))
+                rooted.su.assert_not_called()
+                self.assertFalse(visited[1].exists())
+
     def test_probe_replies_require_completed_status_records(self):
         ready = "INSTRUMENTATION_STATUS: verdict=READY\nINSTRUMENTATION_STATUS_CODE: 0\n"
         ok = (
@@ -165,6 +213,10 @@ def mutants() -> None:
     canonical = runner
     source = Path(canonical.__file__).read_text()
     cases = (
+        ("accept permissive test root",
+         'shell(guest, "getenforce").strip() == "Enforcing", "test root must preserve SELinux enforcing"',
+         'True, "test root must preserve SELinux enforcing"',
+         "test_absence_uses_root_only_in_disposable_enforcing_guest"),
         ("process loss not required", "bool(prior) and not prior.intersection(later)", "True",
          "test_bracket_requires_original_process_to_disappear"),
         ("pre-command error allowed", "command_start <= error_at", "True",

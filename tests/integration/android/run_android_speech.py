@@ -20,6 +20,7 @@ import xml.etree.ElementTree as ET
 sys.dont_write_bytecode = True
 
 import run_android_video_suspend as guest_tools
+import run_android_root_safe_mode as root_tools
 
 boot_android = guest_tools.boot_android
 Failure = guest_tools.Failure
@@ -351,7 +352,7 @@ def check_lost_window(guest: Guest, probe: Probe, deadline: int) -> None:
     probe.run("check-lost")
 
 
-def espeak_loss(guest: Guest, probe: Probe, disable: bool, mapping: ClockMap) -> str:
+def espeak_loss(guest: Guest, probe: Probe, disable: bool, mapping: ClockMap) -> tuple[str, str]:
     before = stats(guest)
     assert_identity(before)
     token = probe.send("losing")
@@ -375,7 +376,7 @@ def espeak_loss(guest: Guest, probe: Probe, disable: bool, mapping: ClockMap) ->
         probe.run("unusable", 12)
         require("enabled" in shell(guest, f"pm enable {ESPEAK}"), "guest shell refused to enable eSpeak NG")
         wait_for_rebuild(guest, counters["rebuilds"])
-    probe.run("cold")
+    pcm = probe.run("cold")["pcm"]
     recovered = stats(guest)
     assert_identity(recovered)
     require(recovered["rebuilds"] == counters["rebuilds"] + 1 and recovered["engineIdentity"] == 1,
@@ -387,7 +388,7 @@ def espeak_loss(guest: Guest, probe: Probe, disable: bool, mapping: ClockMap) ->
                      int(after["utf16_units"]), disable)
     print(f"loss command bracket {command_start}..{command_end} ms error={after['error_at_ms']} ms "
           f"deadline={deadline} ms", flush=True)
-    return path
+    return path, pcm
 
 
 def pipeline_outcome(before: dict[str, int], after: dict[str, int], units: int,
@@ -401,7 +402,7 @@ def pipeline_outcome(before: dict[str, int], after: dict[str, int], units: int,
     require(error <= start + first_audio - 5000, "VOID 4c: the older audio did not have five seconds left")
 
 
-def pipeline_loss(guest: Guest, probe: Probe, mapping: ClockMap) -> None:
+def pipeline_loss(guest: Guest, probe: Probe, mapping: ClockMap) -> str:
     before = stats(guest)
     setup = probe.run("pipeline-start", 30)
 
@@ -413,7 +414,7 @@ def pipeline_loss(guest: Guest, probe: Probe, mapping: ClockMap) -> None:
     result = probe.run("pipeline-end", 35)
     after = stats(guest)
     assert_identity(after)
-    probe.run("cold")
+    pcm = probe.run("cold")["pcm"]
     recovered = stats(guest)
     require(recovered["rebuilds"] == before["rebuilds"] + 1 and recovered["engineIdentity"] == 1,
             "wrapper did not recover once after the pipeline deadline")
@@ -421,6 +422,7 @@ def pipeline_loss(guest: Guest, probe: Probe, mapping: ClockMap) -> None:
     mapping.verify(clock_map(guest))
     pipeline_outcome(before, after, int(setup["utf16_units"]), int(result["started_ms"]),
                      int(result["error_at_ms"]), int(setup["first_chunk_ms"]))
+    return pcm
 
 
 def talkback(guest: Guest, enabled: bool) -> None:
@@ -509,16 +511,19 @@ def rows(guest: Guest, probe: Probe, log: GuestLog) -> str:
     select_engine(guest)
     probe.run("hold")
     probe.run("selected")
-    probe.run("cold")
+    pcm = probe.run("cold")["pcm"]
+    control = probe.run("cold-controls")["pcm"]
     require(process_context(guest, ENGINE).split(":")[2] == "kernarium_speech", "speech engine is in the wrong SELinux domain")
     espeak_context = process_context(guest, ESPEAK)
     assert_identity(stats(guest))
-    print("PASS 1 fresh default and selected engine label", flush=True)
+    print(f"PASS 1 fresh default and selected engine label; direct/delegated {pcm}; direct/direct {control}",
+          flush=True)
 
     before = stats(guest)
     times = probe.run("latency", 110)
     require(stats(guest)["completed"] >= before["completed"] + 7, "engine did not serve the latency samples")
-    print(f"PASS 2 latency direct={times['direct_ms']} ms delegated={times['delegated_ms']} ms", flush=True)
+    print(f"PASS 2 latency direct={times['direct_ms']} ms delegated={times['delegated_ms']} ms; "
+          f"direct/delegated {times['pcm']}", flush=True)
 
     pcm = probe.run("memfd")
     before = stats(guest)
@@ -526,7 +531,7 @@ def rows(guest: Guest, probe: Probe, log: GuestLog) -> str:
     slow = stats(guest)
     require(slow["chunks"] - before["chunks"] >= 134 and 0 < slow["maxChunkBytes"] < 4 * 1024 * 1024
             and slow["byteLimit"] == before["byteLimit"], "long, slow synthesis did not respect chunk bounds")
-    print(f"PASS 3 memfd PCM equality ({pcm['bytes']} bytes) and bounded slow chunks", flush=True)
+    print(f"PASS 3 memfd matches callbacks and bounded slow chunks; direct/delegated {pcm['pcm']}", flush=True)
 
     before = stats(guest)
     markup = probe.run("markup", 60)
@@ -536,17 +541,9 @@ def rows(guest: Guest, probe: Probe, log: GuestLog) -> str:
     limited = stats(guest)
     require(limited["chunks"] == after["chunks"] + 1 and limited["byteLimit"] == after["byteLimit"] + 1,
             "long markup did not fail at the byte limit")
-    print(f"PASS 3b whole markup PCM equality ({markup['bytes']} bytes) and limit error", flush=True)
+    print(f"PASS 3b whole markup and limit error; direct/delegated {markup['pcm']}", flush=True)
 
     try:
-        require("Success" in shell(guest, f"pm uninstall --user 0 {ESPEAK}"),
-                "guest did not remove eSpeak NG for user 0")
-        probe.run("unusable")
-        disabled = stats(guest)
-        assert_identity(disabled)
-        restore_espeak(guest)
-        wait_for_rebuild(guest, disabled["rebuilds"])
-        probe.run("cold")
         require("disabled-user" in shell(guest, f"pm disable-user --user 0 {ESPEAK}"),
                 "guest shell refused to disable eSpeak NG")
         probe.run("unusable")
@@ -559,20 +556,22 @@ def rows(guest: Guest, probe: Probe, log: GuestLog) -> str:
     require(not any(line.split()[-1:] == [ESPEAK]
                     for line in shell(guest, "ps -A -o NAME").splitlines()), "eSpeak NG was warm")
     probe.run("hold")
-    probe.run("cold")
+    pcm = probe.run("cold")["pcm"]
     probe.run("busy", 45)
     assert_identity(stats(guest))
-    print("PASS 4 no self-binding with eSpeak NG absent, disabled, cold and busy", flush=True)
+    print(f"PASS 4 no self-binding with eSpeak NG absent, disabled, cold and busy; direct/delegated {pcm}",
+          flush=True)
 
     try:
-        path = timed_row(guest, "4a", lambda mapping: espeak_loss(guest, probe, True, mapping))
-        print(f"PASS 4a package disabled mid-chunk, ended via {path}", flush=True)
+        path, pcm = timed_row(guest, "4a", lambda mapping: espeak_loss(guest, probe, True, mapping))
+        print(f"PASS 4a package disabled mid-chunk, ended via {path}; recovery direct/delegated {pcm}", flush=True)
     finally:
         restore_espeak(guest)
-    path = timed_row(guest, "4b", lambda mapping: espeak_loss(guest, probe, False, mapping))
-    print(f"PASS 4b process loss, ended via {path}", flush=True)
-    timed_row(guest, "4c", lambda mapping: pipeline_loss(guest, probe, mapping))
-    print("PASS 4c pipelined deadline stopped older PCM and rebuilt once", flush=True)
+    path, pcm = timed_row(guest, "4b", lambda mapping: espeak_loss(guest, probe, False, mapping))
+    print(f"PASS 4b process loss, ended via {path}; recovery direct/delegated {pcm}", flush=True)
+    pcm = timed_row(guest, "4c", lambda mapping: pipeline_loss(guest, probe, mapping))
+    print(f"PASS 4c pipelined deadline stopped older PCM and rebuilt once; recovery direct/delegated {pcm}",
+          flush=True)
 
     probe.run("flush", 55)
     print("PASS 6 caller-specific queue flush", flush=True)
@@ -586,12 +585,14 @@ def rows(guest: Guest, probe: Probe, log: GuestLog) -> str:
 
 
 @contextmanager
-def boot(options: argparse.Namespace, adb: Path, private: Path, attempt: str, locked: bool = False):
+def boot(options: argparse.Namespace, adb: Path, private: Path, attempt: str, *,
+         locked: bool = False, root: bool = False):
     launch = boot_android.parse_arguments([
         "--release", str(options.release), "--emulator", str(options.emulator),
         "--instance", str(private / "instance"), "--adb-port", str(options.adb_port),
         "--cpus", "8", "--memory", options.memory, "--display", "offscreen", "--audio-output", "null",
         "--engine", "gadgets",
+        *(["--root"] if root else []),
     ])
     emulator = boot_android.resolve_executable(launch.emulator)
     release = boot_android.release_path(launch.release)
@@ -610,12 +611,48 @@ def boot(options: argparse.Namespace, adb: Path, private: Path, attempt: str, lo
         with GuestLog(guest, private / f"{attempt}-logcat.log").capture() as guest_log:
             if not boot_android.wait_for_boot_completed(adb, serial, process, options.boot_timeout):
                 raise Failure("guest did not complete boot")
-            if not locked:
+            if not locked and not root:
                 boot_android.provision_guest(adb, serial)
             yield guest, guest_log
     finally:
         boot_android.disconnect_adb(adb, serial)
         boot_android.stop_guest(process)
+
+
+def install_probe(guest: Guest, apk: Path) -> None:
+    shell(guest, "input keyevent KEYCODE_WAKEUP")
+    shell(guest, "wm dismiss-keyguard")
+    require("Success" in adb_text(guest, "install", str(apk), timeout=90), "APK installation failed")
+
+
+def check_absent_package(options: argparse.Namespace, adb: Path) -> None:
+    with tempfile.TemporaryDirectory(prefix="speech-root-", dir=options.work_dir) as directory:
+        private = Path(directory)
+        with boot(options, adb, private, "absent", root=True) as (guest, _):
+            try:
+                require(shell(guest, "getenforce").strip() == "Enforcing", "rooted proof boot must enforce SELinux")
+                rooted = root_tools.Launch(str(adb), guest.serial, guest.process, guest.log)
+                root_tools.set_up_magisk_app(rooted, options)
+                require("uid=0" in root_tools.grant_shell_su(rooted), "test shell did not gain root")
+                require(shell(guest, "getenforce").strip() == "Enforcing", "test root must preserve SELinux enforcing")
+                install_probe(guest, options.probe_apk)
+                select_engine(guest)
+                probe = Probe(guest, private / "instrumentation.log")
+                try:
+                    require(probe.await_reply(0, 18)["verdict"] == "READY", "probe did not become ready")
+                    probe.run("hold")
+                    require(rooted.su(f"pm uninstall --user 0 {ESPEAK}") == "Success",
+                            "test root did not remove eSpeak NG for user 0")
+                    packages = shell(guest, f"pm list packages --user 0 {ESPEAK}").splitlines()
+                    require(f"package:{ESPEAK}" not in packages, "eSpeak NG is still installed for user 0")
+                    probe.run("unusable")
+                    assert_identity(stats(guest))
+                    require(shell(guest, "getenforce").strip() == "Enforcing", "absence subcase must enforce SELinux")
+                finally:
+                    probe.close()
+            finally:
+                guest_tools.check_color_crashes(guest, primary_failed=sys.exc_info()[0] is not None)
+    print("PASS rooted absence subcase: eSpeak NG removed for user 0 under enforcing SELinux", flush=True)
 
 
 def main() -> int:
@@ -635,13 +672,11 @@ def main() -> int:
         parser.error("--boot-timeout must be positive")
     try:
         adb = boot_android.resolve_executable(options.adb, sdk_fallback=True)
+        check_absent_package(options, adb)
         with tempfile.TemporaryDirectory(prefix="android-speech-", dir=options.work_dir) as directory:
             private = Path(directory)
             with boot(options, adb, private, "first") as (guest, log):
-                shell(guest, "input keyevent KEYCODE_WAKEUP")
-                shell(guest, "wm dismiss-keyguard")
-                require("Success" in adb_text(guest, "install", str(options.probe_apk), timeout=90),
-                        "APK installation failed")
+                install_probe(guest, options.probe_apk)
                 probe = Probe(guest, private / "instrumentation.log")
                 try:
                     require(probe.await_reply(0, 18)["verdict"] == "READY", "probe did not become ready")
@@ -670,7 +705,8 @@ def main() -> int:
                     print("PASS 9 no SELinux denials in either speech boot", flush=True)
                 finally:
                     guest_tools.check_color_crashes(guest, primary_failed=sys.exc_info()[0] is not None)
-    except (Failure, boot_android.LauncherError, subprocess.SubprocessError, OSError, ValueError, ET.ParseError) as exc:
+    except (Failure, root_tools.Failure, boot_android.LauncherError,
+            subprocess.SubprocessError, OSError, ValueError, ET.ParseError) as exc:
         print(f"FAIL Android speech proof: {exc}", file=sys.stderr)
         return 1
     print("PASS Android speech proof")

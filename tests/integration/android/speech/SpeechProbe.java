@@ -18,6 +18,8 @@ import android.speech.tts.Voice;
 import android.system.Os;
 import java.io.ByteArrayOutputStream;
 import java.io.FileDescriptor;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
@@ -49,6 +51,8 @@ public final class SpeechProbe extends Instrumentation {
     private static final String LAST_CHUNK = "The last bell rings in the valley.";
     private static final String COMMAND = "org.example.andarium.speechprobe.COMMAND";
     private static final int FOUR_MIB = 4 * 1024 * 1024;
+    // eSpeak's pitch flutter persists between requests, so separate streams can differ slightly.
+    private static final int PCM_TOLERANCE_MS = 5;
     private final ArrayBlockingQueue<Intent> commands = new ArrayBlockingQueue<>(1);
     private Client holder;
     private Client lossClient;
@@ -181,7 +185,7 @@ public final class SpeechProbe extends Instrumentation {
         long[] directMs = new long[7];
         long[] delegatedMs = new long[7];
         var measured = new ArrayList<Result>();
-        String pcmMismatch = null;
+        var comparisons = new ArrayList<String>();
         try (Client direct = new Client(getTargetContext(), ESPEAK);
              Client delegated = new Client(getTargetContext(), ENGINE)) {
             direct.configure(1f, Locale.US);
@@ -197,17 +201,15 @@ public final class SpeechProbe extends Instrumentation {
                     first = direct.speak(SAMPLE, TextToSpeech.QUEUE_ADD);
                     first.success();
                 }
-                if (pcmMismatch == null && (first.bytes != wrapped.bytes || first.bytes == 0)) {
-                    pcmMismatch = "PCM byte count differs at sample " + (i + 1) + ": direct="
-                            + first.bytes + ", delegated=" + wrapped.bytes;
-                }
+                comparisons.add(comparePcm(first.pcmFormat(), wrapped.pcmFormat()));
                 directMs[i] = first.timestampedStart() - first.submittedAt;
                 delegatedMs[i] = wrapped.timestampedStart() - wrapped.submittedAt;
                 measured.add(first);
                 measured.add(wrapped);
             }
+            SystemClock.sleep(150);
             for (Result result : measured) {
-                result.success();
+                result.checkSuccess();
             }
         }
         Arrays.sort(directMs);
@@ -215,7 +217,7 @@ public final class SpeechProbe extends Instrumentation {
         int middle = directMs.length / 2;
         output.putLong("direct_ms", directMs[middle]);
         output.putLong("delegated_ms", delegatedMs[middle]);
-        require(pcmMismatch == null, pcmMismatch);
+        output.putString("pcm", String.join("; ", comparisons));
         require(delegatedMs[middle] <= directMs[middle] + 50, "speak start exceeds direct + 50 ms");
     }
 
@@ -224,10 +226,7 @@ public final class SpeechProbe extends Instrumentation {
              Client delegated = new Client(getTargetContext(), ENGINE)) {
             direct.configure(1f, Locale.US);
             delegated.configure(1f, Locale.US);
-            long directBytes = direct.file(SAMPLE, 15).bytes();
-            long delegatedBytes = delegated.file(SAMPLE, 15).bytes();
-            require(directBytes == delegatedBytes && delegatedBytes > 0, "memfd paths returned different counts");
-            output.putLong("bytes", delegatedBytes);
+            output.putString("pcm", comparePcm(direct.file(SAMPLE, 15), delegated.file(SAMPLE, 15)));
         }
     }
 
@@ -248,9 +247,7 @@ public final class SpeechProbe extends Instrumentation {
             delegated.configure(1f, Locale.US);
             Pcm expected = direct.file(text, 25);
             Pcm actual = delegated.file(text, 25);
-            require(expected.bytes() == actual.bytes() && MessageDigest.isEqual(expected.digest(), actual.digest()),
-                    "markup returned different PCM");
-            output.putLong("bytes", actual.bytes());
+            output.putString("pcm", comparePcm(expected, actual));
         }
     }
 
@@ -272,30 +269,33 @@ public final class SpeechProbe extends Instrumentation {
                 output.putString("direct", plain.summary());
                 output.putString("delegated", wrapped.summary());
                 output.putInt("first_differing_offset", Arrays.mismatch(plain.pcm(), wrapped.pcm()));
-                require(wrapped.pcm().length == plain.pcm().length, "recovered path differs from direct");
+                output.putString("pcm", comparePcm(plain.format(), wrapped.format()));
             }
             output.putLong("bytes", wrapped.pcm().length);
         }
     }
 
     private void sampleControls(Bundle output) throws Exception {
-        try (Client direct = new Client(getTargetContext(), ESPEAK);
-             Client delegated = new Client(getTargetContext(), ENGINE)) {
+        try (Client direct = new Client(getTargetContext(), ESPEAK)) {
             direct.configure(1f, Locale.US);
-            delegated.configure(1f, Locale.US);
             FileSample directFirst = direct.sample();
             FileSample directSecond = direct.sample();
-            FileSample delegatedFirst = delegated.sample();
-            FileSample delegatedSecond = delegated.sample();
             output.putString("direct_first", directFirst.summary());
             output.putString("direct_second", directSecond.summary());
-            output.putString("delegated_first", delegatedFirst.summary());
-            output.putString("delegated_second", delegatedSecond.summary());
             output.putInt("direct_repeat_offset", Arrays.mismatch(directFirst.pcm(), directSecond.pcm()));
-            output.putInt("delegated_repeat_offset",
-                    Arrays.mismatch(delegatedFirst.pcm(), delegatedSecond.pcm()));
-            output.putInt("direct_delegated_offset", Arrays.mismatch(directSecond.pcm(), delegatedFirst.pcm()));
+            output.putString("pcm", comparePcm(directFirst.format(), directSecond.format()));
         }
+    }
+
+    private static String comparePcm(Pcm direct, Pcm other) {
+        long delta = other.bytes() - direct.bytes();
+        String counts = "first=" + direct.bytes() + " bytes second=" + other.bytes() + " bytes delta="
+                + delta + " bytes";
+        require(direct.sampleRate() == other.sampleRate() && direct.encoding() == other.encoding()
+                && direct.channels() == other.channels(), "PCM formats differ: " + counts);
+        require(Math.abs(delta) * 1000 <= PCM_TOLERANCE_MS * direct.bytesPerSecond(),
+                "PCM duration difference exceeds " + PCM_TOLERANCE_MS + " ms: " + counts);
+        return counts;
     }
 
     private void busy(Bundle output) throws Exception {
@@ -535,11 +535,13 @@ public final class SpeechProbe extends Instrumentation {
 
         void success() throws InterruptedException {
             await(20);
-            synchronized (this) {
-                timestampedStart();
-                require(dones == 1 && errors == 0 && stops == 0 && begins == 1 && bytes > 0 && lateEvents == 0,
-                        "utterance was not synthesized exactly once");
-            }
+            checkSuccess();
+        }
+
+        synchronized void checkSuccess() {
+            timestampedStart();
+            require(dones == 1 && errors == 0 && stops == 0 && begins == 1 && bytes > 0 && lateEvents == 0,
+                    "utterance was not synthesized exactly once");
         }
 
         synchronized long timestampedStart() {
@@ -559,16 +561,24 @@ public final class SpeechProbe extends Instrumentation {
                     && errorCode == TextToSpeech.ERROR_SERVICE, "wrong service error sequence");
         }
 
-        synchronized Pcm compareFile(FileDescriptor fd) throws Exception {
-            require(dones == 1 && errors == 0 && stops == 0 && begins == 1 && bytes > 0 && lateEvents == 0,
-                    "file client did not receive complete audio callbacks");
-            require(sampleRate > 0 && encoding == AudioFormat.ENCODING_PCM_16BIT && channels == 1,
+        synchronized Pcm pcmFormat() {
+            require(bytes > 0 && sampleRate > 0 && encoding == AudioFormat.ENCODING_PCM_16BIT && channels == 1,
                     "unexpected PCM format");
+            return new Pcm(bytes, sampleRate, encoding, channels);
+        }
+
+        synchronized Pcm compareFile(FileDescriptor fd) throws Exception {
+            checkSuccess();
+            Pcm format = pcmFormat();
             byte[] header = new byte[44]; // Android's FileSynthesisCallback writes a canonical PCM WAV.
             require(Os.pread(fd, header, 0, header.length, 0) == header.length, "missing WAV header");
             require(header[0] == 'R' && header[1] == 'I' && header[2] == 'F' && header[3] == 'F'
                     && header[36] == 'd' && header[37] == 'a' && header[38] == 't' && header[39] == 'a',
                     "unexpected WAV chunks");
+            ByteBuffer wave = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN);
+            require(wave.getShort(20) == 1 && wave.getShort(22) == channels
+                    && wave.getInt(24) == sampleRate && wave.getShort(34) == 16,
+                    "WAV format differs from callback format");
             require(bytes == Os.fstat(fd).st_size - header.length, "WAV length differs from callback bytes");
             MessageDigest file = sha256();
             byte[] block = new byte[8192];
@@ -581,21 +591,30 @@ public final class SpeechProbe extends Instrumentation {
             }
             byte[] digest = file.digest();
             require(MessageDigest.isEqual(pcm.digest(), digest), "WAV PCM differs from callback PCM");
-            return new Pcm(bytes, bytes * 1000 / (sampleRate * 2L * channels), digest);
+            return format;
         }
 
         synchronized FileSample fileSample(Pcm checked) {
             require(recordedPcm.size() == checked.bytes(), "incomplete PCM diagnostic");
-            return new FileSample(recordedPcm.toByteArray(), sampleRate, checked.millis(),
+            return new FileSample(recordedPcm.toByteArray(), checked,
                     String.join(",", callbackSequence));
         }
     }
 
-    private record Pcm(long bytes, long millis, byte[] digest) {}
+    private record Pcm(long bytes, int sampleRate, int encoding, int channels) {
+        long bytesPerSecond() {
+            return sampleRate * 2L * channels;
+        }
 
-    private record FileSample(byte[] pcm, int sampleRate, long millis, String callbacks) {
+        long millis() {
+            return bytes * 1000 / bytesPerSecond();
+        }
+    }
+
+    private record FileSample(byte[] pcm, Pcm format, String callbacks) {
         String summary() {
-            return pcm.length + " bytes " + sampleRate + " Hz " + millis + " ms [" + callbacks + "]";
+            return pcm.length + " bytes " + format.sampleRate() + " Hz " + format.millis()
+                    + " ms [" + callbacks + "]";
         }
     }
 
@@ -690,6 +709,7 @@ public final class SpeechProbe extends Instrumentation {
                     return null;
                 }
                 result.await(seconds);
+                SystemClock.sleep(150); // Give duplicate terminal or stale PCM callbacks time to arrive.
                 require(result.bytes < FOUR_MIB || text.length() == 4000, "short file exceeded 4 MiB");
                 Pcm checked = result.compareFile(memfd);
                 if (sample != null) {
