@@ -13,3 +13,4 @@ patch	venus-offer-guest-memory-fds-next-to-hardware-buffers-on-Android.patch
 patch	venus-android-refuse-a-hardware-buffer-the-renderer-cannot-sample.patch
 patch	venus-report-a-sync-file-export-that-failed.patch
 patch	venus-wait-on-fences-of-both-payload-kinds-under-one-deadline.patch
+patch	egl-android-offer-10-bit-and-half-float-window-configs.patch

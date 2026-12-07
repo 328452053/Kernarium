@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 14:44:51 +0900
+Subject: [PATCH] egl/android: offer 10-bit and half-float window configs
+
+The Android visuals were all eight-bit or smaller, so no app could
+create a 10-bit or half-float window or pbuffer surface, although the
+driver renders both.
+
+Add RGBA_1010102 and RGBA_FP16 to the visuals, after every eight-bit
+entry so that the eight-bit configs keep their order and ids, and answer
+DRI_LOADER_CAP_FP16: the DRI screen produces no float config for a
+loader that does not ask for them. With a float config present the
+display advertises EGL_EXT_pixel_format_float again.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/egl/drivers/dri2/platform_android.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/src/egl/drivers/dri2/platform_android.c b/src/egl/drivers/dri2/platform_android.c
+index 1f29a8f2fce79718e2af8418d6f0e755ee685942..3a4c99f77c587df88c1eeb5cdcbcfb77f823cd48 100644
+--- a/src/egl/drivers/dri2/platform_android.c
++++ b/src/egl/drivers/dri2/platform_android.c
+@@ -764,6 +764,7 @@ droid_get_capability(void *loaderPrivate, enum dri_loader_cap cap)
+    /* Note: loaderPrivate is _EGLDisplay* */
+    switch (cap) {
+    case DRI_LOADER_CAP_RGBA_ORDERING:
++   case DRI_LOADER_CAP_FP16:
+       return 1;
+    default:
+       return 0;
+@@ -796,6 +797,11 @@ droid_add_configs_for_visuals(_EGLDisplay *disp)
+        * visual if it turns out RGBA visual is not available.
+        */
+       {HAL_PIXEL_FORMAT_BGRA_8888, PIPE_FORMAT_BGRA8888_UNORM},
++      /* The deeper formats follow every eight-bit entry, so that the
++       * eight-bit configs keep their order.
++       */
++      {HAL_PIXEL_FORMAT_RGBA_1010102, PIPE_FORMAT_R10G10B10A2_UNORM},
++      {HAL_PIXEL_FORMAT_RGBA_FP16, PIPE_FORMAT_R16G16B16A16_FLOAT},
+    };
+ 
+    unsigned int format_count[ARRAY_SIZE(visuals)] = {0};
