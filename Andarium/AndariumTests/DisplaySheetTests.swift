@@ -676,6 +676,38 @@ struct DisplaySheetTests {
         #expect(await eventually { model.screenArea == .whole })
     }
 
+    /// A pick the display in use does not list shows as the row that stands for it there, and a tap on that row
+    /// leaves the pick as it is: Extend to bottom picked on the cover, and the phone unfolded.
+    @Test func aPickTheDisplayDoesNotListShowsTheRowThatStandsForIt() async throws {
+        let model = model(fold: FoldSessionHostingTests.Pose.cover.reading, displayEdges: 1)
+        model.screenArea = .whole
+        let sheet = try await SheetHost(model)
+        defer { sheet.end() }
+        try await sheet.tap("Extend to bottom, ")
+        model.fold = FoldSessionHostingTests.Pose.uprightFlat.reading
+        let elements = try await sheet.settled()
+        let whole = try #require(Self.choice(elements, "Whole screen"), "\(elements.map(\.label))")
+        #expect(whole.traits.contains(.selected), "the row that stands for the pick")
+        try await sheet.tap("Whole screen, ")
+        let save = try Self.save(in: await sheet.settled())
+        #expect(!save.traits.contains(.notEnabled), "Extend to bottom is still the pick")
+        try await sheet.tap("Save")
+        #expect(await eventually { model.screenArea == .bottom })
+    }
+
+    /// The pixels for the area in force are the ones Home states, which can differ from the window's own safe area,
+    /// and a size a preview states is the size for every area.
+    @Test func theSizeForAnAreaIsHomesWhereThePickChangesNothing() {
+        let window = CGSize(width: 400, height: 700)
+        let island = model(screen: ScreenFixtures.island(), displayEdges: 1)
+        island.screenArea = .safeArea
+        measured(island, window: window)
+        #expect(island.displayPoints(for: .safeArea) == window)
+        let preview = stated(native: 3, points: window)
+        preview.screen = ScreenFixtures.island()
+        #expect(preview.displayPoints(for: .safeArea) == window)
+    }
+
     /// N4: a tap on the row that is already ticked for the display now shown is no pick. Opened on the cover with
     /// Extend to bottom stored, the phone unfolds with no pick made: the inner display ticks the whole screen for
     /// the same stored value, and tapping that row changes nothing.
