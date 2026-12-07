@@ -21,6 +21,7 @@
 #include <poll.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 #include <unistd.h>
 
 #include <android/hardware_buffer.h>
@@ -35,6 +36,9 @@ constexpr int kImages = 4;
 constexpr int kDescriptorLimit = 4096;
 /* How long to wait for the listener to go quiet, in tens of milliseconds. */
 constexpr int kQuietTries = 300;
+const char* const kStalled =
+        "the reader's listener was still inside a callback after the quiet wait of 3 s: the images and "
+        "the reader were not deleted under it, and the tool leaves without teardown";
 
 AImageReader* gReader = nullptr;
 /*
@@ -48,8 +52,17 @@ int gFencedSignalled = 0;
 /* The image whose pixels the caller was given. */
 AImage* gHeld = nullptr;
 int gHeldSignalled = 0;
+/* Frames the listener acquired, how many carried a fence, and the calls and batches they came in. */
 int gAcquired = 0;
 int gWithFence = 0;
+int gCalls = 0;
+int gLargestDrain = 0;
+/* Fence descriptors the reader handed back that were not open: never closed here, since the number may be another's. */
+int gDeadFences = 0;
+/* The sync files the process held when the window opened. */
+int gSyncFilesAtOpen = 0;
+/* Set when the listener was still inside a callback after the quiet wait: nothing is torn down then. */
+bool gStalled = false;
 /* Set before the listener's last wait; a call that sees it returns at once, touching nothing. */
 int gStop = 0;
 /* How many listener calls are running: the listener's thread releases images and so opens and closes descriptors. */
@@ -61,48 +74,65 @@ struct Inside {
     ~Inside() { __atomic_fetch_sub(&gInside, 1, __ATOMIC_SEQ_CST); }
 };
 
-/* 0 pending, 1 signalled, -1 not a descriptor that can be a fence. */
+/* 0 pending, 1 signalled, -1 not an open descriptor. */
 int fenceState(int descriptor) {
     if (descriptor < 0) {
         return -1;
     }
     struct pollfd state = {descriptor, POLLIN, 0};
     const int ready = poll(&state, 1, 0);
-    if (ready < 0 || (state.revents & POLLNVAL) != 0) {
+    if (ready < 0) {
+        return 0;
+    }
+    if ((state.revents & POLLNVAL) != 0) {
         return -1;
     }
     return ready > 0 ? 1 : 0;
 }
 
+/*
+ * Takes every frame that is queued, one at a time, and closes the fence each hands back once. It does
+ * not use AImageReader_acquireLatestImageAsync: with two frames queued that call leaks the first
+ * frame's fence and returns the second's after closing it, so a caller would poll and close a
+ * descriptor that is not its own.
+ */
 void onImageAvailable(void* /*context*/, AImageReader* reader) {
     Inside inside;
     if (__atomic_load_n(&gStop, __ATOMIC_SEQ_CST) != 0) {
         return;
     }
-    AImage* image = nullptr;
-    int fence = -1;
-    if (AImageReader_acquireLatestImageAsync(reader, &image, &fence) != AMEDIA_OK ||
-        image == nullptr) {
-        if (fence >= 0) {
-            close(fence);
+    __atomic_fetch_add(&gCalls, 1, __ATOMIC_RELAXED);
+    int drained = 0;
+    for (;;) {
+        AImage* image = nullptr;
+        int fence = -1;
+        /* On a refusal (nothing queued, or as many held as the reader allows) no fence is handed back. */
+        if (AImageReader_acquireNextImageAsync(reader, &image, &fence) != AMEDIA_OK ||
+            image == nullptr) {
+            break;
         }
-        return;
+        ++drained;
+        __atomic_fetch_add(&gAcquired, 1, __ATOMIC_RELAXED);
+        const int state = fenceState(fence);
+        if (state >= 0) {
+            close(fence);
+        } else if (fence >= 0) {
+            __atomic_fetch_add(&gDeadFences, 1, __ATOMIC_RELAXED);
+        }
+        if (state < 0) {
+            /* A frame without a fence leaves the lock nothing to hand over: wait for another. */
+            AImage_delete(image);
+            continue;
+        }
+        __atomic_fetch_add(&gWithFence, 1, __ATOMIC_RELAXED);
+        __atomic_store_n(&gFencedSignalled, state, __ATOMIC_RELAXED);
+        AImage* older = __atomic_exchange_n(&gFenced, image, __ATOMIC_ACQ_REL);
+        if (older != nullptr) {
+            AImage_delete(older);
+        }
     }
-    __atomic_fetch_add(&gAcquired, 1, __ATOMIC_RELAXED);
-    const int state = fenceState(fence);
-    if (fence >= 0) {
-        close(fence);
-    }
-    if (state < 0) {
-        /* A frame without a fence leaves the lock nothing to hand over: wait for another. */
-        AImage_delete(image);
-        return;
-    }
-    __atomic_fetch_add(&gWithFence, 1, __ATOMIC_RELAXED);
-    __atomic_store_n(&gFencedSignalled, state, __ATOMIC_RELAXED);
-    AImage* older = __atomic_exchange_n(&gFenced, image, __ATOMIC_ACQ_REL);
-    if (older != nullptr) {
-        AImage_delete(older);
+    if (drained > __atomic_load_n(&gLargestDrain, __ATOMIC_RELAXED)) {
+        __atomic_store_n(&gLargestDrain, drained, __ATOMIC_RELAXED);
     }
 }
 
@@ -134,15 +164,75 @@ bool silenceListener() {
     return __atomic_load_n(&gInside, __ATOMIC_SEQ_CST) == 0;
 }
 
+/*
+ * Whether the descriptor table has room for a few more at once. The plane lock duplicates the image's
+ * fence (the NDK does not check that this worked), and so does the helper under it; when the table is
+ * full the lock goes on without a fence, which is the path that is being tried to avoid. The copies are
+ * of a descriptor made here, because that is the one the tool is sure to own.
+ */
+bool tableHasRoom() {
+    constexpr int kCopies = 4;
+    int copies[kCopies];
+    int made = 0;
+    const int own = open("/dev/null", O_RDONLY | O_CLOEXEC);
+    while (own >= 0 && made < kCopies) {
+        copies[made] = fcntl(own, F_DUPFD_CLOEXEC, 0);
+        if (copies[made] < 0) {
+            break;
+        }
+        ++made;
+    }
+    for (int i = 0; i < made; ++i) {
+        close(copies[i]);
+    }
+    if (own >= 0) {
+        close(own);
+    }
+    return made == kCopies;
+}
+
 }  // namespace
+
+bool readerStalled() {
+    return gStalled;
+}
+
+int countSyncFiles() {
+    int found = 0;
+    for (int descriptor = 0; descriptor < kDescriptorLimit; ++descriptor) {
+        if (fcntl(descriptor, F_GETFD) == -1) {
+            continue;
+        }
+        char path[40];
+        snprintf(path, sizeof(path), "/proc/self/fd/%d", descriptor);
+        char target[64];
+        const ssize_t length = readlink(path, target, sizeof(target) - 1);
+        if (length > 0) {
+            target[length] = '\0';
+            if (strcmp(target, "anon_inode:sync_file") == 0) {
+                ++found;
+            }
+        }
+    }
+    return found;
+}
+
+int readerSyncFilesAtOpen() {
+    return gSyncFilesAtOpen;
+}
 
 const char* openReaderWindow(int format, int width, int height, TestWindow* opened) {
     if (gReader != nullptr) {
         return "a reader window is already open";
     }
     __atomic_store_n(&gStop, 0, __ATOMIC_SEQ_CST);
+    gStalled = false;
     gAcquired = 0;
     gWithFence = 0;
+    gCalls = 0;
+    gLargestDrain = 0;
+    gDeadFences = 0;
+    gSyncFilesAtOpen = countSyncFiles();
     if (AImageReader_new(width, height, format, kImages, &gReader) != AMEDIA_OK ||
         gReader == nullptr) {
         gReader = nullptr;
@@ -179,7 +269,8 @@ const char* readReaderWindow(int waitMilliseconds, ReaderPixels* pixels) {
         waited += 10;
     }
     if (!silenceListener()) {
-        return "the reader's listener did not finish a call, so the descriptors cannot be counted";
+        gStalled = true;
+        return kStalled;
     }
     if (gHeld != nullptr) {
         AImage_delete(gHeld);
@@ -192,6 +283,9 @@ const char* readReaderWindow(int waitMilliseconds, ReaderPixels* pixels) {
     gHeldSignalled = __atomic_load_n(&gFencedSignalled, __ATOMIC_RELAXED);
     pixels->images = __atomic_load_n(&gAcquired, __ATOMIC_RELAXED);
     pixels->fencedImages = __atomic_load_n(&gWithFence, __ATOMIC_RELAXED);
+    pixels->drainCalls = __atomic_load_n(&gCalls, __ATOMIC_RELAXED);
+    pixels->largestDrain = __atomic_load_n(&gLargestDrain, __ATOMIC_RELAXED);
+    pixels->deadFences = __atomic_load_n(&gDeadFences, __ATOMIC_RELAXED);
     pixels->fenceSignalled = gHeldSignalled != 0;
     AImage_getFormat(gHeld, &pixels->format);
     AImage_getWidth(gHeld, &pixels->width);
@@ -207,9 +301,11 @@ const char* readReaderWindow(int waitMilliseconds, ReaderPixels* pixels) {
         pixels->bufferStride = description.stride;
     }
     uint8_t* data = nullptr;
+    pixels->roomBefore = tableHasRoom();
     pixels->descriptorsBefore = countDescriptors();
     pixels->planeStatus = AImage_getPlaneData(gHeld, 0, &data, &pixels->length);
     pixels->descriptorsAfter = countDescriptors();
+    pixels->roomAfter = tableHasRoom();
     if (pixels->planeStatus == AMEDIA_OK) {
         pixels->data = data;
         pixels->rowStrideStatus = AImage_getPlaneRowStride(gHeld, 0, &pixels->rowStride);
@@ -223,8 +319,10 @@ void closeReaderWindow() {
     if (gReader == nullptr) {
         return;
     }
-    if (!silenceListener()) {
-        fprintf(stderr, "the reader's listener did not finish a call before the reader closed\n");
+    if (gStalled || !silenceListener()) {
+        /* The callback still uses the reader: leave everything as it is, and the tool leaves. */
+        gStalled = true;
+        return;
     }
     if (gHeld != nullptr) {
         AImage_delete(gHeld);

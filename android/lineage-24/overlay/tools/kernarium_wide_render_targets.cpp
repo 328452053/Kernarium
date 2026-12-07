@@ -45,10 +45,12 @@
  * Four read rows come last, {egl, vulkan} x {rgba1010102, rgba16f}: the same six
  * patches go to a window that an AImageReader owns, and the row reads an image
  * on the CPU through AImage_getPlaneData, which locks the buffer with the fence
- * its producer queued it with. The row reads an image that carried an acquire
+ * its producer queued it with. The reader's listener drains every queued frame
+ * and closes each fence once; the row reads an image that carried an acquire
  * fence (frames without one are skipped, and the row fails if none had one),
- * and prints "READING <row>" first, because a lock that goes wrong can end the
- * process, and the row it names is then the one that failed.
+ * and, once the window is closed, requires that no sync file of its frames is
+ * left open. It prints "READING <row>" first, because a lock that goes wrong can
+ * end the process, and the row it names is then the one that failed.
  *
  * rgba16f requires that the lock and AImage_getPlaneData succeed, and judges the
  * six patches at eight bytes a pixel, with every offset bounded by the hardware
@@ -267,11 +269,21 @@ float halfToFloat(uint16_t half) {
  * for that format is not its layout; they print the report without judging it.
  */
 void judgeReadBack(const Format& format, const ReaderPixels& pixels, Row* row) {
-    row->seen.add(", %d images acquired, %d with an acquire fence, the one read %s, image format "
-                  "%d %dx%d, %d descriptors open before the plane call and %d after",
-                  pixels.images, pixels.fencedImages,
+    row->seen.add(", %d frames drained in %d listener calls (at most %d queued at once), %d with an "
+                  "acquire fence, the one read %s, image format %d %dx%d, %d descriptors open "
+                  "before the plane call and %d after",
+                  pixels.images, pixels.drainCalls, pixels.largestDrain, pixels.fencedImages,
                   pixels.fenceSignalled ? "already signalled" : "still pending", pixels.format,
                   pixels.width, pixels.height, pixels.descriptorsBefore, pixels.descriptorsAfter);
+    if (!pixels.roomBefore || !pixels.roomAfter) {
+        row->fail("the descriptor table was full %s the plane call: a lock that cannot duplicate the "
+                  "fence goes on without one, so this row proves nothing (descriptor exhaustion)",
+                  pixels.roomBefore ? "after" : "before");
+    }
+    if (pixels.deadFences != 0) {
+        row->fail("the reader handed back %d fence descriptors that were not open",
+                  pixels.deadFences);
+    }
     if (pixels.format != static_cast<int>(format.hal) || pixels.width != kReadWidth ||
         pixels.height != kReadHeight) {
         row->fail("the image is format %d %dx%d, not format %u %dx%d", pixels.format, pixels.width,
@@ -965,6 +977,22 @@ void eglBufferRows(const Egl& egl, const Format& format, Row* clear, Row* draw, 
 }
 
 /*
+ * The window and its producer are gone: none of the fence descriptors of its frames may be left open.
+ * A frame's fence that nobody closed stays a sync file of the process.
+ */
+void checkNoFenceLeft(Row* row) {
+    if (readerStalled()) {
+        return;
+    }
+    const int before = readerSyncFilesAtOpen();
+    const int after = countSyncFiles();
+    row->seen.add(", %d sync files open before the window and %d after it closed", before, after);
+    if (after > before) {
+        row->fail("%d fence descriptors of the window's frames were left open", after - before);
+    }
+}
+
+/*
  * Renders the six patches into a window of the format: a layer of the screen that the caller
  * reads (readBack false), or a window that an AImageReader owns, which this row reads.
  */
@@ -1038,6 +1066,7 @@ void eglWindowRow(const Egl& egl, const Format& format, const char* name, int sh
     eglDestroyContext(egl.display, context);
     if (readBack) {
         closeReaderWindow();
+        checkNoFenceLeft(row);
     } else {
         closeTestWindow();
     }
@@ -1897,6 +1926,7 @@ void vkWindowRow(const Vulkan& vk, const Format& format, const char* name, int s
     }
     if (readBack) {
         closeReaderWindow();
+        checkNoFenceLeft(row);
     } else {
         closeTestWindow();
     }
@@ -1917,6 +1947,21 @@ void reportRows(const char* api, const Format& format, const Row rows[4]) {
 int finish() {
     printf("%s: %d rows, %d failed\n", gFailedRows == 0 ? "PASS" : "FAIL", gRows, gFailedRows);
     return gFailedRows == 0 ? 0 : 1;
+}
+
+/*
+ * A listener that is still inside its callback cannot be torn down under: the row fails, and the tool
+ * leaves at once, without the teardown of the rest.
+ */
+void leaveIfStalled(const char* name, Row* row) {
+    if (!readerStalled()) {
+        return;
+    }
+    row->fail("the reader's listener was still inside a callback after the quiet wait of 3 s");
+    report(name, *row);
+    finish();
+    fflush(nullptr);
+    _exit(1);
 }
 
 /* The config rows (configs) and the rows of each of the formats. */
@@ -1970,6 +2015,7 @@ int run(bool configs, const Format* formats, int formatCount, int holdSeconds) {
         Row row;
         if (eglReady) {
             eglWindowRow(egl, formats[i], name, 0, 0, true, &row);
+            leaveIfStalled(name, &row);
         } else {
             row.fail("EGL does not start: error 0x%x", eglGetError());
         }
@@ -1981,6 +2027,7 @@ int run(bool configs, const Format* formats, int formatCount, int holdSeconds) {
         Row row;
         if (vulkanReady) {
             vkWindowRow(vk, formats[i], name, 0, 0, true, &row);
+            leaveIfStalled(name, &row);
         } else {
             row.fail("Vulkan does not start: %s", startup.why.data);
         }

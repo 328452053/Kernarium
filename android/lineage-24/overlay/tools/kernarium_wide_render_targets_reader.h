@@ -13,18 +13,25 @@
  * producer queued it with.
  *
  * The lock only matters with a fence: without one nothing is handed over and
- * nothing can be closed twice. The reader's listener therefore keeps only
- * images that carried an acquire fence, a descriptor that is a sync file, and
- * the row reads one of those; if none of the frames carried one, the row
- * fails and says so.
+ * nothing can be closed twice. The reader's listener therefore drains every
+ * queued frame, closes the fence each hands back once, and keeps only the
+ * newest image that carried one; the row reads that image. If none of the
+ * frames carried a fence, the row fails and says so.
  */
 struct ReaderPixels {
     int format = 0;
     int width = 0;
     int height = 0;
-    /* How many images the reader's listener acquired, and how many of them carried a fence. */
+    /*
+     * How many frames the reader's listener drained, how many of them carried a fence, in how many
+     * calls, the most that one call found queued, and how many fence descriptors the reader handed
+     * back that were not open.
+     */
     int images = 0;
     int fencedImages = 0;
+    int drainCalls = 0;
+    int largestDrain = 0;
+    int deadFences = 0;
     /* Whether the fence of the image that was read had signalled when it was acquired. */
     bool fenceSignalled = false;
     /* The hardware buffer of the image that was read, as AHardwareBuffer_describe gives it. */
@@ -46,7 +53,14 @@ struct ReaderPixels {
     /* The descriptors the process held just before and just after the plane call. */
     int descriptorsBefore = 0;
     int descriptorsAfter = 0;
+    /* Whether the descriptor table had room for four more at once before and after the plane call. */
+    bool roomBefore = false;
+    bool roomAfter = false;
 };
+
+/* How many descriptors of the process are sync files, and how many were when the window opened. */
+int countSyncFiles();
+int readerSyncFilesAtOpen();
 
 /* Opens a reader of the pixel format and its window. Returns nullptr, or why not. */
 const char* openReaderWindow(int format, int width, int height, TestWindow* opened);
@@ -59,5 +73,10 @@ const char* openReaderWindow(int format, int width, int height, TestWindow* open
  */
 const char* readReaderWindow(int waitMilliseconds, ReaderPixels* pixels);
 
-/* Silences the listener, then releases the images and closes the reader. */
+/*
+ * Silences the listener, then releases the images and closes the reader. A listener that stays inside
+ * a callback after the quiet wait is not torn down under: readerStalled() is then true and the caller
+ * ends the process.
+ */
 void closeReaderWindow();
+bool readerStalled();

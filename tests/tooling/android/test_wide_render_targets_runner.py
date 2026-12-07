@@ -167,6 +167,19 @@ class OutputTests(unittest.TestCase):
                                re.sub(r"\d+ with an acquire fence", "images without a fence", line)):
                     self.assertEqual(problems(replacing(text, f"PASS {row}:", broken)),
                                      [f"{row} passed without an image that carried an acquire fence"])
+            with self.subTest(row=row, what="its drained frames"):
+                for broken in (re.sub(r"\d+ frames drained in", "0 frames drained in", line),
+                               re.sub(r"\d+ frames drained in \d+ listener calls[^,]*, ", "", line)):
+                    self.assertEqual(problems(replacing(text, f"PASS {row}:", broken)),
+                                     [f"{row} passed without draining the frames its reader queued"])
+            with self.subTest(row=row, what="its fences closed"):
+                for broken in (re.sub(r"\d+ sync files open before the window and \d+ after", "0 sync files open "
+                                      "before the window and 3 after", line),
+                               re.sub(r"\d+ sync files open before the window and \d+ after", "2 sync files open "
+                                      "before the window and 3 after", line),
+                               re.sub(r", \d+ sync files open before the window and \d+ after it closed", "", line)):
+                    self.assertEqual(problems(replacing(text, f"PASS {row}:", broken)),
+                                     [f"{row} passed without closing the fence of every frame it drained"])
             with self.subTest(row=row, what="its judgment"):
                 if "rgba1010102" in row:
                     cut = line.replace("refused the plane (-10004) after the lock", "refused the plane (-30003)")
@@ -175,6 +188,18 @@ class OutputTests(unittest.TestCase):
                     cut = line.replace("patches (", "pictures (")
                     expected = f"{row} passed without judging patches"
                 self.assertEqual(problems(replacing(text, f"PASS {row}:", cut)), [expected])
+
+    def test_a_tool_that_left_for_a_stalled_listener_failed_that_row(self) -> None:
+        text = fixture("with-formats.txt")
+        stalled = ("FAIL egl-rgba16f-read: the reader's listener was still inside a callback after the quiet wait "
+                   "of 3 s: the images and the reader were not deleted under it, and the tool leaves without "
+                   "teardown; config 97 (16/16/16/16 float), window format 22\n")
+        kept = text[:text.index("PASS egl-rgba16f-read:")] + stalled
+        found = problems(kept + "FAIL: 31 rows, 1 failed\n" + f"{runner.EXIT_MARKER}1\n")
+        self.assertIn("egl-rgba16f-read FAIL: the reader's listener was still inside a callback after the quiet "
+                      "wait of 3 s: the images and the reader were not deleted under it, and the tool leaves "
+                      "without teardown; config 97 (16/16/16/16 float), window format 22", found)
+        self.assertTrue(any("vulkan-rgba16f-read" in problem for problem in found), found)
 
     def test_a_tool_that_died_in_a_read_row_failed_that_row(self) -> None:
         text = fixture("with-formats.txt")

@@ -38,8 +38,9 @@ The runner fails when:
   not know, or the tool died in a read row;
 - a compose row passed without a SHOWING line, or the screen never showed its
   patches, or a read row passed without a READING line, without an image that
-  carried an acquire fence, or without what it judges (the patches, or the
-  10-bit refusal's code);
+  carried an acquire fence, without draining its frames, with a fence of them
+  left open, or without what it judges (the patches, or the 10-bit refusal's
+  code);
 - the last line's counts do not match the lines;
 - the output does not end with exactly one exit marker after the last line (the
   shell wrapper appends it), or adb itself exits non-zero.
@@ -263,6 +264,12 @@ def read_row_problem(name: str, seen: str) -> str | None:
     fenced = re.search(r"(\d+) with an acquire fence", seen)
     if fenced is None or int(fenced.group(1)) < 1:
         return f"{name} passed without an image that carried an acquire fence"
+    drained = re.search(r"(\d+) frames drained in (\d+) listener calls", seen)
+    if drained is None or int(drained.group(1)) < 1:
+        return f"{name} passed without draining the frames its reader queued"
+    kept = re.search(r"(\d+) sync files open before the window and (\d+) after it closed", seen)
+    if kept is None or int(kept.group(2)) > int(kept.group(1)):
+        return f"{name} passed without closing the fence of every frame it drained"
     if "rgba1010102" in name:
         if "refused the plane (-10004) after the lock" not in seen:
             return f"{name} passed without the plane's refusal (-10004) after a successful lock"
