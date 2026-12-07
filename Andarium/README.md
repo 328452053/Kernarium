@@ -259,9 +259,9 @@ controls are gated on runtime `Capabilities`.
   offer the apps of the one in use. A harness's isolated instance offers and
   opens none. A failed create or delete shows its title and, where the reason
   is Andarium's own (a name taken or too long, the list unreadable), that
-  reason, never the system's sentence, which names a folder. The first-launch
-  screen scrolls where its column, with a long name and a choice pending, does
-  not fit the smallest iPhone. Erase deletes the guest's files and keeps the
+  reason, never the system's sentence, which names a folder. With the section
+  the first-launch screen scrolls where its column does not fit (the smallest
+  iPhone, with a long name and a choice pending). Erase deletes the guest's files and keeps the
   virtual machine, its name and the records of its icons.
 - **Storage and updates.** Guest data lives in the virtual machine's folder,
   `Library/Guest/` for the ordinary one (kept free of spaces for UBD kernel
