@@ -3,7 +3,14 @@ type kernarium_speech, domain;
 typeattribute kernarium_speech coredomain;
 app_domain(kernarium_speech)
 
-# TextToSpeechService plays speak() output using AudioTrack in this process.
+# ActivityManager serves process attach, receiver registration and settings-provider lookup.
+allow kernarium_speech activity_service:service_manager find;
+# TtsEngines and the package-change receiver resolve the inner engine.
+allow kernarium_speech package_service:service_manager find;
+# TextToSpeech.SystemConnection opens its no-fallback engine session here.
+allow kernarium_speech texttospeech_service:service_manager find;
+# PlayerBase registers playback with AudioService. AudioTrack uses AudioFlinger.
+allow kernarium_speech audio_service:service_manager find;
 allow kernarium_speech audioserver_service:service_manager find;
 
 neverallow kernarium_speech self:{ tcp_socket udp_socket vsock_socket } *;

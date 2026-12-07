@@ -5,10 +5,19 @@ import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Delayed;
+import java.util.concurrent.Executor;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
@@ -26,8 +35,10 @@ public final class SpeechEngineTest {
     private static final class Output implements SpeechEngine.Output {
         int begin;
         int bytes;
+        int audioCalls;
         int terminal;
         boolean success;
+        Runnable onAudio;
 
         @Override public boolean start(SpeechEngine.Format format) {
             check(PCM.equals(format), "format");
@@ -36,20 +47,62 @@ public final class SpeechEngineTest {
         }
         @Override public boolean audio(byte[] pcm, BooleanSupplier cancelled) {
             check(!cancelled.getAsBoolean() && begin == 1, "audio outside active synthesis");
+            ++audioCalls;
             bytes += pcm.length;
+            if (onAudio != null) {
+                onAudio.run();
+            }
             return true;
         }
-        @Override public void finished(boolean succeeded) {
+        @Override public boolean stopped() { return false; }
+        @Override public SpeechEngine.Outcome finished(boolean succeeded) {
             check(++terminal == 1, "second terminal call");
             success = succeeded;
+            return succeeded ? SpeechEngine.Outcome.COMPLETED : SpeechEngine.Outcome.FAILED;
+        }
+    }
+
+    private static final class ManualTimers extends ScheduledThreadPoolExecutor {
+        private static final class Alarm extends FutureTask<Void> implements ScheduledFuture<Void> {
+            final long millis;
+
+            Alarm(Runnable operation, long millis) {
+                super(operation, null);
+                this.millis = millis;
+            }
+
+            @Override public long getDelay(TimeUnit unit) { return unit.convert(millis, TimeUnit.MILLISECONDS); }
+            @Override public int compareTo(Delayed other) {
+                return Long.compare(millis, other.getDelay(TimeUnit.MILLISECONDS));
+            }
+        }
+
+        private final ArrayDeque<Alarm> alarms = new ArrayDeque<>();
+
+        ManualTimers() { super(1); }
+
+        @Override public synchronized ScheduledFuture<?> schedule(Runnable operation, long delay, TimeUnit unit) {
+            Alarm alarm = new Alarm(operation, unit.toMillis(delay));
+            alarms.add(alarm);
+            return alarm;
+        }
+
+        synchronized Alarm next() {
+            while (!alarms.isEmpty() && alarms.peek().isCancelled()) {
+                alarms.remove();
+            }
+            return alarms.remove();
         }
     }
 
     private static final class Rig implements AutoCloseable, SpeechEngine.Clock, SpeechEngine.ClientFactory {
-        final ScheduledThreadPoolExecutor timers = new ScheduledThreadPoolExecutor(1);
-        final SpeechEngine engine = new SpeechEngine(this, Runnable::run, timers, this);
+        final ManualTimers timers = new ManualTimers();
+        final SpeechEngine engine;
         final List<String> ids = new ArrayList<>();
-        long now;
+        final List<Integer> rates = new ArrayList<>();
+        final List<CharSequence> texts = new ArrayList<>();
+        final Object requestIdentity = new Object();
+        volatile long now;
         int connects;
         int disconnects;
         int stops;
@@ -65,15 +118,26 @@ public final class SpeechEngineTest {
         };
         boolean accept = true;
         Runnable await;
+        boolean realWait;
+
+        Rig() { this(Runnable::run); }
+
+        Rig(Executor worker) {
+            engine = new SpeechEngine(this, worker, timers, this);
+        }
 
         @Override public long millis() { return now; }
 
-        @Override public void await(Object monitor, long millis) {
+        @Override public void await(Object monitor, long millis) throws InterruptedException {
             check(millis > 0, "wait attempted at or after the deadline");
             Runnable action = await;
             await = null;
             if (action == null) {
-                now += millis;
+                if (realWait) {
+                    monitor.wait(millis);
+                } else {
+                    now += millis;
+                }
             } else {
                 action.run();
             }
@@ -91,6 +155,8 @@ public final class SpeechEngineTest {
                 @Override public boolean submit(CharSequence text, Locale locale, int rate, int pitch,
                         String id, BooleanSupplier submitted) {
                     ids.add(id);
+                    rates.add(rate);
+                    texts.add(text);
                     check(locale.equals(Locale.US) && pitch == 93, "inner arguments");
                     check(submitted.getAsBoolean(), "chunk was already cancelled");
                     submit.accept(id);
@@ -106,8 +172,19 @@ public final class SpeechEngineTest {
 
         Output request(CharSequence text, int rate, boolean nested) {
             Output output = new Output();
-            engine.synthesize(new SpeechEngine.Request(text, Locale.US, rate, 93, nested), output);
+            request(text, rate, nested, output);
             return output;
+        }
+
+        void request(CharSequence text, int rate, boolean nested, Output output) {
+            engine.synthesize(requestIdentity, new SpeechEngine.Request(text, Locale.US, rate, 93, nested), output);
+        }
+
+        void advanceComparisons(long end) {
+            while (now < end) {
+                now = Math.min(now + 1000, end);
+                counter("nowMillis");
+            }
         }
 
         long counter(String key) {
@@ -158,12 +235,50 @@ public final class SpeechEngineTest {
         check(SpeechChunks.deadlineMillis(SAMPLE.length(), 100) == DEADLINE, "fixture deadline");
     }
 
+    private static void markup() {
+        for (String text : List.of("<speak>", "<speak", "<speaker>", "<?xml version=\"1.0\"?>\n <speak>")) {
+            check(SpeechChunks.isMarkup(text), "missed eSpeak markup prefix");
+        }
+        for (String text : List.of(" <speak>", "<?xml version=\"1.0\"?> hello", "<?xml <speak>",
+                "＜speak>", "")) {
+            check(!SpeechChunks.isMarkup(text), "plain text was classified as markup");
+        }
+        for (String plain : List.of("An opening sentence that is long enough to be a candidate. <speak>"
+                        + "x".repeat(530), "x".repeat(300) + "<?xml?><speak>" + "y".repeat(300),
+                "x".repeat(30) + "<speak>" + "y".repeat(40))) {
+            for (int rate : List.of(10, 100)) {
+                var chunks = new SpeechChunks(plain, Locale.US, rate);
+                var reconstructed = new StringBuilder();
+                while (chunks.hasNext()) {
+                    CharSequence chunk = chunks.next();
+                    check(!SpeechChunks.isMarkup(chunk) && !chunk.toString().startsWith("<?xml"),
+                            "plain cut created a markup request");
+                    reconstructed.append(chunk);
+                }
+                check(plain.contentEquals(reconstructed), "plain markup-like text changed");
+            }
+        }
+        String whole = "<speak>" + "x".repeat(3985) + "</speak>";
+        String prosody = "<speak><prosody rate=\"x-slow\">" + "a".repeat(428) + ". "
+                + "b".repeat(428) + ".</prosody></speak>";
+        try (Rig rig = new Rig()) {
+            rig.engine.start();
+            for (int rate : new int[] {10, 100, 600}) {
+                check(rig.request(whole, rate, false).success && rig.texts.remove(0) == whole && rig.texts.isEmpty(),
+                        "long markup was not submitted once unchanged");
+                check(rig.counter("lastDeadlineMillis") == (rate == 600 ? 142858 : 285000), "markup deadline");
+            }
+            check(rig.request(prosody, 100, false).success && rig.texts.equals(List.of(prosody)),
+                    "prosody spanning sentences was divided");
+        }
+    }
+
     private static void deadlineAndStaleId() {
         try (Rig rig = new Rig()) {
             rig.engine.start();
             rig.submit = id -> {};
             rig.await = () -> {
-                rig.now = DEADLINE - 1;
+                rig.advanceComparisons(DEADLINE - 1);
                 check(rig.counter("deadline") == 0 && rig.stops == 0, "early deadline");
                 rig.await = () -> {
                     check(rig.stops == 0, "deadline fired one millisecond early");
@@ -212,8 +327,8 @@ public final class SpeechEngineTest {
                 }
             };
             Output error = rig.request("x".repeat(350), 100, false);
-            check(!error.success && error.terminal == 1 && error.bytes == 8 && rig.now == 0,
-                    "inner error must dispatch immediately after the preceding audio");
+            check(!error.success && error.terminal == 1 && error.bytes == 0 && rig.now == 0,
+                    "inner error must immediately discard older queued audio");
             check(rig.counter("innerError") == 1, "inner error counter");
         }
 
@@ -223,9 +338,9 @@ public final class SpeechEngineTest {
                 rig.submit = id -> {};
                 rig.await = () -> {
                     switch (ending) {
-                        case "packageChange" -> rig.engine.packageChanged(false);
+                        case "packageChange" -> rig.engine.packageChanged(false, false);
                         case "clientReport" -> rig.events.finished(rig.ids.get(0), false);
-                        case "cancelled" -> rig.engine.stop();
+                        case "cancelled" -> rig.engine.stop(rig.requestIdentity);
                         default -> throw new AssertionError(ending);
                     }
                 };
@@ -260,18 +375,287 @@ public final class SpeechEngineTest {
             Output timedOut = rig.request();
             check(!timedOut.success && rig.now == 2000, "init timed out at wrong time");
             rig.init.accept(true);
-            check(!rig.request().success && rig.now == 2000 && rig.connects == 1,
-                    "stale init or unexpected wait");
             rig.initResult = false;
+            check(!rig.request().success && rig.now == 2000 && rig.connects == 2,
+                    "stale init was accepted or first timeout did not become suspect");
             rig.now = 11_999;
-            check(!rig.request().success && rig.connects == 1, "early retry");
+            check(!rig.request().success && rig.connects == 2, "early retry");
             ++rig.now;
-            check(!rig.request().success && !rig.request().success && rig.connects == 2,
+            check(!rig.request().success && !rig.request().success && rig.connects == 3,
                     "unusable retry budget");
             rig.initResult = true;
-            rig.engine.packageChanged(true);
-            check(rig.request().success && rig.now == 12_000 && rig.connects == 3,
+            rig.engine.packageChanged(true, false);
+            check(rig.request().success && rig.now == 12_000 && rig.connects == 4,
                     "package change bypassed cooldown");
+        }
+
+        try (Rig rig = new Rig()) {
+            rig.engine.start();
+            rig.engine.packageChanged(false, false);
+            rig.now = 9999;
+            check(!rig.request().success && rig.connects == 1, "disable retried before cooldown");
+            rig.now = 10000;
+            check(rig.request().success && rig.connects == 2, "disable never retried after cooldown");
+            rig.engine.packageChanged(true, true);
+            check(rig.request().success && rig.connects == 3, "ready client did not reload on replacement");
+        }
+    }
+
+    private static void queuedWorker() throws Exception {
+        var work = new ArrayDeque<Runnable>();
+        try (Rig rig = new Rig(work::add)) {
+            rig.engine.start();
+            work.remove().run();
+            rig.stopResult = false;
+            rig.submit = id -> {};
+            // Work for A has reached the inner engine. Leave its stop pending while B queues.
+            rig.await = () -> {
+                work.remove().run();
+                rig.engine.stop(rig.requestIdentity);
+            };
+            check(rig.request().terminal == 0 && rig.ids.size() == 1, "did not queue A's stop");
+            rig.await = () -> work.remove().run();
+            check(!rig.request().success && rig.now == 0 && rig.ids.size() == 1 && rig.counter("deadline") == 0,
+                    "B failed to resolve promptly after the queued stop made the client suspect");
+        }
+        var delayed = new LinkedBlockingQueue<Runnable>();
+        try (Rig rig = new Rig(delayed::add)) {
+            rig.engine.start();
+            takeWorker(delayed).run();
+            rig.realWait = true;
+            var workerEntered = new CountDownLatch(1);
+            var release = new CountDownLatch(1);
+            rig.submit = id -> {
+                workerEntered.countDown();
+                awaitBarrier(release);
+            };
+            var stalled = new FutureTask<Output>(rig::request);
+            startThread(stalled);
+            Thread worker = startThread(takeWorker(delayed));
+            var slot = SpeechEngine.class.getDeclaredField("pendingSend");
+            slot.setAccessible(true);
+            try {
+                awaitBarrier(workerEntered);
+                rig.engine.stop(rig.requestIdentity);
+                check(stalled.get(1, TimeUnit.SECONDS).terminal == 0, "stalled request did not stop");
+                rig.realWait = false;
+                for (int i = 0; i < 1000; i++) {
+                    rig.await = () -> rig.engine.stop(rig.requestIdentity);
+                    check(rig.request().terminal == 0, "framework stop sent another terminal");
+                    check(slot.get(rig.engine) == null, "cancelled request still occupies the send slot");
+                    check(delayed.size() <= 1, "requests accumulated work behind the client barrier");
+                }
+            } finally {
+                release.countDown();
+                worker.join(1500);
+            }
+            check(!worker.isAlive() && delayed.isEmpty() && rig.ids.size() == 1 && rig.stops == 1,
+                    "worker did not coalesce the stop and discard cancelled sends");
+        }
+    }
+
+    private static Thread startThread(Runnable action) {
+        Thread thread = new Thread(action, "speech test barrier");
+        thread.setDaemon(true);
+        thread.start();
+        return thread;
+    }
+
+    private static Runnable takeWorker(LinkedBlockingQueue<Runnable> work) throws InterruptedException {
+        Runnable task = work.poll(1, TimeUnit.SECONDS);
+        check(task != null, "worker did not queue a task");
+        return task;
+    }
+
+    private static void awaitBarrier(CountDownLatch barrier) {
+        try {
+            check(barrier.await(3, TimeUnit.SECONDS), "test barrier stuck");
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(interrupted);
+        }
+    }
+
+    private static void discardOlderPcm() throws Exception {
+        for (boolean timeout : new boolean[] {true, false}) {
+            var work = new LinkedBlockingQueue<Runnable>();
+            try (Rig rig = new Rig(work::add)) {
+                rig.realWait = true;
+                rig.engine.start();
+                takeWorker(work).run();
+                rig.submit = id -> {
+                    if (rig.ids.size() == 1) {
+                        rig.events.begin(id, PCM);
+                        for (int i = 0; i < 10; i++) {
+                            rig.events.audio(id, new byte[8]);
+                        }
+                        rig.events.finished(id, true);
+                    } else {
+                        rig.accept = timeout;
+                    }
+                };
+                var output = new Output();
+                var blocked = new CountDownLatch(1);
+                var resume = new CountDownLatch(1);
+                output.onAudio = () -> {
+                    blocked.countDown();
+                    awaitBarrier(resume);
+                };
+                var rendering = new FutureTask<Void>(() -> {
+                    rig.request("x".repeat(398), 100, false, output);
+                    return null;
+                });
+                startThread(rendering);
+                try {
+                    Runnable first = takeWorker(work);
+                    synchronized (rig.engine) {
+                        first.run();
+                    }
+                    awaitBarrier(blocked);
+                    takeWorker(work).run();
+                    if (timeout) {
+                        rig.advanceComparisons(rig.counter("lastDeadlineAtMillis"));
+                        rig.timers.next().run();
+                        takeWorker(work).run(); // The deadline queues the client's stop.
+                    }
+                    check(rig.counter(timeout ? "deadline" : "innerError") == 1,
+                            "pipelined second chunk did not end while output blocked");
+                    var run = SpeechEngine.class.getDeclaredField("run");
+                    run.setAccessible(true);
+                    Object active = run.get(rig.engine);
+                    var draining = active.getClass().getDeclaredField("draining");
+                    draining.setAccessible(true);
+                    Object older = draining.get(active);
+                    var pcm = older.getClass().getDeclaredField("pcm");
+                    pcm.setAccessible(true);
+                    check(((ArrayDeque<?>) pcm.get(older)).isEmpty(), "older PCM retained after second chunk failed");
+                } finally {
+                    resume.countDown();
+                }
+                rendering.get(1, TimeUnit.SECONDS);
+                check(output.audioCalls == 1 && !output.success && output.terminal == 1,
+                        "pipelined failure delivered more audio or the wrong terminal");
+            }
+        }
+    }
+
+    private static void deadlineEvents() {
+        for (String event : List.of("done", "error", "audio", "begin", "package", "submit")) {
+            for (boolean onTime : new boolean[] {false, true}) {
+                try (Rig rig = new Rig()) {
+                    rig.engine.start();
+                    Runnable deliver = () -> {
+                        rig.advanceComparisons(DEADLINE - (onTime ? 1 : 0));
+                        String id = rig.ids.get(0);
+                        switch (event) {
+                            case "done" -> rig.events.finished(id, true);
+                            case "error" -> rig.events.finished(id, false);
+                            case "audio" -> {
+                                rig.events.audio(id, new byte[4]);
+                                rig.events.finished(id, true);
+                            }
+                            case "begin" -> {
+                                rig.events.begin(id, PCM);
+                                rig.events.finished(id, true);
+                            }
+                            case "package" -> rig.engine.packageChanged(false, false);
+                            case "submit" -> rig.accept = false;
+                            default -> throw new AssertionError(event);
+                        }
+                    };
+                    rig.submit = id -> {
+                        if (!event.equals("begin")) {
+                            rig.events.begin(id, PCM);
+                        }
+                        if (event.equals("submit")) {
+                            deliver.run();
+                        } else {
+                            rig.await = deliver;
+                        }
+                    };
+                    Output output = rig.request();
+                    boolean success = onTime && List.of("done", "audio", "begin").contains(event);
+                    check(output.terminal == 1 && output.success == success, "terminal at deadline for " + event);
+                    check(rig.counter("deadline") == (onTime ? 0 : 1) && rig.stops == (onTime ? 0 : 1),
+                            "late event beat deadline for " + event);
+                }
+            }
+        }
+        try (Rig rig = new Rig()) {
+            rig.engine.start();
+            rig.submit = id -> {};
+            rig.await = () -> {
+                // Other threads sampled uptime on schedule while this alarm was delayed.
+                rig.advanceComparisons(DEADLINE + 5000);
+                rig.timers.next().run();
+            };
+            Output result = rig.request();
+            check(result.terminal == 1 && !result.success && rig.stops == 1 && rig.counter("deadline") == 1,
+                    "delayed timer missed its terminal");
+        }
+    }
+
+    private static void clockGaps() {
+        for (boolean firstEventCompletes : new boolean[] {false, true}) {
+            try (Rig rig = new Rig()) {
+                rig.engine.start();
+                rig.submit = id -> rig.events.begin(id, PCM);
+                rig.await = () -> {
+                    rig.advanceComparisons(5000);
+                    rig.now = 35000;
+                    if (firstEventCompletes) {
+                        rig.events.finished(rig.ids.get(0), true);
+                    } else {
+                        rig.timers.next().run();
+                        check(rig.counter("lastDeadlineAtMillis") == 50000, "chunk deadline did not move by 29 s");
+                        rig.await = () -> {
+                            rig.advanceComparisons(49999);
+                            rig.timers.next().run();
+                            check(rig.counter("deadline") == 0, "extended deadline ended one millisecond early");
+                            rig.now++;
+                            rig.timers.next().run();
+                        };
+                    }
+                };
+                Output output = rig.request("x".repeat(98), 100, false);
+                check(rig.counter("pausedMillis") == 29000 && output.success == firstEventCompletes,
+                        "wrong gap compensation for the chunk");
+                check(output.terminal == 1 && rig.counter("deadline") == (firstEventCompletes ? 0 : 1),
+                        "gap moved the terminal incorrectly");
+            }
+        }
+        try (Rig rig = new Rig()) {
+            rig.initResult = null;
+            rig.engine.start();
+            rig.now = 1999;
+            rig.timers.next().run();
+            check(rig.timers.next().millis == 1 && rig.counter("ready") == 0,
+                    "early init alarm did not rearm for the final millisecond");
+            rig.now = 2000;
+            rig.init.accept(true);
+            check(rig.counter("ready") == 0, "init success at exactly the deadline was accepted");
+        }
+        try (Rig rig = new Rig()) {
+            rig.initResult = null;
+            rig.engine.start();
+            rig.advanceComparisons(500);
+            rig.now = 30500;
+            rig.init.accept(true);
+            check(rig.counter("pausedMillis") == 29000 && rig.counter("ready") == 1,
+                    "init success with time remaining after a stall was rejected");
+        }
+    }
+
+    private static void rateAndEmptyFormat() {
+        try (Rig rig = new Rig()) {
+            rig.engine.start();
+            check(rig.request("x".repeat(30), 5, false).success && rig.rates.equals(List.of(5)),
+                    "chunk budget changed the caller's rate");
+            check(rig.counter("lastDeadlineMillis") == 64286, "unclamped rate reached the chunk budget");
+            rig.submit = id -> rig.events.finished(id, true);
+            Output output = rig.request("x".repeat(350), 100, false);
+            check(output.terminal == 1 && !output.success && rig.ids.size() == 2,
+                    "completion without a format queued another chunk");
         }
     }
 
@@ -299,19 +683,44 @@ public final class SpeechEngineTest {
         List<String> actual = SpeechVoices.LOCALES.stream().map(Locale::toLanguageTag).sorted().toList();
         check(actual.equals(expected), "voice locale table");
         check(SpeechVoices.byName("en-US-x-espeak").equals(Locale.US), "name lookup");
-        check(SpeechVoices.availability("eng", "USA", "") == 1, "country availability");
+        check(SpeechVoices.availability("eng", "USA", "") == 2, "exact country availability");
         check(SpeechVoices.availability("eng", "GBR", "scotland") == 2, "variant availability");
         check(SpeechVoices.match("zho", "HKG", "").equals(Locale.forLanguageTag("zh-HK")), "Cantonese");
         check(SpeechVoices.availability("xxx", "", "") == -2, "unknown language");
+
+        var languages = new HashSet<String>();
+        for (String line : Files.readAllLines(fixture.resolveSibling("espeak-default-voices.txt"))) {
+            if (line.startsWith("#")) {
+                continue;
+            }
+            String[] fields = line.split(" ");
+            String country = fields[1].equals("-") ? "" : fields[1];
+            Locale query = Locale.forLanguageTag(fields[0]);
+            if (country.isEmpty()) {
+                languages.add(query.getLanguage());
+            }
+            Locale chosen = SpeechVoices.match(query.getISO3Language().toUpperCase(Locale.ROOT),
+                    country.toLowerCase(Locale.ROOT), "");
+            check(chosen != null && chosen.toLanguageTag().equals(fields[2]), "default selection for " + line);
+        }
+        check(languages.equals(new HashSet<>(SpeechVoices.LOCALES.stream().map(Locale::getLanguage).toList())),
+                "default voice fixture misses a table language");
     }
 
     public static void main(String[] args) throws Exception {
         speechChunks();
+        markup();
         deadlineAndStaleId();
         lostAndCancelled();
         unavailable();
+        queuedWorker();
+        discardOlderPcm();
+        deadlineEvents();
+        clockGaps();
+        rateAndEmptyFormat();
         byteLimitAndDump();
         voices(Path.of(args[0]));
-        System.out.println("PASS speech engine: chunking, bounds, cancellation, rebuilds, voices and counters");
+        SpeechServiceTest.run();
+        System.out.println("PASS speech engine: deadlines, gaps, markup, bounded queue, voices and counters");
     }
 }

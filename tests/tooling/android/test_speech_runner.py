@@ -3,7 +3,9 @@
 """Exercise speech proof verdicts without an Android guest."""
 
 from pathlib import Path
+import io
 import sys
+import types
 import unittest
 
 sys.dont_write_bytecode = True
@@ -43,22 +45,66 @@ class SpeechRunnerTest(unittest.TestCase):
 
     def test_loss_paths_check_identity_and_deadline(self):
         prior = dict.fromkeys(runner.COUNTERS, 0)
-        submitted = {"lastSubmissionMillis": 1000, "lastDeadlineMillis": 20000}
+        submitted = {"lastSubmissionMillis": 1000, "lastDeadlineMillis": 21000}
+        result = prior | {"lastDeadlineAtMillis": 22000}
         for reason in ("clientReport", "deadline"):
-            after = prior | {reason: 1, "engineIdentity": 1}
-            end_at = 1500 if reason == "clientReport" else 21500
-            self.assertEqual(runner.loss_path(prior, after, submitted, end_at, 1480, False), reason)
+            after = result | {reason: 1, "engineIdentity": 1}
+            end_at = 1500 if reason == "clientReport" else 22500
+            self.assertEqual(runner.loss_path(prior, after, submitted, end_at, 1480, 1550, 98, False), reason)
             with self.assertRaises(runner.Failure):
-                runner.loss_path(prior, after, submitted, 21501, 1480, False)
+                runner.loss_path(prior, after, submitted, 22501, 1480, 1550, 98, False)
         for reason in ("packageChange", "innerError"):
-            after = prior | {reason: 1}
-            self.assertEqual(runner.loss_path(prior, after, submitted, 1299, 1300, True), reason)
+            after = result | {reason: 1}
+            self.assertEqual(runner.loss_path(prior, after, submitted, 1305, 1300, 4400, 98, True), reason)
             with self.assertRaises(runner.Failure):
-                runner.loss_path(prior, after, submitted, 3301, 1300, True)
+                runner.loss_path(prior, after, submitted, 6401, 1300, 4400, 98, True)
         for unexpected in ({"engineIdentity": 2}, {"nested": 1}, {"innerError": 1}, {"clientReport": 2}):
-            after = prior | {"clientReport": 1} | unexpected
+            after = result | {"clientReport": 1} | unexpected
             with self.assertRaises(runner.Failure):
-                runner.loss_path(prior, after, submitted, 2000, 1400, False)
+                runner.loss_path(prior, after, submitted, 2000, 1400, 1500, 98, False)
+        for disable, reason in ((True, "packageChange"), (False, "clientReport")):
+            with self.assertRaisesRegex(runner.Failure, "predates the loss command"):
+                runner.loss_path(prior, result | {reason: 1}, submitted, 1399, 1400, 1500, 98, disable)
+        with self.assertRaisesRegex(runner.Failure, "at the chunk deadline"):
+            runner.loss_path(prior, result | {"deadline": 1}, submitted, 21999, 1400, 1500, 98, False)
+        with self.assertRaisesRegex(runner.Failure, "unexpected duration"):
+            runner.loss_path(prior, result | {"deadline": 1},
+                             submitted | {"lastDeadlineMillis": 20500}, 22000, 1400, 1500, 98, False)
+
+    def test_clock_mapping_and_pipelined_verdict(self):
+        clock = runner.ClockMap(-500, -490, 0)
+        clock.verify(runner.ClockMap(-499, -491, 0))
+        with self.assertRaises(runner.ClockDiscontinuity):
+            clock.verify(runner.ClockMap(-560, -550, 0))
+        with self.assertRaises(runner.ClockDiscontinuity):
+            clock.verify(runner.ClockMap(-500, -490, 20))
+        before = {"chunks": 55, "deadline": 2}
+        after = {"chunks": 57, "deadline": 3, "lastSubmissionMillis": 1000,
+                 "lastDeadlineMillis": 8572, "lastDeadlineAtMillis": 9572}
+        runner.pipeline_outcome(before, after, 40, 1000, 9650, 20000)
+        with self.assertRaisesRegex(runner.Failure, "deadline window"):
+            runner.pipeline_outcome(before, after, 40, 1000, 9571, 20000)
+        with self.assertRaisesRegex(runner.Failure, "five seconds left"):
+            runner.pipeline_outcome(before, after, 40, 1000, 9650, 13000)
+
+    def test_bracket_requires_original_process_to_disappear(self):
+        before = "before_pid=8 9\nbefore_time=48.91 390.55\nafter_time=50.21 400.05\n"
+        self.assertEqual(runner.loss_bracket(before + "after_pid=\n"), (48910, 50210))
+        self.assertEqual(runner.loss_bracket(before + "after_pid=10\n"), (48910, 50210))
+        for bad in (before + "after_pid=8\n", before.replace("8 9", "") + "after_pid=\n", before):
+            with self.assertRaises(runner.Failure):
+                runner.loss_bracket(bad)
+
+    def test_talkback_event_identifies_the_caller_and_engine(self):
+        good = "12-07 03:56:40.704 522 612 I tts_speak_success: [android.kernarium.speech,10225,3020,7,eng,100,100,0,0,0]"
+        self.assertTrue(runner.talkback_spoke(good, 10225, {3020}))
+        self.assertFalse(runner.talkback_spoke(good, 10226, {3020}))
+        self.assertFalse(runner.talkback_spoke(good, 10225, {3021}))
+        self.assertFalse(runner.talkback_spoke(good.replace("android.kernarium.speech", "com.reecedunn.espeak"), 10225, {3020}))
+        self.assertFalse(runner.talkback_spoke(good.replace(",7,", ",0,"), 10225, {3020}))
+        switch = "12-07 03:56:40.704 3020 612 I FailoverTextToSpeech: Switched to TTS engine: com.reecedunn.espeak"
+        self.assertTrue(runner.talkback_failed_over(switch, {3020}))
+        self.assertFalse(runner.talkback_failed_over(switch, {3021}))
 
     def test_uptime_selection_and_policy(self):
         self.assertEqual(runner.guest_millis("48.91 390.55\n"), 48910)
@@ -67,17 +113,73 @@ class SpeechRunnerTest(unittest.TestCase):
             "text", "iOS voices"), (40, 60))
         self.assertIsNone(runner.node_center("<hierarchy/>", "text", "iOS voices"))
         bad = (
-            "avc: denied { find } scontext=u:r:kernarium_speech:s0:c14,c15 tcontext=u:r:other:s0",
-            "avc: denied { write } scontext=u:r:untrusted_app_36:s0:c42,c56 tcontext=u:r:other:s0",
-            "avc: denied { use } scontext=u:r:system_server:s0 tcontext=u:r:kernarium_speech:s0:c14,c15",
+            "avc: denied { find } scontext=u:r:kernarium_speech:s0:c14,c15 tcontext=u:r:other:s0 permissive=0",
+            "avc: denied { write } scontext=u:r:untrusted_app_36:s0:c42,c56 tcontext=u:r:other:s0 permissive=0",
+            "avc: denied { use } scontext=u:r:system_server:s0 tcontext=u:object_r:kernarium_speech:s0:c14,c15 permissive=0",
         )
         benign = (
-            "avc: granted { find } scontext=u:r:kernarium_speech:s0:c14,c15 tcontext=u:r:other:s0",
-            "avc: denied { find } scontext=u:r:isolated_app:s0:c14,c15 tcontext=u:r:other:s0",
+            "avc: granted { find } scontext=u:r:kernarium_speech:s0:c14,c15 tcontext=u:r:other:s0 permissive=0",
+            "avc: denied { find } scontext=u:r:isolated_app:s0:c14,c15 tcontext=u:r:other:s0 permissive=0",
+            "avc: denied { find } scontext=u:r:kernarium_speech:s0:c14,c15 tcontext=u:r:other:s0 permissive=1",
+            "avc: denied { write } scontext=u:r:untrusted_app_36:s0:c43,c56 tcontext=u:r:other:s0 permissive=0",
         )
         self.assertEqual(runner.policy_denials("\n".join(bad + benign),
                                               "u:r:untrusted_app_36:s0:c42,c56"), list(bad))
 
+    def test_enforcing_audit_from_first_image(self):
+        # The four observed denials, with numeric process identities replaced by fixture values.
+        audit = [
+            f"12-07 03:56:{stamp}   262   262 I auditd  : avc:  denied  {{ find }} for pid={pid} "
+            "uid=10014 name=activity scontext=u:r:kernarium_speech:s0:c14,c256,c512,c768 "
+            "tcontext=u:object_r:activity_service:s0 tclass=service_manager permissive=0"
+            for stamp, pid in (("40.704", 101), ("40.707", 101), ("51.133", 102), ("51.136", 102))
+        ]
+        self.assertEqual(runner.policy_denials("\n".join(audit), "u:r:untrusted_app_36:s0:c42,c56"), audit)
+
+
+def mutants() -> None:
+    global runner
+    canonical = runner
+    source = Path(canonical.__file__).read_text()
+    cases = (
+        ("process loss not required", "bool(prior) and not prior.intersection(later)", "True",
+         "test_bracket_requires_original_process_to_disappear"),
+        ("pre-command error allowed", "command_start <= error_at", "True",
+         "test_loss_paths_check_identity_and_deadline"),
+        ("trust engine-reported duration", 'submitted["lastDeadlineMillis"] == duration and ', "",
+         "test_loss_paths_check_identity_and_deadline"),
+        ("early deadline accepted", "expected <= error_at <= expected + 500", "error_at <= expected + 500",
+         "test_loss_paths_check_identity_and_deadline"),
+        ("ignore guest clock discontinuity", "self.paused != later.paused or ", "",
+         "test_clock_mapping_and_pipelined_verdict"),
+        ("ignore older PCM duration", "error <= start + first_audio - 5000", "True",
+         "test_clock_mapping_and_pipelined_verdict"),
+        ("ignore TalkBack identity", "int(caller) == uid and int(pid) in pids and ", "",
+         "test_talkback_event_identifies_the_caller_and_engine"),
+        ("exactly one space in audit denial", r"\bavc:\s+denied\b", r"\bavc: denied\b",
+         "test_enforcing_audit_from_first_image"),
+        ("accept permissive audit", r'and re.search(r"\bpermissive=0\b", line)', "",
+         "test_uptime_selection_and_policy"),
+    )
+    for label, original, replacement, test in cases:
+        if source.count(original) != 1:
+            raise AssertionError(f"cannot apply runner mutant {label!r} exactly once")
+        name = "speech_runner_mutant"
+        runner = types.ModuleType(name)
+        sys.modules[name] = runner
+        try:
+            exec(compile(source.replace(original, replacement), canonical.__file__, "exec"), runner.__dict__)
+            result = unittest.TextTestRunner(stream=io.StringIO()).run(SpeechRunnerTest(test))
+            if len(result.failures) != 1 or result.errors:
+                raise AssertionError(f"runner mutant {label!r} was not rejected by the verdict: {result.errors}")
+            print(f"PASS rejected runner mutant: {label}")
+        finally:
+            runner = canonical
+            del sys.modules[name]
+
 
 if __name__ == "__main__":
-    unittest.main()
+    program = unittest.main(exit=False)
+    if not program.result.wasSuccessful():
+        sys.exit(1)
+    mutants()

@@ -7,6 +7,8 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.os.PatternMatcher;
 import android.os.Process;
@@ -28,6 +30,7 @@ import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
@@ -39,7 +42,7 @@ public final class SpeechService extends TextToSpeechService {
             new SpeechEngine.Clock() {
                 @Override
                 public long millis() {
-                    return SystemClock.elapsedRealtime();
+                    return SystemClock.uptimeMillis();
                 }
 
                 @Override
@@ -59,7 +62,8 @@ public final class SpeechService extends TextToSpeechService {
             Intent service = new Intent(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE)
                     .setPackage(SpeechEngine.ESPEAK);
             int flags = PackageManager.MATCH_DIRECT_BOOT_AWARE | PackageManager.MATCH_DIRECT_BOOT_UNAWARE;
-            engine.packageChanged(!pm.queryIntentServices(service, flags).isEmpty());
+            engine.packageChanged(!pm.queryIntentServices(service, flags).isEmpty(),
+                    Intent.ACTION_PACKAGE_REPLACED.equals(intent.getAction()));
         }
     };
 
@@ -80,96 +84,132 @@ public final class SpeechService extends TextToSpeechService {
     }
 
     private SpeechEngine.Client connect(Consumer<Boolean> initialized, SpeechEngine.Events events) {
-        // The hidden constructor is the only client entry point with fallback disabled.
-        TextToSpeech tts = new TextToSpeech(storageContext,
-                result -> initialized.accept(result == TextToSpeech.SUCCESS),
-                SpeechEngine.ESPEAK, null, false);
-        tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
-            @Override
-            public void onStart(String id) {}
+        return new InnerClient(initialized, events);
+    }
 
-            @Override
-            public void onBeginSynthesis(String id, int rate, int encoding, int channels) {
-                events.begin(id, new SpeechEngine.Format(rate, encoding, channels));
-            }
+    private final class InnerClient implements SpeechEngine.Client {
+        private final AtomicBoolean abandoned = new AtomicBoolean();
+        private final TextToSpeech tts;
+        private Locale loadedLocale;
 
-            @Override
-            public void onAudioAvailable(String id, byte[] bytes) {
-                events.audio(id, bytes);
-            }
+        InnerClient(Consumer<Boolean> initialized, SpeechEngine.Events events) {
+            // This constructor is the only client entry point with fallback disabled.
+            tts = new TextToSpeech(storageContext, result -> {
+                if (abandoned.get()) {
+                    // A pending SystemConnection may have had no session on the first shutdown.
+                    // Run outside TextToSpeech's initialization callback and its lock.
+                    new Handler(Looper.getMainLooper()).post(this::disconnect);
+                } else {
+                    initialized.accept(result == TextToSpeech.SUCCESS);
+                }
+            }, SpeechEngine.ESPEAK, null, false);
+            tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                @Override
+                public void onStart(String id) {}
 
-            @Override
-            public void onDone(String id) {
-                events.finished(id, true);
-            }
+                @Override
+                public void onBeginSynthesis(String id, int rate, int encoding, int channels) {
+                    events.begin(id, new SpeechEngine.Format(rate, encoding, channels));
+                }
 
-            @Override
-            public void onError(String id) {
-                events.finished(id, false);
-            }
+                @Override
+                public void onAudioAvailable(String id, byte[] bytes) {
+                    events.audio(id, bytes);
+                }
 
-            @Override
-            public void onStop(String id, boolean started) {
-                events.finished(id, false);
+                @Override
+                public void onDone(String id) {
+                    events.finished(id, true);
+                }
+
+                @Override
+                @SuppressWarnings("deprecation")
+                public void onError(String id) {
+                    onError(id, TextToSpeech.ERROR);
+                }
+
+                @Override
+                public void onError(String id, int code) {
+                    events.finished(id, false);
+                }
+
+                @Override
+                public void onStop(String id, boolean started) {
+                    events.finished(id, false);
+                }
+            });
+        }
+
+        @Override
+        public boolean submit(CharSequence text, Locale locale, int rate, int pitch, String id,
+                BooleanSupplier submitted) {
+            if (!SpeechEngine.ESPEAK.equals(tts.getCurrentEngine())) {
+                return false;
             }
-        });
-        return new SpeechEngine.Client() {
-            @Override
-            public boolean submit(CharSequence text, Locale locale, int rate, int pitch, String id,
-                    BooleanSupplier submitted) {
-                if (!SpeechEngine.ESPEAK.equals(tts.getCurrentEngine())
-                        || tts.setLanguage(locale) < 0) {
+            if (!locale.equals(loadedLocale)) {
+                if (tts.setLanguage(locale) < 0) {
                     return false;
                 }
+                loadedLocale = locale;
+            }
+            try {
+                FileDescriptor fd = Os.memfd_create("kernarium-speech", MFD_CLOEXEC);
                 try {
-                    FileDescriptor fd = Os.memfd_create("kernarium-speech", MFD_CLOEXEC);
-                    try {
-                        try (ParcelFileDescriptor file = ParcelFileDescriptor.dup(fd)) {
-                            Bundle params = new Bundle();
-                            // Preserve integer percentages without a float round-trip through the setters.
-                            params.putInt(TextToSpeech.Engine.KEY_PARAM_RATE, rate);
-                            params.putInt(TextToSpeech.Engine.KEY_PARAM_PITCH, pitch);
-                            return submitted.getAsBoolean()
-                                    && tts.synthesizeToFile(text, params, file, id)
-                                    == TextToSpeech.SUCCESS;
-                        }
-                    } finally {
-                        Os.close(fd);
+                    try (ParcelFileDescriptor file = ParcelFileDescriptor.dup(fd)) {
+                        Bundle params = new Bundle();
+                        // Preserve integer percentages without a float round-trip through the setters.
+                        params.putInt(TextToSpeech.Engine.KEY_PARAM_RATE, rate);
+                        params.putInt(TextToSpeech.Engine.KEY_PARAM_PITCH, pitch);
+                        return submitted.getAsBoolean()
+                                && tts.synthesizeToFile(text, params, file, id)
+                                == TextToSpeech.SUCCESS;
                     }
-                } catch (ErrnoException | IOException ignored) {
-                    return false;
+                } finally {
+                    Os.close(fd);
                 }
+            } catch (ErrnoException | IOException ignored) {
+                return false;
             }
+        }
 
-            @Override
-            public boolean stop() {
-                return tts.stop() == TextToSpeech.SUCCESS;
-            }
+        @Override
+        public boolean stop() {
+            return tts.stop() == TextToSpeech.SUCCESS;
+        }
 
-            @Override
-            public void shutdown() {
-                tts.shutdown();
-            }
+        @Override
+        public void shutdown() {
+            abandoned.set(true);
+            disconnect();
+        }
 
-            @Override
-            public String engine() {
-                return tts.getCurrentEngine();
-            }
-        };
+        private void disconnect() {
+            tts.shutdown();
+        }
+
+        @Override
+        public String engine() {
+            return tts.getCurrentEngine();
+        }
     }
 
     @Override
     public void onDestroy() {
         unregisterReceiver(packages);
+        super.onDestroy();
         engine.close();
         worker.shutdown();
         timers.shutdownNow();
-        super.onDestroy();
     }
 
     @Override
     protected void onStop() {
-        engine.stop();
+        // The framework calls the request-scoped overload.
+    }
+
+    @Override
+    protected void onStop(SynthesisRequest request) {
+        engine.stop(request);
     }
 
     @Override
@@ -182,8 +222,8 @@ public final class SpeechService extends TextToSpeechService {
         if (locale == null) {
             locale = SpeechVoices.DEFAULT;
         }
-        engine.synthesize(new SpeechEngine.Request(request.getCharSequenceText(), locale,
-                        Math.max(10, request.getSpeechRate()), Math.max(1, request.getPitch()),
+        engine.synthesize(request, new SpeechEngine.Request(request.getCharSequenceText(), locale,
+                        request.getSpeechRate(), Math.max(1, request.getPitch()),
                         request.getCallerUid() == Process.myUid()),
                 new SpeechEngine.Output() {
                     @Override
@@ -206,17 +246,18 @@ public final class SpeechService extends TextToSpeechService {
                     }
 
                     @Override
-                    public void finished(boolean success) {
-                        if (success) {
-                            callback.done();
-                        } else {
-                            callback.error(TextToSpeech.ERROR_SERVICE);
-                            // Android 17 dispatches the recorded error from done(). The service
-                            // base class invokes it on return once synthesis has started.
-                            if (!callback.hasStarted()) {
-                                callback.done();
-                            }
-                        }
+                    public boolean stopped() {
+                        return isSynthesisStopped(callback);
+                    }
+
+                    @Override
+                    public SpeechEngine.Outcome finished(boolean success) {
+                        int status = finishSynthesis(callback, success ? TextToSpeech.SUCCESS : TextToSpeech.ERROR_SERVICE);
+                        return switch (status) {
+                            case TextToSpeech.STOPPED -> SpeechEngine.Outcome.CANCELLED;
+                            case TextToSpeech.SUCCESS -> SpeechEngine.Outcome.COMPLETED;
+                            default -> SpeechEngine.Outcome.FAILED;
+                        };
                     }
                 });
     }

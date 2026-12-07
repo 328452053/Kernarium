@@ -264,6 +264,8 @@ SAFE_MODE_LINES = [
 ]
 
 
+SPEECH_APK = "SYSTEM_EXT/priv-app/KernariumSpeech/KernariumSpeech.apk"
+SPEECH_PACKAGE = "android.kernarium.speech"
 REQUIRED_ENTRIES = {
     "VENDOR/bin/hw/android.hardware.sensors-service.multihal",
     "VENDOR/etc/sensors/hals.conf",
@@ -399,7 +401,7 @@ REQUIRED_ENTRIES = {
     "SYSTEM_EXT/app/KernariumIcons/KernariumIcons.apk",
     # The display edges helper (overlay/edges) and the allowlist that grants it its one privileged permission.
     "SYSTEM_EXT/priv-app/KernariumEdges/KernariumEdges.apk",
-    "SYSTEM_EXT/priv-app/KernariumSpeech/KernariumSpeech.apk",
+    SPEECH_APK,
     "SYSTEM_EXT/etc/permissions/privapp-permissions-android.kernarium.edges.xml",
     # The helper's exemption from battery saver, which defers the job that takes a request.
     "SYSTEM_EXT/etc/sysconfig/power-save-android.kernarium.edges.xml",
@@ -1763,6 +1765,7 @@ def check_boot_policy(
             if name in infos
         ),
     )
+    check_speech_app(archive, infos)
     check_media_codecs_c2(read_small(archive, infos["VENDOR/etc/media_codecs_c2.xml"]))
 
     ueventd_payload = read_small(
@@ -2064,7 +2067,7 @@ def check_easter_egg(infos: dict[str, zipfile.ZipInfo]) -> None:
 
 # TalkBack and eSpeak NG, which the image builds from source (external/talkback
 # and external/espeak-ng): Andarium's Settings turns TalkBack on and off, and
-# eSpeak NG is the only speech engine it can speak with.
+# eSpeak NG is the default speech engine. The optional wrapper delegates to it.
 ACCESSIBILITY_APKS = {
     "TalkBack": re.compile(r"PRODUCT/app/TalkBack/TalkBack\.apk"),
     "eSpeakNG": re.compile(r"PRODUCT/app/eSpeakNG/eSpeakNG\.apk"),
@@ -5555,13 +5558,12 @@ ICONS_ABSENT_ATTRIBUTES = {
 }
 
 
-def manifest_elements(manifest: bytes) -> list[tuple[str, dict[str, str | int | bool | None]]]:
-    """Every element of a compiled manifest in document order, with its attributes by name, typed as
-    manifest_element_attributes gives them."""
+def manifest_nodes(manifest: bytes, *, nested: bool = False):
+    """Compiled manifest elements in document order with their paths and typed attributes."""
     if len(manifest) < 8 or struct.unpack_from("<HH", manifest, 0)[0] != 0x0003:
         raise ValueError("not a compiled XML file")
     strings: list[str] = []
-    elements: list[tuple[str, dict[str, str | int | bool | None]]] = []
+    path: list[str] = []
     offset = struct.unpack_from("<H", manifest, 2)[0]
     while offset + 8 <= len(manifest):
         kind, header, size = struct.unpack_from("<HHI", manifest, offset)
@@ -5585,15 +5587,80 @@ def manifest_elements(manifest: bytes) -> list[tuple[str, dict[str, str | int | 
                     if data >= len(strings):
                         raise ValueError("an attribute value outside the string pool")
                     attributes[strings[name]] = strings[data]
-                elif data_type in AXML_INTEGER_TYPES:
+                elif data_type in AXML_INTEGER_TYPES or (nested and data_type == 0x01):
                     attributes[strings[name]] = data
                 elif data_type == AXML_BOOLEAN_TYPE:
                     attributes[strings[name]] = data != 0
                 else:
                     attributes[strings[name]] = None
-            elements.append((strings[element], attributes))
+            if nested:
+                path.append(strings[element])
+            yield tuple(path) if nested else (strings[element],), attributes
+        elif nested and kind == 0x0103:  # RES_XML_END_ELEMENT_TYPE
+            element = struct.unpack_from("<I", manifest, offset + header + 4)[0]
+            if not path or strings[element] != path.pop():
+                raise ValueError("mismatched compiled XML end element")
         offset += size
-    return elements
+    if path:
+        raise ValueError("unclosed compiled XML element")
+
+
+def manifest_elements(manifest: bytes) -> list[tuple[str, dict[str, str | int | bool | None]]]:
+    return [(path[-1], attributes) for path, attributes in manifest_nodes(manifest)]
+
+
+def check_speech_app(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo]) -> None:
+    try:
+        with zipfile.ZipFile(io.BytesIO(read_small(archive, infos[SPEECH_APK], 4 << 20))) as apk:
+            nodes = list(manifest_nodes(apk.read("AndroidManifest.xml"), nested=True))
+    except (KeyError, OSError, ValueError, struct.error, IndexError, zipfile.BadZipFile) as problem:
+        fail(f"{SPEECH_APK} has no readable manifest: {problem}")
+
+    def required(path: str) -> dict[str, str | int | bool | None]:
+        matches = [attributes for node, attributes in nodes if node == tuple(path.split("/"))]
+        if len(matches) != 1:
+            fail(f"{SPEECH_APK}: expected one {path} element")
+        return matches[0]
+
+    manifest = required("manifest")
+    application = required("manifest/application")
+    service = required("manifest/application/service")
+    intent = "manifest/application/service/intent-filter"
+    metadata = required("manifest/application/service/meta-data")
+    query_target = required("manifest/queries/package")
+    query_action = required("manifest/queries/intent/action")
+    if manifest.get("package") != SPEECH_PACKAGE or "sharedUserId" in manifest:
+        fail(f"{SPEECH_APK}: expected package {SPEECH_PACKAGE} with its own UID")
+    if application.get("allowBackup") is not False or application.get("directBootAware") is not True:
+        fail(f"{SPEECH_APK}: expected Direct Boot with backups disabled")
+    if (manifest_component_class(SPEECH_PACKAGE, service.get("name")) != f"{SPEECH_PACKAGE}.SpeechService"
+            or service.get("exported") is not True or service.get("directBootAware") is not True):
+        fail(f"{SPEECH_APK}: expected the exported Direct Boot speech service")
+    for attributes in (application, service):
+        for key in ("permission", "process", "isolatedProcess", "externalService", "useAppZygote",
+                    "backupAgent", "testOnly", "persistent"):
+            if key in attributes:
+                fail(f"{SPEECH_APK}: unexpected {key} attribute")
+    if (required(intent).get("priority") != 0xFFFFFFFF
+            or required(f"{intent}/action").get("name") != "android.intent.action.TTS_SERVICE"
+            or required(f"{intent}/category").get("name") != "android.intent.category.DEFAULT"
+            or metadata.get("name") != "android.speech.tts" or type(metadata.get("resource")) is not int
+            or not metadata["resource"]):
+        fail(f"{SPEECH_APK}: expected the speech-engine intent filter and metadata")
+    if (query_target.get("name") != "com.reecedunn.espeak"
+            or query_action.get("name") != "android.intent.action.TTS_SERVICE"):
+        fail(f"{SPEECH_APK}: expected the eSpeak NG package and TTS visibility queries")
+    for path, _ in nodes:
+        if path[-1] in (*PERMISSION_REQUEST_ELEMENTS, "permission", "activity", "activity-alias", "receiver", "provider"):
+            fail(f"{SPEECH_APK}: unexpected {path[-1]} element")
+    certificates = []
+    for line in read_small(archive, infos[APKCERTS]).decode("utf-8", errors="strict").splitlines():
+        fields = dict(re.findall(r'(\w+)="([^"]*)"', line))
+        if fields.get("name") == "KernariumSpeech.apk":
+            certificates.append(fields)
+    if (len(certificates) != 1 or certificates[0].get("partition") != "system_ext"
+            or PurePosixPath(certificates[0].get("certificate", "")).name != "platform.x509.pem"):
+        fail(f"{SPEECH_APK}: expected the system_ext platform certificate")
 
 
 def seapp_entry_names(entry: dict[str, str], name: str) -> bool:
@@ -6315,6 +6382,7 @@ SEAPP_CONTEXT_FILES = (
     "SYSTEM_EXT/etc/selinux/system_ext_seapp_contexts",
     "PRODUCT/etc/selinux/product_seapp_contexts",
     "VENDOR/etc/selinux/vendor_seapp_contexts",
+    "ODM/etc/selinux/odm_seapp_contexts",
 )
 
 
@@ -6665,16 +6733,23 @@ class SmsRule(NamedTuple):
 def check_speech_policy(policies: tuple[bytes, ...], seapp_contexts: str) -> None:
     """The packaged speech engine runs as a single named application without a vsock grant."""
     domain = "kernarium_speech"
-    package = "android.kernarium.speech"
-    expected = {"user": "_app", "seinfo": "platform", "isPrivApp": "true", "name": package,
-                "domain": domain, "type": "app_data_file", "levelFrom": "all"}
+    expected = {"user": "_app", "seinfo": "platform", "isprivapp": "true", "name": SPEECH_PACKAGE,
+                "domain": domain, "type": "app_data_file", "levelfrom": "all"}
+    defaults = {"issystemserver": "false", "fromrunas": "false", "isisolatedcomputeapp": "false",
+                "issdksandboxaudit": "false", "issdksandboxnext": "false", "mintargetsdkversion": "0"}
     entries = [
-        entry for entry in parse_seapp_contexts(seapp_contexts)
+        {key.lower(): value if key.lower() in ("domain", "type", "level") else value.lower()
+         for key, value in entry.items()}
+        for entry in parse_seapp_contexts(seapp_contexts)
+    ]
+    entries = [
+        {key: value for key, value in entry.items() if defaults.get(key) != value}
+        for entry in entries
         if entry.get("domain") == domain
-        or entry.get("name") == package
+        or ("name" in entry and seapp_entry_names(entry, SPEECH_PACKAGE))
     ]
     if entries != [expected]:
-        fail(f"seapp_contexts must select {domain} for {package} exactly")
+        fail(f"seapp_contexts must select {domain} for {SPEECH_PACKAGE} exactly")
     sets = CilSets(policies)
     for attribute in ("appdomain", "coredomain"):
         if domain not in sets.members(attribute):
@@ -6684,13 +6759,23 @@ def check_speech_policy(policies: tuple[bytes, ...], seapp_contexts: str) -> Non
             fail(f"{domain} is in {attribute}")
 
     exact = CilSets(policies, exact=True)
+    required_services = {"activity_service", "package_service", "texttospeech_service",
+                         "audio_service", "audioserver_service"}
+    found_services = set()
     for index, policy in enumerate(policies):
-        for source, _, rule_class, _ in cil_rules(policy, CIL_ALLOW_RULE):
+        for source, target, rule_class, permissions in cil_rules(policy, CIL_ALLOW_RULE):
+            if rule_class == b"service_manager" and b"find" in permissions and source == domain.encode():
+                label = cil_type_name(target)
+                if label not in required_services or exact.members(target.decode()) != {label}:
+                    fail(f"policy grants {domain} an unreviewed service_manager find on {label}")
+                found_services.add(label)
             if rule_class != b"vsock_socket" or domain not in sets.members(cil_type_name(source)):
                 continue
             if index == 0 and exact.members(source.decode()) >= SMS_ORDINARY_APP_DOMAINS | {domain}:
                 continue  # A platform grant inherited by the ordinary app domains.
             fail(f"{domain} has a dedicated vsock_socket allow rule")
+    for label in sorted(required_services - found_services):
+        fail(f"policy does not allow {domain} {label} service_manager find by named type")
 
 
 def check_sms_policy(contexts: list[str], policies: tuple[bytes, ...], seapp_contexts: str,

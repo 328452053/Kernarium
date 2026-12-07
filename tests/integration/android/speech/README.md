@@ -2,9 +2,9 @@
 
 # Android speech engine proof
 
-The `android-speech-proof` row exercises speech selection, PCM passthrough,
-eSpeak NG loss and recovery, caller isolation, and TalkBack during Direct
-Boot on an enforcing unsigned proof image. Its instrumentation sends
+The `android-speech-proof` row exercises speech selection, plain and markup
+PCM passthrough, eSpeak NG loss and recovery, caller isolation, and TalkBack
+during Direct Boot on an enforcing unsigned proof image. Its instrumentation sends
 synthetic speech. Both guest boots use the null audio output.
 
 Build the probe using `build-apk.sh ANDROID_ROOT OUTPUT_DIR` with the pinned

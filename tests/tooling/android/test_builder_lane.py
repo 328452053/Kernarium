@@ -1095,6 +1095,38 @@ def icons_fixture(verifier: Path, variant: str | None) -> dict:
 SMS_APK_ENTRY = "SYSTEM_EXT/app/KernariumSms/KernariumSms.apk"
 # The display edges helper (overlay/edges): its privileged application and the allowlist of its one privileged permission.
 SPEECH_APK_ENTRY = "SYSTEM_EXT/priv-app/KernariumSpeech/KernariumSpeech.apk"
+
+
+def speech_apk_fixture(binary_xml, variant: str | None) -> bytes:
+    element = binary_xml.Element
+    manifest = {"package": "android.kernarium.speech"}
+    if variant == "shared-user":
+        manifest["sharedUserId"] = "android.uid.system"
+    application = (("allowBackup", variant == "allow-backup"), ("directBootAware", True))
+    service = (("name", ".SpeechService"), ("exported", variant != "unexported"), ("directBootAware", True))
+    intent = element("intent-filter", (("priority", 0 if variant == "wrong-priority" else 0xFFFFFFFF),), (
+        element("action", (("name", "android.intent.action.TTS_SERVICE"),)),
+        element("category", (("name", "android.intent.category.DEFAULT"),)),
+    ))
+    metadata = element("meta-data", (("name", "android.speech.tts"), ("resource", binary_xml.Reference(0x7F010000))))
+    query = "com.example.other" if variant == "wrong-query" else "com.reecedunn.espeak"
+    children = [
+        element("queries", (), (element("package", (("name", query),)), element("intent", (), (
+            element("action", (("name", "android.intent.action.TTS_SERVICE"),)),
+        )))),
+        element("application", application, (element("service", service, (intent, metadata)),)),
+    ]
+    if variant == "permission":
+        children.insert(0, element("uses-permission", (("name", "android.permission.INTERNET"),)))
+    tree = element("manifest", tuple(manifest.items()), tuple(children))
+    ids = dict(binary_xml.ATTRIBUTES, **ICONS_ATTRIBUTE_IDS)
+    ids.update(priority=0x0101001C, resource=0x01010025)
+    package = io.BytesIO()
+    with zipfile.ZipFile(package, "w") as apk:
+        apk.writestr("AndroidManifest.xml", binary_xml.encode_manifest(tree, ids))
+    return package.getvalue()
+
+
 EDGES_APK_ENTRY = "SYSTEM_EXT/priv-app/KernariumEdges/KernariumEdges.apk"
 EDGES_ALLOWLIST_ENTRY = "SYSTEM_EXT/etc/permissions/privapp-permissions-android.kernarium.edges.xml"
 # Its exemption from battery saver, which SystemConfig reads from the partition's sysconfig directory.
@@ -1707,6 +1739,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
         and entry != wifi_overlay_entry  # written with its own resources
         and entry != tool.CAMERA_APP  # written with its own resources
         and entry != tool.ICONS_APK  # written with its own manifest
+        and entry != SPEECH_APK_ENTRY  # written with its own manifest
         and entry != SMS_APK_ENTRY  # written with its own manifest
     )
     arm_preopt_apks = sorted(tool.REQUIRED_ARM_PREOPT_APKS)
@@ -3118,6 +3151,10 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     speech_seapp = speech_seapp.replace("android.kernarium.speech ", "android.kernarium.speech* ")
                 if speech_policy_variant == "extra-package":
                     speech_seapp += speech_seapp.replace("android.kernarium.speech", "android.kernarium.other")
+                if speech_policy_variant == "odm-extra-package":
+                    archive.writestr("ODM/etc/selinux/odm_seapp_contexts",
+                                     speech_seapp.replace("android.kernarium.speech", "android.kernarium.other"))
+                speech_seapp = speech_seapp.replace("isPrivApp=true", "isPrivApp=TRUE")
                 archive.writestr(
                     "SYSTEM_EXT/etc/selinux/system_ext_seapp_contexts",
                     sms_policy["seapp_ext"] + icons["seapp_ext"] + speech_seapp,
@@ -3133,7 +3170,12 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     "vsock-direct": "(allow kernarium_speech init (vsock_socket (read)))\n",
                     "vsock-attribute": "(typeattributeset speech_pair (kernarium_speech platform_app))\n"
                                        "(allow speech_pair init (vsock_socket (read)))\n",
+                    "extra-service": "(allow kernarium_speech app_api_service (service_manager (find)))\n",
                 }.get(speech_policy_variant, "")
+                for service in ("activity_service", "package_service", "texttospeech_service",
+                                "audio_service", "audioserver_service"):
+                    if speech_policy_variant != f"no-{service}":
+                        speech_policy += f"(allow kernarium_speech {service} (service_manager (find)))\n"
                 # Platform, vendor and system_ext policy as the builder emits them: the
                 # platform's core domains, a vendor-owned property that only
                 # vendor_init sets, and the system-owned property adbd reports its host in.
@@ -3810,7 +3852,11 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     if payload is not None:
                         archive.writestr(entry, payload)
                 if icons["apkcerts"] is not None:
-                    archive.writestr("META/apkcerts.txt", icons["apkcerts"])
+                    key = "testkey" if speech_policy_variant == "wrong-certificate" else "platform"
+                    archive.writestr("META/apkcerts.txt", icons["apkcerts"] +
+                                     f'name="KernariumSpeech.apk" certificate="{key}.x509.pem" '
+                                     'partition="system_ext"\n')
+                archive.writestr(SPEECH_APK_ENTRY, speech_apk_fixture(_ORIENTATION_PROBE, speech_policy_variant))
                 # The overlay that releases the home app's pin: built for SDK 28, with the
                 # resource it sets in its table.
                 pinner_overlay = io.BytesIO()
@@ -8084,6 +8130,19 @@ def verify_target_files_fixtures(verifier: Path) -> None:
              "required entries are missing: .*SYSTEM_EXT/priv-app/KernariumSpeech/KernariumSpeech.apk"),
             ("speech-wildcard", {"speech_policy_variant": "wildcard"}, "select kernarium_speech .*exactly"),
             ("speech-extra-package", {"speech_policy_variant": "extra-package"}, "select kernarium_speech .*exactly"),
+            ("speech-odm-extra-package", {"speech_policy_variant": "odm-extra-package"}, "select kernarium_speech .*exactly"),
+            *((f"speech-no-{service}", {"speech_policy_variant": f"no-{service}"},
+               f"does not allow kernarium_speech {service} service_manager find")
+              for service in ("activity_service", "package_service", "texttospeech_service",
+                              "audio_service", "audioserver_service")),
+            ("speech-extra-service", {"speech_policy_variant": "extra-service"}, "unreviewed service_manager find"),
+            ("speech-asks-permission", {"speech_policy_variant": "permission"}, "unexpected uses-permission element"),
+            ("speech-other-uid", {"speech_policy_variant": "shared-user"}, "with its own UID"),
+            ("speech-wrong-priority", {"speech_policy_variant": "wrong-priority"}, "expected the speech-engine intent filter"),
+            ("speech-enables-backup", {"speech_policy_variant": "allow-backup"}, "with backups disabled"),
+            ("speech-unexported", {"speech_policy_variant": "unexported"}, "expected the exported Direct Boot speech service"),
+            ("speech-wrong-query", {"speech_policy_variant": "wrong-query"}, "expected the eSpeak NG package and TTS visibility queries"),
+            ("speech-wrong-certificate", {"speech_policy_variant": "wrong-certificate"}, "expected the system_ext platform certificate"),
             ("speech-not-appdomain", {"speech_policy_variant": "no-appdomain"}, "kernarium_speech is not in appdomain"),
             ("speech-not-coredomain", {"speech_policy_variant": "no-coredomain"}, "kernarium_speech is not in coredomain"),
             ("speech-vsock-exception", {"speech_policy_variant": "vsock-exception"},

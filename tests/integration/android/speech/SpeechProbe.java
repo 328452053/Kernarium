@@ -19,8 +19,10 @@ import android.system.Os;
 import java.io.FileDescriptor;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -37,10 +39,19 @@ public final class SpeechProbe extends Instrumentation {
     private static final String QUEUED =
             "This brief synthetic sentence waits behind an unrelated caller until the engine finishes its work.";
     private static final String LONG = "A blue train crosses the river before dawn. ".repeat(94);
+    private static final String FIRST_CHUNK = "Across the broad valley the morning train follows the river "
+            + "and carries its passengers toward a quiet village where they can walk through the open market "
+            + "and buy a basket of fresh apples before following the narrow path through the woods to the "
+            + "station beside the old stone bridge. ";
+    private static final String LAST_CHUNK = "The last small bell rings in the valley.";
     private static final String COMMAND = "org.example.andarium.speechprobe.COMMAND";
     private static final int FOUR_MIB = 4 * 1024 * 1024;
     private final ArrayBlockingQueue<Intent> commands = new ArrayBlockingQueue<>(1);
     private Client holder;
+    private Client lossClient;
+    private Result lost;
+    private Client blocker;
+    private long firstChunkMillis;
 
     @Override
     public void onCreate(Bundle args) {
@@ -61,8 +72,8 @@ public final class SpeechProbe extends Instrumentation {
             Bundle ready = new Bundle();
             ready.putString("verdict", "READY");
             sendStatus(0, ready);
-            long deadline = SystemClock.elapsedRealtime() + TimeUnit.MINUTES.toMillis(35);
-            while (SystemClock.elapsedRealtime() < deadline) {
+            long deadline = SystemClock.uptimeMillis() + TimeUnit.MINUTES.toMillis(35);
+            while (SystemClock.uptimeMillis() < deadline) {
                 Intent command = commands.poll(7, TimeUnit.MINUTES);
                 if (command == null || "close".equals(command.getStringExtra("mode"))) {
                     break;
@@ -83,6 +94,12 @@ public final class SpeechProbe extends Instrumentation {
         } finally {
             if (holder != null) {
                 holder.close();
+            }
+            if (lossClient != null) {
+                lossClient.close();
+            }
+            if (blocker != null) {
+                blocker.close();
             }
             context.unregisterReceiver(receiver);
             finish(Activity.RESULT_OK, new Bundle());
@@ -109,9 +126,20 @@ public final class SpeechProbe extends Instrumentation {
             case "latency": latency(output); break;
             case "memfd": files(output); break;
             case "slow": slow(output); break;
+            case "markup": markup(output); break;
+            case "markup-limit": markupLimit(); break;
             case "cold": sample(output); break;
-            case "busy": busy(output, false); break;
-            case "losing": busy(output, true); break;
+            case "busy": busy(output); break;
+            case "losing": losing(output); break;
+            case "pipeline-start": pipelineStart(output); break;
+            case "pipeline-end": pipelineEnd(output); break;
+            case "check-lost":
+                require(lost != null && lossClient != null, "no lost utterance to recheck");
+                lost.assertServiceError();
+                lossClient.close();
+                lost = null;
+                lossClient = null;
+                break;
             case "unusable": unusable(output); break;
             case "flush": flush(); break;
             case "voices": voices(output); break;
@@ -148,6 +176,7 @@ public final class SpeechProbe extends Instrumentation {
     private void latency(Bundle output) throws Exception {
         long[] directMs = new long[7];
         long[] delegatedMs = new long[7];
+        var measured = new ArrayList<Result>();
         try (Client direct = new Client(getTargetContext(), ESPEAK);
              Client delegated = new Client(getTargetContext(), ENGINE)) {
             direct.configure(1f, Locale.US);
@@ -164,8 +193,13 @@ public final class SpeechProbe extends Instrumentation {
                     first.success();
                 }
                 require(first.bytes == wrapped.bytes && first.bytes > 0, "PCM byte count differs");
-                directMs[i] = first.startedAt - first.submittedAt;
-                delegatedMs[i] = wrapped.startedAt - wrapped.submittedAt;
+                directMs[i] = first.timestampedStart() - first.submittedAt;
+                delegatedMs[i] = wrapped.timestampedStart() - wrapped.submittedAt;
+                measured.add(first);
+                measured.add(wrapped);
+            }
+            for (Result result : measured) {
+                result.success();
             }
         }
         Arrays.sort(directMs);
@@ -181,8 +215,8 @@ public final class SpeechProbe extends Instrumentation {
              Client delegated = new Client(getTargetContext(), ENGINE)) {
             direct.configure(1f, Locale.US);
             delegated.configure(1f, Locale.US);
-            long directBytes = direct.file(SAMPLE, 15);
-            long delegatedBytes = delegated.file(SAMPLE, 15);
+            long directBytes = direct.file(SAMPLE, 15).bytes();
+            long delegatedBytes = delegated.file(SAMPLE, 15).bytes();
             require(directBytes == delegatedBytes && delegatedBytes > 0, "memfd paths returned different counts");
             output.putLong("bytes", delegatedBytes);
         }
@@ -191,50 +225,109 @@ public final class SpeechProbe extends Instrumentation {
     private void slow(Bundle output) throws Exception {
         try (Client delegated = new Client(getTargetContext(), ENGINE)) {
             delegated.configure(0.1f, Locale.US);
-            output.putLong("bytes", delegated.file(LONG.substring(0, 4000), 300));
+            output.putLong("bytes", delegated.file(LONG.substring(0, 4000), 300).bytes());
+        }
+    }
+
+    private void markup(Bundle output) throws Exception {
+        String sentence = ("Steady daylight crosses the quiet countryside before morning ".repeat(4)
+                + "and slowly rises above the mountain beside a river. ");
+        String text = "<speak><prosody rate=\"x-slow\">" + sentence.repeat(2) + "</prosody></speak>";
+        try (Client direct = new Client(getTargetContext(), ESPEAK);
+             Client delegated = new Client(getTargetContext(), ENGINE)) {
+            direct.configure(1f, Locale.US);
+            delegated.configure(1f, Locale.US);
+            Pcm expected = direct.file(text, 25);
+            Pcm actual = delegated.file(text, 25);
+            require(expected.bytes() == actual.bytes() && MessageDigest.isEqual(expected.digest(), actual.digest()),
+                    "markup returned different PCM");
+            output.putLong("bytes", actual.bytes());
+        }
+    }
+
+    private void markupLimit() throws Exception {
+        try (Client delegated = new Client(getTargetContext(), ENGINE)) {
+            delegated.configure(1f, Locale.US);
+            delegated.fileError("<speak>" + LONG.substring(0, 3000) + "</speak>", 25);
         }
     }
 
     private void sample(Bundle output) throws Exception {
-        try (Client delegated = new Client(getTargetContext(), null);
-             Client direct = new Client(getTargetContext(), ESPEAK)) {
+        try (Client delegated = new Client(getTargetContext(), ENGINE)) {
             require(ENGINE.equals(delegated.tts.getDefaultEngine()), "speech engine is not selected");
             delegated.configure(1f, Locale.US);
-            direct.configure(1f, Locale.US);
-            long bytes = delegated.file(SAMPLE, 15);
-            require(bytes == direct.file(SAMPLE, 15), "recovered path differs from direct");
+            long bytes = delegated.file(SAMPLE, 15).bytes();
+            try (Client direct = new Client(getTargetContext(), ESPEAK)) {
+                direct.configure(1f, Locale.US);
+                require(bytes == direct.file(SAMPLE, 15).bytes(), "recovered path differs from direct");
+            }
             output.putLong("bytes", bytes);
         }
     }
 
-    private void busy(Bundle output, boolean lose) throws Exception {
+    private void busy(Bundle output) throws Exception {
         try (Client busy = new Client(getTargetContext(), ESPEAK);
-             Client delegated = new Client(getTargetContext(), null)) {
+             Client delegated = new Client(getTargetContext(), ENGINE)) {
             require(ENGINE.equals(delegated.tts.getDefaultEngine()), "speech engine is not selected");
             busy.configure(0.1f, Locale.FRANCE);
             delegated.configure(1f, Locale.US);
-            if (!lose) {
-                // Several seconds of back-pressured playback without exhausting the next chunk's deadline.
-                Result blocker = busy.speak(LONG.substring(0, 40), TextToSpeech.QUEUE_ADD);
-                blocker.awaitStart();
-                Result pending = delegated.speak(SAMPLE, TextToSpeech.QUEUE_ADD);
-                blocker.success();
-                pending.success();
-                output.putLong("bytes", pending.bytes);
-            } else {
-                // Continuous playback keeps the single eSpeak synthesis thread occupied.
-                Result blocker = busy.speak(LONG.substring(0, 500), TextToSpeech.QUEUE_ADD);
-                blocker.awaitStart();
-                Result pending = delegated.speak(QUEUED, TextToSpeech.QUEUE_ADD);
-                pending.expectServiceError(30);
-                output.putLong("error_at_ms", pending.terminalAt);
-                output.putLong("submitted_ms", pending.submittedAt);
-            }
+            // Several seconds of back-pressured playback without exhausting the next chunk's deadline.
+            Result blocker = busy.speak(LONG.substring(0, 40), TextToSpeech.QUEUE_ADD);
+            blocker.awaitStart();
+            Result pending = delegated.speak(SAMPLE, TextToSpeech.QUEUE_ADD);
+            blocker.success();
+            pending.success();
+            output.putLong("bytes", pending.bytes);
+        }
+    }
+
+    private void losing(Bundle output) throws Exception {
+        require(lossClient == null, "a lost utterance is still being observed");
+        try (Client busy = new Client(getTargetContext(), ESPEAK)) {
+            lossClient = new Client(getTargetContext(), ENGINE);
+            busy.configure(0.1f, Locale.FRANCE);
+            lossClient.configure(1f, Locale.US);
+            // Continuous playback keeps the single eSpeak synthesis thread occupied.
+            Result blocker = busy.speak(LONG.substring(0, 500), TextToSpeech.QUEUE_ADD);
+            blocker.awaitStart();
+            lost = lossClient.speak(QUEUED, TextToSpeech.QUEUE_ADD);
+            lost.await(30);
+            lost.assertServiceError();
+            output.putLong("error_at_ms", lost.terminalAt);
+            output.putLong("submitted_ms", lost.submittedAt);
+            output.putInt("utf16_units", QUEUED.length());
+        }
+    }
+
+    private void pipelineStart(Bundle output) throws Exception {
+        require(lossClient == null && blocker == null, "a lost utterance is still being observed");
+        blocker = new Client(getTargetContext(), ESPEAK);
+        lossClient = new Client(getTargetContext(), ENGINE);
+        blocker.configure(1f, Locale.US);
+        lossClient.configure(1f, Locale.US);
+        firstChunkMillis = blocker.file(FIRST_CHUNK, 15).millis();
+        Result shortBlocker = blocker.speak(SAMPLE, TextToSpeech.QUEUE_ADD);
+        shortBlocker.awaitStart();
+        lost = lossClient.speak(FIRST_CHUNK + LAST_CHUNK, TextToSpeech.QUEUE_ADD);
+        output.putInt("utf16_units", LAST_CHUNK.length());
+        output.putLong("first_chunk_ms", firstChunkMillis);
+    }
+
+    private void pipelineEnd(Bundle output) throws Exception {
+        require(lost != null && blocker != null, "no pipelined request pending");
+        try (Client busy = blocker) {
+            blocker = null;
+            busy.configure(0.1f, Locale.US);
+            busy.speak(LONG.substring(0, 500), TextToSpeech.QUEUE_ADD);
+            lost.await(30);
+            lost.assertServiceError();
+            output.putLong("started_ms", lost.timestampedStart());
+            output.putLong("error_at_ms", lost.terminalAt);
         }
     }
 
     private void unusable(Bundle output) throws Exception {
-        try (Client client = new Client(getTargetContext(), null)) {
+        try (Client client = new Client(getTargetContext(), ENGINE)) {
             require(ENGINE.equals(client.tts.getDefaultEngine()), "unexpected fallback on init");
             for (int iteration = 0; iteration < 3; iteration++) {
                 Result result = client.speak(SAMPLE, TextToSpeech.QUEUE_ADD);
@@ -270,7 +363,21 @@ public final class SpeechProbe extends Instrumentation {
             require(!want.isEmpty() && want.equals(got),
                     "locale mismatch: direct-only " + difference(want, got) + ", delegated-only "
                             + difference(got, want));
+            Set<Locale> requests = new LinkedHashSet<>();
+            for (Voice voice : direct.tts.getVoices()) {
+                requests.add(Locale.forLanguageTag(voice.getLocale().getLanguage()));
+            }
+            for (String tag : new String[] {"en-AU", "en-CA", "en-IN", "fr-CA", "pt-AO"}) {
+                requests.add(Locale.forLanguageTag(tag));
+            }
+            for (Locale locale : requests) {
+                direct.configure(1f, locale);
+                delegated.configure(1f, locale);
+                require(direct.tts.getVoice().getLocale().equals(delegated.tts.getVoice().getLocale()),
+                        "different default voice locale for " + locale.toLanguageTag());
+            }
             output.putInt("voices", got.size());
+            output.putInt("selections", requests.size());
         }
     }
 
@@ -286,7 +393,8 @@ public final class SpeechProbe extends Instrumentation {
         require(voices != null, "engine provided no voice list");
         for (Voice voice : voices) {
             String tag = voice.getLocale().toLanguageTag();
-            require(!wrapper || voice.getName().equals(tag + "-x-espeak"), "invalid voice name");
+            require(wrapper ? voice.getName().equals(tag + "-x-espeak") : !voice.getName().endsWith("-x-espeak"),
+                    "voice list belongs to the wrong engine");
             locales.add(tag);
         }
         return locales;
@@ -296,7 +404,7 @@ public final class SpeechProbe extends Instrumentation {
         private final CountDownLatch started = new CountDownLatch(1);
         private final CountDownLatch terminal = new CountDownLatch(1);
         private final MessageDigest pcm = sha256();
-        private final long submittedAt = SystemClock.elapsedRealtime();
+        private final long submittedAt = SystemClock.uptimeMillis();
         private long startedAt;
         private long terminalAt;
         private long bytes;
@@ -304,18 +412,23 @@ public final class SpeechProbe extends Instrumentation {
         private int channels;
         private int encoding;
         private int begins;
+        private int starts;
         private int errors;
         private int dones;
         private int stops;
         private int errorCode;
-        private int lateAudio;
+        private int lateEvents;
 
         synchronized void start() {
-            startedAt = SystemClock.elapsedRealtime();
+            countLateEvent();
+            if (++starts == 1) {
+                startedAt = SystemClock.uptimeMillis();
+            }
             started.countDown();
         }
 
         synchronized void begin(int rate, int format, int channelCount) {
+            countLateEvent();
             ++begins;
             sampleRate = rate;
             channels = channelCount;
@@ -323,11 +436,15 @@ public final class SpeechProbe extends Instrumentation {
         }
 
         synchronized void audio(byte[] data) {
-            if (terminal.getCount() == 0) {
-                ++lateAudio;
-            }
+            countLateEvent();
             bytes += data.length;
             pcm.update(data);
+        }
+
+        private void countLateEvent() {
+            if (terminal.getCount() == 0) {
+                ++lateEvents;
+            }
         }
 
         synchronized void done() {
@@ -347,7 +464,7 @@ public final class SpeechProbe extends Instrumentation {
         }
 
         void ended() {
-            terminalAt = SystemClock.elapsedRealtime();
+            terminalAt = SystemClock.uptimeMillis();
             terminal.countDown();
         }
 
@@ -361,21 +478,32 @@ public final class SpeechProbe extends Instrumentation {
 
         void success() throws InterruptedException {
             await(20);
-            require(dones == 1 && errors == 0 && stops == 0 && begins == 1 && bytes > 0 && lateAudio == 0,
-                    "utterance was not synthesized exactly once");
+            synchronized (this) {
+                timestampedStart();
+                require(dones == 1 && errors == 0 && stops == 0 && begins == 1 && bytes > 0 && lateEvents == 0,
+                        "utterance was not synthesized exactly once");
+            }
+        }
+
+        synchronized long timestampedStart() {
+            require(starts == 1 && startedAt >= submittedAt && startedAt <= terminalAt,
+                    "utterance lacked exactly one timestamped start");
+            return startedAt;
         }
 
         void expectServiceError(int seconds) throws InterruptedException {
             await(seconds);
             SystemClock.sleep(150); // Give any duplicate terminal or stale PCM callback time to arrive.
-            synchronized (this) {
-                require(errors == 1 && dones == 0 && stops == 0 && lateAudio == 0
-                        && errorCode == TextToSpeech.ERROR_SERVICE, "wrong service error sequence");
-            }
+            assertServiceError();
         }
 
-        synchronized void compareFile(FileDescriptor fd) throws Exception {
-            require(dones == 1 && errors == 0 && stops == 0 && begins == 1 && bytes > 0 && lateAudio == 0,
+        synchronized void assertServiceError() {
+            require(errors == 1 && dones == 0 && stops == 0 && lateEvents == 0
+                    && errorCode == TextToSpeech.ERROR_SERVICE, "wrong service error sequence");
+        }
+
+        synchronized Pcm compareFile(FileDescriptor fd) throws Exception {
+            require(dones == 1 && errors == 0 && stops == 0 && begins == 1 && bytes > 0 && lateEvents == 0,
                     "file client did not receive complete audio callbacks");
             require(sampleRate > 0 && encoding == AudioFormat.ENCODING_PCM_16BIT && channels == 1,
                     "unexpected PCM format");
@@ -394,9 +522,13 @@ public final class SpeechProbe extends Instrumentation {
                 file.update(block, 0, count);
                 offset += count;
             }
-            require(MessageDigest.isEqual(pcm.digest(), file.digest()), "WAV PCM differs from callback PCM");
+            byte[] digest = file.digest();
+            require(MessageDigest.isEqual(pcm.digest(), digest), "WAV PCM differs from callback PCM");
+            return new Pcm(bytes, bytes * 1000 / (sampleRate * 2L * channels), digest);
         }
     }
+
+    private record Pcm(long bytes, long millis, byte[] digest) {}
 
     private static final class Client implements AutoCloseable {
         private final TextToSpeech tts;
@@ -413,6 +545,11 @@ public final class SpeechProbe extends Instrumentation {
             try {
                 require(initialized.await(10, TimeUnit.SECONDS) && status.get() == TextToSpeech.SUCCESS,
                         "engine did not initialize");
+                if (engine != null) {
+                    Voice voice = tts.getVoice();
+                    require(voice != null && voice.getName().endsWith("-x-espeak") == ENGINE.equals(engine),
+                            "named client did not bind to the requested engine");
+                }
                 tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
                     @Override public void onStart(String id) { result(id).start(); }
                     @Override public void onDone(String id) { result(id).done(); }
@@ -456,7 +593,15 @@ public final class SpeechProbe extends Instrumentation {
             return result(id);
         }
 
-        long file(String text, int seconds) throws Exception {
+        Pcm file(String text, int seconds) throws Exception {
+            return file(text, seconds, false);
+        }
+
+        void fileError(String text, int seconds) throws Exception {
+            file(text, seconds, true);
+        }
+
+        private Pcm file(String text, int seconds, boolean expectError) throws Exception {
             String id = addResult();
             FileDescriptor memfd = Os.memfd_create("speech-probe", 1); // MFD_CLOEXEC
             try {
@@ -465,10 +610,13 @@ public final class SpeechProbe extends Instrumentation {
                             "file synthesis enqueue failed");
                 }
                 Result result = result(id);
+                if (expectError) {
+                    result.expectServiceError(seconds);
+                    return null;
+                }
                 result.await(seconds);
                 require(result.bytes < FOUR_MIB || text.length() == 4000, "short file exceeded 4 MiB");
-                result.compareFile(memfd);
-                return result.bytes;
+                return result.compareFile(memfd);
             } finally {
                 Os.close(memfd);
             }

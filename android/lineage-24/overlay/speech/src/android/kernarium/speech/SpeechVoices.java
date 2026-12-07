@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package android.kernarium.speech;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.MissingResourceException;
@@ -22,8 +23,20 @@ final class SpeechVoices {
             ug uk ur uz vi vi-vn-x-central vi-vn-x-south xex yue
             """;
 
-    static final List<Locale> LOCALES = List.of(LANGUAGES.strip().split("\\s+")).stream()
-            .map(SpeechVoices::espeakLocale).filter(SpeechVoices::hasIsoCodes).distinct().toList();
+    // eSpeak's native list sorts by primary language name. Its Android service inserts the
+    // supported names into a HashMap and uses that iteration order for partial matches.
+    static final List<Locale> LOCALES;
+
+    static {
+        var voices = new HashMap<String, Locale>();
+        for (String language : LANGUAGES.strip().split("\\s+")) {
+            Locale locale = espeakLocale(language);
+            if (hasIsoCodes(locale)) {
+                voices.put(language, locale);
+            }
+        }
+        LOCALES = voices.values().stream().distinct().toList();
+    }
 
     @SuppressWarnings("deprecation") // Android TTS uses the legacy language/country/variant triple.
     private static Locale espeakLocale(String language) {
@@ -31,7 +44,6 @@ final class SpeechVoices {
             case "cmn" -> Locale.CHINESE;
             case "en-029" -> new Locale("en", "JM");
             case "es-419" -> new Locale("es", "MX");
-            case "hy-arevmda" -> new Locale("hy", "AM", "arevmda");
             case "yue" -> Locale.forLanguageTag("zh-HK");
             default -> {
                 String[] parts = language.split("-");
@@ -72,32 +84,52 @@ final class SpeechVoices {
     }
 
     static Locale match(String language, String country, String variant) {
-        Locale best = null;
-        int score = -1;
-        for (Locale locale : LOCALES) {
-            int match = match(locale, language, country, variant);
-            if (match > score || (match > 0 && match == score && locale.equals(DEFAULT))) {
-                best = locale;
-                score = match;
+        Match match = find(language, country, variant);
+        if (match.availability() == 0) {
+            String fallback = "";
+            if (language.equalsIgnoreCase("fr") || language.equalsIgnoreCase("fra")) {
+                fallback = "FRA";
+            } else if (language.equalsIgnoreCase("pt") || language.equalsIgnoreCase("por")) {
+                fallback = "PRT";
             }
+            return find(language, fallback, "").locale();
         }
-        return best;
+        if (match.availability() == 1) {
+            boolean vietnamese = (language.equalsIgnoreCase("vi") || language.equalsIgnoreCase("vie"))
+                    && ("VN".equalsIgnoreCase(country) || "VNM".equalsIgnoreCase(country));
+            return find(language, country, vietnamese ? "hue" : "").locale();
+        }
+        return match.locale();
     }
 
     static int availability(String language, String country, String variant) {
-        Locale locale = match(language, country, variant);
-        return locale == null ? -2 : match(locale, language, country, variant);
+        return find(language, country, variant).availability();
     }
 
-    private static int match(Locale locale, String language, String country, String variant) {
-        if (!locale.getISO3Language().equals(language) && !locale.getLanguage().equals(language)) {
-            return -2; // LANG_NOT_SUPPORTED
+    private record Match(Locale locale, int availability) {}
+
+    private static Match find(String language, String country, String variant) {
+        Locale sameLanguage = null;
+        Locale sameCountry = null;
+        String requestedCountry = country == null ? "" : country;
+        String requestedVariant = variant == null ? "" : variant;
+        for (Locale locale : LOCALES) {
+            if (!locale.getISO3Language().equalsIgnoreCase(language)
+                    && !locale.getLanguage().equalsIgnoreCase(language)) {
+                continue;
+            }
+            sameLanguage = locale;
+            if (locale.getISO3Country().equalsIgnoreCase(requestedCountry)
+                    || locale.getCountry().equalsIgnoreCase(requestedCountry)) {
+                if (locale.getVariant().equalsIgnoreCase(requestedVariant)) {
+                    return new Match(locale, 2); // LANG_COUNTRY_VAR_AVAILABLE
+                }
+                sameCountry = locale;
+            }
         }
-        if (country == null || country.isEmpty()
-                || (!locale.getISO3Country().equals(country) && !locale.getCountry().equals(country))) {
-            return 0; // LANG_AVAILABLE
+        if (sameLanguage == null) {
+            return new Match(null, -2); // LANG_NOT_SUPPORTED
         }
-        return variant != null && !variant.isEmpty() && locale.getVariant().equalsIgnoreCase(variant)
-                ? 2 : 1; // LANG_COUNTRY_VAR_AVAILABLE or LANG_COUNTRY_AVAILABLE
+        return sameCountry == null ? new Match(sameLanguage, 0) : new Match(sameCountry, 1);
     }
 }

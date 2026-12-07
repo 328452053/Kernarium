@@ -5,8 +5,8 @@
 from __future__ import annotations
 
 import argparse
-from collections import Counter
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 import os
 import re
@@ -32,8 +32,8 @@ TALKBACK_SERVICE = f"{TALKBACK}/com.google.android.marvin.talkback.TalkBackServi
 PROBE = "org.example.andarium.speechprobe"
 COUNTERS = frozenset({
     "requests", "nested", "completed", "failed", "cancelled", "chunks", "pending", "maxChunkBytes",
-    "lastDeadlineMillis", "lastSubmissionMillis", "rebuilds", "engineIdentity", "innerError",
-    "packageChange", "deadline", "clientReport", "byteLimit",
+    "lastDeadlineMillis", "lastSubmissionMillis", "rebuilds", "engineIdentity", "ready", "innerError",
+    "packageChange", "deadline", "clientReport", "byteLimit", "lastDeadlineAtMillis", "nowMillis", "pausedMillis",
 })
 T = TypeVar("T")
 
@@ -143,6 +143,52 @@ class Probe:
                 self.process.wait(timeout=5)
 
 
+class GuestLog:
+    def __init__(self, guest: Guest, path: Path):
+        self.guest = guest
+        self.path = path
+        self.sequence = 0
+
+    @contextmanager
+    def capture(self):
+        with self.path.open("wb") as stream:
+            self.process = subprocess.Popen([self.guest.adb, "-s", self.guest.serial,
+                "logcat", "-b", "all", "-v", "threadtime"], stdin=subprocess.DEVNULL, stdout=stream, stderr=stream)
+        try:
+            yield self
+        finally:
+            if self.process.poll() is None:
+                self.process.terminate()
+                try:
+                    self.process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    self.process.kill()
+                    self.process.wait(timeout=5)
+
+    def mark(self, name: str) -> int:
+        self.sequence += 1
+        message = f"{name}-{self.sequence}"
+        offset = self.path.stat().st_size
+        shell(self.guest, f"log -t TtsProof {message}")
+
+        def position() -> int | None:
+            require(self.process.poll() is None, "continuous guest log collection ended")
+            with self.path.open("rb") as stream:
+                stream.seek(offset)
+                for line in iter(stream.readline, b""):
+                    if re.search(rb"\bTtsProof\s*:\s*" + message.encode() + rb"\n$", line):
+                        return stream.tell()
+            return None
+
+        return until(f"guest log marker {name}", 8, position)
+
+    def since(self, start: int, end: int | None = None) -> str:
+        require(self.process.poll() is None, "continuous guest log collection ended")
+        with self.path.open("rb") as stream:
+            stream.seek(start)
+            return stream.read(-1 if end is None else end - start).decode(errors="replace")
+
+
 def center(bounds: str) -> tuple[int, int]:
     match = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", bounds)
     require(match is not None, "speech settings returned malformed bounds")
@@ -202,6 +248,15 @@ def restore_espeak(guest: Guest) -> None:
     require("enabled" in shell(guest, f"pm enable {ESPEAK}"), "could not enable eSpeak NG")
 
 
+def wait_for_rebuild(guest: Guest, rebuilds: int) -> None:
+    def rebuilt() -> bool | None:
+        current = stats(guest)
+        return True if (current and current["rebuilds"] > rebuilds and current["ready"] == 1
+                        and current["engineIdentity"] == 1) else None
+
+    until("ready eSpeak NG client after package broadcast", 10, rebuilt)
+
+
 def guest_millis(uptime: str) -> int:
     value, *_ = uptime.split()
     seconds, dot, fraction = value.partition(".")
@@ -209,8 +264,48 @@ def guest_millis(uptime: str) -> int:
     return int(seconds) * 1000 + int((fraction + "000")[:3])
 
 
+class ClockDiscontinuity(Failure):
+    pass
+
+
+@dataclass(frozen=True)
+class ClockMap:
+    low: int
+    high: int
+    paused: int
+
+    def verify(self, later: ClockMap) -> None:
+        if self.paused != later.paused or max(self.low, later.low) > min(self.high, later.high):
+            raise ClockDiscontinuity("guest clock changed across the speech row")
+
+
+def clock_map(guest: Guest) -> ClockMap:
+    report = shell(guest, f'echo "before_time=$(cat /proc/uptime)"; '
+                   f'dumpsys -t 2 activity service {SERVICE}; echo "after_time=$(cat /proc/uptime)"', timeout=6)
+    bracket = dict(line.split("=", 1) for line in report.splitlines()
+                   if line.startswith(("before_time=", "after_time=")))
+    counters = read_counters(report)
+    require(len(bracket) == 2 and bool(counters), "could not bracket the engine clock")
+    clock = counters["nowMillis"]
+    # /proc/uptime reports only centiseconds. Include its full quantization interval.
+    return ClockMap(clock - guest_millis(bracket["after_time"]) - 9,
+                    clock - guest_millis(bracket["before_time"]), counters["pausedMillis"])
+
+
+def timed_row(guest: Guest, name: str, operation: Callable[[ClockMap], T]) -> T:
+    try:
+        return operation(clock_map(guest))
+    except ClockDiscontinuity as problem:
+        print(f"RETRY {name} {problem}", flush=True)
+        return operation(clock_map(guest))
+
+
+def expected_loss_duration(units: int) -> int:
+    return max(2000, (3000 * units + 13) // 14)  # The loss fixtures are plain 1x chunks.
+
+
 def loss_path(before: dict[str, int], after: dict[str, int], submitted: dict[str, int],
-              error_at: int, command_at: int, disable: bool) -> str:
+              error_at: int, command_start: int, command_end: int, units: int, disable: bool) -> str:
     assert_identity(after)
     keys = ("innerError", "packageChange", "deadline", "clientReport")
     changes = {name: after[name] - before[name] for name in keys}
@@ -218,20 +313,45 @@ def loss_path(before: dict[str, int], after: dict[str, int], submitted: dict[str
     require(len(endings) == 1 and changes[endings[0]] == 1,
             f"expected one ending path, observed {changes}")
     path = endings[0]
-    expected = submitted["lastSubmissionMillis"] + submitted["lastDeadlineMillis"]
-    require(submitted["lastSubmissionMillis"] <= error_at, "error predates chunk submission")
+    duration = expected_loss_duration(units)
+    expected = submitted["lastSubmissionMillis"] + duration
+    require(submitted["lastDeadlineMillis"] == duration and after["lastDeadlineAtMillis"] == expected,
+            "unexpected duration for the loss fixture")
+    require(submitted["lastSubmissionMillis"] <= command_start <= command_end,
+            "guest command did not follow chunk submission")
+    require(command_start <= error_at, "error predates the loss command")
     if disable:
-        require(path in ("innerError", "packageChange") and abs(error_at - command_at) <= 2000,
+        require(path in ("innerError", "packageChange") and error_at <= command_end + 2000,
                 "disable did not report an immediate service error")
     elif path == "clientReport":
-        require(error_at <= expected + 500, "client error callback missed the deadline")
+        require(error_at < expected, "late client error callback beat the deadline")
     else:
-        require(path == "deadline" and abs(error_at - expected) <= 500,
+        require(path == "deadline" and expected <= error_at <= expected + 500,
                 "process loss did not report a service error at the chunk deadline")
     return path
 
 
-def espeak_loss(guest: Guest, probe: Probe, disable: bool) -> str:
+def pid_values(pids: str) -> set[int]:
+    require(all(pid.isdecimal() for pid in pids.split()), "invalid guest process IDs")
+    return {int(pid) for pid in pids.split()}
+
+
+def loss_bracket(output: str) -> tuple[int, int]:
+    bracket = dict(line.split("=", 1) for line in output.splitlines()
+                   if line.startswith(("before_pid=", "after_pid=", "before_time=", "after_time=")))
+    require(len(bracket) == 4, "loss command did not produce a complete guest bracket")
+    prior, later = pid_values(bracket["before_pid"]), pid_values(bracket["after_pid"])
+    require(bool(prior) and not prior.intersection(later), "the loss command did not remove the original process")
+    return guest_millis(bracket["before_time"]), guest_millis(bracket["after_time"])
+
+
+def check_lost_window(guest: Guest, probe: Probe, deadline: int) -> None:
+    until("end of the lost ID's deadline window", 35, lambda: True if
+          stats(guest).get("nowMillis", 0) >= deadline + 500 else None)
+    probe.run("check-lost")
+
+
+def espeak_loss(guest: Guest, probe: Probe, disable: bool, mapping: ClockMap) -> str:
     before = stats(guest)
     assert_identity(before)
     token = probe.send("losing")
@@ -242,22 +362,65 @@ def espeak_loss(guest: Guest, probe: Probe, disable: bool) -> str:
 
     submitted = until("queued inner file synthesis", 10, pending)
     command = f"pm disable-user --user 0 {ESPEAK}" if disable else f"am force-stop --user 0 {ESPEAK}"
-    command_result = shell(guest, command)
-    command_at = guest_millis(shell(guest, "cat /proc/uptime"))
+    command_result = shell(guest,
+        f'echo "before_pid=$(pidof {ESPEAK})"; echo "before_time=$(cat /proc/uptime)"; '
+        f'{command} && {{ echo "after_time=$(cat /proc/uptime)"; echo "after_pid=$(pidof {ESPEAK})"; }}')
+    shell_start, shell_end = loss_bracket(command_result)
+    command_start, command_end = shell_start + mapping.low, shell_end + mapping.high
     if disable:
         require("disabled-user" in command_result, "guest shell refused to disable eSpeak NG")
     after = probe.result(token, 32)
     counters = stats(guest)
-    path = loss_path(before, counters, submitted, int(after["error_at_ms"]), command_at, disable)
     if disable:
         probe.run("unusable", 12)
         require("enabled" in shell(guest, f"pm enable {ESPEAK}"), "guest shell refused to enable eSpeak NG")
+        wait_for_rebuild(guest, counters["rebuilds"])
     probe.run("cold")
     recovered = stats(guest)
     assert_identity(recovered)
     require(recovered["rebuilds"] == counters["rebuilds"] + 1 and recovered["engineIdentity"] == 1,
             "eSpeak NG did not recover after exactly one rebuild")
+    deadline = counters["lastDeadlineAtMillis"]
+    check_lost_window(guest, probe, deadline)
+    mapping.verify(clock_map(guest))
+    path = loss_path(before, counters, submitted, int(after["error_at_ms"]), command_start, command_end,
+                     int(after["utf16_units"]), disable)
+    print(f"loss command bracket {command_start}..{command_end} ms error={after['error_at_ms']} ms "
+          f"deadline={deadline} ms", flush=True)
     return path
+
+
+def pipeline_outcome(before: dict[str, int], after: dict[str, int], units: int,
+                     start: int, error: int, first_audio: int) -> None:
+    duration = expected_loss_duration(units)
+    deadline = after["lastSubmissionMillis"] + duration
+    require(after["chunks"] == before["chunks"] + 2 and after["deadline"] == before["deadline"] + 1
+            and after["lastDeadlineMillis"] == duration and after["lastDeadlineAtMillis"] == deadline,
+            "the pipelined second chunk did not reach its independently computed deadline")
+    require(deadline <= error <= deadline + 1000, "pipelined error outside its deadline window")
+    require(error <= start + first_audio - 5000, "VOID 4c: the older audio did not have five seconds left")
+
+
+def pipeline_loss(guest: Guest, probe: Probe, mapping: ClockMap) -> None:
+    before = stats(guest)
+    setup = probe.run("pipeline-start", 30)
+
+    def first_pending() -> bool | None:
+        now = stats(guest)
+        return True if now and now["chunks"] == before["chunks"] + 1 and now["pending"] == 1 else None
+
+    until("first wrapper chunk pending behind the short direct utterance", 10, first_pending)
+    result = probe.run("pipeline-end", 35)
+    after = stats(guest)
+    assert_identity(after)
+    probe.run("cold")
+    recovered = stats(guest)
+    require(recovered["rebuilds"] == before["rebuilds"] + 1 and recovered["engineIdentity"] == 1,
+            "wrapper did not recover once after the pipeline deadline")
+    check_lost_window(guest, probe, after["lastDeadlineAtMillis"])
+    mapping.verify(clock_map(guest))
+    pipeline_outcome(before, after, int(setup["utf16_units"]), int(result["started_ms"]),
+                     int(result["error_at_ms"]), int(setup["first_chunk_ms"]))
 
 
 def talkback(guest: Guest, enabled: bool) -> None:
@@ -266,14 +429,21 @@ def talkback(guest: Guest, enabled: bool) -> None:
           f"settings put secure accessibility_enabled {int(enabled)}")
 
 
-def talkback_switches(guest: Guest) -> Counter[str]:
-    output = shell(guest, "logcat -d -s FailoverTextToSpeech:I")
-    return Counter(line for line in output.splitlines() if "Switched to TTS engine" in line)
+def talkback_spoke(output: str, uid: int, pids: set[int]) -> bool:
+    for match in re.finditer(r"\btts_speak_success\s*:\s*\[([^,]+),\s*(\d+),\s*(\d+),\s*(\d+),", output):
+        engine, caller, pid, units = match.groups()
+        if engine == ENGINE and int(caller) == uid and int(pid) in pids and int(units) > 0:
+            return True
+    return False
 
 
-def speech_from_talkback(guest: Guest, locked: bool,
-                         previous_switches: Counter[str]) -> Counter[str]:
-    before = stats(guest).get("completed", 0)
+def talkback_failed_over(output: str, pids: set[int]) -> bool:
+    switches = re.finditer(r"^\S+ \S+\s+(\d+)\s+\d+\s+\w FailoverTextToSpeech\s*:.*"
+                           r"Switched to TTS engine:\s*(\S+)", output, re.M)
+    return any(int(pid) in pids and engine != ENGINE for pid, engine in switches)
+
+
+def speech_from_talkback(guest: Guest, log: GuestLog, locked: bool, cycle_start: int) -> None:
 
     def bound() -> bool | None:
         output = shell(guest, "dumpsys -t 3 accessibility", timeout=5)
@@ -281,36 +451,40 @@ def speech_from_talkback(guest: Guest, locked: bool,
                            for line in output.splitlines()) else None
 
     until("bound TalkBack service", 18, bound)
+    packages = shell(guest, f"pm list packages --user 0 -U {TALKBACK}")
+    match = re.search(rf"^package:{re.escape(TALKBACK)} uid:(\d+)$", packages, re.M)
+    require(match is not None, "could not identify the TalkBack UID")
+    pids = pid_values(shell(guest, f"pidof {TALKBACK}"))
+    require(bool(pids), "could not identify the TalkBack process")
+    mark = log.mark("talkback")
     # TalkBack speaks a screen transition. In Direct Boot the wake is the lock screen.
     if locked:
         shell(guest, "input keyevent KEYCODE_SLEEP")
         shell(guest, "input keyevent KEYCODE_WAKEUP")
     else:
         shell(guest, "am start -W -a android.settings.SETTINGS")
-    until("TalkBack speech via iOS voices", 15, lambda: True if
-          stats(guest).get("completed", 0) > before else None)
-    switches = talkback_switches(guest)
-    require(all(ENGINE in line for line in switches - previous_switches),
+    until("TalkBack playback through the selected engine", 15, lambda: True if
+          talkback_spoke(log.since(mark), int(match[1]), pids) else None)
+    require(not talkback_failed_over(log.since(cycle_start, log.mark("talkback-spoke")), pids),
             "TalkBack switched away from the selected engine")
-    return switches
 
 
 def policy_denials(log: str, espeak_context: str) -> list[str]:
-    types = {"kernarium_speech", espeak_context.split(":")[2]}
     return [
-        line for line in log.splitlines() if "avc: denied" in line
-        and types.intersection(re.findall(r"[st]context=u:r:([A-Za-z0-9_]+):", line))
+        line for line in log.splitlines() if re.search(r"\bavc:\s+denied\b", line)
+        and re.search(r"\bpermissive=0\b", line)
+        and any(context.startswith(("u:r:kernarium_speech:", "u:object_r:kernarium_speech:"))
+                or context == espeak_context for context in re.findall(r"\b[st]context=(\S+)", line))
     ]
 
 
-def check_logs(guest: Guest, espeak_context: str) -> None:
+def check_logs(guest: Guest, log: str, espeak_context: str) -> None:
     guest_tools.check_color_crashes(guest, primary_failed=False)
-    log = shell(guest, "logcat -b all -d", timeout=30)
     denials = policy_denials(log, espeak_context)
     require(not denials, f"SELinux denied speech operation: {denials[0] if denials else ''}")
 
 
-def rows(guest: Guest, probe: Probe) -> None:
+def rows(guest: Guest, probe: Probe, log: GuestLog) -> str:
     require(shell(guest, "getenforce").strip() == "Enforcing", "the proof image must enforce SELinux")
     probe.run("fresh")
     select_engine(guest)
@@ -335,12 +509,24 @@ def rows(guest: Guest, probe: Probe) -> None:
             and slow["byteLimit"] == before["byteLimit"], "long, slow synthesis did not respect chunk bounds")
     print(f"PASS 3 memfd PCM equality ({pcm['bytes']} bytes) and bounded slow chunks", flush=True)
 
+    before = stats(guest)
+    markup = probe.run("markup", 60)
+    after = stats(guest)
+    require(after["chunks"] == before["chunks"] + 1, "markup was not submitted as one chunk")
+    probe.run("markup-limit", 32)
+    limited = stats(guest)
+    require(limited["chunks"] == after["chunks"] + 1 and limited["byteLimit"] == after["byteLimit"] + 1,
+            "long markup did not fail at the byte limit")
+    print(f"PASS 3b whole markup PCM equality ({markup['bytes']} bytes) and limit error", flush=True)
+
     try:
         require("Success" in shell(guest, f"pm uninstall --user 0 {ESPEAK}"),
                 "guest did not remove eSpeak NG for user 0")
         probe.run("unusable")
-        assert_identity(stats(guest))
+        disabled = stats(guest)
+        assert_identity(disabled)
         restore_espeak(guest)
+        wait_for_rebuild(guest, disabled["rebuilds"])
         probe.run("cold")
         require("disabled-user" in shell(guest, f"pm disable-user --user 0 {ESPEAK}"),
                 "guest shell refused to disable eSpeak NG")
@@ -360,28 +546,29 @@ def rows(guest: Guest, probe: Probe) -> None:
     print("PASS 4 no self-binding with eSpeak NG absent, disabled, cold and busy", flush=True)
 
     try:
-        path = espeak_loss(guest, probe, disable=True)
+        path = timed_row(guest, "4a", lambda mapping: espeak_loss(guest, probe, True, mapping))
         print(f"PASS 4a package disabled mid-chunk, ended via {path}", flush=True)
     finally:
         restore_espeak(guest)
-    path = espeak_loss(guest, probe, disable=False)
+    path = timed_row(guest, "4b", lambda mapping: espeak_loss(guest, probe, False, mapping))
     print(f"PASS 4b process loss, ended via {path}", flush=True)
+    timed_row(guest, "4c", lambda mapping: pipeline_loss(guest, probe, mapping))
+    print("PASS 4c pipelined deadline stopped older PCM and rebuilt once", flush=True)
 
     probe.run("flush", 55)
     print("PASS 6 caller-specific queue flush", flush=True)
-    check_logs(guest, espeak_context)
-    switches = talkback_switches(guest)
     for _ in range(20):
         shell(guest, "input keyevent KEYCODE_HOME")
+        cycle_start = log.mark("talkback-enable")
         talkback(guest, True)
-        switches = speech_from_talkback(guest, locked=False, previous_switches=switches)
+        speech_from_talkback(guest, log, locked=False, cycle_start=cycle_start)
         talkback(guest, False)
         shell(guest, f"am force-stop --user 0 {TALKBACK}")
     print("PASS 7 twenty TalkBack init and speak cycles", flush=True)
 
     voices = probe.run("voices")
-    print(f"PASS 8 eSpeak NG voice locales ({voices['voices']})", flush=True)
-    check_logs(guest, espeak_context)
+    print(f"PASS 8 eSpeak NG voice locales ({voices['voices']}) and selections ({voices['selections']})", flush=True)
+    return espeak_context
 
 
 @contextmanager
@@ -404,13 +591,14 @@ def boot(options: argparse.Namespace, adb: Path, private: Path, attempt: str, lo
     serial = f"127.0.0.1:{launch.adb_port}"
     try:
         boot_android.wait_for_adb(adb, serial, process, options.boot_timeout)
-        if not boot_android.wait_for_boot_completed(adb, serial, process, options.boot_timeout):
-            raise Failure("guest did not complete boot")
-        if not locked:
-            boot_android.provision_guest(adb, serial)
         guest = Guest(str(adb), serial, process, log, private / "unused-video.log",
                       guest_tools.Console(private / f"uml-kern{process.pid}", private))
-        yield guest
+        with GuestLog(guest, private / f"{attempt}-logcat.log").capture() as guest_log:
+            if not boot_android.wait_for_boot_completed(adb, serial, process, options.boot_timeout):
+                raise Failure("guest did not complete boot")
+            if not locked:
+                boot_android.provision_guest(adb, serial)
+            yield guest, guest_log
     finally:
         boot_android.disconnect_adb(adb, serial)
         boot_android.stop_guest(process)
@@ -435,7 +623,7 @@ def main() -> int:
         adb = boot_android.resolve_executable(options.adb, sdk_fallback=True)
         with tempfile.TemporaryDirectory(prefix="android-speech-", dir=options.work_dir) as directory:
             private = Path(directory)
-            with boot(options, adb, private, "first") as guest:
+            with boot(options, adb, private, "first") as (guest, log):
                 shell(guest, "input keyevent KEYCODE_WAKEUP")
                 shell(guest, "wm dismiss-keyguard")
                 require("Success" in adb_text(guest, "install", str(options.probe_apk), timeout=90),
@@ -443,7 +631,9 @@ def main() -> int:
                 probe = Probe(guest, private / "instrumentation.log")
                 try:
                     require(probe.await_reply(0, 18)["verdict"] == "READY", "probe did not become ready")
-                    rows(guest, probe)
+                    first = log.mark("first-rows-begin")
+                    espeak = rows(guest, probe, log)
+                    check_logs(guest, log.since(first, log.mark("first-rows-end")), espeak)
                 finally:
                     probe.close()
                     guest_tools.check_color_crashes(guest, primary_failed=sys.exc_info()[0] is not None)
@@ -451,16 +641,16 @@ def main() -> int:
                 # This credential exists only on the disposable test disk. The second boot never enters it.
                 require("set" in shell(guest, "locksettings set-pin 4368"), "could not arm Direct Boot test")
                 shell(guest, "sync")
-            with boot(options, adb, private, "locked", locked=True) as guest:
+            with boot(options, adb, private, "locked", locked=True) as (guest, log):
                 try:
                     require(shell(guest, "cmd user is-user-unlocked 0").strip() == "false",
                             "user was already unlocked at start of TalkBack Direct Boot row")
-                    speech_from_talkback(guest, locked=True, previous_switches=Counter())
+                    speech_from_talkback(guest, log, locked=True, cycle_start=0)
                     require(shell(guest, "cmd user is-user-unlocked 0").strip() == "false",
                             "user unlocked during the TalkBack Direct Boot row")
                     require(process_context(guest, ENGINE).split(":")[2] == "kernarium_speech", "wrong Direct Boot domain")
                     print("PASS 5 TalkBack spoke before first unlock", flush=True)
-                    check_logs(guest, process_context(guest, ESPEAK))
+                    check_logs(guest, log.since(0, log.mark("locked-row-end")), process_context(guest, ESPEAK))
                     print("PASS 9 no SELinux denials in either speech boot", flush=True)
                 finally:
                     guest_tools.check_color_crashes(guest, primary_failed=sys.exc_info()[0] is not None)

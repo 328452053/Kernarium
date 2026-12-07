@@ -223,8 +223,9 @@ and `tests/integration/android/run_android_edges.py`.
 `android.kernarium.speech` appears as **iOS voices** and is available during
 Direct Boot. Its priority of −1 ranks below eSpeak NG, and the image leaves
 engine selection to Android and the user. It delegates synthesis to eSpeak NG
-without framework fallback, splitting text at sentence and clause boundaries
-when possible and limiting each chunk to less than 4 MiB of PCM.
+without framework fallback. It splits plain text at sentence and clause
+boundaries and sends eSpeak markup whole. Each chunk is limited to less than
+4 MiB of PCM, and synthesis deadlines use guest uptime.
 The [speech proof test](../../tests/integration/android/speech/README.md)
 checks the engine on an enforcing Android image.
 

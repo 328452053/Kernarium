@@ -392,8 +392,8 @@ PRODUCT_PACKAGES_EXCLUDE += \
     metrics_helper \
     sleep
 
-# TalkBack, Android's screen reader, and eSpeak NG, its voice: the image's
-# only speech engine. Both are built from source, from the pinned trees that
+# TalkBack is Android's screen reader. eSpeak NG is the default speech engine
+# and backs the optional wrapper. Both are built from pinned sources that
 # prepare-sources.sh materializes at external/talkback and external/espeak-ng
 # (third_party/accessibility).
 PRODUCT_PACKAGES += \
@@ -579,15 +579,15 @@ PRODUCT_PACKAGES += kernarium_stream_relay
 # The product property marks an image that carries the helper, which the
 # release manifest records as display_edges.
 PRODUCT_PACKAGES += KernariumEdges
-
-# Optional Android speech engine that delegates to eSpeak NG.
-PRODUCT_PACKAGES += KernariumSpeech
 PRODUCT_SYSTEM_EXT_PROPERTIES += ro.kernarium.display_edges=1
 # The overlay manager of the framework (route p0007) also takes the shape the
 # host states at boot (androidboot.kernarium.edges), so that the system comes
 # up in its final area; the property marks an image that does, which the
 # release manifest records as the boot option "edges".
 PRODUCT_SYSTEM_EXT_PROPERTIES += ro.kernarium.display_edges_boot=1
+
+# Optional Android speech engine that delegates to eSpeak NG.
+PRODUCT_PACKAGES += KernariumSpeech
 
 # Once boot completes, a script saves the virtual Wi-Fi network (VirtWifi, open)
 # the first time, and saves it again on a boot before the station first joins it
