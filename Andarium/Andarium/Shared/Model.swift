@@ -931,8 +931,11 @@ final class AppModel {
     /// The update's Restore is under way (waiting for a snapshot operation, or running).
     private var restoringUpdate = false
     /// The sender of the last text message, kept until the virtual machine
-    /// is erased.
+    /// is erased. Each virtual machine keeps its own.
     @ObservationIgnored var smsSender = GuestSms.SenderMemory()
+    /// The virtual machines of this install and the choice for the next start;
+    /// nil where there is no switcher (a harness's launch, a preview).
+    var machines: VirtualMachineSwitcher?
     /// Says what a text message came to aloud, for VoiceOver, and tells whether
     /// the announcement was spoken to its end; a test collects the words and
     /// reports the end itself.

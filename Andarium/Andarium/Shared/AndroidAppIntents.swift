@@ -21,7 +21,11 @@ import Foundation
 /// An entity's identity is `package/class` of the app's launcher activity,
 /// which is the same on every launch and after a reinstall and needs no table
 /// to be read back: a Home Screen icon made before Android was erased finds its
-/// app again when the app is installed again.
+/// app again when the app is installed again. An app of a virtual machine the
+/// person made has that virtual machine's identifier in front
+/// (`AndroidAppIdentity`), so its icon never opens the app of the same name in
+/// another; every identity without one is the ordinary virtual machine's, as
+/// every earlier version made it.
 @available(iOS 27.0, *)
 nonisolated struct AndroidAppEntity: AppEntity, IndexedEntity {
     static let typeDisplayRepresentation: TypeDisplayRepresentation = "Android App"
@@ -36,22 +40,29 @@ nonisolated struct AndroidAppEntity: AppEntity, IndexedEntity {
         self.name = name
     }
 
+    /// An app of the virtual machine this process runs.
     init(_ app: AndroidApp) {
-        self.init(id: app.id, name: app.label)
+        let identity = AndroidAppIdentity(owner: AndroidAppsHub.shared.owner, component: app.component)
+        self.init(id: identity.identifier, name: app.label)
+    }
+
+    /// The app's identifier in the cache, without the virtual machine's.
+    var cacheID: String {
+        AndroidAppIdentity(identifier: id)?.component.identifier ?? id
     }
 
     var displayRepresentation: DisplayRepresentation {
         DisplayRepresentation(
             title: "\(name)", subtitle: "Android",
-            image: AndroidAppsHub.shared.store.icon(forID: id).map { DisplayRepresentation.Image(data: $0) }
+            image: AndroidAppsHub.shared.store.icon(forID: cacheID).map { DisplayRepresentation.Image(data: $0) }
                 ?? DisplayRepresentation.Image(systemName: "app.dashed"))
     }
 
     var attributeSet: CSSearchableItemAttributeSet {
         let attributes = defaultAttributeSet
         attributes.title = name
-        attributes.keywords = ["Android", id.split(separator: "/").first.map(String.init) ?? id]
-        attributes.thumbnailData = AndroidAppsHub.shared.store.icon(forID: id)
+        attributes.keywords = ["Android", cacheID.split(separator: "/").first.map(String.init) ?? cacheID]
+        attributes.thumbnailData = AndroidAppsHub.shared.store.icon(forID: cacheID)
         return attributes
     }
 }
@@ -59,7 +70,9 @@ nonisolated struct AndroidAppEntity: AppEntity, IndexedEntity {
 /// The entities of the cache. An identifier the cache no longer lists but a
 /// record remembers (an app removed from Android, or Android erased) is still
 /// an entity, so that a Home Screen icon made for it can say the app is gone,
-/// and works again after a reinstall.
+/// and works again after a reinstall. So is an app of another virtual machine,
+/// whose icon says which one to choose. The lists, and Spotlight, hold the apps
+/// of the virtual machine in use only.
 @available(iOS 27.0, *)
 nonisolated struct AndroidAppQuery: EnumerableEntityQuery {
     func allEntities() async throws -> [AndroidAppEntity] {
@@ -71,10 +84,16 @@ nonisolated struct AndroidAppQuery: EnumerableEntityQuery {
         guard hub.hostOffers else { return [] }
         let store = hub.store
         let catalog = store.catalog()
+        let owner = hub.owner
         return identifiers.compactMap { id in
-            if let app = catalog?.app(withID: id) { return AndroidAppEntity(app) }
-            guard let component = AndroidComponent(identifier: id) else { return nil }
-            let known = store.record(forID: id)?.label ?? component.packageName
+            guard let identity = AndroidAppIdentity(identifier: id) else { return nil }
+            let cacheID = identity.component.identifier
+            guard identity.owner == owner else {
+                // Another virtual machine's cache is not read: the intent says whose app it is.
+                return AndroidAppEntity(id: id, name: identity.component.packageName)
+            }
+            if let app = catalog?.app(withID: cacheID) { return AndroidAppEntity(app) }
+            let known = store.record(forID: cacheID)?.label ?? identity.component.packageName
             return AndroidAppEntity(id: id, name: known)
         }
     }
@@ -100,9 +119,25 @@ extension AndroidAppQuery: IndexedEntityQuery {
     }
 }
 
-/// The error a request that names nothing Android could open ends with.
+/// The error a request that names nothing Android could open ends with, and
+/// the one an icon of another virtual machine's app ends with: it names that
+/// virtual machine, which the person chooses for the next start.
 nonisolated struct AndroidAppRequestError: Error, CustomLocalizedStringResourceConvertible {
-    var localizedStringResource: LocalizedStringResource { "This isn\u{2019}t an Android app that Andarium can open." }
+    enum Reason: Equatable, Sendable {
+        case notAnApp
+        case inMachine(String)
+        case machineRemoved
+    }
+
+    var reason = Reason.notAnApp
+
+    var localizedStringResource: LocalizedStringResource {
+        switch reason {
+        case .notAnApp: "This isn\u{2019}t an Android app that Andarium can open."
+        case let .inMachine(name): "This app is in the virtual machine \u{201C}\(name)\u{201D}."
+        case .machineRemoved: "This app\u{2019}s virtual machine no longer exists."
+        }
+    }
 }
 
 /// Opens an app in Android. Andarium comes to the front and starts Android first
@@ -133,8 +168,17 @@ struct OpenAndroidAppIntent: OpenIntent {
     }
 
     func perform() async throws -> some IntentResult {
-        let id = target.id
         let name = target.name
+        // An icon opens only the app of the virtual machine it was made in;
+        // before anything starts or is handed over, it is judged against the
+        // one this process runs.
+        let id: String
+        switch AndroidAppsHub.shared.ownership(of: target.id) {
+        case let .ours(cacheID): id = cacheID
+        case let .another(name): throw AndroidAppRequestError(reason: .inMachine(name))
+        case .removed: throw AndroidAppRequestError(reason: .machineRemoved)
+        case .unknown: throw AndroidAppRequestError()
+        }
         let accepted = await MainActor.run {
             AndroidAppsHub.shared.model.requestAndroidApp(identifier: id, label: name)
         }

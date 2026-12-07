@@ -124,6 +124,18 @@ struct AppEntry {
     /// An address the application would open elsewhere ("-recordOpenedAddress YES") is shown in an alert
     /// that names it instead, so a test reads where a button goes without the network.
     var recordOpenedAddress = false
+    /// The virtual machines Home's Virtual machines section shows
+    /// ("-machines Work,Games"), the one in use ("-machineInUse Work") and the
+    /// one chosen for the next start ("-machineNext Games"; "Default" names the
+    /// ordinary one); absent, the section is not drawn, as in a harness's launch.
+    var machines: String?
+    var machineInUse: String?
+    var machineNext: String?
+
+    /// The preview has no launch to read: the ordinary virtual machine's cache.
+    nonisolated static func hubLocation() -> AndroidAppsHub.Location {
+        AndroidAppsHub.Location(directory: AndroidAppsHub.defaultDirectory(), owner: nil)
+    }
 
     static func fromArguments() -> AppEntry {
         let defaults = UserDefaults.standard
@@ -159,7 +171,10 @@ struct AppEntry {
             setUpRefusal: defaults.string(forKey: "setUpRefusal").flatMap(Self.setUpRefusal(named:)),
             jitStart: defaults.string(forKey: "jitStart"),
             jitWaitEnds: defaults.string(forKey: "jitWaitEnds").flatMap { Int($0) },
-            recordOpenedAddress: defaults.bool(forKey: "recordOpenedAddress")
+            recordOpenedAddress: defaults.bool(forKey: "recordOpenedAddress"),
+            machines: defaults.string(forKey: "machines"),
+            machineInUse: defaults.string(forKey: "machineInUse"),
+            machineNext: defaults.string(forKey: "machineNext")
         )
     }
 
@@ -286,6 +301,7 @@ struct AppEntry {
             createRequirementBytes: PreviewData.createRequirementBytes
         )
         applyDisplay(to: model)
+        model.machines = MachinesPreview.switcher(machines: machines, inUse: machineInUse, next: machineNext)
         model.backgroundModes = backgroundModes
         model.previewSetUpRefusal = setUpRefusal
         if let displayEdges { model.system.displayEdges = displayEdges }
