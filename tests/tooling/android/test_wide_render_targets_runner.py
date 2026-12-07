@@ -4,16 +4,14 @@
 
 run_android_wide_render_targets.py runs kernarium_wide_render_targets in an
 Android guest, reads its lines and judges the screen at each of its compose
-rows. The fixtures in wide_render_targets_output/ are the tool's output, each
-with the exit marker the runner's shell wrapper appends: an image that offers
-neither format and the 8-bit control run as a guest printed them, and an image
-that offers both, whose render rows a guest printed and whose config rows are
-those the eight-bit configs get without the two formats. The compose rows of
-those captures drew into an off-screen window, so they prove the reading of the
-lines and not the screen. Every way a
-run can be wrong is a failure of the runner and not a pass; the screen's
-judgment, the frame it is read from and the line-by-line exchange with the tool
-are checked against a frame, a display server and a tool made here.
+rows. The fixtures in wide_render_targets_output/ are the tool's output as
+guests printed it, each with the exit marker the runner's shell wrapper
+appends: an image that offers both formats, a guest that offers neither and the
+8-bit control run. They hold the lines alone, so they prove the reading of the
+lines and not the screen. Every way a run can be wrong is a failure of the
+runner and not a pass; the screen's judgment, the frame it is read from and the
+line-by-line exchange with the tool are checked against a frame, a display
+server and a tool made here.
 """
 
 from __future__ import annotations
