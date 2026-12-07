@@ -145,6 +145,7 @@ struct HomeView: View {
         let first = ScrollView {
             VStack(spacing: 22) {
                 notices
+                GuestProfilesSection()
                 SystemSection()
                 if pages.upright { developmentSections }
             }
@@ -205,6 +206,7 @@ struct HomeView: View {
     private var narrowLayout: some View {
         VStack(spacing: 22) {
             notices
+            GuestProfilesSection()
             SystemSection()
             developmentSections
             guestSections
@@ -221,6 +223,7 @@ struct HomeView: View {
     private var tallLayout: some View {
         VStack(spacing: 28) {
             notices
+            GuestProfilesSection()
             SystemSection()
             developmentSections
             guestSections
@@ -238,6 +241,7 @@ struct HomeView: View {
         HStack(alignment: .top, spacing: 24) {
             VStack(spacing: 22) {
                 notices
+                GuestProfilesSection()
                 SystemSection()
                 developmentSections
             }
@@ -578,6 +582,10 @@ struct WelcomeView: View {
             .buttonStyle(.glassProminent)
             .disabled(!model.host.runsGuestGraphics)
             .padding(.top, 28)
+            // A new Android starts here: the way back to the others.
+            GuestProfilesSection()
+                .frame(maxWidth: 400)
+                .padding(.top, 28)
             Spacer(minLength: 20)
             Label("\(Formats.size(bytes: model.host.freeStorageBytes)) free on this \(model.host.name)", systemImage: "internaldrive")
                 .font(.footnote)

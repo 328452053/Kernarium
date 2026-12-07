@@ -22,6 +22,10 @@ struct AppEntry {
     /// the release notes with the ribbon and keeps their record. A launch
     /// that builds an entry without `fromArguments`, as a test does, is not.
     var announcesWhatsNew = false
+    /// The Android this launch runs from Home's switcher (`GuestProfiles`):
+    /// nil for Default, which is `Library/Guest/`. A harness's isolated
+    /// instance takes precedence and has none.
+    var profile: String?
     /// The build this launch runs (`CFBundleVersion`); nil when the bundle
     /// states none as a number.
     var build = AppEntry.bundleBuild()
@@ -41,15 +45,27 @@ struct AppEntry {
         if overrides.screenArea == nil {
             overrides.screenArea = UserDefaults.standard.string(forKey: "screenArea").flatMap { ScreenArea(rawValue: $0) }
         }
+        let profile = overrides.instance == nil ? GuestProfiles.selected() : nil
+        GuestProfiles.running = profile
+        GuestProfiles.switchable = overrides.instance == nil
+        GuestProfiles.forgetKey = { _ = Self.profileKeyStore($0).delete() }
+        print("Andarium: guest profile: \(GuestProfiles.displayName(profile))")
         return AppEntry(
             overrides: overrides,
-            announcesWhatsNew: Self.isPersonsLaunch(overrides: overrides, environment: info.environment)
+            announcesWhatsNew: Self.isPersonsLaunch(overrides: overrides, environment: info.environment),
+            profile: profile
         )
     }
 
     /// The adb key of the guest this launch runs.
     var adbKeyStore: AdbKeyStore {
+        if let profile { return Self.profileKeyStore(profile) }
         return AdbKeyStore(instance: overrides.instance)
+    }
+
+    /// A switcher profile's own adb key, so that each Android authorizes its own.
+    static func profileKeyStore(_ profile: String) -> AdbKeyStore {
+        AdbKeyStore(tag: "\(AdbKeyStore.defaultTag).profile.\(profile)")
     }
 
     func configureTips() {
@@ -106,9 +122,11 @@ struct AppEntry {
             problem = String(localized: "This copy of Andarium does not carry a system.")
         }
 
-        let locations = GuestLocations(directory: Self.guestDirectory(instance: launch.instance))
-        // An isolated test guest keeps its own list of Android's apps, beside its disks.
-        if launch.instance != nil {
+        let locations = GuestLocations(
+            directory: profile.map(GuestProfiles.directory) ?? Self.guestDirectory(instance: launch.instance))
+        // An isolated test guest, and a switcher profile, keep their own list
+        // of Android's apps beside their disks.
+        if launch.instance != nil || profile != nil {
             AndroidAppsHub.shared.configure(directory: locations.directory.appendingPathComponent("AndroidApps", isDirectory: true))
         }
         let storage = TwoDiskStorage(
@@ -222,7 +240,7 @@ struct AppEntry {
         model.backgroundModes = BackgroundModesLaunch.availability(in: environment)
         model.bluetoothLE = BluetoothLELaunch.availability(in: environment)
 
-        let markerDirectory = launch.instance == nil ? Self.supportDirectory() : locations.directory
+        let markerDirectory = launch.instance == nil && profile == nil ? Self.supportDirectory() : locations.directory
         let marker = PauseMarker(url: markerDirectory.appendingPathComponent("pause.json"))
         let closedInBackground = marker.consume()
         if closedInBackground, guest != nil {
