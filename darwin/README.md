@@ -109,7 +109,8 @@ devices and display geometry live in
 
 The SLiRP provider (`device/network/slirp/`) owns the user network using the
 maintained libslirp series ([`../dependencies/README.md`](../dependencies/README.md)).
-Use `--no-network` on the macOS launcher to omit the user network device.
+The macOS launcher's `--no-network` disables the host network provider and
+leaves the guest's `eth0` without carrier or a default route.
 
 - **Forwards and link:** host forwards survive provider reopen without removing
   the guest NIC, filesystem socket paths clean up on exit, guest MAC is
