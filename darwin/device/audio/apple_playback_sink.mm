@@ -759,9 +759,15 @@ public:
     {
         if (!configured_ || !prepared_)
             return false;
-        // An adopted stream checks that the sink still runs. Keep its
-        // scheduled sound in place while the output is healthy.
-        if (running_ && !faulted_)
+        // A restart wait keeps the stream running with its engine stopped.
+        // START retries that output and preserves a healthy adopted output.
+#if TARGET_OS_IPHONE
+        const bool waitingForRestart =
+            routeWait_.waiting() && routeWait_.cause() == WaitCause::restart;
+#else
+        constexpr bool waitingForRestart = false;
+#endif
+        if (running_ && !faulted_ && !waitingForRestart)
             return true;
 #if TARGET_OS_IPHONE
         settleResumption();
