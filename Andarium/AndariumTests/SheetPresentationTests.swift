@@ -113,7 +113,7 @@ struct SheetPresentationTests {
     private struct Settings {
         let detents: Set<UISheetPresentationController.Detent.Identifier>
         let selected: UISheetPresentationController.Detent.Identifier?
-        /// A touch at the top of the window reaches what is behind the sheet.
+        /// A touch outside the sheet reaches what is behind it.
         let behindTakesTouches: Bool
         /// The sheet reaches the top of the window and most of the way down.
         let tall: Bool
@@ -131,10 +131,17 @@ struct SheetPresentationTests {
         guard let presented = controller.presentedViewController,
               let sheet = presented.sheetPresentationController else { return nil }
         let frame = presented.view.convert(presented.view.bounds, to: window)
-        let above = window.hitTest(CGPoint(x: window.bounds.midX, y: window.safeAreaInsets.top + 8), with: nil)
+        // Places the sheet does not cover: at its full height the top of the window can be on it.
+        let bounds = window.bounds
+        let outside = [
+            CGPoint(x: bounds.midX, y: window.safeAreaInsets.top + 2), CGPoint(x: bounds.midX, y: 2),
+            CGPoint(x: 2, y: bounds.midY), CGPoint(x: bounds.maxX - 2, y: bounds.midY), CGPoint(x: 2, y: 2),
+        ].filter { !frame.contains($0) }
         return Settings(
             detents: Set(sheet.detents.map(\.identifier)), selected: sheet.selectedDetentIdentifier,
-            behindTakesTouches: above?.isDescendant(of: controller.view) == true,
+            behindTakesTouches: outside.contains {
+                window.hitTest($0, with: nil)?.isDescendant(of: controller.view) == true
+            },
             tall: frame.minY < 100 && frame.maxY > window.bounds.maxY - 100,
             wholeWidth: frame.width > window.bounds.width - 40)
     }
@@ -186,7 +193,7 @@ struct SheetPresentationTests {
         let voiceOver = VoiceOver(false)
         try await overASession(voiceOver: voiceOver, fold: pose.reading) { becomes in
             let atTheFold: (Settings) -> Bool = {
-                $0.detents.count == 1 && $0.detents != [.large] && $0.behindTakesTouches && !$0.tall
+                $0.detents.count == 1 && $0.detents != [.large] && $0.behindTakesTouches && !$0.tall && $0.wholeWidth
             }
             #expect(await becomes(atTheFold))
             voiceOver.turn(true)
