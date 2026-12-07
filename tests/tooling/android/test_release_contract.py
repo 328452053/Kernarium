@@ -126,20 +126,21 @@ def check_display_edges_boot_property(android_root: Path) -> None:
         fail("the boot options are not in the table's order")
 
 
-def check_media_bridge_property(android_root: Path) -> None:
-    """publish-release.py takes the media bridge version from the image's own system_ext properties,
-    as it does the display edges version: none for an image that sets none (r29 and earlier), the digit
-    it sets otherwise, and a refusal for anything else or for the tool without a version."""
+def check_optional_bridge_properties(android_root: Path) -> None:
+    """The publisher reads the media and speech versions from the packaged properties and files."""
     import importlib.util  # noqa: PLC0415
     import io  # noqa: PLC0415
     import zipfile  # noqa: PLC0415
+    from unittest.mock import patch  # noqa: PLC0415
+
+    import release_common  # noqa: PLC0415
 
     specification = importlib.util.spec_from_file_location(
         "publish_release_media", android_root / "tools/publish-release.py")
     module = importlib.util.module_from_spec(specification)
     specification.loader.exec_module(module)
 
-    def archive(members: dict[str, str]) -> "zipfile.ZipFile":
+    def archive(members: dict[str, str | bytes]) -> "zipfile.ZipFile":
         stream = io.BytesIO()
         with zipfile.ZipFile(stream, "w") as target:
             for name, text in members.items():
@@ -190,6 +191,37 @@ def check_media_bridge_property(android_root: Path) -> None:
                     {properties: "ro.kernarium.speech=10\n", relay: "binary", init: "profile"}):
         with archive(entries) as target:
             expect_failure(lambda: module.speech_version(target), "a speech relay without a valid version")
+
+    # The tail of SYSTEM_EXT/etc/build.prop appears verbatim in recovery's prop.default.
+    property_bytes = b"""ro.kernarium.display_edges=1
+ro.kernarium.display_edges_boot=1
+ro.kernarium.speech=1
+ro.kernarium.media_bridge=1
+ro.audio.ihaladaptervendorextension_enabled=true
+# end of file
+"""
+    recovery = "RECOVERY/RAMDISK/prop.default"
+    packaged = {recovery: property_bytes + b"#\n", properties: property_bytes,
+                relay: "binary", init: "profile"}
+    with archive(packaged) as target:
+        if module.speech_version(target) != 1:
+            fail("the packaged normal and recovery properties do not publish speech version 1")
+        print("PASS speech profile with packaged system_ext and recovery properties")
+        with patch.object(release_common, "SPEECH_RECOVERY_PROPERTIES_ENTRY", ""):
+            expect_failure(lambda: module.speech_version(target), "the recovery copy counted as a second assignment")
+        print("PASS rejected mutant: count recovery as a second normal-boot assignment")
+
+    assignment = b"ro.kernarium.speech=1\n"
+    for label, entries in (
+        ("recovery-only assignment", {recovery: packaged[recovery]}),
+        ("duplicate system_ext assignment", {**packaged, properties: property_bytes + assignment}),
+        ("duplicate recovery assignment", {**packaged, recovery: property_bytes + assignment}),
+        ("different recovery value", {**packaged, recovery: property_bytes.replace(assignment, b"ro.kernarium.speech=0\n")}),
+        ("duplicate product assignment", {**packaged, "PRODUCT/etc/build.prop": assignment}),
+    ):
+        with archive(entries) as target:
+            expect_failure(lambda: module.speech_version(target), label)
+
 
 def embedded_artifact_check(root: Path):
     """scripts/check-embedded-artifacts.py as a module: the one place that
@@ -882,7 +914,7 @@ def main() -> None:
         manifest_path.write_text(json.dumps(original))
         check_display_edges_property(android_root)
         check_display_edges_boot_property(android_root)
-        check_media_bridge_property(android_root)
+        check_optional_bridge_properties(android_root)
         manifest = copy.deepcopy(original)
         manifest["source"]["aosp_tag"] = "android-0.0.0_r0"
         manifest_path.write_text(json.dumps(manifest))
