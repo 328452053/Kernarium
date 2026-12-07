@@ -317,6 +317,12 @@ The relay (`overlay/clipboard/`) pairs system_server with host CID 2 on
 vsock port 5562. The target-files verifier checks the startup condition,
 socket labels and SELinux grants. Rooted guests are outside the protection.
 
+The relay's optional `--peer-type` selects the peer's SELinux type at any MLS
+level, `--peer-app` with that type accepts application UIDs from any Android
+user, and `--hold-host` keeps the newest host connection while waiting for a
+guest peer without a replacement deadline. The clipboard uses none of these
+options.
+
 ### Networking
 
 `eth0` is the host SLiRP management NIC (10.0.2.0/24; adb via host forward to

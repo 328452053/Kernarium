@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-#include "frame.hpp"
+#include "options.hpp"
 
 #include <android-base/unique_fd.h>
 #include <cutils/sockets.h>
@@ -15,11 +15,7 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
-#include <charconv>
-#include <chrono>
-#include <cstdint>
 #include <cstdio>
-#include <string_view>
 #include <utility>
 
 namespace {
@@ -27,28 +23,19 @@ namespace {
 using android::base::unique_fd;
 using kernarium::relay::Clock;
 using kernarium::relay::Frame;
-using kernarium::relay::kDeadline;
-using kernarium::relay::kMaxFrame;
+using kernarium::relay::HostArrival;
+using kernarium::relay::Options;
 using kernarium::relay::Profile;
+using kernarium::relay::acceptsPeer;
+using kernarium::relay::acceptsUid;
 using kernarium::relay::forwardPair;
+using kernarium::relay::hostArrival;
+using kernarium::relay::hostListenerFirst;
+using kernarium::relay::hostReplacementDeadline;
+using kernarium::relay::parseArguments;
 using kernarium::relay::pollTimeout;
 
-constexpr uint32_t kSystemUid = 1000;
-
-bool parse(std::string_view value, unsigned& result) {
-    const auto end = value.data() + value.size();
-    const auto parsed = std::from_chars(value.data(), end, result);
-    return parsed.ec == std::errc{} && parsed.ptr == end;
-}
-
-// Section 3.6. The init entry specifies the length-prefixed frame profile.
-bool valid(const Profile& profile) {
-    return profile.port > 0 && profile.port <= 65535 && profile.version <= 255
-            && profile.header >= 5 + profile.magic.size()
-            && profile.maximum >= profile.header && profile.maximum <= kMaxFrame;
-}
-
-unique_fd acceptMonitor(int listener) {
+unique_fd acceptMonitor(int listener, const Options& options) {
     unique_fd socket(accept4(listener, nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK));
     if (socket.get() < 0) {
         return {};
@@ -56,16 +43,16 @@ unique_fd acceptMonitor(int listener) {
     ucred credential{};
     socklen_t length = sizeof(credential);
     if (getsockopt(socket.get(), SOL_SOCKET, SO_PEERCRED, &credential, &length) != 0
-            || length != sizeof(credential) || credential.uid != kSystemUid) {
+            || length != sizeof(credential) || !acceptsUid(options, credential.uid)) {
         return {};
     }
     char* context = nullptr;
     if (getpeercon(socket.get(), &context) != 0) {
         return {};
     }
-    const bool isSystemServer = std::string_view(context) == "u:r:system_server:s0";
+    const bool allowed = acceptsPeer(options, credential.uid, context);
     freecon(context);
-    return isSystemServer ? std::move(socket) : unique_fd{};
+    return allowed ? std::move(socket) : unique_fd{};
 }
 
 unique_fd acceptHost(int listener) {
@@ -87,7 +74,7 @@ bool failed(short events) {
     return (events & (POLLERR | POLLHUP | POLLNVAL | POLLRDHUP)) != 0;
 }
 
-void run(const Profile& profile, int unixListener, int hostListener) {
+void run(const Profile& profile, const Options& options, int unixListener, int hostListener) {
     unique_fd monitor;
     unique_fd host;
     Frame toMonitor(profile);
@@ -126,8 +113,17 @@ void run(const Profile& profile, int unixListener, int hostListener) {
             reset();
             continue;
         }
+        if (hostListenerFirst(options, monitor.get() >= 0, host.get() >= 0,
+                              polls[0].revents & POLLIN, polls[1].revents & POLLIN)) {
+            // Repoll before pairing so the guest gets the newest waiting host.
+            auto next = acceptHost(hostListener);
+            if (next.get() >= 0) {
+                host = std::move(next);
+            }
+            continue;
+        }
         if (polls[0].revents & POLLIN) {
-            auto next = acceptMonitor(unixListener);
+            auto next = acceptMonitor(unixListener, options);
             if (next.get() >= 0 && monitor.get() < 0) {
                 monitor = std::move(next);
                 replacementDeadline = Clock::time_point::max();
@@ -136,15 +132,19 @@ void run(const Profile& profile, int unixListener, int hostListener) {
         }
         if (polls[1].revents & POLLIN) {
             auto next = acceptHost(hostListener);
-            if (next.get() >= 0 && monitor.get() >= 0) {
-                if (host.get() >= 0) {
-                    // The replacement must start with a fresh HELLO_G and epoch.
-                    reset();
-                    replacementDeadline = Clock::now() + kDeadline;
-                }
-                host = std::move(next);
+            if (next.get() < 0) {
                 continue;
             }
+            const auto arrival = hostArrival(options, monitor.get() >= 0, host.get() >= 0);
+            if (arrival == HostArrival::drop) {
+                continue;
+            }
+            if (arrival == HostArrival::resetAndHold || arrival == HostArrival::resetWithDeadline) {
+                // The replacement must start with a fresh guest handshake.
+                reset();
+                replacementDeadline = hostReplacementDeadline(arrival, Clock::now());
+            }
+            host = std::move(next);
         }
     }
 }
@@ -152,21 +152,16 @@ void run(const Profile& profile, int unixListener, int hostListener) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    Profile profile{};
-    if (argc != 7 || !parse(argv[1], profile.port) || !parse(argv[4], profile.version)
-            || !parse(argv[5], profile.header) || !parse(argv[6], profile.maximum)) {
+    const auto args = parseArguments(argc, argv);
+    if (!args) {
         return 1;
     }
-    profile.magic = std::string_view(argv[3]) == "-" ? std::string_view{} : argv[3];
-    if (!valid(profile)) {
-        return 1;
-    }
-    unique_fd unixListener(android_get_control_socket(argv[2]));
+    unique_fd unixListener(android_get_control_socket(args->socketName));
     unique_fd hostListener(socket(AF_VSOCK, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0));
     sockaddr_vm address{};
     address.svm_family = AF_VSOCK;
     address.svm_cid = VMADDR_CID_ANY;
-    address.svm_port = profile.port;
+    address.svm_port = args->profile.port;
     if (unixListener.get() < 0 || hostListener.get() < 0
             || fcntl(unixListener.get(), F_SETFL, O_NONBLOCK) != 0
             || listen(unixListener.get(), 1) != 0
@@ -175,6 +170,6 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "clipboard relay listener setup failed: %d\n", errno);
         return 1;
     }
-    run(profile, unixListener.get(), hostListener.get());
+    run(args->profile, args->options, unixListener.get(), hostListener.get());
     return 1;
 }
