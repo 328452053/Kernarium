@@ -258,7 +258,7 @@ struct HomePerformanceTests {
         defer { lease.give() }
         let model = model(highRefresh: true, jit: true)
         let all = try await labels(of: SystemSection(), model: model, expecting: "Edit system", in: lease)
-        #expect(all.contains { $0.hasPrefix("Resolution") }, "\(all)")
+        #expect(all.contains { $0.hasPrefix("Display") }, "\(all)")
         #expect(!all.contains { $0.contains("120 Hz") }, "Virtual machine still has the row: \(all)")
     }
 

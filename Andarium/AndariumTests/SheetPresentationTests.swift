@@ -10,7 +10,8 @@ import UIKit
 /// Every sheet finds the model it reads, and Settings over a session keeps the
 /// session's status bar hidden, at either height. On a Mac (Designed for iPad)
 /// a sheet without either ends the application. While VoiceOver runs, that
-/// Settings has the whole screen and nothing behind it takes a touch.
+/// Settings and Home's Display sheet have the whole screen and nothing behind
+/// them takes a touch.
 @MainActor
 @Suite(.serialized)
 struct SheetPresentationTests {
@@ -121,8 +122,8 @@ struct SheetPresentationTests {
         }
     }
 
-    /// The sheet over a window as UIKit has it.
-    private struct Settings {
+    /// A sheet over a window as UIKit has it.
+    private struct SheetState {
         let detents: Set<UISheetPresentationController.Detent.Identifier>
         let selected: UISheetPresentationController.Detent.Identifier?
         /// A touch outside the sheet reaches what is behind it.
@@ -139,7 +140,7 @@ struct SheetPresentationTests {
         }
     }
 
-    private func settings(over controller: UIViewController, in window: UIWindow) -> Settings? {
+    private func state(over controller: UIViewController, in window: UIWindow) -> SheetState? {
         guard let presented = controller.presentedViewController,
               let sheet = presented.sheetPresentationController else { return nil }
         let frame = presented.view.convert(presented.view.bounds, to: window)
@@ -149,7 +150,7 @@ struct SheetPresentationTests {
             CGPoint(x: bounds.midX, y: window.safeAreaInsets.top + 2), CGPoint(x: bounds.midX, y: 2),
             CGPoint(x: 2, y: bounds.midY), CGPoint(x: bounds.maxX - 2, y: bounds.midY), CGPoint(x: 2, y: 2),
         ].filter { !frame.contains($0) }
-        return Settings(
+        return SheetState(
             detents: Set(sheet.detents.map(\.identifier)), selected: sheet.selectedDetentIdentifier,
             behindTakesTouches: outside.contains {
                 window.hitTest($0, with: nil)?.isDescendant(of: controller.view) == true
@@ -162,7 +163,7 @@ struct SheetPresentationTests {
     /// of it.
     private func overASession(
         voiceOver: VoiceOver, large: Bool = false, fold: FoldReading? = nil,
-        _ body: (_ becomes: (@MainActor (Settings) -> Bool) async -> Bool) async throws -> Void
+        _ body: (_ becomes: (@MainActor (SheetState) -> Bool) async -> Bool) async throws -> Void
     ) async throws {
         let model = model(phase: .running(.normal))
         model.fold = fold
@@ -175,7 +176,7 @@ struct SheetPresentationTests {
         lease.window.rootViewController = controller
         try await waitForSheet(of: controller)
         try await body { condition in
-            await eventually { settings(over: controller, in: lease.window).map(condition) == true }
+            await eventually { state(over: controller, in: lease.window).map(condition) == true }
         }
         controller.dismiss(animated: false)
         #expect(await eventually { controller.presentedViewController == nil })
@@ -214,8 +215,97 @@ struct SheetPresentationTests {
     func underVoiceOverSessionSettingsLeavesTheFold(_ pose: FoldSessionHostingTests.Pose) async throws {
         let voiceOver = VoiceOver(false)
         try await overASession(voiceOver: voiceOver, fold: pose.reading) { becomes in
-            let atTheFold: (Settings) -> Bool = {
+            let atTheFold: @MainActor (SheetState) -> Bool = {
                 $0.detents.count == 1 && $0.detents != [.large] && $0.behindTakesTouches && !$0.tall && $0.wholeWidth
+            }
+            #expect(await becomes(atTheFold))
+            voiceOver.turn(true)
+            #expect(await becomes { $0.hasTheWholeScreen })
+            voiceOver.turn(false)
+            #expect(await becomes(atTheFold))
+        }
+    }
+
+    // MARK: Display and VoiceOver
+
+    /// Presents the Display sheet over Home and hands `body` a wait for a state of it and the sheet's controller.
+    /// With `missedChange` VoiceOver turns on after the sheet's first read of it, which nothing tells the sheet of.
+    private func overHome(
+        voiceOver: VoiceOver, missedChange: Bool = false, fold: FoldReading? = nil,
+        _ body: (
+            _ becomes: (@MainActor (SheetState) -> Bool) async -> Bool,
+            _ presentation: () -> UISheetPresentationController?
+        ) async throws -> Void
+    ) async throws {
+        let model = model()
+        model.fold = fold
+        model.voiceOverRunning = { voiceOver.read() }
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let controller = AndariumHostingController(
+            rootView: RootView(entry: AppEntry(overrides: LaunchOverrides())).environment(model), model: model)
+        // The controller reads the display it is on, over the model's fold.
+        if let fold { controller.foldReader.stub = { fold } }
+        lease.window.rootViewController = controller
+        try #require(await eventually { controller.viewIfLoaded?.window != nil })
+        voiceOver.turnsOnAfterTheFirstRead = missedChange
+        model.sheet = .display
+        try await waitForSheet(of: controller)
+        try await body(
+            { condition in await eventually { state(over: controller, in: lease.window).map(condition) == true } },
+            { controller.presentedViewController?.sheetPresentationController })
+        model.sheet = nil
+        #expect(await eventually { controller.presentedViewController == nil })
+    }
+
+    @Test func underVoiceOverTheDisplaySheetHasTheWholeScreen() async throws {
+        try await overHome(voiceOver: VoiceOver(true)) { becomes, _ in
+            #expect(await becomes { $0.hasTheWholeScreen })
+        }
+    }
+
+    /// Without VoiceOver the sheet opens at full height: on a phone it can be dragged to half height, and on an iPad
+    /// it is a form sheet. VoiceOver turning on takes it to the whole screen and, off again, leaves it there.
+    @Test func voiceOverTurningOnTakesTheDisplaySheetToTheWholeScreen() async throws {
+        let voiceOver = VoiceOver(false)
+        let pad = UIDevice.current.userInterfaceIdiom == .pad
+        let formSheet: @MainActor (SheetState) -> Bool = { $0.detents == [.large] && !$0.wholeWidth }
+        try await overHome(voiceOver: voiceOver) { becomes, presentation in
+            if pad {
+                #expect(await becomes(formSheet))
+            } else {
+                #expect(await becomes { $0.detents == [.medium, .large] && $0.tall })
+                // The person drags it to half height, which the system tells the sheet's delegate.
+                let sheet = try #require(presentation())
+                sheet.animateChanges { sheet.selectedDetentIdentifier = .medium }
+                sheet.delegate?.sheetPresentationControllerDidChangeSelectedDetentIdentifier?(sheet)
+                #expect(await becomes { $0.selected == .medium && !$0.tall })
+            }
+            voiceOver.turn(true)
+            #expect(await becomes { $0.hasTheWholeScreen })
+            voiceOver.turn(false)
+            if pad {
+                #expect(await becomes(formSheet))
+            } else {
+                #expect(await becomes { $0.detents == [.medium, .large] && $0.selected == .large && $0.tall })
+            }
+        }
+    }
+
+    /// VoiceOver turns on after the sheet read it and before it listened for the change: it is read again as the
+    /// sheet appears.
+    @Test func voiceOverTurningOnBeforeTheDisplaySheetListensIsReadWhenItAppears() async throws {
+        try await overHome(voiceOver: VoiceOver(false), missedChange: true) { becomes, _ in
+            #expect(await becomes { $0.hasTheWholeScreen })
+        }
+    }
+
+    @Test(arguments: FoldSessionHostingTests.Pose.keepingSheetHeights([.turnedBook]))
+    func underVoiceOverTheDisplaySheetLeavesTheFold(_ pose: FoldSessionHostingTests.Pose) async throws {
+        let voiceOver = VoiceOver(false)
+        try await overHome(voiceOver: voiceOver, fold: pose.reading) { becomes, _ in
+            let atTheFold: @MainActor (SheetState) -> Bool = {
+                $0.detents.count == 1 && $0.detents != [.large] && !$0.tall && $0.wholeWidth
             }
             #expect(await becomes(atTheFold))
             voiceOver.turn(true)

@@ -518,10 +518,10 @@ struct WhatsNewTests {
             "Info keeps it as written")
     }
 
-    /// Build 19's Screen area entry is announced where Home shows the Screen area row, by the same rule
+    /// Build 19's Screen area entry is announced where Display offers the screen area, by the same rule
     /// (`AppModel.offersScreenArea`), and Info lists it either way, as written. The rest of the release is told
     /// to every device.
-    @Test func theEntryAboutScreenAreaIsShownExactlyWhereHomeOffersTheRow() {
+    @Test func theEntryAboutScreenAreaIsShownExactlyWhereHomeOffersTheChoice() {
         var homeButton = ScreenFixtures.island()
         homeButton.safeArea = CGRect(x: 0, y: 0, width: 402, height: 874)
         homeButton.model = "iPhone14,6"

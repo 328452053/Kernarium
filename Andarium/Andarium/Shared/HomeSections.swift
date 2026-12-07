@@ -195,13 +195,10 @@ struct RowDivider: View {
 
 /// The guest's system in one section, as four rows of one shape: CPU and
 /// memory states the vCPUs and RAM, with Edit opening the sheet that changes
-/// them; Resolution states the guest's display, with Change opening its
-/// choices (`ResolutionRow`); Storage states what the guest holds of its
-/// capacity under a bar, with Resize; Snapshots states how many there are and
-/// the space they use, with Manage opening them. Where the device offers it
-/// (`AppModel.offersScreenArea`), the row that says how much of the screen the
-/// guest takes follows Resolution, which it changes the pixels of
-/// (`ScreenAreaRow`).
+/// them; Display states the guest's resolution and how much of the screen it
+/// takes, with Change opening their choices (`DisplayRow`); Storage states what
+/// the guest holds of its capacity under a bar, with Resize; Snapshots states
+/// how many there are and the space they use, with Manage opening them.
 struct SystemSection: View {
     @Environment(AppModel.self) private var model
 
@@ -217,11 +214,7 @@ struct SystemSection: View {
                     )
                 )
                 RowDivider()
-                ResolutionRow()
-                if model.offersScreenArea {
-                    RowDivider()
-                    ScreenAreaRow()
-                }
+                DisplayRow()
                 RowDivider()
                 StorageRow(guest: guest, stops: model.capacityStopsGiB, resize: { model.sheet = .resize })
                 RowDivider()

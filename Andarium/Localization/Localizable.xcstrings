@@ -5259,7 +5259,7 @@
       }
     },
     "Change" : {
-      "comment" : "Button on the Resolution row that opens the list of resolutions.",
+      "comment" : "Button on the Display row that opens the screen area and resolution choices.",
       "localizations" : {
         "es" : {
           "stringUnit" : {
@@ -5287,60 +5287,31 @@
         }
       }
     },
-    "Change resolution" : {
-      "comment" : "What VoiceOver says for the Change button of the Resolution row.",
+    "Change display" : {
+      "comment" : "What VoiceOver says for the Change button of the Display row.",
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cambiar resolución"
+            "value" : "Cambiar los ajustes de pantalla"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "解像度を変更"
+            "value" : "画面表示を変更"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "更改分辨率"
+            "value" : "更改显示设置"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "更改解析度"
-          }
-        }
-      }
-    },
-    "Change screen area" : {
-      "comment" : "What VoiceOver says for the Change button of the Screen area row.",
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Cambiar el área de pantalla"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "画面の範囲を変更"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "更改屏幕区域"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "更改螢幕範圍"
+            "value" : "更改顯示設定"
           }
         }
       }
@@ -6943,6 +6914,35 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "關閉"
+          }
+        }
+      }
+    },
+    "Display" : {
+      "comment" : "Title of the Home row and of its sheet, where the screen area and the screen resolution of the virtual machine are chosen. Applies at the next start.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pantalla"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "画面表示"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "顯示"
           }
         }
       }
@@ -13561,7 +13561,7 @@
       }
     },
     "Resolution" : {
-      "comment" : "Title of the row and sheet where the screen resolution of the virtual machine is chosen. Applies at the next start.",
+      "comment" : "Heading over the screen resolution choices in the Display sheet. Applies at the next start.",
       "localizations" : {
         "es" : {
           "stringUnit" : {
@@ -14156,7 +14156,7 @@
       }
     },
     "Screen area" : {
-      "comment" : "Title of the Home row beside Resolution, and of its list: how much of the screen the virtual machine's display takes. Applies at the next start.",
+      "comment" : "Heading over the screen area choices in the Display sheet: how much of the screen the virtual machine's display takes. Applies at the next start.",
       "localizations" : {
         "es" : {
           "stringUnit" : {
@@ -16844,7 +16844,7 @@
       }
     },
     "Takes effect at the next start." : {
-      "comment" : "Note under the list of Screen area choices.",
+      "comment" : "Note at the bottom of the Display sheet.",
       "localizations" : {
         "es" : {
           "stringUnit" : {
