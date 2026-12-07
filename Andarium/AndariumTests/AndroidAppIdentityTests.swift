@@ -2,6 +2,7 @@
 
 import AndariumCore
 import AndariumCoreTestSupport
+import CoreSpotlight
 import Foundation
 import os
 import Testing
@@ -166,6 +167,132 @@ final class AndroidAppIdentityHubTests {
         hub.searchIndex = index
         await hub.writer.reconcile()
         #expect(index.offered.count == 2)
+    }
+
+    // MARK: Artwork
+
+    /// An entity of another virtual machine, or of one that no longer exists, never shows the
+    /// artwork of the app of the same name in this one: the cache here is not its.
+    @available(iOS 27.0, *)
+    @Test func anEntityOfAnotherVirtualMachineShowsNoArtworkOfThisOnes() throws {
+        let work = VirtualMachineID()
+        let games = VirtualMachineID()
+        try configure(owner: work)
+        let hub = AndroidAppsHub.shared
+        let app = try #require(hub.store.catalog()?.app(withID: comet.id))
+        let png = try #require(ScriptedAppIcons.png(for: app))
+        #expect(hub.store.setIcon(png, for: app))
+
+        let own = AndroidAppEntity(id: "\(work.rawValue):\(comet.id)", name: "Comet Hop")
+        #expect(own.iconData == png)
+        #expect(own.attributeSet.thumbnailData == png)
+        _ = own.displayRepresentation
+        // Another virtual machine's, a deleted one's, the ordinary one's and none: the fallback artwork.
+        for foreign in ["\(games.rawValue):\(comet.id)", "\(VirtualMachineID().rawValue):\(comet.id)", comet.id, "nothing"] {
+            let entity = AndroidAppEntity(id: foreign, name: "Comet Hop")
+            #expect(entity.iconData == nil, "\(foreign)")
+            #expect(entity.attributeSet.thumbnailData == nil, "\(foreign)")
+            _ = entity.displayRepresentation
+        }
+
+        // In the ordinary virtual machine's process, its own bare identifier has the artwork and another's has none.
+        try configure(owner: nil)
+        let ordinary = try #require(hub.store.catalog()?.app(withID: comet.id))
+        #expect(hub.store.setIcon(png, for: ordinary))
+        #expect(AndroidAppEntity(id: comet.id, name: "Comet Hop").iconData == png)
+        #expect(AndroidAppEntity(id: "\(work.rawValue):\(comet.id)", name: "Comet Hop").iconData == nil)
+    }
+
+    // MARK: An isolated instance
+
+    /// A harness's isolated instance has no owner, as the ordinary virtual machine has none: its apps
+    /// would be taken for the person's. It offers none to the system, writes nothing to Spotlight and
+    /// opens no icon, the ordinary one's included.
+    @available(iOS 27.0, *)
+    @Test func anIsolatedInstanceOffersOpensAndWritesNothingToTheSystem() async throws {
+        try configure(owner: nil)
+        let hub = AndroidAppsHub.shared
+        hub.configure(directory: directory(), owner: nil, isolated: true)
+        try hub.store.apply(AndroidAppList(apps: ScriptedAndroidApps.sampleApps, digest: "d1"), at: Date())
+        let model = model()
+        hub.attach(model)
+        hub.hostOffers = true
+        let index = RecordingAppsIndex()
+        hub.searchIndex = index
+        hub.preference = AndroidAppSearchPreference(
+            defaults: try #require(UserDefaults(suiteName: "andarium-identity-test-\(UUID().uuidString)")))
+        hub.preference.keep(true)
+
+        #expect(hub.isIsolated && !hub.publishes)
+        #expect(hub.listedApps().isEmpty && hub.entities().isEmpty)
+        #expect(try await AndroidAppQuery().allEntities().isEmpty)
+        #expect(try await AndroidAppQuery().suggestedEntities().isEmpty)
+        #expect(try await AndroidAppQuery().entities(for: [comet.id]).isEmpty)
+        #expect(hub.ownership(of: comet.id) == .unknown)
+
+        // The ordinary virtual machine's icon, opened while the instance runs, opens nothing.
+        let icon = AndroidAppEntity(id: comet.id, name: "Comet Hop")
+        #expect(await thrown { try await OpenAndroidAppIntent(target: icon).perform() }?.reason == .notAnApp)
+        #expect(model.androidApps.opening == nil && model.androidApps.open.pending == nil)
+
+        // Every way to Spotlight stays shut: the switch, the system's own requests, a withdrawal.
+        await hub.writer.reconcile()
+        try await hub.writer.reindex(nil)
+        try await hub.writer.reindex([comet.id])
+        hub.preference.keep(false)
+        await hub.writer.reconcile()
+        #expect(index.events.isEmpty, "\(index.events)")
+    }
+
+    // MARK: Two writers
+
+    /// A scene that configures the place the hub already holds (a Shortcuts query read the same
+    /// launch before the scene existed) keeps its store and its writer: a reindex that waits on
+    /// Spotlight is not overtaken by the withdrawal of a second writer, which the first would
+    /// then undo with the offer it still holds.
+    @Test func aSceneThatConfiguresThePlaceTheHubHoldsKeepsItsStoreAndItsWriter() async throws {
+        let hub = AndroidAppsHub()
+        let work = VirtualMachineID()
+        let cache = directory()
+        hub.locate = { AndroidAppsHub.Location(directory: cache, owner: work) }
+        hub.hostOffers = true
+        let index = RecordingAppsIndex()
+        hub.searchIndex = index
+        hub.preference = AndroidAppSearchPreference(
+            defaults: try #require(UserDefaults(suiteName: "andarium-identity-test-\(UUID().uuidString)")))
+        hub.preference.keep(true)
+        // The cold lookup, as a query the system runs before any scene.
+        let store = hub.store
+        try store.apply(AndroidAppList(apps: ScriptedAndroidApps.sampleApps, digest: "d1"), at: Date())
+        let first = hub.writer
+
+        index.holdsNextOffer = true
+        let reindex = Task { try await first.reindex(nil) }
+        for _ in 0..<500 where !index.events.contains("offer-started") { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(index.events.contains("offer-started"))
+
+        // The scene's own configuration names the place the hub holds.
+        hub.configure(directory: cache, owner: work)
+        #expect(hub.store === store)
+        #expect(hub.writer === first)
+        // Search is turned off while the offer waits: the withdrawal queues behind it.
+        hub.preference.keep(false)
+        let withdrawal = Task { await hub.writer.reconcile() }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(!index.events.contains("withdraw"), "the withdrawal overtook the offer: \(index.events)")
+        index.letGo()
+        try await reindex.value
+        await withdrawal.value
+        let offer = try #require(index.events.firstIndex(of: "offer"))
+        let withdraw = try #require(index.events.firstIndex(of: "withdraw"))
+        #expect(offer < withdraw, "\(index.events)")
+        // Search is off, and what Spotlight is recorded to hold is the withdrawal.
+        #expect(hub.preference.indexed == "off")
+
+        // Another place, or another owner, is another cache.
+        hub.configure(directory: cache, owner: VirtualMachineID())
+        #expect(hub.store !== store)
+        #expect(hub.writer !== first)
     }
 
     // MARK: The intent

@@ -51,10 +51,20 @@ nonisolated struct AndroidAppEntity: AppEntity, IndexedEntity {
         AndroidAppIdentity(identifier: id)?.component.identifier ?? id
     }
 
+    /// The app's artwork, from the cache of the virtual machine this process
+    /// runs and only for its own apps: the app of another virtual machine, or of
+    /// one that no longer exists, may look different and is shown with the
+    /// fallback picture (the cache here is not its).
+    var iconData: Data? {
+        guard let identity = AndroidAppIdentity(identifier: id), identity.owner == AndroidAppsHub.shared.owner
+        else { return nil }
+        return AndroidAppsHub.shared.store.icon(forID: identity.component.identifier)
+    }
+
     var displayRepresentation: DisplayRepresentation {
         DisplayRepresentation(
             title: "\(name)", subtitle: "Android",
-            image: AndroidAppsHub.shared.store.icon(forID: cacheID).map { DisplayRepresentation.Image(data: $0) }
+            image: iconData.map { DisplayRepresentation.Image(data: $0) }
                 ?? DisplayRepresentation.Image(systemName: "app.dashed"))
     }
 
@@ -62,7 +72,7 @@ nonisolated struct AndroidAppEntity: AppEntity, IndexedEntity {
         let attributes = defaultAttributeSet
         attributes.title = name
         attributes.keywords = ["Android", cacheID.split(separator: "/").first.map(String.init) ?? cacheID]
-        attributes.thumbnailData = AndroidAppsHub.shared.store.icon(forID: cacheID)
+        attributes.thumbnailData = iconData
         return attributes
     }
 }
@@ -81,7 +91,7 @@ nonisolated struct AndroidAppQuery: EnumerableEntityQuery {
 
     func entities(for identifiers: [AndroidAppEntity.ID]) async throws -> [AndroidAppEntity] {
         let hub = AndroidAppsHub.shared
-        guard hub.hostOffers else { return [] }
+        guard hub.publishes else { return [] }
         let store = hub.store
         let catalog = store.catalog()
         let owner = hub.owner
