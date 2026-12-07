@@ -305,6 +305,11 @@ def evaluate(report: Report, screens: collections.abc.Mapping[str, str]) -> list
     return problems
 
 
+# What a read row appends once its reader window has closed (the tool's checkNoFenceLeft): the sync files of the
+# process before the window opened and after it closed, as the two groups.
+CENSUS = r"(?:, (\d+) sync files open before the window and (\d+) after it closed)?"
+
+
 def withheld_reason(name: str) -> str | None:
     """The pattern of what a required row says where the guest offers no wide format; None for a row that passes."""
     if name.startswith("config-first-") or name == "config-attributes-eight-bit":
@@ -313,9 +318,13 @@ def withheld_reason(name: str) -> str | None:
     if name.startswith("config-attributes-"):
         return re.escape(f"no config of visual {visual}")
     if name.startswith(("config-wide-", "egl-")):
+        # An EGL read row fails at its config, before any reader window opens: it has no census.
         return re.escape(f"no config of {sizes} among 0 (EGL_EXT_pixel_format_float not advertised)")
     if name.endswith(("-compose", "-read")):
-        return rf"the surface does not offer format {vulkan} for sRGB among \d+ formats; format {vulkan}"
+        reason = rf"the surface does not offer format {vulkan} for sRGB among \d+ formats; format {vulkan}"
+        # A Vulkan read row opens its reader window before the surface refuses the format, so it ends with the
+        # census; a row that fails before a window opens has none, and a compose row never has one.
+        return reason + CENSUS if name.endswith("-read") else reason
     return rf"AHardwareBuffer_allocate returned -?\d+ \(isSupported 0, RGBA_8888 1\); format {vulkan}"
 
 
@@ -339,8 +348,11 @@ def evaluate_withheld(report: Report) -> list[str]:
                 problems.append(f"{name} FAIL: {seen}")
         elif outcome != "FAIL":
             problems.append(f"{name} passed on a host that cannot render to its format")
-        elif not re.fullmatch(reason, seen):
-            problems.append(f"{name} failed for another reason: {seen}")
+        else:
+            match = re.fullmatch(reason, seen)
+            # A fence left open on a host that cannot render is still a leak: the census must not grow.
+            if match is None or (match.lastindex and int(match.group(2)) > int(match.group(1))):
+                problems.append(f"{name} failed for another reason: {seen}")
     problems += [f"{showing.row} showed a window" for showing in report.showing]
     problems += [f"{name} began to read a window although its format is withheld" for name in report.reading]
     return problems

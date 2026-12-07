@@ -30,7 +30,7 @@ FAIL vulkan-rgba16f-sample: AHardwareBuffer_allocate returned -2147483648 (isSup
 FAIL vulkan-rgba16f-compose: the surface does not offer format 97 for sRGB among 3 formats; format 97
 FAIL egl-rgba1010102-read: no config of 10/10/10/2 among 0 (EGL_EXT_pixel_format_float not advertised)
 FAIL egl-rgba16f-read: no config of 16/16/16/16 among 0 (EGL_EXT_pixel_format_float not advertised)
-FAIL vulkan-rgba1010102-read: the surface does not offer format 64 for sRGB among 3 formats; format 64
-FAIL vulkan-rgba16f-read: the surface does not offer format 97 for sRGB among 3 formats; format 97
+FAIL vulkan-rgba1010102-read: the surface does not offer format 64 for sRGB among 3 formats; format 64, 0 sync files open before the window and 0 after it closed
+FAIL vulkan-rgba16f-read: the surface does not offer format 97 for sRGB among 3 formats; format 97, 0 sync files open before the window and 0 after it closed
 FAIL: 34 rows, 24 failed
 kernarium-exit=1

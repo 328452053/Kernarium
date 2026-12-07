@@ -334,6 +334,64 @@ class WithheldTests(unittest.TestCase):
                 text = replacing(fixture("without-formats.txt"), f"FAIL {row}:", f"FAIL {row}: {seen}\n")
                 self.assertEqual(self.evaluate(text), [f"{row} failed for another reason: {seen}"])
 
+    CENSUS = ", {before} sync files open before the window and {after} after it closed"
+
+    def with_seen(self, row: str, seen: str) -> str:
+        """The withheld capture with one required row's line replaced by FAIL row: seen."""
+        text = fixture("without-formats.txt")
+        line = next(line for line in text.splitlines() if line.startswith(f"FAIL {row}:"))
+        return text.replace(line, f"FAIL {row}: {seen}")
+
+    def census_free(self, row: str) -> str:
+        """The row's withheld reason as the capture says it, without the census."""
+        line = next(line for line in fixture("without-formats.txt").splitlines() if line.startswith(f"FAIL {row}:"))
+        return re.sub(r", \d+ sync files open before the window and \d+ after it closed$", "", line[len(f"FAIL {row}: "):])
+
+    def test_a_vulkan_read_row_ends_with_its_census_in_the_capture(self) -> None:
+        for row in ("vulkan-rgba1010102-read", "vulkan-rgba16f-read"):
+            with self.subTest(row=row):
+                line = next(line for line in fixture("without-formats.txt").splitlines()
+                            if line.startswith(f"FAIL {row}:"))
+                self.assertRegex(line, r"; format \d+, 0 sync files open before the window and 0 after it closed$")
+
+    def test_a_withheld_vulkan_read_row_may_carry_its_census_or_not(self) -> None:
+        for row in ("vulkan-rgba1010102-read", "vulkan-rgba16f-read"):
+            reason = self.census_free(row)
+            for before, after in ((0, 0), (5, 0), (3, 3), (5, 4)):
+                with self.subTest(row=row, before=before, after=after):
+                    seen = reason + self.CENSUS.format(before=before, after=after)
+                    self.assertEqual(self.evaluate(self.with_seen(row, seen)), [])
+            with self.subTest(row=row, census="none"):
+                self.assertEqual(self.evaluate(self.with_seen(row, reason)), [])
+
+    def test_a_withheld_read_row_that_left_a_fence_open_failed_for_another_reason(self) -> None:
+        for row in ("vulkan-rgba1010102-read", "vulkan-rgba16f-read"):
+            for before, after in ((0, 1), (5, 6), (0, 12)):
+                with self.subTest(row=row, before=before, after=after):
+                    seen = self.census_free(row) + self.CENSUS.format(before=before, after=after)
+                    self.assertEqual(self.evaluate(self.with_seen(row, seen)),
+                                     [f"{row} failed for another reason: {seen}"])
+
+    def test_a_withheld_read_row_with_text_that_is_not_the_census(self) -> None:
+        row = "vulkan-rgba16f-read"
+        reason = self.census_free(row)
+        census = self.CENSUS.format(before=0, after=0)
+        for tail in (", one more thing", census + ", one more thing", census + census, census + ".",
+                     ", 0 sync files open before the window", ", x sync files open before the window and 0 after it closed",
+                     ", 0 sync files open before the window and 0 after it closed ", "; " + census[2:]):
+            with self.subTest(tail=tail):
+                self.assertEqual(self.evaluate(self.with_seen(row, reason + tail)),
+                                 [f"{row} failed for another reason: {reason + tail}"])
+
+    def test_only_a_vulkan_read_row_has_a_census(self) -> None:
+        census = self.CENSUS.format(before=0, after=0)
+        # The EGL read rows fail at their config, before a window opens; a compose row is not a read row.
+        for row in ("egl-rgba16f-read", "egl-rgba1010102-read", "egl-rgba16f-compose", "vulkan-rgba16f-compose"):
+            with self.subTest(row=row):
+                reason = self.census_free(row)
+                self.assertEqual(self.evaluate(self.with_seen(row, reason + census)),
+                                 [f"{row} failed for another reason: {reason + census}"])
+
     def test_a_config_an_ordinary_request_gets_must_pass(self) -> None:
         text = replacing(fixture("without-formats.txt"), "PASS config-first-hwui:",
                          "FAIL config-first-hwui: no config: EGL error 0x3000\n")
