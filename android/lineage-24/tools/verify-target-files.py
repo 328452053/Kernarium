@@ -1765,7 +1765,6 @@ def check_boot_policy(
             if name in infos
         ),
     )
-    check_speech_app(archive, infos)
     check_media_codecs_c2(read_small(archive, infos["VENDOR/etc/media_codecs_c2.xml"]))
 
     ueventd_payload = read_small(
@@ -4875,19 +4874,19 @@ def check_selinux_policy(
     app_policies = (platform_policy, vendor_policy, system_ext_policy) + tuple(
         read_small(archive, infos[name]) for name in APP_POLICY_CIL if name in infos
     )
-    seapp_contexts = "\n".join(
-        read_small(archive, infos[name], PLATFORM_POLICY_LIMIT).decode("utf-8", errors="strict")
+    seapp_files = [
+        (name, read_small(archive, infos[name], PLATFORM_POLICY_LIMIT).decode("utf-8", errors="strict"))
         for name in SEAPP_CONTEXT_FILES
         if name in infos
-    )
+    ]
     check_sms_policy(
         contexts,
         app_policies,
-        seapp_contexts,
+        "\n".join(text for _, text in seapp_files),
         read_small(archive, infos["SYSTEM_EXT/etc/selinux/system_ext_file_contexts"]),
         build_variant,
     )
-    check_speech_policy(app_policies, seapp_contexts)
+    check_speech_policy(app_policies, seapp_files, check_speech_app(archive, infos))
 
 
 def media_codec_limit(codec: ET.Element, name: str) -> ET.Element:
@@ -5609,10 +5608,12 @@ def manifest_elements(manifest: bytes) -> list[tuple[str, dict[str, str | int | 
     return [(path[-1], attributes) for path, attributes in manifest_nodes(manifest)]
 
 
-def check_speech_app(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo]) -> None:
+def check_speech_app(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo]) -> int:
     try:
         with zipfile.ZipFile(io.BytesIO(read_small(archive, infos[SPEECH_APK], 4 << 20))) as apk:
-            nodes = list(manifest_nodes(apk.read("AndroidManifest.xml"), nested=True))
+            compiled = apk.read("AndroidManifest.xml")
+            nodes = list(manifest_nodes(compiled, nested=True))
+            target_sdk = manifest_target_sdk(compiled)
     except (KeyError, OSError, ValueError, struct.error, IndexError, zipfile.BadZipFile) as problem:
         fail(f"{SPEECH_APK} has no readable manifest: {problem}")
 
@@ -5633,6 +5634,10 @@ def check_speech_app(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo]
         fail(f"{SPEECH_APK}: expected package {SPEECH_PACKAGE} with its own UID")
     if application.get("allowBackup") is not False or application.get("directBootAware") is not True:
         fail(f"{SPEECH_APK}: expected Direct Boot with backups disabled")
+    if application.get("label") != "iOS voices":
+        fail(f"{SPEECH_APK}: expected the iOS voices application label")
+    if any(attributes.get("enabled", True) is not True for attributes in (application, service)):
+        fail(f"{SPEECH_APK}: expected the speech service to be enabled")
     if (manifest_component_class(SPEECH_PACKAGE, service.get("name")) != f"{SPEECH_PACKAGE}.SpeechService"
             or service.get("exported") is not True or service.get("directBootAware") is not True):
         fail(f"{SPEECH_APK}: expected the exported Direct Boot speech service")
@@ -5661,6 +5666,9 @@ def check_speech_app(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo]
     if (len(certificates) != 1 or certificates[0].get("partition") != "system_ext"
             or PurePosixPath(certificates[0].get("certificate", "")).name != "platform.x509.pem"):
         fail(f"{SPEECH_APK}: expected the system_ext platform certificate")
+    if target_sdk is None or target_sdk < 1:
+        fail(f"{SPEECH_APK}: expected an integer target SDK for seapp lookup")
+    return target_sdk
 
 
 def seapp_entry_names(entry: dict[str, str], name: str) -> bool:
@@ -6730,7 +6738,32 @@ class SmsRule(NamedTuple):
         return self.policy_index == 1
 
 
-def check_speech_policy(policies: tuple[bytes, ...], seapp_contexts: str) -> None:
+def speech_seapp_rank(entry: dict[str, str], platform: bool, target_sdk: int) -> tuple[int, ...] | None:
+    """Android seapp precedence for the ordinary, privileged speech app (android_seapp.c)."""
+    if any(entry.get(key, "false") != "false" for key in
+           ("issystemserver", "isephemeralapp", "fromrunas", "isisolatedcomputeapp", "issdksandboxaudit",
+            "issdksandboxnext")):
+        return None
+    if entry.get("seinfo", "platform") != "platform" or entry.get("isprivapp", "true") != "true":
+        return None
+
+    def rank(value: str | None, wanted: str) -> tuple[int, int] | None:
+        if value is None:
+            return (0, 0)
+        if value.endswith("*") and wanted.startswith(value[:-1]):
+            return (1, len(value))
+        return (2, 0) if value == wanted else None
+
+    user = rank(entry.get("user"), "_app")
+    name = rank(entry.get("name"), SPEECH_PACKAGE)
+    minimum = int(entry.get("mintargetsdkversion", "0"))
+    if user is None or name is None or minimum > target_sdk:
+        return None
+    return ("isephemeralapp" in entry, *user, "seinfo" in entry, *name, "isprivapp" in entry,
+            minimum, platform)
+
+
+def check_speech_policy(policies: tuple[bytes, ...], seapp_files: list[tuple[str, str]], target_sdk: int) -> None:
     """The packaged speech engine runs as a single named application without a vsock grant."""
     domain = "kernarium_speech"
     expected = {"user": "_app", "seinfo": "platform", "isprivapp": "true", "name": SPEECH_PACKAGE,
@@ -6738,18 +6771,27 @@ def check_speech_policy(policies: tuple[bytes, ...], seapp_contexts: str) -> Non
     defaults = {"issystemserver": "false", "fromrunas": "false", "isisolatedcomputeapp": "false",
                 "issdksandboxaudit": "false", "issdksandboxnext": "false", "mintargetsdkversion": "0"}
     entries = [
-        {key.lower(): value if key.lower() in ("domain", "type", "level") else value.lower()
-         for key, value in entry.items()}
-        for entry in parse_seapp_contexts(seapp_contexts)
+        (path.split("/", 1)[0] in ("SYSTEM", "SYSTEM_EXT", "PRODUCT"),
+         {key.lower(): value if key.lower() in ("domain", "type", "level") else value.lower()
+          for key, value in entry.items()})
+        for path, text in seapp_files for entry in parse_seapp_contexts(text)
     ]
-    entries = [
+    declared = [
         {key: value for key, value in entry.items() if defaults.get(key) != value}
-        for entry in entries
+        for _, entry in entries
         if entry.get("domain") == domain
-        or ("name" in entry and seapp_entry_names(entry, SPEECH_PACKAGE))
     ]
-    if entries != [expected]:
+    if declared != [expected]:
         fail(f"seapp_contexts must select {domain} for {SPEECH_PACKAGE} exactly")
+    applicable = [(rank, entry) for platform, entry in entries
+                  if (rank := speech_seapp_rank(entry, platform, target_sdk)) is not None]
+    # libselinux picks the first matching entry with the requested output field.
+    for fields in (("domain", "levelfrom", "level"), ("type", "levelfrom", "level")):
+        matches = [(rank, entry) for rank, entry in applicable if fields[0] in entry]
+        highest = max(rank for rank, _ in matches)
+        if any(entry.get(field) != expected.get(field)
+               for rank, entry in matches if rank == highest for field in fields):
+            fail(f"seapp_contexts precedence changes the speech app's {fields[0]} mapping")
     sets = CilSets(policies)
     for attribute in ("appdomain", "coredomain"):
         if domain not in sets.members(attribute):

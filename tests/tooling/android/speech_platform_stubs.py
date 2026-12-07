@@ -7,10 +7,13 @@ STUBS = {
     "content/Context": """
 public class Context {
     public static final int RECEIVER_NOT_EXPORTED = 4;
+    private BroadcastReceiver registered;
+    private final android.content.pm.PackageManager packages = new android.content.pm.PackageManager();
     public Context createDeviceProtectedStorageContext() { return this; }
-    public void registerReceiver(BroadcastReceiver receiver, IntentFilter filter, int flags) {}
-    public void unregisterReceiver(BroadcastReceiver receiver) {}
-    public android.content.pm.PackageManager getPackageManager() { return new android.content.pm.PackageManager(); }
+    public void registerReceiver(BroadcastReceiver receiver, IntentFilter filter, int flags) { registered = receiver; }
+    public void unregisterReceiver(BroadcastReceiver receiver) { registered = null; }
+    public void dispatchBroadcast(Intent intent) { registered.onReceive(this, intent); }
+    public android.content.pm.PackageManager getPackageManager() { return packages; }
 }""",
     "content/BroadcastReceiver": """
 public abstract class BroadcastReceiver {
@@ -23,10 +26,13 @@ public class Intent {
     public static final String ACTION_PACKAGE_REMOVED = "removed";
     public static final String ACTION_PACKAGE_REPLACED = "replaced";
     public static final String EXTRA_REPLACING = "replacing";
-    public Intent(String action) {}
+    private final String action;
+    private boolean replacing;
+    public Intent(String action) { this.action = action; }
+    public Intent replacing() { replacing = true; return this; }
     public Intent setPackage(String packageName) { return this; }
-    public String getAction() { return ""; }
-    public boolean getBooleanExtra(String name, boolean fallback) { return fallback; }
+    public String getAction() { return action; }
+    public boolean getBooleanExtra(String name, boolean fallback) { return EXTRA_REPLACING.equals(name) ? replacing : fallback; }
 }""",
     "content/IntentFilter": """
 public class IntentFilter {
@@ -38,8 +44,9 @@ public class IntentFilter {
 public class PackageManager {
     public static final int MATCH_DIRECT_BOOT_AWARE = 1;
     public static final int MATCH_DIRECT_BOOT_UNAWARE = 2;
+    public boolean engineAvailable = true;
     public java.util.List<Object> queryIntentServices(android.content.Intent intent, int flags) {
-        return java.util.List.of();
+        return engineAvailable ? java.util.List.of(new Object()) : java.util.List.of();
     }
 }""",
     "os/Bundle": """
@@ -89,9 +96,16 @@ public interface SynthesisCallback {
 public class SynthesisRequest {
     private final CharSequence text;
     private final int rate;
+    private final int pitch;
+    private final int callerUid;
     public SynthesisRequest(CharSequence text, int rate) {
+        this(text, rate, 100, 10002);
+    }
+    public SynthesisRequest(CharSequence text, int rate, int pitch, int callerUid) {
         this.text = text;
         this.rate = rate;
+        this.pitch = pitch;
+        this.callerUid = callerUid;
     }
     public CharSequence getCharSequenceText() { return text; }
     public String getVoiceName() { return ""; }
@@ -99,8 +113,8 @@ public class SynthesisRequest {
     public String getCountry() { return "USA"; }
     public String getVariant() { return ""; }
     public int getSpeechRate() { return rate; }
-    public int getPitch() { return 100; }
-    public int getCallerUid() { return 10002; }
+    public int getPitch() { return pitch; }
+    public int getCallerUid() { return callerUid; }
 }""",
     "speech/tts/TextToSpeech": """
 public class TextToSpeech {

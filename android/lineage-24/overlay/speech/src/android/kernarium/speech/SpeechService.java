@@ -255,7 +255,7 @@ public final class SpeechService extends TextToSpeechService {
                         int status = finishSynthesis(callback, success ? TextToSpeech.SUCCESS : TextToSpeech.ERROR_SERVICE);
                         return switch (status) {
                             case TextToSpeech.STOPPED -> SpeechEngine.Outcome.CANCELLED;
-                            case TextToSpeech.SUCCESS -> SpeechEngine.Outcome.COMPLETED;
+                            case TextToSpeech.SUCCESS -> success ? SpeechEngine.Outcome.COMPLETED : SpeechEngine.Outcome.FAILED;
                             default -> SpeechEngine.Outcome.FAILED;
                         };
                     }

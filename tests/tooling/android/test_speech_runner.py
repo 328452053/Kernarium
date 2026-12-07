@@ -7,10 +7,16 @@ import io
 import sys
 import types
 import unittest
+from unittest.mock import Mock, patch
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "integration/android"))
 import run_android_speech as runner
+
+# Build 56, speech-first-logcat.log:13849 and speech-policy-logcat.log:15421.
+# The framework logs this at the client process. PID and TID are fixture values.
+DIRECT_BIND = "12-07 03:56:33.057  3020  612 I TextToSpeech: Sucessfully bound to com.reecedunn.espeak\n"
+WRAPPER_BIND = "12-07 03:59:12.451  3020  612 I TextToSpeech: Sucessfully bound to android.kernarium.speech\n"
 
 
 class SpeechRunnerTest(unittest.TestCase):
@@ -102,9 +108,26 @@ class SpeechRunnerTest(unittest.TestCase):
         self.assertFalse(runner.talkback_spoke(good, 10225, {3021}))
         self.assertFalse(runner.talkback_spoke(good.replace("android.kernarium.speech", "com.reecedunn.espeak"), 10225, {3020}))
         self.assertFalse(runner.talkback_spoke(good.replace(",7,", ",0,"), 10225, {3020}))
-        switch = "12-07 03:56:40.704 3020 612 I FailoverTextToSpeech: Switched to TTS engine: com.reecedunn.espeak"
-        self.assertTrue(runner.talkback_failed_over(switch, {3020}))
-        self.assertFalse(runner.talkback_failed_over(switch, {3021}))
+        self.assertTrue(runner.talkback_failed_over(DIRECT_BIND, {3020}))
+        self.assertFalse(runner.talkback_failed_over(DIRECT_BIND, {3021}))
+        self.assertFalse(runner.talkback_failed_over(WRAPPER_BIND, {3020}))
+
+    def test_talkback_checks_switch_after_playback_until_disabled(self):
+        events = WRAPPER_BIND
+        log = Mock()
+        log.mark.side_effect = lambda _: len(events) if log.mark.call_count > 1 else 0
+        log.since.side_effect = lambda start, end: events[start:end]
+
+        def set_enabled(guest, enabled):
+            nonlocal events
+            if not enabled:
+                events += DIRECT_BIND
+
+        with (patch.object(runner, "shell"), patch.object(runner, "talkback", side_effect=set_enabled),
+              patch.object(runner, "speech_from_talkback", return_value={3020})):
+            with self.assertRaisesRegex(runner.Failure, "TalkBack switched away"):
+                runner.talkback_cycle(Mock(), log)
+        log.mark.assert_called_with("talkback-disabled")
 
     def test_uptime_selection_and_policy(self):
         self.assertEqual(runner.guest_millis("48.91 390.55\n"), 48910)
@@ -156,6 +179,16 @@ def mutants() -> None:
          "test_clock_mapping_and_pipelined_verdict"),
         ("ignore TalkBack identity", "int(caller) == uid and int(pid) in pids and ", "",
          "test_talkback_event_identifies_the_caller_and_engine"),
+        ("miss the real TTS binding line", "Sucessfully bound to", "Switched to TTS engine:",
+         "test_talkback_event_identifies_the_caller_and_engine"),
+        ("ignore the saved TalkBack switch PID", "int(switch[1]) in pids and ", "",
+         "test_talkback_event_identifies_the_caller_and_engine"),
+        ("stop checking switches before TalkBack is disabled",
+         '    talkback(guest, False)\n    shell(guest, f"am force-stop --user 0 {TALKBACK}")\n'
+         '    check_talkback_switches(log, start, log.mark("talkback-disabled"), pids)',
+         '    check_talkback_switches(log, start, log.mark("talkback-disabled"), pids)\n'
+         '    talkback(guest, False)\n    shell(guest, f"am force-stop --user 0 {TALKBACK}")',
+         "test_talkback_checks_switch_after_playback_until_disabled"),
         ("exactly one space in audit denial", r"\bavc:\s+denied\b", r"\bavc: denied\b",
          "test_enforcing_audit_from_first_image"),
         ("accept permissive audit", r'and re.search(r"\bpermissive=0\b", line)', "",

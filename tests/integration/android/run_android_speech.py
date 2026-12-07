@@ -438,12 +438,13 @@ def talkback_spoke(output: str, uid: int, pids: set[int]) -> bool:
 
 
 def talkback_failed_over(output: str, pids: set[int]) -> bool:
-    switches = re.finditer(r"^\S+ \S+\s+(\d+)\s+\d+\s+\w FailoverTextToSpeech\s*:.*"
-                           r"Switched to TTS engine:\s*(\S+)", output, re.M)
+    # TextToSpeech logs the engine at the binding client, even with TalkBack's info logs disabled.
+    switches = re.finditer(r"^\S+ \S+\s+(\d+)\s+\d+\s+I TextToSpeech\s*:"
+                           r"\s*Sucessfully bound to (\S+)", output, re.M)
     return any(int(switch[1]) in pids and switch[2] != ENGINE for switch in switches)
 
 
-def speech_from_talkback(guest: Guest, log: GuestLog, locked: bool, cycle_start: int) -> None:
+def speech_from_talkback(guest: Guest, log: GuestLog, locked: bool) -> set[int]:
 
     def bound() -> bool | None:
         output = shell(guest, "dumpsys -t 3 accessibility", timeout=5)
@@ -465,8 +466,22 @@ def speech_from_talkback(guest: Guest, log: GuestLog, locked: bool, cycle_start:
         shell(guest, "am start -W -a android.settings.SETTINGS")
     until("TalkBack playback through the selected engine", 15, lambda: True if
           talkback_spoke(log.since(mark), int(match[1]), pids) else None)
-    require(not talkback_failed_over(log.since(cycle_start, log.mark("talkback-spoke")), pids),
+    return pids
+
+
+def check_talkback_switches(log: GuestLog, start: int, end: int, pids: set[int]) -> None:
+    require(not talkback_failed_over(log.since(start, end), pids),
             "TalkBack switched away from the selected engine")
+
+
+def talkback_cycle(guest: Guest, log: GuestLog) -> None:
+    shell(guest, "input keyevent KEYCODE_HOME")
+    start = log.mark("talkback-enable")
+    talkback(guest, True)
+    pids = speech_from_talkback(guest, log, locked=False)
+    talkback(guest, False)
+    shell(guest, f"am force-stop --user 0 {TALKBACK}")
+    check_talkback_switches(log, start, log.mark("talkback-disabled"), pids)
 
 
 def policy_denials(log: str, espeak_context: str) -> list[str]:
@@ -558,12 +573,7 @@ def rows(guest: Guest, probe: Probe, log: GuestLog) -> str:
     probe.run("flush", 55)
     print("PASS 6 caller-specific queue flush", flush=True)
     for _ in range(20):
-        shell(guest, "input keyevent KEYCODE_HOME")
-        cycle_start = log.mark("talkback-enable")
-        talkback(guest, True)
-        speech_from_talkback(guest, log, locked=False, cycle_start=cycle_start)
-        talkback(guest, False)
-        shell(guest, f"am force-stop --user 0 {TALKBACK}")
+        talkback_cycle(guest, log)
     print("PASS 7 twenty TalkBack init and speak cycles", flush=True)
 
     voices = probe.run("voices")
@@ -645,12 +655,14 @@ def main() -> int:
                 try:
                     require(shell(guest, "cmd user is-user-unlocked 0").strip() == "false",
                             "user was already unlocked at start of TalkBack Direct Boot row")
-                    speech_from_talkback(guest, log, locked=True, cycle_start=0)
+                    pids = speech_from_talkback(guest, log, locked=True)
                     require(shell(guest, "cmd user is-user-unlocked 0").strip() == "false",
                             "user unlocked during the TalkBack Direct Boot row")
                     require(process_context(guest, ENGINE).split(":")[2] == "kernarium_speech", "wrong Direct Boot domain")
+                    end = log.mark("locked-row-end")
+                    check_talkback_switches(log, 0, end, pids)
                     print("PASS 5 TalkBack spoke before first unlock", flush=True)
-                    check_logs(guest, log.since(0, log.mark("locked-row-end")), process_context(guest, ESPEAK))
+                    check_logs(guest, log.since(0, end), process_context(guest, ESPEAK))
                     print("PASS 9 no SELinux denials in either speech boot", flush=True)
                 finally:
                     guest_tools.check_color_crashes(guest, primary_failed=sys.exc_info()[0] is not None)

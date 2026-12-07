@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 package android.kernarium.speech;
 
+import android.content.Intent;
 import android.os.Handler;
+import android.os.Process;
 import android.speech.tts.SynthesisCallback;
 import android.speech.tts.SynthesisRequest;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.TextToSpeechService;
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.util.Locale;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
@@ -46,7 +50,7 @@ final class SpeechServiceTest {
     // The pinned callbacks have different done() paths when an error has been recorded.
     private static final class Callback implements TextToSpeechService.FrameworkCallback {
         final boolean file;
-        final CountDownLatch startedOutput = new CountDownLatch(1);
+        final CountDownLatch wroteAudio = new CountDownLatch(1);
         final CountDownLatch finishReached = new CountDownLatch(1);
         final CountDownLatch allowFinish;
         int status = TextToSpeech.SUCCESS;
@@ -69,12 +73,15 @@ final class SpeechServiceTest {
                 return TextToSpeech.ERROR;
             }
             started = true;
-            startedOutput.countDown();
             return TextToSpeech.SUCCESS;
         }
 
         @Override public synchronized int audioAvailable(byte[] pcm, int offset, int length) {
-            return started && status == TextToSpeech.SUCCESS ? TextToSpeech.SUCCESS : TextToSpeech.ERROR;
+            if (!started || status != TextToSpeech.SUCCESS) {
+                return TextToSpeech.ERROR;
+            }
+            wroteAudio.countDown();
+            return TextToSpeech.SUCCESS;
         }
 
         @Override public int getMaxBufferSize() { return 8192; }
@@ -124,7 +131,8 @@ final class SpeechServiceTest {
             if (status != TextToSpeech.SUCCESS) {
                 ++errors;
                 done = !file;
-                return TextToSpeech.ERROR;
+                // Playback returns SUCCESS once it dispatches to the started queue item.
+                return !file && started ? TextToSpeech.SUCCESS : TextToSpeech.ERROR;
             }
             ++successes;
             done = true;
@@ -144,6 +152,18 @@ final class SpeechServiceTest {
         client.progress.onBeginSynthesis(id, 22050, 2, 1);
         client.progress.onAudioAvailable(id, new byte[4]);
         client.progress.onDone(id);
+    }
+
+    private static long counter(SpeechService service, String field) {
+        var dump = new StringWriter();
+        service.dump(null, new PrintWriter(dump), new String[0]);
+        String prefix = field + "=";
+        for (String value : dump.toString().split("\\s+")) {
+            if (value.startsWith(prefix)) {
+                return Long.parseLong(value.substring(prefix.length()));
+            }
+        }
+        throw new AssertionError("missing service counter " + field);
     }
 
     static void run() throws Exception {
@@ -178,7 +198,42 @@ final class SpeechServiceTest {
         for (boolean file : new boolean[] {false, true}) {
             stopBarriers(file);
         }
+        adapterInputs();
         System.out.println("PASS speech service adapter: file and playback stop races, caller rate and late initialization");
+    }
+
+    private static void adapterInputs() throws Exception {
+        var service = new SpeechService();
+        service.onCreate();
+        try {
+            var initial = take(TextToSpeech.constructed, "package fixture did not connect");
+            initial.initialize(TextToSpeech.SUCCESS);
+            service.getPackageManager().engineAvailable = false;
+            service.dispatchBroadcast(new Intent(Intent.ACTION_PACKAGE_REMOVED).replacing());
+            check(counter(service, "ready") == 1, "replacement removal interrupted a ready client");
+            service.getPackageManager().engineAvailable = true;
+            service.dispatchBroadcast(new Intent(Intent.ACTION_PACKAGE_REPLACED).replacing());
+            var replacement = take(TextToSpeech.constructed, "replacement broadcast did not connect");
+            take(initial.shutdowns, "replacement broadcast kept the old client");
+            replacement.initialize(TextToSpeech.SUCCESS);
+
+            var output = new Callback(false);
+            int caller = Process.myUid();
+            var task = start(service, new SynthesisRequest("pitch", 100, 0, caller + 1), output);
+            var submission = take(replacement.submissions, "pitch fixture did not submit");
+            check(submission.params().getInt(TextToSpeech.Engine.KEY_PARAM_PITCH) == 1, "zero pitch was not clamped");
+            complete(replacement, submission.id());
+            await(task);
+            check(output.successes == 1 && counter(service, "nested") == 0, "external caller did not finish");
+
+            var nested = new Callback(false);
+            await(start(service, new SynthesisRequest("nested", 100, 100, caller), nested));
+            check(replacement.submissions.isEmpty() && nested.errors == 1 && counter(service, "nested") == 1,
+                    "same-UID caller was not rejected as nested");
+        } finally {
+            service.onDestroy();
+        }
+        System.out.println("PASS speech adapter inputs: replacement broadcast, pitch floor and nested caller");
     }
 
     private static void stopBarriers(boolean file) throws Exception {
@@ -214,6 +269,8 @@ final class SpeechServiceTest {
             await(nextTask);
             check(nextOutput.successes == 1 && nextOutput.stops == 0 && nextOutput.errors == 0,
                     "caller A stopped caller B");
+            check(counter(service, "completed") == 1 && counter(service, "failed") == 0,
+                    "successful terminal was not counted as completed");
 
             var blocked = new SynthesisRequest("terminal boundary", 100);
             var blockedOutput = new Callback(file, true);
@@ -227,6 +284,8 @@ final class SpeechServiceTest {
             await(blockedTask);
             check(blockedOutput.errors == 0 && blockedOutput.successes == 0 && blockedOutput.stops == 1,
                     "error overwrote the framework stop");
+            check(counter(service, "completed") == 1 && counter(service, "failed") == 0
+                    && counter(service, "cancelled") == 3, "framework stop was not counted as cancelled");
 
             var failed = new SynthesisRequest("inner error after format", 100);
             var failedOutput = new Callback(file);
@@ -235,12 +294,17 @@ final class SpeechServiceTest {
             replacement.initialize(TextToSpeech.SUCCESS);
             submitted = take(replacement.submissions, "inner error fixture did not submit");
             replacement.progress.onBeginSynthesis(submitted.id(), 22050, 2, 1);
-            check(failedOutput.startedOutput.await(1, TimeUnit.SECONDS), "inner error fixture did not start output");
+            replacement.progress.onAudioAvailable(submitted.id(), new byte[4]);
+            check(failedOutput.wroteAudio.await(1, TimeUnit.SECONDS), "inner error fixture did not deliver audio");
             replacement.progress.onError(submitted.id(), TextToSpeech.ERROR_SERVICE);
             await(failedTask);
             failedOutput.frameworkStop();
-            check(failedOutput.errors == 1 && failedOutput.successes == 0 && failedOutput.stops == 0,
+            check(failedOutput.errors == 1 && failedOutput.status == TextToSpeech.ERROR_SERVICE
+                    && failedOutput.successes == 0 && failedOutput.stops == 0,
                     "started failure did not have exactly one terminal");
+            check(counter(service, "completed") == 1 && counter(service, "failed") == 1,
+                    "started failure was not counted as failed");
+            System.out.println("PASS started " + (file ? "file" : "playback") + " failure: one client error, failed +1");
         } finally {
             service.onDestroy();
         }

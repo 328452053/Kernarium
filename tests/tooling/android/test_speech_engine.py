@@ -38,7 +38,22 @@ MUTANTS = {
     "stop before entry ignored": (ENGINE_SOURCE, "if (output.stopped())", "if (false)"),
     "unguarded terminal dispatch": (SERVICE_SOURCE,
         "int status = finishSynthesis(callback, success ? TextToSpeech.SUCCESS : TextToSpeech.ERROR_SERVICE);",
-        "callback.error(TextToSpeech.ERROR_SERVICE);\n                        int status = callback.done();"),
+        "int status;\n"
+        "                        if (success) {\n"
+        "                            status = finishSynthesis(callback, TextToSpeech.SUCCESS);\n"
+        "                        } else {\n"
+        "                            callback.error(TextToSpeech.ERROR_SERVICE);\n"
+        "                            status = callback.done();\n"
+        "                        }"),
+    "started playback failure counted as completed": (SERVICE_SOURCE,
+        "case TextToSpeech.SUCCESS -> success ? SpeechEngine.Outcome.COMPLETED : SpeechEngine.Outcome.FAILED;",
+        "case TextToSpeech.SUCCESS -> SpeechEngine.Outcome.COMPLETED;"),
+    "receiver processes transient replacement removal": (SERVICE_SOURCE,
+        "intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)", "false"),
+    "receiver loses replacement notification": (SERVICE_SOURCE,
+        "                    Intent.ACTION_PACKAGE_REPLACED.equals(intent.getAction()));", "                    false);"),
+    "adapter passes zero pitch": (SERVICE_SOURCE, "Math.max(1, request.getPitch())", "request.getPitch()"),
+    "adapter accepts a same-UID caller": (SERVICE_SOURCE, "request.getCallerUid() == Process.myUid()", "false"),
     "queued send not resolved": (ENGINE_SOURCE,
         "if (connection != Connection.READY || generation != chunk.generation) {\n                end(chunk, End.INNER_ERROR);",
         "if (connection != Connection.READY || generation != chunk.generation) {"),
@@ -106,6 +121,8 @@ def run(tools: dict[str, str], root: Path) -> None:
                                 text=True, capture_output=True, timeout=10)
         if result.returncode != 1 or "AssertionError" not in result.stderr:
             raise ValueError(f"mutant {label!r} was not rejected by an assertion: {result.stderr}")
+        if label == "unguarded terminal dispatch" and "engine did not reach terminal boundary" not in result.stderr:
+            raise ValueError(f"mutant {label!r} failed before the stop barrier: {result.stderr}")
         print(f"PASS rejected mutant: {label}", flush=True)
 
 

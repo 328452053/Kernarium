@@ -1103,7 +1103,13 @@ def speech_apk_fixture(binary_xml, variant: str | None) -> bytes:
     if variant == "shared-user":
         manifest["sharedUserId"] = "android.uid.system"
     application = (("allowBackup", variant == "allow-backup"), ("directBootAware", True))
+    if variant != "missing-label":
+        application += (("label", "iOS voices"),)
     service = (("name", ".SpeechService"), ("exported", variant != "unexported"), ("directBootAware", True))
+    if variant == "disabled-service":
+        service += (("enabled", False),)
+    if variant == "disabled-application":
+        application += (("enabled", False),)
     intent = element("intent-filter", (("priority", 0 if variant == "wrong-priority" else 0xFFFFFFFF),), (
         element("action", (("name", "android.intent.action.TTS_SERVICE"),)),
         element("category", (("name", "android.intent.category.DEFAULT"),)),
@@ -1111,6 +1117,7 @@ def speech_apk_fixture(binary_xml, variant: str | None) -> bytes:
     metadata = element("meta-data", (("name", "android.speech.tts"), ("resource", binary_xml.Reference(0x7F010000))))
     query = "com.example.other" if variant == "wrong-query" else "com.reecedunn.espeak"
     children = [
+        element("uses-sdk", (("targetSdkVersion", 37),)),
         element("queries", (), (element("package", (("name", query),)), element("intent", (), (
             element("action", (("name", "android.intent.action.TTS_SERVICE"),)),
         )))),
@@ -3144,7 +3151,10 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 )
                 sms_policy = sms_policy_fixture(verifier, sms_policy_variant, build_variant)
                 icons = icons_fixture(verifier, icons_variant)
-                archive.writestr("SYSTEM/etc/selinux/plat_seapp_contexts", sms_policy["seapp_plat"] + icons["seapp_plat"])
+                lower_speech = ("user=_app seinfo=platform isPrivApp=true name=android.kernarium.* "
+                                "domain=platform_app type=app_data_file levelFrom=user\n")
+                archive.writestr("SYSTEM/etc/selinux/plat_seapp_contexts",
+                                 sms_policy["seapp_plat"] + icons["seapp_plat"] + lower_speech)
                 speech_seapp = ("user=_app seinfo=platform isPrivApp=true name=android.kernarium.speech "
                                 "domain=kernarium_speech type=app_data_file levelFrom=all\n")
                 if speech_policy_variant == "wildcard":
@@ -3154,6 +3164,11 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 if speech_policy_variant == "odm-extra-package":
                     archive.writestr("ODM/etc/selinux/odm_seapp_contexts",
                                      speech_seapp.replace("android.kernarium.speech", "android.kernarium.other"))
+                if speech_policy_variant in ("stolen-domain", "stolen-type"):
+                    output = "domain=platform_app" if speech_policy_variant == "stolen-domain" else "type=privapp_data_file"
+                    archive.writestr("ODM/etc/selinux/odm_seapp_contexts",
+                                     "user=_app seinfo=platform isPrivApp=true name=android.kernarium.speech "
+                                     f"minTargetSdkVersion=37 {output} levelFrom=all\n")
                 speech_seapp = speech_seapp.replace("isPrivApp=true", "isPrivApp=TRUE")
                 archive.writestr(
                     "SYSTEM_EXT/etc/selinux/system_ext_seapp_contexts",
@@ -8131,6 +8146,8 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             ("speech-wildcard", {"speech_policy_variant": "wildcard"}, "select kernarium_speech .*exactly"),
             ("speech-extra-package", {"speech_policy_variant": "extra-package"}, "select kernarium_speech .*exactly"),
             ("speech-odm-extra-package", {"speech_policy_variant": "odm-extra-package"}, "select kernarium_speech .*exactly"),
+            ("speech-stolen-domain", {"speech_policy_variant": "stolen-domain"}, "precedence changes the speech app's domain"),
+            ("speech-stolen-type", {"speech_policy_variant": "stolen-type"}, "precedence changes the speech app's type"),
             *((f"speech-no-{service}", {"speech_policy_variant": f"no-{service}"},
                f"does not allow kernarium_speech {service} service_manager find")
               for service in ("activity_service", "package_service", "texttospeech_service",
@@ -8141,6 +8158,9 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             ("speech-wrong-priority", {"speech_policy_variant": "wrong-priority"}, "expected the speech-engine intent filter"),
             ("speech-enables-backup", {"speech_policy_variant": "allow-backup"}, "with backups disabled"),
             ("speech-unexported", {"speech_policy_variant": "unexported"}, "expected the exported Direct Boot speech service"),
+            ("speech-disabled-service", {"speech_policy_variant": "disabled-service"}, "speech service to be enabled"),
+            ("speech-disabled-application", {"speech_policy_variant": "disabled-application"}, "speech service to be enabled"),
+            ("speech-missing-label", {"speech_policy_variant": "missing-label"}, "expected the iOS voices application label"),
             ("speech-wrong-query", {"speech_policy_variant": "wrong-query"}, "expected the eSpeak NG package and TTS visibility queries"),
             ("speech-wrong-certificate", {"speech_policy_variant": "wrong-certificate"}, "expected the system_ext platform certificate"),
             ("speech-not-appdomain", {"speech_policy_variant": "no-appdomain"}, "kernarium_speech is not in appdomain"),
