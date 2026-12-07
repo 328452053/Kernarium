@@ -30,21 +30,10 @@ public struct SpeechLimits {
     private var speaks = Bucket(rate: 20, capacity: 50)
     private var prewarms = Bucket(rate: 1 / 5, capacity: 1)
     private var sessions = Bucket(rate: 1, capacity: 5)
-    public private(set) var warm: [String] = []
 
     public init() {}
 
     public mutating func allowSpeak(at now: TimeInterval) -> Bool { speaks.take(at: now) == 0 }
     public mutating func allowPrewarm(at now: TimeInterval) -> Bool { prewarms.take(at: now) == 0 }
     public mutating func sessionWait(at now: TimeInterval) -> TimeInterval { sessions.take(at: now) }
-
-    public mutating func remember(_ identifier: String) {
-        warm.removeAll { $0 == identifier }
-        warm.insert(identifier, at: 0)
-        if warm.count > 4 { warm.removeLast() }
-    }
-
-    public mutating func retainVoices(_ identifiers: Set<String>) {
-        warm.removeAll { !identifiers.contains($0) }
-    }
 }

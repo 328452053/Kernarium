@@ -14,7 +14,15 @@ struct SpeechSessionTests {
     private final class Environment: SpeechSessionEnvironment {
         var now: TimeInterval = 0
         var recording = false
-        var voiceList = [FakeSpeechVoices.english]
+        private var inventory = [FakeSpeechVoices.english]
+        private(set) var voiceListReads = 0
+        var voiceList: [SpeechVoice] {
+            get {
+                voiceListReads += 1
+                return inventory
+            }
+            set { inventory = newValue }
+        }
         let fake = FakeSpeechRenderer()
         var renderer: any SpeechRendering { fake }
         var sent: [Frame] = []
@@ -54,7 +62,7 @@ struct SpeechSessionTests {
                 .flatMap { UInt32($0.dropFirst("generation=".count)) } ?? 1
             let rig = Environment()
             let work = SpeechHostResources()
-            work.limits.remember(FakeSpeechVoices.english.identifier)
+            rig.fake.warmVoiceIDs.insert(FakeSpeechVoices.english.identifier)
             let session = SpeechSession(generation: generation, work: work, environment: rig)
             var expectingWarmTags = false
             for step in parts[1].split(separator: " ") {
@@ -86,7 +94,7 @@ struct SpeechSessionTests {
                     case "~prewarm-bucket-empty": _ = work.limits.allowPrewarm(at: rig.now)
                     case "~render-empty": rig.fake.emit(.finished)
                     case "~voice-cold-stalls":
-                        work.limits.retainVoices([])
+                        rig.fake.warmVoiceIDs.removeAll()
                         rig.stallPrewarm = true
                     default: Issue.record("unhandled fixture event \(step)")
                     }
@@ -101,6 +109,9 @@ struct SpeechSessionTests {
                 }
             }
             #expect(!expectingWarmTags && rig.sent.isEmpty, "\(name)")
+            if name == "speak_preempts_prewarm" {
+                #expect(rig.fake.prewarmsCancelled == [1])
+            }
         }
     }
 
@@ -171,7 +182,7 @@ struct SpeechSessionTests {
         let work = SpeechHostResources()
         let voice = FakeSpeechVoices.enhanced
         rig.voiceList = [voice]
-        work.limits.remember(voice.identifier)
+        rig.fake.warmVoiceIDs.insert(voice.identifier)
         let session = try paired(rig, work: work)
         var request: UInt32 = 0
 
@@ -270,6 +281,200 @@ struct SpeechSessionTests {
         stale(.finished)
         #expect(rig.sent.isEmpty)
         #expect(!rig.closed)
+    }
+
+    @Test func queuedPrewarmLeavesTheAfterStopClassIntact() throws {
+        let rig = Environment()
+        let session = try paired(rig)
+        try speak(1, session)
+        try input(.prewarm(["en-US"]), session)
+        #expect(rig.fake.tokens == [1])
+        try input(.stop, session, request: 1, chunk: 0)
+        #expect(rig.sent.last?.body == .done(.stopped, sentSamples: 0))
+        #expect(rig.fake.tokens == [1, 2])
+        try speak(2, session)
+        #expect(rig.sent.last?.body == .accepted(.afterStop))
+    }
+
+    @Test func fallingCreditClosesAnOtherwiseValidSession() throws {
+        let rig = Environment()
+        let session = try paired(rig)
+        try speak(1, session)
+        rig.fake.emit(.pcm(Data(repeating: 1, count: 8), nonSilent: true))
+        try giveCredit(4, session)
+        #expect(!rig.closed)
+        try giveCredit(2, session)
+        #expect(rig.closed)
+    }
+
+    @Test func refusalsCheckBoundsAvailabilityLimitBusyAndVoiceInOrder() throws {
+        let rig = Environment()
+        let work = SpeechHostResources()
+        let session = try paired(rig, work: work)
+        try speak(1, session)
+        rig.voiceList = []
+        session.voicesChanged()
+        for request in UInt32(2)...50 {
+            try speak(request, session)
+            #expect(rig.sent.last?.body == .refused(.busy))
+        }
+        try speak(51, session)
+        #expect(rig.sent.last?.body == .refused(.limit))
+        rig.recording = true
+        session.recordingChanged()
+        try speak(52, session)
+        #expect(rig.sent.last?.body == .refused(.unavailable))
+        try input(.speak(.init(rate: 9, pitch: 100, tag: "en-US", text: "Test")),
+                  session, request: 53, chunk: 1)
+        #expect(rig.sent.last?.body == .refused(.bounds))
+        rig.recording = false
+        rig.now = 1
+        session.recordingChanged()
+        try speak(54, session)
+        #expect(rig.sent.last?.body == .refused(.noVoice))
+    }
+
+    @Test func speechReadsCachedInventoryUntilTheSystemChangesIt() throws {
+        let rig = Environment()
+        let session = try paired(rig)
+        #expect(rig.voiceListReads == 1)
+        rig.voiceList = []
+        try speak(1, session)
+        #expect(rig.sent.last?.body == .accepted(.cold))
+        rig.fake.emit(.finished)
+        #expect(rig.voiceListReads == 1)
+        session.voicesChanged()
+        try speak(2, session)
+        #expect(rig.sent.last?.body == .refused(.noVoice))
+        #expect(rig.voiceListReads == 2)
+    }
+
+    @Test func currentMajorClosesIfAFrameArrivesDuringHelloWait() throws {
+        let work = SpeechHostResources()
+        for _ in 0..<5 { _ = work.limits.sessionWait(at: 0) }
+        let rig = Environment()
+        let session = SpeechSession(generation: 1, work: work, environment: rig)
+        try input(.helloGuest(major: 1, minor: 0, window: 8192), session, generation: 0)
+        #expect(session.deadline == 1)
+        try input(.reader(false), session)
+        #expect(rig.closed && rig.sent.isEmpty)
+    }
+
+    @Test func extraPrewarmsAndAvailabilityOnWaitForTheirOwnLimits() throws {
+        let rig = Environment()
+        let session = try paired(rig)
+        for _ in 0..<3 { try input(.prewarm(["en-US"]), session) }
+        #expect(rig.fake.tokens == [1, 2])
+        rig.recording = true
+        session.recordingChanged()
+        #expect(rig.sent.last?.body == .availability(.recording))
+        rig.recording = false
+        rig.now = 0.999
+        session.recordingChanged()
+        #expect(rig.sent.last?.body == .availability(.recording))
+        rig.now = 1
+        session.poll()
+        #expect(rig.sent.last?.body == .availability(nil))
+        rig.now = 4.999
+        try input(.prewarm(["en-US"]), session)
+        #expect(rig.fake.tokens == [1, 2])
+        rig.now = 5
+        try input(.prewarm(["en-US"]), session)
+        #expect(rig.fake.tokens == [1, 2, 3])
+    }
+
+    @Test func readerResetsAtBothConnectionBoundaries() throws {
+        let rig = Environment()
+        let work = SpeechHostResources()
+        work.retention.reader = true
+        let session = try paired(rig, work: work)
+        #expect(!work.retention.reader)
+        try input(.reader(true), session)
+        #expect(work.retention.reader)
+        session.close()
+        #expect(!work.retention.reader)
+    }
+
+    @Test func failedAndEmptyRendersCountWarmAndAfterStopMisses() throws {
+        let rig = Environment()
+        let work = SpeechHostResources()
+        let voice = FakeSpeechVoices.enhanced
+        rig.voiceList = [voice]
+        rig.fake.warmVoiceIDs.insert(voice.identifier)
+        let session = try paired(rig, work: work)
+
+        try speak(1, session)
+        #expect(rig.sent.last?.body == .accepted(.warm))
+        rig.now = 0.151
+        rig.fake.emit(.finished)
+        #expect(rig.sent.last?.body == .done(.failed, sentSamples: 0))
+
+        try speak(2, session)
+        rig.now += 0.151
+        rig.fake.emit(.failed)
+        #expect(work.voices.select("en-US") == voice)
+
+        try speak(3, session)
+        #expect(rig.sent.last?.body == .accepted(.afterStop))
+        rig.now += 0.304
+        rig.fake.emit(.failed)
+        #expect(rig.fake.replacements == 1)
+        #expect(work.voices.select("en-US") == nil)
+    }
+
+    @Test func readerKeepsResourcesUntilItTurnsOff() throws {
+        let rig = Environment()
+        let session = try paired(rig)
+        try input(.reader(true), session)
+        try input(.prewarm(["en-US"]), session)
+        rig.now = 301
+        session.poll()
+        #expect(rig.fake.releases == 0)
+        try input(.reader(false), session)
+        session.poll()
+        #expect(rig.fake.releases == 1)
+    }
+
+    @Test func silentPrewarmExpiresAndLetsIdleReleaseRun() throws {
+        let rig = Environment()
+        rig.stallPrewarm = true
+        let session = try paired(rig)
+        try input(.prewarm(["en-US"]), session)
+        let deadline = try #require(session.deadline)
+        #expect(deadline > 0 && deadline < SpeechRetention.idleDuration)
+        rig.now = deadline
+        session.poll()
+        #expect(rig.fake.prewarmsCancelled == [1])
+        #expect(session.deadline == SpeechRetention.idleDuration)
+        rig.now = SpeechRetention.idleDuration
+        session.poll()
+        #expect(rig.fake.releases == 1)
+    }
+
+    @Test func foreignAndCurrentHellosShareTheSessionBucket() throws {
+        let work = SpeechHostResources()
+        for generation in UInt32(1)...6 {
+            let rig = Environment()
+            let session = SpeechSession(generation: generation, work: work, environment: rig)
+            try input(.foreignGuest(major: 2, minor: 0, rest: Data()), session, generation: 0)
+            if generation == 6 {
+                #expect(rig.sent.isEmpty)
+                #expect(session.deadline == 1)
+                // Foreign frames after the hello drain even while the reply waits.
+                try input(.reader(true), session, generation: generation - 1)
+                #expect(!rig.closed)
+                rig.now = 1
+                session.poll()
+            }
+            #expect(rig.sent.map(\.body) == [.helloHost(major: 1, minor: 0), .availability(.version)])
+            session.close()
+        }
+        let rig = Environment()
+        rig.now = 1
+        let compatible = SpeechSession(generation: 7, work: work, environment: rig)
+        try input(.helloGuest(major: 1, minor: 0, window: 8192), compatible, generation: 0)
+        #expect(rig.sent.isEmpty)
+        #expect(compatible.deadline == 2)
     }
 
     @Test func versionIdleIgnoresVersionOneChecks() throws {

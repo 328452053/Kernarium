@@ -65,18 +65,27 @@ struct SpeechGuestProofTests {
             let operations = runtime.operations
             try await operations.installApk(at: URL(fileURLWithPath: probe), update: { _ in })
             let bridge = try #require(runtime.speech)
-            let priorConnections = bridge.counters.counts[.connected, default: 0]
-            _ = try await operations.shell("am force-stop android.kernarium.speech", limit: .seconds(15))
+            try await probeRender(operations, mode: mode, digest: digest)
+            try await wait(.seconds(10)) { bridge.generation != nil }
+            let priorEpoch = try #require(bridge.connectionEpoch)
+            let stopped = try await operations.shell("am force-stop android.kernarium.speech", limit: .seconds(15))
+            try #require(stopped.exitCode == 0)
             try await wait(.seconds(40)) {
-                bridge.connected && bridge.generation == nil
-                    && bridge.counters.counts[.connected, default: 0] >= priorConnections
+                guard let epoch = bridge.connectionEpoch else { return false }
+                return epoch > priorEpoch && bridge.generation == nil
             }
-            // The relay has the host socket while the engine is still absent.
+            let heldEpoch = try #require(bridge.connectionEpoch)
+            let engine = try await operations.shell("pidof android.kernarium.speech", limit: .seconds(5))
+            try #require(engine.exitCode == 1 && engine.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            try #require(bridge.connectionEpoch == heldEpoch && bridge.generation == nil)
+            let previousRenders = speechRenders
             print("SPEECH_PROOF row 13: host connection held before engine")
             try await probeRender(operations, mode: mode, digest: digest)
             try await wait(.seconds(10)) { bridge.generation != nil }
+            try #require(bridge.connectionEpoch == heldEpoch)
+            try #require(bridge.generation == UInt32(exactly: heldEpoch))
             let first = try #require(bridge.generation)
-            #expect(speechRenders > 0)
+            #expect(speechRenders > previousRenders)
             print("SPEECH_PROOF rows 10 and 11: paired and matched captured PCM")
 
             _ = try? await operations.shell("svc power reboot", limit: .seconds(15))

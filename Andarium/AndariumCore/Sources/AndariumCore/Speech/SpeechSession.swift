@@ -11,7 +11,6 @@ public final class SpeechHostResources {
     public var retention = SpeechRetention()
     private var holds: [SpeechProtocol.Unavailable] = []
     public private(set) var memoryUntil: TimeInterval?
-    fileprivate var afterStop = false
     private var lastToken: UInt64 = 0
 
     public init() {}
@@ -43,12 +42,6 @@ public final class SpeechHostResources {
     }
 
     fileprivate var unavailable: SpeechProtocol.Unavailable? { holds.first }
-
-    public func releaseVoices() {
-        limits.retainVoices([])
-        retention.released()
-        afterStop = false
-    }
 }
 
 @MainActor
@@ -67,7 +60,7 @@ public final class SpeechSession {
     private typealias Wire = SpeechProtocol
     public nonisolated static let renderedLimit = 2 * 1024 * 1024
 
-    private enum Phase { case hello, waiting, paired, version, closed }
+    private enum Phase { case hello, waiting, waitingForVersion, paired, version, closed }
 
     private struct ID: Comparable {
         let request: UInt32
@@ -119,7 +112,8 @@ public final class SpeechSession {
     private var consumed: UInt64 = 0
     private var mark = ID(request: 0, chunk: 0)
     private var active: Chunk?
-    private var prewarm: (voice: SpeechVoice, token: UInt64, produced: Bool)?
+    private var prewarm: (token: UInt64, deadline: TimeInterval)?
+    private static let prewarmTimeout: TimeInterval = 2
     private var queuedPrewarm: [String] = []
     private var firstPrewarm = true
     private var voices = SpeechAnnouncement<[String]>([])
@@ -140,13 +134,13 @@ public final class SpeechSession {
         let onDue = lastAvailability != .some(nil) && work.unavailable == nil ? lastOn.map { $0 + 1 } : nil
         let idle = active == nil && prewarm == nil ? work.retention.releaseAt : nil
         return [pairingAt, phase == .paired ? voices.dueAt : nil, phase == .paired ? onDue : nil,
-                work.memoryUntil, idle].compactMap { $0 }.min()
+                work.memoryUntil, prewarm?.deadline, idle].compactMap { $0 }.min()
     }
 
     public func receive(_ bytes: Data) {
         do {
             switch phase {
-            case .closed, .version: return
+            case .closed, .version, .waitingForVersion: return
             case .waiting: throw Wire.Failure.phase
             case .hello:
                 let frame = try Wire.decode(bytes, direction: .toHost, expectHello: true)
@@ -156,10 +150,8 @@ public final class SpeechSession {
                     phase = .waiting
                     tryPair()
                 case .foreignGuest:
-                    phase = .version
-                    send(.helloHost(major: 1, minor: 0))
-                    send(.availability(.version))
-                    work.counters.record(.version)
+                    phase = .waitingForVersion
+                    tryPair()
                 default: throw Wire.Failure.phase
                 }
             case .paired:
@@ -176,9 +168,14 @@ public final class SpeechSession {
         guard phase != .closed else { return }
         let now = env.now
         work.expireMemory(at: now)
-        if phase == .waiting, let pairingAt, now >= pairingAt { tryPair() }
+        if let pairingAt, now >= pairingAt { tryPair() }
         publishAvailability()
         publishVoices()
+        if let prewarm, now >= prewarm.deadline {
+            self.prewarm = nil
+            env.renderer.cancelPrewarm(token: prewarm.token)
+            startPrewarm()
+        }
         if active == nil, prewarm == nil, let releaseAt = work.retention.releaseAt, now >= releaseAt {
             release()
         }
@@ -200,7 +197,6 @@ public final class SpeechSession {
     public func voicesChanged() {
         work.voices.update(env.voiceList)
         let identifiers = Set(work.voices.eligible.map(\.identifier))
-        work.limits.retainVoices(identifiers)
         env.renderer.retainVoices(identifiers)
         voices.current = work.voices.tags
         publishVoices()
@@ -226,6 +222,13 @@ public final class SpeechSession {
             return
         }
         pairingAt = nil
+        if phase == .waitingForVersion {
+            phase = .version
+            send(.helloHost(major: 1, minor: 0))
+            send(.availability(.version))
+            work.counters.record(.version)
+            return
+        }
         work.setRecording(env.recording)
         work.expireMemory(at: now)
         phase = .paired
@@ -273,20 +276,18 @@ public final class SpeechSession {
         guard isAvailable else { refuse(.unavailable, id: id); return }
         guard work.limits.allowSpeak(at: env.now) else { refuse(.limit, id: id); return }
         guard active == nil else { refuse(.busy, id: id); return }
-        voicesChanged()
         guard let voice = work.voices.select(fields.tag) else { refuse(.noVoice, id: id); return }
-        let warm = work.limits.warm.contains(voice.identifier)
-        let start: Wire.StartClass = work.afterStop ? (warm ? .afterStop : .coldAfterStop) : (warm ? .warm : .cold)
-        let chunk = Chunk(id: id, token: work.nextToken(), voice: voice, startClass: start, text: fields.text)
+        let token = work.nextToken()
+        guard let start = env.renderer.prepare(voice: voice, token: token, prewarm: false) else { refuse(.noVoice, id: id); return }
+        let chunk = Chunk(id: id, token: token, voice: voice, startClass: start, text: fields.text)
         active = chunk
         work.counters.record(.accepted)
         send(.accepted(start), id: id)
         guard active === chunk else { return }
-        env.renderer.render(fields.text, voice: voice, rate: SpeechRate(rate: speak.rate, pitch: speak.pitch),
+        env.renderer.render(fields.text, rate: SpeechRate(rate: speak.rate, pitch: speak.pitch),
                             token: chunk.token, room: chunk.room, submitted: { [weak self, weak chunk] in
             guard let self, let chunk, self.active === chunk else { return }
             chunk.submittedAt = self.env.now
-            self.work.afterStop = false
             self.work.retention.rendered(at: self.env.now)
         }, receive: { [weak self] token, event in
             self?.rendered(token, event)
@@ -310,11 +311,11 @@ public final class SpeechSession {
             let tag = queuedPrewarm.removeFirst()
             guard let voice = work.voices.select(tag) else { continue }
             let token = work.nextToken()
-            prewarm = (voice, token, false)
-            env.renderer.render("1.", voice: voice, rate: SpeechRate(rate: 100, pitch: 100), token: token, room: nil,
+            guard env.renderer.prepare(voice: voice, token: token, prewarm: true) != nil else { continue }
+            prewarm = (token, env.now + Self.prewarmTimeout)
+            env.renderer.render("1.", rate: SpeechRate(rate: 100, pitch: 100), token: token, room: nil,
                                 submitted: { [weak self] in
                 guard let self else { return }
-                self.work.afterStop = false
                 self.work.retention.rendered(at: self.env.now)
             }, receive: { [weak self] token, event in self?.rendered(token, event) })
             return
@@ -334,15 +335,9 @@ public final class SpeechSession {
             work.counters.record(.replacedSynthesizer)
             return
         }
-        if let warming = prewarm, warming.token == token {
+        if prewarm?.token == token {
             switch event {
-            case .firstBuffer, .pcm:
-                prewarm?.produced = true
-            case .finished:
-                if warming.produced { work.limits.remember(warming.voice.identifier) }
-                prewarm = nil
-                startPrewarm()
-            case .failed, .truncated:
+            case .finished, .failed, .truncated:
                 prewarm = nil
                 startPrewarm()
             default: break
@@ -368,12 +363,13 @@ public final class SpeechSession {
             chunk.ranges[start, default: 0] += 1
             send(.range(start: start, end: end, sample: sample), id: chunk.id)
         case .finished:
+            if !chunk.firstBuffer { judge(chunk, time: env.now, received: false) }
             chunk.rendering = false
             let produced = chunk.sentSamples > 0 || !chunk.pending.isEmpty
-            if produced { work.limits.remember(chunk.voice.identifier) }
             chunk.outcome = produced ? .complete : .failed
             flush()
         case .failed:
+            if !chunk.firstBuffer { judge(chunk, time: env.now, received: false) }
             chunk.rendering = false
             chunk.outcome = .failed
             flush()
@@ -423,7 +419,6 @@ public final class SpeechSession {
             }
             env.renderer.stop(token: chunk.token)
             if chunk.submittedAt != nil {
-                work.afterStop = true
                 work.retention.rendered(at: env.now)
             }
         }
@@ -433,7 +428,7 @@ public final class SpeechSession {
     private func replaceIfNeeded(_ chunk: Chunk) {
         guard chunk.replaceSynthesizer else { return }
         chunk.replaceSynthesizer = false
-        env.renderer.replaceAfterStopTimeout()
+        env.renderer.replaceAfterStopTimeout(token: chunk.token)
         work.counters.record(.replacedSynthesizer)
     }
 
@@ -496,7 +491,7 @@ public final class SpeechSession {
 
     private func release() {
         env.renderer.release()
-        work.releaseVoices()
+        work.retention.released()
     }
 
     private func send(_ body: Wire.Body, id: ID = ID(request: 0, chunk: 0)) {

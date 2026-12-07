@@ -100,8 +100,7 @@ public enum SpeechProtocol {
             self.body = body
         }
 
-        /// Encoding uses the same structural validation as decoding. Callers
-        /// handling the wire discard `.unknown` without inspecting its body.
+        /// Serializes a typed frame. Debug builds check the result against the decoder.
         public func encoded(direction: Direction) throws -> Data {
             var payload = Data()
             let kind: UInt8
@@ -182,7 +181,9 @@ public enum SpeechProtocol {
             bytes.put(request)
             bytes.put(chunk)
             bytes.append(payload)
+            #if DEBUG
             guard try decode(bytes, direction: direction) == self else { throw Failure.body }
+            #endif
             return bytes
         }
     }

@@ -8,6 +8,7 @@ import Foundation
 @MainActor
 final class SpeechConnection {
     enum Event {
+        case attemptFailed
         case opened(UInt64)
         case frame(UInt64, Data)
         case closed(UInt64)
@@ -90,7 +91,11 @@ final class SpeechConnection {
         case .frame(let bytes):
             guard self.epoch == epoch else { return }
             deliver(.frame(epoch, bytes))
-        case .attemptFailed, .lost:
+        case .attemptFailed:
+            deliver(.attemptFailed)
+            close()
+            backOff()
+        case .lost:
             close()
             backOff()
         }

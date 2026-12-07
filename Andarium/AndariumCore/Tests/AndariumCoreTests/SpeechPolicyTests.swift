@@ -6,7 +6,7 @@ import Testing
 @testable import AndariumCore
 
 struct SpeechPolicyTests {
-    @Test func connectorBucketsAndWarmSet() {
+    @Test func connectorBuckets() {
         var limits = SpeechLimits()
         func speak(at time: Double) -> Bool { limits.allowSpeak(at: time) }
         func prewarm(at time: Double) -> Bool { limits.allowPrewarm(at: time) }
@@ -21,10 +21,7 @@ struct SpeechPolicyTests {
         for _ in 0..<5 { #expect(wait(at: 0) == 0) }
         #expect(wait(at: 0.25) == 0.75)
         #expect(wait(at: 1) == 0)
-        for identifier in ["a", "b", "c", "d", "e", "b"] { limits.remember(identifier) }
-        #expect(limits.warm == ["b", "e", "d", "c"])
-        limits.retainVoices(["d", "c"])
-        #expect(limits.warm == ["d", "c"])
+
     }
 
     @Test func voiceChoiceIsStableAcrossInventoryChanges() {
@@ -39,13 +36,13 @@ struct SpeechPolicyTests {
         var voices = SpeechVoices()
         func miss(_ voice: SpeechVoice) -> Bool { voices.missedFirstOutput(voice) }
         voices.update(list)
-        #expect(voices.select("en-AU") == enhanced)
+        #expect(voices.select("en-AU") == premium)
         #expect(voices.select("en-US", silentCheck: true) == standard)
         #expect(voices.select("en-GB") == premium)
         #expect(voices.select("zh-TW") == mandarin)
         #expect(voices.select("yue") == cantonese)
         voices.update(list.reversed())
-        #expect(voices.select("en-AU") == enhanced)
+        #expect(voices.select("en-AU") == premium)
         for _ in 0..<2 { #expect(!miss(enhanced)) }
         voices.completedFirstOutput(enhanced)
         for _ in 0..<2 { #expect(!miss(enhanced)) }
@@ -62,6 +59,31 @@ struct SpeechPolicyTests {
         voices.update([enhanced, cantonese])
         #expect(voices.select("zh-CN") == nil)
         #expect(voices.select("en-US") == nil)
+    }
+
+    @Test func matchesExactRegionAndLikelyScriptBeforeQuality() {
+        let simplified = SpeechVoice(identifier: "a", tag: "zh-Hans-CN", quality: .premium)
+        let traditional = SpeechVoice(identifier: "b", tag: "zh-TW", quality: .standard)
+        let traditionalHK = SpeechVoice(identifier: "d", tag: "yue-Hant-HK", quality: .standard)
+        let simplifiedHK = SpeechVoice(identifier: "c", tag: "yue-Hans-HK", quality: .premium)
+        let australian = SpeechVoice(identifier: "au", tag: "en-AU", quality: .premium)
+        let british = SpeechVoice(identifier: "gb", tag: "en-GB", quality: .standard)
+        let brazilian = SpeechVoice(identifier: "br", tag: "pt-BR", quality: .premium)
+        let portuguese = SpeechVoice(identifier: "pt", tag: "pt-PT", quality: .standard)
+        var voices = SpeechVoices()
+        voices.update([simplified, traditional, simplifiedHK, traditionalHK, australian, british, brazilian, portuguese])
+        #expect(voices.select("zh-CN") == simplified)
+        #expect(voices.select("zh-TW") == traditional)
+        #expect(voices.select("zh-Hant-TW") == traditional)
+        #expect(voices.select("zh-HK") == traditionalHK)
+        #expect(voices.select("en-GB") == british)
+        #expect(voices.select("pt-PT") == portuguese)
+
+        let competingRegion = SpeechVoice(identifier: "ca", tag: "en-CA", quality: .premium)
+        voices.update([competingRegion, british])
+        #expect(voices.select("en-Latn-GB") == british)
+        voices.update([traditional])
+        #expect(voices.select("zh-HK") == nil)
     }
 
     @Test func advertisedTagsAreReducedAndBounded() {

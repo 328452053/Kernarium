@@ -26,6 +26,7 @@ final class SpeechBridge {
     private lazy var connection = SpeechConnection(opener: opener) { [weak self] in self?.received($0) }
 
     var generation: UInt32? { session?.isPaired == true ? session?.generation : nil }
+    var connectionEpoch: UInt64? { connection.epoch }
     var connected: Bool { connection.epoch != nil }
     var counters: SpeechCounters { work.counters }
 
@@ -110,6 +111,8 @@ final class SpeechBridge {
             session = SpeechSession(generation: generation, work: work, environment: Environment(owner: self, epoch: epoch))
         case .frame(let epoch, let bytes):
             if connection.epoch == epoch { session?.receive(bytes) }
+        case .attemptFailed:
+            work.counters.record(.connectFailed)
         case .closed:
             session?.close()
             session = nil
@@ -122,7 +125,7 @@ final class SpeechBridge {
             connection.drop(epoch: epoch)
             return
         }
-        if case .helloHost = frame.body { connection.didPair(epoch: epoch) }
+        if case .helloHost = frame.body, session?.isPaired == true { connection.didPair(epoch: epoch) }
         connection.send(data, epoch: epoch)
     }
 
@@ -137,7 +140,6 @@ final class SpeechBridge {
         else {
             work.voices.update(readVoices())
             let identifiers = Set(work.voices.eligible.map(\.identifier))
-            work.limits.retainVoices(identifiers)
             renderer.retainVoices(identifiers)
         }
         schedule()
@@ -145,7 +147,7 @@ final class SpeechBridge {
 
     private func release() {
         renderer.release()
-        work.releaseVoices()
+        work.retention.released()
     }
 
     private func schedule() {

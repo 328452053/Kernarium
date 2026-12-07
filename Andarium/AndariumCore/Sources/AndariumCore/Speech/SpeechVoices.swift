@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+import Foundation
+
 public struct SpeechVoice: Equatable, Sendable {
     public enum Quality: Int, Sendable {
         case standard, enhanced, premium
@@ -54,26 +56,26 @@ public struct SpeechVoices {
     public func select(_ tag: String, silentCheck: Bool = false) -> SpeechVoice? {
         let tag = tag.lowercased()
         let language = Self.language(tag)
-        let fallback: [String]
-        switch language {
-        case "en": fallback = ["en-us", "en-gb"]
-        case "es": fallback = ["es-es", "es-mx"]
-        case "pt": fallback = ["pt-pt", "pt-br"]
-        case "fr": fallback = ["fr-fr", "fr-ca"]
-        case "zh": fallback = tag == "zh-tw" ? ["zh-cn", "zh-tw"] : ["zh-tw", "zh-cn"]
-        case "yue": fallback = ["zh-hk", "yue"]
-        default: fallback = []
-        }
-        func rank(_ voice: SpeechVoice) -> (Int, Int, String) {
-            let candidate = SpeechProtocol.reducedTag(voice.tag)?.lowercased() ?? ""
-            let region = candidate == tag ? 0 : (fallback.firstIndex(of: candidate) ?? fallback.count) + 1
-            return (region, -voice.quality.rawValue, voice.identifier)
-        }
-        return eligible.lazy.filter {
-            guard let candidate = SpeechProtocol.reducedTag($0.tag)?.lowercased() else { return false }
-            if silentCheck { return candidate == tag && $0.quality != .enhanced }
-            return Self.language(candidate) == language
-        }.min { rank($0) < rank($1) }
+        let desired = Self.maximized(tag)
+        return eligible.compactMap { voice -> (SpeechVoice, Int)? in
+            guard let candidate = SpeechProtocol.reducedTag(voice.tag)?.lowercased() else { return nil }
+            if silentCheck {
+                return candidate == tag && voice.quality != .enhanced ? (voice, 0) : nil
+            }
+            guard Self.language(candidate) == language else { return nil }
+            if candidate == tag { return (voice, 0) }
+            let spoken = Self.maximized(candidate)
+            if spoken.script == desired.script {
+                return (voice, spoken.region == desired.region ? 1 : 2)
+            }
+            return (voice, 3)
+        }.min {
+            ($0.1, -$0.0.quality.rawValue, $0.0.identifier) < ($1.1, -$1.0.quality.rawValue, $1.0.identifier)
+        }?.0
+    }
+
+    private static func maximized(_ tag: String) -> Locale.Language {
+        Locale.Language(identifier: Locale.Language(identifier: tag).maximalIdentifier)
     }
 
     private static func language(_ tag: String) -> Substring {

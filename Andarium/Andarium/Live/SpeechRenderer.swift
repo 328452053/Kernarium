@@ -6,25 +6,68 @@ import Foundation
 import Synchronization
 
 @MainActor
-final class SpeechRenderer: SpeechRendering {
-    private nonisolated static let alternateAfterStop = true
-    private let onMac: Bool
-    private let alternate: Bool
-    private var synthesizers: [AVSpeechSynthesizer?] = [nil, nil]
-    private var voices: [AVSpeechSynthesisVoice] = []
-    private var slot = 0
-    private var afterStop = false
-    private struct ActiveRender {
-        let token: UInt64
-        let callbacks: Callbacks
-        let receive: @MainActor (UInt64, SpeechRenderEvent) -> Void
+protocol SpeechSynthesizing: AnyObject {
+    func write(_ utterance: AVSpeechUtterance, buffer: @escaping @Sendable (AVAudioBuffer) -> Void,
+               markers: @escaping @Sendable ([AVSpeechSynthesisMarker]) -> Void)
+    func stop()
+}
+
+extension AVSpeechSynthesizer: SpeechSynthesizing {
+    func write(_ utterance: AVSpeechUtterance, buffer: @escaping @Sendable (AVAudioBuffer) -> Void,
+               markers: @escaping @Sendable ([AVSpeechSynthesisMarker]) -> Void) {
+        write(utterance, toBufferCallback: buffer, toMarkerCallback: markers)
     }
 
+    func stop() { _ = stopSpeaking(at: .immediate) }
+}
+
+@MainActor
+final class SpeechRenderer: SpeechRendering {
+    private nonisolated static let alternateAfterStop = true
+    private let alternate: Bool
+    private let makeSynthesizer: @MainActor () -> any SpeechSynthesizing
+    private let now: @Sendable () -> TimeInterval
+    private var synthesizers: [(any SpeechSynthesizing)?] = [nil, nil]
+    private var voices: [RetainedVoice] = []
+    private var slot = 0
+    private var afterStop = false
+    private var lastToken: UInt64?
+    private weak var lastSynthesizer: (any SpeechSynthesizing)?
+
+    private struct RetainedVoice {
+        let voice: AVSpeechSynthesisVoice
+        var warmedBy: ObjectIdentifier?
+    }
+
+    private struct PreparedRender {
+        let token: UInt64
+        let voice: AVSpeechSynthesisVoice
+        let slot: Int
+        let prewarm: Bool
+    }
+
+    private struct ActiveRender {
+        let token: UInt64
+        let voice: String
+        let synthesizer: any SpeechSynthesizing
+        let callbacks: Callbacks
+        let isPrewarm: Bool
+        var produced = false
+    }
+
+    private var prepared: PreparedRender?
     private var current: ActiveRender?
 
-    init(onMac: Bool = ProcessInfo.processInfo.isiOSAppOnMac, alternate: Bool = alternateAfterStop) {
-        self.onMac = onMac
+    init(onMac: Bool = ProcessInfo.processInfo.isiOSAppOnMac, alternate: Bool = alternateAfterStop,
+         now: @escaping @Sendable () -> TimeInterval = SpeechClock.now,
+         makeSynthesizer: (@MainActor () -> any SpeechSynthesizing)? = nil) {
         self.alternate = alternate
+        self.now = now
+        self.makeSynthesizer = makeSynthesizer ?? {
+            let synth = AVSpeechSynthesizer()
+            Self.configureAudioSession(onMac: onMac) { synth.usesApplicationAudioSession = $0 }
+            return synth
+        }
     }
 
     static func availableVoices() -> [SpeechVoice] {
@@ -55,52 +98,64 @@ final class SpeechRenderer: SpeechRendering {
         if !onMac { set(true) }
     }
 
-    func render(_ text: String, voice: SpeechVoice, rate: SpeechRate, token: UInt64, room: SpeechPCMRoom?,
+    func prepare(voice: SpeechVoice, token: UInt64, prewarm: Bool) -> SpeechProtocol.StartClass? {
+        guard current == nil, prepared == nil,
+              let resolved = AVSpeechSynthesisVoice(identifier: voice.identifier),
+              resolved.voiceTraits.intersection([.isPersonalVoice, .isNoveltyVoice]).isEmpty
+        else { return nil }
+        let retained = voices.first { $0.voice.identifier == voice.identifier }
+        let warm = retained?.warmedBy != nil
+        prepared = PreparedRender(token: token, voice: retained?.voice ?? resolved,
+                                  slot: !prewarm && afterStop && alternate ? 1 - slot : slot, prewarm: prewarm)
+        if afterStop { return warm ? .afterStop : .coldAfterStop }
+        return warm ? .warm : .cold
+    }
+
+    func render(_ text: String, rate: SpeechRate, token: UInt64, room: SpeechPCMRoom?,
                 submitted: @escaping @MainActor () -> Void,
                 receive: @escaping @MainActor (UInt64, SpeechRenderEvent) -> Void) {
-        guard current == nil,
-              let selected = AVSpeechSynthesisVoice(identifier: voice.identifier),
-              selected.voiceTraits.intersection([.isPersonalVoice, .isNoveltyVoice]).isEmpty
-        else { receive(token, .failed); return }
-        retain(selected)
-        if afterStop, alternate { slot = 1 - slot }
-        afterStop = false
-        let slot = self.slot
-        let synthesizer = synthesizer(at: slot)
-        let callbacks = Callbacks(rate: rate, textUnits: text.utf16.count, room: room) { [weak self, weak synthesizer] event in
-            guard let self else { return }
-            switch event {
-            case .lateAfterStop:
-                if let synthesizer, self.synthesizers[slot] === synthesizer {
-                    if self.slot == slot, let current = self.current {
-                        current.callbacks.invalidate()
-                        self.current = nil
-                        self.synthesizers[slot] = nil
-                        _ = synthesizer.stopSpeaking(at: .immediate)
-                        current.receive(current.token, .failed)
-                    } else {
-                        self.synthesizers[slot] = nil
-                    }
-                    receive(token, event)
-                }
-            default:
-                guard self.current?.token == token else { return }
-                switch event {
-                case .finished: self.current = nil
-                case .failed, .truncated: self.stop(token: token)
-                default: break
-                }
-                receive(token, event)
-            }
+        guard let prepared, prepared.token == token else { receive(token, .failed); return }
+        self.prepared = nil
+        retain(prepared.voice)
+        let renderSlot = prepared.slot
+        let synth = synthesizers[renderSlot] ?? makeSynthesizer()
+        synthesizers[renderSlot] = synth
+        // Only a speech submission consumes the alternation left by a stop.
+        if !prepared.prewarm {
+            slot = renderSlot
+            afterStop = false
+            lastToken = token
+            lastSynthesizer = synth
         }
-        current = ActiveRender(token: token, callbacks: callbacks, receive: receive)
-        let utterance = Self.utterance(text, voice: selected, rate: rate)
+        let callbacks = Callbacks(rate: rate, textUnits: text.utf16.count, room: room, now: now) { [weak self, weak synth] event in
+            guard let self else { return }
+            if case .lateAfterStop = event {
+                // The active token retains its own synthesizer. Retiring the
+                // slot only changes where the next render will run.
+                if let synth, self.retire(synth) { receive(token, event) }
+                return
+            }
+            guard let current = self.current, current.token == token else { return }
+            switch event {
+            case .pcm: self.current?.produced = true
+            case .finished:
+                self.current = nil
+                if current.produced, self.synthesizers.contains(where: { $0 === current.synthesizer }),
+                   let index = self.voices.firstIndex(where: { $0.voice.identifier == current.voice }) {
+                    self.voices[index].warmedBy = ObjectIdentifier(current.synthesizer)
+                }
+            case .failed, .truncated:
+                if current.isPrewarm { self.cancelPrewarm(token: token) }
+                else { self.stop(token: token) }
+            default: break
+            }
+            receive(token, event)
+        }
+        current = ActiveRender(token: token, voice: prepared.voice.identifier, synthesizer: synth,
+                               callbacks: callbacks, isPrewarm: prepared.prewarm)
+        let utterance = Self.utterance(text, voice: prepared.voice, rate: rate)
         submitted()
-        synthesizer.write(utterance, toBufferCallback: {
-            callbacks.buffer($0)
-        }, toMarkerCallback: {
-            callbacks.markers($0)
-        })
+        synth.write(utterance, buffer: { callbacks.buffer($0) }, markers: { callbacks.markers($0) })
     }
 
     func firstBufferTime(token: UInt64) -> TimeInterval? {
@@ -108,45 +163,52 @@ final class SpeechRenderer: SpeechRendering {
         return current?.callbacks.firstBufferTime
     }
 
-    func stop(token: UInt64) { stop(token: token, marksAfterStop: true) }
+    func stop(token: UInt64) { stop(token: token, retiring: false) }
 
-    func cancelPrewarm(token: UInt64) { stop(token: token, marksAfterStop: false) }
+    func cancelPrewarm(token: UInt64) { stop(token: token, retiring: true) }
 
-    private func stop(token: UInt64, marksAfterStop: Bool) {
+    private func stop(token: UInt64, retiring: Bool) {
+        if prepared?.token == token { prepared = nil }
         guard let current, current.token == token else { return }
-        current.callbacks.invalidate(stoppedAt: SpeechClock.now())
+        current.callbacks.invalidate(stoppedAt: now())
         self.current = nil
-        afterStop = marksAfterStop
-        _ = synthesizers[slot]?.stopSpeaking(at: .immediate)
+        if retiring { _ = retire(current.synthesizer) }
+        else { afterStop = true }
+        current.synthesizer.stop()
     }
 
-    func replaceAfterStopTimeout() {
-        if let current { stop(token: current.token) }
-        synthesizers[slot] = nil
+    func replaceAfterStopTimeout(token: UInt64) {
+        guard lastToken == token, let synthesizer = lastSynthesizer else { return }
+        stop(token: token)
+        _ = retire(synthesizer)
     }
 
     func retainVoices(_ identifiers: Set<String>) {
-        voices.removeAll { !identifiers.contains($0.identifier) }
+        voices.removeAll { !identifiers.contains($0.voice.identifier) }
     }
 
     func release() {
+        prepared = nil
         if let current { stop(token: current.token) }
         synthesizers = [nil, nil]
         voices.removeAll()
         afterStop = false
+        lastToken = nil
+        lastSynthesizer = nil
     }
 
-    private func synthesizer(at slot: Int) -> AVSpeechSynthesizer {
-        if let synth = synthesizers[slot] { return synth }
-        let synth = AVSpeechSynthesizer()
-        Self.configureAudioSession(onMac: onMac) { synth.usesApplicationAudioSession = $0 }
-        synthesizers[slot] = synth
-        return synth
+    private func retire(_ synthesizer: any SpeechSynthesizing) -> Bool {
+        guard let slot = synthesizers.firstIndex(where: { $0 === synthesizer }) else { return false }
+        synthesizers[slot] = nil
+        let identity = ObjectIdentifier(synthesizer)
+        for index in voices.indices where voices[index].warmedBy == identity { voices[index].warmedBy = nil }
+        return true
     }
 
     private func retain(_ voice: AVSpeechSynthesisVoice) {
-        voices.removeAll { $0.identifier == voice.identifier }
-        voices.insert(voice, at: 0)
+        let existing = voices.firstIndex { $0.voice.identifier == voice.identifier }
+        let retained = existing.map { voices.remove(at: $0) } ?? RetainedVoice(voice: voice)
+        voices.insert(retained, at: 0)
         if voices.count > 4 { voices.removeLast() }
     }
 }
@@ -155,8 +217,22 @@ final class SpeechRenderer: SpeechRendering {
 // carries the ordered results to the actor. A stopped callback can report
 // one late buffer with its token, without retaining that buffer or any text.
 private nonisolated final class Callbacks: Sendable {
+    private struct Word {
+        let start: Int
+        let end: Int
+        let offset: Int
+    }
+
+    private struct LocatedWord {
+        let word: Word
+        let base: Int
+        let bytesPerFrame: Int
+        let sampleRate: Double
+    }
+
+    private enum MarkerBasis { case buffer, utterance }
+
     private struct State {
-        var sourceFormat: (sampleRate: Double, bytesPerFrame: Int)?
         var pending: [SpeechRenderEvent] = []
         var pendingBytes = 0
         var scheduled = false
@@ -167,7 +243,9 @@ private nonisolated final class Callbacks: Sendable {
         var markerCount = 0
         var sourceFrames = 0
         var firstBufferTime: TimeInterval?
-        var waitingMarkers: [(Int, Int, Int)] = []
+        var waitingMarkers: [Word] = []
+        var unresolvedMarkers: [LocatedWord] = []
+        var markerBasis: MarkerBasis?
     }
 
     private static let maxBytes = 2 * 1024 * 1024
@@ -176,12 +254,15 @@ private nonisolated final class Callbacks: Sendable {
     private let rate: SpeechRate
     private let textUnits: Int
     private let room: SpeechPCMRoom?
+    private let now: @Sendable () -> TimeInterval
     private let receive: @MainActor @Sendable (SpeechRenderEvent) -> Void
 
-    init(rate: SpeechRate, textUnits: Int, room: SpeechPCMRoom?, receive: @escaping @MainActor @Sendable (SpeechRenderEvent) -> Void) {
+    init(rate: SpeechRate, textUnits: Int, room: SpeechPCMRoom?, now: @escaping @Sendable () -> TimeInterval,
+         receive: @escaping @MainActor @Sendable (SpeechRenderEvent) -> Void) {
         self.rate = rate
         self.textUnits = textUnits
         self.room = room
+        self.now = now
         self.receive = receive
     }
 
@@ -194,13 +275,14 @@ private nonisolated final class Callbacks: Sendable {
             room?.returnBytes($0.pendingBytes)
             $0.pending.removeAll()
             $0.waitingMarkers.removeAll()
+            $0.unresolvedMarkers.removeAll()
             $0.pendingBytes = 0
         }
         _ = processing.withLockIfAvailable { $0 = nil }
     }
 
     func buffer(_ audio: AVAudioBuffer) {
-        let now = SpeechClock.now()
+        let now = now()
         let schedule = processing.withLock { converter in
             let status = state.withLock { ($0.invalidated, $0.stoppedAt, $0.ended) }
             if status.0 {
@@ -219,8 +301,12 @@ private nonisolated final class Callbacks: Sendable {
                 guard let pcm = audio as? AVAudioPCMBuffer else { throw SpeechPCM.Failure.format }
                 let ended = pcm.frameLength == 0
                 let pending = state.withLock { state in
-                    if state.firstBufferTime == nil, !ended, !state.invalidated {
-                        noteFirstBuffer(pcm, at: now, state: &state)
+                    if !ended, !state.invalidated {
+                        if state.firstBufferTime == nil {
+                            state.firstBufferTime = now
+                            state.pending.append(.firstBuffer(at: now))
+                        }
+                        locateMarkers(in: pcm, state: &state)
                     }
                     return state.pendingBytes
                 }
@@ -232,7 +318,6 @@ private nonisolated final class Callbacks: Sendable {
                 let output = try current.convert(pcm, limit: limit)
                 return state.withLock { state in
                     guard !state.invalidated else { converter = nil; return false }
-                    state.sourceFrames += Int(pcm.frameLength)
                     if !output.bytes.isEmpty {
                         transferred = output.bytes.count
                         state.pendingBytes += transferred
@@ -256,47 +341,67 @@ private nonisolated final class Callbacks: Sendable {
         if schedule { scheduleDrain() }
     }
 
-    private func noteFirstBuffer(_ pcm: AVAudioPCMBuffer, at time: TimeInterval, state: inout State) {
-        state.firstBufferTime = time
-        state.sourceFormat = (pcm.format.sampleRate, Int(pcm.format.streamDescription.pointee.mBytesPerFrame))
-        state.pending.append(.firstBuffer(at: time))
-        for (start, end, offset) in state.waitingMarkers {
-            addMarker(start: start, end: end, offset: offset, to: &state)
-        }
-        state.waitingMarkers.removeAll()
-    }
-
     func markers(_ markers: [AVSpeechSynthesisMarker]) {
-        let schedule = state.withLock { state in
-            guard !state.ended, !state.invalidated else { return false }
+        state.withLock { state in
+            guard !state.ended, !state.invalidated else { return }
             for marker in markers where marker.mark == .word {
                 guard state.markerCount < 2 * SpeechProtocol.maximumTextUnits else { break }
                 state.markerCount += 1
                 let start = marker.textRange.location
                 let (end, overflow) = start.addingReportingOverflow(marker.textRange.length)
-                guard !overflow, end > start, end <= textUnits else { continue }
-                if state.sourceFormat == nil {
-                    state.waitingMarkers.append((start, end, marker.byteSampleOffset))
-                } else {
-                    addMarker(start: start, end: end, offset: marker.byteSampleOffset, to: &state)
-                }
+                guard !overflow, start >= 0, end > start, end <= textUnits, marker.byteSampleOffset >= 0 else { continue }
+                state.waitingMarkers.append(Word(start: start, end: end, offset: marker.byteSampleOffset))
             }
-            return needsDrain(&state)
         }
-        if schedule { scheduleDrain() }
     }
 
-    private func addMarker(start: Int, end: Int, offset: Int, to state: inout State) {
-        guard let format = state.sourceFormat else { return }
-        // Apple's marker offset is relative to its associated PCM buffer.
+    private func locateMarkers(in pcm: AVAudioPCMBuffer, state: inout State) {
+        // Associate each queued batch at buffer entry. Conversion and
+        // delivery do not change the source buffer's starting frame.
+        let base = state.sourceFrames
+        let frames = Int(pcm.frameLength)
+        state.sourceFrames += frames
+        let width = Int(pcm.format.streamDescription.pointee.mBytesPerFrame)
+        let (bytes, overflow) = frames.multipliedReportingOverflow(by: width)
+        guard width > 0, !overflow else { state.waitingMarkers.removeAll(); return }
+        for marker in state.waitingMarkers {
+            let location = LocatedWord(word: marker, base: base, bytesPerFrame: width,
+                                       sampleRate: pcm.format.sampleRate)
+            if let basis = state.markerBasis {
+                if basis == .utterance || marker.offset <= bytes { addMarker(location, basis: basis, to: &state) }
+                continue
+            }
+            // The SDK describes offsets into the buffer. The Simulator provider gave
+            // byte offsets into the entire utterance, even several callbacks
+            // ahead of where the samples arrive. Hold ambiguous initial words
+            // until a subsequent offset distinguishes the two conventions.
+            let firstStart = state.unresolvedMarkers.first?.word.start
+            state.unresolvedMarkers.append(location)
+            if marker.offset > bytes {
+                resolveMarkers(as: .utterance, state: &state)
+            } else if let firstStart, marker.start != firstStart, marker.offset / width < base {
+                resolveMarkers(as: .buffer, state: &state)
+            }
+        }
+        state.waitingMarkers.removeAll(keepingCapacity: true)
+    }
+
+    private func resolveMarkers(as basis: MarkerBasis, state: inout State) {
+        state.markerBasis = basis
+        for marker in state.unresolvedMarkers { addMarker(marker, basis: basis, to: &state) }
+        state.unresolvedMarkers.removeAll()
+    }
+
+    private func addMarker(_ marker: LocatedWord, basis: MarkerBasis, to state: inout State) {
         guard let sample = rate.markerSample(
-            byteOffset: offset, bufferBase: state.sourceFrames,
-            bytesPerFrame: format.bytesPerFrame, sampleRate: format.sampleRate)
+            byteOffset: marker.word.offset, bufferBase: basis == .buffer ? marker.base : 0,
+            bytesPerFrame: marker.bytesPerFrame, sampleRate: marker.sampleRate)
         else { return }
-        state.pending.append(.word(start: UInt32(start), end: UInt32(end), sample: sample))
+        state.pending.append(.word(start: UInt32(marker.word.start), end: UInt32(marker.word.end), sample: sample))
     }
 
     private func finish(_ event: SpeechRenderEvent, state: inout State) {
+        if !state.unresolvedMarkers.isEmpty { resolveMarkers(as: .buffer, state: &state) }
         state.pending.append(event)
         state.ended = true
         state.waitingMarkers.removeAll()

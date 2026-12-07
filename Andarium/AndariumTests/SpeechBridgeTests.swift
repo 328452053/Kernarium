@@ -62,6 +62,122 @@ final class SpeechBridgeTests {
         #expect(!inLog && !inPreferences && !String(describing: record).contains(canary))
     }
 
+    @Test func lateBufferFromClosedConnectionRetiresSlotWithoutEndingNewChunk() async throws {
+        let guest = FakeSpeechGuest()
+        let clock = Mutex<TimeInterval>(0)
+        let voice = try installedEnglishVoice()
+        var synths: [ControlledSpeechSynthesizer] = []
+        let renderer = SpeechRenderer(now: { clock.withLock { $0 } }, makeSynthesizer: {
+            let synth = ControlledSpeechSynthesizer()
+            synths.append(synth)
+            return synth
+        })
+        let bridge = SpeechBridge(opener: guest, renderer: renderer, now: { clock.withLock { $0 } },
+                                  recording: { false }, voiceList: { [voice] })
+        bridge.setAskable(true)
+        bridge.guestWillStart()
+        defer { bridge.end() }
+
+        let oldPeer = try await connect(guest)
+        let oldGeneration = try await pair(oldPeer)
+        try oldPeer.speak(oldGeneration, request: 1)
+        #expect(try await oldPeer.read().body == .accepted(.cold))
+        try #require(synths.count == 1 && synths[0].writes.count == 1)
+        bridge.setAskable(false)
+        #expect(synths[0].stops == 1)
+
+        bridge.setAskable(true)
+        let peer = try await connect(guest)
+        let generation = try await pair(peer)
+        #expect(generation > oldGeneration)
+        try peer.speak(generation, request: 1)
+        #expect(try await peer.read().body == .accepted(.coldAfterStop))
+        try #require(synths.count == 2 && synths[1].writes.count == 1)
+        try peer.send(Frame(generation: generation, request: 1, chunk: 1, body: .stop))
+        #expect(try await peer.read().body == .done(.stopped, sentSamples: 0))
+        try peer.speak(generation, request: 2)
+        #expect(try await peer.read().body == .accepted(.coldAfterStop))
+        try #require(synths.count == 2 && synths[0].writes.count == 2)
+
+        try synths[0].emit(write: 1, frames: 64)
+        guard case .pcm = try await peer.read().body else { Issue.record("missing new chunk PCM"); return }
+        clock.withLock { $0 = 1.1 }
+        try synths[0].emit(write: 0, frames: 64)
+        try synths[0].emit(write: 1, frames: 0)
+        #expect(try await peer.read().body == .done(.complete, sentSamples: 64))
+        #expect(synths[0].stops == 1)
+        try peer.speak(generation, request: 3)
+        #expect(try await peer.read().body == .accepted(.cold))
+        try #require(synths.count == 3 && synths[2].writes.count == 1)
+    }
+
+    @Test func preemptedPrewarmCannotQueueAheadOfSpeech() async throws {
+        let guest = FakeSpeechGuest()
+        let voice = try installedEnglishVoice()
+        var synths: [ControlledSpeechSynthesizer] = []
+        let renderer = SpeechRenderer(makeSynthesizer: {
+            let synth = ControlledSpeechSynthesizer()
+            synths.append(synth)
+            return synth
+        })
+        let bridge = SpeechBridge(opener: guest, renderer: renderer, recording: { false }, voiceList: { [voice] })
+        bridge.setAskable(true)
+        bridge.guestWillStart()
+        defer { bridge.end() }
+        let peer = try await connect(guest)
+        let generation = try await pair(peer)
+        try peer.send(Frame(generation: generation, body: .prewarm(["en-US"])))
+        try await until { synths.first?.writes.count == 1 }
+        try peer.speak(generation, request: 1)
+        #expect(try await peer.read().body == .accepted(.cold))
+        try #require(synths.count == 2)
+        #expect(synths[0].stops == 1 && synths[0].writes.count == 1)
+        #expect(synths[1].writes.count == 1)
+    }
+
+    @Test func stoppedSpeechReservesAlternationAcrossQueuedPrewarm() async throws {
+        let guest = FakeSpeechGuest()
+        let voice = try installedEnglishVoice()
+        var synths: [ControlledSpeechSynthesizer] = []
+        let renderer = SpeechRenderer(makeSynthesizer: {
+            let synth = ControlledSpeechSynthesizer()
+            synths.append(synth)
+            return synth
+        })
+        let bridge = SpeechBridge(opener: guest, renderer: renderer, recording: { false }, voiceList: { [voice] })
+        bridge.setAskable(true)
+        bridge.guestWillStart()
+        defer { bridge.end() }
+        let peer = try await connect(guest)
+        let generation = try await pair(peer)
+        try peer.speak(generation, request: 1)
+        #expect(try await peer.read().body == .accepted(.cold))
+        try peer.send(Frame(generation: generation, body: .prewarm(["en-US"])))
+        try peer.send(Frame(generation: generation, request: 1, chunk: 0, body: .stop))
+        #expect(try await peer.read().body == .done(.stopped, sentSamples: 0))
+        try #require(synths.count == 1 && synths[0].writes.count == 2)
+        try peer.speak(generation, request: 2)
+        #expect(try await peer.read().body == .accepted(.coldAfterStop))
+        try #require(synths.count == 2)
+        #expect(synths[0].stops == 2)
+        #expect(synths[1].writes.count == 1)
+    }
+
+    @Test func refusedVSocketOpenIncrementsFailureCount() async throws {
+        let guest = FakeSpeechGuest(available: false)
+        let bridge = SpeechBridge(opener: guest, renderer: FakeSpeechRenderer())
+        bridge.setAskable(true)
+        bridge.guestWillStart()
+        defer { bridge.end() }
+        try await until { bridge.counters.counts[.connectFailed, default: 0] >= 1 }
+        #expect(bridge.counters.counts[.connectFailed, default: 0] == guest.attempts)
+        #expect(!bridge.connected)
+    }
+
+    private func installedEnglishVoice() throws -> SpeechVoice {
+        try #require(SpeechRenderer.availableVoices().first { $0.tag == "en-US" && $0.eligible })
+    }
+
     @Test func recordingAndMemoryWithdrawInOrder() async throws {
         let guest = FakeSpeechGuest()
         let renderer = FakeSpeechRenderer()

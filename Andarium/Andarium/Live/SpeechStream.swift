@@ -5,8 +5,16 @@ import Darwin
 import Foundation
 
 nonisolated struct SpeechConnector: GuestStreamOpener {
+    private let connect: @Sendable (UInt32, UInt32) -> Int32
+
+    init(connect: @escaping @Sendable (UInt32, UInt32) -> Int32 = { port, timeout in
+        kernarium_runtime_loader_connect_vsock(port, timeout)
+    }) {
+        self.connect = connect
+    }
+
     func openStream() throws -> Int32 {
-        let descriptor = kernarium_runtime_loader_connect_vsock(SpeechProtocol.port, 250)
+        let descriptor = connect(SpeechProtocol.port, 250)
         guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: -descriptor) ?? .EIO) }
         return descriptor
     }

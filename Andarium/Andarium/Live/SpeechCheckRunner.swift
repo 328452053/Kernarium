@@ -13,6 +13,7 @@ final class SpeechCheckRunner {
     private let now: @MainActor () -> TimeInterval
     private var attempted = false
     private var attempt: Attempt?
+    private var thermalObserver: NSObjectProtocol?
 
     init(version: SpeechSilentCheck.Version, defaults: UserDefaults = .standard,
          makeRenderer: @escaping @MainActor () -> any SpeechRendering = { SpeechRenderer(alternate: false) },
@@ -25,7 +26,17 @@ final class SpeechCheckRunner {
         self.now = now
     }
 
-    isolated deinit { cancel() }
+    isolated deinit {
+        if let thermalObserver { NotificationCenter.default.removeObserver(thermalObserver) }
+        cancel()
+    }
+
+    func observeThermalChanges(_ changed: @escaping @MainActor @Sendable () -> Void) {
+        guard thermalObserver == nil else { return }
+        thermalObserver = NotificationCenter.default.addObserver(
+            forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main
+        ) { _ in MainActor.assumeIsolated { changed() } }
+    }
 
     var passed: Bool { SpeechSilentCheck.result(for: version, defaults: defaults)?.passed == true }
 
@@ -120,8 +131,10 @@ final class SpeechCheckRunner {
             guard now() - started < SpeechSilentCheck.duration else { complete(failed: true); return }
             token += 1
             let englishTurn = token.isMultiple(of: 2)
+            guard renderer.prepare(voice: englishTurn ? english : chinese, token: token, prewarm: false) != nil
+            else { complete(failed: true); return }
             waitingForOutput = true
-            renderer.render(englishTurn ? Self.english : Self.chinese, voice: englishTurn ? english : chinese,
+            renderer.render(englishTurn ? Self.english : Self.chinese,
                             rate: SpeechRate(rate: 100, pitch: 100), token: token, room: nil,
                             submitted: { self.began = self.now() }) { [weak self] token, event in
                 self?.receive(event, token: token)

@@ -6,6 +6,7 @@ import AndariumCoreTestSupport
 import AVFoundation
 import Darwin
 import Foundation
+import Synchronization
 import Testing
 @testable import Andarium
 
@@ -18,6 +19,7 @@ struct SpeechHostComponentsTests {
         var frames: [(UInt64, Data)] = []
         let connection = SpeechConnection(opener: guest) { event in
             switch event {
+            case .attemptFailed: Issue.record("unexpected failed connection")
             case .opened(let epoch): opened.append(epoch)
             case .closed(let epoch): closed.append(epoch)
             case .frame(let epoch, let data): frames.append((epoch, data))
@@ -104,6 +106,150 @@ struct SpeechHostComponentsTests {
         }
     }
 
+    @Test func connectorUsesTheGoldenPortAndBoundedOpen() throws {
+        let requested = Mutex<(UInt32, UInt32)?>(nil)
+        let connector = SpeechConnector(connect: { port, wait in
+            requested.withLock { $0 = (port, wait) }
+            return -ECONNREFUSED
+        })
+        let line = try #require(goldenFixture().split(separator: "\n").first { $0.hasPrefix("const port ") })
+        let port = try #require(line.split(separator: " ").last.flatMap { UInt32($0) })
+        #expect(throws: POSIXError(.ECONNREFUSED)) { try connector.openStream() }
+        let actual = try #require(requested.withLock { $0 })
+        #expect(actual.0 == port)
+        #expect(actual.1 == 250)
+    }
+
+    @Test func blockedSocketWriterClosesAfterItsDeadline() async throws {
+        let guest = FakeSpeechGuest()
+        var opened = false
+        var lost = false
+        let stream = SpeechStream(opener: SmallSendBuffer(guest: guest)) { event in
+            if case .opened = event { opened = true }
+            if case .lost = event { lost = true }
+        }
+        stream.open()
+        defer { stream.close() }
+        try await until { opened }
+        let peer = try #require(guest.takePeer())
+        defer { Darwin.close(peer) }
+        stream.send(Data(repeating: 0x3c, count: 32 * 1024))
+        #expect(!lost)
+        let deadline = ContinuousClock.now + .seconds(3)
+        while !lost && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(lost)
+    }
+
+    @Test func oversizedPendingWriteClosesTheSocketImmediately() async throws {
+        let guest = FakeSpeechGuest()
+        var opened = false
+        var lost = false
+        let stream = SpeechStream(opener: SmallSendBuffer(guest: guest)) { event in
+            if case .opened = event { opened = true }
+            if case .lost = event { lost = true }
+        }
+        stream.open()
+        defer { stream.close() }
+        try await until { opened }
+        let peer = try #require(guest.takePeer())
+        defer { Darwin.close(peer) }
+        stream.send(Data(count: 64 * 1024 + 1))
+        #expect(lost)
+    }
+
+    @Test func warmClassFollowsRendererFailureAndEviction() async throws {
+        var seen = Set<String>()
+        var voices: [SpeechVoice] = []
+        for voice in SpeechRenderer.availableVoices() where voice.eligible {
+            guard seen.insert(voice.identifier).inserted,
+                  AVSpeechSynthesisVoice(identifier: voice.identifier) != nil else { continue }
+            voices.append(voice)
+            if voices.count == 5 { break }
+        }
+        try #require(voices.count == 5)
+        var made: [ControlledSpeechSynthesizer] = []
+        let renderer = SpeechRenderer(makeSynthesizer: {
+            let synth = ControlledSpeechSynthesizer()
+            made.append(synth)
+            return synth
+        })
+        defer { renderer.release() }
+        let rate = SpeechRate(rate: 100, pitch: 100)
+        var failed = false
+        var finished = false
+        func render(_ token: UInt64) {
+            renderer.render("Test.", rate: rate, token: token, room: nil, submitted: {}) { _, event in
+                if case .failed = event { failed = true }
+                if case .finished = event { finished = true }
+            }
+        }
+        #expect(renderer.prepare(voice: voices[0], token: 1, prewarm: false) == .cold)
+        render(1)
+        try made[0].emit(write: 0, frames: 64)
+        try made[0].emit(write: 0, frames: 0)
+        try await until { finished }
+        #expect(renderer.prepare(voice: voices[0], token: 2, prewarm: false) == .warm)
+        render(2)
+        try made[0].emit(write: 1, frames: 0)
+        try await until { failed }
+        #expect(renderer.prepare(voice: voices[0], token: 3, prewarm: false) == .afterStop)
+        renderer.stop(token: 3)
+        renderer.replaceAfterStopTimeout(token: 2)
+        #expect(renderer.prepare(voice: voices[0], token: 4, prewarm: false) == .coldAfterStop)
+        render(4)
+        try #require(made.count == 2)
+        finished = false
+        try made[1].emit(write: 0, frames: 64)
+        try made[1].emit(write: 0, frames: 0)
+        try await until { finished }
+        for (index, voice) in voices.dropFirst().enumerated() {
+            let token = UInt64(index + 5)
+            #expect(renderer.prepare(voice: voice, token: token, prewarm: false) == (index == 0 ? .cold : .coldAfterStop))
+            render(token)
+            renderer.stop(token: token)
+        }
+        #expect(renderer.prepare(voice: voices[0], token: 9, prewarm: false) == .coldAfterStop)
+    }
+
+    @Test func rendererInventoryIncludesSystemVoiceTagsAndTraits() {
+        let system = AVSpeechSynthesisVoice.speechVoices()
+        let inventory = SpeechRenderer.availableVoices()
+        #expect(inventory.count == system.count)
+        for voice in system {
+            let traits = voice.voiceTraits
+            let eligible = traits.intersection([.isPersonalVoice, .isNoveltyVoice]).isEmpty
+            let listed = inventory.first { $0.identifier == voice.identifier }
+            #expect(listed?.tag == voice.language)
+            #expect(listed?.eligible == eligible)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func markerSamplesFollowTheAssociatedBuffer(utteranceRelative: Bool) async throws {
+        let voice = try #require(SpeechRenderer.availableVoices().first { $0.eligible && $0.tag == "en-US" })
+        let synth = ControlledSpeechSynthesizer()
+        let renderer = SpeechRenderer(makeSynthesizer: { synth })
+        let rate = SpeechRate(rate: 100, pitch: 100)
+        var observed: [UInt32] = []
+        var finished = false
+        defer { renderer.release() }
+        try #require(renderer.prepare(voice: voice, token: 1, prewarm: false) == .cold)
+        renderer.render("One two three", rate: rate, token: 1, room: nil, submitted: {}) { _, event in
+            if case .word(_, _, let sample) = event { observed.append(sample) }
+            if case .finished = event { finished = true }
+        }
+        try synth.emit(write: 0, frames: 64)
+        synth.word(write: 0, start: 0, offset: utteranceRelative ? 0 : 8)
+        try synth.emit(write: 0, frames: 64)
+        synth.word(write: 0, start: 4, offset: utteranceRelative ? 300 : 16)
+        try synth.emit(write: 0, frames: 64)
+        synth.word(write: 0, start: 8, offset: utteranceRelative ? 400 : 18)
+        try synth.emit(write: 0, frames: 64)
+        try synth.emit(write: 0, frames: 0)
+        try await until { finished }
+        #expect(observed == (utteranceRelative ? [0, 150, 200] : [68, 136, 201]))
+    }
+
     @Test func silentCheckRunsOnlyAtIdleForegroundHome() async throws {
         let suite = "SpeechHostComponentsTests." + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -183,11 +329,15 @@ struct SpeechHostComponentsTests {
         try #require(condition())
     }
 
-    private func incompleteFrame() throws -> Data {
+    private func goldenFixture() throws -> String {
         var url = URL(fileURLWithPath: #filePath)
         for _ in 0..<3 { url.deleteLastPathComponent() }
         url.append(path: "tests/unit/andarium/fixtures/speech-golden-frames.txt")
-        let fixture = try String(contentsOf: url, encoding: .utf8)
+        return try String(contentsOf: url, encoding: .utf8)
+    }
+
+    private func incompleteFrame() throws -> Data {
+        let fixture = try goldenFixture()
         let line = try #require(fixture.split(separator: "\n").first {
             $0.hasPrefix("reject speak_incomplete by=host reason=deadline: ")
         })
@@ -201,6 +351,50 @@ struct SpeechHostComponentsTests {
     private func send(_ data: Data, to peer: Int32) throws {
         let count = data.withUnsafeBytes { Darwin.send(peer, $0.baseAddress, $0.count, MSG_DONTWAIT) }
         try #require(count == data.count)
+    }
+}
+
+private nonisolated struct SmallSendBuffer: GuestStreamOpener {
+    let guest: FakeSpeechGuest
+
+    func openStream() throws -> Int32 {
+        let socket = try guest.openStream()
+        var size: Int32 = 1024
+        guard setsockopt(socket, SOL_SOCKET, SO_SNDBUF, &size, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
+            Darwin.close(socket)
+            throw POSIXError(.EIO)
+        }
+        return socket
+    }
+}
+
+@MainActor
+final class ControlledSpeechSynthesizer: SpeechSynthesizing {
+    private(set) var writes: [@Sendable (AVAudioBuffer) -> Void] = []
+    private var markerCallbacks: [@Sendable ([AVSpeechSynthesisMarker]) -> Void] = []
+    private(set) var stops = 0
+
+    func write(_ utterance: AVSpeechUtterance, buffer: @escaping @Sendable (AVAudioBuffer) -> Void,
+               markers: @escaping @Sendable ([AVSpeechSynthesisMarker]) -> Void) {
+        writes.append(buffer)
+        markerCallbacks.append(markers)
+    }
+
+    func stop() { stops += 1 }
+
+    func word(write: Int, start: Int, offset: Int) {
+        markerCallbacks[write]([AVSpeechSynthesisMarker(wordRange: NSRange(location: start, length: 3),
+                                                        atByteSampleOffset: offset)])
+    }
+
+    func emit(write: Int, frames: AVAudioFrameCount) throws {
+        let format = try #require(AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 22050,
+                                                  channels: 1, interleaved: false))
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: max(frames, 1)))
+        buffer.frameLength = frames
+        let samples = try #require(buffer.int16ChannelData)
+        for frame in 0..<Int(frames) { samples[0][frame] = 1234 }
+        writes[write](buffer)
     }
 }
 

@@ -208,7 +208,7 @@ final class LiveRuntime: RuntimeDriver {
     private(set) var speech: SpeechBridge?
     var makeSpeech: @MainActor () -> SpeechBridge = { SpeechBridge(work: SpeechBridge.processResources) }
     private var speechCheck: SpeechCheckRunner?
-    private let speechDefaultWriter = SpeechDefaultWriter()
+    private var speechDefaultWriter: SpeechDefaultWriter?
     private var speechDefaultWriteTask: Task<Void, Never>?
     /// The run's clipboard bridge, the host's half: nil in a run without the capability. It is made at the run's start
     /// and ends with the run.
@@ -566,7 +566,7 @@ final class LiveRuntime: RuntimeDriver {
             }
             try await storage.erase(progress: progress)
             partials.diskErased()
-            speechDefaultWriter.reset()
+            speechDefaultWriter?.reset()
             // The next guest is a new one: it boots with a key of its own.
             keyStore.delete()
             adbIdentity = nil
@@ -2150,9 +2150,11 @@ final class LiveRuntime: RuntimeDriver {
     }
 
     func observeSpeechCheck(appVersion: String) {
-        guard speechOffered else { return }
-        speechCheck = SpeechCheckRunner(version: SpeechSilentCheck.Version(
+        guard speechOffered, speechCheck == nil else { return }
+        let check = SpeechCheckRunner(version: SpeechSilentCheck.Version(
             app: appVersion, os: ProcessInfo.processInfo.operatingSystemVersionString))
+        speechCheck = check
+        check.observeThermalChanges { [weak self] in self?.updateSpeechCheck() }
         observeSpeechHome()
     }
 
@@ -2184,9 +2186,11 @@ final class LiveRuntime: RuntimeDriver {
     }
 
     func applySpeechDefault(passed: Bool, enabled: Bool) async {
-        guard normalRun, runActive, reachedBootCompleted else { return }
+        guard speechOffered, enabled, passed, normalRun, runActive, reachedBootCompleted else { return }
+        let writer = speechDefaultWriter ?? SpeechDefaultWriter()
+        speechDefaultWriter = writer
         let boot = runMark
-        await speechDefaultWriter.apply(
+        await writer.apply(
             in: storage.locations.directory, offered: speechOffered, passed: passed, enabled: enabled,
             canAskGuest: {
                 self.runMark == boot && self.runActive && self.pause.guestCanBeAsked
@@ -2689,11 +2693,11 @@ final class LiveRuntime: RuntimeDriver {
             // A guest kept running behind its screen is what iOS ends first
             // when memory runs short: what it wrote is on disk before.
             (UIApplication.didReceiveMemoryWarningNotification, {
+                $0.speechCheck?.cancel()
                 $0.speech?.memoryWarning()
                 $0.memoryWarning()
             }),
             (UIApplication.didBecomeActiveNotification, { $0.didBecomeActive() }),
-            (ProcessInfo.thermalStateDidChangeNotification, { $0.updateSpeechCheck() }),
             // The wall clock was set: what the location session judged by it
             // is in doubt (`LocationSession.clockChanged`).
             (.NSSystemClockDidChange, { $0.location.clockChanged() }),

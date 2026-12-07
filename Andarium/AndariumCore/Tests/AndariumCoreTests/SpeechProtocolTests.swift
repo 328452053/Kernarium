@@ -62,6 +62,7 @@ struct SpeechProtocolTests {
         return try String(contentsOf: url, encoding: .utf8)
     }
 
+    #if DEBUG
     @Test func invalidHostFramesCannotBeEncoded() {
         let duplicate = Wire.Frame(generation: 1, body: .voices(["en-US", "en-us"]))
         let unsorted = Wire.Frame(generation: 1, body: .voices(["zh-CN", "en-US"]))
@@ -78,6 +79,8 @@ struct SpeechProtocolTests {
             #expect(throws: Wire.Failure.self) { try frame.encoded(direction: .toGuest) }
         }
     }
+
+    #endif
 
     func unhex(_ hex: Substring) throws -> Data {
         let values = Array(hex.utf8)

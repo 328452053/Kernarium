@@ -15,16 +15,32 @@ public final class FakeSpeechRenderer: SpeechRendering {
     public private(set) var replacements = 0
     public var deferSubmission = false
     public var onRender: (@MainActor (String, SpeechVoice, UInt64) -> Void)?
+    public var warmVoiceIDs: Set<String> = []
+    private var prepared: (voice: SpeechVoice, token: UInt64, prewarm: Bool)?
+    private var active: (voice: SpeechVoice, token: UInt64, prewarm: Bool, produced: Bool)?
+    private var afterStop = false
     private var submission: (@MainActor () -> Void)?
     private var callback: (@MainActor (UInt64, SpeechRenderEvent) -> Void)?
 
     public init() {}
 
+    public func prepare(voice: SpeechVoice, token: UInt64, prewarm: Bool) -> SpeechProtocol.StartClass? {
+        guard prepared == nil, active == nil else { return nil }
+        prepared = (voice, token, prewarm)
+        let warm = warmVoiceIDs.contains(voice.identifier)
+        return afterStop ? (warm ? .afterStop : .coldAfterStop) : (warm ? .warm : .cold)
+    }
+
     public func render(
-        _ text: String, voice: SpeechVoice, rate: SpeechRate, token: UInt64, room: SpeechPCMRoom?,
+        _ text: String, rate: SpeechRate, token: UInt64, room: SpeechPCMRoom?,
         submitted: @escaping @MainActor () -> Void,
         receive: @escaping @MainActor (UInt64, SpeechRenderEvent) -> Void
     ) {
+        guard let prepared, prepared.token == token else { receive(token, .failed); return }
+        self.prepared = nil
+        let voice = prepared.voice
+        active = (voice, token, prepared.prewarm, false)
+        if !prepared.prewarm { afterStop = false }
         tokens.append(token)
         selected.append(voice)
         callback = receive
@@ -40,14 +56,41 @@ public final class FakeSpeechRenderer: SpeechRendering {
 
     public func firstBufferTime(token: UInt64) -> TimeInterval? { nil }
 
-    public func stop(token: UInt64) { stopped.append(token) }
-    public func cancelPrewarm(token: UInt64) { prewarmsCancelled.append(token) }
-    public func replaceAfterStopTimeout() { replacements += 1 }
-    public func retainVoices(_ identifiers: Set<String>) {}
+    public func stop(token: UInt64) {
+        stopped.append(token)
+        if prepared?.token == token { prepared = nil }
+        if active?.token == token {
+            active = nil
+            afterStop = submission == nil
+            submission = nil
+        }
+    }
+
+    public func cancelPrewarm(token: UInt64) {
+        prewarmsCancelled.append(token)
+        if prepared?.token == token { prepared = nil }
+        if active?.token == token {
+            active = nil
+            submission = nil
+        }
+    }
+
+    public func replaceAfterStopTimeout(token: UInt64) {
+        replacements += 1
+        // The fake maintains a single warm cache. A replacement drops it.
+        warmVoiceIDs.removeAll()
+    }
+
+    public func retainVoices(_ identifiers: Set<String>) { warmVoiceIDs.formIntersection(identifiers) }
 
     public func release() {
         releases += 1
+        prepared = nil
+        active = nil
         callback = nil
+        submission = nil
+        warmVoiceIDs.removeAll()
+        afterStop = false
     }
 
     public func capture(_ token: UInt64) -> (@MainActor (SpeechRenderEvent) -> Void)? {
@@ -56,7 +99,20 @@ public final class FakeSpeechRenderer: SpeechRendering {
     }
 
     public func emit(_ event: SpeechRenderEvent, token: UInt64? = nil) {
-        if let token = token ?? tokens.last { callback?(token, event) }
+        guard let token = token ?? tokens.last else { return }
+        if let active, active.token == token {
+            switch event {
+            case .pcm(let bytes, _, _): if !bytes.isEmpty { self.active?.produced = true }
+            case .finished:
+                if active.produced { warmVoiceIDs.insert(active.voice.identifier) }
+                self.active = nil
+            case .failed:
+                self.active = nil
+                if !active.prewarm { afterStop = true }
+            default: break
+            }
+        }
+        callback?(token, event)
     }
 }
 

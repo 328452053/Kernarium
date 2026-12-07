@@ -5,13 +5,14 @@ import Synchronization
 
 @MainActor
 public protocol SpeechRendering: AnyObject {
-    func render(_ text: String, voice: SpeechVoice, rate: SpeechRate, token: UInt64, room: SpeechPCMRoom?,
+    func prepare(voice: SpeechVoice, token: UInt64, prewarm: Bool) -> SpeechProtocol.StartClass?
+    func render(_ text: String, rate: SpeechRate, token: UInt64, room: SpeechPCMRoom?,
                 submitted: @escaping @MainActor () -> Void,
                 receive: @escaping @MainActor (UInt64, SpeechRenderEvent) -> Void)
     func firstBufferTime(token: UInt64) -> TimeInterval?
     func stop(token: UInt64)
     func cancelPrewarm(token: UInt64)
-    func replaceAfterStopTimeout()
+    func replaceAfterStopTimeout(token: UInt64)
     func retainVoices(_ identifiers: Set<String>)
     func release()
 }
