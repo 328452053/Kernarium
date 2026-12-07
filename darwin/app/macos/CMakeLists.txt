@@ -351,6 +351,20 @@ if(UML_BUILD_ANDROID17_CLI)
         target_link_libraries(uml-darwin-android17-gnss-test PRIVATE
             UML::AndroidBoot)
     endif()
+    # The Android launcher whose host cannot render to the 10-bit and
+    # half-float formats (withheld_render_caps_test.hpp), for the guest row
+    # that such a guest offers neither. The product launcher above has no such
+    # code, and nothing installs or packages this one. It is built for the
+    # integration tests and wherever a release is named for the row.
+    if(UML_BUILD_INTEGRATION_TESTS OR UML_ANDROID_WIDE_RENDER_TARGETS_RELEASE)
+        uml_add_macos_embedded_kernel_app(
+            uml-darwin-android17-gpucaps-test android17_main.cpp
+            "${UML_ACTIVE_KERNEL_ARTIFACT_TARGET}" TEST_ONLY)
+        target_link_libraries(uml-darwin-android17-gpucaps-test PRIVATE
+            UML::AndroidBoot
+            uml_gpu_renderer_withheld_caps_test
+            uml_gpu_withheld_render_caps_test)
+    endif()
     # The Android launcher with `--input-script=` (input/virtio/script.hpp),
     # for the tests of the guest's stylus on the real transport. The product
     # launcher refuses it, and nothing installs or packages this one.
