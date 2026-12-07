@@ -454,41 +454,6 @@
         }
       }
     },
-    "%@ starts the next time Andarium opens. Until then it keeps using %@." : {
-      "comment" : "Both arguments are names of virtual machines, as the person gave them: first the one chosen for the next start, then the one in use now.",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%1$@ starts the next time Andarium opens. Until then it keeps using %2$@."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "«%1$@» se iniciará la próxima vez que abras Andarium. Hasta entonces, Andarium sigue usando «%2$@»."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "次にAndariumを開くと“%1$@”が起動します。それまでは“%2$@”を使い続けます。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "下次打开Andarium时，将启动“%1$@”。在此之前，Andarium会继续使用“%2$@”。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "下次打開Andarium時，會啟動「%1$@」。在此之前，Andarium會繼續使用「%2$@」。"
-          }
-        }
-      }
-    },
     "%@ used of %@" : {
       "comment" : "The storage line of the resize sheet, in the form iOS uses for storage in use.",
       "localizations" : {
@@ -1637,13 +1602,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "名称最多可以有24个字符。"
+            "value" : "名称最多24个字符。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "名稱最多可以有24個字元。"
+            "value" : "名稱最多24個字元。"
           }
         }
       }
@@ -5650,13 +5615,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已选为下次启动"
+            "value" : "已选为下次启动项"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已選為下次啟動"
+            "value" : "已選為下次啟動項目"
           }
         }
       }
@@ -5785,7 +5750,7 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Andariumを閉じて開き直してください"
+            "value" : "Andariumを閉じて開き直す"
           }
         },
         "zh-Hans" : {
@@ -5802,7 +5767,7 @@
         }
       }
     },
-    "Close and reopen Andarium to start %@." : {
+    "Close and reopen Andarium to start “%@”." : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
@@ -11022,7 +10987,7 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "新規仮想マシン…"
+            "value" : "新しい仮想マシン…"
           }
         },
         "zh-Hans" : {
@@ -17915,7 +17880,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "無法讀取虛擬機器列表。"
+            "value" : "無法讀取虛擬機器清單。"
           }
         }
       }
@@ -19477,7 +19442,7 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このアプリがある仮想マシンはもう存在しません。"
+            "value" : "このアプリの仮想マシンはもう存在しません。"
           }
         },
         "zh-Hans" : {
@@ -22018,6 +21983,41 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android中沒有「%@」"
+          }
+        }
+      }
+    },
+    "“%@” starts the next time Andarium opens. Until then, Andarium keeps using “%@”." : {
+      "comment" : "Both arguments are names of virtual machines, as the person gave them: first the one chosen for the next start, then the one in use now.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%1$@” starts the next time Andarium opens. Until then, Andarium keeps using “%2$@”."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "«%1$@» se iniciará la próxima vez que abras Andarium. Hasta entonces, Andarium sigue usando «%2$@»."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "次にAndariumを開くと“%1$@”が起動します。それまでは“%2$@”を使い続けます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下次打开Andarium时，将启动“%1$@”。在此之前，Andarium会继续使用“%2$@”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下次打開Andarium時，會啟動「%1$@」。在此之前，Andarium會繼續使用「%2$@」。"
           }
         }
       }

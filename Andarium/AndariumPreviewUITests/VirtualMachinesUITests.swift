@@ -72,7 +72,7 @@ final class VirtualMachinesUITests: XCTestCase {
         XCTAssertTrue(nextLine(app).waitForExistence(timeout: 5))
         XCTAssertEqual(nextLine(app).label, "Next start: Work")
         XCTAssertTrue(row(app).label.contains("Next start: Work"), row(app).label)
-        XCTAssertTrue(app.staticTexts["Close and reopen Andarium to start Work."].exists)
+        XCTAssertTrue(app.staticTexts["Close and reopen Andarium to start “Work”."].exists)
     }
 
     @MainActor

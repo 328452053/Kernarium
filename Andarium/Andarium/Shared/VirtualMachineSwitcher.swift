@@ -19,10 +19,10 @@ nonisolated enum VirtualMachineWords {
     static var chosenForNextStart: String {
         String(localized: "Chosen for next start", comment: "Under a virtual machine in the Delete menu that cannot be deleted because the next start runs it.")
     }
-    static func reopen(to name: String) -> String { String(localized: "Close and reopen Andarium to start \(name).") }
+    static func reopen(to name: String) -> String { String(localized: "Close and reopen Andarium to start “\(name)”.") }
     static func alertMessage(next: String, inUse: String) -> String {
         String(
-            localized: "\(next) starts the next time Andarium opens. Until then it keeps using \(inUse).",
+            localized: "“\(next)” starts the next time Andarium opens. Until then, Andarium keeps using “\(inUse)”.",
             comment: "Both arguments are names of virtual machines, as the person gave them: first the one chosen for the next start, then the one in use now.")
     }
     static var exists: String { String(localized: "A virtual machine with that name already exists.") }
