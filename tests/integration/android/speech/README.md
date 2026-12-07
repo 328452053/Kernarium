@@ -18,9 +18,10 @@ with the proof release as `UML_ANDROID_SPEECH_RELEASE` and
 
 The host-profile proof uses the same probe and the SMS proof DEX with
 `run_android_speech.py --stage2b`. Its stub plays synthetic PCM through
-the guest relay. The sink check uses Android's one-time MediaProjection
-permission in the disposable guest. The `--allow-playback-capture` option
-authorizes that prompt for this test.
+the guest relay, and it opens the engine's description page through
+Android's speech settings lookup. The sink check uses Android's one-time
+MediaProjection permission in the disposable guest. The
+`--allow-playback-capture` option authorizes that prompt for this test.
 
 The capture check uses the probe's `record-start` and `record-stop`
 commands after granting the probe microphone access. It records up to

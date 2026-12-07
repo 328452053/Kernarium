@@ -14,6 +14,7 @@ import tempfile
 import types
 import unittest
 from unittest.mock import Mock, patch
+from xml.sax.saxutils import quoteattr
 import zipfile
 
 sys.dont_write_bytecode = True
@@ -150,7 +151,95 @@ def check_vectors(fixture: Path) -> tuple[int, int, int, int]:
     return count, rejected, refused, stream_count
 
 
+PARAGRAPH = "Speaks with this device's voices; eSpeak NG reads other languages."
+
+
+def view(kind: str, *children: str, text: str = "", resource: str = "", description: str = "",
+         package: str = runner.ENGINE, bounds: str = "[0,0][1080,2400]", **flags: str) -> str:
+    states = {"checkable": "false", "clickable": "false", "long-clickable": "false", **flags}
+    attributes = {"class": kind, "text": text, "resource-id": resource, "content-desc": description,
+                  "package": package, "bounds": bounds, **states}
+    opening = " ".join(f"{key}={quoteattr(value)}" for key, value in attributes.items())
+    return f"<node {opening}>{''.join(children)}</node>"
+
+
+def paragraph(text: str = PARAGRAPH, bounds: str = "[0,300][1080,420]", **flags: str) -> str:
+    return view("android.widget.TextView", text=text, bounds=bounds, **flags)
+
+
+def page(*content: str, title: str = "iOS voices", bar: tuple[str, ...] = ()) -> str:
+    """The tree of the page under a platform theme: the action bar's title and the content view."""
+    action_bar = view("android.widget.FrameLayout",
+                      view("android.view.ViewGroup",
+                           view("android.widget.TextView", text=title, bounds="[40,150][600,220]"), *bar,
+                           resource="android:id/action_bar"),
+                      resource="android:id/action_bar_container")
+    body = view("android.widget.FrameLayout", *content, resource="android:id/content")
+    overlay = view("android.view.ViewGroup", action_bar, body, resource="android:id/decor_content_parent")
+    return f'<?xml version="1.0"?><hierarchy rotation="0">{view("android.widget.FrameLayout", overlay)}</hierarchy>'
+
+
+def scroll(*children: str) -> str:
+    return view("android.widget.ScrollView", *children)
+
+
 class SpeechRunnerTest(unittest.TestCase):
+    def test_engine_page_is_the_title_and_one_paragraph(self):
+        runner.check_engine_page(page(scroll(paragraph())), PARAGRAPH)
+
+    def test_engine_page_rejects_a_second_widget(self):
+        for extra in (paragraph("More"), view("android.widget.ImageView")):
+            with self.assertRaisesRegex(runner.Failure, "not its one paragraph"):
+                runner.check_engine_page(page(scroll(paragraph()), extra), PARAGRAPH)
+
+    def test_engine_page_rejects_a_missing_paragraph(self):
+        with self.assertRaisesRegex(runner.Failure, "not its one paragraph"):
+            runner.check_engine_page(page(scroll()), PARAGRAPH)
+
+    def test_engine_page_rejects_a_different_string(self):
+        with self.assertRaisesRegex(runner.Failure, "not its one paragraph"):
+            runner.check_engine_page(page(scroll(paragraph("Another paragraph."))), PARAGRAPH)
+        with self.assertRaisesRegex(runner.Failure, "exactly its two strings"):
+            runner.check_engine_page(page(scroll(paragraph()), title="Speech"), PARAGRAPH)
+        up = view("android.widget.ImageButton", description="Navigate up")
+        with self.assertRaisesRegex(runner.Failure, "exactly its two strings"):
+            runner.check_engine_page(page(scroll(paragraph()), bar=(up,)), PARAGRAPH)
+
+    def test_engine_page_rejects_a_paragraph_behind_the_title(self):
+        with self.assertRaisesRegex(runner.Failure, "not below its title"):
+            runner.check_engine_page(page(scroll(paragraph(bounds="[0,100][1080,220]"))), PARAGRAPH)
+
+    def test_engine_page_rejects_controls_and_other_windows(self):
+        for flag in ("checkable", "clickable", "long-clickable"):
+            with self.assertRaisesRegex(runner.Failure, "has controls"):
+                runner.check_engine_page(page(scroll(paragraph(**{flag: "true"}))), PARAGRAPH)
+        dialog = view("android.widget.FrameLayout", package="android")
+        with self.assertRaisesRegex(runner.Failure, "only the engine page"):
+            runner.check_engine_page(page(scroll(paragraph())).replace("</hierarchy>", f"{dialog}</hierarchy>"),
+                                     PARAGRAPH)
+
+    def test_page_description_is_the_resource_as_shown(self):
+        with tempfile.TemporaryDirectory() as directory:
+            strings = Path(directory) / "strings.xml"
+            strings.write_text("<resources><string name='speech_about_description'>"
+                               "This device\\'s voices.</string></resources>")
+            with patch.object(runner, "PAGE_STRINGS", strings):
+                self.assertEqual(runner.page_description(), "This device's voices.")
+        self.assertNotIn("\\", runner.page_description())
+
+    def test_engine_page_row_opens_what_the_settings_intent_names(self):
+        tree = page(scroll(paragraph(runner.page_description())))
+        probe = Mock()
+        with patch.object(runner, "shell", return_value=f"UI hierchary dumped\n{tree}") as shell, \
+                patch("builtins.print"):
+            probe.run.return_value = {"component": f"{runner.ENGINE}/{runner.ENGINE}.SpeechAboutActivity"}
+            runner.engine_page_row(Mock(), probe)
+            probe.run.assert_called_once_with("settings-page")
+            self.assertEqual(shell.call_args.args[1], "input keyevent KEYCODE_HOME")
+            probe.run.return_value = {"component": f"{runner.ENGINE}/{runner.ENGINE}.Other"}
+            with self.assertRaisesRegex(runner.Failure, "would open"):
+                runner.engine_page_row(Mock(), probe)
+
     def test_wire_matches_frozen_fixture(self):
         fixture = Path(__file__).resolve().parents[2] / "unit/andarium/fixtures/speech-golden-frames.txt"
         frames, rejects, refusals, streams = check_vectors(fixture)
@@ -597,6 +686,20 @@ def mutants() -> None:
     canonical = runner
     source = Path(canonical.__file__).read_text()
     cases = (
+        ("accept a control on the engine page", "require(not controls,", "require(True,",
+         "test_engine_page_rejects_controls_and_other_windows"),
+        ("accept another window over the engine page", 'require({node.get("package") for node in nodes} == {ENGINE},',
+         "require(True,", "test_engine_page_rejects_controls_and_other_windows"),
+        ("accept more than the paragraph",
+         'require(below == [("android.widget.ScrollView", ""), ("android.widget.TextView", description)],',
+         "require(True,", "test_engine_page_rejects_a_second_widget"),
+        ("accept a third string", "require(sorted(shown) == sorted([ENGINE_LABEL, description]),", "require(True,",
+         "test_engine_page_rejects_a_different_string"),
+        ("accept a paragraph behind the title",
+         "require(title is not None and body is not None and int(title[2]) <= int(body[1]),",
+         "require(True,", "test_engine_page_rejects_a_paragraph_behind_the_title"),
+        ("open any settings activity", "require(component == ENGINE_PAGE,", "require(True,",
+         "test_engine_page_row_opens_what_the_settings_intent_names"),
         ("accept an inexact recovery prefix", "hashlib.sha256(prefix).hexdigest() == trial.pcm_sha256", "True",
          "test_recovery_requires_its_exact_prefix_and_independent_suffix"),
         ("accept the wrong recovery words", "min(errors) <= total * 0.15", "True",
@@ -659,6 +762,7 @@ def mutants() -> None:
             raise AssertionError(f"cannot apply runner mutant {label!r} exactly once")
         name = "speech_runner_mutant"
         runner = types.ModuleType(name)
+        runner.__file__ = canonical.__file__
         sys.modules[name] = runner
         try:
             exec(compile(source.replace(original, replacement), canonical.__file__, "exec"), runner.__dict__)

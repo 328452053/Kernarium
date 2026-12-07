@@ -37,6 +37,9 @@ Guest = guest_tools.Guest
 ENGINE = "android.kernarium.speech"
 ESPEAK = "com.reecedunn.espeak"
 SERVICE = f"{ENGINE}/.SpeechService"
+ENGINE_LABEL = "iOS voices"
+ENGINE_PAGE = f"{ENGINE}/{ENGINE}.SpeechAboutActivity"
+PAGE_STRINGS = Path(__file__).resolve().parents[3] / "android/lineage-24/overlay/speech/res/values/strings.xml"
 TALKBACK = "com.android.talkback"
 TALKBACK_SERVICE = f"{TALKBACK}/com.google.android.marvin.talkback.TalkBackService"
 PROBE = "org.example.andarium.speechprobe"
@@ -972,6 +975,51 @@ def capture_sink(guest: Guest, probe: Probe, host: StubHost, private: Path) -> N
     print(f"PASS 4 independent tones seen and {len(stopped)} stopped tones absent at the sink", flush=True)
 
 
+def page_description() -> str:
+    """The paragraph of the engine page in its default language, as the page shows it."""
+    string, = ET.parse(PAGE_STRINGS).getroot().findall("string[@name='speech_about_description']")
+    return (string.text or "").replace("\\'", "'")
+
+
+def check_engine_page(hierarchy: str, description: str) -> None:
+    """The view tree is the label as the title and, under it, the one paragraph, with nothing to press."""
+    nodes = list(ET.fromstring(hierarchy).iter("node"))
+    require({node.get("package") for node in nodes} == {ENGINE}, "the screen does not show only the engine page")
+    controls = [node.get("class") for node in nodes
+                if "true" in (node.get("checkable"), node.get("clickable"), node.get("long-clickable"))]
+    require(not controls, f"the engine page has controls: {controls}")
+    content = [node for node in nodes if node.get("resource-id") == "android:id/content"]
+    require(len(content) == 1, "the engine page has no single content view")
+    below = [(node.get("class"), node.get("text")) for node in content[0].iter("node")][1:]
+    require(below == [("android.widget.ScrollView", ""), ("android.widget.TextView", description)],
+            f"the engine page's content is not its one paragraph: {below}")
+    shown = [value for node in nodes for value in (node.get("text"), node.get("content-desc")) if value]
+    require(sorted(shown) == sorted([ENGINE_LABEL, description]),
+            f"the engine page does not show exactly its two strings: {shown}")
+    # The theme draws edge to edge: the text alone would not show a paragraph hidden behind the title bar.
+    spans = {node.get("text"): re.fullmatch(r"\[\d+,(\d+)\]\[\d+,(\d+)\]", node.get("bounds", ""))
+             for node in nodes if node.get("text")}
+    title, body = spans.get(ENGINE_LABEL), spans.get(description)
+    require(title is not None and body is not None and int(title[2]) <= int(body[1]),
+            "the engine page's paragraph is not below its title")
+
+
+def engine_page_row(guest: Guest, probe: Probe) -> None:
+    shell(guest, "input keyevent KEYCODE_WAKEUP && wm dismiss-keyguard")
+    component = probe.run("settings-page")["component"]
+    require(component == ENGINE_PAGE, f"Android's speech settings would open {component}")
+
+    def read() -> str | None:
+        path = "/data/local/tmp/kernarium-speech-page.xml"
+        report = shell(guest, f"uiautomator dump {path} && cat {path}", timeout=10)
+        _, _, xml = report.partition("<?xml")
+        return "<?xml" + xml if f'package="{ENGINE}"' in xml else None
+
+    check_engine_page(until("the speech engine page", 20, read), page_description())
+    shell(guest, "input keyevent KEYCODE_HOME")
+    print("PASS 10 Android's settings intent opened the engine page with its title and one paragraph", flush=True)
+
+
 def expected_han(locale: str) -> str:
     language, *rest = locale.split("-")
     region = next((part for part in rest if len(part) == 2 or part.isdecimal()), "")
@@ -1095,6 +1143,8 @@ def host_profile_rows(guest: Guest, probe: Probe, private: Path, options: argpar
                     and runs[1].text_sha256 == hashlib.sha256(b"LAO LETTER KO").hexdigest(),
                     "the single character did not use its English Unicode name")
             print(f"PASS 8 LocaleSpan, picker, Han and Unicode name; system Han tag {tags[1]}", flush=True)
+            # Before row 9, whose forced crash may leave a system dialog over the page.
+            engine_page_row(guest, probe)
             host_canary(guest, private)
         finally:
             host.close()
