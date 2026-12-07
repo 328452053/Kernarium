@@ -62,7 +62,7 @@ class SpeechRunnerTest(unittest.TestCase):
                 self.assertFalse(visited[0].exists())
 
                 rooted.su.reset_mock()
-                shell.side_effect = ["Enforcing", "Permissive"]
+                shell.side_effect = ["Enforcing", "Permissive", "", "Enforcing"]
                 with self.assertRaisesRegex(runner.Failure, "test root must preserve"):
                     runner.check_absent_package(options, Path("adb"))
                 rooted.su.assert_not_called()
