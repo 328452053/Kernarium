@@ -440,7 +440,7 @@ def talkback_spoke(output: str, uid: int, pids: set[int]) -> bool:
 def talkback_failed_over(output: str, pids: set[int]) -> bool:
     switches = re.finditer(r"^\S+ \S+\s+(\d+)\s+\d+\s+\w FailoverTextToSpeech\s*:.*"
                            r"Switched to TTS engine:\s*(\S+)", output, re.M)
-    return any(int(pid) in pids and engine != ENGINE for pid, engine in switches)
+    return any(int(switch[1]) in pids and switch[2] != ENGINE for switch in switches)
 
 
 def speech_from_talkback(guest: Guest, log: GuestLog, locked: bool, cycle_start: int) -> None:
