@@ -117,6 +117,8 @@ GuestBootOptions parse_guest_boot_options(int argc, char *const argv[])
 	for (int index = 0; index < argc; ++index) {
 		const std::string_view argument =
 			argv[index] == nullptr ? std::string_view{} : argv[index];
+		if (index != 0)
+			(void)uml::app::parse_no_network_option(argument);
 		if (index != 0 && argument.starts_with(guest_init_option)) {
 			if (options.init)
 				throw std::invalid_argument(

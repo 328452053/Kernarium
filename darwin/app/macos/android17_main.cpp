@@ -160,6 +160,7 @@ AndroidOptions parse_options(int argc, char *const argv[])
 	for (int index = 1; index < argc; ++index) {
 		const std::string_view argument =
 			argv[index] == nullptr ? std::string_view{} : argv[index];
+		no_network |= uml::app::parse_no_network_option(argument);
 		/* UML joins its arguments with spaces, so one that holds several
 		 * words, or quotes, carries each of them to Android. */
 		if (uml::android::carriesPrefix(argument, adb_authorization_prefix))
@@ -290,7 +291,6 @@ AndroidOptions parse_options(int argc, char *const argv[])
 		has_gnss |= argument == "--gnss" || argument.starts_with("--location=");
 		has_video |= argument == "--video";
 		has_video_encoder |= argument == "--video-encoder";
-		no_network |= argument == "--no-network";
 		options.forwarded.emplace_back(argument);
 	}
 	if (options.release.empty())

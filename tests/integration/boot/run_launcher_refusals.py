@@ -41,6 +41,7 @@ CONSOLE_COLLISION = COLLISION.format(
     "a host Virtio console or serial socket", "Virtio console"
 )
 CONFIGURE = "Unable to configure host devices: "
+NO_NETWORK_VALUE = "Unable to prepare the guest initramfs: --no-network takes no value"
 HARDWARE_INPUT_DISPLAY = (
     "--hardware-input requires --gpu with a VNC or native display")
 # The release a guest boots is stated by the launcher of an Android release
@@ -193,6 +194,11 @@ REFUSALS: list[tuple[list[str], str]] = [
      "--net-forward requires the user network"),
     (["--no-network", "--net-mac=02:00:00:00:00:01"],
      "--net-mac requires the user network"),
+    (["--version", "--no-network=1"], NO_NETWORK_VALUE),
+    (["--help", "--no-network=true"], NO_NETWORK_VALUE),
+    (["--version", "--no-network="], NO_NETWORK_VALUE),
+    (["--guest-init=/nonexistent-directory/init", "--no-network=1"],
+     NO_NETWORK_VALUE),
     ([AOT_RELEASE], AOT_RELEASE_REFUSAL),
     (["--aot=on", AOT_RELEASE], AOT_RELEASE_REFUSAL),
     (["--aot-release="], AOT_RELEASE_REFUSAL),

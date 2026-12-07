@@ -838,7 +838,7 @@ PreparedArguments prepare_host_arguments(
 					"--stats requires an interval of at least " +
 					std::to_string(minimum_stats_interval_ms) +
 					" milliseconds");
-		} else if (argument == "--no-network") {
+		} else if (uml::app::parse_no_network_option(argument)) {
 			prepared.no_network = true;
 		} else if (valued("--net-forward=")) {
 			if (value.empty())
@@ -2277,6 +2277,13 @@ bool uml::app::has_argument(
 		if (argv[index] != nullptr && argument == argv[index])
 			return true;
 	return false;
+}
+
+bool uml::app::parse_no_network_option(std::string_view argument)
+{
+	if (argument.starts_with("--no-network="))
+		throw std::invalid_argument("--no-network takes no value");
+	return argument == "--no-network";
 }
 
 bool uml::app::informational(int argc, char *const argv[])

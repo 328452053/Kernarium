@@ -146,6 +146,20 @@ class LauncherArgumentTests(unittest.TestCase):
                     self.assertEqual(disk.read_bytes(), b"existing disk")
                     self.assertEqual(list(root.iterdir()), [disk])
 
+    def test_no_network_takes_no_value(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="android-launcher-") as temporary:
+            root = Path(temporary)
+            for value in ("", "1", "true"):
+                argument = f"--no-network={value}"
+                with self.subTest(argument):
+                    for result in (launcher(argument),
+                                   launch(f"--android-release={root}/no-release",
+                                          f"--android-data-disk={root}/data.img",
+                                          argument)):
+                        self.assertEqual(result.returncode, 1, result.stdout)
+                        self.assertIn("--no-network takes no value", result.stdout)
+                    self.assertEqual(list(root.iterdir()), [])
+
 
 class LockedFolderTests(unittest.TestCase):
     """A guest locked with Andarium's key store is Andarium's to start: the raw launcher refuses
