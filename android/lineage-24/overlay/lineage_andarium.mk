@@ -692,10 +692,11 @@ PRODUCT_ARTIFACT_PATH_REQUIREMENT_ALLOWED_LIST += system/bin/kernarium_ahb_rgb88
 PRODUCT_PACKAGES += kernarium_egl_configs
 PRODUCT_ARTIFACT_PATH_REQUIREMENT_ALLOWED_LIST += system/bin/kernarium_egl_configs
 
-# A check of the 10-bit and half-float render targets: it renders into
-# RGBA_1010102 and RGBA_FP16 through EGL and Vulkan, reads the values back and
-# shows a window of each on screen, so a guest that stops offering either, or
-# that loses range or precision, fails the run.
+# A check of the 10-bit and half-float render targets: it asks which EGL configs
+# ordinary and explicit requests get, renders into RGBA_1010102 and RGBA_FP16
+# through EGL and Vulkan, reads the values back and shows a window of each on
+# screen, so a guest that gives an 8-bit request one of them, stops offering
+# either or loses range or precision fails the run.
 PRODUCT_PACKAGES += kernarium_wide_render_targets
 PRODUCT_ARTIFACT_PATH_REQUIREMENT_ALLOWED_LIST += system/bin/kernarium_wide_render_targets
 

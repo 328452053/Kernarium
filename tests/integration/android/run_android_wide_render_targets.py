@@ -4,15 +4,18 @@
 
 The check is `kernarium_wide_render_targets`
 (android/lineage-24/overlay/tools/kernarium_wide_render_targets.cpp), run as the
-shell user over adb. It renders into RGBA_1010102 and RGBA_FP16 targets through
-EGL and Vulkan and reads the values back: sixteen rows, {egl, vulkan} x
-{rgba1010102, rgba16f} x {clear, draw, sample, compose}.
+shell user over adb. Fourteen config rows check which EGL configs an ordinary
+request, a recorder's and the composer's get; sixteen more render into
+RGBA_1010102 and RGBA_FP16 targets through EGL and Vulkan and read the values
+back, {egl, vulkan} x {rgba1010102, rgba16f} x {clear, draw, sample, compose}.
 
 For each compose row the tool shows six patches on a full-screen layer of the
 format, prints a SHOWING line and waits for a line on standard input. The runner
 then reads the guest's composed screen from the launcher's VNC display, which is
 the scanout the host presents, and judges the patch centres: the screen is 8-bit
-SDR, so each shows the patch's colour clamped to it, within one code.
+SDR, so each shows the patch's colour clamped to it, within one code. Each
+compose row starts the patches at the next colour, so that a screen that still
+shows the row before does not pass.
 
 The runner fails when:
 
@@ -30,9 +33,11 @@ The runner fails when:
 
 With --expect-withheld the host cannot render to the two formats (the test
 launcher uml-darwin-android17-gpucaps-test), so the guest must offer neither:
-every row then has to fail for exactly that reason, no EGL config and no
-EGL_EXT_pixel_format_float, no hardware buffer to render into and no swapchain
-format, and no window is shown.
+the eight-bit config rows pass, every other row fails for exactly that reason,
+no EGL config and no EGL_EXT_pixel_format_float, no hardware buffer the
+allocator supports (where it supports an ordinary one) and no swapchain format
+among a surface's complete list, no window is shown, and the tool says FAIL and
+exits 1.
 
 The guest is the release on a fresh data disk, started with the macOS launcher
 (tools/boot_android.py), or any running guest named by --serial together with
@@ -83,9 +88,16 @@ TOOL_SECONDS = 900
 APIS = ("egl", "vulkan")
 FORMATS = ("rgba1010102", "rgba16f")
 STEPS = ("clear", "draw", "sample", "compose")
+# The requests of the config rows, each alone, as a recorder makes it and as the composer does.
+REQUESTS = ("rgb888", "rgb565", "hwui")
+REQUEST_VARIANTS = ("", "-recordable", "-target")
+# Each wide format as the rows name it: its channel sizes, its HAL format (EGL's native visual), its Vulkan format.
+WIDE = {"rgba1010102": ("10/10/10/2", 43, 64), "rgba16f": ("16/16/16/16", 22, 97)}
 # The six patches of a compose row on the 8-bit screen, left to right, and the tolerance of each channel.
 PATCHES = ((0, 128, 255), (0, 128, 255), (64, 128, 191), (128, 128, 128), (255, 128, 0), (255, 128, 0))
 TOLERANCE = 1
+# The compose rows in the tool's order: each starts the patches at the next of them.
+COMPOSE_ROWS = tuple(f"{api}-{layout}-compose" for api in APIS for layout in FORMATS)
 
 EXIT_LINE = re.compile(re.escape(EXIT_MARKER) + r"(\d+)")
 ROW_LINE = re.compile(r"^(PASS|FAIL) ([a-z][a-z0-9-]*): (.+)$")
@@ -93,8 +105,20 @@ SHOWING_LINE = re.compile(r"^SHOWING ([a-z][a-z0-9-]*) (\d+)x(\d+) patches (\d+)
 FINAL_LINE = re.compile(r"^(PASS|FAIL): (\d+) rows, (\d+) failed$")
 
 
+def config_rows() -> list[str]:
+    return ([f"config-first-{request}{variant}" for request in REQUESTS for variant in REQUEST_VARIANTS]
+            + [f"config-wide-{layout}" for layout in FORMATS]
+            + [f"config-attributes-{layout}" for layout in ("eight-bit",) + FORMATS])
+
+
 def required_rows() -> list[str]:
-    return [f"{api}-{layout}-{step}" for api in APIS for layout in FORMATS for step in STEPS]
+    return config_rows() + [f"{api}-{layout}-{step}" for api in APIS for layout in FORMATS for step in STEPS]
+
+
+def patches_of(row: str) -> tuple[tuple[int, int, int], ...]:
+    """The colours a compose row draws, left to right."""
+    shift = COMPOSE_ROWS.index(row) if row in COMPOSE_ROWS else 0
+    return PATCHES[shift:] + PATCHES[:shift]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -164,6 +188,8 @@ def layout_problems(report: Report) -> list[str]:
         problems.append("the exit status of the tool was not read")
     elif (report.exit_status == 0) != (verdict == "PASS"):
         problems.append(f"the tool exited {report.exit_status} but its last line says {verdict}")
+    if (verdict == "PASS") != (failed == 0):
+        problems.append(f"the last line says {verdict} with {failed} rows failed")
     counts: dict[str, int] = {}
     for _, name, _ in report.rows:
         counts[name] = counts.get(name, 0) + 1
@@ -200,13 +226,18 @@ def evaluate(report: Report, screens: collections.abc.Mapping[str, str]) -> list
     return problems
 
 
-def withheld_reason(name: str) -> str:
-    """What a row says when the guest does not offer its format at all."""
-    if name.startswith("egl-"):
-        return "among 0 (EGL_EXT_pixel_format_float not advertised)"
+def withheld_reason(name: str) -> str | None:
+    """The pattern of what a required row says where the guest offers no wide format; None for a row that passes."""
+    if name.startswith("config-first-") or name == "config-attributes-eight-bit":
+        return None
+    sizes, visual, vulkan = next(WIDE[layout] for layout in FORMATS if layout in name)
+    if name.startswith("config-attributes-"):
+        return re.escape(f"no config of visual {visual}")
+    if name.startswith(("config-wide-", "egl-")):
+        return re.escape(f"no config of {sizes} among 0 (EGL_EXT_pixel_format_float not advertised)")
     if name.endswith("-compose"):
-        return "the surface does not offer format "
-    return "AHardwareBuffer_allocate returned "
+        return rf"the surface does not offer format {vulkan} for sRGB among \d+ formats; format {vulkan}"
+    return rf"AHardwareBuffer_allocate returned -?\d+ \(isSupported 0, RGBA_8888 1\); format {vulkan}"
 
 
 def evaluate_withheld(report: Report) -> list[str]:
@@ -214,10 +245,22 @@ def evaluate_withheld(report: Report) -> list[str]:
     problems = layout_problems(report)
     if report.final is None:
         return problems
+    required = required_rows()
+    failing = sum(1 for name in required if withheld_reason(name) is not None)
+    if report.final != ("FAIL", len(required), failing):
+        problems.append(f"the last line is not FAIL: {len(required)} rows, {failing} failed")
+    if report.exit_status != 1:
+        problems.append(f"the tool exited {report.exit_status}, not 1")
     for outcome, name, seen in report.rows:
-        if outcome != "FAIL":
+        if name not in required:
+            continue  # layout_problems() has named it.
+        reason = withheld_reason(name)
+        if reason is None:
+            if outcome != "PASS":
+                problems.append(f"{name} FAIL: {seen}")
+        elif outcome != "FAIL":
             problems.append(f"{name} passed on a host that cannot render to its format")
-        elif withheld_reason(name) not in seen:
+        elif not re.fullmatch(reason, seen):
             problems.append(f"{name} failed for another reason: {seen}")
     problems += [f"{showing.row} showed a window" for showing in report.showing]
     return problems
@@ -239,7 +282,7 @@ def judge_screen(showing: Showing, width: int, height: int, frame: bytes) -> str
     if y >= height:
         return f"the screen's {height} lines do not reach the patches at line {y}"
     wrong = []
-    for index, wanted in enumerate(PATCHES):
+    for index, wanted in enumerate(patches_of(showing.row)):
         x = index * width // len(PATCHES) + width // (2 * len(PATCHES))
         offset = (y * width + x) * 4
         got = (frame[offset + 2], frame[offset + 1], frame[offset])
@@ -249,10 +292,26 @@ def judge_screen(showing: Showing, width: int, height: int, frame: bytes) -> str
 
 
 def grab_screen(port: int, seconds: float = 30) -> tuple[int, int, bytes]:
-    """One whole frame of the launcher's VNC display, as BGRX bytes."""
+    """One whole frame of the launcher's VNC display, as BGRX bytes, within the given seconds."""
+    deadline = time.monotonic() + seconds
     with socket.create_connection(("127.0.0.1", port), timeout=seconds) as connection:
         def read(count: int) -> bytes:
-            return rfb.read_exactly(connection, count)
+            # The deadline is of the whole exchange and is checked at every receive: a server that keeps sending
+            # bells, or a byte at a time, never lets a single receive time out.
+            data = bytearray()
+            while len(data) < count:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise rfb.RfbError(f"no whole frame within {seconds:g} s")
+                connection.settimeout(left)
+                try:
+                    chunk = connection.recv(count - len(data))
+                except TimeoutError:
+                    continue  # The deadline has passed.
+                if not chunk:
+                    raise rfb.RfbError("the server closed the connection")
+                data += chunk
+            return bytes(data)
 
         width, height, _ = rfb.handshake(read, connection.sendall)
         # SetPixelFormat (32 bits, little endian, red at bit 16), SetEncodings (raw), the whole frame.
@@ -288,7 +347,7 @@ def read_screen(showing: Showing, port: int, seconds: float = GRAB_SECONDS) -> s
     deadline = time.monotonic() + seconds
     while True:
         try:
-            problem = judge_screen(showing, *grab_screen(port))
+            problem = judge_screen(showing, *grab_screen(port, min(30.0, max(1.0, deadline - time.monotonic()))))
         except (OSError, rfb.RfbError) as error:
             problem = f"no frame from the VNC display: {error}"
         if not problem or time.monotonic() >= deadline:

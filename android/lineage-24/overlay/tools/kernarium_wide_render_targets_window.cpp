@@ -88,7 +88,8 @@ const char* showTestWindow(int format, TestWindow* shown) {
 
 void closeTestWindow() {
     if (gControl != nullptr) {
-        SurfaceComposerClient::Transaction{}.hide(gControl).apply();
+        /* Applied before the next window is made, so that its patches are not under these. */
+        SurfaceComposerClient::Transaction{}.hide(gControl).apply(true);
     }
     gSurface = nullptr;
     gControl = nullptr;

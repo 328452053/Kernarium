@@ -16,25 +16,34 @@
  */
 
 /*
- * Renders into 10-bit and half-float targets through EGL and Vulkan.
+ * Checks which EGL configs the 10-bit and half-float formats get and renders
+ * into targets of them through EGL and Vulkan.
  *
- * Sixteen rows, {egl, vulkan} x {rgba1010102, rgba16f} x {clear, draw, sample,
- * compose}, one line each, then a count line:
+ * Thirty rows, one line each, then a count line:
  *
  *   PASS egl-rgba1010102-clear: <the chosen config or format, and the codes read>
  *   FAIL vulkan-rgba16f-draw: <why>; <what was chosen and read>
- *   PASS: 16 rows, 0 failed
+ *   PASS: 30 rows, 0 failed
  *
- * clear and draw write known values and read them back, in a pbuffer of the
- * chosen EGL config and a hardware buffer, or in a Vulkan image over a hardware
- * buffer. sample reads such a buffer through a shader. compose shows six patches
- * on a full-screen layer of the format, then prints
+ * Fourteen config rows come first: config-first-{rgb888,rgb565,hwui}, alone and
+ * -recordable and -target, require that an eight-bit config is the first one an
+ * ordinary request gets; config-wide-{rgba1010102,rgba16f} that an explicit
+ * request finds its config; config-attributes-{eight-bit,rgba1010102,rgba16f}
+ * which configs are recordable and framebuffer targets.
+ *
+ * Sixteen rows follow, {egl, vulkan} x {rgba1010102, rgba16f} x {clear, draw,
+ * sample, compose}. clear and draw write known values and read them back, in a
+ * pbuffer of the chosen EGL config and a hardware buffer, or in a Vulkan image
+ * over a hardware buffer. sample reads such a buffer through a shader. compose
+ * shows six patches on a full-screen layer of the format, each compose row
+ * starting at the next of them, then prints
  * "SHOWING <row> <width>x<height> patches <top> <height>" and waits, for at most
  * --hold-seconds, for a line on standard input, so that a caller can read the
  * composed screen. The compose row itself reports that the frames were
  * presented; the caller judges the pixels.
  *
- * --control runs the same rows on RGBA_8888, which proves the method.
+ * --configs-only runs the config rows alone. --control runs the eight rows of
+ * the render targets on RGBA_8888, which proves the method.
  * Exit status 0 if every row passed.
  */
 
@@ -312,11 +321,19 @@ bool chooseConfig(const Egl& egl, const Format& format, EGLint surfaceType, EGLC
         EGLint id = 0;
         EGLint type = EGL_COLOR_COMPONENT_TYPE_FIXED_EXT;
         eglGetConfigAttrib(egl.display, configs[i], EGL_CONFIG_ID, &id);
-        if (egl.floatExtension) {
-            eglGetConfigAttrib(egl.display, configs[i], EGL_COLOR_COMPONENT_TYPE_EXT, &type);
+        if (egl.floatExtension &&
+            !eglGetConfigAttrib(egl.display, configs[i], EGL_COLOR_COMPONENT_TYPE_EXT, &type)) {
+            row->fail("config %d has no component type: EGL error 0x%x", id, eglGetError());
+            return false;
         }
+        const bool isFloat = type == EGL_COLOR_COMPONENT_TYPE_FLOAT_EXT;
         row->seen.add("config %d (%d/%d/%d/%d %s)", id, bits[0], bits[1], bits[2], bits[3],
-                      type == EGL_COLOR_COMPONENT_TYPE_FLOAT_EXT ? "float" : "fixed");
+                      isFloat ? "float" : "fixed");
+        if (format.isFloat && (!egl.floatExtension || !isFloat)) {
+            row->fail("not a float config, EGL_EXT_pixel_format_float %s",
+                      egl.floatExtension ? "advertised" : "not advertised");
+            return false;
+        }
         *chosen = configs[i];
         return true;
     }
@@ -324,6 +341,206 @@ bool chooseConfig(const Egl& egl, const Format& format, EGLint surfaceType, EGLC
               format.bits[1], format.bits[2], format.bits[3], count,
               egl.floatExtension ? "advertised" : "not advertised");
     return false;
+}
+
+/* A request an ordinary app makes; a size of 0 is not asked for. */
+struct Request {
+    const char* name;
+    EGLint bits[4];
+    /* The framework's own renderer also asks for a stencil and no caveat. */
+    bool hwui;
+    /* The native visual of the config that has to come first. */
+    EGLint visual;
+};
+
+constexpr Request kRequests[] = {
+        {"rgb888", {8, 8, 8, 0}, false, AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM},
+        {"rgb565", {5, 6, 5, 0}, false, AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM},
+        {"hwui", {8, 8, 8, 8}, true, AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM},
+};
+
+/* The first config of a request, with attribute (unless EGL_NONE) asked to be true. */
+void firstConfigRow(const Egl& egl, const Request& request, EGLint attribute, Row* row) {
+    EGLint attributes[24];
+    int length = 0;
+    const auto ask = [&](EGLint name, EGLint value) {
+        attributes[length++] = name;
+        attributes[length++] = value;
+    };
+    ask(EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT);
+    ask(EGL_SURFACE_TYPE, EGL_WINDOW_BIT);
+    ask(EGL_RED_SIZE, request.bits[0]);
+    ask(EGL_GREEN_SIZE, request.bits[1]);
+    ask(EGL_BLUE_SIZE, request.bits[2]);
+    if (request.bits[3] != 0) {
+        ask(EGL_ALPHA_SIZE, request.bits[3]);
+    }
+    if (request.hwui) {
+        ask(EGL_DEPTH_SIZE, 0);
+        ask(EGL_STENCIL_SIZE, 8);
+        ask(EGL_CONFIG_CAVEAT, EGL_NONE);
+    }
+    if (attribute != EGL_NONE) {
+        ask(attribute, EGL_TRUE);
+    }
+    attributes[length] = EGL_NONE;
+    EGLConfig config = nullptr;
+    EGLint count = 0;
+    if (!eglChooseConfig(egl.display, attributes, &config, 1, &count) || count != 1) {
+        row->fail("no config: EGL error 0x%x", eglGetError());
+        return;
+    }
+    EGLint id = 0;
+    EGLint visual = 0;
+    EGLint bits[4] = {};
+    eglGetConfigAttrib(egl.display, config, EGL_CONFIG_ID, &id);
+    eglGetConfigAttrib(egl.display, config, EGL_NATIVE_VISUAL_ID, &visual);
+    eglGetConfigAttrib(egl.display, config, EGL_RED_SIZE, &bits[0]);
+    eglGetConfigAttrib(egl.display, config, EGL_GREEN_SIZE, &bits[1]);
+    eglGetConfigAttrib(egl.display, config, EGL_BLUE_SIZE, &bits[2]);
+    eglGetConfigAttrib(egl.display, config, EGL_ALPHA_SIZE, &bits[3]);
+    row->seen.add("config %d (%d/%d/%d/%d), visual %d", id, bits[0], bits[1], bits[2], bits[3],
+                  visual);
+    if (visual != request.visual) {
+        row->fail("the first config's native visual is not %d", request.visual);
+    }
+}
+
+/* An explicit request for a wide format has to find a config of its visual. */
+void wideConfigRow(const Egl& egl, const Format& format, Row* row) {
+    EGLConfig config = nullptr;
+    if (!chooseConfig(egl, format, EGL_WINDOW_BIT, &config, row)) {
+        return;
+    }
+    EGLint visual = 0;
+    eglGetConfigAttrib(egl.display, config, EGL_NATIVE_VISUAL_ID, &visual);
+    row->seen.add(", visual %d", visual);
+    if (visual != static_cast<EGLint>(format.hal)) {
+        row->fail("the config's native visual is not %u", format.hal);
+    }
+}
+
+/* How many configs an explicit window request for the format returns with attribute true. */
+EGLint countWide(const Egl& egl, const Format& format, EGLint attribute) {
+    const EGLint attributes[] = {
+            EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_RED_SIZE, format.bits[0],
+            EGL_GREEN_SIZE, format.bits[1], EGL_BLUE_SIZE, format.bits[2],
+            EGL_ALPHA_SIZE, format.bits[3], EGL_COLOR_COMPONENT_TYPE_EXT,
+            format.isFloat ? EGL_COLOR_COMPONENT_TYPE_FLOAT_EXT
+                           : EGL_COLOR_COMPONENT_TYPE_FIXED_EXT,
+            attribute, EGL_TRUE, EGL_NONE};
+    EGLint count = -1;
+    if (!eglChooseConfig(egl.display, attributes, nullptr, 0, &count)) {
+        return -1;
+    }
+    return count;
+}
+
+/*
+ * Every config of the visuals is recordable and a framebuffer target, or none
+ * is, as wanted. The visuals end at a 0.
+ */
+void attributesRow(const Egl& egl, const EGLint* visuals, EGLint wanted, Row* row) {
+    EGLConfig configs[512];
+    EGLint total = 0;
+    if (!eglGetConfigs(egl.display, configs, 512, &total) || total == 512) {
+        row->fail("eglGetConfigs: %d configs, EGL error 0x%x", total, eglGetError());
+        return;
+    }
+    int found = 0;
+    for (EGLint i = 0; i < total; ++i) {
+        EGLint visual = 0;
+        eglGetConfigAttrib(egl.display, configs[i], EGL_NATIVE_VISUAL_ID, &visual);
+        bool listed = false;
+        for (const EGLint* at = visuals; *at != 0; ++at) {
+            listed = listed || visual == *at;
+        }
+        if (!listed) {
+            continue;
+        }
+        EGLint id = 0;
+        EGLint recordable = -1;
+        EGLint target = -1;
+        eglGetConfigAttrib(egl.display, configs[i], EGL_CONFIG_ID, &id);
+        eglGetConfigAttrib(egl.display, configs[i], EGL_RECORDABLE_ANDROID, &recordable);
+        eglGetConfigAttrib(egl.display, configs[i], EGL_FRAMEBUFFER_TARGET_ANDROID, &target);
+        if (recordable != wanted || target != wanted) {
+            row->fail("config %d (visual %d): recordable %d, framebuffer target %d, not %d", id,
+                      visual, recordable, target, wanted);
+        }
+        ++found;
+    }
+    if (found == 0) {
+        row->fail("no config of visual %d", visuals[0]);
+        return;
+    }
+    row->seen.add("%d configs of visual %d", found, visuals[0]);
+    for (const EGLint* at = visuals + 1; *at != 0; ++at) {
+        row->seen.add(" or %d", *at);
+    }
+    if (!row->failed) {
+        row->seen.add(", recordable and framebuffer target %d", wanted);
+    }
+}
+
+void configRows(const Egl& egl, bool eglReady) {
+    const struct {
+        const char* suffix;
+        EGLint attribute;
+    } variants[] = {{"", EGL_NONE},
+                    {"-recordable", EGL_RECORDABLE_ANDROID},
+                    {"-target", EGL_FRAMEBUFFER_TARGET_ANDROID}};
+    const auto emit = [&](const char* kind, const char* name, const char* suffix, Row* row) {
+        char full[64];
+        snprintf(full, sizeof(full), "config-%s-%s%s", kind, name, suffix);
+        report(full, *row);
+    };
+    const auto start = [&](Row* row) {
+        if (!eglReady) {
+            row->fail("EGL does not start: error 0x%x", eglGetError());
+        }
+        return eglReady;
+    };
+    for (const Request& request : kRequests) {
+        for (const auto& variant : variants) {
+            Row row;
+            if (start(&row)) {
+                firstConfigRow(egl, request, variant.attribute, &row);
+            }
+            emit("first", request.name, variant.suffix, &row);
+        }
+    }
+    for (const Format& format : kWideFormats) {
+        Row row;
+        if (start(&row)) {
+            wideConfigRow(egl, format, &row);
+        }
+        emit("wide", format.name, "", &row);
+    }
+    {
+        const EGLint visuals[] = {AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM,
+                                  AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM,
+                                  AHARDWAREBUFFER_FORMAT_R5G6B5_UNORM, 0};
+        Row row;
+        if (start(&row)) {
+            attributesRow(egl, visuals, EGL_TRUE, &row);
+        }
+        emit("attributes", "eight-bit", "", &row);
+    }
+    for (const Format& format : kWideFormats) {
+        const EGLint visuals[] = {static_cast<EGLint>(format.hal), 0};
+        Row row;
+        if (start(&row)) {
+            attributesRow(egl, visuals, EGL_FALSE, &row);
+            for (int i = 1; !row.failed && i < 3; ++i) {
+                const EGLint count = countWide(egl, format, variants[i].attribute);
+                if (count != 0) {
+                    row.fail("the %s request returns %d configs", variants[i].suffix + 1, count);
+                }
+            }
+        }
+        emit("attributes", format.name, "", &row);
+    }
 }
 
 const char* const kVertexSource =
@@ -341,7 +558,7 @@ const char* const kColourSource =
 const char* const kSampleSource =
         "#version 300 es\n"
         "precision highp float;\n"
-        "uniform sampler2D source;\n"
+        "uniform highp sampler2D source;\n"
         "out vec4 result;\n"
         "void main() { result = texture(source, vec2(0.5, 0.5)); }\n";
 
@@ -470,7 +687,11 @@ AHardwareBuffer* allocateBuffer(const Format& format, Row* row) {
     AHardwareBuffer* buffer = nullptr;
     const int status = AHardwareBuffer_allocate(&description, &buffer);
     if (status != 0 || buffer == nullptr) {
-        row->fail("AHardwareBuffer_allocate returned %d", status);
+        /* Whether the allocator cannot make such a buffer, where it can make an ordinary one. */
+        const int supported = AHardwareBuffer_isSupported(&description);
+        description.format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
+        row->fail("AHardwareBuffer_allocate returned %d (isSupported %d, RGBA_8888 %d)", status,
+                  supported, AHardwareBuffer_isSupported(&description));
         return nullptr;
     }
     return buffer;
@@ -561,8 +782,8 @@ void eglBufferRows(const Egl& egl, const Format& format, Row* clear, Row* draw, 
     eglDestroyContext(egl.display, context);
 }
 
-void eglComposeRow(const Egl& egl, const Format& format, const char* name, int holdSeconds,
-                   Row* row) {
+void eglComposeRow(const Egl& egl, const Format& format, const char* name, int shift,
+                   int holdSeconds, Row* row) {
     EGLConfig config = nullptr;
     if (!chooseConfig(egl, format, EGL_WINDOW_BIT, &config, row)) {
         return;
@@ -600,7 +821,7 @@ void eglComposeRow(const Egl& egl, const Format& format, const char* name, int h
             glClear(GL_COLOR_BUFFER_BIT);
             glEnable(GL_SCISSOR_TEST);
             for (int i = 0; i < kPatches; ++i) {
-                const float* value = kUnormCases[i];
+                const float* value = kUnormCases[(i + shift) % kPatches];
                 const int left = i * width / kPatches;
                 glScissor(left, height - kPatchTop - kPatchHeight,
                           (i + 1) * width / kPatches - left, kPatchHeight);
@@ -1072,6 +1293,16 @@ void copyOut(const Vulkan& vk, VkImage image, const HostBuffer& host) {
     region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     region.imageExtent = {kExtent, kExtent, 1};
     vkCmdCopyImageToBuffer(vk.commands, image, VK_IMAGE_LAYOUT_GENERAL, host.buffer, 1, &region);
+    VkBufferMemoryBarrier barrier = {};
+    barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+    barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.buffer = host.buffer;
+    barrier.size = VK_WHOLE_SIZE;
+    vkCmdPipelineBarrier(vk.commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0,
+                         0, nullptr, 1, &barrier, 0, nullptr);
 }
 
 /* The centre pixel of the copied image, in the format's own units. */
@@ -1266,7 +1497,7 @@ void vkBufferRows(const Vulkan& vk, const Format& format, Row* clear, Row* draw,
 }
 
 void vkPresentPatches(const Vulkan& vk, const Format& format, const char* name, TestWindow window,
-                      VkSurfaceKHR surface, int holdSeconds, Row* row) {
+                      VkSurfaceKHR surface, int shift, int holdSeconds, Row* row) {
     VkBool32 supported = VK_FALSE;
     VkSurfaceCapabilitiesKHR capabilities = {};
     VkSurfaceFormatKHR formats[64];
@@ -1278,14 +1509,30 @@ void vkPresentPatches(const Vulkan& vk, const Format& format, const char* name, 
               "vkGetPhysicalDeviceSurfaceCapabilitiesKHR", row)) {
         return;
     }
+    if (supported != VK_TRUE) {
+        row->fail("queue family %u does not present to the surface", vk.family);
+        return;
+    }
     const VkResult listed = vkGetPhysicalDeviceSurfaceFormatsKHR(vk.physicalDevice, surface,
                                                                  &formatCount, formats);
-    bool offered = false;
-    for (uint32_t i = 0; (listed == VK_SUCCESS || listed == VK_INCOMPLETE) && i < formatCount; ++i) {
-        offered = offered || (formats[i].format == format.vk &&
-                              formats[i].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR);
+    if (listed != VK_SUCCESS) {
+        row->fail("vkGetPhysicalDeviceSurfaceFormatsKHR returned %d after %u formats",
+                  static_cast<int>(listed), formatCount);
+        return;
     }
-    if (supported != VK_TRUE || !offered) {
+    bool offered = false;
+    bool ordinary = false;
+    for (uint32_t i = 0; i < formatCount; ++i) {
+        if (formats[i].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
+            offered = offered || formats[i].format == format.vk;
+            ordinary = ordinary || formats[i].format == VK_FORMAT_R8G8B8A8_UNORM;
+        }
+    }
+    if (!ordinary) {
+        row->fail("the surface does not offer RGBA_8888 for sRGB among %u formats", formatCount);
+        return;
+    }
+    if (!offered) {
         row->fail("the surface does not offer format %d for sRGB among %u formats",
                   static_cast<int>(format.vk), formatCount);
         return;
@@ -1369,7 +1616,8 @@ void vkPresentPatches(const Vulkan& vk, const Format& format, const char* name, 
             const uint32_t right = static_cast<uint32_t>(i + 1) * extent.width / kPatches;
             const VkRect2D patch = {{static_cast<int32_t>(left), kPatchTop},
                                     {right - left, kPatchHeight}};
-            const float value[4] = {kUnormCases[i][0], kUnormCases[i][1], kUnormCases[i][2], 1.0f};
+            const float* written = kUnormCases[(i + shift) % kPatches];
+            const float value[4] = {written[0], written[1], written[2], 1.0f};
             vkCmdSetScissor(vk.commands, 0, 1, &patch);
             drawColour(vk, colour, value);
         }
@@ -1423,8 +1671,8 @@ void vkPresentPatches(const Vulkan& vk, const Format& format, const char* name, 
     vkDestroySwapchainKHR(vk.device, swapchain, nullptr);
 }
 
-void vkComposeRow(const Vulkan& vk, const Format& format, const char* name, int holdSeconds,
-                  Row* row) {
+void vkComposeRow(const Vulkan& vk, const Format& format, const char* name, int shift,
+                  int holdSeconds, Row* row) {
     row->seen.add("format %d", static_cast<int>(format.vk));
     TestWindow window;
     const char* problem = showTestWindow(static_cast<int>(format.hal), &window);
@@ -1438,7 +1686,7 @@ void vkComposeRow(const Vulkan& vk, const Format& format, const char* name, int 
     VkSurfaceKHR surface = VK_NULL_HANDLE;
     if (vkOk(vkCreateAndroidSurfaceKHR(vk.instance, &info, nullptr, &surface),
              "vkCreateAndroidSurfaceKHR", row)) {
-        vkPresentPatches(vk, format, name, window, surface, holdSeconds, row);
+        vkPresentPatches(vk, format, name, window, surface, shift, holdSeconds, row);
         vkDestroySurfaceKHR(vk.instance, surface, nullptr);
     }
     closeTestWindow();
@@ -1456,9 +1704,18 @@ void reportRows(const char* api, const Format& format, const Row rows[4]) {
     }
 }
 
-int run(const Format* formats, int formatCount, int holdSeconds) {
+int finish() {
+    printf("%s: %d rows, %d failed\n", gFailedRows == 0 ? "PASS" : "FAIL", gRows, gFailedRows);
+    return gFailedRows == 0 ? 0 : 1;
+}
+
+/* The config rows (configs) and the rows of each of the formats. */
+int run(bool configs, const Format* formats, int formatCount, int holdSeconds) {
     Egl egl;
     const bool eglReady = initEgl(&egl);
+    if (configs) {
+        configRows(egl, eglReady);
+    }
     for (int i = 0; i < formatCount; ++i) {
         const Format& format = formats[i];
         Row rows[4];
@@ -1466,13 +1723,16 @@ int run(const Format* formats, int formatCount, int holdSeconds) {
             char name[64];
             snprintf(name, sizeof(name), "egl-%s-compose", format.name);
             eglBufferRows(egl, format, &rows[0], &rows[1], &rows[2]);
-            eglComposeRow(egl, format, name, holdSeconds, &rows[3]);
+            eglComposeRow(egl, format, name, i, holdSeconds, &rows[3]);
         } else {
             for (Row& row : rows) {
                 row.fail("EGL does not start: error 0x%x", eglGetError());
             }
         }
         reportRows("egl", format, rows);
+    }
+    if (formatCount == 0) {
+        return finish();
     }
     Vulkan vk;
     Row startup;
@@ -1484,7 +1744,7 @@ int run(const Format* formats, int formatCount, int holdSeconds) {
             char name[64];
             snprintf(name, sizeof(name), "vulkan-%s-compose", format.name);
             vkBufferRows(vk, format, &rows[0], &rows[1], &rows[2]);
-            vkComposeRow(vk, format, name, holdSeconds, &rows[3]);
+            vkComposeRow(vk, format, name, formatCount + i, holdSeconds, &rows[3]);
         } else {
             for (Row& row : rows) {
                 row.fail("Vulkan does not start: %s", startup.why.data);
@@ -1492,27 +1752,30 @@ int run(const Format* formats, int formatCount, int holdSeconds) {
         }
         reportRows("vulkan", format, rows);
     }
-    printf("%s: %d rows, %d failed\n", gFailedRows == 0 ? "PASS" : "FAIL", gRows, gFailedRows);
-    return gFailedRows == 0 ? 0 : 1;
+    return finish();
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
     bool control = false;
+    bool configsOnly = false;
     int holdSeconds = 0;
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--control") == 0) {
             control = true;
+        } else if (strcmp(argv[i], "--configs-only") == 0) {
+            configsOnly = true;
         } else if (strcmp(argv[i], "--hold-seconds") == 0 && i + 1 < argc) {
             holdSeconds = atoi(argv[++i]);
         } else {
-            fprintf(stderr, "usage: %s [--control] [--hold-seconds N]\n", argv[0]);
+            fprintf(stderr, "usage: %s [--control | --configs-only] [--hold-seconds N]\n", argv[0]);
             return 2;
         }
     }
-    const int status = control ? run(kControlFormats, 1, holdSeconds)
-                               : run(kWideFormats, 2, holdSeconds);
+    const int status = control       ? run(false, kControlFormats, 1, holdSeconds)
+                       : configsOnly ? run(true, kWideFormats, 0, holdSeconds)
+                                     : run(true, kWideFormats, 2, holdSeconds);
     /* libgui's static state is not safe to destroy under its binder thread. */
     fflush(nullptr);
     _exit(status);

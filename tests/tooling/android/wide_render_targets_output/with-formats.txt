@@ -1,3 +1,17 @@
+PASS config-first-rgb888: config 25 (8/8/8/0), visual 2
+PASS config-first-rgb888-recordable: config 25 (8/8/8/0), visual 2
+PASS config-first-rgb888-target: config 25 (8/8/8/0), visual 2
+PASS config-first-rgb565: config 25 (8/8/8/0), visual 2
+PASS config-first-rgb565-recordable: config 25 (8/8/8/0), visual 2
+PASS config-first-rgb565-target: config 25 (8/8/8/0), visual 2
+PASS config-first-hwui: config 6 (8/8/8/8), visual 1
+PASS config-first-hwui-recordable: config 6 (8/8/8/8), visual 1
+PASS config-first-hwui-target: config 6 (8/8/8/8), visual 1
+PASS config-wide-rgba1010102: config 73 (10/10/10/2 fixed), visual 43
+PASS config-wide-rgba16f: config 97 (16/16/16/16 float), visual 22
+PASS config-attributes-eight-bit: 72 configs of visual 1 or 2 or 4, recordable and framebuffer target 1
+PASS config-attributes-rgba1010102: 24 configs of visual 43, recordable and framebuffer target 0
+PASS config-attributes-rgba16f: 24 configs of visual 22, recordable and framebuffer target 0
 SHOWING egl-rgba1010102-compose 720x1280 patches 200 100
 PASS egl-rgba1010102-clear: config 73 (10/10/10/2 fixed), pbuffer R 0,0,256,512,1023,1023 A 0,1,2,3,3,0, hardware buffer R 0,0,256,512,1023,1023 A 0,1,2,3,3,0
 PASS egl-rgba1010102-draw: config 73 (10/10/10/2 fixed), pbuffer R 0,0,256,512,1023,1023 A 0,1,2,3,3,0, hardware buffer R 0,0,256,512,1023,1023 A 0,1,2,3,3,0
@@ -18,5 +32,5 @@ PASS vulkan-rgba16f-clear: format 97, image R -0.5,0.25,1.5,4 A 1,0.5,0.25,1
 PASS vulkan-rgba16f-draw: format 97, image R -0.5,0.25,1.5,4 A 1,0.5,0.25,1
 PASS vulkan-rgba16f-sample: format 97, sampled R -0.5,0.25,1.5,4 A 1,0.5,0.25,1
 PASS vulkan-rgba16f-compose: format 97, 4 frames of 720x1280 presented
-PASS: 16 rows, 0 failed
+PASS: 30 rows, 0 failed
 kernarium-exit=0

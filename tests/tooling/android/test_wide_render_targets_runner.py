@@ -4,11 +4,13 @@
 
 run_android_wide_render_targets.py runs kernarium_wide_render_targets in an
 Android guest, reads its lines and judges the screen at each of its compose
-rows. The fixtures in wide_render_targets_output/ are the tool's own output as
-a guest printed it, each with the exit marker the runner's shell wrapper
-appends: an image that offers both formats, one that offers neither, and the
-8-bit control run. The compose rows of those captures drew into an off-screen
-window, so they prove the reading of the lines and not the screen. Every way a
+rows. The fixtures in wide_render_targets_output/ are the tool's output, each
+with the exit marker the runner's shell wrapper appends: an image that offers
+neither format and the 8-bit control run as a guest printed them, and an image
+that offers both, whose render rows a guest printed and whose config rows are
+those the eight-bit configs get without the two formats. The compose rows of
+those captures drew into an off-screen window, so they prove the reading of the
+lines and not the screen. Every way a
 run can be wrong is a failure of the runner and not a pass; the screen's
 judgment, the frame it is read from and the line-by-line exchange with the tool
 are checked against a frame, a display server and a tool made here.
@@ -26,6 +28,7 @@ import socket
 import struct
 import sys
 import threading
+import time
 import unittest
 
 HERE = Path(__file__).resolve().parent
@@ -39,7 +42,8 @@ runner = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = runner
 SPEC.loader.exec_module(runner)
 
-ROWS = 16
+ROWS = 30
+FAILING_WITHHELD = 20
 SUMMARY = f"PASS: {ROWS} rows, 0 failed\n"
 
 
@@ -85,10 +89,12 @@ class OutputTests(unittest.TestCase):
         self.assertEqual(report.exit_status, 0)
         self.assertEqual(runner.evaluate(report, good_screens(report)), [])
 
-    def test_a_guest_that_offers_neither_fails_every_row(self) -> None:
+    def test_a_guest_that_offers_neither_fails_every_row_of_the_formats(self) -> None:
         found = problems(fixture("without-formats.txt"))
         self.assertIn("the last line says FAIL", found)
-        for name in runner.required_rows():
+        failing = [name for name in runner.required_rows() if runner.withheld_reason(name) is not None]
+        self.assertEqual(len(failing), FAILING_WITHHELD)
+        for name in failing:
             self.assertTrue(any(problem.startswith(f"{name} FAIL: ") for problem in found), name)
 
     def test_the_control_run_is_not_a_proof(self) -> None:
@@ -102,7 +108,20 @@ class OutputTests(unittest.TestCase):
                          "FAIL vulkan-rgba16f-draw: case 2 read 1; format 97\n")
         found = problems(text)
         self.assertIn("vulkan-rgba16f-draw FAIL: case 2 read 1; format 97", found)
-        self.assertTrue(any("the last line counts 16 rows and 0 failed" in problem for problem in found))
+        self.assertTrue(any(f"the last line counts {ROWS} rows and 0 failed" in problem for problem in found))
+
+    def test_a_passing_summary_that_counts_failures(self) -> None:
+        text = replacing(fixture("with-formats.txt"), "PASS vulkan-rgba16f-draw:",
+                         "FAIL vulkan-rgba16f-draw: case 2 read 1; format 97\n")
+        text = text.replace(SUMMARY, f"PASS: {ROWS} rows, 1 failed\n")
+        self.assertIn("the last line says PASS with 1 rows failed", problems(text))
+
+    def test_a_config_row_that_failed(self) -> None:
+        text = replacing(fixture("with-formats.txt"), "PASS config-first-rgb888:",
+                         "FAIL config-first-rgb888: the first config's native visual is not 2\n")
+        self.assertIn("config-first-rgb888 FAIL: the first config's native visual is not 2", problems(text))
+        self.assertIn("the row config-attributes-rgba16f has no line",
+                      problems(replacing(fixture("with-formats.txt"), "PASS config-attributes-rgba16f:", "")))
 
     def test_a_missing_and_a_repeated_row(self) -> None:
         text = fixture("with-formats.txt")
@@ -156,16 +175,49 @@ class WithheldTests(unittest.TestCase):
         self.assertIn("vulkan-rgba16f-compose showed a window", found)
 
     def test_a_row_that_failed_for_another_reason(self) -> None:
-        text = replacing(fixture("without-formats.txt"), "FAIL vulkan-rgba16f-sample:",
-                         "FAIL vulkan-rgba16f-sample: Vulkan does not start: no device\n")
-        self.assertEqual(self.evaluate(text),
-                         ["vulkan-rgba16f-sample failed for another reason: Vulkan does not start: no device"])
+        for row, seen in (
+                ("vulkan-rgba16f-sample", "Vulkan does not start: no device"),
+                # An allocation that failed although the allocator supports the buffer, or any buffer at all fails.
+                ("vulkan-rgba16f-sample", "AHardwareBuffer_allocate returned -12 (isSupported 1, RGBA_8888 1); format 97"),
+                ("vulkan-rgba16f-clear", "AHardwareBuffer_allocate returned -12 (isSupported 0, RGBA_8888 0); format 97"),
+                # A surface that was not asked completely, or not at all.
+                ("vulkan-rgba16f-compose", "queue family 0 does not present to the surface; format 97"),
+                ("vulkan-rgba16f-compose",
+                 "vkGetPhysicalDeviceSurfaceFormatsKHR returned 5 after 64 formats; format 97"),
+                ("vulkan-rgba16f-compose",
+                 "the surface does not offer RGBA_8888 for sRGB among 0 formats; format 97"),
+                ("vulkan-rgba16f-compose",
+                 "the surface does not offer format 64 for sRGB among 3 formats; format 97"),
+                ("egl-rgba16f-clear", "no config of 16/16/16/16 among 1 (EGL_EXT_pixel_format_float not advertised)"),
+                ("config-attributes-rgba16f", "no config of visual 43")):
+            with self.subTest(row=row, seen=seen):
+                text = replacing(fixture("without-formats.txt"), f"FAIL {row}:", f"FAIL {row}: {seen}\n")
+                self.assertEqual(self.evaluate(text), [f"{row} failed for another reason: {seen}"])
+
+    def test_a_config_an_ordinary_request_gets_must_pass(self) -> None:
+        text = replacing(fixture("without-formats.txt"), "PASS config-first-hwui:",
+                         "FAIL config-first-hwui: no config: EGL error 0x3000\n")
+        text = text.replace(f"FAIL: {ROWS} rows, {FAILING_WITHHELD} failed",
+                            f"FAIL: {ROWS} rows, {FAILING_WITHHELD + 1} failed")
+        self.assertIn("config-first-hwui FAIL: no config: EGL error 0x3000", self.evaluate(text))
+
+    def test_the_summary_and_the_status_are_those_of_the_withheld_run(self) -> None:
+        text = fixture("without-formats.txt")
+        passing = text.replace(f"FAIL: {ROWS} rows, {FAILING_WITHHELD} failed",
+                               f"PASS: {ROWS} rows, {FAILING_WITHHELD} failed").replace(
+            f"{runner.EXIT_MARKER}1", f"{runner.EXIT_MARKER}0")
+        found = self.evaluate(passing)
+        self.assertIn(f"the last line says PASS with {FAILING_WITHHELD} rows failed", found)
+        self.assertIn(f"the last line is not FAIL: {ROWS} rows, {FAILING_WITHHELD} failed", found)
+        self.assertIn("the tool exited 0, not 1", found)
+        self.assertIn("the tool exited 139, not 1",
+                      self.evaluate(text.replace(f"{runner.EXIT_MARKER}1", f"{runner.EXIT_MARKER}139")))
 
     def test_a_missing_row_and_an_unfinished_run(self) -> None:
         text = fixture("without-formats.txt")
         self.assertIn("the row egl-rgba16f-draw has no line",
                       self.evaluate(replacing(text, "FAIL egl-rgba16f-draw:", "")))
-        self.assertEqual(self.evaluate(replacing(text, "FAIL: 16 rows", "")),
+        self.assertEqual(self.evaluate(replacing(text, f"FAIL: {ROWS} rows", "")),
                          ["the tool printed no last line (it did not finish)"])
 
 
@@ -175,8 +227,9 @@ class ScreenTests(unittest.TestCase):
     def showing(self) -> object:
         return runner.Showing("egl-rgba16f-compose", self.WIDTH, self.HEIGHT, 200, 100)
 
-    def judge(self, colours) -> str:
-        return runner.judge_screen(self.showing(), self.WIDTH, self.HEIGHT,
+    def judge(self, colours, row: str = "egl-rgba1010102-compose") -> str:
+        showing = runner.Showing(row, self.WIDTH, self.HEIGHT, 200, 100)
+        return runner.judge_screen(showing, self.WIDTH, self.HEIGHT,
                                    bytes(frame_of(self.WIDTH, self.HEIGHT, colours)))
 
     def test_the_patches_within_one_code(self) -> None:
@@ -190,6 +243,15 @@ class ScreenTests(unittest.TestCase):
         self.assertEqual(self.judge(colours), "patch 3 is (126, 128, 128), not (128, 128, 128)")
         # Red and blue the other way round.
         self.assertIn("patch 0 is (255, 128, 0)", self.judge([colour[::-1] for colour in runner.PATCHES]))
+
+    def test_the_screen_of_the_row_before_is_not_the_rows_own(self) -> None:
+        self.assertEqual(runner.COMPOSE_ROWS, tuple(
+            showing.row for showing in runner.parse(fixture("with-formats.txt")).showing))
+        for before, row in zip(runner.COMPOSE_ROWS, runner.COMPOSE_ROWS[1:]):
+            with self.subTest(row=row):
+                self.assertEqual(self.judge(runner.patches_of(row), row), "")
+                self.assertNotEqual(self.judge(runner.patches_of(before), row), "")
+        self.assertEqual(len({runner.patches_of(row) for row in runner.COMPOSE_ROWS}), len(runner.COMPOSE_ROWS))
 
     def test_a_screen_of_another_size(self) -> None:
         frame = bytes(self.WIDTH * self.HEIGHT * 4)
@@ -232,6 +294,34 @@ class ScreenTests(unittest.TestCase):
         # SetPixelFormat, SetEncodings (raw alone) and a request for the whole frame.
         self.assertEqual(asked[0][20:28], struct.pack(">BxHi", 2, 1, 0))
         self.assertEqual(asked[0][28:], struct.pack(">BBHHHH", 3, 0, 0, 0, width, height))
+
+    def serve_slowly(self, greet: bytes, then: list[bytes]) -> int:
+        """A display server that sends `greet`, then each of `then` 50 ms apart until the client goes; its port."""
+        listener = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(listener.close)
+
+        def serve() -> None:
+            connection, _ = listener.accept()
+            with connection, contextlib.suppress(OSError):
+                connection.sendall(greet)
+                for chunk in then:
+                    time.sleep(0.05)
+                    connection.sendall(chunk)
+
+        threading.Thread(target=serve, daemon=True).start()
+        return listener.getsockname()[1]
+
+    def test_a_display_server_that_never_sends_a_frame_is_left_at_the_deadline(self) -> None:
+        handshake = (b"RFB 003.008\n" + b"\x01\x01" + struct.pack(">I", 0)
+                     + struct.pack(">HH", 4, 4) + bytes(16) + struct.pack(">I", 0))
+        for case, greet, then in (("bells after the handshake", handshake, [b"\x02"] * 100),
+                                  ("a handshake a byte at a time", b"", [bytes([byte]) for byte in handshake])):
+            with self.subTest(case=case):
+                port = self.serve_slowly(greet, then)
+                started = time.monotonic()
+                with self.assertRaisesRegex(runner.rfb.RfbError, "no whole frame within 1 s"):
+                    runner.grab_screen(port, seconds=1)
+                self.assertLess(time.monotonic() - started, 5)
 
 
 # A tool that waits for the answer to its SHOWING line, as the image's does, and says what it was answered.
