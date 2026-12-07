@@ -682,6 +682,8 @@ if(TARGET uml_gpu_service)
                 uml_gpu_withheld_render_caps_test ${_uml_host_gl_libraries}
             INCLUDES ${_uml_gpu_device_directory}
             UNIT_DIRECTORY)
+        set_tests_properties(gpu-withheld-render-caps
+            PROPERTIES SKIP_RETURN_CODE 77)
     endif()
 
     # A layout the guest names has to fit the host storage behind it.

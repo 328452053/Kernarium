@@ -325,6 +325,10 @@ if(UML_ANDROID_WIDE_RENDER_TARGETS_RELEASE AND TARGET uml-darwin-android17)
         TIMEOUT 3600
         PROCESSORS 4
         RESOURCE_GROUPS cpus:4)
+    # Both use the runner's default ADB and VNC ports.
+    set_tests_properties(
+        android-wide-render-targets android-wide-render-targets-withheld
+        PROPERTIES RESOURCE_LOCK android-wide-render-targets-ports)
 endif()
 
 # The host's hardware keyboard and mouse (the image's device configuration,
