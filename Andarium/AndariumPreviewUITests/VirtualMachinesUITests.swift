@@ -335,4 +335,26 @@ final class VirtualMachinesUITests: XCTestCase {
         XCTAssertLessThan(title.frame.maxY, setUp.frame.minY)
         XCTAssertLessThan(setUp.frame.maxY, free.frame.minY)
     }
+
+    /// The section passes Apple's audit for element descriptions and traits, on Home and on the
+    /// first-launch screen, with a choice pending (the screens the audit of `AccessibilityUITests` lists
+    /// carry no section).
+    @MainActor
+    func testTheSectionPassesTheDescriptionAndTraitAudit() throws {
+        for screen in ["home", "welcome"] {
+            let app = XCUIApplication()
+            app.launchArguments = previewTestLanguage + [
+                "-screen", screen, "-machines", "Work,Games", "-machineInUse", "Work", "-machineNext", "Games",
+            ]
+            app.launch()
+            XCTAssertTrue(app.wait(for: .runningForeground, timeout: 20))
+            XCTAssertTrue(app.buttons["home-virtual-machines"].waitForExistence(timeout: 20), "\(screen): no section")
+            try app.performAccessibilityAudit(for: [.sufficientElementDescription, .trait]) { issue in
+                let element = issue.element.map { "\($0.label) (\($0.identifier))" } ?? "no element"
+                XCTFail("\(screen): \(issue.compactDescription): \(element)")
+                return true
+            }
+            app.terminate()
+        }
+    }
 }
