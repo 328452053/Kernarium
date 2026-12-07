@@ -271,6 +271,61 @@ struct GuestStylusTransitionTests {
         #expect(shapes(run.taken()) == [.out])
     }
 
+    @Test(arguments: [false, true])
+    func hoverWithoutAnEndExpires(crossingContact: Bool) async throws {
+        let run = Run()
+        run.state.hoverChanged(run.owner, pose: pose(100, 100, distance: 0.6))
+        if crossingContact {
+            run.state.touchBegan(run.owner, touch: finger, pose: pose(100, 100))
+            try await Task.sleep(for: .milliseconds(400))
+            #expect(run.state.phase == .contact)
+            #expect(shapes(run.taken()) == [.hover, .touch])
+            run.state.touchEnded(run.owner, touch: finger, pose: pose(100, 100))
+        }
+        #expect(shapes(run.taken()) == [.hover])
+        #expect(run.state.phase == .hover)
+
+        let deadline = ContinuousClock.now + .seconds(1)
+        while run.state.phase == .hover, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(shapes(run.taken()) == [.out])
+        #expect(!run.state.hoverActive)
+        run.state.hoverEnded(run.owner)
+        #expect(run.taken().isEmpty)
+
+        run.state.hoverChanged(run.owner, pose: pose(110, 100, distance: 0.4))
+        let returned = run.taken()
+        #expect(shapes(returned) == [.hover])
+        #expect(returned.first?.distance == 0.4)
+        run.state.release()
+    }
+
+    @Test func hoverSamplesKeepTheToolInRange() async throws {
+        let run = Run()
+        // Together these span the silence interval, with a fresh
+        // sample well before each deadline. The position can stay still.
+        for _ in 0..<8 {
+            run.state.hoverChanged(run.owner, pose: pose(100, 100, distance: 0.6))
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let samples = run.taken()
+        #expect(shapes(samples) == Array(repeating: .hover, count: 8))
+        #expect(samples.allSatisfy { $0.distance == 0.6 })
+        run.state.hoverEnded(run.owner)
+        #expect(shapes(run.taken()) == [.out])
+    }
+
+    @Test func hoverDoesNotResumeAtALiftOutsideTheDisplay() {
+        let run = Run()
+        run.state.hoverChanged(run.owner, pose: pose(100, 100))
+        run.state.touchBegan(run.owner, touch: finger, pose: pose(100, 100))
+        _ = run.taken()
+        run.state.touchEnded(run.owner, touch: finger, pose: pose(0, 100, inside: false))
+        #expect(shapes(run.taken()) == [.touch, .out])
+        #expect(!run.state.hoverActive)
+    }
+
     @Test func aTouchThatBeginsBesideTheDisplayEndsTheHoverTheGuestHeldWhateverOrderUIKitEndsThem() {
         // The hover is inside, the tip comes down in the letterbox (or at a
         // position that is not a number) and UIKit ends the hover and the
@@ -356,9 +411,9 @@ struct GuestStylusTransitionTests {
         run.state.hoverEnded(run.owner)
         #expect(run.taken().isEmpty)
         #expect(!run.state.hoverActive)
-        // After a hover outside the display: the note clears with no report.
+        // A hover outside the display has no proximity to clear.
         run.state.hoverChanged(run.owner, pose: pose(32767, 0, inside: false))
-        #expect(run.state.hoverActive)
+        #expect(!run.state.hoverActive)
         run.state.hoverEnded(run.owner)
         #expect(!run.state.hoverActive)
         #expect(run.taken().isEmpty)

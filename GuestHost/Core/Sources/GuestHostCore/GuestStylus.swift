@@ -121,7 +121,7 @@ public final class GuestStylusState {
     /// Counts the forced releases: a stale callback can tell the state moved
     /// on.
     public private(set) var generation: UInt64 = 0
-    /// UIKit has a hover that has not ended.
+    /// UIKit has reported an in-display hover that has not ended.
     public private(set) var hoverActive = false
 
     /// Whether the guest is in front and running. Nothing is sent while it is
@@ -156,6 +156,12 @@ public final class GuestStylusState {
     /// report as it arrives.
     private var lastReport = -Double.infinity
     private let clock: () -> Double
+    private var hoverDeadline = ContinuousClock.now
+    private var hoverExpiry: Task<Void, Never>?
+
+    // UIKit can go silent on an edge flick or a lift out of range. The
+    // measured live hover stream delivered samples about every 17 ms.
+    private static let hoverSilence: Duration = .milliseconds(250)
 
     /// Seconds. A lift takes its own point as a last contact sample before the
     /// release only when the last report went out this long before: UIKit often
@@ -247,6 +253,7 @@ public final class GuestStylusState {
                 }
             } else if phase == .contact {
                 // Over the edge: the last point on it, then the lift.
+                hoverActive = false
                 sendContact(pose)
                 sendOut()
                 phase = .out
@@ -261,7 +268,9 @@ public final class GuestStylusState {
         guard touch == identity else { return }
         touch = nil
         guard isActive, phase == .contact else { return }
-        if let pose = pose.flatMap(valid), let current, pose.x != current.x || pose.y != current.y,
+        let pose = pose.flatMap(valid)
+        if pose?.inside == false { hoverActive = false }
+        if let pose, let current, pose.x != current.x || pose.y != current.y,
             clock() - lastReport >= Self.liftSampleSpacing
         {
             // The final point goes with the force the stroke had: the force
@@ -285,27 +294,52 @@ public final class GuestStylusState {
     /// The Pencil hovers over the view (a hover recogniser's began or
     /// changed).
     public func hoverChanged(_ owner: Owner, pose: GuestStylusPose) {
-        guard owns(owner), isActive else { return }
+        guard owns(owner), isActive, let pose = valid(pose) else { return }
+        guard pose.inside else {
+            clearHover()
+            return
+        }
         hoverActive = true
         // The tip is down: the hover is noted and the contact keeps the guest.
-        guard touch == nil, let pose = valid(pose) else { return }
-        if pose.inside {
-            sendHover(pose)
-        } else if phase == .hover {
-            sendOut()
-            phase = .out
-        }
+        guard touch == nil else { return }
+        sendHover(pose)
+        refreshHoverExpiry()
     }
 
     /// UIKit's hover ended, was cancelled or failed. It is processed whatever
     /// the last hover said.
     public func hoverEnded(_ owner: Owner) {
         guard owns(owner) else { return }
+        clearHover()
+    }
+
+    private func clearHover() {
         hoverActive = false
         // Only a guest contact holds the hover's end back (the lift decides
         // then); a hover the guest still shows ends with UIKit's.
-        guard isActive, phase == .hover else { return }
         endHover()
+    }
+
+    private func refreshHoverExpiry() {
+        hoverDeadline = ContinuousClock.now + Self.hoverSilence
+        // Keep one sleeping task. A new sample moves its deadline without
+        // creating a task at the rate of hover callbacks.
+        guard hoverExpiry == nil else { return }
+        hoverExpiry = Task { [weak self] in
+            while let deadline = self?.hoverDeadline {
+                do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+                guard !Task.isCancelled else { return }
+                if self?.hoverDeadline == deadline {
+                    self?.clearHover()
+                    return
+                }
+            }
+        }
+    }
+
+    private func stopHoverExpiry() {
+        hoverExpiry?.cancel()
+        hoverExpiry = nil
     }
 
     // MARK: Interactions
@@ -347,11 +381,13 @@ public final class GuestStylusState {
     /// A hover the guest holds ends: proximity out at its last position.
     private func endHover() {
         guard phase == .hover else { return }
+        stopHoverExpiry()
         sendOut()
         phase = .out
     }
 
     private func beginContact(_ pose: GuestStylusPose) {
+        stopHoverExpiry()
         latchedEraser = eraserMode
         phase = .contact
         sendContact(pose)
@@ -378,11 +414,13 @@ public final class GuestStylusState {
             sendOut()
             phase = .out
         }
+        if phase == .hover { refreshHoverExpiry() }
     }
 
     /// The neutral report and the state out: whatever the Pencil was doing
     /// ends, and what UIKit still says of it is a fresh start.
     private func releaseAll() {
+        stopHoverExpiry()
         generation &+= 1
         if let touch {
             staleTouches.insert(touch)

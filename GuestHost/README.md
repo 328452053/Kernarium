@@ -95,6 +95,8 @@ team IDs.
   only when the application is active, the guest's input is running and
   nothing covers the display (`GuestStylusAdmission`; Kernarium's serial
   console does).
+  An in-display hover ends on exit, scene deactivation, a display transition,
+  or when Pencil hover callbacks go silent, including after a lift into hover.
   A lift sends the touch's own last point as a contact sample first only when
   the previous send returned at least `GuestStylusState.liftSampleSpacing`
   before: UIKit often ends a touch in the turn of its last move, and the
