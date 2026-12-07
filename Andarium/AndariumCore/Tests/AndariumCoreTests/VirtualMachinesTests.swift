@@ -60,7 +60,7 @@ private func defaultsSuite() throws -> (UserDefaults, () -> Void) {
 
 /// The file system with steps that fail on request.
 private final class FaultyDisk: VirtualMachineDisk, @unchecked Sendable {
-    enum Operation: Hashable { case entries, facts, makeDirectory, read, write, move, remove, removeEmptyDirectory }
+    enum Operation: Hashable { case entries, facts, makeDirectory, read, write, move, remove, removeEmptyDirectory, excludeFromBackup }
 
     private let base = SystemVirtualMachineDisk()
     private let lock = NSLock()
@@ -117,7 +117,10 @@ private final class FaultyDisk: VirtualMachineDisk, @unchecked Sendable {
         try base.removeEmptyDirectory(url)
     }
 
-    func excludeFromBackup(_ url: URL) throws { try base.excludeFromBackup(url) }
+    func excludeFromBackup(_ url: URL) throws {
+        try check(.excludeFromBackup, url)
+        try base.excludeFromBackup(url)
+    }
 }
 
 struct VirtualMachineIdentifierTests {
@@ -349,6 +352,49 @@ struct VirtualMachineStoreTests {
         #expect(link.tree(real).isEmpty)
     }
 
+    /// A link in place of `Guests/` is refused on every path, as the listing refuses it: what
+    /// resolves, deletes or sweeps would otherwise act on the folder behind the link.
+    @Test func aFolderOfVirtualMachinesThatIsALinkIsRefusedOnEveryPathAndNothingBehindItIsTouched() throws {
+        let library = Library()
+        let behind = library.url.appendingPathComponent("behind", isDirectory: true)
+        let machine = VirtualMachineID()
+        let pending = VirtualMachineID()
+        let empty = VirtualMachineID()
+        try library.write(try recordText(id: machine, name: "Work"), to: "\(machine.rawValue)/virtual-machine.json", in: behind)
+        try library.write("data", to: "\(machine.rawValue)/data.img", in: behind)
+        try library.write(
+            try recordText(id: pending, name: "Gone"), to: "\(pending.rawValue).deleting/virtual-machine.json", in: behind)
+        try library.write("sentinel", to: "\(pending.rawValue).deleting/data.img", in: behind)
+        try FileManager.default.createDirectory(
+            at: behind.appendingPathComponent(empty.rawValue), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: library.guests, withDestinationURL: behind)
+        let before = library.tree(behind)
+        let store = library.store()
+        let log = ForgetLog()
+
+        #expect(throws: VirtualMachineError.unreadable) { try store.list() }
+        #expect(store.machine(machine) == nil)
+        #expect(throws: VirtualMachineError.unreadable) {
+            try store.delete(machine, inUse: nil, chosenForNextStart: nil, forget: forgetting(log))
+        }
+        #expect(throws: VirtualMachineError.unreadable) { try store.create(name: "New") }
+        // Both sweeps a start runs.
+        #expect(store.finishPendingDeletes(forget: forgetting(log)) == (0, 0))
+        #expect(store.removeEmptyUnclaimedFolders() == 0)
+        #expect(log.ids.isEmpty)
+        #expect(library.tree(behind) == before, "something behind the link changed")
+        #expect(library.exists(behind.appendingPathComponent("\(pending.rawValue).deleting/data.img")))
+        #expect(library.exists(behind.appendingPathComponent(empty.rawValue)))
+
+        // A choice of a virtual machine behind the link is not kept, and the ordinary one runs.
+        let (defaults, cleanup) = try defaultsSuite()
+        defer { cleanup() }
+        let choice = VirtualMachineChoice(defaults: defaults)
+        choice.choose(machine)
+        #expect(VirtualMachineTarget.resolve(instance: nil, isPersonsLaunch: true, store: store, choice: choice) == .ordinary)
+        #expect(library.tree(behind) == before)
+    }
+
     @Test func aListingThatFailsIsUnreadableNotEmpty() throws {
         let library = Library()
         let disk = FaultyDisk()
@@ -396,6 +442,20 @@ struct VirtualMachineStoreTests {
         disk.heal()
         #expect(try names(store) == ["First"])
         #expect(try FileManager.default.contentsOfDirectory(atPath: library.guests.path).count == 1)
+    }
+
+    @Test func aCreateThatCannotKeepTheNewFolderOutOfBackupsFailsAndLeavesNothing() throws {
+        let library = Library()
+        let disk = FaultyDisk()
+        let store = library.store(disk: disk)
+        disk.fail(.excludeFromBackup)
+        #expect(throws: VirtualMachineError.self) { try store.create(name: "Work") }
+        disk.heal()
+        #expect(try store.list().isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: library.guests.path).isEmpty)
+        // The same create succeeds once the exclusion can be set, and the folder is excluded.
+        let made = try store.create(name: "Work")
+        #expect(try made.directory.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
     }
 
     @Test func aFolderLeftBetweenMakingItAndItsRecordIsRemovedOnlyWhileEmpty() throws {

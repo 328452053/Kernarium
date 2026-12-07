@@ -303,14 +303,15 @@ public struct VirtualMachineStore: Sendable {
 
     // MARK: Reading
 
-    /// The virtual machines, by name. A folder that is not there has none; a
-    /// folder that cannot be read, or that is a link or a file, throws.
-    public func list() throws -> [VirtualMachine] {
-        let entries: [VirtualMachineDiskEntry]
+    /// The entries of `Guests/` where it is ours: a real folder. One that is
+    /// not there has none; one that is a link or a file, or cannot be read,
+    /// throws. Every path that reads or removes something in it asks here
+    /// first, so that a link put in place of the folder is never followed.
+    private func rootEntries() throws -> [VirtualMachineDiskEntry] {
         do {
             guard let facts = try disk.facts(of: root) else { return [] }
             guard facts.kind == .directory else { throw VirtualMachineError.unreadable }
-            entries = try disk.entries(in: root)
+            return try disk.entries(in: root)
         } catch let error as VirtualMachineError {
             throw error
         } catch where InstanceFiles.isNoSuchFile(error) {
@@ -318,7 +319,12 @@ public struct VirtualMachineStore: Sendable {
         } catch {
             throw VirtualMachineError.unreadable
         }
-        return entries
+    }
+
+    /// The virtual machines, by name. A folder that is not there has none; a
+    /// folder that cannot be read, or that is a link or a file, throws.
+    public func list() throws -> [VirtualMachine] {
+        try rootEntries()
             .compactMap { entry in
                 entry.kind == .directory ? VirtualMachineID(entry.name).flatMap(readMachine) : nil
             }
@@ -333,7 +339,7 @@ public struct VirtualMachineStore: Sendable {
     /// tell letter cases apart a folder in capitals is the same path; it is not
     /// ours, and the listing's own spelling says so.
     public func machine(_ id: VirtualMachineID) -> VirtualMachine? {
-        guard let entries = try? disk.entries(in: root),
+        guard let entries = try? rootEntries(),
               entries.contains(where: { $0.name == id.rawValue && $0.kind == .directory })
         else { return nil }
         return readMachine(id)
@@ -384,8 +390,9 @@ public struct VirtualMachineStore: Sendable {
                 throw VirtualMachineError.failed(error.localizedDescription)
             }
             do {
-                // New guests are out of backups until Set Up applies the person's choice.
-                try? disk.excludeFromBackup(folder)
+                // New guests are out of backups until Set Up applies the person's
+                // choice: a folder that cannot be excluded is not made.
+                try disk.excludeFromBackup(folder)
                 let encoder = JSONEncoder()
                 encoder.dateEncodingStrategy = .iso8601
                 encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -437,6 +444,8 @@ public struct VirtualMachineStore: Sendable {
     ) throws -> VirtualMachineDeleteOutcome {
         if id == inUse { throw VirtualMachineError.inUse }
         if id == chosenForNextStart { throw VirtualMachineError.chosenForNextStart }
+        // A folder that is not ours is refused as it is for a listing, not as a missing virtual machine.
+        _ = try rootEntries()
         guard machine(id) != nil else { throw VirtualMachineError.notFound }
         do {
             try disk.move(directory(of: id), to: pendingDirectory(of: id))
@@ -476,7 +485,8 @@ public struct VirtualMachineStore: Sendable {
     /// and how many still wait.
     @discardableResult
     public func finishPendingDeletes(forget: (VirtualMachineID) -> Bool) -> (finished: Int, unfinished: Int) {
-        guard let entries = try? disk.entries(in: root) else { return (0, 0) }
+        // A folder of virtual machines that is not ours is not swept.
+        guard let entries = try? rootEntries() else { return (0, 0) }
         var finished = 0
         var unfinished = 0
         for entry in entries where entry.kind == .directory && entry.name.hasSuffix(Self.pendingSuffix) {
@@ -501,7 +511,7 @@ public struct VirtualMachineStore: Sendable {
     /// its record. Only a folder with nothing in it is removed.
     @discardableResult
     public func removeEmptyUnclaimedFolders() -> Int {
-        guard let entries = try? disk.entries(in: root) else { return 0 }
+        guard let entries = try? rootEntries() else { return 0 }
         var removed = 0
         for entry in entries where entry.kind == .directory && VirtualMachineID(entry.name) != nil {
             let folder = root.appendingPathComponent(entry.name, isDirectory: true)
