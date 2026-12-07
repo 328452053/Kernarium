@@ -204,6 +204,12 @@ final class LiveRuntime: RuntimeDriver {
     var bluetoothOffered = false
     /// Whether the Android release this copy carries offers the clipboard (`ReleaseBootOptions.clipboard`), set at launch.
     var clipboardOffered = false
+    var speechOffered = false
+    private(set) var speech: SpeechBridge?
+    var makeSpeech: @MainActor () -> SpeechBridge = { SpeechBridge(work: SpeechBridge.processResources) }
+    private var speechCheck: SpeechCheckRunner?
+    private let speechDefaultWriter = SpeechDefaultWriter()
+    private var speechDefaultWriteTask: Task<Void, Never>?
     /// The run's clipboard bridge, the host's half: nil in a run without the capability. It is made at the run's start
     /// and ends with the run.
     private(set) var clipboard: ClipboardSync?
@@ -470,6 +476,10 @@ final class LiveRuntime: RuntimeDriver {
         settings.mode = { [weak self] in self?.effectiveBackgroundMode ?? .pause }
         settings.run = { [weak self] in self?.mediaRunConditions ?? MediaRunConditions(booted: false) }
         pause.onMediaChanged = { [weak self] in self?.mediaChanged() }
+        pause.onGuestCanBeAskedChanged = { [weak self] canBeAsked in
+            self?.clipboard?.setGuestPaused(!canBeAsked)
+            self?.speech?.setAskable(canBeAsked)
+        }
         media.effects = mediaEffects
         // A listener that was lost while the guest slept is opened again once
         // the guest is awake, which is later than the application's
@@ -556,6 +566,7 @@ final class LiveRuntime: RuntimeDriver {
             }
             try await storage.erase(progress: progress)
             partials.diskErased()
+            speechDefaultWriter.reset()
             // The next guest is a new one: it boots with a key of its own.
             keyStore.delete()
             adbIdentity = nil
@@ -724,6 +735,7 @@ final class LiveRuntime: RuntimeDriver {
     private func startIfReady() {
         guard let run = pending, !launching, fileChanges == 0, view != nil, geometry != nil else { return }
         pending = nil
+        speechCheck?.cancel()
         launching = true
         let generation = launchGeneration
         preparationGeneration = generation
@@ -1061,6 +1073,7 @@ final class LiveRuntime: RuntimeDriver {
         // The run's clipboard capability is fixed here, from the stored switch and the release, and every boot of the run carries it.
         let clipboardRequested = ClipboardStart.capability(switchOn: run.guest.clipboard, releaseOffers: clipboardOffered)
         beginClipboard(requested: clipboardRequested)
+        beginSpeech()
         let hostFeatures = Self.hostFeatures(
             hapticsAvailable: hapticsAvailable, followsDeviceOrientation: model?.followsDeviceOrientation == true,
             compassAvailable: motion.compassAvailable, highRefresh: asksForHighRefresh, bluetooth: bluetoothRequested,
@@ -1718,6 +1731,7 @@ final class LiveRuntime: RuntimeDriver {
             reachedBootCompleted = true
             androidIsGoingDown = false
             clipboard?.guestDidBoot()
+            writeSpeechDefaultIfEligible()
             // First, so that the command is on its way before a player makes a track.
             audioHardening?.guestBooted(shell: audioHardeningShell())
             // Android's completion is the end of what a told boot owed (`AppModel.edgesBootMarker`): a boot that
@@ -1793,6 +1807,9 @@ final class LiveRuntime: RuntimeDriver {
         // The guest of the clipboard's session is gone, and the one that boots next starts a new session.
         clipboard?.guestDidStop()
         clipboard?.guestWillStart()
+        speech?.guestDidStop()
+        speech?.guestWillStart()
+        cancelSpeechDefaultWrite()
         keyboardMouse.guestRestarted()
         // The stylus of the guest that restarts is gone with it.
         stylus?.release()
@@ -1818,6 +1835,9 @@ final class LiveRuntime: RuntimeDriver {
         runActive = false
         inputRunReady = false
         endClipboard()
+        speech?.end()
+        speech = nil
+        cancelSpeechDefaultWrite()
         stylus?.release()
         shuttingDown = false
         spaceAlertOpen = false
@@ -2119,6 +2139,66 @@ final class LiveRuntime: RuntimeDriver {
             foreground: active && !holdsGuestStill, running: normalRun)
     }
 
+    // MARK: Speech
+
+    private func beginSpeech() {
+        guard speechOffered else { return }
+        let bridge = makeSpeech()
+        speech = bridge
+        bridge.setAskable(pause.guestCanBeAsked)
+        bridge.guestWillStart()
+    }
+
+    func observeSpeechCheck(appVersion: String) {
+        guard speechOffered else { return }
+        speechCheck = SpeechCheckRunner(version: SpeechSilentCheck.Version(
+            app: appVersion, os: ProcessInfo.processInfo.operatingSystemVersionString))
+        observeSpeechHome()
+    }
+
+    private func observeSpeechHome() {
+        guard speechCheck != nil else { return }
+        withObservationTracking {
+            updateSpeechCheck()
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.observeSpeechHome() }
+        }
+    }
+
+    private func updateSpeechCheck() {
+        guard let speechCheck else { return }
+        speechCheck.update(home: model?.phase == .home, runActive: runActive,
+                           foreground: active, thermal: ThermalSource.current())
+    }
+
+    private func writeSpeechDefaultIfEligible() {
+        guard SpeechDefaultWrite.enabled, speechOffered, speechCheck?.passed == true,
+              normalRun, runActive, reachedBootCompleted, pause.guestCanBeAsked,
+              speechDefaultWriteTask == nil else { return }
+        let boot = runMark
+        speechDefaultWriteTask = Task { [weak self] in
+            guard let self, !Task.isCancelled, self.runMark == boot else { return }
+            defer { if self.runMark == boot { self.speechDefaultWriteTask = nil } }
+            await self.applySpeechDefault(passed: true, enabled: SpeechDefaultWrite.enabled)
+        }
+    }
+
+    func applySpeechDefault(passed: Bool, enabled: Bool) async {
+        guard normalRun, runActive, reachedBootCompleted else { return }
+        let boot = runMark
+        await speechDefaultWriter.apply(
+            in: storage.locations.directory, offered: speechOffered, passed: passed, enabled: enabled,
+            canAskGuest: {
+                self.runMark == boot && self.runActive && self.pause.guestCanBeAsked
+                    && !self.androidIsGoingDown && !self.holdsGuestStill
+            }, shell: { try await self.runtimeShell($0, limit: $1) })
+    }
+
+    private func cancelSpeechDefaultWrite() {
+        speechDefaultWriteTask?.cancel()
+        speechDefaultWriteTask = nil
+    }
+
     // MARK: Clipboard
 
     /// The run begins: its bridge exists when the run has the capability, whatever the run's mode, and not otherwise. The
@@ -2138,7 +2218,7 @@ final class LiveRuntime: RuntimeDriver {
         sync.pasteConfirmed = { [weak model] in model?.clipboardPasteSent() }
         // H0a, before Android boots.
         sync.guestWillStart()
-        sync.follow(pause)
+        sync.setGuestPaused(!pause.guestCanBeAsked)
         // The run starts with the application in front and the display holding the keys, which no edge will say again.
         if active { sync.didBecomeActive() }
         sync.gateResponderChanged(view?.isFirstResponder == true)
@@ -2153,7 +2233,6 @@ final class LiveRuntime: RuntimeDriver {
         sync.pasteConfirmed = nil
         model?.endClipboardNotice()
         // H5, and the keys the bridge held are let go before the gate leaves.
-        pause.onGuestCanBeAskedChanged = nil
         sync.guestDidStop()
         keyboardMouse.input.gate = nil
         model?.clipboardPaste = nil
@@ -2586,6 +2665,7 @@ final class LiveRuntime: RuntimeDriver {
                 $0.clipboard?.willResignActive()
                 print(ConsoleReport.application(active: false))
                 $0.active = false
+                $0.speechCheck?.cancel()
                 $0.model?.applicationActive = false
                 $0.stylus?.release()
                 $0.motion.stop()
@@ -2608,8 +2688,12 @@ final class LiveRuntime: RuntimeDriver {
             (UIApplication.willTerminateNotification, { $0.pause.willTerminate() }),
             // A guest kept running behind its screen is what iOS ends first
             // when memory runs short: what it wrote is on disk before.
-            (UIApplication.didReceiveMemoryWarningNotification, { $0.memoryWarning() }),
+            (UIApplication.didReceiveMemoryWarningNotification, {
+                $0.speech?.memoryWarning()
+                $0.memoryWarning()
+            }),
             (UIApplication.didBecomeActiveNotification, { $0.didBecomeActive() }),
+            (ProcessInfo.thermalStateDidChangeNotification, { $0.updateSpeechCheck() }),
             // The wall clock was set: what the location session judged by it
             // is in doubt (`LocationSession.clockChanged`).
             (.NSSystemClockDidChange, { $0.location.clockChanged() }),
@@ -2644,6 +2728,8 @@ final class LiveRuntime: RuntimeDriver {
         // Whether the guest is awake is the pause's to say, after its edges.
         updateKeyboardMouse()
         clipboard?.didBecomeActive()
+        updateSpeechCheck()
+        writeSpeechDefaultIfEligible()
         let free = freeSpace()
         model.host.freeStorageBytes = free
         // A guest paused for space waits for the person, who may have made

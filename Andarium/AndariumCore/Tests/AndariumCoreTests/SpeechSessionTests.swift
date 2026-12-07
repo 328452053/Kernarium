@@ -1,0 +1,306 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Host speech session scenarios and bounded render/credit transitions.
+
+import AndariumCore
+import AndariumCoreTestSupport
+import Foundation
+import Testing
+
+@MainActor
+struct SpeechSessionTests {
+    private typealias Wire = SpeechProtocol
+    private typealias Frame = Wire.Frame
+
+    private final class Environment: SpeechSessionEnvironment {
+        var now: TimeInterval = 0
+        var recording = false
+        var voiceList = [FakeSpeechVoices.english]
+        let fake = FakeSpeechRenderer()
+        var renderer: any SpeechRendering { fake }
+        var sent: [Frame] = []
+        var closed = false
+        var warmed: [String] = []
+        var stallPrewarm = false
+
+        init() {
+            fake.onRender = { [weak self] text, voice, token in
+                guard text == "1.", let self, !self.stallPrewarm else { return }
+                self.warmed.append(voice.tag)
+                self.fake.emit(.pcm(Data([1, 0]), nonSilent: true), token: token)
+                self.fake.emit(.finished, token: token)
+            }
+        }
+
+        func send(_ frame: Frame) { sent.append(frame) }
+        func protocolError() { closed = true }
+        func schedule() {}
+    }
+
+    @Test func allHostScenarios() throws {
+        let fixture = SpeechProtocolTests()
+        let rows = try fixture.fixture().split(separator: "\n")
+        var frames: [Substring: Data] = [:]
+        for row in rows where row.hasPrefix("frame ") {
+            let fields = row.split(separator: " ", maxSplits: 2)
+            frames[fields[1].dropLast()] = try fixture.unhex(fields[2])
+        }
+        let scenarios = rows.filter { $0.hasPrefix("scenario ") && $0.contains(" by=host") }
+        #expect(scenarios.count == 20)
+        for scenario in scenarios {
+            let parts = scenario.split(separator: ":", maxSplits: 1)
+            let labels = parts[0].split(separator: " ")
+            let name = labels[1]
+            let generation = labels.first { $0.hasPrefix("generation=") }
+                .flatMap { UInt32($0.dropFirst("generation=".count)) } ?? 1
+            let rig = Environment()
+            let work = SpeechHostResources()
+            work.limits.remember(FakeSpeechVoices.english.identifier)
+            let session = SpeechSession(generation: generation, work: work, environment: rig)
+            var expectingWarmTags = false
+            for step in parts[1].split(separator: " ") {
+                if expectingWarmTags {
+                    #expect(rig.warmed == step.split(separator: ",").filter { $0 != "-" }.map(String.init), "\(name)")
+                    expectingWarmTags = false
+                    continue
+                }
+                switch step.first {
+                case "<":
+                    session.receive(try #require(frames[step.dropFirst()], "\(name): \(step)"))
+                case ">":
+                    let expected = try #require(frames[step.dropFirst()], "\(name): \(step)")
+                    let sent = try #require(rig.sent.first, "\(name): \(step)")
+                    #expect(try sent.encoded(direction: .toGuest) == expected, "\(name): \(step)")
+                    rig.sent.removeFirst()
+                case "~":
+                    switch step {
+                    case "~recording":
+                        rig.recording = true
+                        session.recordingChanged()
+                    case "~recording-ends":
+                        rig.recording = false
+                        session.recordingChanged()
+                    case "~memory": session.memoryWarning()
+                    case "~memory-hold-ends":
+                        rig.now += 10
+                        session.poll()
+                    case "~prewarm-bucket-empty": _ = work.limits.allowPrewarm(at: rig.now)
+                    case "~render-empty": rig.fake.emit(.finished)
+                    case "~voice-cold-stalls":
+                        work.limits.retainVoices([])
+                        rig.stallPrewarm = true
+                    default: Issue.record("unhandled fixture event \(step)")
+                    }
+                case "=":
+                    switch step {
+                    case "=close": #expect(rig.closed, "\(name)")
+                    case "=stay": #expect(!rig.closed && rig.sent.isEmpty, "\(name)")
+                    case "=warm": expectingWarmTags = true
+                    default: Issue.record("unhandled fixture assertion \(step)")
+                    }
+                default: Issue.record("unhandled fixture step \(step)")
+                }
+            }
+            #expect(!expectingWarmTags && rig.sent.isEmpty, "\(name)")
+        }
+    }
+
+    @Test func everyGoldenBoundsRefusalKeepsConnection() throws {
+        let fixture = SpeechProtocolTests()
+        let rows = try fixture.fixture().split(separator: "\n").filter { $0.hasPrefix("refuse ") }
+        #expect(rows.count == 18)
+        for row in rows {
+            let rig = Environment()
+            let session = try paired(rig)
+            let words = row.split(separator: " ")
+            let bytes = try fixture.unhex(try #require(words.last))
+            session.receive(bytes)
+            #expect(rig.sent.map(\.body) == [.refused(.bounds)], "\(words[1])")
+            #expect(!rig.closed && session.isPaired, "\(words[1])")
+        }
+    }
+
+    @Test func creditSlicesPendingBodyAndTruncationDrains() throws {
+        let rig = Environment()
+        let session = try paired(rig, window: 8192)
+        try speak(1, session)
+        rig.sent.removeAll()
+        rig.fake.emit(.pcm(Data(repeating: 5, count: 8192), nonSilent: true))
+        #expect(rig.sent.map(\.body) == [.pcm(Data(repeating: 5, count: 8192))])
+        rig.sent.removeAll()
+        rig.fake.emit(.pcm(Data(repeating: 6, count: SpeechSession.renderedLimit), nonSilent: true))
+        #expect(session.pendingPCMBytes == SpeechSession.renderedLimit)
+        #expect(rig.fake.stopped.count == 1)
+        var sent = 0
+        for credit in stride(from: 2, through: 8192, by: 2) {
+            try giveCredit(UInt64(credit), session)
+            let body = try #require(rig.sent.popLast()?.body)
+            #expect(body == .pcm(Data([6, 6])))
+            sent += 2
+        }
+        var consumed = 8192
+        while session.pendingPCMBytes > 0, consumed < SpeechSession.renderedLimit + 8192 {
+            consumed += 8192
+            try giveCredit(UInt64(consumed), session)
+            for frame in rig.sent {
+                if case .pcm(let data) = frame.body { sent += data.count }
+            }
+            if session.pendingPCMBytes > 0 { rig.sent.removeAll() }
+        }
+        #expect(sent == SpeechSession.renderedLimit)
+        #expect(rig.sent.last?.body == .done(.truncated, sentSamples: UInt32((sent + 8192) / 2)))
+        #expect(rig.fake.stopped.count == 1)
+    }
+
+    @Test func everyEvenHeadroomSendsWithoutWaitingForAFullPCMFrame() throws {
+        let bytes = Data(repeating: 1, count: 8192)
+        for headroom in stride(from: 2, through: 8192, by: 2) {
+            let rig = Environment()
+            let session = try paired(rig, window: 8192)
+            try speak(1, session)
+            rig.fake.emit(.pcm(bytes, nonSilent: true))
+            rig.fake.emit(.pcm(bytes, nonSilent: true))
+            rig.sent.removeAll()
+            try giveCredit(UInt64(headroom), session)
+            #expect(rig.sent.map(\.body) == [.pcm(Data(bytes.prefix(headroom)))])
+            #expect(session.pendingPCMBytes == 8192 - headroom)
+        }
+    }
+
+    @Test func guardUsesSubmissionAndClassBoundary() throws {
+        let rig = Environment()
+        let work = SpeechHostResources()
+        let voice = FakeSpeechVoices.enhanced
+        rig.voiceList = [voice]
+        work.limits.remember(voice.identifier)
+        let session = try paired(rig, work: work)
+        var request: UInt32 = 0
+
+        func begin() throws {
+            request += 1
+            try speak(request, session)
+        }
+
+        func output(after delta: TimeInterval) {
+            rig.now += delta
+            rig.fake.emit(.firstBuffer(at: rig.now))
+            rig.fake.emit(.pcm(Data([1, 0]), nonSilent: true))
+            rig.fake.emit(.finished)
+        }
+
+        try begin()
+        output(after: 0.150)
+        for _ in 0..<3 {
+            try begin()
+            rig.now += 0.025
+            try input(.stop, session, request: request)
+        }
+        #expect(work.voices.select("en-US") == voice)
+
+        try begin()
+        output(after: 0.303)
+        #expect(rig.fake.replacements == 0)
+
+        rig.fake.deferSubmission = true
+        try begin()
+        rig.now += 0.5
+        rig.fake.submit()
+        output(after: 0.150)
+        rig.fake.deferSubmission = false
+
+        for _ in 0..<2 {
+            try begin()
+            output(after: 0.151)
+        }
+        #expect(work.voices.select("en-US") == voice)
+        try begin()
+        output(after: 0.151)
+        #expect(work.voices.select("en-US") == nil)
+    }
+
+    @Test func coldMissesDoNotCountAndAfterStopReplacesSynthesizer() throws {
+        let rig = Environment()
+        let work = SpeechHostResources()
+        let voice = FakeSpeechVoices.enhanced
+        rig.voiceList = [voice]
+        let session = try paired(rig, work: work)
+        for request in UInt32(1)...3 {
+            try speak(request, session)
+            rig.now += 0.334
+            try input(.stop, session, request: request)
+        }
+        #expect(work.voices.select("en-US") == voice)
+        #expect(rig.fake.replacements == 2)
+    }
+
+    @Test func sessionLimitSurvivesRePairing() throws {
+        let work = SpeechHostResources()
+        for _ in 0..<5 {
+            let rig = Environment()
+            let session = try paired(rig, work: work)
+            #expect(session.isPaired)
+            session.close()
+        }
+        let rig = Environment()
+        let session = SpeechSession(generation: 2, work: work, environment: rig)
+        try input(.helloGuest(major: 1, minor: 0, window: 8192), session, generation: 0)
+        #expect(rig.sent.isEmpty)
+        #expect(session.deadline == 1)
+        rig.now = 1
+        session.poll()
+        #expect(rig.sent.map(\.body) == [
+            .helloHost(major: 1, minor: 0), .voices(["en-US"]), .availability(nil),
+        ])
+    }
+
+    @Test func scalarRangesAndStaleCallbacks() throws {
+        let rig = Environment()
+        let session = try paired(rig)
+        try speak(1, session, text: "😀 Hi.")
+        let token = try #require(rig.fake.tokens.last)
+        let stale = try #require(rig.fake.capture(token))
+        rig.sent.removeAll()
+        rig.fake.emit(.word(start: 1, end: 2, sample: 0))
+        rig.fake.emit(.word(start: 3, end: 12, sample: 0))
+        for sample in 0..<4 { rig.fake.emit(.word(start: 3, end: 5, sample: UInt32(sample))) }
+        #expect(rig.sent.count == 3)
+        try input(.stop, session, request: 1)
+        try speak(2, session)
+        rig.sent.removeAll()
+        stale(.pcm(Data([1, 0]), nonSilent: true))
+        stale(.finished)
+        #expect(rig.sent.isEmpty)
+        #expect(!rig.closed)
+    }
+
+    @Test func versionIdleIgnoresVersionOneChecks() throws {
+        let rig = Environment()
+        let session = SpeechSession(generation: 1, work: SpeechHostResources(), environment: rig)
+        try input(.foreignGuest(major: 2, minor: 3, rest: Data([1, 2])), session, generation: 0)
+        #expect(rig.sent.map(\.body) == [.helloHost(major: 1, minor: 0), .availability(.version)])
+        rig.sent.removeAll()
+        let unexpected = Frame(generation: 88, request: 1, body: .stop)
+        session.receive(try unexpected.encoded(direction: .toHost))
+        #expect(!rig.closed && rig.sent.isEmpty)
+    }
+
+    private func paired(_ rig: Environment, window: UInt32 = 32768, work: SpeechHostResources? = nil) throws -> SpeechSession {
+        let session = SpeechSession(generation: 1, work: work ?? SpeechHostResources(), environment: rig)
+        try input(.helloGuest(major: 1, minor: 1, window: window), session, generation: 0)
+        rig.sent.removeAll()
+        return session
+    }
+
+    private func speak(_ request: UInt32, _ session: SpeechSession, text: String = "Synthetic.") throws {
+        try input(.speak(.init(rate: 100, pitch: 100, tag: "en-US", text: text)), session, request: request, chunk: 1)
+    }
+
+    private func giveCredit(_ value: UInt64, _ session: SpeechSession) throws {
+        try input(.credit(value), session)
+    }
+
+    private func input(_ body: Wire.Body, _ session: SpeechSession, generation: UInt32 = 1,
+                       request: UInt32 = 0, chunk: UInt32 = 0) throws {
+        session.receive(try Frame(generation: generation, request: request, chunk: chunk, body: body)
+            .encoded(direction: .toHost))
+    }
+}
