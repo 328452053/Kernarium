@@ -346,6 +346,15 @@ struct FoldSessionHostingTests {
 
         var guestFrame: CGRect { guest.convert(guest.bounds, to: holder) }
 
+        /// Whether the guest's display and every view that holds it in the rig are shown in full. The display
+        /// fades in as the run's screen replaces Home. iOS 26 fades the alpha of the view that hosts it, and
+        /// UIKit's hit test passes over a view whose alpha is next to nothing, so a hit test is asked only
+        /// once the display is in.
+        var guestIsShownInFull: Bool {
+            sequence(first: guest as UIView, next: \.superview).prefix { $0 !== holder }
+                .allSatisfy { !$0.isHidden && $0.alpha > 0.99 }
+        }
+
         /// The guest's rectangle in the pose's window, from the design's table, for the model's
         /// "Screen area".
         var guestRect: CGRect { pose.guest(whole: model.areaInForce != .safeArea, release: release) }
@@ -520,6 +529,7 @@ struct FoldSessionHostingTests {
         #expect(
             await eventually { near(rig.guestFrame, want) }, "\(pose), \(setup): the guest is at \(rig.guestFrame)")
         #expect(rig.model.sessionPlan?.guest == want, "\(pose), \(setup)")
+        #expect(await eventually { rig.guestIsShownInFull }, "\(pose), \(setup): the guest's display is not shown")
         let frame = rig.guestFrame
         // Inside the guest's corners a touch reaches it; beside it, it does not.
         for point in [
@@ -1147,8 +1157,7 @@ struct FoldSessionHostingTests {
     }
 
     /// Home states the guest's resolution from the display the next start gives, and that follows the screen area:
-    /// the row's words and the pixels the model reads, with the choice stated by its own row on Home. The sheet's
-    /// own wiring is `ScreenAreaSheetTests`'.
+    /// the Display row's words and the pixels the model reads. The sheet's own wiring is `DisplaySheetTests`'.
     @Test(arguments: [Pose.cover, .coverTurned, .uprightFlat, .turnedFlat], Release.allCases)
     func homesResolutionFollowsTheScreenArea(_ pose: Pose, _ release: Release) async throws {
         // Home states the size the guest has once Android has been told (`statedSessionPlan`), so the release's
@@ -1157,22 +1166,21 @@ struct FoldSessionHostingTests {
         defer { rig.end() }
         // A choice that is a point of the display to a pixel states the display's own size.
         rig.model.chooseResolution(.points)
-        func stated(_ prefix: String) -> String? {
+        func stated() -> String? {
             rig.controller.view.layoutIfNeeded()
-            return rig.labelled().first { $0.label.hasPrefix(prefix) }?.label
+            return rig.labelled().first { $0.label.hasPrefix("Display, ") }?.label
         }
-        #expect(await eventually { stated("Screen area, ") != nil }, "\(pose), \(release): Home has no row for the screen area")
+        #expect(await eventually { stated() != nil }, "\(pose), \(release): Home has no Display row")
         for whole in [true, false, true] {
             rig.model.setScreenArea(whole ? .bottom : .safeArea)
             let size = pose.guest(whole: whole).size
-            let words = "Resolution, \(Int(size.width)) by \(Int(size.height))"
-            #expect(await eventually { rig.model.displayPoints == size }, "\(pose), \(release), whole \(whole): points \(String(describing: rig.model.displayPoints))")
-            #expect(await eventually { stated("Resolution, ")?.hasPrefix(words) ?? false }, "\(pose), \(release), whole \(whole): Home says \(String(describing: stated("Resolution, "))), not \(words)")
             // The row names the choice the display will get: the whole screen on a display without a housing, which
             // is the inner display and an iPad's own, whatever pose the test plays on it.
             let withoutHousing = pose.inner || UIDevice.current.userInterfaceIdiom == .pad
             let name = !whole ? "Safe area" : (withoutHousing ? "Whole screen" : "Extend to bottom")
-            #expect(await eventually { stated("Screen area, ") == "Screen area, \(name)" }, "\(pose), \(release), whole \(whole): \(String(describing: stated("Screen area, ")))")
+            let words = "Display, \(Int(size.width)) by \(Int(size.height)), \(name)"
+            #expect(await eventually { rig.model.displayPoints == size }, "\(pose), \(release), whole \(whole): points \(String(describing: rig.model.displayPoints))")
+            #expect(await eventually { stated() == words }, "\(pose), \(release), whole \(whole): Home says \(String(describing: stated())), not \(words)")
         }
     }
 

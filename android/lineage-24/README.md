@@ -549,6 +549,15 @@ or a video codec touches as unsupported (`kernarium_ahb_rgb888`). The guest
 Vulkan driver refuses such a buffer, since the renderer has no 24-bit image: its
 image-format query and its hardware-buffer format properties say so.
 
+Where the host renders them, apps get 10-bit (`RGBA_1010102`) and half-float
+(`RGBA_FP16`) EGL window and pbuffer configs and Vulkan images and swapchains,
+and EGL advertises `EGL_EXT_pixel_format_float`. A request that an 8-bit config
+satisfies gets that one first, and neither wide config is recordable or a
+framebuffer target. The screen stays 8-bit SDR: neither format is scanned out,
+so Android composes such windows itself. A CPU read of such a window through
+an `AImageReader` locks the buffer with its producer's fence without ending the
+process; the NDK offers no plane of a 10-bit one (`kernarium_wide_render_targets`).
+
 ## Hardware video encoding and decoding
 
 Host VideoToolbox codecs attach via Virtio video
