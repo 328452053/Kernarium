@@ -474,6 +474,7 @@ final class SpeechEngine {
         int end = 0;
         while (pieces.hasNext()) {
             int start = end;
+            int from = prepared.fallbackOffset(start);
             end += pieces.next().length();
             while (start < end) {
                 if (aborted(active) || sink.output.stopped()) {
@@ -486,7 +487,13 @@ final class SpeechEngine {
                         return false;
                     }
                     int prior = start;
-                    start = SpeechChunks.plainStart(prepared.text(), start + result.resume());
+                    if (result.resume() > 0) {
+                        start = SpeechChunks.plainStart(prepared.text(), start + result.resume());
+                        if (start > prior) {
+                            // A spoken checkpoint belongs to the word, even across a later host retry.
+                            from = prepared.sourceOffset(start);
+                        }
+                    }
                     if (result.end() == SpeechSession.End.COMPLETE) {
                         break;
                     }
@@ -494,7 +501,7 @@ final class SpeechEngine {
                         continue;
                     }
                 }
-                int from = SpeechChunks.plainStart(text.toString(), prepared.fallbackOffset(start));
+                from = SpeechChunks.plainStart(text.toString(), from);
                 int to = prepared.fallbackOffset(end);
                 int offset = sourceStart < 0 ? -1 : sourceStart + from;
                 if (!renderFallback(active, request, text.subSequence(from, to), offset, language, system, sink)) {

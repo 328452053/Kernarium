@@ -79,6 +79,8 @@ public final class SpeechEngineTest {
         private final List<String> texts = new ArrayList<>();
         boolean lateRange;
         boolean truncateAtStart;
+        boolean refuseSuffix;
+        SpeechWire.Range firstRange = new SpeechWire.Range(4, 7, 0);
 
         DirectHost(Rig rig, int outcome, int pcmBytes) {
             this(rig, outcome, pcmBytes, true);
@@ -124,10 +126,14 @@ public final class SpeechEngineTest {
             check(chunk != null, "could not submit test host chunk");
             flush();
             texts.add(text);
+            if (refuseSuffix && texts.size() > 1) {
+                frame(SpeechWire.Kind.ACK, chunk.request, chunk.number, new SpeechWire.Ack(1, 1));
+                return new SpeechEngine.HostTicket(session, chunk);
+            }
             frame(SpeechWire.Kind.ACK, chunk.request, chunk.number, new SpeechWire.Ack(0, 0));
             if (pcmBytes > 0) {
                 if (texts.size() == 1 && !lateRange) {
-                    frame(SpeechWire.Kind.RANGE, chunk.request, chunk.number, new SpeechWire.Range(4, 7, 0));
+                    frame(SpeechWire.Kind.RANGE, chunk.request, chunk.number, firstRange);
                 }
                 frame(SpeechWire.Kind.PCM, chunk.request, chunk.number, new SpeechWire.Samples(new byte[pcmBytes]));
             }
@@ -235,6 +241,24 @@ public final class SpeechEngineTest {
                     && rig.texts.stream().map(Object::toString).toList().equals(List.of("+123")),
                     "zero-progress fallback did not send the full original telephone text");
         }
+        for (boolean truncate : new boolean[] {false, true}) {
+            try (Rig rig = new Rig()) {
+                rig.engine.start();
+                var host = new DirectHost(rig, truncate ? 2 : 3, 8192);
+                host.firstRange = new SpeechWire.Range(4, 5, 1000);
+                host.refuseSuffix = truncate;
+                rig.engine.attachHost(host, ignored -> null, () -> Locale.US);
+                String original = "555 ext. 9";
+                var text = new SpeechLanguagesTest.SpannedText(original, new TtsSpan(TtsSpan.TYPE_TELEPHONE,
+                        new PersistableBundle()), 0, original.length());
+                var output = rig.request(text, 100, false);
+                check(output.success && output.terminal == 1 && output.ranges.equals(List.of("1000:9:10"))
+                        && host.texts.equals(truncate ? List.of("555 9", "9") : List.of("555 9"))
+                        && rig.texts.stream().map(Object::toString).toList().equals(List.of("9")),
+                        "positive telephone checkpoint did not resume at the original digit");
+            }
+        }
+        System.out.println("PASS telephone fallback preserves the original interval at zero progress and resumes at a spoken checkpoint");
         unpairedRouting();
         System.out.println("PASS speech engine host routing: dormant inner engine, checkpoint fallback and truncation");
         System.out.println("PASS unpaired inner submissions, late output ranges and original telephone fallback");
