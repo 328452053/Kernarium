@@ -10,6 +10,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import time
+from typing import TextIO
 
 import jdk_requirement
 
@@ -58,17 +59,28 @@ MONITOR_MUTANTS = {
                      "if (delay < 1000) mEvents.postDelayed(() -> completeSwitch(user, session,"),
 }
 RELAY_MUTANTS = {
-    "relay-length": ("frame", " || length > profile_.maximum - 4", ""),
-    "relay-hangup": ("frame", "if (monitorClosed != hostClosed)", "if (!monitorClosed && !hostClosed)"),
-    "relay-app-start": ("options", "appId >= kAppStart", "appId >= kAppStart - 1"),
-    "relay-app-end": ("options", "appId <= kAppEnd", "appId <= kAppEnd + 1"),
-    "relay-app-without-type": ("options", "if (options.peerApp && options.peerType.empty())", "if (false)"),
-    "relay-repeat-option": ("options", 'option == "--hold-host" && !options.holdHost', 'option == "--hold-host"'),
+    "relay-length": ("frame", " || length > profile_.maximum - 4", "", "reject oversized length"),
+    "relay-hangup": ("frame", "if (monitorClosed != hostClosed)", "if (!monitorClosed && !hostClosed)",
+                     "complete final frame lost at hang-up"),
+    "relay-app-start": ("options", "appId >= kAppStart", "appId >= kAppStart - 1",
+                        "UID outside the application range"),
+    "relay-app-end": ("options", "appId <= kAppEnd", "appId <= kAppEnd + 1",
+                      "UID outside the application range"),
+    "relay-app-without-type": ("options", "if (options.peerApp && options.peerType.empty())", "if (false)",
+                               "app requires a type"),
+    "relay-repeat-option": ("options", 'option == "--hold-host" && !options.holdHost', 'option == "--hold-host"',
+                            "repeated hold"),
     "relay-held-deadline": ("options", "arrival == HostArrival::resetWithDeadline ?",
-                            "(arrival == HostArrival::resetWithDeadline || arrival == HostArrival::resetAndHold) ?"),
-    "relay-unrequested-hold": ("options", "return HostArrival::drop;", "return HostArrival::adopt;"),
+                            "(arrival == HostArrival::resetWithDeadline || arrival == HostArrival::resetAndHold) ?",
+                            "a held host has no replacement deadline"),
+    "relay-unrequested-hold": ("options", "return HostArrival::drop;", "return HostArrival::adopt;",
+                               "ordinary host arrival"),
     "relay-type-only-default": ("options", 'context == "u:r:system_server:s0"',
-                                'contextType(context) == "system_server"'),
+                                'contextType(context) == "system_server"',
+                                "the default requires the exact SELinux context"),
+    "relay-guest-first": ("options", "return guestReady && hostReady",
+                          "return guestReady && hostReady && false",
+                          "replace a held host before pairing with a newly ready guest"),
 }
 
 
@@ -138,11 +150,11 @@ def compile_or_apply(command: list[str], work: Path) -> None:
     subprocess.run(command, cwd=work, stdin=subprocess.DEVNULL, check=True, timeout=45)
 
 
-def run_bounded(command: list[str], work: Path) -> int:
+def run_bounded(command: list[str], work: Path, stderr: TextIO | None = None) -> int:
     # This runs only the test program. A hostile length mutant must also stay within the RSS bound.
     deadline = time.monotonic() + 15
     peak = 0
-    with subprocess.Popen(command, cwd=work, stdin=subprocess.DEVNULL) as child:
+    with subprocess.Popen(command, cwd=work, stdin=subprocess.DEVNULL, stderr=stderr) as child:
         while child.poll() is None:
             rss = subprocess.run(["ps", "-o", "rss=", "-p", str(child.pid)], stdin=subprocess.DEVNULL,
                                  capture_output=True, text=True, timeout=2, check=False).stdout.strip()
@@ -156,11 +168,11 @@ def run_bounded(command: list[str], work: Path) -> int:
     return child.returncode
 
 
-def run_relay(clang: str, work: Path, mutant: str | None) -> int:
+def run_relay(clang: str, work: Path, mutant: str | None, stderr: TextIO | None = None) -> int:
     headers = RELAY
     suites = ("frame", "options")
     if mutant:
-        suite, before, after = RELAY_MUTANTS[mutant]
+        suite, before, after, _ = RELAY_MUTANTS[mutant]
         suites = (suite,)
         headers = work
         header = f"{suite}.hpp"
@@ -171,17 +183,33 @@ def run_relay(clang: str, work: Path, mutant: str | None) -> int:
         executable = work / name
         compile_or_apply([clang, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-I", str(headers), "-I", str(RELAY),
                           str(HARNESS / f"{name}.cpp"), "-o", str(executable)], work)
-        outcome = run_bounded([str(executable)], work)
+        outcome = run_bounded([str(executable)], work, stderr)
         if outcome:
             return outcome
     return 0
 
 
+def check_relay_mutants(clang: str, work: Path) -> None:
+    for mutant, (suite, _, _, assertion) in RELAY_MUTANTS.items():
+        directory = work / mutant
+        directory.mkdir()
+        with tempfile.TemporaryFile(mode="w+") as errors:
+            outcome = run_relay(clang, directory, mutant, errors)
+            errors.seek(0)
+            diagnostic = errors.read().strip()
+        label = " options" if suite == "options" else ""
+        if outcome != 1 or diagnostic != f"FAIL clipboard relay{label}: {assertion}":
+            raise RuntimeError(f"{mutant}: expected failure at {assertion!r}, got exit {outcome}: {diagnostic!r}")
+        print(f"PASS {mutant} killed by {assertion}", flush=True)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--fixture", type=Path, default=FIXTURE)
-    parser.add_argument("--mutant", choices=(*MUTANTS, *MONITOR_MUTANTS, *RELAY_MUTANTS))
-    parser.add_argument("--scenario", choices=MONITOR_SCENARIOS)
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--mutant", choices=(*MUTANTS, *MONITOR_MUTANTS, *RELAY_MUTANTS))
+    selection.add_argument("--scenario", choices=MONITOR_SCENARIOS)
+    selection.add_argument("--relay-mutants", action="store_true")
     parser.add_argument("--topic", type=Path,
                         default=ROUTE / "Clipboard-bridge-the-eligible-foreground-user-in-system_server.patch")
     args = parser.parse_args()
@@ -193,6 +221,9 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory(prefix="clipboard-guest-") as directory:
         work = Path(directory)
+        if args.relay_mutants:
+            check_relay_mutants(clang, work)
+            return 0
         if args.mutant in RELAY_MUTANTS or (not args.mutant and not args.scenario):
             outcome = run_relay(clang, work, args.mutant)
             if outcome or args.mutant:

@@ -647,6 +647,15 @@ uml_add_tooling_test(
 set_tests_properties(lineage24-clipboard-guest PROPERTIES
     SKIP_RETURN_CODE 77)
 
+uml_add_tooling_test(
+    NAME lineage24-clipboard-relay-mutants
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_clipboard_guest.py --relay-mutants
+    LABELS android
+    TIMEOUT 120)
+set_tests_properties(lineage24-clipboard-relay-mutants PROPERTIES
+    SKIP_RETURN_CODE 77)
+
 # That skip: the runner returns 77 for a missing tool or an old JDK first on
 # PATH, and the registration above declares 77 a skip rather than a failure.
 uml_add_tooling_test(

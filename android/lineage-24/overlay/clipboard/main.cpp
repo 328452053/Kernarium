@@ -30,6 +30,7 @@ using kernarium::relay::acceptsPeer;
 using kernarium::relay::acceptsUid;
 using kernarium::relay::forwardPair;
 using kernarium::relay::hostArrival;
+using kernarium::relay::hostListenerFirst;
 using kernarium::relay::hostReplacementDeadline;
 using kernarium::relay::parseArguments;
 using kernarium::relay::pollTimeout;
@@ -110,6 +111,15 @@ void run(const Profile& profile, const Options& options, int unixListener, int h
                 || (paired && !forwardPair(polls[2], polls[3], toMonitor, toHost, POLLHUP | POLLRDHUP))
                 || (!paired && (failed(polls[2].revents) || failed(polls[3].revents)))) {
             reset();
+            continue;
+        }
+        if (hostListenerFirst(options, monitor.get() >= 0, host.get() >= 0,
+                              polls[0].revents & POLLIN, polls[1].revents & POLLIN)) {
+            // Repoll before pairing so any queued host replacement can take the held socket.
+            auto next = acceptHost(hostListener);
+            if (next.get() >= 0) {
+                host = std::move(next);
+            }
             continue;
         }
         if (polls[0].revents & POLLIN) {

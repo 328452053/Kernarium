@@ -1698,17 +1698,40 @@ def row_g6(run: Run) -> None:
         raise Failure("; ".join(problems))
 
 
+def read_clipboard_hello(connection: socket.socket, deadline: float) -> bool:
+    header = recv_exactly(connection, 8, deadline)
+    if not header:
+        return False
+    # clipboard-golden-frames.txt: HELLO_G has no body or flags.
+    if len(header) < 8:
+        raise Failure("the clipboard relay sent a short HELLO_G header")
+    if header != struct.pack("<IBBH", 40, 1, 17, 0):
+        raise Failure("the clipboard relay sent a malformed HELLO_G header")
+    fields = recv_exactly(connection, 36, deadline)
+    if len(fields) != 36:
+        raise Failure("the clipboard relay sent a short HELLO_G")
+    epoch, session, _, _, eligibility, clip, reason, reserved = struct.unpack("<QQQQBBBB", fields)
+    if not epoch or not session or eligibility > 4 or clip > 2 or reason or reserved:
+        raise Failure("the clipboard relay sent malformed HELLO_G fields")
+    return True
+
+
 def row_c1(run: Run) -> None:
     guest = run.guest
     if guest.shell("getprop ro.boot.kernarium.clipboard").strip() != "1":
         raise Failure("Android did not boot with the clipboard bridge enabled")
     port = vsock_forward_port(guest.log, guest.process, CLIPBOARD_PORT)
     deadline = time.monotonic() + 2
-    with socket.create_connection(("127.0.0.1", port), timeout=2) as connection:
-        hello = recv_exactly(connection, 44, deadline)
-    # clipboard-golden-frames.txt: HELLO_G has no body or flags.
-    if len(hello) != 44 or struct.unpack_from("<IBBH", hello) != (40, 1, 17, 0):
-        raise Failure("the clipboard relay did not send a complete HELLO_G within 2 s")
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=remaining) as connection:
+                if read_clipboard_hello(connection, deadline):
+                    return
+        except ConnectionRefusedError:
+            pass
+        # A host reaching the relay during the monitor's reconnect gap may see an empty close.
+        time.sleep(min(0.05, max(0, deadline - time.monotonic())))
+    raise Failure("the clipboard relay did not send HELLO_G within 2 s")
 
 
 def row_g7(run: Run) -> None:

@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <initializer_list>
+#include <limits>
 
 using namespace kernarium::relay;
 
@@ -62,7 +63,7 @@ void checkArguments() {
     require(!parse({type, app, app}), "repeated app");
     require(!parse({hold, hold}), "repeated hold");
     require(!parse({type, app, hold, "--extra"}), "too many arguments");
-    for (const auto* bad : {"--unknown", "--peer-type", "--peer-type=", "--peer-type=A",
+    for (const auto* bad : {"", "--unknown", "--peer-type", "--peer-type=", "--peer-type=A",
                             "--peer-type=a-b", "--peer-type=a:b", "--peer-type=a b",
                             "--peer-app=true", "--hold-host=true"}) {
         require(!parse({bad}), "unknown or malformed option");
@@ -70,6 +71,25 @@ void checkArguments() {
     const std::array badProfile{"relay", "5562x", "relay_socket", "-", "1", "44", "393264"};
     require(!parseArguments(6, badProfile.data()), "missing positional argument");
     require(!parseArguments(7, badProfile.data()), "malformed port");
+    const std::array earlyOption{"relay", hold, "5562", "relay_socket", "-", "1", "44", "393264"};
+    require(!parseArguments(8, earlyOption.data()), "an option cannot precede the positionals");
+    auto positional = badProfile;
+    for (const auto* port : {"0", "65536"}) {
+        positional[1] = port;
+        require(!parseArguments(7, positional.data()), "port bounds");
+    }
+    positional[1] = "5562";
+    positional[4] = "256";
+    require(!parseArguments(7, positional.data()), "version bound");
+    positional[4] = "1";
+    positional[3] = "AB";
+    positional[5] = "6";
+    require(!parseArguments(7, positional.data()), "header must hold length, magic, and version");
+    positional[5] = "44";
+    for (const auto* maximum : {"43", "393265"}) {
+        positional[6] = maximum;
+        require(!parseArguments(7, positional.data()), "frame size bounds");
+    }
 }
 
 void checkPeers() {
@@ -82,6 +102,10 @@ void checkPeers() {
             "the default requires the exact SELinux context");
     require(!acceptsPeer(defaults, 1000, app) && !acceptsPeer(defaults, 10000, system),
             "the default checks UID and context");
+    const auto held = parse({"--hold-host"})->options;
+    require(acceptsPeer(held, 1000, system) && !acceptsPeer(held, 10000, system)
+                && !acceptsPeer(held, 1000, "u:r:system_server:s0:c1"),
+            "hold alone keeps the exact default peer predicate");
 
     const auto typed = parse({"--peer-type=example_0"})->options;
     require(acceptsPeer(typed, 1000, app) && acceptsPeer(typed, 1000, "u:r:example_0:s1-s2:c0.c4"),
@@ -89,8 +113,9 @@ void checkPeers() {
     require(!acceptsPeer(typed, 10000, app) && !acceptsPeer(typed, 101000, app)
                 && !acceptsPeer(typed, 1000, system),
             "type alone still requires UID 1000 and the requested type");
-    for (const auto* bad : {"", "example_0", "u:r:example_0", "u:r:example_0:", ":r:example_0:s0",
-                            "u::example_0:s0", "u:r::s0", "u:r:example_00:s0",
+    for (const auto* bad : {"", "example_0", "u:r:example_0", "u:r:example_0:", "u:r:example_0::c1",
+                            ":r:example_0:s0", "u::example_0:s0", "u:r::s0", "u:r:example_00:s0",
+                            "u:r:example:s0", "u:r:my_example_0:s0",
                             "example_0:r:wrong:s0", "u:r:wrong:s0:example_0"}) {
         require(!acceptsPeer(typed, 1000, bad), "malformed context or wrong type");
     }
@@ -103,6 +128,7 @@ void checkPeers() {
         require(!acceptsPeer(apps, uid, app), "UID outside the application range");
     }
     require(!acceptsPeer(apps, 10000, system), "an application UID must match the requested type");
+    require(!acceptsPeer(apps, std::numeric_limits<uint32_t>::max(), app), "maximum UID is outside the app range");
 }
 
 void checkHostArrivals() {
@@ -129,6 +155,15 @@ void checkHostArrivals() {
         require(hostReplacementDeadline(holding, now) == Clock::time_point::max(),
                 "a held host has no replacement deadline");
     }
+    require(hostListenerFirst(held, false, true, true, true),
+            "replace a held host before pairing with a newly ready guest");
+    require(!hostListenerFirst(defaults, false, true, true, true),
+            "ordinary listener order stays guest first");
+    require(!hostListenerFirst(held, true, true, true, true)
+                && !hostListenerFirst(held, false, false, true, true)
+                && !hostListenerFirst(held, false, true, false, true)
+                && !hostListenerFirst(held, false, true, true, false),
+            "listener order changes only for simultaneous readiness with a held host");
 }
 
 }  // namespace

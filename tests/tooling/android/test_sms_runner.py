@@ -494,6 +494,14 @@ class CatalogueTests(unittest.TestCase):
         run, _ = runner.plan_rows(options.mode, runner.available_needs(options))
         self.assertIn("C1", [row.name for row in run])
 
+    def test_clipboard_requires_channel_mode(self) -> None:
+        parser = runner.build_parser()
+        self.assertIsNone(runner.option_problem(parser.parse_args(["--clipboard", "--mode", "channel"])))
+        for mode in ("delivery", "record", "proof"):
+            with self.subTest(mode=mode):
+                options = parser.parse_args(["--clipboard", "--mode", mode])
+                self.assertEqual(runner.option_problem(options), "--clipboard requires --mode channel")
+
     def test_the_row_listing_runs(self) -> None:
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
@@ -501,6 +509,60 @@ class CatalogueTests(unittest.TestCase):
         self.assertIn("G2e", output.getvalue())
         self.assertIn("adbd topic", output.getvalue())
         self.assertIn("B1", output.getvalue())
+
+
+class ClipboardProofTests(unittest.TestCase):
+    HELLO = struct.pack("<IBBHQQQQBBBB", 40, 1, 17, 0, 7, 123, 0, 64, 4, 2, 0, 0)
+
+    def check_replies(self, *replies: bytes | None) -> None:
+        connect = socket.create_connection
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            listener.settimeout(2)
+            port = listener.getsockname()[1]
+            pending = iter(replies)
+
+            def connect_to_stub(address, *, timeout):
+                reply = next(pending)
+                if reply is None:
+                    raise ConnectionRefusedError("probe the reconnect gap")
+                connection = connect(address, timeout=timeout)
+                try:
+                    peer, _ = listener.accept()
+                    with peer:
+                        peer.settimeout(2)
+                        peer.sendall(reply)
+                except BaseException:
+                    connection.close()
+                    raise
+                return connection
+
+            guest = SimpleNamespace(shell=mock.Mock(return_value="1\n"), log=object(), process=object())
+            with mock.patch.object(runner, "vsock_forward_port", return_value=port) as forward, \
+                    mock.patch.object(socket, "create_connection", side_effect=connect_to_stub) as dial:
+                try:
+                    runner.row_c1(SimpleNamespace(guest=guest))
+                finally:
+                    forward.assert_called_once_with(guest.log, guest.process, 5562)
+                    self.assertEqual(dial.call_count, len(replies))
+                    self.assertEqual(dial.call_args.args[0], ("127.0.0.1", port))
+
+    def test_retries_refusal_and_empty_close_until_hello(self) -> None:
+        self.check_replies(None, b"", self.HELLO)
+
+    def test_rejects_short_frames_without_retrying(self) -> None:
+        for size in (4, 43):
+            with self.subTest(size=size), self.assertRaisesRegex(runner.Failure, "short HELLO_G"):
+                self.check_replies(self.HELLO[:size])
+
+    def test_rejects_invalid_hello_fields_without_retrying(self) -> None:
+        for index, invalid in ((0, 39), (4, 2), (5, 18), (6, 1), (8, 0), (16, 0),
+                               (40, 5), (41, 3), (42, 1), (43, 1)):
+            malformed = bytearray(self.HELLO)
+            malformed[index] = invalid
+            with self.subTest(index=index), self.assertRaisesRegex(runner.Failure, "malformed HELLO_G"):
+                self.check_replies(bytes(malformed))
 
 
 class FakeService:
@@ -648,6 +710,7 @@ class StartFailureTests(unittest.TestCase):
     MARKER = "sms-start-failure-test"
 
     def start_and_fail(self, forward: object = 12345, proof_image: bool = False, succeed: bool = False,
+                       clipboard: bool = False,
                        **patched: object) -> list[subprocess.Popen]:
         """Runs start_guest with the launcher's steps replaced; returns the spawned children left running.
         A proof image has no installed-release identity: nothing of it may be read, planned or recorded. With
@@ -664,7 +727,7 @@ class StartFailureTests(unittest.TestCase):
             return process
 
         options = SimpleNamespace(instance=None, release=None, emulator=None, adb_port=5599, cpus=2,
-                                  memory="2G", boot_timeout=5, proof_image=proof_image, clipboard=False)
+                                  memory="2G", boot_timeout=5, proof_image=proof_image, clipboard=clipboard)
         steps = {
             "wait_for_adb": mock.DEFAULT,
             "wait_for_boot_completed": True,
@@ -701,7 +764,7 @@ class StartFailureTests(unittest.TestCase):
                     stack.enter_context(mock.patch.object(boot, name))
                 else:
                     stack.enter_context(mock.patch.object(boot, name, return_value=effect))
-            stack.enter_context(mock.patch.object(runner.subprocess, "Popen", side_effect=spawn))
+            self.mocks["spawn"] = stack.enter_context(mock.patch.object(runner.subprocess, "Popen", side_effect=spawn))
             try:
                 if succeed:
                     with mock.patch.object(runner.time, "sleep"), contextlib.redirect_stdout(io.StringIO()):
@@ -744,6 +807,13 @@ class StartFailureTests(unittest.TestCase):
             self.assertFalse(self.mocks[name].called, f"a proof image called {name}")
         self.assertIsNone(self.mocks["emulator_command"].call_args.args[4])
         self.assertTrue(self.instance_made, "the fresh instance's directory must exist for the emulator")
+
+    def test_clipboard_boot_adds_its_argument_and_forward(self) -> None:
+        self.assertEqual(1, len(self.start_and_fail(proof_image=True, succeed=True, clipboard=True)))
+        launcher = self.mocks["spawn"].call_args.args[0]
+        self.assertIn("androidboot.kernarium.clipboard=1", launcher)
+        self.assertIn("--vsock-forward=127.0.0.1:0-5562", launcher)
+        self.assertIn("--vsock-forward=127.0.0.1:0-5560", launcher)
 
     def test_a_failure_after_the_spawn_leaves_no_emulator(self) -> None:
         boot = runner.boot_android

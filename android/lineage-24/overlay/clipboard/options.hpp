@@ -101,7 +101,7 @@ inline std::string_view contextType(std::string_view context) {
         context.remove_prefix(end + 1);
     }
     const auto end = context.find(':');
-    if (end == std::string_view::npos || end + 1 == context.size()) {
+    if (end == std::string_view::npos || end + 1 == context.size() || context[end + 1] == ':') {
         return {};
     }
     return context.substr(0, end);
@@ -126,6 +126,12 @@ inline HostArrival hostArrival(const Options& options, bool guestConnected, bool
         return HostArrival::adopt;
     }
     return options.holdHost ? HostArrival::resetAndHold : HostArrival::resetWithDeadline;
+}
+
+inline bool hostListenerFirst(const Options& options, bool guestConnected, bool hostConnected,
+                              bool guestReady, bool hostReady) {
+    return guestReady && hostReady
+            && hostArrival(options, guestConnected, hostConnected) == HostArrival::replaceHeld;
 }
 
 inline Clock::time_point hostReplacementDeadline(HostArrival arrival, Clock::time_point now) {
