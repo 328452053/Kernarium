@@ -39,8 +39,8 @@ MUTANTS = {
     "unguarded terminal dispatch": (SERVICE_SOURCE,
         "int status = finishSynthesis(callback, success ? TextToSpeech.SUCCESS : TextToSpeech.ERROR_SERVICE);",
         "int status;\n"
-        "                        if (success) {\n"
-        "                            status = finishSynthesis(callback, TextToSpeech.SUCCESS);\n"
+        "                        if (success || isSynthesisStopped(callback)) {\n"
+        "                            status = finishSynthesis(callback, success ? TextToSpeech.SUCCESS : TextToSpeech.ERROR_SERVICE);\n"
         "                        } else {\n"
         "                            callback.error(TextToSpeech.ERROR_SERVICE);\n"
         "                            status = callback.done();\n"
