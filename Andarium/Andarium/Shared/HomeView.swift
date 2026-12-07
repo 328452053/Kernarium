@@ -146,7 +146,6 @@ struct HomeView: View {
         let first = ScrollView {
             VStack(spacing: 22) {
                 notices
-                VirtualMachinesSection()
                 SystemSection()
                 if pages.upright { developmentSections }
             }
@@ -207,7 +206,6 @@ struct HomeView: View {
     private var narrowLayout: some View {
         VStack(spacing: 22) {
             notices
-            VirtualMachinesSection()
             SystemSection()
             developmentSections
             guestSections
@@ -224,7 +222,6 @@ struct HomeView: View {
     private var tallLayout: some View {
         VStack(spacing: 28) {
             notices
-            VirtualMachinesSection()
             SystemSection()
             developmentSections
             guestSections
@@ -242,7 +239,6 @@ struct HomeView: View {
         HStack(alignment: .top, spacing: 24) {
             VStack(spacing: 22) {
                 notices
-                VirtualMachinesSection()
                 SystemSection()
                 developmentSections
             }

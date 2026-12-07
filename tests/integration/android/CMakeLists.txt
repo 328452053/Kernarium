@@ -890,3 +890,21 @@ if(UML_ANDROID_EDGES_RELEASE AND TARGET uml-darwin-android17)
             RESOURCE_GROUPS cpus:4)
     endforeach()
 endif()
+
+set(UML_ANDROID_SPEECH_RELEASE "" CACHE PATH
+    "Unsigned Android proof image for the speech engine integration test")
+set(UML_ANDROID_SPEECH_PROBE "" CACHE FILEPATH
+    "Speech instrumentation APK for the speech engine integration test")
+if(UML_ANDROID_SPEECH_RELEASE AND UML_ANDROID_SPEECH_PROBE AND TARGET uml-darwin-android17)
+    uml_add_integration_test(
+        NAME android-speech-proof
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/run_android_speech.py
+            --release ${UML_ANDROID_SPEECH_RELEASE}
+            --probe-apk ${UML_ANDROID_SPEECH_PROBE}
+            --emulator $<TARGET_FILE:uml-darwin-android17>
+        LABELS guest;boot;android
+        TIMEOUT 3000
+        PROCESSORS 8
+        RESOURCE_GROUPS cpus:8)
+endif()

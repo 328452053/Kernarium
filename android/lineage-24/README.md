@@ -218,6 +218,17 @@ and SystemUI's back gesture ends above the bottom one (`p0007`).
 Tests: `android17-edges-helper` (`tests/tooling/android/test_edges_helper.py`)
 and `tests/integration/android/run_android_edges.py`.
 
+### Speech engine
+
+`android.kernarium.speech` appears as **iOS voices** and is available during
+Direct Boot. Its priority of −1 ranks below eSpeak NG, and the image leaves
+engine selection to Android and the user. It delegates synthesis to eSpeak NG
+without framework fallback. It splits plain text at sentence and clause
+boundaries and sends eSpeak markup whole. Each chunk is limited to less than
+4 MiB of PCM, and synthesis deadlines use guest uptime.
+The [speech proof test](../../tests/integration/android/speech/README.md)
+checks the engine on an enforcing Android image.
+
 ### Game controllers
 
 `kernarium_gamepad` (`overlay/gamepad/`) starts at boot on non-recovery boots,
@@ -316,6 +327,12 @@ user and uses Android's clipboard propagation rules for profiles.
 The relay (`overlay/clipboard/`) pairs system_server with host CID 2 on
 vsock port 5562. The target-files verifier checks the startup condition,
 socket labels and SELinux grants. Rooted guests are outside the protection.
+
+The relay's optional `--peer-type` selects the peer's SELinux type at any MLS
+level, `--peer-app` with that type accepts application UIDs from any Android
+user, and `--hold-host` keeps the newest host connection while waiting for a
+guest peer without a replacement deadline. The clipboard uses none of these
+options.
 
 ### Networking
 
