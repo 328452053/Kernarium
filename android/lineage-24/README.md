@@ -222,8 +222,9 @@ and `tests/integration/android/run_android_edges.py`.
 
 `android.kernarium.speech` appears as **iOS voices** and is available during
 Direct Boot. Its priority of −1 ranks below eSpeak NG, and the image leaves
-engine selection to Android and the user. It uses eligible host voices
-through `kernarium_speech_relay` on vsock port 5564. The image advertises the
+engine selection to Android and the user. In Android user 0 it uses eligible
+host voices through `kernarium_speech_relay` on vsock port 5564. Secondary
+users and profiles use eSpeak NG locally. The image advertises the
 protocol major through `ro.kernarium.speech` and the release manifest's
 `android.speech`. The [wire fixture](../../tests/unit/andarium/fixtures/speech-golden-frames.txt)
 pins the protocol.

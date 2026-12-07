@@ -78,6 +78,7 @@ public final class SpeechEngineTest {
         private final int pcmBytes;
         private final List<String> texts = new ArrayList<>();
         boolean lateRange;
+        boolean truncateAtStart;
 
         DirectHost(Rig rig, int outcome, int pcmBytes) {
             this(rig, outcome, pcmBytes, true);
@@ -118,6 +119,7 @@ public final class SpeechEngineTest {
         @Override public boolean serves(Locale locale) { return session.serves(locale); }
 
         @Override public SpeechEngine.HostTicket submit(Object owner, Locale locale, String text, int rate, int pitch) {
+            check(!truncateAtStart || texts.isEmpty(), "a zero-progress truncation was sent to the host again");
             var chunk = session.submit(owner, locale, text, rate, pitch);
             check(chunk != null, "could not submit test host chunk");
             flush();
@@ -191,6 +193,15 @@ public final class SpeechEngineTest {
             var output = rig.request("one two three", 100, false);
             check(output.success && output.bytes == 12 && rig.texts.equals(List.of("one two three")),
                     "empty host completion did not delegate the whole chunk");
+        }
+        try (Rig rig = new Rig()) {
+            rig.engine.start();
+            var host = new DirectHost(rig, 2, 0);
+            host.truncateAtStart = true;
+            rig.engine.attachHost(host, ignored -> null, () -> Locale.US);
+            var output = rig.request("one two three", 100, false);
+            check(output.success && host.texts.equals(List.of("one two three"))
+                    && rig.texts.equals(List.of("one two three")), "zero-progress truncation did not fall back once");
         }
         for (boolean loss : new boolean[] {false, true}) {
             try (Rig rig = new Rig()) {

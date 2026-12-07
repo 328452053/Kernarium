@@ -345,8 +345,17 @@ final class SpeechWire {
         return bytes.length <= 12 && TAG.matcher(new String(bytes, StandardCharsets.US_ASCII)).matches();
     }
 
+    static String canonicalLanguage(String language) {
+        return switch (language) {
+            case "iw" -> "he";
+            case "in" -> "id";
+            case "ji" -> "yi";
+            default -> language;
+        };
+    }
+
     static String languageTag(Locale locale) {
-        var parts = new StringBuilder(locale.getLanguage());
+        var parts = new StringBuilder(canonicalLanguage(locale.getLanguage()));
         if (!locale.getScript().isEmpty()) {
             parts.append('-').append(locale.getScript());
         }

@@ -583,16 +583,14 @@ final class SpeechSession {
     private long compareTime() {
         long now = clock.millis();
         long gap = compared < 0 ? 0 : now - compared;
-        if (gap > 2000) {
+        if (gap > 2000 && open != null && open.deadline != Long.MAX_VALUE) {
             counts.pause(gap);
-            if (open != null && open.deadline != Long.MAX_VALUE) {
-                open.deadline += gap;
-                if (open.pausedAt >= 0) {
-                    open.pausedAt += gap;
-                }
-                if (open.lastFrameAt >= 0) {
-                    open.lastFrameAt += gap;
-                }
+            open.deadline += gap;
+            if (open.pausedAt >= 0) {
+                open.pausedAt += gap;
+            }
+            if (open.lastFrameAt >= 0) {
+                open.lastFrameAt += gap;
             }
         }
         compared = now;

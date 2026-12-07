@@ -2,7 +2,6 @@
 package android.kernarium.speech;
 
 import android.content.res.Resources;
-import android.icu.util.ULocale;
 import android.text.Spanned;
 import android.text.style.LocaleSpan;
 import android.text.style.TtsSpan;
@@ -31,7 +30,7 @@ final class SpeechAndroidText {
             }
         }
         return SpeechLanguages.split(text.toString(), request, system, locales, pickerName,
-                locale -> ULocale.addLikelySubtags(ULocale.forLocale(locale)).getScript());
+                SpeechVoices::likelyScript);
     }
 
     static SpeechText.Prepared prepare(CharSequence text) {

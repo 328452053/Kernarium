@@ -6531,6 +6531,21 @@ def seapp_context_for(entries: list[dict[str, str]], user: str, seinfo: str, nam
     return best[2] if best else None
 
 
+def check_init_only_transition(domain: str, policies: tuple[bytes, ...],
+                               rules_of: Callable[[str], list[SmsRule]]) -> None:
+    transitions = {
+        (cil_type_name(match[1]), cil_type_name(match[2]))
+        for policy in policies for match in CIL_TYPE_TRANSITION_RULE.finditer(policy)
+        if cil_type_name(match[3]) == domain
+    }
+    if transitions != {("init", f"{domain}_exec")}:
+        fail(f"{domain} is entered by {sorted(transitions)}, not only by init through {domain}_exec")
+    for rule in rules_of("process"):
+        if (rule.targets is not None and domain in rule.targets and "transition" in rule.permissions
+                and rule.sources - {"init"}):
+            fail(f"{sorted(rule.sources - {'init'})} may transition into {domain}: only init does")
+
+
 def check_sms_holder_policy(contexts: list[str], policies: tuple[bytes, ...], sets: "CilSets",
                             rules_of: Callable[[str], list["SmsRule"]], file_contexts: bytes,
                             build_variant: str) -> None:
@@ -6539,19 +6554,7 @@ def check_sms_holder_policy(contexts: list[str], policies: tuple[bytes, ...], se
     for domain, path in ((SMS_LISTENER, SMS_INIT_SERVICES[SMS_LISTENER][0]), (SMS_WAKE, SMS_INIT_SERVICES[SMS_WAKE][0])):
         if file_context_label(file_contexts, path) != f"u:object_r:{domain}_exec:s0":
             fail(f"system_ext file contexts do not label {path} as {domain}_exec")
-        transitions = {
-            (CIL_PLATFORM_VERSION_SUFFIX.sub("", match.group(1).decode()),
-             CIL_PLATFORM_VERSION_SUFFIX.sub("", match.group(2).decode()))
-            for policy in policies
-            for match in CIL_TYPE_TRANSITION_RULE.finditer(policy)
-            if CIL_PLATFORM_VERSION_SUFFIX.sub("", match.group(3).decode()) == domain
-        }
-        if transitions != {("init", f"{domain}_exec")}:
-            fail(f"{domain} is entered by {sorted(transitions)}, not only by init through {domain}_exec")
-        for rule in rules_of("process"):
-            if rule.targets is not None and domain in rule.targets and "transition" in rule.permissions \
-                    and rule.sources - {"init"}:
-                fail(f"{sorted(rule.sources - {'init'})} may transition into {domain}: only init does")
+        check_init_only_transition(domain, policies, rules_of)
     if file_context_label(file_contexts, SMS_SOCKET_PATH) != f"u:object_r:{SMS_SOCKET_TYPE}:s0":
         fail(f"system_ext file contexts do not label {SMS_SOCKET_PATH} as {SMS_SOCKET_TYPE}")
 
@@ -6807,10 +6810,8 @@ def check_speech_policy(policies: tuple[bytes, ...], seapp_files: list[tuple[str
     for attribute in ("appdomain", "coredomain"):
         if domain not in sets.members(attribute):
             fail(f"{domain} is not in {attribute}")
-    if speech_profile and domain not in sets.members("mlstrustedsubject"):
-        fail(f"{domain} is not in mlstrustedsubject")
-    if not speech_profile and domain in sets.members("mlstrustedsubject"):
-        fail(f"{domain} is in mlstrustedsubject without the speech relay profile")
+    if domain in sets.members("mlstrustedsubject"):
+        fail(f"{domain} is in mlstrustedsubject")
     if domain in sets.members("unconstrained_vsock_violators"):
         fail(f"{domain} is in unconstrained_vsock_violators")
 
@@ -7163,18 +7164,23 @@ def check_speech_relay_policy(policies: tuple[bytes, ...], sets: CilSets,
     for path, label in ((SPEECH_RELAY_BINARY, SPEECH_RELAY + "_exec"), (SPEECH_SOCKET, SPEECH_SOCKET_TYPE)):
         if file_context_label(file_contexts, path) != f"u:object_r:{label}:s0":
             fail(f"speech relay file contexts must label {path} as {label}")
+    check_init_only_transition(SPEECH_RELAY, policies, rules_of)
+    for rule in rules_of("process"):
+        if rule.targets and SPEECH_RELAY in rule.targets and "dyntransition" in rule.permissions:
+            fail(f"{sorted(rule.sources)} may transition into {SPEECH_RELAY} without exec")
     if (SPEECH_RELAY not in sets.members("coredomain")
+            or SPEECH_RELAY not in sets.members("mlstrustedsubject")
             or SPEECH_RELAY not in sets.members("unconstrained_vsock_violators")
             or SPEECH_RELAY in sets.members("appdomain")):
-        fail("speech relay must be a plain core domain with direct vsock access")
+        fail("speech relay must be a plain MLS-trusted core domain with direct vsock access")
     for name, attributes in (
         (SPEECH_RELAY + "_exec", ("exec_type", "system_file_type", "file_type")),
-        (SPEECH_SOCKET_TYPE, ("coredomain_socket", "file_type")),
+        (SPEECH_SOCKET_TYPE, ("coredomain_socket", "file_type", "mlstrustedobject")),
     ):
         if any(name not in sets.members(attribute) for attribute in attributes):
             fail(f"speech relay is missing required attributes for {name}")
     permissions = set()
-    allowed = CLIP_VSOCK_REQUIRED | {"getattr"}
+    allowed = {"create", "bind", "listen", "accept", "read", "write"}
     for rule in rules_of("vsock_socket"):
         if SPEECH_RELAY in rule.sources:
             if (rule.targets is not None and rule.targets != {SPEECH_RELAY}) or rule.permissions - allowed:
@@ -7185,6 +7191,17 @@ def check_speech_relay_policy(policies: tuple[bytes, ...], sets: CilSets,
             fail("another domain holds rights on the speech relay's vsock socket")
     if permissions != allowed:
         fail("speech relay lacks required vsock rights")
+
+    unix_permissions = set()
+    unix_allowed = {"listen", "accept", "read", "write", "getattr", "getopt"}
+    for rule in rules_of("unix_stream_socket"):
+        if rule.source != SPEECH_RELAY.encode():
+            continue
+        if (rule.targets is not None and rule.targets != {SPEECH_RELAY}) or rule.permissions - unix_allowed:
+            fail("speech relay holds unexpected dedicated UNIX stream rights")
+        unix_permissions.update(rule.permissions)
+    if unix_permissions != unix_allowed:
+        fail("speech relay lacks required UNIX stream rights")
 
     for target, object_class, watched, required in (
         (SPEECH_SOCKET_TYPE, "sock_file", {"write", "append"}, "write"),
@@ -7225,7 +7242,7 @@ def check_speech_relay_init(archive: zipfile.ZipFile, infos: dict[str, zipfile.Z
     engine = "kernarium_speech"
     expected = [
         ["service", engine, SPEECH_RELAY_BINARY, "5564", engine, "KSPH", "1", "24", "16384",
-         f"--peer-type={engine}", "--peer-app", "--hold-host"],
+         f"--peer-type={engine}", "--peer-app", "--peer-user-zero", "--hold-host"],
         ["class", "main"],
         ["user", "nobody"],
         ["group", "nobody"],

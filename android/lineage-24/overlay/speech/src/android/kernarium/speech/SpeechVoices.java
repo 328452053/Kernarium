@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package android.kernarium.speech;
 
+import android.icu.util.ULocale;
+
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -114,16 +116,31 @@ final class SpeechVoices {
     }
 
     static Locale hostMatch(Locale requested, List<Locale> offered) {
+        String language = SpeechLanguages.hostLanguage(requested);
+        String script = likelyScript(requested);
         Locale match = null;
+        int best = -1;
         for (Locale locale : offered) {
+            if (!SpeechLanguages.hostLanguage(locale).equals(language)) {
+                continue;
+            }
             if (locale.equals(requested)) {
                 return locale;
             }
-            if (match == null && SpeechLanguages.availableFromHost(requested, List.of(locale))) {
+            int score = 0;
+            if (likelyScript(locale).equals(script)) {
+                score = locale.getCountry().equalsIgnoreCase(requested.getCountry()) ? 2 : 1;
+            }
+            if (score > best) {
+                best = score;
                 match = locale;
             }
         }
         return match;
+    }
+
+    static String likelyScript(Locale locale) {
+        return ULocale.addLikelySubtags(ULocale.forLocale(locale)).getScript();
     }
 
     static Locale byName(String name) {

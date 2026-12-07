@@ -14,6 +14,7 @@ import android.os.PatternMatcher;
 import android.os.Process;
 import android.os.SystemClock;
 import android.os.SystemProperties;
+import android.os.UserHandle;
 import android.speech.tts.SynthesisCallback;
 import android.speech.tts.SynthesisRequest;
 import android.speech.tts.TextToSpeech;
@@ -93,7 +94,8 @@ public final class SpeechService extends TextToSpeechService {
         filter.addDataSchemeSpecificPart(SpeechEngine.ESPEAK, PatternMatcher.PATTERN_LITERAL);
         registerReceiver(packages, filter, Context.RECEIVER_NOT_EXPORTED);
         engine.start();
-        if (SystemProperties.getInt("ro.kernarium.speech", 0) == 1) {
+        if (UserHandle.myUserId() == UserHandle.USER_SYSTEM
+                && SystemProperties.getInt("ro.kernarium.speech", 0) == 1) {
             accessibility = getSystemService(AccessibilityManager.class);
             if (accessibility != null) {
                 accessibility.addTouchExplorationStateChangeListener(touchExploration);

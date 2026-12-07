@@ -5,8 +5,10 @@ import android.content.Context;
 import android.content.Intent;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.Looper;
 import android.os.Process;
 import android.os.SystemProperties;
+import android.system.Os;
 import android.speech.tts.SynthesisCallback;
 import android.speech.tts.SynthesisRequest;
 import android.speech.tts.TextToSpeech;
@@ -14,6 +16,7 @@ import android.speech.tts.TextToSpeechService;
 import android.view.accessibility.AccessibilityManager;
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.nio.ByteBuffer;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.BlockingQueue;
@@ -180,6 +183,7 @@ final class SpeechServiceTest {
         var sampled = SpeechService.class.getDeclaredField("touchExploring");
         sampled.setAccessible(true);
         var started = new CountDownLatch(1);
+        HandlerThread.prepare = true;
         HandlerThread.onStart = () -> {
             try {
                 check(accessibility.sampled && accessibility.listener != null && sampled.getBoolean(service),
@@ -196,25 +200,59 @@ final class SpeechServiceTest {
             accessibility.listener.onTouchExplorationStateChanged(false);
             check(!sampled.getBoolean(service), "service ignored the touch exploration change");
             legacyLocaleSelection(service, inner);
+            proveHostAdapter(service);
         } finally {
             service.onDestroy();
+            for (int turn = 0; turn < 4 && !Handler.posts.isEmpty(); turn++) {
+                Handler.posts.remove().run();
+            }
+            HandlerThread.prepare = false;
             HandlerThread.onStart = () -> {};
             Context.service = null;
             SystemProperties.speech = 0;
         }
 
-        var legacy = new SpeechService();
-        var unexpectedReader = new CountDownLatch(1);
-        HandlerThread.onStart = unexpectedReader::countDown;
-        try {
-            legacy.onCreate();
-            var inner = take(TextToSpeech.constructed, "legacy startup fixture did not connect to eSpeak");
-            check(unexpectedReader.getCount() == 1, "legacy image started a host reader");
-            legacyLocaleSelection(legacy, inner);
-        } finally {
-            legacy.onDestroy();
-            HandlerThread.onStart = () -> {};
+        for (boolean secondary : new boolean[] {false, true}) {
+            Process.user = secondary ? 10 : 0;
+            SystemProperties.speech = secondary ? 1 : 0;
+            var localOnly = new SpeechService();
+            var unexpectedReader = new CountDownLatch(1);
+            HandlerThread.onStart = unexpectedReader::countDown;
+            try {
+                localOnly.onCreate();
+                var inner = take(TextToSpeech.constructed, "local-only startup did not connect to eSpeak");
+                check(unexpectedReader.getCount() == 1, "an absent profile or secondary user started a host reader");
+                legacyLocaleSelection(localOnly, inner);
+            } finally {
+                localOnly.onDestroy();
+                HandlerThread.onStart = () -> {};
+                Process.user = 0;
+                SystemProperties.speech = 0;
+            }
         }
+    }
+
+    private static void feedHost(SpeechWire.Kind kind, SpeechWire.Body body) {
+        Os.speechInput = SpeechWire.encode(new SpeechWire.Frame(new SpeechWire.Header(kind, 1, 0, 0), body));
+        Looper.myQueue().input();
+    }
+
+    private static void proveHostAdapter(SpeechService service) throws Exception {
+        feedHost(SpeechWire.Kind.HELLO_H, new SpeechWire.HelloHost(1, 0, SpeechWire.SAMPLE_RATE, 1, 1, 0));
+        feedHost(SpeechWire.Kind.VOICES, new SpeechWire.Tags(List.of("en-AU", "en-GB")));
+        check(service.onGetVoices().stream().anyMatch(voice -> voice.getName().equals("en-GB-x-host"))
+                && service.onGetDefaultVoiceNameFor("eng", "GBR", "oxendict").equals("en-GB-x-host"),
+                "the paired adapter did not announce or select the listed host voice");
+        service.onLoadLanguage("eng", "GBR", "oxendict");
+        take(Handler.posts, "language load did not wake the host writer").run();
+        var input = new SpeechWire.FrameInput();
+        input.accept(ByteBuffer.wrap(Os.speechOutput), frame -> {
+            var header = SpeechWire.readHeader(frame, false);
+            check(header.kind() == SpeechWire.Kind.PREWARM
+                    && SpeechWire.decodeBody(header, frame).body().equals(new SpeechWire.Tags(List.of("en-GB"))),
+                    "language load did not send the reduced tag through the host writer");
+        });
+        System.out.println("PASS speech adapter HELLO and VOICES through the local descriptor, then listed language PREWARM");
     }
 
     private static void legacyLocaleSelection(SpeechService service, TextToSpeech inner) throws Exception {

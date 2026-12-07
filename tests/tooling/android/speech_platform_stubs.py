@@ -70,7 +70,16 @@ public final class ULocale {
     private ULocale(java.util.Locale locale) { this.locale = locale; }
     public static ULocale forLocale(java.util.Locale locale) { return new ULocale(locale); }
     public static ULocale addLikelySubtags(ULocale locale) { return locale; }
-    public String getScript() { return locale.getScript().isEmpty() ? "Latn" : locale.getScript(); }
+    public String getScript() {
+        if (!locale.getScript().isEmpty()) return locale.getScript();
+        return switch (locale.getLanguage()) {
+            case "zh", "cmn", "yue" -> switch (locale.getCountry()) {
+                case "TW", "HK", "MO" -> "Hant";
+                default -> locale.getLanguage().equals("yue") ? "Hant" : "Hans";
+            };
+            default -> "Latn";
+        };
+    }
 }""",
     "net/LocalSocket": """
 public class LocalSocket implements java.io.Closeable {
@@ -103,14 +112,19 @@ public class HandlerThread extends Thread {
     public HandlerThread(String name) { super(name); }
     protected void onLooperPrepared() {}
     public static Runnable onStart = () -> {};
-    @Override public void start() { onStart.run(); }
+    public static boolean prepare;
+    @Override public void start() {
+        onStart.run();
+        if (prepare) onLooperPrepared();
+    }
     public boolean quitSafely() { return true; }
 }""",
     "os/Looper": """
 public class Looper {
     public static Looper getMainLooper() { return new Looper(); }
     public static Looper myLooper() { return getMainLooper(); }
-    public static MessageQueue myQueue() { return new MessageQueue(); }
+    private static final MessageQueue queue = new MessageQueue();
+    public static MessageQueue myQueue() { return queue; }
 } """,
     "os/MessageQueue": """
 public class MessageQueue {
@@ -118,9 +132,11 @@ public class MessageQueue {
         int EVENT_INPUT = 1, EVENT_OUTPUT = 2, EVENT_ERROR = 4;
         int onFileDescriptorEvents(java.io.FileDescriptor fd, int events);
     }
+    private OnFileDescriptorEventListener listener;
     public void addOnFileDescriptorEventListener(java.io.FileDescriptor fd, int events,
-            OnFileDescriptorEventListener listener) {}
-    public void removeOnFileDescriptorEventListener(java.io.FileDescriptor fd) {}
+            OnFileDescriptorEventListener callback) { listener = callback; }
+    public void removeOnFileDescriptorEventListener(java.io.FileDescriptor fd) { listener = null; }
+    public void input() { listener.onFileDescriptorEvents(null, OnFileDescriptorEventListener.EVENT_INPUT); }
 }""",
     "os/LocaleList": """
 public final class LocaleList {
@@ -140,7 +156,15 @@ public class ParcelFileDescriptor implements AutoCloseable {
     "os/PatternMatcher": """
 public class PatternMatcher { public static final int PATTERN_LITERAL = 0; }""",
     "os/Process": """
-public class Process { public static int myUid() { return 10001; } }""",
+public class Process {
+    public static int user;
+    public static int myUid() { return 10001 + user * 100000; }
+}""",
+    "os/UserHandle": """
+public final class UserHandle {
+    public static final int USER_SYSTEM = 0;
+    public static int myUserId() { return Process.user; }
+}""",
     "os/SystemProperties": """
 public final class SystemProperties {
     public static int speech;
@@ -274,8 +298,10 @@ public abstract class UtteranceProgressListener {
     "speech/tts/Voice": """
 public class Voice {
     public static final int QUALITY_NORMAL = 300, QUALITY_HIGH = 400, LATENCY_NORMAL = 300;
+    private final String name;
     public Voice(String name, java.util.Locale locale, int quality, int latency, boolean network,
-            java.util.Set<String> features) {}
+            java.util.Set<String> features) { this.name = name; }
+    public String getName() { return name; }
 }""",
     "system/Os": """
 public class Os {
@@ -284,10 +310,22 @@ public class Os {
     }
     public static void close(java.io.FileDescriptor fd) throws ErrnoException {}
     public static int fcntlInt(java.io.FileDescriptor fd, int command, int flags) throws ErrnoException { return 0; }
+    public static byte[] speechInput, speechOutput;
     public static int read(java.io.FileDescriptor fd, java.nio.ByteBuffer bytes)
-            throws ErrnoException, java.io.InterruptedIOException { return 0; }
+            throws ErrnoException, java.io.InterruptedIOException {
+        if (speechInput == null) throw new ErrnoException("read", OsConstants.EAGAIN);
+        byte[] data = speechInput;
+        speechInput = null;
+        bytes.put(data);
+        return data.length;
+    }
     public static int write(java.io.FileDescriptor fd, java.nio.ByteBuffer bytes)
-            throws ErrnoException, java.io.InterruptedIOException { return 0; }
+            throws ErrnoException, java.io.InterruptedIOException {
+        byte[] data = new byte[bytes.remaining()];
+        bytes.get(data);
+        speechOutput = data;
+        return data.length;
+    }
 }""",
     "system/ErrnoException": """
 public class ErrnoException extends Exception {

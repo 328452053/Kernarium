@@ -222,11 +222,12 @@ final class SpeechLanguages {
         return offered.stream().anyMatch(voice -> hostLanguage(voice).equals(language));
     }
 
-    private static String hostLanguage(Locale locale) {
-        return switch (locale.getLanguage()) {
+    static String hostLanguage(Locale locale) {
+        String language = SpeechWire.canonicalLanguage(locale.getLanguage());
+        return switch (language) {
             case "zh" -> locale.getCountry().equals("HK") || locale.getCountry().equals("MO") ? "yue" : "zh";
             case "cmn" -> "zh";
-            default -> locale.getLanguage();
+            default -> language;
         };
     }
 

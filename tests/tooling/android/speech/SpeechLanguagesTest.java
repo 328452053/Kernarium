@@ -27,6 +27,7 @@ final class SpeechLanguagesTest {
         runs();
         voices();
         styled();
+        voiceRanking();
         androidSpans();
         System.out.println("PASS speech language runs, Han defaults and host voice groups");
     }
@@ -85,6 +86,25 @@ final class SpeechLanguagesTest {
                 "run without a voice did not use its UI-language name");
         check(SpeechLanguages.standIn("😀", KM, FR).equals(new SpeechLanguages.Replacement("GRINNING FACE", EN)),
                 "a supplementary character was not read by its Unicode name");
+    }
+
+    private static void voiceRanking() {
+        preferred("zh-TW", "zh-Hant-TW", "zh-Hans-CN", "zh-Hant-TW");
+        preferred("zh-HK", "yue-Hant-HK", "zh-Hans-CN", "yue-Hans-HK", "yue-Hant-MO", "yue-Hant-HK");
+        preferred("zh-Hant-TW", "zh-Hant", "zh-Hans-TW", "zh-Hant");
+        preferred("en-GB-oxendict", "en-GB", "en-AU", "en-GB", "en-US");
+        preferred("pt-PT", "pt-PT", "pt-BR", "pt-PT");
+        preferred("en-GB", "en-GB", "en-Latn-GB", "en-GB");
+        preferred("es-MX", "es-ES", "en-US", "es-ES");
+        preferred("es-Latn-MX", "es-Cyrl", "en-US", "es-Cyrl");
+        check(SpeechVoices.hostMatch(Locale.forLanguageTag("zh-HK"), List.of(Locale.CHINA)) == null,
+                "host selection crossed from Cantonese to Mandarin");
+    }
+
+    private static void preferred(String request, String expected, String... tags) {
+        List<Locale> offered = java.util.Arrays.stream(tags).map(Locale::forLanguageTag).toList();
+        check(Locale.forLanguageTag(expected).equals(SpeechVoices.hostMatch(Locale.forLanguageTag(request), offered)),
+                "host voice preference for " + request);
     }
 
     private static void styled() {

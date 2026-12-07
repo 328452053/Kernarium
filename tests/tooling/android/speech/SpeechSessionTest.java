@@ -36,6 +36,7 @@ final class SpeechSessionTest {
     private static final class Rig {
         final Clock clock = new Clock();
         final SpeechSession session;
+        final SpeechSession.Counts counts = new SpeechSession.Counts();
         final SpeechWire.FrameInput input = new SpeechWire.FrameInput();
         Object owner;
         SpeechSession.Chunk chunk;
@@ -43,7 +44,7 @@ final class SpeechSessionTest {
 
         Rig(int gap) {
             session = new SpeechSession(clock, () -> {}, () -> touchExploration, () -> Locale.JAPAN,
-                    new SpeechSession.Counts(), gap);
+                    counts, gap);
         }
 
         void read(byte[] frame) throws Exception {
@@ -108,6 +109,9 @@ final class SpeechSessionTest {
     public static void main(String[] args) throws Exception {
         golden(Path.of(args[0]));
         timers();
+        idleDoesNotPause();
+        ackAndCreditGuards();
+        clampRateAndPitch();
         lossAndCredit();
         ordering();
         finishWritesStop();
@@ -238,6 +242,76 @@ final class SpeechSessionTest {
         check(!suspended.session.wantsWrite(), "a suspended guest spent its remaining time");
         suspended.advance(1);
         suspended.write(Kind.STOP);
+    }
+
+    private static void idleDoesNotPause() throws Exception {
+        Rig rig = new Rig(0);
+        rig.pair();
+        rig.advance(6000);
+        rig.start("whole chunk");
+        rig.ack(0);
+        rig.advance(2500);
+        rig.pcm(8);
+        rig.consume(8);
+        rig.read(Kind.DONE, 1, 1, new SpeechWire.Done(0, 4));
+        rig.session.result(rig.chunk);
+        rig.advance(6000);
+        var dump = new java.io.StringWriter();
+        rig.counts.dump(new java.io.PrintWriter(dump));
+        check(dump.toString().contains("hostPausedMillis=2500 "), "idle gaps inflated the paused timer count");
+    }
+
+    private static void ackAndCreditGuards() throws Exception {
+        Rig duplicate = new Rig(0);
+        duplicate.pair();
+        duplicate.start("duplicate ACK");
+        duplicate.ack(0);
+        duplicate.ack(0);
+        check(duplicate.session.closed(), "a duplicate ACK did not close the session");
+
+        Rig full = new Rig(0);
+        full.pair();
+        full.start("stopped tail");
+        full.ack(0);
+        full.session.stop(full.owner, false);
+        full.write(Kind.STOP);
+        full.owner = new Object();
+        full.start("next request");
+        for (int index = 0; index < 4; index++) {
+            full.read(Kind.PCM, 1, 1, new SpeechWire.Samples(new byte[SpeechWire.MAX_PCM]));
+        }
+        full.read(Kind.DONE, 1, 1, new SpeechWire.Done(1, SpeechWire.WINDOW / 2));
+        full.ack(0);
+        full.advance(200);
+        full.write(Kind.CREDIT);
+        check(!full.session.wantsWrite(), "first-output timer did not pause at the accepted ACK");
+        full.advance(150);
+        check(!full.session.wantsWrite(), "first-output timer fired at its boundary after credit");
+        full.advance(1);
+        full.write(Kind.STOP);
+
+        Rig over = new Rig(0);
+        over.pair();
+        over.start("open chunk");
+        over.ack(0);
+        for (int index = 0; index < 4; index++) {
+            over.pcm(SpeechWire.MAX_PCM);
+        }
+        over.pcm(2);
+        check(over.session.closed(), "an open chunk evaded the credit window");
+    }
+
+    private static void clampRateAndPitch() throws Exception {
+        for (int value : new int[] {0, 1000}) {
+            Rig rig = new Rig(0);
+            rig.pair();
+            check(rig.session.submit(new Object(), Locale.US, "test", value, value) != null,
+                    "out-of-range Android controls did not become valid wire values");
+            var speak = (SpeechWire.Speak) rig.write(Kind.SPEAK).frame.body();
+            int rate = value == 0 ? SpeechWire.MIN_RATE : SpeechWire.MAX_RATE;
+            int pitch = value == 0 ? SpeechWire.MIN_PITCH : SpeechWire.MAX_PITCH;
+            check(speak.rate() == rate && speak.pitch() == pitch, "wire rate or pitch was not clamped");
+        }
     }
 
     private static void lossAndCredit() throws Exception {

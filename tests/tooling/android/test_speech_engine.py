@@ -83,6 +83,7 @@ MUTANTS = {
                                     "MARKER_MARGIN_MILLIS = 0"),
     "inner readiness gates the host": (ENGINE_SOURCE, "if (route.host().serves(hostLocale))",
                                       "if (route.host().serves(hostLocale) && ready(active))"),
+    "resend a zero-progress truncation": (ENGINE_SOURCE, " && start > prior", ""),
     "lose the host checkpoint": (ENGINE_SOURCE, "start = SpeechChunks.plainStart(prepared.text(), start + result.resume());",
                                  "start = prior;"),
     "language cut exposes markup": ("SpeechChunks.java", "start > 0 && startsWithMarkupPrefix(content, start)", "false"),
@@ -140,6 +141,32 @@ MUTANTS = {
         "touchExploring = accessibility.isTouchExplorationEnabled();", "accessibility.isTouchExplorationEnabled();"),
     "legacy image starts a speech reader": (SERVICE_SOURCE,
         'SystemProperties.getInt("ro.kernarium.speech", 0) == 1', "true"),
+    "drop service prewarm": (SERVICE_SOURCE,
+        "host.prewarm(SpeechVoices.requested(lang, country, variant));", ""),
+    "omit host voices from the service": (SERVICE_SOURCE,
+        "java.util.stream.Stream.concat(inner, fromHost)", "inner"),
+    "secondary user starts a speech reader": (SERVICE_SOURCE,
+        "UserHandle.myUserId() == UserHandle.USER_SYSTEM\n                && ", ""),
+    "drop exact voice priority": (VOICES_SOURCE, "if (locale.equals(requested))", "if (false)"),
+    "drop voice script priority": (VOICES_SOURCE, "if (likelyScript(locale).equals(script))", "if (true)"),
+    "drop voice country priority": (VOICES_SOURCE, "locale.getCountry().equalsIgnoreCase(requested.getCountry()) ? 2 : 1", "1"),
+    "emit legacy Hebrew tag": ("SpeechWire.java", 'case "iw" -> "he";', 'case "iw" -> "iw";'),
+    "skip locale normalization at the wire": ("SpeechWire.java",
+        "new StringBuilder(canonicalLanguage(locale.getLanguage()))", "new StringBuilder(locale.getLanguage())"),
+    "accept duplicate ACK": ("SpeechSession.java",
+        'require(!chunk.acknowledged, "ack_order");', 'require(true, "ack_order");'),
+    "first-output credit pause omitted": ("SpeechSession.java",
+        "if (received - credited == SpeechWire.WINDOW) {\n                        chunk.pausedAt",
+        "if (false) {\n                        chunk.pausedAt"),
+    "open chunk ignores the credit window": ("SpeechSession.java",
+        "received - credited + length <= SpeechWire.WINDOW", "!chunk.stopped || received - credited + length <= SpeechWire.WINDOW"),
+    "send an unclamped host rate": ("SpeechSession.java",
+        "Math.min(SpeechWire.MAX_RATE, Math.max(SpeechWire.MIN_RATE, rate))", "rate"),
+    "send an unclamped host pitch": ("SpeechSession.java",
+        "Math.min(SpeechWire.MAX_PITCH, Math.max(SpeechWire.MIN_PITCH, pitch))", "pitch"),
+    "idle gaps inflate paused time": ("SpeechSession.java",
+        "if (gap > 2000 && open != null && open.deadline != Long.MAX_VALUE) {\n            counts.pause(gap);",
+        "if (gap > 2000) { counts.pause(gap); }\n        if (gap > 2000 && open != null && open.deadline != Long.MAX_VALUE) {"),
     "reader starts false": ("SpeechSession.java",
         "new SpeechWire.Reader(enabled ? 1 : 0)", "new SpeechWire.Reader(0)"),
     "reader changes ignored": ("SpeechSession.java", "reader(true);", "return;"),
@@ -185,11 +212,12 @@ def run(tools: dict[str, str], root: Path) -> None:
     language_entry = ["android.kernarium.speech.SpeechLanguagesTest"]
     checkpoint_entry = ["android.kernarium.speech.SpeechCheckpointTest"]
     wire_entry = ["android.kernarium.speech.SpeechWireTest", WIRE_FIXTURE]
+    java_wire = [java[0], "-Djava.locale.useOldISOCodes=true", *java[1:]]
     session_entry = ["android.kernarium.speech.SpeechSessionTest", WIRE_FIXTURE]
     subprocess.run([*java, classes, *entry], check=True, timeout=12)
     subprocess.run([*java, classes, *language_entry], check=True, timeout=8)
     subprocess.run([*java, classes, *checkpoint_entry], check=True, timeout=8)
-    subprocess.run([*java, classes, *wire_entry], check=True, timeout=8)
+    subprocess.run([*java_wire, classes, *wire_entry], check=True, timeout=8)
     subprocess.run([*java, classes, *session_entry], check=True, timeout=8)
     targets = {"SpeechCheckpoint.java": checkpoint_entry, "SpeechText.java": language_entry,
                "SpeechWire.java": wire_entry, "SpeechSession.java": session_entry}
@@ -203,8 +231,10 @@ def run(tools: dict[str, str], root: Path) -> None:
         mutant = mutant_dir / name
         mutant.write_text(source.replace(original, replacement))
         subprocess.run([*javac, "-d", mutant_dir, "-cp", classes, mutant], check=True, timeout=20)
-        target = language_entry if label == "language cut exposes markup" else targets.get(name, entry)
-        result = subprocess.run([*java, os.pathsep.join(map(str, (mutant_dir, classes))), *target],
+        voice_ranking = label in ("drop exact voice priority", "drop voice script priority", "drop voice country priority")
+        target = language_entry if voice_ranking or label == "language cut exposes markup" else targets.get(name, entry)
+        vm = java_wire if target is wire_entry else java
+        result = subprocess.run([*vm, os.pathsep.join(map(str, (mutant_dir, classes))), *target],
                                 text=True, capture_output=True, timeout=10)
         if result.returncode != 1 or "AssertionError" not in result.stderr:
             raise ValueError(f"mutant {label!r} was not rejected by an assertion: {result.stderr}")

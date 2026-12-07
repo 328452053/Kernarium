@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 type kernarium_speech, domain;
 typeattribute kernarium_speech coredomain;
-# Apps enter with per-user categories; the speech relay socket is at s0.
-typeattribute kernarium_speech mlstrustedsubject;
 app_domain(kernarium_speech)
 
 # ActivityManager serves process attach, receiver registration and settings-provider lookup.

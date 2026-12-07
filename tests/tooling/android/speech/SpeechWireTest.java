@@ -20,7 +20,17 @@ final class SpeechWireTest {
     private static final HexFormat HEX = HexFormat.of();
     private record Vector(byte[] bytes, boolean fromHost) {}
 
+    private static void legacyLanguageCodes() {
+        for (String[] pair : List.of(new String[] {"iw", "he"}, new String[] {"in", "id"},
+                new String[] {"ji", "yi"})) {
+            check(SpeechWire.canonicalLanguage(pair[0]).equals(pair[1]), "legacy language code survived");
+            check(SpeechWire.languageTag(java.util.Locale.forLanguageTag(pair[0] + "-US")).equals(pair[1] + "-US"),
+                    "legacy locale was not reduced to the modern wire tag");
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        legacyLanguageCodes();
         var frames = new HashMap<String, byte[]>();
         var kinds = new HashMap<String, Integer>();
         var streams = new HashMap<String, Vector>();
