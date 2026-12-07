@@ -62,12 +62,18 @@ struct AppEntry {
             overrides.screenArea = defaults.string(forKey: "screenArea").flatMap { ScreenArea(rawValue: $0) }
         }
         let persons = isPersonsLaunch(overrides: overrides, environment: environment)
+        // A setting the launch states, even one that is malformed and so ends in
+        // no override, makes it a harness's: it never reads the choice.
+        let statesSetting = LaunchOverrides.Setting.allCases.contains {
+            environment[LaunchOverrides.environmentName($0)] != nil
+        }
+        let reads = persons && !statesSetting
         let target = VirtualMachineTarget.resolve(
-            instance: overrides.instance, isPersonsLaunch: persons, store: store,
+            instance: overrides.instance, isPersonsLaunch: reads, store: store,
             choice: VirtualMachineChoice(defaults: defaults))
         return Resolution(
             overrides: overrides, isPersonsLaunch: persons, target: target,
-            machineStore: persons && overrides.instance == nil ? store : nil)
+            machineStore: reads && overrides.instance == nil ? store : nil)
     }
 
     /// This process's launch, read once and for all: the entry, the cache the

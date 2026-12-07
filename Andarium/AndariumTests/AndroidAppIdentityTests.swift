@@ -1,0 +1,211 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import AndariumCore
+import AndariumCoreTestSupport
+import Foundation
+import Testing
+@testable import Andarium
+
+/// Which virtual machine a Home Screen icon, a Shortcuts action and a Spotlight
+/// entry belongs to: the entity's identifier carries it, the icons of the
+/// ordinary virtual machine made before there were several stay valid, the
+/// lists hold the apps of the one in use only, an icon of another virtual
+/// machine opens nothing and says whose app it is, and a query the system runs
+/// before any model exists reads the launch the entry will.
+@Suite(.serialized)
+@MainActor
+final class AndroidAppIdentityHubTests {
+    init() async { await AndroidAppsHubLock.shared.acquire() }
+    deinit { Task { await AndroidAppsHubLock.shared.release() } }
+
+    private let comet = ScriptedAndroidApps.installedApps[0]
+    private let inkleaf = ScriptedAndroidApps.installedApps[1]
+
+    private func directory() -> URL {
+        FileManager.default.temporaryDirectory
+            .appendingPathComponent("andarium-identity-test-\(UUID().uuidString)", isDirectory: true)
+    }
+
+    /// A cache of its own, owned by `owner`, holding the played list.
+    private func configure(owner: VirtualMachineID?) throws {
+        let hub = AndroidAppsHub.shared
+        hub.configure(directory: directory(), owner: owner)
+        hub.hostOffers = true
+        try hub.store.apply(
+            AndroidAppList(apps: ScriptedAndroidApps.sampleApps, digest: "d1"), at: Date())
+    }
+
+    private func model() -> AppModel {
+        AppModel(
+            guest: nil, host: HostDevice(
+                name: "iPhone", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [4096]), freeStorageBytes: 1),
+            system: SystemInfo(version: "17", release: "r2", kernel: "Linux", architecture: "arm64", appVersion: "1"),
+            capabilities: .device, createRequirementBytes: 1)
+    }
+
+    // MARK: Entities
+
+    @available(iOS 27.0, *)
+    @Test func theOrdinaryVirtualMachinesEntitiesAreTheIdentifiersEveryEarlierVersionMade() async throws {
+        try configure(owner: nil)
+        let hub = AndroidAppsHub.shared
+        let entities = hub.entities()
+        #expect(entities.count == ScriptedAndroidApps.sampleApps.count)
+        #expect(entities.map(\.id) == ScriptedAndroidApps.sampleApps.map(\.id))
+        let entity = try #require(entities.first { $0.name == "Comet Hop" })
+        #expect(entity.id == "com.example.comethop/com.example.comethop.MainActivity")
+        // An icon made before there were several resolves to its app.
+        let found = try await AndroidAppQuery().entities(for: [entity.id])
+        #expect(found.map(\.name) == ["Comet Hop"])
+        #expect(hub.ownership(of: entity.id) == .ours(entity.id))
+    }
+
+    @available(iOS 27.0, *)
+    @Test func aNamedVirtualMachinesEntitiesCarryItsIdentifierAndFindTheirAppsInItsCache() async throws {
+        let work = VirtualMachineID()
+        try configure(owner: work)
+        let hub = AndroidAppsHub.shared
+        let entities = hub.entities()
+        #expect(entities.count == ScriptedAndroidApps.sampleApps.count)
+        let entity = try #require(entities.first { $0.name == "Comet Hop" })
+        #expect(entity.id == "\(work.rawValue):com.example.comethop/com.example.comethop.MainActivity")
+        #expect(entity.cacheID == comet.id)
+        let found = try await AndroidAppQuery().entities(for: [entity.id])
+        #expect(found.map(\.id) == [entity.id] && found.map(\.name) == ["Comet Hop"])
+        #expect(try await AndroidAppQuery().suggestedEntities().map(\.id) == entities.map(\.id))
+        #expect(hub.ownership(of: entity.id) == .ours(comet.id))
+        // The same app's bare identifier is the ordinary virtual machine's, not this one's.
+        #expect(hub.ownership(of: comet.id) == .another(name: VirtualMachineWords.defaultName))
+    }
+
+    @available(iOS 27.0, *)
+    @Test func theQueryNeverReadsAnotherVirtualMachinesCacheAndAnIdentityOfNoOneIsNoEntity() async throws {
+        let work = VirtualMachineID()
+        let games = VirtualMachineID()
+        try configure(owner: work)
+        let query = AndroidAppQuery()
+        let foreign = "\(games.rawValue):\(comet.id)"
+        let resolved = try await query.entities(for: [foreign, comet.id])
+        // They resolve so that the icon can answer, under the package's name, not the label this cache holds.
+        #expect(resolved.map(\.id) == [foreign, comet.id])
+        #expect(resolved.map(\.name) == ["com.example.comethop", "com.example.comethop"])
+        for malformed in ["", "nothing", "\(work.rawValue.uppercased()):\(comet.id)", "Work:\(comet.id)", "\(work.rawValue):"] {
+            #expect(try await query.entities(for: [malformed]).isEmpty, "\(malformed)")
+        }
+    }
+
+    @available(iOS 27.0, *)
+    @Test func theListsHoldTheAppsOfTheVirtualMachineInUseOnly() async throws {
+        let work = VirtualMachineID()
+        try configure(owner: work)
+        let hub = AndroidAppsHub.shared
+        #expect(hub.listedApps().count == ScriptedAndroidApps.sampleApps.count)
+        #expect(hub.entities().allSatisfy { $0.id.hasPrefix(work.rawValue + ":") })
+        // Another virtual machine's process offers its own: here, none of Work's.
+        let games = VirtualMachineID()
+        hub.configure(directory: directory(), owner: games)
+        #expect(hub.listedApps().isEmpty && hub.entities().isEmpty)
+        #expect(try await AndroidAppQuery().allEntities().isEmpty)
+    }
+
+    // MARK: Spotlight
+
+    @Test func theSpotlightFingerprintIsTheOrdinaryOnesAsBeforeAndDiffersForEachVirtualMachine() throws {
+        try configure(owner: nil)
+        let hub = AndroidAppsHub.shared
+        let apps = hub.listedApps()
+        let before = AndroidAppsIndexWriter.key(of: apps, store: hub.store)
+        #expect(AndroidAppsIndexWriter.key(of: apps, store: hub.store, owner: nil) == before)
+        let work = AndroidAppsIndexWriter.key(of: apps, store: hub.store, owner: VirtualMachineID())
+        let games = AndroidAppsIndexWriter.key(of: apps, store: hub.store, owner: VirtualMachineID())
+        #expect(Set([before, work, games]).count == 3)
+    }
+
+    @Test func aSwitchOfVirtualMachineWritesSpotlightAgain() async throws {
+        try configure(owner: nil)
+        let hub = AndroidAppsHub.shared
+        let index = RecordingAppsIndex()
+        hub.searchIndex = index
+        hub.preference = AndroidAppSearchPreference(
+            defaults: try #require(UserDefaults(suiteName: "andarium-identity-test-\(UUID().uuidString)")))
+        hub.preference.keep(true)
+        await hub.writer.reconcile()
+        #expect(index.offered.count == 1)
+        await hub.writer.reconcile()
+        #expect(index.offered.count == 1, "nothing changed")
+        // The same cache under another owner (what the next process would see) is another offer.
+        hub.configure(directory: hub.store.directory, owner: VirtualMachineID())
+        hub.searchIndex = index
+        await hub.writer.reconcile()
+        #expect(index.offered.count == 2)
+    }
+
+    // MARK: The intent
+
+    @available(iOS 27.0, *)
+    @Test func anIconOfAnotherVirtualMachineOpensNothingAndNamesTheOneItBelongsTo() async throws {
+        let work = VirtualMachineID()
+        let games = VirtualMachineID()
+        try configure(owner: work)
+        let hub = AndroidAppsHub.shared
+        hub.machineLookup = { $0 == games ? .named("Games") : .gone }
+        let model = model()
+        hub.attach(model)
+        defer { hub.machineLookup = AndroidAppsHub.lookUpMachine }
+
+        let other = AndroidAppEntity(id: "\(games.rawValue):\(comet.id)", name: "Comet Hop")
+        let error = await thrown { try await OpenAndroidAppIntent(target: other).perform() }
+        #expect(error?.reason == .inMachine("Games"))
+        // Nothing was asked of Android, started or handed to the model.
+        #expect(model.androidApps.opening == nil && model.androidApps.open.pending == nil)
+
+        // The ordinary virtual machine's icon, made before there were several, names the ordinary one.
+        let old = AndroidAppEntity(id: comet.id, name: "Comet Hop")
+        #expect(await thrown { try await OpenAndroidAppIntent(target: old).perform() }?.reason
+            == .inMachine(VirtualMachineWords.defaultName))
+
+        // The virtual machine was deleted.
+        let gone = AndroidAppEntity(id: "\(VirtualMachineID().rawValue):\(comet.id)", name: "Comet Hop")
+        #expect(await thrown { try await OpenAndroidAppIntent(target: gone).perform() }?.reason == .machineRemoved)
+
+        // An identifier that is none, or whose virtual machine cannot be looked up, keeps main's words.
+        hub.machineLookup = { _ in .unknown }
+        let unknown = AndroidAppEntity(id: "\(games.rawValue):\(comet.id)", name: "Comet Hop")
+        #expect(await thrown { try await OpenAndroidAppIntent(target: unknown).perform() }?.reason == .notAnApp)
+        let malformed = AndroidAppEntity(id: "nothing", name: "x")
+        #expect(await thrown { try await OpenAndroidAppIntent(target: malformed).perform() }?.reason == .notAnApp)
+        #expect(model.androidApps.opening == nil)
+    }
+
+    @available(iOS 27.0, *)
+    @Test func theErrorsCarryTheNameAsTheLanguageWritesIt() {
+        let named = AndroidAppRequestError(reason: .inMachine("Games"))
+        #expect(String(localized: named.localizedStringResource).contains("Games"))
+        #expect(String(localized: AndroidAppRequestError(reason: .machineRemoved).localizedStringResource)
+            != String(localized: AndroidAppRequestError().localizedStringResource))
+    }
+
+    @available(iOS 27.0, *)
+    private func thrown<Result>(_ body: () async throws -> Result) async -> AndroidAppRequestError? {
+        do {
+            _ = try await body()
+            return nil
+        } catch {
+            return error as? AndroidAppRequestError
+        }
+    }
+
+    // MARK: The cold query
+
+    @Test func aHubThatNothingConfiguredReadsTheLaunchTheEntryReads() async {
+        let cold = AndroidAppsHub()
+        // The process under test is a test launch: the ordinary virtual machine and its cache.
+        #expect(cold.owner == nil)
+        #expect(cold.store.directory == AndroidAppsHub.defaultDirectory())
+        let location = await Task.detached { AppEntry.hubLocation() }.value
+        #expect(location.owner == nil && location.directory == AndroidAppsHub.defaultDirectory())
+        // The same answer from the main thread.
+        let main = AppEntry.hubLocation()
+        #expect(main.owner == location.owner && main.directory == location.directory)
+    }
+}
