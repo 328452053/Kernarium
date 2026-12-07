@@ -1585,6 +1585,34 @@
         }
       }
     },
+    "A name can have up to 24 characters." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El nombre puede tener hasta 24 caracteres."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "名前は24文字までです。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "名称最多24个字符。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "名稱最多24個字元。"
+          }
+        }
+      }
+    },
     "A name can use only letters A–Z, digits and spaces." : {
       "localizations" : {
         "es" : {
@@ -1805,6 +1833,34 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "快照回復未完成，且其快照已遺失或損毀。"
+          }
+        }
+      }
+    },
+    "A virtual machine with that name already exists." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ya existe una máquina virtual con ese nombre."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "同じ名前の仮想マシンがすでにあります。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已有同名的虚拟机。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已有同名的虛擬機器。"
           }
         }
       }
@@ -2180,6 +2236,34 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Se eliminarán todos sus datos y su instantánea. Esto no se puede deshacer."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "すべてのデータとスナップショットが削除されます。この操作は取り消せません。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其所有数据和快照都将被删除。此操作无法撤销。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其所有資料和快照都會被刪除。此動作無法還原。"
+          }
+        }
+      }
+    },
+    "All its data and its snapshots are deleted. This can’t be undone." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se eliminarán todos sus datos y sus instantáneas. Esto no se puede deshacer."
           }
         },
         "ja" : {
@@ -5429,6 +5513,34 @@
         }
       }
     },
+    "Choose virtual machine" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Elegir máquina virtual"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仮想マシンを選択"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选择虚拟机"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "選擇虛擬機器"
+          }
+        }
+      }
+    },
     "Choose what to do with the update below. The app opens once Android starts." : {
       "localizations" : {
         "es" : {
@@ -5481,6 +5593,35 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "選擇醒目標示的項目"
+          }
+        }
+      }
+    },
+    "Chosen for next start" : {
+      "comment" : "Under a virtual machine in the Delete menu that cannot be deleted because the next start runs it.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Elegida para el próximo inicio"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "次回の起動用に選択済み"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已选为下次启动项"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已選為下次啟動項目"
           }
         }
       }
@@ -5594,6 +5735,62 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "關閉"
+          }
+        }
+      }
+    },
+    "Close and reopen Andarium" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cierra y vuelve a abrir Andarium"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andariumを閉じて開き直す"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请关闭并重新打开Andarium"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請關閉並重新打開Andarium"
+          }
+        }
+      }
+    },
+    "Close and reopen Andarium to start “%@”." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cierra y vuelve a abrir Andarium para iniciar «%@»."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@”を起動するには、Andariumを閉じてから開き直してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请关闭并重新打开Andarium，以启动“%@”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請關閉並重新打開Andarium，以啟動「%@」。"
           }
         }
       }
@@ -6442,6 +6639,35 @@
         }
       }
     },
+    "Default" : {
+      "comment" : "The name of the virtual machine Andarium always had, which is there before any other is made.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Predeterminada"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デフォルト"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "默认"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "預設"
+          }
+        }
+      }
+    },
     "Delete" : {
       "localizations" : {
         "es" : {
@@ -7084,6 +7310,34 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "向下"
+          }
+        }
+      }
+    },
+    "Each virtual machine has its own apps, accounts and files." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cada máquina virtual tiene sus propias aplicaciones, cuentas y archivos."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仮想マシンごとに、アプリ、アカウント、ファイルは別々です。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "每个虚拟机都有各自的应用、账户和文件。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "每個虛擬機器都有各自的應用程式、帳號和檔案。"
           }
         }
       }
@@ -8673,6 +8927,35 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "在「捷徑」App中"
+          }
+        }
+      }
+    },
+    "In use" : {
+      "comment" : "Under the name of the virtual machine this session runs; also under the one in the Delete menu that cannot be deleted for it.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En uso"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用中"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用中"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用中"
           }
         }
       }
@@ -10689,6 +10972,92 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "新增虛擬機器"
+          }
+        }
+      }
+    },
+    "New virtual machine…" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nueva máquina virtual…"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新しい仮想マシン…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新建虚拟机…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新增虛擬機器…"
+          }
+        }
+      }
+    },
+    "Next start" : {
+      "comment" : "The heading of the virtual machines to choose from: the one the next start runs.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Próximo inicio"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "次回の起動"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下次启动"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下次啟動"
+          }
+        }
+      }
+    },
+    "Next start: %@" : {
+      "comment" : "A line under the name of the virtual machine in use, once the person has chosen another for the next start: the argument is the name of that one.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Próximo inicio: %@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "次回の起動: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下次启动：%@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下次啟動：%@"
           }
         }
       }
@@ -16560,6 +16929,34 @@
         }
       }
     },
+    "Switch" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cambiar"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切り替え"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切换"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切換"
+          }
+        }
+      }
+    },
     "System" : {
       "comment" : "Title of the sheet where vCPUs and memory are changed.",
       "localizations" : {
@@ -17460,6 +17857,34 @@
         }
       }
     },
+    "The list of virtual machines could not be read." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo leer la lista de máquinas virtuales."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仮想マシンの一覧を読み込めませんでした。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法读取虚拟机列表。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法讀取虛擬機器清單。"
+          }
+        }
+      }
+    },
     "The location is restricted on this device. Turning this on explains why." : {
       "localizations" : {
         "es" : {
@@ -17880,6 +18305,34 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "無法建立虛擬機器"
+          }
+        }
+      }
+    },
+    "The virtual machine could not be deleted" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo eliminar la máquina virtual"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仮想マシンを削除できませんでした"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法删除虚拟机"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法刪除虛擬機器"
           }
         }
       }
@@ -18782,6 +19235,34 @@
         }
       }
     },
+    "This app is in the virtual machine “%@”." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esta aplicación está en la máquina virtual «%@»."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このアプリは仮想マシン“%@”にあります。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此应用位于虚拟机“%@”中。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此應用程式位於虛擬機器「%@」中。"
+          }
+        }
+      }
+    },
     "This app isn’t made for ARM processors. Choose an ARM version of it." : {
       "localizations" : {
         "es" : {
@@ -18946,6 +19427,34 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此應用程式是為非常舊的Android所開發。基於隱私權與安全性考量，Android會阻擋這類應用程式，此應用程式也可能無法正常運作。"
+          }
+        }
+      }
+    },
+    "This app’s virtual machine no longer exists." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La máquina virtual de esta aplicación ya no existe."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このアプリの仮想マシンはもう存在しません。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此应用所在的虚拟机已不存在。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此應用程式所在的虛擬機器已不存在。"
           }
         }
       }
@@ -20820,6 +21329,34 @@
         }
       }
     },
+    "Virtual machines" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Máquinas virtuales"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仮想マシン一覧"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全部虚拟机"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全部虛擬機器"
+          }
+        }
+      }
+    },
     "VoiceOver can’t read Android’s screen." : {
       "localizations" : {
         "es" : {
@@ -21446,6 +21983,41 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android中沒有「%@」"
+          }
+        }
+      }
+    },
+    "“%@” starts the next time Andarium opens. Until then, Andarium keeps using “%@”." : {
+      "comment" : "Both arguments are names of virtual machines, as the person gave them: first the one chosen for the next start, then the one in use now.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%1$@” starts the next time Andarium opens. Until then, Andarium keeps using “%2$@”."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "«%1$@» se iniciará la próxima vez que abras Andarium. Hasta entonces, Andarium sigue usando «%2$@»."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "次にAndariumを開くと“%1$@”が起動します。それまでは“%2$@”を使い続けます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下次打开Andarium时，将启动“%1$@”。在此之前，Andarium会继续使用“%2$@”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下次打開Andarium時，會啟動「%1$@」。在此之前，Andarium會繼續使用「%2$@」。"
           }
         }
       }

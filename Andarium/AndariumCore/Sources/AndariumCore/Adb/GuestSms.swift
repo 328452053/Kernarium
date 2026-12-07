@@ -172,28 +172,37 @@ public enum GuestSms {
 
     /// The sender the person last sent a message from, kept across launches
     /// and forgotten when the virtual machine is erased: it is a choice of
-    /// that virtual machine's.
+    /// that virtual machine's. The ordinary virtual machine keeps the value
+    /// earlier versions stored; another one has a value of its own, under its
+    /// identifier, which only its own erase or delete forgets.
     public struct SenderMemory {
         /// The stored value's key in the defaults database.
         public static let key = "andarium.textMessageSender"
 
         private let defaults: UserDefaults
+        private let storedKey: String
 
-        public init(defaults: UserDefaults = .standard) {
+        /// The key of the virtual machine `owner` names; nil is the ordinary one.
+        public static func key(owner: VirtualMachineID?) -> String {
+            owner.map { "\(key).\($0.rawValue)" } ?? key
+        }
+
+        public init(defaults: UserDefaults = .standard, owner: VirtualMachineID? = nil) {
             self.defaults = defaults
+            storedKey = Self.key(owner: owner)
         }
 
         /// The last sender kept; nil until one is, and after `forget`.
         public var sender: String? {
-            defaults.string(forKey: Self.key).flatMap { $0.isEmpty ? nil : $0 }
+            defaults.string(forKey: storedKey).flatMap { $0.isEmpty ? nil : $0 }
         }
 
         public func keep(_ sender: String) {
-            defaults.set(sender, forKey: Self.key)
+            defaults.set(sender, forKey: storedKey)
         }
 
         public func forget() {
-            defaults.removeObject(forKey: Self.key)
+            defaults.removeObject(forKey: storedKey)
         }
     }
 

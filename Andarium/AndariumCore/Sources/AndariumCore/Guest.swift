@@ -13,7 +13,7 @@ public enum BootKind: Hashable, Sendable {
     case normal, firstStart, upgrade, recovery, restart
 }
 
-/// The one guest Andarium keeps: Android's data with the processors, memory
+/// The guest of a virtual machine: Android's data with the processors, memory
 /// and capacity it runs with.
 public struct Guest: Equatable, Codable, Sendable {
     public var cores: Int
