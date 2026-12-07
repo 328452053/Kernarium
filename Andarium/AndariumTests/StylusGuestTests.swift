@@ -793,7 +793,7 @@ struct StylusGuestTests {
                 readers.take()
                 try await hold(variant, rig)
                 try await rig.whileHeld(variant, run: rig.run, at: 13000) {
-                    try await readers.collect()
+                    _ = try await readers.collect()
                 }
                 let before = Trace(readers.take().stylus)
                 #expect(variant == .hover ? before.sawProximity : before.sawContact, "\(name): \(before.text)")
