@@ -294,10 +294,6 @@ AndroidOptions parse_options(int argc, char *const argv[])
 		options.release = environment_value("UML_ANDROID17_RELEASE");
 	if (options.data_disk.empty())
 		options.data_disk = environment_value("UML_ANDROID17_DATA_DISK");
-	if (!environment_value("UML_ANDROID17_DISK").empty())
-		throw std::invalid_argument(
-			"UML_ANDROID17_DISK is now UML_ANDROID17_DATA_DISK, the "
-			"instance's writable disk");
 	if (!options.boot_mode_set) {
 		const auto environment_mode = environment_value("UML_ANDROID17_BOOT_MODE");
 		if (!environment_mode.empty())
