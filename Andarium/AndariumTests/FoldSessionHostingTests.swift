@@ -346,6 +346,15 @@ struct FoldSessionHostingTests {
 
         var guestFrame: CGRect { guest.convert(guest.bounds, to: holder) }
 
+        /// Whether the guest's display and every view that holds it in the rig are shown in full. The display
+        /// fades in as the run's screen replaces Home. iOS 26 fades the alpha of the view that hosts it, and
+        /// UIKit's hit test passes over a view whose alpha is next to nothing, so a hit test is asked only
+        /// once the display is in.
+        var guestIsShownInFull: Bool {
+            sequence(first: guest as UIView, next: \.superview).prefix { $0 !== holder }
+                .allSatisfy { !$0.isHidden && $0.alpha > 0.99 }
+        }
+
         /// The guest's rectangle in the pose's window, from the design's table, for the model's
         /// "Screen area".
         var guestRect: CGRect { pose.guest(whole: model.areaInForce != .safeArea, release: release) }
@@ -520,6 +529,7 @@ struct FoldSessionHostingTests {
         #expect(
             await eventually { near(rig.guestFrame, want) }, "\(pose), \(setup): the guest is at \(rig.guestFrame)")
         #expect(rig.model.sessionPlan?.guest == want, "\(pose), \(setup)")
+        #expect(await eventually { rig.guestIsShownInFull }, "\(pose), \(setup): the guest's display is not shown")
         let frame = rig.guestFrame
         // Inside the guest's corners a touch reaches it; beside it, it does not.
         for point in [
