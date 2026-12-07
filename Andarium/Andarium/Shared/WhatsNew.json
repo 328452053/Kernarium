@@ -6,7 +6,7 @@
       {
         "id": "screen-area",
         "title": "Screen area",
-        "text": "Android now fills the whole screen by default. Choose how much under Screen area on Home.",
+        "text": "Android now fills the whole screen by default. Choose how much under Display on Home.",
         "symbol": "rectangle.inset.filled",
         "requirement": {
           "feature": "screenArea"
