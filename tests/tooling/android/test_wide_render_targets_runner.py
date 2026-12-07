@@ -334,11 +334,28 @@ raise SystemExit(int(sys.argv[1]))
 """
 
 
+# A tool that shows a SHOWING line after the given seconds, takes the answer and then never finishes.
+LATE_TOOL = """
+import sys, time
+time.sleep(float(sys.argv[1]))
+print("SHOWING egl-rgba16f-compose 120x320 patches 200 100", flush=True)
+sys.stdin.readline()
+time.sleep(60)
+"""
+
+
+def unused_port() -> int:
+    """A loopback port with nothing listening: the display is unavailable."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
 class ExchangeTests(unittest.TestCase):
     def run_fake(self, status: int = 0, source: str = FAKE_TOOL, seconds: float = 30):
         seen: list[str] = []
 
-        def screen(showing) -> str:
+        def screen(showing, deadline: float) -> str:
             seen.append(showing.row)
             return ""
 
@@ -352,6 +369,38 @@ class ExchangeTests(unittest.TestCase):
         self.assertEqual(screens, {"egl-rgba16f-compose": ""})
         self.assertEqual(report.rows, [("PASS", "egl-rgba16f-compose", "answered '\\n'")])
         self.assertEqual(report.exit_status, 0)
+
+    def test_the_screen_is_given_the_tools_deadline(self) -> None:
+        budgets: list[float] = []
+
+        def screen(showing, deadline: float) -> str:
+            budgets.append(deadline - time.monotonic())
+            return ""
+
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            runner.run_tool([sys.executable, "-B", "-c", FAKE_TOOL, "0"], screen, 30)
+        (budget,) = budgets
+        self.assertTrue(0 < budget <= 30, budget)
+
+    def test_a_late_showing_is_read_only_until_the_tools_deadline(self) -> None:
+        # The screen's own bound is long and the display is gone: only the tool's deadline can end the read.
+        port = unused_port()
+
+        def screen(showing, deadline: float) -> str:
+            return runner.read_screen(showing, port, seconds=20, tool_deadline=deadline)
+
+        started = time.monotonic()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaisesRegex(runner.Failure, "did not finish within 3 s"):
+                runner.run_tool([sys.executable, "-B", "-c", LATE_TOOL, "2.5"], screen, 3)
+        self.assertLess(time.monotonic() - started, 3 + 1.5)
+
+    def test_a_retry_does_not_sleep_past_the_deadline(self) -> None:
+        showing = runner.Showing("egl-rgba16f-compose", 120, 320, 200, 100)
+        started = time.monotonic()
+        problem = runner.read_screen(showing, unused_port(), seconds=1)
+        self.assertLess(time.monotonic() - started, 1.5)
+        self.assertIn("no frame from the VNC display", problem)
 
     def test_a_failing_adb(self) -> None:
         with self.assertRaisesRegex(runner.Failure, "adb shell exited 3"):

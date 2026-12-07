@@ -342,22 +342,37 @@ def grab_screen(port: int, seconds: float = 30) -> tuple[int, int, bytes]:
     return width, height, bytes(frame)
 
 
-def read_screen(showing: Showing, port: int, seconds: float = GRAB_SECONDS) -> str:
-    """The screen's judgment once it shows the patches, or its last one after the deadline."""
+def read_screen(showing: Showing, port: int, seconds: float = GRAB_SECONDS,
+                tool_deadline: float | None = None) -> str:
+    """The screen's judgment once it shows the patches, or its last one at the deadline.
+
+    The deadline is `seconds` from now or the tool's own (a time.monotonic() value), whichever is earlier; no grab
+    starts, and no sleep lasts, past it.
+    """
     deadline = time.monotonic() + seconds
+    if tool_deadline is not None:
+        deadline = min(deadline, tool_deadline)
+    problem = "no time was left to read the screen"
     while True:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return problem
         try:
-            problem = judge_screen(showing, *grab_screen(port, min(30.0, max(1.0, deadline - time.monotonic()))))
+            problem = judge_screen(showing, *grab_screen(port, min(30.0, left)))
         except (OSError, rfb.RfbError) as error:
             problem = f"no frame from the VNC display: {error}"
-        if not problem or time.monotonic() >= deadline:
+        left = deadline - time.monotonic()
+        if not problem or left <= 0:
             return problem
-        time.sleep(2)
+        time.sleep(min(2.0, left))
 
 
-def run_tool(command: list[str], screen: collections.abc.Callable[[Showing], str],
+def run_tool(command: list[str], screen: collections.abc.Callable[[Showing, float], str],
              seconds: float = TOOL_SECONDS) -> tuple[Report, dict[str, str]]:
-    """Runs the tool, reading the screen at each SHOWING line and then answering it."""
+    """Runs the tool, reading the screen at each SHOWING line and then answering it.
+
+    `screen` gets the line's row and the tool's deadline (a time.monotonic() value) and must not outlast it.
+    """
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                text=True, errors="replace")
     lines: queue.Queue[str | None] = queue.Queue()
@@ -387,7 +402,7 @@ def run_tool(command: list[str], screen: collections.abc.Callable[[Showing], str
             print(line, end="", flush=True)
             showing = showing_of(line.rstrip("\n"))
             if showing:
-                screens[showing.row] = screen(showing)
+                screens[showing.row] = screen(showing, deadline)
                 try:
                     process.stdin.write("\n")
                     process.stdin.flush()
@@ -421,7 +436,8 @@ def check(device: guest_proc.Device, vnc_port: int, withheld: bool = False) -> N
     device.shell("svc power stayon true")
     command = [device.adb, "-s", device.serial, "shell",
                f"{TOOL} --hold-seconds {HOLD_SECONDS}; echo {EXIT_MARKER}$?"]
-    report, screens = run_tool(command, lambda showing: read_screen(showing, vnc_port))
+    report, screens = run_tool(
+        command, lambda showing, deadline: read_screen(showing, vnc_port, tool_deadline=deadline))
     print("-- report --\n" + summary(report, screens))
     problems = evaluate_withheld(report) if withheld else evaluate(report, screens)
     if problems:
