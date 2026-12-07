@@ -19,7 +19,7 @@ struct VirtualMachinesSection: View {
                     if !switcher.isReadable {
                         SectionNote(VirtualMachineWords.unreadable)
                     } else if switcher.isChangePending {
-                        SectionNote(VirtualMachineWords.reopen(to: switcher.nextName))
+                        SectionNote(VirtualMachineWords.reopen(to: switcher.nextName).keepingTogether)
                     }
                     SectionNote(String(localized: "Each virtual machine has its own apps, accounts and files."))
                 }
@@ -131,7 +131,7 @@ struct VirtualMachineAlerts: ViewModifier {
             ) { _ in
                 Button("OK", role: .cancel) {}
             } message: { choice in
-                Text(VirtualMachineWords.alertMessage(next: choice.next, inUse: choice.inUse))
+                Text(VirtualMachineWords.alertMessage(next: choice.next, inUse: choice.inUse).keepingTogether)
             }
             .alert(
                 switcher?.pendingDelete.map { String(localized: "Delete “\($0.name)”?") } ?? "",
@@ -142,7 +142,7 @@ struct VirtualMachineAlerts: ViewModifier {
                 Button("Delete", role: .destructive) { switcher?.confirmDelete() }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("All its data and its snapshots are deleted. This can’t be undone.")
+                Text(String(localized: "All its data and its snapshots are deleted. This can’t be undone.").keepingTogether)
             }
             .alert(
                 switcher?.failure?.title ?? "",
