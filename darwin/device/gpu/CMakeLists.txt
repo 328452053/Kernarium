@@ -98,6 +98,37 @@ target_link_libraries(uml_gpu_renderer PRIVATE
     "-framework QuartzCore")
 add_dependencies(uml_gpu_renderer uml_dependency_prefix_verify)
 
+# Test support: the renderer of a host that cannot render to the 10-bit and
+# half-float formats, for the boot that checks a guest then offers neither.
+# virgl_renderer.cpp is compiled again with its capability query renamed to the
+# hook beside it; linked as objects, it takes the place of the archive's copy.
+# The product launchers link uml_gpu_renderer alone.
+if(UML_TARGET_MACOS AND (UML_BUILD_UNIT_TESTS OR UML_BUILD_INTEGRATION_TESTS OR
+                         UML_ANDROID_WIDE_RENDER_TARGETS_RELEASE))
+    add_library(uml_gpu_withheld_render_caps_test OBJECT
+        withheld_render_caps_test.cpp)
+    uml_configure_gpu_component(uml_gpu_withheld_render_caps_test)
+    target_link_libraries(uml_gpu_withheld_render_caps_test PUBLIC
+        UML::ThirdPartyVirglrenderer)
+    add_dependencies(uml_gpu_withheld_render_caps_test
+        uml_dependency_prefix_verify)
+
+    add_library(uml_gpu_renderer_withheld_caps_test OBJECT virgl_renderer.cpp)
+    uml_configure_gpu_component(uml_gpu_renderer_withheld_caps_test)
+    target_compile_definitions(uml_gpu_renderer_withheld_caps_test PRIVATE
+        VIRGL_RENDERER_UNSTABLE_APIS
+        virgl_renderer_fill_caps=uml_testing_virgl_renderer_fill_caps)
+    target_link_libraries(uml_gpu_renderer_withheld_caps_test PUBLIC
+        UML::GpuContextIdleTracker)
+    target_link_libraries(uml_gpu_renderer_withheld_caps_test PRIVATE
+        UML::GpuDeviceMemoryPool
+        UML::GpuFreedMemoryWatch
+        UML::ThirdPartyVirglrenderer
+        UML::HostGpuMemory)
+    add_dependencies(uml_gpu_renderer_withheld_caps_test
+        uml_dependency_prefix_verify)
+endif()
+
 set(_uml_gpu_display_sources
     display_geometry.cpp
     display_resize_notifier.cpp

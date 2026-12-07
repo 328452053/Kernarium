@@ -141,6 +141,34 @@ class OutputTests(unittest.TestCase):
                       problems(replacing(text, "SHOWING vulkan-rgba16f-compose", "")))
 
 
+class WithheldTests(unittest.TestCase):
+    """The run on a host that cannot render to the two formats: the guest offers neither, for that reason."""
+
+    def evaluate(self, text: str) -> list[str]:
+        return runner.evaluate_withheld(runner.parse(text))
+
+    def test_a_guest_that_offers_neither(self) -> None:
+        self.assertEqual(self.evaluate(fixture("without-formats.txt")), [])
+
+    def test_a_guest_that_still_offers_them(self) -> None:
+        found = self.evaluate(fixture("with-formats.txt"))
+        self.assertIn("egl-rgba16f-clear passed on a host that cannot render to its format", found)
+        self.assertIn("vulkan-rgba16f-compose showed a window", found)
+
+    def test_a_row_that_failed_for_another_reason(self) -> None:
+        text = replacing(fixture("without-formats.txt"), "FAIL vulkan-rgba16f-sample:",
+                         "FAIL vulkan-rgba16f-sample: Vulkan does not start: no device\n")
+        self.assertEqual(self.evaluate(text),
+                         ["vulkan-rgba16f-sample failed for another reason: Vulkan does not start: no device"])
+
+    def test_a_missing_row_and_an_unfinished_run(self) -> None:
+        text = fixture("without-formats.txt")
+        self.assertIn("the row egl-rgba16f-draw has no line",
+                      self.evaluate(replacing(text, "FAIL egl-rgba16f-draw:", "")))
+        self.assertEqual(self.evaluate(replacing(text, "FAIL: 16 rows", "")),
+                         ["the tool printed no last line (it did not finish)"])
+
+
 class ScreenTests(unittest.TestCase):
     WIDTH, HEIGHT = 120, 320
 

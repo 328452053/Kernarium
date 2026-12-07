@@ -28,6 +28,12 @@ The runner fails when:
 - the output does not end with exactly one exit marker after the last line (the
   shell wrapper appends it), or adb itself exits non-zero.
 
+With --expect-withheld the host cannot render to the two formats (the test
+launcher uml-darwin-android17-gpucaps-test), so the guest must offer neither:
+every row then has to fail for exactly that reason, no EGL config and no
+EGL_EXT_pixel_format_float, no hardware buffer to render into and no swapchain
+format, and no window is shown.
+
 The guest is the release on a fresh data disk, started with the macOS launcher
 (tools/boot_android.py), or any running guest named by --serial together with
 the VNC port of its launcher. Every wait has a deadline and the launcher is
@@ -148,8 +154,8 @@ def parse(output: str) -> Report:
     return report
 
 
-def evaluate(report: Report, screens: collections.abc.Mapping[str, str]) -> list[str]:
-    """What is wrong with a report and the screens of its compose rows (a row's empty string is a good one)."""
+def layout_problems(report: Report) -> list[str]:
+    """Rows missing, repeated or unknown, and counts or a status that disagree with them."""
     if report.final is None:
         return ["the tool printed no last line (it did not finish)"]
     problems: list[str] = []
@@ -158,13 +164,9 @@ def evaluate(report: Report, screens: collections.abc.Mapping[str, str]) -> list
         problems.append("the exit status of the tool was not read")
     elif (report.exit_status == 0) != (verdict == "PASS"):
         problems.append(f"the tool exited {report.exit_status} but its last line says {verdict}")
-    if verdict != "PASS":
-        problems.append(f"the last line says {verdict}")
     counts: dict[str, int] = {}
-    for outcome, name, seen in report.rows:
+    for _, name, _ in report.rows:
         counts[name] = counts.get(name, 0) + 1
-        if outcome != "PASS":
-            problems.append(f"{name} FAIL: {seen}")
     problems += [f"{name} was printed {count} times" for name, count in counts.items() if count > 1]
     problems += [f"the row {name} has no line" for name in required_rows() if name not in counts]
     unknown = sorted(set(counts) - set(required_rows()))
@@ -174,6 +176,17 @@ def evaluate(report: Report, screens: collections.abc.Mapping[str, str]) -> list
     if len(report.rows) != total or failures != failed:
         problems.append(f"the last line counts {total} rows and {failed} failed, the lines hold "
                         f"{len(report.rows)} and {failures}")
+    return problems
+
+
+def evaluate(report: Report, screens: collections.abc.Mapping[str, str]) -> list[str]:
+    """What is wrong with a report and the screens of its compose rows (a row's empty string is a good one)."""
+    problems = layout_problems(report)
+    if report.final is None:
+        return problems
+    if report.final[0] != "PASS":
+        problems.append(f"the last line says {report.final[0]}")
+    problems += [f"{name} FAIL: {seen}" for outcome, name, seen in report.rows if outcome != "PASS"]
     shown = {showing.row for showing in report.showing}
     for outcome, name, _ in report.rows:
         if not name.endswith("-compose") or outcome != "PASS":
@@ -184,6 +197,29 @@ def evaluate(report: Report, screens: collections.abc.Mapping[str, str]) -> list
             problems.append(f"{name}: the screen was not read")
         elif screens[name]:
             problems.append(f"{name}: {screens[name]}")
+    return problems
+
+
+def withheld_reason(name: str) -> str:
+    """What a row says when the guest does not offer its format at all."""
+    if name.startswith("egl-"):
+        return "among 0 (EGL_EXT_pixel_format_float not advertised)"
+    if name.endswith("-compose"):
+        return "the surface does not offer format "
+    return "AHardwareBuffer_allocate returned "
+
+
+def evaluate_withheld(report: Report) -> list[str]:
+    """What is wrong with the report of a guest whose host cannot render to the two formats."""
+    problems = layout_problems(report)
+    if report.final is None:
+        return problems
+    for outcome, name, seen in report.rows:
+        if outcome != "FAIL":
+            problems.append(f"{name} passed on a host that cannot render to its format")
+        elif withheld_reason(name) not in seen:
+            problems.append(f"{name} failed for another reason: {seen}")
+    problems += [f"{showing.row} showed a window" for showing in report.showing]
     return problems
 
 
@@ -319,7 +355,7 @@ def run_tool(command: list[str], screen: collections.abc.Callable[[Showing], str
     return parse("".join(output)), screens
 
 
-def check(device: guest_proc.Device, vnc_port: int) -> None:
+def check(device: guest_proc.Device, vnc_port: int, withheld: bool = False) -> None:
     print(f"guest: {device.shell('getprop ro.build.fingerprint')}")
     # A screen that is off shows no layer.
     device.shell("input keyevent KEYCODE_WAKEUP")
@@ -328,7 +364,7 @@ def check(device: guest_proc.Device, vnc_port: int) -> None:
                f"{TOOL} --hold-seconds {HOLD_SECONDS}; echo {EXIT_MARKER}$?"]
     report, screens = run_tool(command, lambda showing: read_screen(showing, vnc_port))
     print("-- report --\n" + summary(report, screens))
-    problems = evaluate(report, screens)
+    problems = evaluate_withheld(report) if withheld else evaluate(report, screens)
     if problems:
         raise Failure("; ".join(problems))
 
@@ -344,6 +380,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help="loopback port the launcher forwards adbd to (default: the guest slot's first port)")
     parser.add_argument("--vnc-port", type=int, default=slot_ports.slot_port(VNC_OFFSET, DEFAULT_VNC_PORT),
                         help="loopback port of the launcher's VNC display (default: the guest slot's second port)")
+    parser.add_argument("--expect-withheld", action="store_true",
+                        help="the host cannot render to the two formats: require that the guest offers neither")
     parser.add_argument("--cpus", type=int, default=4)
     parser.add_argument("--boot-timeout", type=int, default=900)
     return parser
@@ -374,7 +412,7 @@ def main() -> int:
                                              env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
             device = guest_proc.Device(adb, serial)
             guest_proc.wait_booted(device, options.boot_timeout, guest)
-            check(device, options.vnc_port)
+            check(device, options.vnc_port, options.expect_withheld)
             print("PASS")
             return 0
         except (Failure, subprocess.TimeoutExpired, OSError) as problem:

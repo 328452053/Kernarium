@@ -312,6 +312,19 @@ if(UML_ANDROID_WIDE_RENDER_TARGETS_RELEASE AND TARGET uml-darwin-android17)
         TIMEOUT 3600
         PROCESSORS 4
         RESOURCE_GROUPS cpus:4)
+    # The same release on a host that cannot render to the two formats (the
+    # test launcher): the guest must offer neither.
+    uml_add_integration_test(
+        NAME android-wide-render-targets-withheld
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/run_android_wide_render_targets.py
+            --release ${UML_ANDROID_WIDE_RENDER_TARGETS_RELEASE}
+            --emulator $<TARGET_FILE:uml-darwin-android17-gpucaps-test>
+            --expect-withheld
+        LABELS guest;boot;android
+        TIMEOUT 3600
+        PROCESSORS 4
+        RESOURCE_GROUPS cpus:4)
 endif()
 
 # The host's hardware keyboard and mouse (the image's device configuration,
