@@ -2243,14 +2243,9 @@ Binder::Verdict Binder::verify_page(
 		UML_AOT_COUNT_LIBRARY(library_mutable_pages, instance.library);
 		return Verdict::mutable_page;
 	}
-	[[maybe_unused]] bool admission_unused = true;
+	bool admission_unused = true;
 	const auto outcome = verify_through_table(g_verdicts,
 		[&](std::uint64_t at, PageStamp &stamp) noexcept {
-#if !UML_AOT_SHARED_VERDICTS
-			(void)at;
-			(void)stamp;
-			return false;
-#else
 			/* The first stamp asked for is the one that admitted the page,
 			 * read after the sequence above and before any fetch, which is
 			 * where the stamp before the fetch is read; the second, after a
@@ -2267,7 +2262,6 @@ Binder::Verdict Binder::verify_page(
 				return false;
 			stamp = {seen.stamp.identity, seen.epoch, seen.shareable};
 			return true;
-#endif
 		},
 		[&]() noexcept {
 			alignas(8) std::array<std::byte, page_size> page;
