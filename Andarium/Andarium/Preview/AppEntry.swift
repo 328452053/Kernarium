@@ -302,7 +302,8 @@ struct AppEntry {
             createRequirementBytes: PreviewData.createRequirementBytes
         )
         applyDisplay(to: model)
-        model.machines = MachinesPreview.switcher(machines: machines, inUse: machineInUse, next: machineNext)
+        MachinesPreview.apply(
+            machines: machines, inUse: machineInUse, next: machineNext, screen: screen, to: model)
         model.backgroundModes = backgroundModes
         model.previewSetUpRefusal = setUpRefusal
         if let displayEdges { model.system.displayEdges = displayEdges }
@@ -1125,6 +1126,7 @@ struct AppEntry {
             try? await Task.sleep(for: .milliseconds(450))
             model.legacyInstallQuestion = LegacyInstallQuestion(target: LegacyTarget(appLevel: 7, requiredLevel: 24))
         default:
+            MachinesPreview.applyDeferred(screen: screen, to: model)
             await SnapshotPreview.applyDeferred(screen: screen, to: model)
         }
     }
