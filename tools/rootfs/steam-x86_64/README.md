@@ -225,7 +225,8 @@ package contents are trusted as the pinned snapshot's packages installed them.
   ext4 online only on its own exclusive mount, after a successful check and
   layout validation. It leaves a filesystem that already fits its partition
   alone. It logs a failed growth attempt and continues on its mounted disk.
-  Later boots never replace an existing home's files.
+  Recognized filesystems whose geometry exceeds the partition are refused
+  before preen can write. Later boots never replace an existing home's files.
 - **Session.** `steam-gaming.service` starts a Gamescope session as the
   image-owned `uml` user. The session is ready when the X window
   `Steam Big Picture Mode` becomes viewable.
@@ -239,10 +240,14 @@ package contents are trusted as the pinned snapshot's packages installed them.
   client to exit (`steam -shutdown`, at most 40 seconds) before systemd powers
   the machine off.
 
-The host reads these lines from the guest console. Steam's two stage lines are
-each emitted once per gaming session, including sessions that retry bootstrap.
+The host scans raw guest console bytes for a record separator (hex 1E),
+the exact ASCII payload below, and a unit separator (hex 1F). A fresh record
+separator starts a new frame even in the middle of console output. Match only
+the six payloads with both delimiters and preserve incomplete frames across
+reads. These records convey progress. Steam emits each of its stages once per
+gaming session, including sessions that retry bootstrap.
 
-| Stage | Console line | When printed |
+| Stage | Frame payload (between 1E and 1F) | When emitted |
 | --- | --- | --- |
 | Disk growth | `DECKARIUM disk-growth grown` | The checked ext4 filesystem's block count increased. |
 | Disk growth | `DECKARIUM disk-growth unchanged` | Ext4 already occupies all whole blocks in the partition. |

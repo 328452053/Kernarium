@@ -44,6 +44,8 @@ LAUNCHER = "usr/local/libexec/kernarium-steam.py"
 STORAGE = "usr/local/libexec/kernarium-storage.py"
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / PRODUCER))
+sys.path.insert(0, str(OVERLAY / "usr/local/libexec"))
+import kernarium_markers  # noqa: E402
 import patch_series  # noqa: E402
 import steam_inputs as lockfile  # noqa: E402
 
@@ -794,10 +796,42 @@ class ImageContract(unittest.TestCase):
 
 
 class Overlay(unittest.TestCase):
-    def test_the_gaming_session_sends_stage_stdout_to_the_console(self) -> None:
-        unit = (OVERLAY / "etc/systemd/system/steam-gaming.service").read_text()
-        self.assertIn("\nStandardOutput=file:/dev/console\n", unit)
+    def test_progress_has_its_own_reporter_and_neither_client_nor_compositor_stdout(self) -> None:
+        units = OVERLAY / "etc/systemd/system"
+        unit = (units / "steam-gaming.service").read_text()
+        self.assertIn("\nStandardOutput=journal\n", unit)
         self.assertIn("\nStandardError=journal\n", unit)
+        reporter = (units / "kernarium-steam-progress.service").read_text()
+        self.assertIn("\nStandardOutput=file:/dev/console\n", reporter)
+        watcher = (units / "kernarium-steam-progress.path").read_text()
+        for stage in ("steam-starting", "steam-ready"):
+            self.assertIn(f"PathExists={kernarium_markers.STEAM_PROGRESS / stage}", watcher)
+        self.assertIn("kernarium-steam-progress.path", (ROOT / PRODUCER / "enabled-units.txt").read_text().splitlines())
+
+    def test_reference_marker_reader_handles_prompt_fragments_and_plain_lookalikes(self) -> None:
+        with tempfile.TemporaryFile() as console:
+            kernarium_markers.emit("stage steam-starting", console.fileno())
+            console.seek(0)
+            frame = console.read()
+        chunks = (b"DECKARIUM stage steam-ready\r\n$ ", frame[:8], frame[8:17],
+                  frame[17:] + b"\x1eDECKARIUM invalid\x1f")
+        allowed = {b"DECKARIUM stage " + stage for stage in (b"game-disk-ready", b"steam-starting", b"steam-ready")}
+        allowed |= {b"DECKARIUM disk-growth " + result for result in (b"grown", b"unchanged", b"refused")}
+        partial = None
+        found = []
+        for chunk in chunks:
+            for byte in chunk:
+                if byte == 0x1E:
+                    partial = bytearray()
+                elif byte == 0x1F:
+                    if partial is not None and bytes(partial) in allowed:
+                        found.append(bytes(partial))
+                    partial = None
+                elif partial is not None:
+                    partial.append(byte)
+                    if len(partial) > max(map(len, allowed)):
+                        partial = None
+        self.assertEqual(found, [b"DECKARIUM stage steam-starting"])
 
     def test_the_input_rules_cover_uinput_and_hidraw_for_the_input_group(self) -> None:
         rules = (OVERLAY / "etc/udev/rules.d/70-uml-steam-input.rules").read_text()
@@ -923,6 +957,9 @@ class SessionLauncher(unittest.TestCase):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.runtime = self.directory / "run"
         self.runtime.mkdir()
+        self.progress = self.directory / "markers"
+        self.progress.mkdir()
+        self.enterContext(mock.patch.object(session_launcher, "STEAM_PROGRESS", self.progress))
         self.log = self.directory / ".local/share/Steam/logs/bootstrap_log.txt"
         self.log.parent.mkdir(parents=True)
         self.client = self.directory / ".local/share/Steam/steamrt64/steam"
@@ -954,20 +991,21 @@ class SessionLauncher(unittest.TestCase):
         self.client.chmod(0o755)
 
     def test_console_markers_follow_client_start_and_visible_big_picture(self) -> None:
-        self.runs.extend(({"code": 42}, {"visible_after": 1}))
-        console = io.StringIO()
-        with contextlib.redirect_stdout(console):
+        self.runs.extend(({"code": 1, "script": {1: ["Fatal Error: Steam needs to be online"]}},
+                          {"code": 42, "visible_after": 1}, {"visible_after": 1}))
+        with mock.patch.object(session_launcher, "mark", wraps=session_launcher.mark) as queued:
             self.assertEqual(session_launcher.main(), 0)
-        self.assertEqual(self.started, ["screen", "steam", "steam"])
-        self.assertEqual(console.getvalue().splitlines(), [
-            "DECKARIUM stage steam-starting", "DECKARIUM stage steam-ready"])
+        self.assertEqual(queued.call_args_list, [mock.call("steam-starting"), mock.call("steam-ready")])
+        with mock.patch.object(kernarium_markers, "emit") as emitted:
+            kernarium_markers.pending_steam_progress(self.progress)
+            kernarium_markers.pending_steam_progress(self.progress)
+        self.assertEqual(emitted.call_args_list, [mock.call("stage steam-starting"), mock.call("stage steam-ready")])
+        self.assertEqual(self.started.count("steam"), 3)
 
     def test_an_exited_client_does_not_publish_steam_ready(self) -> None:
         self.runs.append({"code": 1})
-        console = io.StringIO()
-        with contextlib.redirect_stdout(console):
-            self.assertEqual(session_launcher.main(), 1)
-        self.assertEqual(console.getvalue(), "DECKARIUM stage steam-starting\n")
+        self.assertEqual(session_launcher.main(), 1)
+        self.assertEqual([p.name for p in self.progress.iterdir()], ["steam-starting"])
 
     def big_picture_visible(self) -> bool:
         return self.visible_after is not None and self.current is not None and self.current.polls > self.visible_after
@@ -979,7 +1017,8 @@ class SessionLauncher(unittest.TestCase):
             process.returncode = -15
         return False
 
-    def popen(self, argv, **_):
+    def popen(self, argv, **options):
+        self.assertEqual(options, {"start_new_session": True, "stdout": 2})
         if argv[0].endswith("kernarium-screen"):
             self.started.append("screen")
             return self.process(None)
@@ -1343,6 +1382,8 @@ class SessionLauncherProcesses(unittest.TestCase):
 
     DRIVER = (
         "import importlib.util, sys\n"
+        "from pathlib import Path\n"
+        "sys.path.insert(0, str(Path(sys.argv[1]).parent))\n"
         "spec = importlib.util.spec_from_file_location('launcher', sys.argv[1])\n"
         "launcher = importlib.util.module_from_spec(spec); spec.loader.exec_module(launcher)\n"
         "launcher.STEAM_COMMAND, launcher.SCREEN_COMMAND = sys.argv[2], sys.argv[3]\n"
@@ -2458,13 +2499,15 @@ class DiskGrowth(unittest.TestCase):
         self.mountinfo.touch()
         self.console = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
         self.commands = []
-        self.capacity = 1024 * 8192
+        self.capacity = 1024 * 4096
         self.count = 1024
-        self.block_size = 8192
+        self.block_size = 4096
         self.check_result = 0
+        self.probe_type = "ext4\n"
         self.resize_result = 0
         self.bad_header = False
         self.resize_effective = True
+        self.frames = self.enterContext(mock.patch.object(storage, "emit"))
         self.enterContext(mock.patch.object(storage, "MOUNTINFO", self.mountinfo))
         self.enterContext(mock.patch.object(storage, "DATA", self.data))
         self.enterContext(mock.patch.object(storage, "STATUS", directory / "progress"))
@@ -2485,9 +2528,9 @@ class DiskGrowth(unittest.TestCase):
         self.enterContext(mock.patch.object(Path, "exists",
                                            lambda path: path == self.device or original_exists(path)))
 
-    def mounted(self, where: Path, mode: str = "rw") -> str:
+    def mounted(self, where: Path, mode: str = "rw", super_mode: str = "rw") -> str:
         # The source is an alias, so source-path matching would miss this mount.
-        return f"25 1 98:17 / {where} {mode},noatime - ext4 /dev/by-name/games rw\n"
+        return f"25 1 98:17 / {where} {mode},noatime - ext4 /dev/by-name/games {super_mode}\n"
 
     def run_tool(self, args, *, check=False, **kwargs):
         name = args[0]
@@ -2495,9 +2538,13 @@ class DiskGrowth(unittest.TestCase):
         answer = ""
         rc = 0
         if name == "blkid":
-            answer = "ext4\n"
+            answer = self.probe_type
         elif name == "e2fsck":
+            if self.check_result is None:
+                raise subprocess.TimeoutExpired(args, 180)
             rc = self.check_result
+        elif name == "mkfs.ext4":
+            pass
         elif name == "mount":
             self.mountinfo.write_text(self.mounted(self.data))
         elif name == "dumpe2fs":
@@ -2517,7 +2564,7 @@ class DiskGrowth(unittest.TestCase):
         return result
 
     def marks(self) -> list[str]:
-        return [line for line in self.console.getvalue().splitlines() if line.startswith("DECKARIUM ")]
+        return ["DECKARIUM " + call.args[0] for call in self.frames.call_args_list]
 
     def test_growth_uses_whole_filesystem_blocks_on_the_checked_mount(self) -> None:
         self.capacity = 2048 * self.block_size + 512
@@ -2525,6 +2572,8 @@ class DiskGrowth(unittest.TestCase):
         storage.prepare()
         self.assertEqual(self.commands, [
             ("blkid", "-p", "-s", "TYPE", "-o", "value", str(self.device)),
+            ("dumpe2fs", "-h", str(self.device)),
+            ("blockdev", "--getsize64", str(self.device)),
             ("e2fsck", "-p", str(self.device)),
             ("mount", "-t", "ext4", "-o", "noatime", str(self.device), str(self.data)),
             ("dumpe2fs", "-h", str(self.device)),
@@ -2539,6 +2588,32 @@ class DiskGrowth(unittest.TestCase):
         self.assertNotIn("resize2fs", [command[0] for command in self.commands])
         self.assertEqual(self.marks(), ["DECKARIUM disk-growth unchanged", "DECKARIUM stage game-disk-ready"])
 
+    def test_fresh_disk_marker_is_required_to_format_at_prepare(self) -> None:
+        self.probe_type = ""
+        original = Path.open
+
+        def open_device(path, *args, **kwargs):
+            if path == self.device:
+                return io.BytesIO(bytes(1024) + marker)
+            return original(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "open", open_device):
+            marker = b"unknown"
+            with self.assertRaisesRegex(RuntimeError, "unrecognized"):
+                storage.prepare()
+            self.assertEqual([command[0] for command in self.commands], ["blkid"])
+            marker = storage.NEW_DISK
+            self.commands.clear()
+            storage.prepare()
+        self.assertEqual([command[0] for command in self.commands[:4]], ["blkid", "mkfs.ext4", "e2fsck", "mount"])
+
+    def test_preen_timeout_does_not_mount_the_filesystem(self) -> None:
+        self.check_result = None
+        with self.assertRaises(subprocess.TimeoutExpired):
+            storage.prepare()
+        self.assertEqual([command[0] for command in self.commands], ["blkid", "dumpe2fs", "blockdev", "e2fsck"])
+        self.assertEqual(self.marks(), ["DECKARIUM disk-growth refused"])
+
     def test_a_smaller_partition_or_unknown_filesystem_size_cannot_trigger_resize(self) -> None:
         self.capacity -= self.block_size
         for self.bad_header in (False, True):
@@ -2546,9 +2621,12 @@ class DiskGrowth(unittest.TestCase):
                 self.mountinfo.write_text("")
                 self.console.truncate(0)
                 self.console.seek(0)
-                storage.prepare()
-                self.assertNotIn("resize2fs", [command[0] for command in self.commands])
-                self.assertEqual(self.marks(), ["DECKARIUM disk-growth refused", "DECKARIUM stage game-disk-ready"])
+                self.frames.reset_mock()
+                self.commands.clear()
+                with self.assertRaisesRegex(RuntimeError, "needs filesystem repair"):
+                    storage.prepare()
+                self.assertTrue(set(command[0] for command in self.commands) <= {"blkid", "dumpe2fs", "blockdev"})
+                self.assertEqual(self.marks(), ["DECKARIUM disk-growth refused"])
 
     def test_foreign_mount_refuses_before_any_device_command(self) -> None:
         self.mountinfo.write_text(self.mounted(Path("/mnt/games")))
@@ -2559,7 +2637,8 @@ class DiskGrowth(unittest.TestCase):
         self.assertEqual(self.marks(), ["DECKARIUM disk-growth refused"])
 
     def test_online_growth_refuses_a_second_mount_or_read_only_mount(self) -> None:
-        for mounts in (self.mounted(self.data) + self.mounted(Path("/mnt/games")), self.mounted(self.data, "ro")):
+        for mounts in (self.mounted(self.data) + self.mounted(Path("/mnt/games")),
+                       self.mounted(self.data, "ro"), self.mounted(self.data, super_mode="ro")):
             with self.subTest(mounts=mounts):
                 self.mountinfo.write_text(mounts)
                 with self.assertRaisesRegex(RuntimeError, "exclusively"):
@@ -2567,11 +2646,14 @@ class DiskGrowth(unittest.TestCase):
         self.assertEqual(self.commands, [])
 
     def test_failed_check_never_mounts_or_resizes(self) -> None:
-        self.check_result = 4
-        with self.assertRaisesRegex(RuntimeError, "needs filesystem repair"):
-            storage.prepare()
-        self.assertEqual([command[0] for command in self.commands], ["blkid", "e2fsck"])
-        self.assertEqual(self.marks(), ["DECKARIUM disk-growth refused"])
+        for result in (2, 3, 4, 5):
+            self.check_result = result
+            self.commands.clear()
+            self.frames.reset_mock()
+            with self.assertRaisesRegex(RuntimeError, "needs filesystem repair"):
+                storage.prepare()
+            self.assertEqual([command[0] for command in self.commands], ["blkid", "dumpe2fs", "blockdev", "e2fsck"])
+            self.assertEqual(self.marks(), ["DECKARIUM disk-growth refused"])
 
     def test_failed_or_ineffective_resize_logs_refusal_and_boot_continues(self) -> None:
         self.capacity *= 2
@@ -2581,9 +2663,44 @@ class DiskGrowth(unittest.TestCase):
                 self.mountinfo.write_text("")
                 self.console.truncate(0)
                 self.console.seek(0)
+                self.frames.reset_mock()
                 storage.prepare()
                 self.assertIn("Kernarium: data disk growth refused:", self.console.getvalue())
                 self.assertEqual(self.marks(), ["DECKARIUM disk-growth refused", "DECKARIUM stage game-disk-ready"])
+
+
+class RealExt4Geometry(unittest.TestCase):
+    @unittest.skipUnless(all(shutil.which(tool) for tool in ("mkfs.ext4", "dumpe2fs", "e2fsck")),
+                         "e2fsprogs tools are unavailable")
+    def test_truncated_ext4_is_refused_before_preen_and_unchanged(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            device = Path(directory) / "disk.img"
+            with device.open("wb") as stream:
+                stream.truncate(64 << 20)
+            subprocess.run(["mkfs.ext4", "-Fq", "-b", "4096", str(device)], check=True, timeout=30)
+            with device.open("r+b") as stream:
+                stream.truncate(63 << 20)
+            before = lockfile.sha256_file(device)
+            execute = subprocess.run
+            commands = []
+
+            def run(args, **kwargs):
+                commands.append(args[0])
+                if args[0] == "blkid":
+                    # Use the Linux guest's recognized-ext4 path even when the
+                    # local blkid does not support Linux's -p probing mode.
+                    return subprocess.CompletedProcess(args, 0, stdout="ext4\n")
+                if args[0] == "blockdev":
+                    return subprocess.CompletedProcess(args, 0, stdout=str(device.stat().st_size))
+                return execute(args, **kwargs)
+
+            with mock.patch.object(storage.subprocess, "run", run), contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaisesRegex(RuntimeError, "needs filesystem repair"):
+                    storage.check_filesystem(device)
+            self.assertEqual(commands, ["blkid", "dumpe2fs", "blockdev"])
+            after = lockfile.sha256_file(device)
+            self.assertEqual(after, before)
+            print(f"Truncated ext4 SHA-256 before/after: {before} / {after}")
 
 
 class StorageStage(unittest.TestCase):

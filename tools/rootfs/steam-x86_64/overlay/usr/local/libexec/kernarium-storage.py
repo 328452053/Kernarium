@@ -23,6 +23,8 @@ import stat
 import subprocess
 import time
 
+from kernarium_markers import emit
+
 IMAGE = Path("/usr/share/uml-steam")
 INSTALLER = IMAGE / "installer"
 CLIENT_BINARY = Path("steamrt64/steam")
@@ -164,6 +166,13 @@ def check_filesystem(device: Path) -> None:
             "-E", "lazy_itable_init=1,lazy_journal_init=1", str(device))
     elif identified.returncode != 0 or identified.stdout.strip() != "ext4":
         raise RuntimeError("User-data partition is not ext4. The disk has been preserved.")
+    else:
+        # Preen can write even when it later diagnoses truncated geometry.
+        try:
+            checked_geometry(device)
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+            print(f"Kernarium: data disk geometry refused: {error}", flush=True)
+            raise RuntimeError(REPAIR_MESSAGE) from error
     status("Checking your data")
     checked = subprocess.run(["e2fsck", "-p", str(device)], timeout=180)
     if checked.returncode not in (0, 1):
@@ -191,20 +200,27 @@ def filesystem_size(device: Path) -> tuple[int, int]:
     return int(count[0]), int(size[0])
 
 
-def grow_filesystem(device: Path) -> str:
-    # PID 1 owns this mount and has not started systemd or exposed the disk
-    # through any bind mount. Accept only that one mount of this device.
-    mounts = device_mounts(device)
-    if (len(mounts) != 1 or mounts[0][3:5] != ["/", str(DATA)]
-            or "rw" not in mounts[0][5].split(",")
-            or mounts[0][mounts[0].index("-") + 1] != "ext4"):
-        raise RuntimeError("the data disk is not mounted exclusively by the storage stage")
+def checked_geometry(device: Path) -> tuple[int, int]:
     count, size = filesystem_size(device)
     capacity = subprocess.run(["blockdev", "--getsize64", str(device)], check=True,
                               capture_output=True, text=True, timeout=15)
     target = int(capacity.stdout.strip()) // size
     if target < count:
         raise RuntimeError("the data partition is smaller than its filesystem")
+    return count, target
+
+
+def grow_filesystem(device: Path) -> str:
+    # PID 1 owns this mount and has not started systemd or exposed the disk
+    # through any bind mount. Accept only that one mount of this device.
+    mounts = device_mounts(device)
+    if len(mounts) != 1 or mounts[0][3:5] != ["/", str(DATA)]:
+        raise RuntimeError("the data disk is not mounted exclusively by the storage stage")
+    mount = mounts[0]
+    filesystem, _, super_options = mount[mount.index("-") + 1:]
+    if filesystem != "ext4" or any("rw" not in opts.split(",") for opts in (mount[5], super_options)):
+        raise RuntimeError("the data disk is not mounted exclusively read-write by the storage stage")
+    count, target = checked_geometry(device)
     if target == count:
         return "unchanged"
     # An explicit target uses filesystem blocks. Online ext4 resize cannot shrink.
@@ -665,17 +681,17 @@ def prepare() -> None:
         settle_layout(DATA)
     except Exception:
         # main logs the reason and leaves the existing recovery path in charge.
-        print("DECKARIUM disk-growth refused", flush=True)
+        emit("disk-growth refused")
         raise
     try:
         growth = grow_filesystem(device)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         print(f"Kernarium: data disk growth refused: {error}", flush=True)
         growth = "refused"
-    print(f"DECKARIUM disk-growth {growth}", flush=True)
+    emit(f"disk-growth {growth}")
     bind_user_var(DATA)
     bind_persistent(DATA)
-    print("DECKARIUM stage game-disk-ready", flush=True)
+    emit("stage game-disk-ready")
     status("Starting Steam")
 
 
@@ -683,6 +699,7 @@ def main() -> None:
     status("Starting Kernarium")
     Path("/run/kernarium-cache").mkdir(exist_ok=True)
     splash = subprocess.Popen(["/usr/local/libexec/kernarium-screen", "--framebuffer"],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                               env={**os.environ, "XDG_CACHE_HOME": "/run/kernarium-cache"})
     Path("/run/kernarium-splash.pid").write_text(str(splash.pid))
     try:

@@ -16,6 +16,9 @@ PAMName=login
 # session requires none, so the bounding set is emptied.
 CapabilityBoundingSet=
 Environment=XDG_RUNTIME_DIR=/run/user/1000
+RuntimeDirectory=kernarium-steam-progress
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
 WorkingDirectory=/home/uml
 TTYPath=/dev/tty1
 StandardInput=tty
@@ -23,8 +26,7 @@ TTYReset=yes
 TTYVHangup=yes
 TTYVTDisallocate=yes
 ExecStart=/usr/local/bin/steam-gaming-session
-# The Steam supervisor inherits the serial console for stage lines.
-StandardOutput=file:/dev/console
+StandardOutput=journal
 StandardError=journal
 
 [Install]

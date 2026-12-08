@@ -12,7 +12,10 @@ import re
 import signal
 import stat
 import subprocess
+import sys
 import time
+
+from kernarium_markers import STEAM_PROGRESS
 
 
 STEAM_COMMAND = "/usr/local/bin/steam"
@@ -258,6 +261,13 @@ def terminate(number: int, frame: object) -> None:
     raise SystemExit(128 + number)
 
 
+def mark(stage: str) -> None:
+    try:
+        (STEAM_PROGRESS / stage).touch()
+    except OSError as error:
+        print(f"Kernarium: could not queue progress marker: {error}", file=sys.stderr, flush=True)
+
+
 def main() -> int:
     steam = Path.home() / ".local/share/Steam"
     state = Path(os.environ["XDG_RUNTIME_DIR"]) / "kernarium-install.status"
@@ -295,7 +305,7 @@ def main() -> int:
             startup = Startup(time.monotonic())
             client = start([STEAM_COMMAND, *options])
             if not starting_reported:
-                print("DECKARIUM stage steam-starting", flush=True)
+                mark("steam-starting")
                 starting_reported = True
             visible = False
             unparked_until = 0.0
@@ -318,7 +328,7 @@ def main() -> int:
                 if not visible and big_picture_visible():
                     visible = True
                     if not ready_reported:
-                        print("DECKARIUM stage steam-ready", flush=True)
+                        mark("steam-ready")
                         ready_reported = True
                     stop(screen)
                     unparked_until = time.monotonic() + POINTER_SETTLE_SECONDS
