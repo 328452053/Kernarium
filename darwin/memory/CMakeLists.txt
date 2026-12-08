@@ -204,10 +204,15 @@ if(UML_BUILD_UNIT_TESTS)
         UML::MemorySharedBacking)
     target_compile_definitions(uml_memory_test_component INTERFACE
         UML_MEMORY_ALLOCATION_TESTING=1)
+    set(_uml_observe_guest_fetch
+        "$<BOOL:$<TARGET_PROPERTY:UML_TEST_OBSERVE_GUEST_FETCH>>")
+    target_compile_definitions(uml_memory_test_component INTERFACE
+        "$<${_uml_observe_guest_fetch}:UML_STATIC_GUEST_MEMORY_TESTING=1>")
     target_sources(uml_memory_test_component INTERFACE
         $<TARGET_OBJECTS:uml_memory_shared_backing>
         $<TARGET_OBJECTS:uml_static_mmu_test_variant>
-        $<TARGET_OBJECTS:uml_static_guest_memory_test_variant>
+        "$<${_uml_observe_guest_fetch}:$<TARGET_OBJECTS:uml_static_guest_memory_test_variant>>"
+        "$<$<NOT:${_uml_observe_guest_fetch}>:$<TARGET_OBJECTS:uml_static_guest_memory>>"
         $<TARGET_OBJECTS:uml_memory_vm_bridge>)
     if(TARGET uml_native_mmu_test_variant)
         target_sources(uml_memory_test_component INTERFACE
