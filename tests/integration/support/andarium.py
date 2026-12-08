@@ -171,6 +171,14 @@ def host_forward(port: int) -> str:
     return f"tcp:127.0.0.1:{validate_port(port)}-{GUEST_ADB_PORT}"
 
 
+def launches_andarium(bundle_id: str, process_name: str) -> bool:
+    """Whether a launch is Andarium's: it names Andarium's identifier, or what
+    it launches is Andarium.app, which a copy signed under another identifier
+    still is. The case of either name does not matter."""
+    return (bundle_id.casefold() == BUNDLE_ID.casefold()
+            or process_name.casefold() == APPLICATION.process_name.casefold())
+
+
 def require_test_instance(
         settings: Mapping[str, str], option: str) -> None:
     """Refuse a harness launch that names no test guest, ``option`` being how

@@ -90,6 +90,7 @@ MAXIMUM_PROBES = 10000
 PID_TIMEOUT = 90
 # The debugger's own setting that the round-trip probe turns on for its reads.
 READ_CACHE_SETTING = "target.process.disable-memory-cache"
+BUNDLE_IDENTIFIER = re.compile(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*")
 
 
 @dataclass(frozen=True)
@@ -552,8 +553,25 @@ def start_serving(device: str, pid: int, log: pathlib.Path, *,
         env=environment)
 
 
+def parse_bundle_id(text: str) -> str:
+    """``devicectl`` also takes a path to the application where the identifier
+    goes, and a path names no identifier to judge the launch by."""
+    if BUNDLE_IDENTIFIER.fullmatch(text) is None:
+        raise argparse.ArgumentTypeError(
+            "give the application's bundle identifier, not a path to it")
+    return text
+
+
+def parse_process_name(text: str) -> str:
+    if not text or "/" in text or text.casefold().endswith(".app"):
+        raise argparse.ArgumentTypeError(
+            "give the application's name alone, the <name> of <name>.app")
+    return text
+
+
 def launch_settings(
-    bundle_id: str, pairs: list[str], *, haptics: bool = False
+    bundle_id: str, pairs: list[str], *, process_name: str,
+    haptics: bool = False
 ) -> dict[str, str]:
     """The launch settings from the caller's NAME=VALUE pairs. A launch of
     Andarium names its test guest, and keeps the phone silent unless the run
@@ -562,7 +580,7 @@ def launch_settings(
     for pair in pairs:
         name, _, value = pair.partition("=")
         settings[name] = value
-    if bundle_id == andarium.BUNDLE_ID:
+    if andarium.launches_andarium(bundle_id, process_name):
         andarium.require_test_instance(settings, "--env")
         if andarium.HAPTICS_SETTING in settings:
             raise andarium.AndariumError(
@@ -584,8 +602,11 @@ def main(argv: list[str] | None = None) -> int:
     """Launch an application stopped, serve its JIT request, hold its console."""
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--device", required=True, help="devicectl identifier or UDID")
-    parser.add_argument("--bundle-id", required=True)
+    parser.add_argument("--bundle-id", required=True, type=parse_bundle_id,
+                        help="the application's bundle identifier; a path to "
+                        "the application is refused")
     parser.add_argument("--process-name", required=True,
+                        type=parse_process_name,
                         help="the application's name, as in <name>.app")
     parser.add_argument("--env", action="append", default=[], metavar="NAME=VALUE",
                         help="a launch setting for the application; an Andarium "
@@ -620,7 +641,8 @@ def main(argv: list[str] | None = None) -> int:
     options = parser.parse_args(argv)
     try:
         settings = launch_settings(
-            options.bundle_id, options.env, haptics=options.haptics)
+            options.bundle_id, options.env,
+            process_name=options.process_name, haptics=options.haptics)
     except andarium.AndariumError as error:
         parser.error(str(error))
     try:
