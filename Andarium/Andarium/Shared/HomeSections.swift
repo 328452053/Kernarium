@@ -453,6 +453,7 @@ struct ProfilesRow: View {
             )
         )
         .task { await store.reload() }
+        .onAppear { switcher.refresh() }
     }
 }
 

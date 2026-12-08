@@ -11145,63 +11145,6 @@
         }
       }
     },
-    "New virtual machine…" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nueva máquina virtual…"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "新しい仮想マシン…"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "新建虚拟机…"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "新增虛擬機器…"
-          }
-        }
-      }
-    },
-    "Next start" : {
-      "comment" : "The heading of the virtual machines to choose from: the one the next start runs.",
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Próximo inicio"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "次回の起動"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "下次启动"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "下次啟動"
-          }
-        }
-      }
-    },
     "Next start: %@" : {
       "comment" : "A line under the name of the virtual machine in use, once the person has chosen another for the next start: the argument is the name of that one.",
       "localizations" : {
@@ -17178,34 +17121,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "支援的架構"
-          }
-        }
-      }
-    },
-    "Switch" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Cambiar"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "切り替え"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "切换"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "切換"
           }
         }
       }

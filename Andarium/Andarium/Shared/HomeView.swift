@@ -542,10 +542,9 @@ struct WelcomeView: View {
 
     var body: some View {
         // While the device is bent a half can be shorter than the column: it
-        // scrolls only then, unless the Virtual machines section is in it. With
-        // a long name and a choice pending the section makes the column taller
-        // than the smallest iPhone, so it scrolls there too, and keeps its place
-        // while it fits.
+        // scrolls only then, unless there are profiles. With their capsule and
+        // a card the column can be taller than the smallest iPhone, so it
+        // scrolls there too, and keeps its place while it fits.
         column
             .scrollsWhenTall(always: model.machines != nil)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -590,8 +589,8 @@ struct WelcomeView: View {
             .buttonStyle(.glassProminent)
             .disabled(!model.host.runsGuestGraphics)
             .padding(.top, 28)
-            // A first start can be of another virtual machine: the way to the others.
-            VirtualMachinesSection()
+            // A first start can be of another profile: the way to the others.
+            ProfileLaunchCapsule()
                 .frame(maxWidth: 400)
                 .padding(.top, 28)
             Spacer(minLength: 20)

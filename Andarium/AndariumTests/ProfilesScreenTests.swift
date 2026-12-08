@@ -281,6 +281,36 @@ final class ProfilesScreenTests {
         #expect(take()?.accessibilityTraits.contains(.notEnabled) == true)
     }
 
+    // MARK: The first-launch screen
+
+    @Test func theFirstLaunchCapsuleNamesTheProfileInUseAndOpensTheSheet() async throws {
+        // Shown with only the ordinary one too.
+        let home = try ProfilesTestHome()
+        defer { home.remove() }
+        #expect(ProfileLaunchCapsule.footnote(home.machines) == VirtualMachineWords.inUse)
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let screen = ScreenTree.host(ProfileLaunchCapsule(), model: home.model, in: lease)
+        let capsule = { ScreenTree.element(labelled: home.machines.spoken, in: screen.view) }
+        #expect(await ScreenTree.eventuallyTrue { capsule() != nil }, "labels \(ScreenTree.labels(in: screen.view))")
+        #expect(capsule()?.accessibilityHint == ProfileWords.manage)
+        #expect(capsule()?.accessibilityActivate() == true)
+        #expect(home.model.sheet == .profiles)
+    }
+
+    @Test func theFirstLaunchCapsulesFootnoteSaysTheNextStartOrThatTheListCannotBeRead() throws {
+        let home = try ProfilesTestHome(["Games"])
+        defer { home.remove() }
+        home.machines.choose(home.id("Games"))
+        #expect(ProfileLaunchCapsule.footnote(home.machines)
+            == "\(VirtualMachineWords.inUse) \u{00B7} \(VirtualMachineWords.nextStart("Games"))")
+        let guests = home.root.appendingPathComponent("Guests")
+        try FileManager.default.removeItem(at: guests)
+        try Data().write(to: guests)
+        home.machines.refresh()
+        #expect(ProfileLaunchCapsule.footnote(home.machines) == VirtualMachineWords.unreadable)
+    }
+
     // MARK: An icon of another profile's app
 
     @Test func theIconCardChoosesTheProfileThatHasTheApp() async throws {
