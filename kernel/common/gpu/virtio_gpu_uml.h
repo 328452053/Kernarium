@@ -24,11 +24,13 @@
  * driver queues VIRTIO_GPU_CMD_UML_SET_SCANOUT_DESCRIPTION before the
  * SET_SCANOUT and RESOURCE_FLUSH of the commit that changes it, and the host
  * applies it to every flush that follows it on the queue, until the next
- * description. A device reset, and the resume of a suspended guest, return
+ * description. A device reset, and a new negotiation of the features, return
  * the host to the description of an sRGB SDR frame, so the driver sends one
- * with the first commit after a probe or a resume. The host refuses a body it
- * does not know, with VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER, and keeps what it
- * had.
+ * with the first commit after a probe. A suspend does not change it: the
+ * requests the host keeps across a suspend were made under it, and the driver
+ * sends one again with the first commit after a resume all the same. The host
+ * refuses a body it does not know, with VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER,
+ * and keeps what it had.
  *
  * Bits 21 to 23 are the last device-specific feature bits (24 to 40 belong to
  * the transports), and upstream's virtio_gpu.h uses 0 to 4. Commands 0x0f00

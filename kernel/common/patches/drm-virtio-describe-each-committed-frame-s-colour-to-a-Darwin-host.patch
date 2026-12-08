@@ -17,12 +17,15 @@ An atomic commit that changes either value for a scanout, and the first
 commit after probe or after a suspend, queues
 VIRTIO_GPU_CMD_UML_SET_SCANOUT_DESCRIPTION on the control queue before
 its own scanout update and flush, and the host applies it to the flushes
-that follow. A commit that changes nothing sends nothing. A suspend
-returns the host to an sRGB SDR description, which the PM notifier
-records: a commit that races it sends without counting the description
-as sent, and a description the host refuses is sent again with the next
-commit. The connector refuses metadata other than type 1 with an EOTF of
-0 to 3.
+that follow. A commit that changes nothing sends nothing. The host
+keeps the description through a suspend, and the first commit after a
+resume sends one again all the same. The PM notifier records the suspend
+and the count of resumes in one word, which a commit reads whole: a
+commit that races it sends without counting the description as sent. A
+description is recorded as sent before it is queued, so that the reply
+of a host that refuses it cannot come first, and one the host refuses is
+sent again with the next commit. The connector refuses metadata other
+than type 1 with an EOTF of 0 to 3.
 
 With the second feature the primary plane also lists XBGR2101010 and
 ABGR2101010 and scans them out as the private formats the host names for
@@ -38,15 +41,15 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  drivers/gpu/drm/virtio/Kconfig           |  16 ++
  drivers/gpu/drm/virtio/Makefile          |   2 +-
- drivers/gpu/drm/virtio/virtgpu_color.c   | 301 +++++++++++++++++++++++
+ drivers/gpu/drm/virtio/virtgpu_color.c   | 316 +++++++++++++++++++++++
  drivers/gpu/drm/virtio/virtgpu_display.c |  10 +-
  drivers/gpu/drm/virtio/virtgpu_drv.c     |   4 +
- drivers/gpu/drm/virtio/virtgpu_drv.h     |  47 ++++
- drivers/gpu/drm/virtio/virtgpu_kms.c     |  26 +-
+ drivers/gpu/drm/virtio/virtgpu_drv.h     |  50 ++++
+ drivers/gpu/drm/virtio/virtgpu_kms.c     |  24 ++
  drivers/gpu/drm/virtio/virtgpu_plane.c   |  12 +
- drivers/gpu/drm/virtio/virtgpu_uml.h     | 119 +++++++--
+ drivers/gpu/drm/virtio/virtgpu_uml.h     | 121 +++++++--
  drivers/gpu/drm/virtio/virtgpu_vq.c      |  19 ++
- 10 files changed, 537 insertions(+), 19 deletions(-)
+ 10 files changed, 557 insertions(+), 17 deletions(-)
  create mode 100644 drivers/gpu/drm/virtio/virtgpu_color.c
 
 diff --git a/drivers/gpu/drm/virtio/Kconfig b/drivers/gpu/drm/virtio/Kconfig
@@ -87,10 +90,10 @@ index be00cb75d7acfddf641d971e5f1881639f0679f3..2a80a990276d37d61181e6803880cad2
  obj-$(CONFIG_DRM_VIRTIO_GPU) += virtio-gpu.o
 diff --git a/drivers/gpu/drm/virtio/virtgpu_color.c b/drivers/gpu/drm/virtio/virtgpu_color.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..d9791aba6ffcc6b8dc3b7e7793ddfdc4494a7ea4
+index 0000000000000000000000000000000000000000..b0b1fea3921ccc141c4adbb5c3ddf4d4b900ea3a
 --- /dev/null
 +++ b/drivers/gpu/drm/virtio/virtgpu_color.c
-@@ -0,0 +1,301 @@
+@@ -0,0 +1,316 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * The colour of what the guest scans out.
@@ -105,11 +108,14 @@ index 0000000000000000000000000000000000000000..d9791aba6ffcc6b8dc3b7e7793ddfdc4
 + * sends nothing.
 + *
 + * The host returns to the description of an sRGB SDR frame when its device is
-+ * reset and when a suspended guest resumes. A reset is a new probe, which
-+ * starts with nothing sent. A suspend is seen through the PM notifier, which
-+ * runs after the tasks thaw: a commit that races it sends a description
-+ * without counting it as sent, and the first commit after the notifier sends
-+ * one again.
++ * reset, which is a new probe and starts with nothing sent. It keeps the
++ * description through a suspend, as it keeps the requests it holds across
++ * one, and the first commit after a resume sends one all the same, so that a
++ * host that does not keep it is in step. A suspend is seen through the PM
++ * notifier, which runs after the tasks thaw. It keeps the suspend and the
++ * count of resumes in one word that a commit reads whole: a commit that
++ * races the notifier sends a description without counting it as sent, and the
++ * first commit after the notifier sends one again.
 + */
 +
 +#include <linux/atomic.h>
@@ -144,16 +150,24 @@ index 0000000000000000000000000000000000000000..d9791aba6ffcc6b8dc3b7e7793ddfdc4
 +{
 +	struct virtio_gpu_device *vgdev =
 +		container_of(nb, struct virtio_gpu_device, color_pm_nb);
++	int old, new;
 +
 +	switch (event) {
 +	case PM_SUSPEND_PREPARE:
 +	case PM_HIBERNATION_PREPARE:
-+		atomic_set(&vgdev->color_suspended, 1);
++		atomic_or(VIRTIO_GPU_COLOR_PM_SUSPENDED, &vgdev->color_pm);
 +		break;
 +	case PM_POST_SUSPEND:
 +	case PM_POST_HIBERNATION:
-+		atomic_inc(&vgdev->color_epoch);
-+		atomic_set(&vgdev->color_suspended, 0);
++		/*
++		 * One store ends the suspend and counts the resume, so that a
++		 * commit on another CPU reads either the state before the
++		 * resume, which is suspended, or the whole state after it.
++		 */
++		old = atomic_read(&vgdev->color_pm);
++		do {
++			new = (old | VIRTIO_GPU_COLOR_PM_SUSPENDED) + 1;
++		} while (!atomic_try_cmpxchg(&vgdev->color_pm, &old, new));
 +		break;
 +	}
 +	return NOTIFY_DONE;
@@ -175,8 +189,7 @@ index 0000000000000000000000000000000000000000..d9791aba6ffcc6b8dc3b7e7793ddfdc4
 +	for (i = 0; i < vgdev->num_scanouts; i++)
 +		virtio_gpu_color_describe(NULL, i,
 +					  &vgdev->outputs[i].color_wanted);
-+	atomic_set(&vgdev->color_epoch, 0);
-+	atomic_set(&vgdev->color_suspended, 0);
++	atomic_set(&vgdev->color_pm, 0);
 +	vgdev->color_pm_nb.notifier_call = virtio_gpu_color_pm_event;
 +	register_pm_notifier(&vgdev->color_pm_nb);
 +}
@@ -276,27 +289,32 @@ index 0000000000000000000000000000000000000000..d9791aba6ffcc6b8dc3b7e7793ddfdc4
 +	}
 +}
 +
-+/* Called with color_lock held. */
++/*
++ * Called with color_lock held. The description is recorded as sent before the
++ * command is queued: the host can answer it, and refuse it, as soon as the
++ * queue shows it, and the reply that clears color_sent_valid must not be
++ * overwritten by a store that comes after it.
++ */
 +static void virtio_gpu_color_send(struct virtio_gpu_device *vgdev,
 +				  struct virtio_gpu_output *output)
 +{
-+	bool suspended = atomic_read(&vgdev->color_suspended);
-+	int epoch = atomic_read(&vgdev->color_epoch);
++	int pm = atomic_read(&vgdev->color_pm);
++	bool suspended = pm & VIRTIO_GPU_COLOR_PM_SUSPENDED;
 +
 +	if (!suspended && READ_ONCE(output->color_sent_valid) &&
-+	    output->color_sent_epoch == epoch &&
++	    output->color_sent_pm == pm &&
 +	    !memcmp(&output->color_wanted, &output->color_sent,
 +		    sizeof(output->color_sent)))
 +		return;
 +
++	output->color_sent = output->color_wanted;
++	output->color_sent_pm = pm;
++	WRITE_ONCE(output->color_sent_valid, !suspended);
 +	if (virtio_gpu_cmd_uml_set_scanout_description(vgdev, output,
 +						       &output->color_wanted)) {
 +		WRITE_ONCE(output->color_sent_valid, false);
 +		return;
 +	}
-+	output->color_sent = output->color_wanted;
-+	output->color_sent_epoch = epoch;
-+	WRITE_ONCE(output->color_sent_valid, !suspended);
 +	virtio_gpu_notify(vgdev);
 +}
 +
@@ -455,7 +473,7 @@ index 5c406874ea73ac63a7788254169a6cdb1d24de12..f0e8aeb83e5799e34521480f7baa6b75
  static struct virtio_driver virtio_gpu_driver = {
  	.feature_table = features,
 diff --git a/drivers/gpu/drm/virtio/virtgpu_drv.h b/drivers/gpu/drm/virtio/virtgpu_drv.h
-index a5a4646259fc437767bf1e518689af039ebd8300..2841768e0672f1cf43d72e8ff808bee94f0c40ee 100644
+index a5a4646259fc437767bf1e518689af039ebd8300..1b673caff4deee7ccd73ccc34dea45096841cb17 100644
 --- a/drivers/gpu/drm/virtio/virtgpu_drv.h
 +++ b/drivers/gpu/drm/virtio/virtgpu_drv.h
 @@ -27,6 +27,7 @@
@@ -466,7 +484,7 @@ index a5a4646259fc437767bf1e518689af039ebd8300..2841768e0672f1cf43d72e8ff808bee9
  #include <linux/virtio.h>
  #include <linux/virtio_ids.h>
  #include <linux/virtio_config.h>
-@@ -253,6 +254,18 @@ struct virtio_gpu_output {
+@@ -253,6 +254,19 @@ struct virtio_gpu_output {
  	int cur_x;
  	int cur_y;
  	bool needs_modeset;
@@ -474,18 +492,19 @@ index a5a4646259fc437767bf1e518689af039ebd8300..2841768e0672f1cf43d72e8ff808bee9
 +	/*
 +	 * The colour description of the last commit that had this scanout's
 +	 * connector, the one the host holds, and the
-+	 * virtio_gpu_device.color_epoch the host's was sent in. All are
-+	 * guarded by virtio_gpu_device.color_lock, except that the reply to a
-+	 * description the host refused clears color_sent_valid.
++	 * virtio_gpu_device.color_pm it was sent in. All are guarded by
++	 * virtio_gpu_device.color_lock, except that the reply to a description
++	 * the host refused clears color_sent_valid. The description is recorded
++	 * before it is queued, so that the reply cannot come first.
 +	 */
 +	struct virtio_gpu_uml_set_scanout_description color_wanted;
 +	struct virtio_gpu_uml_set_scanout_description color_sent;
-+	int color_sent_epoch;
++	int color_sent_pm;
 +	bool color_sent_valid;
  };
  #define drm_crtc_to_virtio_gpu_output(x) \
  	container_of(x, struct virtio_gpu_output, crtc)
-@@ -371,12 +384,24 @@ struct virtio_gpu_device {
+@@ -371,12 +385,25 @@ struct virtio_gpu_device {
  	bool has_host_visible;
  	bool has_context_init;
  	bool has_uml_memory_report;
@@ -498,19 +517,20 @@ index a5a4646259fc437767bf1e518689af039ebd8300..2841768e0672f1cf43d72e8ff808bee9
  	struct virtio_gpu_memory_report memory_report;
  
 +	/*
-+	 * A suspend returns the host to an sRGB SDR description, so every
-+	 * commit sends one while color_suspended is set and the first one
-+	 * after it sends one again: the epoch changes when it ends.
++	 * The suspend and the resumes as one word, which a commit reads whole:
++	 * VIRTIO_GPU_COLOR_PM_SUSPENDED is set from the start of a suspend
++	 * until its notifier has run after the resume, and the bits above it
++	 * count the resumes. Every commit sends a description while it is set,
++	 * and the first one after it sends one again.
 +	 */
 +	struct mutex color_lock;
 +	struct notifier_block color_pm_nb;
-+	atomic_t color_epoch;
-+	atomic_t color_suspended;
++	atomic_t color_pm;
 +
  	struct work_struct obj_free_work;
  	spinlock_t obj_free_lock;
  	struct list_head obj_free_list;
-@@ -490,6 +515,9 @@ int virtio_gpu_cmd_get_display_info(struct virtio_gpu_device *vgdev);
+@@ -490,6 +517,9 @@ int virtio_gpu_cmd_get_display_info(struct virtio_gpu_device *vgdev);
  int virtio_gpu_cmd_get_capset_info(struct virtio_gpu_device *vgdev, int idx);
  int virtio_gpu_cmd_uml_get_memory(struct virtio_gpu_device *vgdev, u32 flags,
  				  u32 min_idle_ms, u64 min_bytes);
@@ -520,12 +540,13 @@ index a5a4646259fc437767bf1e518689af039ebd8300..2841768e0672f1cf43d72e8ff808bee9
  int virtio_gpu_cmd_get_capset(struct virtio_gpu_device *vgdev,
  			      int idx, int version,
  			      struct virtio_gpu_drv_cap_cache **cache_p);
-@@ -638,6 +666,25 @@ void virtio_gpu_vram_unmap_dma_buf(struct device *dev,
+@@ -638,6 +668,26 @@ void virtio_gpu_vram_unmap_dma_buf(struct device *dev,
  int virtio_gpu_execbuffer_ioctl(struct drm_device *dev, void *data,
  				struct drm_file *file);
  
 +/* virtgpu_color.c */
 +#define VIRTIO_GPU_COLOR_PLANE_FORMATS 2
++#define VIRTIO_GPU_COLOR_PM_SUSPENDED 1
 +void virtio_gpu_color_init(struct virtio_gpu_device *vgdev);
 +void virtio_gpu_color_fini(struct virtio_gpu_device *vgdev);
 +void virtio_gpu_color_connector_init(struct virtio_gpu_device *vgdev,
@@ -547,10 +568,10 @@ index a5a4646259fc437767bf1e518689af039ebd8300..2841768e0672f1cf43d72e8ff808bee9
  void virtio_gpu_memory_report_init(struct virtio_gpu_device *vgdev);
  int virtio_gpu_memory_report_register(struct virtio_gpu_device *vgdev);
 diff --git a/drivers/gpu/drm/virtio/virtgpu_kms.c b/drivers/gpu/drm/virtio/virtgpu_kms.c
-index 2e6e705d99ca8cfb4f1ee3e84d2633912eae6fcb..48ebe1fa55a5fd47a5d4620211878a866ae6785e 100644
+index 2e6e705d99ca8cfb4f1ee3e84d2633912eae6fcb..c712a88b088df3aa5f428176a6e929ec62f44138 100644
 --- a/drivers/gpu/drm/virtio/virtgpu_kms.c
 +++ b/drivers/gpu/drm/virtio/virtgpu_kms.c
-@@ -210,15 +210,33 @@ int virtio_gpu_init(struct virtio_device *vdev, struct drm_device *dev)
+@@ -210,6 +210,22 @@ int virtio_gpu_init(struct virtio_device *vdev, struct drm_device *dev)
  	if (virtio_has_feature(vgdev->vdev, VIRTIO_GPU_F_UML_MEMORY_REPORT))
  		vgdev->has_uml_memory_report = true;
  
@@ -573,20 +594,18 @@ index 2e6e705d99ca8cfb4f1ee3e84d2633912eae6fcb..48ebe1fa55a5fd47a5d4620211878a86
  	DRM_INFO("features: %cvirgl %cedid %cresource_blob %chost_visible",
  		 vgdev->has_virgl_3d    ? '+' : '-',
  		 vgdev->has_edid        ? '+' : '-',
- 		 vgdev->has_resource_blob ? '+' : '-',
- 		 vgdev->has_host_visible ? '+' : '-');
- 
--	DRM_INFO("features: %ccontext_init %cmemory_report\n",
-+	DRM_INFO("features: %ccontext_init %cmemory_report %ccolor %cscanout_10bit\n",
+@@ -219,6 +235,10 @@ int virtio_gpu_init(struct virtio_device *vdev, struct drm_device *dev)
+ 	DRM_INFO("features: %ccontext_init %cmemory_report\n",
  		 vgdev->has_context_init ? '+' : '-',
--		 vgdev->has_uml_memory_report ? '+' : '-');
-+		 vgdev->has_uml_memory_report ? '+' : '-',
-+		 vgdev->has_uml_color ? '+' : '-',
-+		 vgdev->has_uml_scanout_10bit ? '+' : '-');
+ 		 vgdev->has_uml_memory_report ? '+' : '-');
++	if (IS_ENABLED(CONFIG_DRM_VIRTIO_GPU_UML_COLOR))
++		DRM_INFO("features: %ccolor %cscanout_10bit\n",
++			 vgdev->has_uml_color ? '+' : '-',
++			 vgdev->has_uml_scanout_10bit ? '+' : '-');
  
  	ret = virtio_find_vqs(vgdev->vdev, 2, vqs, vqs_info, NULL);
  	if (ret) {
-@@ -243,6 +261,8 @@ int virtio_gpu_init(struct virtio_device *vdev, struct drm_device *dev)
+@@ -243,6 +263,8 @@ int virtio_gpu_init(struct virtio_device *vdev, struct drm_device *dev)
  		DRM_INFO("KMS disabled\n");
  		vgdev->num_scanouts = 0;
  		vgdev->has_edid = false;
@@ -595,7 +614,7 @@ index 2e6e705d99ca8cfb4f1ee3e84d2633912eae6fcb..48ebe1fa55a5fd47a5d4620211878a86
  		dev->driver_features &= ~(DRIVER_MODESET | DRIVER_ATOMIC);
  	} else {
  		DRM_INFO("number of scanouts: %d\n", num_scanouts);
-@@ -257,6 +277,7 @@ int virtio_gpu_init(struct virtio_device *vdev, struct drm_device *dev)
+@@ -257,6 +279,7 @@ int virtio_gpu_init(struct virtio_device *vdev, struct drm_device *dev)
  		DRM_ERROR("modeset init failed\n");
  		goto err_scanouts;
  	}
@@ -603,7 +622,7 @@ index 2e6e705d99ca8cfb4f1ee3e84d2633912eae6fcb..48ebe1fa55a5fd47a5d4620211878a86
  
  	virtio_device_ready(vgdev->vdev);
  
-@@ -302,6 +323,7 @@ void virtio_gpu_deinit(struct drm_device *dev)
+@@ -302,6 +325,7 @@ void virtio_gpu_deinit(struct drm_device *dev)
  {
  	struct virtio_gpu_device *vgdev = dev->dev_private;
  
@@ -649,10 +668,10 @@ index 192327723bb9ad1e40c6742f5afa363498311fea..b1acdde536caa5994bbc665b0c3b6cb3
  
  	plane = drmm_universal_plane_alloc(dev, struct drm_plane, dev,
 diff --git a/drivers/gpu/drm/virtio/virtgpu_uml.h b/drivers/gpu/drm/virtio/virtgpu_uml.h
-index 6a11b4bd33a730311364e3ec107dfc480028fa80..a3d16962781c76653a8aee5d1f8962beeed402e0 100644
+index 6a11b4bd33a730311364e3ec107dfc480028fa80..5bcad0cf96dff641b0553eb3ffe3cf8c695f2eb5 100644
 --- a/drivers/gpu/drm/virtio/virtgpu_uml.h
 +++ b/drivers/gpu/drm/virtio/virtgpu_uml.h
-@@ -1,23 +1,46 @@
+@@ -1,23 +1,48 @@
  /* SPDX-License-Identifier: GPL-2.0-or-later */
  /*
 - * Private Virtio-GPU memory-report extension.
@@ -694,11 +713,13 @@ index 6a11b4bd33a730311364e3ec107dfc480028fa80..a3d16962781c76653a8aee5d1f8962be
 + * driver queues VIRTIO_GPU_CMD_UML_SET_SCANOUT_DESCRIPTION before the
 + * SET_SCANOUT and RESOURCE_FLUSH of the commit that changes it, and the host
 + * applies it to every flush that follows it on the queue, until the next
-+ * description. A device reset, and the resume of a suspended guest, return
++ * description. A device reset, and a new negotiation of the features, return
 + * the host to the description of an sRGB SDR frame, so the driver sends one
-+ * with the first commit after a probe or a resume. The host refuses a body it
-+ * does not know, with VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER, and keeps what it
-+ * had.
++ * with the first commit after a probe. A suspend does not change it: the
++ * requests the host keeps across a suspend were made under it, and the driver
++ * sends one again with the first commit after a resume all the same. The host
++ * refuses a body it does not know, with VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER,
++ * and keeps what it had.
 + *
 + * Bits 21 to 23 are the last device-specific feature bits (24 to 40 belong to
 + * the transports), and upstream's virtio_gpu.h uses 0 to 4. Commands 0x0f00
@@ -714,7 +735,7 @@ index 6a11b4bd33a730311364e3ec107dfc480028fa80..a3d16962781c76653a8aee5d1f8962be
   */
  #ifndef VIRTGPU_UML_H
  #define VIRTGPU_UML_H
-@@ -28,6 +51,7 @@
+@@ -28,6 +53,7 @@
  #else
  #include <stdint.h>
  typedef uint8_t __u8;
@@ -722,7 +743,7 @@ index 6a11b4bd33a730311364e3ec107dfc480028fa80..a3d16962781c76653a8aee5d1f8962be
  typedef uint32_t __le32;
  typedef uint64_t __le64;
  struct virtio_gpu_ctrl_hdr {
-@@ -41,12 +65,31 @@ struct virtio_gpu_ctrl_hdr {
+@@ -41,12 +67,31 @@ struct virtio_gpu_ctrl_hdr {
  #endif
  
  #define VIRTIO_GPU_F_UML_MEMORY_REPORT 23
@@ -754,7 +775,7 @@ index 6a11b4bd33a730311364e3ec107dfc480028fa80..a3d16962781c76653a8aee5d1f8962be
  
  /* GET_MEMORY flags. */
  /* Raise VIRTIO_GPU_EVENT_UML_MEMORY when the pool's state changes. */
-@@ -115,4 +158,50 @@ struct virtio_gpu_uml_memory {
+@@ -115,4 +160,50 @@ struct virtio_gpu_uml_memory {
  	struct virtio_gpu_uml_memory_holder holders[];
  };
  

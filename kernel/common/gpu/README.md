@@ -33,8 +33,10 @@ always offers the feature; a kernel built without
   blob, and the first commit after a probe or a resume, queues
   `VIRTIO_GPU_CMD_UML_SET_SCANOUT_DESCRIPTION` on the control queue before its
   scanout update and flush. The host applies the description to the flushes
-  that follow it in queue order. No description, a device reset and a resume
-  mean an sRGB SDR frame; metadata with EOTF 0, and no metadata, are SDR.
+  that follow it in queue order. No description, a device reset and a new
+  negotiation of the features mean an sRGB SDR frame; a suspend keeps the
+  description, which the driver sends again with its first commit after the
+  resume. Metadata with EOTF 0, and no metadata, are SDR.
 - `VIRTIO_GPU_F_UML_SCANOUT_10BIT` (valid only with the colour feature) lets the
   primary plane list `XBGR2101010` and `ABGR2101010`, which the host refuses
   unless it was negotiated. The Darwin product host does not offer it yet.

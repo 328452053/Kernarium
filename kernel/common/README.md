@@ -227,8 +227,8 @@ named `guest-*` / `kernel-darwin-*` tests enforce them.
     queues `VIRTIO_GPU_CMD_UML_SET_SCANOUT_DESCRIPTION` before its own scanout
     update and flush, so the host applies the description to the flushes that
     follow it in control-queue order; a commit that changes nothing sends
-    nothing, and a suspend returns the host to sRGB SDR until the next commit
-    sends one. With `VIRTIO_GPU_F_UML_SCANOUT_10BIT` the primary plane also
+    nothing, and the first commit after a resume sends one again (the host keeps
+    it through a suspend). With `VIRTIO_GPU_F_UML_SCANOUT_10BIT` the primary plane also
     lists `XBGR2101010` and `ABGR2101010`. The connector refuses HDR metadata
     other than static type 1 with an EOTF of 0 to 3
     ([`gpu/README.md`](gpu/README.md#colour-description-virtio_gpu_f_uml_color)).
