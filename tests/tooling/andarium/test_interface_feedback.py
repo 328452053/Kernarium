@@ -77,6 +77,18 @@ class InterfaceFeedbackSources(unittest.TestCase):
                     len(INTERFACE_CALL.findall(code(self.root / relative))),
                     count)
 
+    def test_each_ruler_attaches_feedback(self) -> None:
+        source = code(self.root / "Andarium/Andarium/Shared/Ruler.swift")
+        for view, attachment in (
+            ("Ruler", r"GuestRuler\(.*?^\s*\)\s*\.rulerFeedback\(index:\s*index\)"),
+            ("StoragePanel", r"GuestStoragePanel\(.*?^\s*\)\s*\{\s*ruler,\s*index in"
+             r"\s+ruler\.rulerFeedback\(index:\s*index\)\s*\}"),
+        ):
+            with self.subTest(view=view):
+                declaration = re.search(rf"(?ms)^struct {view}: View \{{(.*?)^}}", source)
+                self.assertIsNotNone(declaration, f"{view} declaration not found")
+                self.assertRegex(declaration[1], "(?ms)" + attachment, f"{view} has no ruler feedback attachment")
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
