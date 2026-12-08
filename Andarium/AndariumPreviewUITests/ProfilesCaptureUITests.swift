@@ -36,7 +36,7 @@ final class ProfilesCaptureUITests: XCTestCase {
     @MainActor
     func testTheSheetWithLongNames() {
         let first = "Travel and work testing", second = "出差和旅行时使用的工作资料"
-        capture("sheet-long-names", "profiles", ["-machines", "\(first),\(second)", "-machineInUse", first]) { app in
+        capture("sheet-long-names", "profiles-none", ["-machines", "\(first),\(second)", "-machineInUse", first]) { app in
             XCTAssertTrue(self.root(app, first).waitForExistence(timeout: 20))
         }
     }
@@ -45,6 +45,16 @@ final class ProfilesCaptureUITests: XCTestCase {
     func testTheSheetWithListsThatFold() {
         capture("sheet-many", "profiles-many", ["-machines", "Work,Games,Music", "-machineInUse", "Default"]) { app in
             XCTAssertTrue(self.root(app, "Default").waitForExistence(timeout: 20))
+        }
+    }
+
+    @MainActor
+    func testTheEndOfALongListInTheSheet() {
+        capture("sheet-many-show-all", "profiles-many", ["-machines", "Work,Games,Music", "-machineInUse", "Default"]) { app in
+            XCTAssertTrue(app.buttons["profiles-done"].waitForExistence(timeout: 20))
+            let showAll = app.buttons["Show all 14 snapshots"]
+            for _ in 0..<8 where !(showAll.exists && showAll.isHittable) { app.swipeUp() }
+            XCTAssertTrue(showAll.exists, "the list of the profile in use does not fold")
         }
     }
 
