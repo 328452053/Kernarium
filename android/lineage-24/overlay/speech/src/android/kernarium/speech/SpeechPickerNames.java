@@ -3,7 +3,8 @@ package android.kernarium.speech;
 
 import android.content.Context;
 import android.os.LocaleList;
-import com.android.internal.app.LocaleStore;
+import com.android.internal.app.LocaleHelper;
+import com.android.internal.app.LocalePicker;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Locale;
@@ -26,26 +27,31 @@ final class SpeechPickerNames {
     }
 
     static Map<String, Locale> load(Context context) {
-        // Follow the Setup Wizard's translated locale levels and native labels.
+        // Use the picker's locale resources and native labels without loading SIM suggestions.
+        var translated = new HashSet<String>();
+        for (String tag : LocalePicker.getSystemAssetLocales()) {
+            translated.add(languageScript(Locale.forLanguageTag(tag)));
+        }
         var names = new HashMap<String, Locale>();
         var ambiguous = new HashSet<String>();
-        for (var language : LocaleStore.getLevelLocales(context, Set.of(), null, true)) {
-            Locale locale = language.getLocale();
-            if (LocaleList.isPseudoLocale(locale)) {
+        for (String tag : LocalePicker.getSupportedLocales(context)) {
+            Locale locale = Locale.forLanguageTag(tag).stripExtensions();
+            if (locale.getLanguage().isEmpty() || LocaleList.isPseudoLocale(locale)
+                    || !translated.contains(languageScript(locale))) {
                 continue;
             }
-            add(names, ambiguous, language.getFullNameNative(), locale);
+            Locale language = new Locale.Builder().setLocale(locale).setRegion("").build();
+            add(names, ambiguous, LocaleHelper.getDisplayName(language, language, true), language);
             if (!locale.getCountry().isEmpty()) {
-                continue;
-            }
-            for (var region : LocaleStore.getLevelLocales(context, Set.of(), language, true)) {
-                if (!LocaleList.isPseudoLocale(region.getLocale())) {
-                    add(names, ambiguous, region.getFullCountryNameNative(), region.getLocale());
-                }
+                add(names, ambiguous, LocaleHelper.getDisplayCountry(locale, locale), locale);
             }
         }
         ambiguous.forEach(names::remove);
         return Map.copyOf(names);
+    }
+
+    private static String languageScript(Locale locale) {
+        return locale.getLanguage() + "-" + SpeechVoices.likelyScript(locale);
     }
 
     private static void add(Map<String, Locale> names, Set<String> ambiguous, String label, Locale locale) {

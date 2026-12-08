@@ -38,6 +38,10 @@ MUTANTS = {
     "file callback puts the frame before text offsets": (FILE_RANGE_SOURCE,
         "dispatchOnRangeStart(start, end, markerInFrames)",
         "dispatchOnRangeStart(markerInFrames, start, end)"),
+    "include untranslated picker names": ("SpeechPickerNames.java",
+        " || !translated.contains(languageScript(locale))", ""),
+    "retain ambiguous picker names": ("SpeechPickerNames.java", "ambiguous.forEach(names::remove);", ""),
+    "include pseudo picker names": ("SpeechPickerNames.java", " || LocaleList.isPseudoLocale(locale)", ""),
     "no deadline": (ENGINE_SOURCE, "now >= chunk.deadline && end", "now < 0 && end"),
     "no utterance id check": (ENGINE_SOURCE, " || !chunk.id.equals(id)", ""),
     "no rebuild": (ENGINE_SOURCE, "connection == Connection.SUSPECT\n                    ||",
@@ -253,6 +257,7 @@ def run(tools: dict[str, str], root: Path) -> None:
     subprocess.run([*java_wire, classes, *wire_entry], check=True, timeout=8)
     subprocess.run([*java, classes, *session_entry], check=True, timeout=8)
     targets = {"SpeechCheckpoint.java": checkpoint_entry, "SpeechText.java": language_entry,
+               "SpeechPickerNames.java": language_entry,
                "SpeechWire.java": wire_entry, "SpeechSession.java": session_entry}
 
     for index, (label, (name, original, replacement)) in enumerate(MUTANTS.items()):
