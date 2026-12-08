@@ -286,18 +286,22 @@ struct RefusedPresentationTests {
         }
     }
 
-    /// Stop is asked as the boot screen's feedback sheet goes: UIKit refuses
-    /// the question then, and it is offered again. The sheet's button opens
-    /// again afterwards, and the question goes with the boot.
-    @Test(arguments: [false, true])
-    func theStopQuestionAskedWhileTheFeedbackSheetGoesIsShown(bootEnds: Bool) async throws {
+    /// Stop is asked as the boot screen's feedback sheet goes, or while it is
+    /// still coming, when UIKit refuses the question. It is shown all the same,
+    /// Send feedback opens again afterwards, and the question goes with the boot.
+    @Test(arguments: [false, true], [false, true])
+    func theStopQuestionAskedWhileTheFeedbackSheetMovesIsShown(coming: Bool, bootEnds: Bool) async throws {
         try await onScreen(.booting(.normal)) { rig in
             try await showSlowStart(rig)
             rig.model.feedbackServices.canSendMail = { true }
             rig.model.feedbackFromBoot = true
-            #expect(await closeFeedback(rig))
-            try await Task.sleep(for: .milliseconds(100))
-            #expect(rig.root.presentedViewController?.isBeingDismissed == true, "the sheet is not on its way out")
+            if coming {
+                #expect(await eventually { rig.root.presentedViewController?.isBeingPresented == true })
+            } else {
+                #expect(await closeFeedback(rig))
+                try await Task.sleep(for: .milliseconds(100))
+                #expect(rig.root.presentedViewController?.isBeingDismissed == true, "the sheet is not on its way out")
+            }
             rig.model.askToStop()
             #expect(await eventually { rig.alert?.title == Self.stopTitle }, "the question does not come")
             if bootEnds {
@@ -366,6 +370,41 @@ struct RefusedPresentationTests {
             rig.model.legacyInstallQuestion = LegacyInstallQuestion(target: LegacyTarget(appLevel: 7, requiredLevel: 24))
             if !alertFirst { raiseNotice(rig) }
             #expect(Set(await answerEverything(rig)) == [Self.notice, LegacyInstallWords.title])
+        }
+    }
+
+    /// An alert that meets the side keys' tip shows once: it is not withdrawn
+    /// while the tip is still on its way out.
+    @Test func anAlertOverTheSideKeysTipShowsOnce() async throws {
+        try await onScreen { rig in
+            #expect(await eventually { rig.presented.last?.modalPresentationStyle == .popover }, "no tip")
+            try await Task.sleep(for: .milliseconds(700))
+            raiseNotice(rig)
+            var seen = Set<ObjectIdentifier>()
+            var went = false
+            let deadline = ContinuousClock.now + .seconds(3)
+            while ContinuousClock.now < deadline {
+                if let alert = rig.alert {
+                    seen.insert(ObjectIdentifier(alert))
+                    went = went || alert.isBeingDismissed
+                }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            #expect(seen.count == 1 && !went, "the alert showed \(seen.count) times, went \(went)")
+            #expect(await answerEverything(rig) == [Self.notice])
+        }
+    }
+
+    /// Home's own alerts are outside the rule. One asked for in the same turn
+    /// as the screens' alert costs neither of the two.
+    @Test(arguments: [false, true])
+    func theScreensAlertAndHomesOwnInOneTurnAreBothShown(homesFirst: Bool) async throws {
+        try await onScreen(.home) { rig in
+            if homesFirst { rig.model.startBlocked = true }
+            raiseNotice(rig)
+            if !homesFirst { rig.model.startBlocked = true }
+            #expect(Set(await answerEverything(rig)) == [Self.notice, StartSpaceWords.title])
+            #expect(!rig.model.startBlocked)
         }
     }
 
