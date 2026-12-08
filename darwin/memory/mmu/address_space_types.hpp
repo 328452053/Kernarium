@@ -5,6 +5,7 @@
 #include "../domain_heap.hpp"
 #include "fill_index.hpp"
 #include "frame_accounting.hpp"
+#include "frame_heap.hpp"
 #include "mapped_backing.hpp"
 #include "uml_darwin_static_mmu.h"
 #include "word_shared_mutex.hpp"
@@ -110,10 +111,23 @@ struct GenerationState final {
 #if DARWIN_UML_X86_64_GUEST
 	using CodeChangeRing =
 		std::array<CodeChangeRecord, DARWIN_UML_STATIC_X86_CODE_CHANGE_CAPACITY>;
+	/* Preallocate the ring with the generation, in the domain heap. Code
+	 * stores and mapping retirement must be able to publish without allocating. */
+	const HeapOwned<CodeChangeRing> code_history_storage{
+		make_in_heap<CodeChangeRing>(heap.get())};
 #else
 	using CodeChangeRing = std::array<CodeChangeRecord, 1024>;
+	CodeChangeRing code_history_storage{};
 #endif
-	CodeChangeRing code_history{};
+
+	[[nodiscard]] CodeChangeRing &code_history() noexcept
+	{
+#if DARWIN_UML_X86_64_GUEST
+		return *code_history_storage;
+#else
+		return code_history_storage;
+#endif
+	}
 #if DARWIN_UML_X86_64_GUEST
 	/* The generation's writer locations (frame_accounting.hpp), guarded by
 	 * the mapping lock. */
@@ -236,7 +250,7 @@ inline void publish_code_changes(std::atomic_uint64_t &changes,
 inline void publish_code_changes(GenerationState &state,
 	std::span<const CodeChangeRange> ranges) noexcept
 {
-	publish_code_changes(state.code_changes, state.code_history, ranges);
+	publish_code_changes(state.code_changes, state.code_history(), ranges);
 }
 
 inline void publish_code_change(GenerationState &state,
@@ -290,7 +304,7 @@ inline void publish_untracked_code_changes(
 	std::uint64_t sequence, CodeChangeRange *output, std::size_t capacity,
 	std::uint64_t *current_sequence) noexcept
 {
-	return code_changes_since(state.code_changes, state.code_history,
+	return code_changes_since(state.code_changes, state.code_history(),
 		sequence, output, capacity, current_sequence);
 }
 
