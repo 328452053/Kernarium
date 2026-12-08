@@ -27,9 +27,9 @@ struct ProfileIconCard: View {
     var body: some View {
         if let switcher = model.machines, let elsewhere = switcher.elsewhere {
             // Once that profile is the one chosen there is nothing left to
-            // tap: the card says where the app is and that its profile is
-            // chosen, and the note under the Profiles row says to reopen
-            // (`ProfileNotes`).
+            // tap: the card says where the app is, that its profile is chosen
+            // and to reopen; the note under the Profiles row says to reopen
+            // too (`ProfileNotes`).
             let chosen = switcher.chosenID == elsewhere.id
             NoticeCard(
                 symbol: "square.stack.3d.up.fill", color: .accentColor,

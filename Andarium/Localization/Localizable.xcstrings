@@ -2454,6 +2454,35 @@
         }
       }
     },
+    "Already chosen for the next start. Close and reopen Andarium." : {
+      "comment" : "The text of the card on Home after an icon of another profile's app was opened, once that profile is chosen already; the title above it names the app and the profile. It has no button, so it says what is left to do.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ya está elegido para el próximo inicio. Cierra y vuelve a abrir Andarium."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "次回の起動用に選択済みです。Andariumを閉じてから開き直してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已选为下次启动项。请关闭并重新打开Andarium。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已選為下次啟動項目。請關閉並重新打開Andarium。"
+          }
+        }
+      }
+    },
     "An Android screen reader can." : {
       "comment" : "Second sentence of the card that offers a screen reader of Android, after \"VoiceOver can't read Android's screen.\": it says that a screen reader of the Android system can read it, TalkBack or another one.",
       "localizations" : {
@@ -5240,7 +5269,7 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "選択中は削除できません。先に別のプロファイルを選択してください。"
+            "value" : "選択されている間は削除できません。先に別のプロファイルを選択してください。"
           }
         },
         "zh-Hans" : {
@@ -17638,35 +17667,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "簡訊"
-          }
-        }
-      }
-    },
-    "That profile is already chosen for the next start." : {
-      "comment" : "The text of the card on Home after an icon of another profile's app was opened, once that profile is chosen already; the title above it names the app and the profile.",
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ese perfil ya está elegido para el próximo inicio."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "そのプロファイルは、すでに次回の起動用に選択されています。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "该环境已选为下次启动项。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "該環境已選為下次啟動項目。"
           }
         }
       }

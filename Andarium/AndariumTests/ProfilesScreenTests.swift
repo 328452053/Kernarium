@@ -487,7 +487,9 @@ final class ProfilesScreenTests {
         #expect(home.machines.nextName == "Games" && home.machines.choiceAlert?.next == "Games")
         #expect(home.machines.elsewhere == nil)
 
-        // Chosen already: the card says what is left to do, and offers nothing to tap but its close.
+        // Chosen already: the card's text is the one sentence that says it is chosen and to reopen, and it
+        // offers nothing to tap but its close.
+        #expect(ProfileWords.alreadyChosen == "Already chosen for the next start. Close and reopen Andarium.")
         home.machines.elsewhere = .init(app: "Maps", id: home.id("Games"), profile: "Games")
         let left = [
             ProfileWords.isElsewhere(app: "Maps", profile: "Games"), ProfileWords.alreadyChosen,
@@ -496,7 +498,9 @@ final class ProfilesScreenTests {
             ScreenTree.element(labelled: left, in: screen.view) != nil && card() == nil
         }, "\(showed())")
         #expect(!ScreenTree.labels(in: screen.view).contains { $0.contains(ProfileWords.chooseThenReopen("Games").keepingTogether) })
-        // The close-and-reopen sentence is the Profiles row's note, once (`ProfileNotes`), not the card's.
+        #expect(!ScreenTree.labels(in: screen.view).contains { $0.contains(choose) })
+        #expect(ScreenTree.nodes(in: screen.view).allSatisfy { ScreenTree.actionNamed(choose, of: $0) == nil })
+        // Not the Profiles row's sentence, which names the profile to start (`ProfileNotes`, once on Home).
         #expect(!ScreenTree.labels(in: screen.view).contains { $0.contains(VirtualMachineWords.reopen(to: "Games").keepingTogether) })
         let close = try #require(ScreenTree.element(labelled: String(localized: "Dismiss"), in: screen.view))
         #expect(close.accessibilityActivate())

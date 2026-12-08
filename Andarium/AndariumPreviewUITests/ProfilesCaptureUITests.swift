@@ -134,15 +134,18 @@ final class ProfilesCaptureUITests: XCTestCase {
     func testTheCardOfAnIconWhoseProfileIsChosenAlready() {
         // The profile of the icon is the last of the list: Work.
         capture("icon-card-chosen", "profiles-icon", Self.several + ["-machineNext", "Work"]) { app in
+            // The card's text is exactly this sentence, after the title that names the app and its profile.
             let card = app.descendants(matching: .any).matching(
-                NSPredicate(format: "label BEGINSWITH %@ AND label CONTAINS %@",
+                NSPredicate(format: "label BEGINSWITH %@ AND label ENDSWITH %@",
                             "\u{201C}Maps\u{201D} is in \u{201C}Work\u{201D}",
-                            "That profile is already chosen for the next start.")).firstMatch
+                            ", Already chosen for the next start. Close and reopen Andarium.")).firstMatch
             XCTAssertTrue(card.waitForExistence(timeout: 20), "no card that names the app and its chosen profile")
+            XCTAssertFalse(card.label.contains("Choose"), card.label)
             XCTAssertFalse(app.buttons["profile-icon-choose"].exists)
-            // The sentence about reopening is the note under the Profiles row, once.
-            XCTAssertFalse(card.label.contains("Close and reopen"), card.label)
-            XCTAssertTrue(app.staticTexts["Close and reopen Andarium to start \u{201C}Work\u{201D}."].exists)
+            XCTAssertFalse(app.buttons["Choose \u{201C}Work\u{201D}"].exists)
+            // The note under the Profiles row still says its own sentence, once.
+            XCTAssertEqual(app.staticTexts.matching(
+                NSPredicate(format: "label == %@", "Close and reopen Andarium to start \u{201C}Work\u{201D}.")).count, 1)
         }
     }
 
