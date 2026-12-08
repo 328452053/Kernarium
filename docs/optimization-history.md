@@ -696,7 +696,7 @@ per guest byte and buffer restarts both fell.
 | --- | --- |
 | Enter the miss path through a stub that each code buffer shares, and name the faulting instruction from the unit's RIP entries instead of storing its address at every access | Accepted, most of the saving. Only an exit pays to read the entries, so a miss that resumes costs nothing new. A cold path beyond a short address's reach needs a RIP entry of its own, which only a unit over a megabyte exercises. |
 | Share the budget exit of a unit's entry, and load the linker's address from the frame | Accepted. Code that no hot path runs is the cheap place to save. |
-| Judge the saving by compilations as well as bytes | Measured. Buffer restarts follow the bytes, but compilations fall only where a program's live code comes near the buffer; the largest programs still fill it. |
+| Judge the saving by compilations as well as bytes | Measured. Buffer restarts fell with the bytes, but compilations per instruction while navigating did not clearly fall, since the largest programs still fill the buffer; a smaller translation is not yet a faster one. |
 
 ## AArch32 gadget engine
 
