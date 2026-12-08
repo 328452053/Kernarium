@@ -4,12 +4,19 @@
 
 The check is `kernarium_wide_render_targets`
 (android/lineage-24/overlay/tools/kernarium_wide_render_targets.cpp), run as the
-shell user over adb. Fourteen config rows check which EGL configs an ordinary
+shell user over adb, then `kernarium_image_reader`
+(android/lineage-24/overlay/image_reader). Fourteen config rows check which EGL configs an ordinary
 request, a recorder's and the composer's get; sixteen more render into
 RGBA_1010102 and RGBA_FP16 targets through EGL and Vulkan and read the values
 back, {egl, vulkan} x {rgba1010102, rgba16f} x {clear, draw, sample, compose};
-four read rows, {egl, vulkan} x {rgba1010102, rgba16f}, render the six patches
-into a window that an AImageReader owns and read the newest image on the CPU.
+six read rows read images on the CPU through an AImageReader: {egl, vulkan} x
+{rgba1010102, rgba16f} and egl-rgba8888 render the six patches into its window,
+and yuv420-read writes a YV12 frame there.
+
+The Java check reads an RGBA_FP16, an RGBA_8888, an RGBA_1010102 and a
+YUV_420_888 image through ImageReader and Image.getPlanes(). Each row must read
+exactly the format, plane strides and lengths written here and every pixel it
+expects.
 
 For each compose row the tool shows six patches on a full-screen layer of the
 format, prints a SHOWING line and waits for a line on standard input. The runner
@@ -19,9 +26,13 @@ SDR, so each shows the patch's colour clamped to it, within one code. Each
 compose row starts the patches at the next colour, so that a screen that still
 shows the row before does not pass.
 
-A read row judges its own pixels (the RGBA_FP16 patches; for RGBA_1010102 the
-NDK's refusal of a plane with its exact code, which is not a pass of pixels) and
-requires that the plane call leaves the process's descriptors as they were. It
+A read row judges its own pixels and the runner requires the plane it read: the
+NDK's strides and length of an RGBA_FP16 or RGBA_8888 plane, the three planes of
+a YUV image, or for RGBA_1010102 the NDK's refusal of a plane with its exact
+code, which is not a pass of pixels. A row that read a window also requires that
+the plane call leaves the process's descriptors as they were. Each read row
+unlocks its buffer once more after its images are deleted, and the mapper must
+log for every such probe that the buffer was not locked. It
 prints "READING <row>" before the lock, which can end the tool: the tool then
 exits with a signal's status (128 + the signal) and prints no last line, and
 that is the failure of the row named by the last READING line, not a lost tool.
@@ -39,15 +50,19 @@ The runner fails when:
 - a compose row passed without a SHOWING line, or the screen never showed its
   patches, or a read row passed without a READING line, without an image that
   carried an acquire fence, without draining its frames, with a fence of them
-  left open, or without what it judges (the patches, or the 10-bit refusal's
-  code);
+  left open, or without what it judges (the plane and the patches or samples, or
+  the 10-bit refusal's code);
+- fewer probes than passed read rows, or the tool's log does not say "Buffer was
+  not locked" exactly once for each probe;
+- a Java row fails, is missing or is unknown, or reads anything but its line;
 - the last line's counts do not match the lines;
 - the output does not end with exactly one exit marker after the last line (the
   shell wrapper appends it), or adb itself exits non-zero.
 
 With --expect-withheld the host cannot render to the two formats (the test
 launcher uml-darwin-android17-gpucaps-test), so the guest must offer neither:
-the eight-bit config rows pass, every other row fails for exactly that reason,
+the eight-bit config rows and the two control reads pass, the Java check runs
+without its two wide rows, every other row fails for exactly that reason,
 no EGL config and no EGL_EXT_pixel_format_float, no hardware buffer the
 allocator supports (where it supports an ordinary one) and no swapchain format
 among a surface's complete list, no window is shown, and the tool says FAIL and
@@ -102,8 +117,18 @@ TOOL_SECONDS = 900
 APIS = ("egl", "vulkan")
 FORMATS = ("rgba1010102", "rgba16f")
 STEPS = ("clear", "draw", "sample", "compose")
-# The rows that read a rendered window back on the CPU, in the tool's order (last, because their lock can end the tool).
-READ_ROWS = tuple(f"{api}-{layout}-read" for api in APIS for layout in FORMATS)
+# The rows that read on the CPU, in the tool's order (last, because their lock can end the tool): a window rendered in
+# each wide format, then two controls, of an 8-bit window and of a YUV frame.
+CONTROL_READ_ROWS = ("egl-rgba8888-read", "yuv420-read")
+READ_ROWS = tuple(f"{api}-{layout}-read" for api in APIS for layout in FORMATS) + CONTROL_READ_ROWS
+# The plane the NDK reports for a 720x400 window of each format it has a layout for.
+NDK_PLANES = {"rgba16f": "NDK plane row stride 5760, pixel stride 8, length 2304000",
+              "rgba8888": "NDK plane row stride 2880, pixel stride 4, length 1152000"}
+YUV_READ = ("image format 35 720x400, planes 3, plane 0 pixel stride 1 ", ", every sample as written")
+# What the guest's mapper logs for an unlock of a buffer that holds no lock.
+NOT_LOCKED = "Buffer was not locked"
+JAVA_TOOL = "kernarium_image_reader"
+JAVA_SECONDS = 300
 # The requests of the config rows, each alone, as a recorder makes it and as the composer does.
 REQUESTS = ("rgb888", "rgb565", "hwui")
 REQUEST_VARIANTS = ("", "-recordable", "-target")
@@ -119,6 +144,7 @@ EXIT_LINE = re.compile(re.escape(EXIT_MARKER) + r"(\d+)")
 ROW_LINE = re.compile(r"^(PASS|FAIL) ([a-z][a-z0-9-]*): (.+)$")
 SHOWING_LINE = re.compile(r"^SHOWING ([a-z][a-z0-9-]*) (\d+)x(\d+) patches (\d+) (\d+)$")
 READING_LINE = re.compile(r"^READING ([a-z][a-z0-9-]*)$")
+PROBE_LINE = re.compile(r"^UNLOCKPROBE (\d+)$")
 FINAL_LINE = re.compile(r"^(PASS|FAIL): (\d+) rows, (\d+) failed$")
 
 
@@ -131,6 +157,27 @@ def config_rows() -> list[str]:
 def required_rows() -> list[str]:
     return (config_rows() + [f"{api}-{layout}-{step}" for api in APIS for layout in FORMATS for step in STEPS]
             + list(READ_ROWS))
+
+
+def java_rows(withheld: bool = False) -> dict[str, str]:
+    """The Java check's rows in its order, each with the one line it may pass with."""
+    patches = "patches " + " ".join("(%d,%d,%d)" % patch for patch in PATCHES)
+
+    def plane(format_: int, pixel: int) -> str:
+        return (f"image format {format_} 720x400, planes 1, plane 0 pixel stride {pixel} "
+                f"row stride {720 * pixel} length {720 * 400 * pixel}, {patches}")
+
+    chroma = "pixel stride 2 row stride 720 length 143999"
+    rows = {
+        "java-rgba16f-read": plane(22, 8),
+        "java-rgba8888-read": plane(1, 4),
+        "java-rgba1010102-read": plane(43, 4),
+        "java-yuv420-read": ("image format 35 720x400, planes 3, plane 0 pixel stride 1 row stride 720 length 288000, "
+                             f"plane 1 {chroma}, plane 2 {chroma}, every sample as written"),
+    }
+    if withheld:
+        del rows["java-rgba16f-read"], rows["java-rgba1010102-read"]
+    return rows
 
 
 def patches_of(row: str) -> tuple[tuple[int, int, int], ...]:
@@ -153,6 +200,7 @@ class Report:
     rows: list[tuple[str, str, str]] = dataclasses.field(default_factory=list)  # verdict, name, what was seen
     showing: list[Showing] = dataclasses.field(default_factory=list)
     reading: list[str] = dataclasses.field(default_factory=list)  # the rows the tool began to read, in order
+    probes: list[int] = dataclasses.field(default_factory=list)  # the process of each extra unlock
     final: tuple[str, int, int] | None = None
     exit_status: int | None = None
 
@@ -192,6 +240,10 @@ def parse(output: str) -> Report:
         reading = READING_LINE.match(line)
         if reading:
             report.reading.append(reading.group(1))
+            continue
+        probe = PROBE_LINE.match(line)
+        if probe:
+            report.probes.append(int(probe.group(1)))
             continue
         row = ROW_LINE.match(line)
         if row:
@@ -261,6 +313,10 @@ def layout_problems(report: Report) -> list[str]:
 
 def read_row_problem(name: str, seen: str) -> str | None:
     """What a passing read row's line does not say: it read an image that carried a fence, and what it judged."""
+    if name == "yuv420-read":
+        if all(said in seen for said in YUV_READ):
+            return None
+        return f"{name} passed without every sample of the three planes of a YUV_420_888 image"
     fenced = re.search(r"(\d+) with an acquire fence", seen)
     if fenced is None or int(fenced.group(1)) < 1:
         return f"{name} passed without an image that carried an acquire fence"
@@ -273,9 +329,48 @@ def read_row_problem(name: str, seen: str) -> str | None:
     if "rgba1010102" in name:
         if "refused the plane (-10004) after the lock" not in seen:
             return f"{name} passed without the plane's refusal (-10004) after a successful lock"
-    elif "patches (" not in seen:
-        return f"{name} passed without judging patches"
+    else:
+        plane = NDK_PLANES[name.split("-")[1]]
+        if plane not in seen:
+            return f"{name} passed without the plane '{plane}'"
+        if "patches (" not in seen:
+            return f"{name} passed without judging patches"
     return None
+
+
+def lock_problems(report: Report, log: str) -> list[str]:
+    """Whether every reader released the locks it took, from the tool's probes and the log of its process."""
+    passed = sum(1 for outcome, name, _ in report.rows if name in READ_ROWS and outcome == "PASS")
+    problems = []
+    if len(report.probes) < passed:
+        problems.append(f"{passed} read rows passed but {len(report.probes)} probed their buffer's locks")
+    unlocked = log.count(NOT_LOCKED)
+    if unlocked != len(report.probes):
+        problems.append(f"the mapper logged '{NOT_LOCKED}' {unlocked} times for {len(report.probes)} probes: "
+                        "a reader left a lock held, or one was released twice")
+    return problems
+
+
+def evaluate_java(report: Report, withheld: bool = False) -> list[str]:
+    """What is wrong with the report of the Java check."""
+    expected = java_rows(withheld)
+    if report.final is None:
+        return [f"{JAVA_TOOL} printed no last line (it did not finish), exit status {report.exit_status}"]
+    problems: list[str] = []
+    names = [name for _, name, _ in report.rows]
+    if names != list(expected):
+        problems.append(f"{JAVA_TOOL} printed the rows {names}, not {list(expected)}")
+    failed = sum(1 for outcome, _, _ in report.rows if outcome != "PASS")
+    if report.final != ("FAIL" if failed else "PASS", len(report.rows), failed):
+        problems.append(f"the last line of {JAVA_TOOL} does not count its {len(report.rows)} rows and {failed} failed")
+    if report.exit_status != (1 if failed else 0):
+        problems.append(f"{JAVA_TOOL} exited {report.exit_status} with {failed} rows failed")
+    for outcome, name, seen in report.rows:
+        if outcome != "PASS":
+            problems.append(f"{name} FAIL: {seen}")
+        elif name in expected and seen != expected[name]:
+            problems.append(f"{name} read '{seen}', not '{expected[name]}'")
+    return problems
 
 
 def evaluate(report: Report, screens: collections.abc.Mapping[str, str]) -> list[str]:
@@ -312,7 +407,7 @@ CENSUS = r"(?:, (\d+) sync files open before the window and (\d+) after it close
 
 def withheld_reason(name: str) -> str | None:
     """The pattern of what a required row says where the guest offers no wide format; None for a row that passes."""
-    if name.startswith("config-first-") or name == "config-attributes-eight-bit":
+    if name.startswith("config-first-") or name == "config-attributes-eight-bit" or name in CONTROL_READ_ROWS:
         return None
     sizes, visual, vulkan = next(WIDE[layout] for layout in FORMATS if layout in name)
     if name.startswith("config-attributes-"):
@@ -354,7 +449,15 @@ def evaluate_withheld(report: Report) -> list[str]:
             if match is None or (match.lastindex and int(match.group(2)) > int(match.group(1))):
                 problems.append(f"{name} failed for another reason: {seen}")
     problems += [f"{showing.row} showed a window" for showing in report.showing]
-    problems += [f"{name} began to read a window although its format is withheld" for name in report.reading]
+    problems += [f"{name} began to read a window although its format is withheld" for name in report.reading
+                 if name not in CONTROL_READ_ROWS]
+    problems += [f"{name} passed without reading" for outcome, name, _ in report.rows
+                 if name in CONTROL_READ_ROWS and outcome == "PASS" and name not in report.reading]
+    for outcome, name, seen in report.rows:
+        if name in CONTROL_READ_ROWS and outcome == "PASS":
+            problem = read_row_problem(name, seen)
+            if problem:
+                problems.append(problem)
     return problems
 
 
@@ -532,6 +635,12 @@ def check(device: guest_proc.Device, vnc_port: int, withheld: bool = False) -> N
         command, lambda showing, deadline: read_screen(showing, vnc_port, tool_deadline=deadline))
     print("-- report --\n" + summary(report, screens))
     problems = evaluate_withheld(report) if withheld else evaluate(report, screens)
+    log = "\n".join(device.shell(f"logcat -d --pid={pid}", timeout=60) for pid in sorted(set(report.probes)))
+    problems += lock_problems(report, log)
+    java = parse(device.shell(f"{JAVA_TOOL}{' --without-wide' if withheld else ''}; echo {EXIT_MARKER}$?",
+                              timeout=JAVA_SECONDS))
+    print("-- Java report --\n" + "\n".join(f"{outcome} {name}: {seen}" for outcome, name, seen in java.rows))
+    problems += evaluate_java(java, withheld)
     if problems:
         raise Failure("; ".join(problems))
 

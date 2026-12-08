@@ -51,6 +51,8 @@ AImage* gFenced = nullptr;
 int gFencedSignalled = 0;
 /* The image whose pixels the caller was given. */
 AImage* gHeld = nullptr;
+/* Its buffer, referenced, once the reader has locked it. */
+AHardwareBuffer* gLocked = nullptr;
 int gHeldSignalled = 0;
 /* Frames the listener acquired, how many carried a fence, and the calls and batches they came in. */
 int gAcquired = 0;
@@ -194,6 +196,13 @@ bool tableHasRoom() {
 
 }  // namespace
 
+void probeUnlock(AHardwareBuffer* buffer) {
+    printf("UNLOCKPROBE %d\n", static_cast<int>(getpid()));
+    fflush(stdout);
+    AHardwareBuffer_unlock(buffer, nullptr);
+    AHardwareBuffer_release(buffer);
+}
+
 bool readerStalled() {
     return gStalled;
 }
@@ -307,6 +316,11 @@ const char* readReaderWindow(int waitMilliseconds, ReaderPixels* pixels) {
     pixels->planeStatus = AImage_getPlaneData(gHeld, 0, &data, &pixels->length);
     pixels->descriptorsAfter = countDescriptors();
     pixels->roomAfter = tableHasRoom();
+    /* Every answer but this one comes after a lock that worked. */
+    if (pixels->planeStatus != AMEDIA_IMGREADER_CANNOT_LOCK_IMAGE && buffer != nullptr) {
+        AHardwareBuffer_acquire(buffer);
+        gLocked = buffer;
+    }
     if (pixels->planeStatus == AMEDIA_OK) {
         pixels->data = data;
         pixels->rowStrideStatus = AImage_getPlaneRowStride(gHeld, 0, &pixels->rowStride);
@@ -335,4 +349,8 @@ void closeReaderWindow() {
     }
     AImageReader_delete(gReader);
     gReader = nullptr;
+    if (gLocked != nullptr) {
+        probeUnlock(gLocked);
+        gLocked = nullptr;
+    }
 }
