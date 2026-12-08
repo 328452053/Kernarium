@@ -9,8 +9,13 @@ xors the mode it read with the mode the translation assumes. The
 logical-immediate form of eor holds one run of ones repeated across the
 register, so a mode of DAZ with CHECK_SPECIAL, FTZ with CHECK_ALL and
 more have none. The emitter leaves its immediate fields unset for such
-a value, and the instruction got whatever bits were on the stack: an
-unrelated eor, or a word that is no instruction at all.
+a value and its assertion is compiled out, so the instruction gets an
+immediate nobody chose: bits left on the emitter's stack, which in a
+release build name the mode of DAZ alone.
+
+The check was then wrong in both directions. It ended the dispatch when
+the mode had not changed, and it did not end it when the mode changed
+to that other one, so code made for the old mode went on running.
 
 Load a mode with no immediate form into a register first.
 ---
