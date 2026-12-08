@@ -16,22 +16,36 @@ RestoreRIPFromHostPC of the word before the resume address, so
 Embedder.AccessRIP becomes Embedder.MissReturn. A miss call that resumes
 in cold code adds a RIP entry for its instruction.
 
-A buffer longer than a branch reaches, and a context that saves its
-code, get no stubs, and their units keep the sequence inline. The stubs
-are laid out as a unit of no guest code, and a buffer that starts over
-keeps them.
+A buffer longer than a branch reaches, and a context whose code has to
+be relocatable, get no stubs, and their units keep the sequence inline.
+The stubs are laid out as a unit of no guest code, and a buffer that
+starts over keeps them. Installing them opens its own write scope.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- .../Interface/Core/JIT/EmbedderMemory.cpp     | 79 ++++++++++++++++---
- FEXCore/Source/Interface/Core/JIT/JIT.cpp     | 24 +++++-
+ FEXCore/Source/Interface/Core/Core.cpp        |  2 +
+ .../Interface/Core/JIT/EmbedderMemory.cpp     | 80 ++++++++++++++++---
+ FEXCore/Source/Interface/Core/JIT/JIT.cpp     | 23 +++++-
  FEXCore/Source/Interface/Core/JIT/JITClass.h  | 23 +++++-
  .../Interface/Core/SharedCodeBufferManager.h  | 29 ++++++-
  FEXCore/include/FEXCore/Core/CoreState.h      |  6 +-
- 5 files changed, 143 insertions(+), 18 deletions(-)
+ 6 files changed, 145 insertions(+), 18 deletions(-)
 
+diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
+index 6b193c4ed2fd66efd0b6a2d07b9e29f4b5a4ea33..eeb11722401f20df8b5697e18d32ee01bbcb4543 100644
+--- a/FEXCore/Source/Interface/Core/Core.cpp
++++ b/FEXCore/Source/Interface/Core/Core.cpp
+@@ -172,6 +172,8 @@ uint64_t ContextImpl::RestoreRIPFromHostPC(FEXCore::Core::InternalThreadState* T
+     }
+   }
+ 
++  // An embedding host asks only about a miss that a unit took.
++  LOGMAN_THROW_A_FMT(!Embedded, "Host PC {:#x} is outside the unit", HostPC);
+   // Fallback to what is stored in the RIP currently.
+   return Frame->State.rip;
+ }
 diff --git a/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp b/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
-index ce4e2d26ee7d15eb43b12c39cd4e3de276180eed..ece02acc4c1fa09215e937aad3eb20d4d3999c14 100644
+index ce4e2d26ee7d15eb43b12c39cd4e3de276180eed..eb882eb17e1cd4495ed54907d11c1fb967561fa7 100644
 --- a/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
 +++ b/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
 @@ -7,6 +7,7 @@ $end_info$
@@ -42,12 +56,13 @@ index ce4e2d26ee7d15eb43b12c39cd4e3de276180eed..ece02acc4c1fa09215e937aad3eb20d4
  #include "Interface/Core/JIT/JITClass.h"
  
  #include <FEXCore/Core/CoreState.h>
-@@ -226,12 +227,69 @@ ARMEmitter::Register Arm64JITCore::EmbedderTranslate(ARMEmitter::Register Base,
+@@ -226,12 +227,70 @@ ARMEmitter::Register Arm64JITCore::EmbedderTranslate(ARMEmitter::Register Base,
    return EmbedderTranslate(Address, Size, Flags, std::move(PreStore));
  }
  
 +void Arm64JITCore::InstallEmbedderStubs() {
-+  // The caller holds the executable-write scope, and the emitter has no unit.
++  // The emitter has no unit. A caller may or may not hold a write scope.
++  FEXCore::Allocator::ScopedExecutableWrite ExecutableWriteScope;
 +  uint8_t* const Base = CurrentCodeBuffer->GetBufferBase();
 +  SetBuffer(static_cast<uint8_t*>(FEXCore::Allocator::WritableAlias(Base)), EmbedderStubBytes);
 +  dc32(EmbedderStubTailOffset);
@@ -113,7 +128,7 @@ index ce4e2d26ee7d15eb43b12c39cd4e3de276180eed..ece02acc4c1fa09215e937aad3eb20d4
    // ADR's immediate is 21 bits.
    const int64_t Distance = reinterpret_cast<int64_t>(Return->Location) - GetCursorAddress<int64_t>();
    const bool Direct = Distance >= -(int64_t {1} << 20) && Distance < (int64_t {1} << 20);
-@@ -240,9 +298,9 @@ void Arm64JITCore::EmbedderCallMiss(ARMEmitter::BackwardLabel* Return) {
+@@ -240,9 +299,9 @@ void Arm64JITCore::EmbedderCallMiss(ARMEmitter::BackwardLabel* Return) {
      adr_OrRestart(TMP3, Return);
    } else {
      adr_OrRestart(TMP3, &Back);
@@ -125,7 +140,7 @@ index ce4e2d26ee7d15eb43b12c39cd4e3de276180eed..ece02acc4c1fa09215e937aad3eb20d4
    if (!Direct) {
      (void)Bind(&Back);
      b_OrRestart(Return);
-@@ -256,9 +314,9 @@ void Arm64JITCore::EmitEmbedderColdSites() {
+@@ -256,9 +315,9 @@ void Arm64JITCore::EmitEmbedderColdSites() {
      // A block too large for a short branch to reach its cold code is
      // compiled again with far branches.
      BindOrRestart(&Site->Entry);
@@ -137,7 +152,7 @@ index ce4e2d26ee7d15eb43b12c39cd4e3de276180eed..ece02acc4c1fa09215e937aad3eb20d4
      if (Site->PreStore) {
        // Put the value where the host can complete a page-crossing store from.
        LoadConstant(ARMEmitter::Size::i64Bit, TMP2, BounceOffset);
-@@ -269,16 +327,14 @@ void Arm64JITCore::EmitEmbedderColdSites() {
+@@ -269,16 +328,14 @@ void Arm64JITCore::EmitEmbedderColdSites() {
      if (Site->Address != TMP1) {
        mov(ARMEmitter::Size::i64Bit, TMP1, Site->Address);
      }
@@ -157,7 +172,7 @@ index ce4e2d26ee7d15eb43b12c39cd4e3de276180eed..ece02acc4c1fa09215e937aad3eb20d4
      }
  
      if (Site->SplitOp) {
-@@ -301,9 +357,8 @@ void Arm64JITCore::EmitEmbedderColdSites() {
+@@ -301,9 +358,8 @@ void Arm64JITCore::EmitEmbedderColdSites() {
        // The host writes the copy back and unlocks, which cannot fault: it
        // checked the operand for the store before handing out the copy. Or it
        // publishes the change the op made to the operand itself.
@@ -169,7 +184,7 @@ index ce4e2d26ee7d15eb43b12c39cd4e3de276180eed..ece02acc4c1fa09215e937aad3eb20d4
    }
  
 diff --git a/FEXCore/Source/Interface/Core/JIT/JIT.cpp b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
-index cc8a49e8a3705736a3f91ac5bd426301a0171f7e..5697c00e6e4da732d0c206fac7e2890719447662 100644
+index cc8a49e8a3705736a3f91ac5bd426301a0171f7e..dfff656c7a81f6aa249614fc8211e91f5fae96d0 100644
 --- a/FEXCore/Source/Interface/Core/JIT/JIT.cpp
 +++ b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
 @@ -915,10 +915,14 @@ CodeBuffer::CodeBufferAllocation Arm64JITCore::AllocateCodeBufferInSharedCache(s
@@ -188,20 +203,19 @@ index cc8a49e8a3705736a3f91ac5bd426301a0171f7e..5697c00e6e4da732d0c206fac7e28907
          // A unit that could not fit an empty buffer must not wait for room that clearing never makes. The
          // caller compiles fewer of its instructions.
          return {};
-@@ -976,6 +980,12 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
+@@ -976,6 +980,11 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
    DebugData->Subblocks.clear();
  
    uint32_t SSACount = IR->GetSSACount();
 +  EmbedderStubBranches.clear();
 +  // Every buffer this context allocates is as long as this one or grows no
 +  // further than a branch reaches. A unit that branches into the stubs runs
-+  // only where it was placed, so a context that saves its code uses none.
-+  EmbedderUseStubs = Embedded() && CurrentCodeBuffer->SharedStubsInReach() && !CTX->CodeCache.IsGeneratingCache &&
-+                     !CTX->DiskCache.IsWritingDiskCache();
++  // only where it was placed, so code that has to be relocatable uses none.
++  EmbedderUseStubs = Embedded() && CurrentCodeBuffer->SharedStubsInReach() && !CTX->RequiresRelocatableConstants();
    EmbedderColdSites.clear();
    EmbedderBudgetSites.clear();
    EmbedderLoopSites.clear();
-@@ -1291,6 +1301,18 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
+@@ -1291,6 +1300,18 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
      LOGMAN_THROW_A_FMT((reinterpret_cast<uintptr_t>(AllocatedInfo.BufferAllocationOffset) % 16) == 0, "Allocated buffer wasn't 16B "
                                                                                                        "aligned?");
  

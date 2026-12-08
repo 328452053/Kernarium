@@ -38,10 +38,10 @@ index 8211670bf3c2e81359726c5eb69610f10891e912..0e9c79b05af6b334e2dbda92b0b0b4ab
        // Jump thunks are emitted in JIT.cpp after compilation of the entire multiblock.
        //
 diff --git a/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp b/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
-index ece02acc4c1fa09215e937aad3eb20d4d3999c14..682a57a70b4c48c1c23fe7e763212953f4522e5a 100644
+index eb882eb17e1cd4495ed54907d11c1fb967561fa7..52fa85b5f1a11ff56855cf0aa95f0566eb161199 100644
 --- a/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
 +++ b/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
-@@ -243,6 +243,21 @@ void Arm64JITCore::InstallEmbedderStubs() {
+@@ -244,6 +244,21 @@ void Arm64JITCore::InstallEmbedderStubs() {
    br(TMP4);
    LOGMAN_THROW_A_FMT(GetCursorOffset() == EmbedderStubMissOffset + EmbedderStubMissBytes, "The miss trampoline grew");
  
@@ -63,7 +63,7 @@ index ece02acc4c1fa09215e937aad3eb20d4d3999c14..682a57a70b4c48c1c23fe7e763212953
    SetCursorOffset(EmbedderStubTailOffset);
    const JITCodeTail Tail {
      .Size = EmbedderStubBytes,
-@@ -368,6 +383,12 @@ void Arm64JITCore::EmitEmbedderColdSites() {
+@@ -369,6 +384,12 @@ void Arm64JITCore::EmitEmbedderColdSites() {
      // A block too large for a short branch to reach its cold code is
      // compiled again with far branches.
      BindOrRestart(&Site->Entry);
@@ -77,10 +77,10 @@ index ece02acc4c1fa09215e937aad3eb20d4d3999c14..682a57a70b4c48c1c23fe7e763212953
      if (!Site->RIPInState) {
        LoadConstant(ARMEmitter::Size::i64Bit, TMP1, Site->GuestRIP);
 diff --git a/FEXCore/Source/Interface/Core/JIT/JIT.cpp b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
-index 5697c00e6e4da732d0c206fac7e2890719447662..e9a70d8076f388f39fcca2319ab8ccf41e636256 100644
+index dfff656c7a81f6aa249614fc8211e91f5fae96d0..dfc051924ee2d36708934f48d03b2830f4638f5a 100644
 --- a/FEXCore/Source/Interface/Core/JIT/JIT.cpp
 +++ b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
-@@ -1179,11 +1179,18 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
+@@ -1178,11 +1178,18 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
      b_OrRestart(&l_DoLink);
      br(TMP1);
      BindOrRestart(&l_DoLink);
@@ -101,7 +101,7 @@ index 5697c00e6e4da732d0c206fac7e2890719447662..e9a70d8076f388f39fcca2319ab8ccf4
      dc64(0); // HostCode
      if (PendingJumpThunk.PatchSiteAddress) {
        // GuestRIP with an extra step
-@@ -1195,8 +1202,10 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
+@@ -1194,8 +1201,10 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
      dc64(PendingJumpThunk.CallerAddress - ThunkAddress); // CallerOffset
    }
  
