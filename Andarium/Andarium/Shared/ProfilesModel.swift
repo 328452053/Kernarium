@@ -144,6 +144,15 @@ enum ProfileWords {
     static func otherSnapshots(of name: String) -> String {
         String(localized: "Snapshots of \u{201C}\(name)\u{201D} can be taken and restored while it is in use.")
     }
+    static func isElsewhere(app: String, profile: String) -> String {
+        String(
+            localized: "\u{201C}\(app)\u{201D} is in \u{201C}\(profile)\u{201D}",
+            comment: "The title of a card on Home: the first argument is an app's name, the second a profile's.")
+    }
+    static func chooseThenReopen(_ name: String) -> String {
+        String(localized: "Choose \u{201C}\(name)\u{201D} for the next start, then close and reopen Andarium.")
+    }
+    static func choose(_ name: String) -> String { String(localized: "Choose \u{201C}\(name)\u{201D}") }
     static var useAtNextStart: String {
         String(localized: "Use at next start", comment: "The action that chooses this profile for the next start.")
     }

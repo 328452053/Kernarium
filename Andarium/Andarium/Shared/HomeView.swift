@@ -275,7 +275,9 @@ struct HomeView: View {
     @ViewBuilder
     private var notices: some View {
         @Bindable var model = model
-        // A newer version of Andarium comes first among the notices.
+        // The answer to the icon the person just opened comes first.
+        ProfileIconCard()
+        // A newer version of Andarium comes before the other notices.
         AppUpdateCard()
         // An app an icon, Shortcuts, Search or Siri asked to open waits for the
         // answer the notices below ask: the card says which, above them.
@@ -569,6 +571,12 @@ struct WelcomeView: View {
             }
             if model.entitlementNoticeShowing != nil {
                 EntitlementNoticeCard()
+                    .frame(maxWidth: 400)
+                    .padding(.top, 20)
+            }
+            // A profile with no virtual machine yet can be asked for another's app.
+            if model.machines?.elsewhere != nil {
+                ProfileIconCard()
                     .frame(maxWidth: 400)
                     .padding(.top, 20)
             }

@@ -77,6 +77,14 @@ final class VirtualMachineSwitcher {
         let message: String
     }
 
+    /// An app of another virtual machine whose icon was opened.
+    struct Elsewhere: Equatable {
+        let app: String
+        /// nil is the ordinary virtual machine.
+        let id: VirtualMachineID?
+        let profile: String
+    }
+
     /// One row of the menu of choices.
     struct Option: Identifiable, Equatable {
         /// nil is the ordinary virtual machine.
@@ -109,6 +117,8 @@ final class VirtualMachineSwitcher {
     /// The recovery this start began (`finishPendingDeletes`); a test waits for it.
     @ObservationIgnored private(set) var recovery: Task<Void, Never>?
 
+    /// What Home's card about such an icon says, until it is closed.
+    var elsewhere: Elsewhere?
     var creating = false
     /// What the name field holds. A character no field shows is dropped; a name
     /// that is too long stays as typed, which turns Create off, as a field that
@@ -166,6 +176,7 @@ final class VirtualMachineSwitcher {
         do {
             machines = try store.list()
             isReadable = true
+            if let id = elsewhere?.id, !machines.contains(where: { $0.id == id }) { elsewhere = nil }
             if let chosenID, !machines.contains(where: { $0.id == chosenID }) {
                 choice.choose(nil)
                 self.chosenID = nil

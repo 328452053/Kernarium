@@ -185,7 +185,13 @@ struct OpenAndroidAppIntent: OpenIntent {
         let id: String
         switch AndroidAppsHub.shared.ownership(of: target.id) {
         case let .ours(cacheID): id = cacheID
-        case let .another(name): throw AndroidAppRequestError(reason: .inMachine(name))
+        case let .another(machine, profile):
+            // Home says which profile has the app, and offers to choose it.
+            await MainActor.run {
+                AndroidAppsHub.shared.model.machines?.elsewhere = VirtualMachineSwitcher.Elsewhere(
+                    app: name, id: machine, profile: profile)
+            }
+            throw AndroidAppRequestError(reason: .inMachine(profile))
         case .removed: throw AndroidAppRequestError(reason: .machineRemoved)
         case .unknown: throw AndroidAppRequestError()
         }

@@ -5540,6 +5540,62 @@
         }
       }
     },
+    "Choose “%@”" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Elegir «%@»"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@”を選択"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选择“%@”"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "選擇「%@」"
+          }
+        }
+      }
+    },
+    "Choose “%@” for the next start, then close and reopen Andarium." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Elige «%@» para el próximo inicio y, después, cierra y vuelve a abrir Andarium."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "次回の起動用に“%@”を選択してから、Andariumを閉じて開き直してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请将“%@”选为下次启动项，然后关闭并重新打开Andarium。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請將「%@」選為下次啟動項目，然後關閉並重新打開Andarium。"
+          }
+        }
+      }
+    },
     "Chooses the highlighted item" : {
       "localizations" : {
         "es" : {
@@ -22152,6 +22208,41 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "「%1$@」已在%2$@中"
+          }
+        }
+      }
+    },
+    "“%@” is in “%@”" : {
+      "comment" : "The title of a card on Home: the first argument is an app's name, the second a profile's.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%1$@” is in “%2$@”"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "«%1$@» está en «%2$@»"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%1$@”は“%2$@”にあります"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%1$@”在“%2$@”中"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「%1$@」在「%2$@」中"
           }
         }
       }

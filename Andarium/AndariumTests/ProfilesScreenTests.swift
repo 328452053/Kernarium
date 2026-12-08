@@ -281,6 +281,49 @@ final class ProfilesScreenTests {
         #expect(take()?.accessibilityTraits.contains(.notEnabled) == true)
     }
 
+    // MARK: An icon of another profile's app
+
+    @Test func theIconCardChoosesTheProfileThatHasTheApp() async throws {
+        let home = try ProfilesTestHome(["Games"])
+        defer { home.remove() }
+        home.machines.elsewhere = .init(app: "Maps", id: home.id("Games"), profile: "Games")
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let screen = ScreenTree.host(ProfileIconCard(), model: home.model, in: lease)
+        // The card's words and its button are one element, as every card's are.
+        let words = [
+            ProfileWords.isElsewhere(app: "Maps", profile: "Games"), ProfileWords.chooseThenReopen("Games"),
+        ].map(\.keepingTogether).joined(separator: ", ")
+        let offered = words + ", " + ProfileWords.choose("Games")
+        let card = { ScreenTree.element(labelled: offered, in: screen.view) }
+        #expect(await ScreenTree.eventuallyTrue { card() != nil }, "labels \(ScreenTree.labels(in: screen.view))")
+        #expect(card()?.accessibilityActivate() == true)
+        #expect(home.machines.nextName == "Games" && home.machines.choiceAlert?.next == "Games")
+        #expect(home.machines.elsewhere == nil)
+
+        // Chosen already: the card says the same and offers nothing to tap but its close.
+        home.machines.elsewhere = .init(app: "Maps", id: home.id("Games"), profile: "Games")
+        #expect(await ScreenTree.eventuallyTrue {
+            ScreenTree.element(labelled: words, in: screen.view) != nil && card() == nil
+        }, "labels \(ScreenTree.labels(in: screen.view))")
+        let close = try #require(ScreenTree.element(labelled: String(localized: "Dismiss"), in: screen.view))
+        #expect(close.accessibilityActivate())
+        #expect(home.machines.elsewhere == nil)
+    }
+
+    @Test func theIconCardGoesWithAProfileThatIsNoMoreThere() throws {
+        let home = try ProfilesTestHome(["Games"])
+        defer { home.remove() }
+        let games = home.id("Games")
+        home.machines.elsewhere = .init(app: "Maps", id: games, profile: "Games")
+        home.machines.refresh()
+        #expect(home.machines.elsewhere != nil)
+        try FileManager.default.removeItem(
+            at: VirtualMachineStore(root: home.root.appendingPathComponent("Guests")).directory(of: games))
+        home.machines.refresh()
+        #expect(home.machines.elsewhere == nil)
+    }
+
     // MARK: Naming a new one
 
     @Test func theNameSheetSaysWhyANameCannotBeUsedAndCreateAsksToReopen() async throws {
