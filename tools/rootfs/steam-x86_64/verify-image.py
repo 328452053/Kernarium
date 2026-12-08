@@ -30,6 +30,9 @@ ELF_MACHINES = {3: "I386", 62: "AMD64", 183: "AArch64"}
 ELF_CLASS64, ELF_LITTLE_ENDIAN = 2, 1
 REQUIRED_ELF = (
     "usr/local/libexec/kernarium-screen",
+    "usr/sbin/blockdev",
+    "usr/sbin/dumpe2fs",
+    "usr/sbin/resize2fs",
     "usr/bin/lsof",
     "usr/games/gamescope",
     "usr/games/gamescopereaper",
@@ -211,6 +214,8 @@ def check_contract(root: Path) -> None:
     storage = (root / "usr/local/libexec/kernarium-storage.py").read_text()
     if f"DATA_LAYOUT = {layout}\n" not in storage:
         raise RuntimeError("the storage stage does not manage the image's data layout")
+    if policy.get("grows_filesystem") is not True:
+        raise RuntimeError("the disk policy does not advertise ext4 growth")
     if os.path.lexists(root / "usr/share/uml-steam/seed") or os.path.lexists(root / "usr/share/uml-steam/home-mode"):
         raise RuntimeError("the image still carries the seed's mount point or home mode")
     for name in USER_VAR:
@@ -354,7 +359,7 @@ def inventory(root: Path, lock: dict) -> list[tuple[str, str, str]]:
     if observed.get(INSTALLER) != "AMD64":
         raise RuntimeError("the installer is absent or foreign")
     for relative in REQUIRED_ELF:
-        if observed.get(relative) != "AMD64":
+        if observed.get(relative) != "AMD64" or not (root / relative).stat().st_mode & 0o111:
             raise RuntimeError(f"required native Linux executable is absent or foreign: {relative}")
     for relative in REQUIRED_LIBRARIES:
         resolved = (root / relative).resolve()

@@ -223,7 +223,11 @@ package contents are trusted as the pinned snapshot's packages installed them.
 - **Data-disk safety.** The image-owned init formats only a new partition
   carrying the launcher's initialization marker, repairs existing ext4 with
   `e2fsck -p`, and stops boot with a visible recovery message rather than
-  erasing an unrecognized disk. Later boots never replace an existing home's files.
+  erasing an unrecognized disk. Before systemd starts, the storage stage grows
+  ext4 online only on its own exclusive mount, after a successful check and
+  layout validation. It leaves a filesystem that already fits its partition
+  alone. It logs a failed growth attempt and continues on its mounted disk.
+  Later boots never replace an existing home's files.
 - **Session.** `steam-gaming.service` starts a Gamescope session as the
   image-owned `uml` user. The session is ready when the X window
   `Steam Big Picture Mode` becomes viewable.

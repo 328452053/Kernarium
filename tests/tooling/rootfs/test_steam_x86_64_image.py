@@ -145,6 +145,8 @@ def build_image(root: Path) -> dict:
     """A system tree that satisfies every check, from the real overlay files; returns its lock."""
     for relative in (*image.REQUIRED_ELF, *image.REQUIRED_LIBRARIES):
         write_elf(root / relative, AMD64)
+    for relative in image.REQUIRED_ELF:
+        (root / relative).chmod(0o755)
     binary = installer_binary(b"client")
     installed = root / image.INSTALLER
     installed.parent.mkdir(parents=True)
@@ -2377,6 +2379,145 @@ class Provenance(unittest.TestCase):
         self.assertTrue(found["tree/directory-link"].startswith("120000 "))
         self.assertTrue(found["tree/script"].startswith("100755 "))
         self.assertTrue(found["tree/file"].startswith("100644 "))
+
+
+class DiskGrowth(unittest.TestCase):
+    """Exercise init's ordering and tool decisions without mounting a real disk."""
+
+    def setUp(self) -> None:
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.device = Path("/dev/ubdb1")
+        self.data = directory / "userdata"
+        self.mountinfo = directory / "mountinfo"
+        self.mountinfo.touch()
+        self.console = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+        self.commands = []
+        self.capacity = 1024 * 8192
+        self.count = 1024
+        self.block_size = 8192
+        self.check_result = 0
+        self.resize_result = 0
+        self.bad_header = False
+        self.resize_effective = True
+        self.enterContext(mock.patch.object(storage, "MOUNTINFO", self.mountinfo))
+        self.enterContext(mock.patch.object(storage, "DATA", self.data))
+        self.enterContext(mock.patch.object(storage, "STATUS", directory / "progress"))
+        self.enterContext(mock.patch.object(storage, "settle_layout"))
+        self.enterContext(mock.patch.object(storage, "bind_user_var"))
+        self.enterContext(mock.patch.object(storage, "bind_persistent"))
+        self.enterContext(mock.patch.object(storage.subprocess, "run", self.run_tool))
+
+        original = Path.stat
+        original_exists = Path.exists
+
+        def stat_device(path, *args, **kwargs):
+            if path == self.device:
+                return types.SimpleNamespace(st_mode=stat.S_IFBLK, st_rdev=os.makedev(98, 17))
+            return original(path, *args, **kwargs)
+
+        self.enterContext(mock.patch.object(Path, "stat", stat_device))
+        self.enterContext(mock.patch.object(Path, "exists",
+                                           lambda path: path == self.device or original_exists(path)))
+
+    def mounted(self, where: Path, mode: str = "rw") -> str:
+        # The source is an alias, so source-path matching would miss this mount.
+        return f"25 1 98:17 / {where} {mode},noatime - ext4 /dev/by-name/games rw\n"
+
+    def run_tool(self, args, *, check=False, **kwargs):
+        name = args[0]
+        self.commands.append(tuple(args))
+        answer = ""
+        rc = 0
+        if name == "blkid":
+            answer = "ext4\n"
+        elif name == "e2fsck":
+            rc = self.check_result
+        elif name == "mount":
+            self.mountinfo.write_text(self.mounted(self.data))
+        elif name == "dumpe2fs":
+            if not self.bad_header:
+                answer = f"Block count:   {self.count}\nBlock size:   {self.block_size}\n"
+        elif name == "blockdev":
+            answer = f"{self.capacity}\n"
+        elif name == "resize2fs":
+            rc = self.resize_result
+            if not rc and self.resize_effective:
+                self.count = int(args[-1])
+        else:
+            self.fail(f"unexpected command {args}")
+        result = subprocess.CompletedProcess(args, rc, stdout=answer)
+        if check:
+            result.check_returncode()
+        return result
+
+    def marks(self) -> list[str]:
+        return [line for line in self.console.getvalue().splitlines() if line.startswith("DECKARIUM ")]
+
+    def test_growth_uses_whole_filesystem_blocks_on_the_checked_mount(self) -> None:
+        self.capacity = 2048 * self.block_size + 512
+        self.check_result = 1
+        storage.prepare()
+        self.assertEqual(self.commands, [
+            ("blkid", "-p", "-s", "TYPE", "-o", "value", str(self.device)),
+            ("e2fsck", "-p", str(self.device)),
+            ("mount", "-t", "ext4", "-o", "noatime", str(self.device), str(self.data)),
+            ("dumpe2fs", "-h", str(self.device)),
+            ("blockdev", "--getsize64", str(self.device)),
+            ("resize2fs", str(self.device), "2048"),
+            ("dumpe2fs", "-h", str(self.device)),
+        ])
+        self.assertEqual(self.marks(), ["DECKARIUM disk-growth grown"])
+
+    def test_same_size_does_not_call_resize(self) -> None:
+        storage.prepare()
+        self.assertNotIn("resize2fs", [command[0] for command in self.commands])
+        self.assertEqual(self.marks(), ["DECKARIUM disk-growth unchanged"])
+
+    def test_a_smaller_partition_or_unknown_filesystem_size_cannot_trigger_resize(self) -> None:
+        self.capacity -= self.block_size
+        for self.bad_header in (False, True):
+            with self.subTest(bad_header=self.bad_header):
+                self.mountinfo.write_text("")
+                self.console.truncate(0)
+                self.console.seek(0)
+                storage.prepare()
+                self.assertNotIn("resize2fs", [command[0] for command in self.commands])
+                self.assertEqual(self.marks(), ["DECKARIUM disk-growth refused"])
+
+    def test_foreign_mount_refuses_before_any_device_command(self) -> None:
+        self.mountinfo.write_text(self.mounted(Path("/mnt/games")))
+        with self.assertRaisesRegex(RuntimeError, "needs filesystem repair"):
+            storage.prepare()
+        self.assertEqual(self.commands, [])
+        self.assertIn("the data disk is already mounted", self.console.getvalue())
+        self.assertEqual(self.marks(), ["DECKARIUM disk-growth refused"])
+
+    def test_online_growth_refuses_a_second_mount_or_read_only_mount(self) -> None:
+        for mounts in (self.mounted(self.data) + self.mounted(Path("/mnt/games")), self.mounted(self.data, "ro")):
+            with self.subTest(mounts=mounts):
+                self.mountinfo.write_text(mounts)
+                with self.assertRaisesRegex(RuntimeError, "exclusively"):
+                    storage.grow_filesystem(self.device)
+        self.assertEqual(self.commands, [])
+
+    def test_failed_check_never_mounts_or_resizes(self) -> None:
+        self.check_result = 4
+        with self.assertRaisesRegex(RuntimeError, "needs filesystem repair"):
+            storage.prepare()
+        self.assertEqual([command[0] for command in self.commands], ["blkid", "e2fsck"])
+        self.assertEqual(self.marks(), ["DECKARIUM disk-growth refused"])
+
+    def test_failed_or_ineffective_resize_logs_refusal_and_boot_continues(self) -> None:
+        self.capacity *= 2
+        self.resize_effective = False
+        for self.resize_result in (1, 0):
+            with self.subTest(returncode=self.resize_result):
+                self.mountinfo.write_text("")
+                self.console.truncate(0)
+                self.console.seek(0)
+                storage.prepare()
+                self.assertIn("Kernarium: data disk growth refused:", self.console.getvalue())
+                self.assertEqual(self.marks(), ["DECKARIUM disk-growth refused"])
 
 
 class StorageStage(unittest.TestCase):

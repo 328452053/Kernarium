@@ -17,6 +17,7 @@ __import__("sys").dont_write_bytecode = True
 import contextlib
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
@@ -27,7 +28,9 @@ INSTALLER = IMAGE / "installer"
 CLIENT_BINARY = Path("steamrt64/steam")
 DATA = Path("/userdata")
 STATUS = Path("/run/kernarium-progress.status")
+MOUNTINFO = Path("/proc/self/mountinfo")
 NEW_DISK = b"KERNARIUM NEW USER DATA v1\n"
+REPAIR_MESSAGE = "Your data needs filesystem repair. The disk has been preserved; it was not erased."
 # The data disk's layout version. The host records the same number
 # (metadata/disk-policy.json) and refuses a disk of a newer layout.
 #   1: the prototype, which bound the whole of /var from the disk.
@@ -164,7 +167,51 @@ def check_filesystem(device: Path) -> None:
     status("Checking your data")
     checked = subprocess.run(["e2fsck", "-p", str(device)], timeout=180)
     if checked.returncode not in (0, 1):
-        raise RuntimeError("Your data needs filesystem repair. The disk has been preserved; it was not erased.")
+        raise RuntimeError(REPAIR_MESSAGE)
+
+
+def device_mounts(device: Path) -> list[list[str]]:
+    """Match mountinfo by device number, including mounts made through aliases."""
+    info = device.stat()
+    if not stat.S_ISBLK(info.st_mode):
+        raise RuntimeError(f"{device} is not a block device")
+    number = f"{os.major(info.st_rdev)}:{os.minor(info.st_rdev)}"
+    return [fields for line in MOUNTINFO.read_text().splitlines()
+            if (fields := line.split())[2] == number]
+
+
+def filesystem_size(device: Path) -> tuple[int, int]:
+    result = subprocess.run(["dumpe2fs", "-h", str(device)], check=True,
+                            capture_output=True, text=True, timeout=15,
+                            env={**os.environ, "LC_ALL": "C"})
+    count = re.findall(r"^Block count:[ \t]+([1-9][0-9]*)$", result.stdout, re.MULTILINE)
+    size = re.findall(r"^Block size:[ \t]+([1-9][0-9]*)$", result.stdout, re.MULTILINE)
+    if len(count) != 1 or len(size) != 1:
+        raise RuntimeError("could not read the ext4 block count and size")
+    return int(count[0]), int(size[0])
+
+
+def grow_filesystem(device: Path) -> str:
+    # PID 1 owns this mount and has not started systemd or exposed the disk
+    # through any bind mount. Accept only that one mount of this device.
+    mounts = device_mounts(device)
+    if (len(mounts) != 1 or mounts[0][3:5] != ["/", str(DATA)]
+            or "rw" not in mounts[0][5].split(",")
+            or mounts[0][mounts[0].index("-") + 1] != "ext4"):
+        raise RuntimeError("the data disk is not mounted exclusively by the storage stage")
+    count, size = filesystem_size(device)
+    capacity = subprocess.run(["blockdev", "--getsize64", str(device)], check=True,
+                              capture_output=True, text=True, timeout=15)
+    target = int(capacity.stdout.strip()) // size
+    if target < count:
+        raise RuntimeError("the data partition is smaller than its filesystem")
+    if target == count:
+        return "unchanged"
+    # An explicit target uses filesystem blocks. Online ext4 resize cannot shrink.
+    run("resize2fs", str(device), str(target), timeout=180)
+    if filesystem_size(device)[0] <= count:
+        raise RuntimeError("resize2fs did not increase the ext4 block count")
+    return "grown"
 
 
 def real_directory(path: Path) -> None:
@@ -605,13 +652,27 @@ def prepare() -> None:
     status("Preparing your storage")
     device = Path("/dev/ubdb1")
     deadline = time.monotonic() + 30
-    while not device.exists():
-        if time.monotonic() >= deadline:
-            raise RuntimeError("User-data disk is missing. Attach the Kernarium data disk and restart.")
-        time.sleep(0.1)
-    check_filesystem(device)
-    run("mount", "-t", "ext4", "-o", "noatime", str(device), str(DATA))
-    settle_layout(DATA)
+    try:
+        while not device.exists():
+            if time.monotonic() >= deadline:
+                raise RuntimeError("User-data disk is missing. Attach the Kernarium data disk and restart.")
+            time.sleep(0.1)
+        if device_mounts(device):
+            print("Kernarium: the data disk is already mounted", flush=True)
+            raise RuntimeError(REPAIR_MESSAGE)
+        check_filesystem(device)
+        run("mount", "-t", "ext4", "-o", "noatime", str(device), str(DATA))
+        settle_layout(DATA)
+    except Exception:
+        # main logs the reason and leaves the existing recovery path in charge.
+        print("DECKARIUM disk-growth refused", flush=True)
+        raise
+    try:
+        growth = grow_filesystem(device)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+        print(f"Kernarium: data disk growth refused: {error}", flush=True)
+        growth = "refused"
+    print(f"DECKARIUM disk-growth {growth}", flush=True)
     bind_user_var(DATA)
     bind_persistent(DATA)
     status("Starting Steam")
