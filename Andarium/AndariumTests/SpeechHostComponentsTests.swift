@@ -278,7 +278,7 @@ struct SpeechHostComponentsTests {
         }
     }
 
-    struct MarkerCase: CustomStringConvertible, Sendable {
+    nonisolated struct MarkerCase: CustomStringConvertible, Sendable {
         enum Step: Sendable {
             case buffer(AVAudioFrameCount)
             case word(start: Int, frameOffset: Int)
