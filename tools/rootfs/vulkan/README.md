@@ -58,7 +58,9 @@ private prefix on `PKG_CONFIG_PATH`: the pinned `venus-protocol` checkout, and t
 ## Relocatable guest runtime
 
 `build-runtime.py` builds the runtime's components from the generated series in
-the Debian root whose libraries they link, with no network, and runs
+the Debian root whose libraries they link, with no network. It gives Mesa the
+pinned Venus protocol build's pkg-config metadata and paired generated headers.
+It runs
 `stage-runtime.py`, which stages an architecture's guest runtime and receipt
 (without CTS or image identity) against a target distribution base root.
 `install-runtime.py` authenticates every file before modifying a target image,

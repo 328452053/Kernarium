@@ -100,9 +100,14 @@ def build(options: argparse.Namespace, runner: Any = run) -> None:
             f"-Dvulkan-headers-dir={trees['vulkan-headers']}"))
     runner(("meson", "compile", "-C", protocol_build))
 
+    # Mesa resolves the package separately from the generated header path.
+    protocol_pkgconfig = protocol_build / "meson-uninstalled"
+    if not (protocol_pkgconfig / "venus-protocol-uninstalled.pc").is_file():
+        raise RuntimeError("the pinned Venus protocol build did not generate its pkg-config file")
     mesa_build = work_root / "build/mesa"
     mesa_stage = work_root / "stage/mesa"
     runner(("meson", "setup", mesa_build, trees["mesa"], "--wrap-mode=nofallback",
+            f"--pkg-config-path={protocol_pkgconfig}",
             *profile["mesa_options"], f"-Dvenus-protocol-dir={protocol_build}"))
     runner(("meson", "compile", "-C", mesa_build))
     runner(("meson", "install", "-C", mesa_build, "--no-rebuild", "--tags", "runtime",

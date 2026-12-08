@@ -51,9 +51,16 @@ class RuntimeBuild(unittest.TestCase):
             closure_root=self.directory / "closure")
         self.commands: list[list[str]] = []
         self.prepared: list[str] = []
+        self.emit_protocol_metadata = True
 
     def record_command(self, arguments) -> None:
-        self.commands.append([str(argument) for argument in arguments])
+        command = [str(argument) for argument in arguments]
+        self.commands.append(command)
+        if (self.emit_protocol_metadata and command[:2] == ["meson", "compile"]
+                and Path(command[3]).name == "venus-protocol"):
+            metadata = Path(command[3]) / "meson-uninstalled/venus-protocol-uninstalled.pc"
+            metadata.parent.mkdir(parents=True, exist_ok=True)
+            metadata.touch()
 
     def prepare(self, runner, patch_series, sealer, fetched, work_root, metadata_root, row) -> Path:
         self.prepared.append(row["component"])
@@ -104,6 +111,30 @@ class RuntimeBuild(unittest.TestCase):
                             ("--metadata-root", str(ROOT / "tools/rootfs/vulkan")),
                             ("--outer-root", str(ROOT))):
             self.assertEqual(stage[stage.index(flag) + 1], value, flag)
+
+    def test_mesa_finds_the_pinned_protocol_pkgconfig_metadata_for_both_architectures(self) -> None:
+        # Mesa 26.3.1 requires venus-protocol == 1.1.3 even with an explicit header directory.
+        sources = {row["component"]: row for row in self.sealer.read_tsv(self.options.metadata_root / "sources.tsv")}
+        self.assertEqual(sources["mesa"]["release_ref"], "mesa-26.3.1")
+        self.assertEqual(sources["venus-protocol"]["release_ref"], "v1.1.3")
+        for architecture in ("amd64", "arm64"):
+            with self.subTest(architecture=architecture):
+                self.options.architecture = architecture
+                self.options.work_root = work = (self.directory / architecture).resolve()
+                self.commands.clear()
+                self.build()
+                protocol = work / "build/venus-protocol"
+                mesa = next(command for command in self.commands
+                            if command[:3] == ["meson", "setup", str(work / "build/mesa")])
+                self.assertIn(f"--pkg-config-path={protocol}/meson-uninstalled", mesa)
+                self.assertIn(f"-Dvenus-protocol-dir={protocol}", mesa)
+
+    def test_missing_pinned_pkgconfig_metadata_stops_before_mesa_setup(self) -> None:
+        self.emit_protocol_metadata = False
+        with self.assertRaisesRegex(RuntimeError, "did not generate its pkg-config file"):
+            self.build()
+        self.assertEqual(self.commands[-1][:2], ["meson", "compile"])
+        self.assertEqual(Path(self.commands[-1][3]).name, "venus-protocol")
 
     def test_the_replay_makes_up_no_git_identity(self) -> None:
         self.assertFalse([name for name in runtime_build.REPLAY_ENVIRONMENT
