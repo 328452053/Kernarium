@@ -121,6 +121,39 @@ enum ScreenTree {
         nodes(in: node).first { $0.accessibilityLabel == label }
     }
 
+    /// A control VoiceOver reaches by `label`. Before iOS 27 a bar hosts its button in a view that has the label
+    /// too and is no accessibility element, ahead of the button; that view never says the button is dimmed.
+    static func control(labelled label: String, in node: NSObject) -> NSObject? {
+        nodes(in: node).first { $0.accessibilityLabel == label && ($0.isAccessibilityElement || $0 is UIControl) }
+    }
+
+    /// The double tap on `node`. Before iOS 27 UIKit's view for an alert's or a dialog's button declines the
+    /// activation and VoiceOver then taps the button where it is; a hosted test has no finger, so the button's
+    /// action runs once the alert has gone, as a tap makes UIKit run it.
+    static func activate(_ node: NSObject, over top: UIViewController) -> Bool {
+        if node.accessibilityActivate() { return true }
+        guard #unavailable(iOS 27.0), let alert = top as? UIAlertController,
+            let title = node.accessibilityLabel,
+            let action = alert.actions.first(where: { $0.title == title }),
+            let handler = action.value(forKey: "handler") as AnyObject? else { return false }
+        alert.dismiss(animated: false) {
+            unsafeBitCast(handler, to: (@convention(block) (UIAlertAction) -> Void).self)(action)
+        }
+        return true
+    }
+
+    /// The custom action `name` of a card's element. A card's words and its button are one element: from iOS 27
+    /// the button is read with the words, before it is a custom action of that element.
+    static func actionNamed(_ name: String, of node: NSObject) -> UIAccessibilityCustomAction? {
+        node.accessibilityCustomActions?.first { $0.name == name }
+    }
+
+    /// The double tap on a card's button `name`.
+    static func press(_ name: String, on card: NSObject) -> Bool {
+        if let action = actionNamed(name, of: card) { return action.actionHandler?(action) ?? false }
+        return card.accessibilityActivate()
+    }
+
     /// Waits up to ten seconds for what `look` finds.
     static func eventually<Found>(_ look: () -> Found?) async -> Found? {
         let deadline = ContinuousClock.now + .seconds(10)

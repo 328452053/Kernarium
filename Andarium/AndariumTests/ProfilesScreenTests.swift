@@ -320,14 +320,25 @@ final class ProfilesScreenTests {
         let lease = try await HostWindow.take()
         defer { lease.give() }
         let screen = ScreenTree.host(ProfileIconCard(), model: home.model, in: lease)
-        // The card's words and its button are one element, as every card's are.
+        // The card's words and its button are one element, as every card's are: from iOS 27 the button is read
+        // with the words, before it is a custom action of that element.
         let words = [
             ProfileWords.isElsewhere(app: "Maps", profile: "Games"), ProfileWords.chooseThenReopen("Games"),
         ].map(\.keepingTogether).joined(separator: ", ")
-        let offered = words + ", " + ProfileWords.choose("Games")
-        let card = { ScreenTree.element(labelled: offered, in: screen.view) }
-        #expect(await ScreenTree.eventuallyTrue { card() != nil }, "labels \(ScreenTree.labels(in: screen.view))")
-        #expect(card()?.accessibilityActivate() == true)
+        let choose = ProfileWords.choose("Games")
+        let offered = words + ", " + choose
+        let card = { () -> NSObject? in
+            ScreenTree.nodes(in: screen.view).first {
+                $0.accessibilityLabel == offered
+                    || ($0.accessibilityLabel == words && ScreenTree.actionNamed(choose, of: $0) != nil)
+            }
+        }
+        let showed = {
+            "labels \(ScreenTree.labels(in: screen.view)), custom actions "
+                + "\(ScreenTree.nodes(in: screen.view).compactMap { $0.accessibilityCustomActions?.map(\.name) })"
+        }
+        #expect(await ScreenTree.eventuallyTrue { card() != nil }, "\(showed())")
+        #expect(card().map { ScreenTree.press(choose, on: $0) } == true)
         #expect(home.machines.nextName == "Games" && home.machines.choiceAlert?.next == "Games")
         #expect(home.machines.elsewhere == nil)
 
@@ -335,7 +346,7 @@ final class ProfilesScreenTests {
         home.machines.elsewhere = .init(app: "Maps", id: home.id("Games"), profile: "Games")
         #expect(await ScreenTree.eventuallyTrue {
             ScreenTree.element(labelled: words, in: screen.view) != nil && card() == nil
-        }, "labels \(ScreenTree.labels(in: screen.view))")
+        }, "\(showed())")
         let close = try #require(ScreenTree.element(labelled: String(localized: "Dismiss"), in: screen.view))
         #expect(close.accessibilityActivate())
         #expect(home.machines.elsewhere == nil)
@@ -364,7 +375,7 @@ final class ProfilesScreenTests {
         defer { lease.give() }
         let screen = ScreenTree.host(ProfilesSheet(), model: home.model, in: lease)
         let shown = { ScreenTree.top(over: screen) }
-        let create = { ScreenTree.element(labelled: "Create", in: shown().view) }
+        let create = { ScreenTree.control(labelled: "Create", in: shown().view) }
         let says = { (words: String) in ScreenTree.labels(in: shown().view).contains { $0.contains(words) } }
 
         home.machines.beginCreate()
@@ -425,7 +436,7 @@ final class ProfilesScreenTests {
                 }
             }
             let node = try #require(found, "no \(label) in \(ScreenTree.labels(in: shown().view))")
-            #expect(node.accessibilityActivate(), "\(label) does not act")
+            #expect(ScreenTree.activate(node, over: shown()), "\(label) does not act")
         }
         func alert(titled title: String) async -> Bool {
             await ScreenTree.eventuallyTrue {
