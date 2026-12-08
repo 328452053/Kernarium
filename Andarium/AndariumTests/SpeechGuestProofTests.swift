@@ -65,9 +65,12 @@ struct SpeechGuestProofTests {
             let operations = runtime.operations
             try await operations.installApk(at: URL(fileURLWithPath: probe), update: { _ in })
             let bridge = try #require(runtime.speech)
-            try await probeRender(operations, mode: mode, digest: digest)
+            let captured = try await probeRender(operations, mode: mode, digest: digest)
             try await wait(.seconds(10)) { bridge.generation != nil }
             let priorEpoch = try #require(bridge.connectionEpoch)
+            let initialGeneration = try #require(bridge.generation)
+            print("SPEECH_PROOF row 10 PASS: real engine paired generation=\(initialGeneration)")
+            print("SPEECH_PROOF row 11 PASS: guest pcm_sha256=\(captured)")
             let stopped = try await operations.shell("am force-stop android.kernarium.speech", limit: .seconds(15))
             try #require(stopped.exitCode == 0)
             try await wait(.seconds(40)) {
@@ -79,23 +82,22 @@ struct SpeechGuestProofTests {
             try #require(engine.exitCode == 1 && engine.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             try #require(bridge.connectionEpoch == heldEpoch && bridge.generation == nil)
             let previousRenders = speechRenders
-            print("SPEECH_PROOF row 13: host connection held before engine")
-            try await probeRender(operations, mode: mode, digest: digest)
+            _ = try await probeRender(operations, mode: mode, digest: digest)
             try await wait(.seconds(10)) { bridge.generation != nil }
             try #require(bridge.connectionEpoch == heldEpoch)
             try #require(bridge.generation == UInt32(exactly: heldEpoch))
             let first = try #require(bridge.generation)
-            #expect(speechRenders > previousRenders)
-            print("SPEECH_PROOF rows 10 and 11: paired and matched captured PCM")
+            try #require(speechRenders > previousRenders)
+            print("SPEECH_PROOF row 13 PASS: engine absent, then paired on held epoch=\(heldEpoch)")
 
             _ = try? await operations.shell("svc power reboot", limit: .seconds(15))
             try await wait(.seconds(300)) {
                 runtime.reachedBootCompleted && runtime.operations.run != operations.run && bridge.generation != first
             }
-            try await probeRender(runtime.operations, mode: mode, digest: digest)
+            _ = try await probeRender(runtime.operations, mode: mode, digest: digest)
             let second = try #require(bridge.generation)
-            #expect(second > first)
-            print("SPEECH_PROOF row 12: paired again after reboot")
+            try #require(second > first)
+            print("SPEECH_PROOF row 12 PASS: reboot paired generation=\(second) previous=\(first)")
         } catch {
             runtime.stopGuest()
             try? await wait(.seconds(120)) { !runtime.runActive }
@@ -105,7 +107,7 @@ struct SpeechGuestProofTests {
         try await wait(.seconds(120)) { !runtime.runActive }
     }
 
-    private func probeRender(_ operations: AdbGuestOperations, mode: String, digest: String) async throws {
+    private func probeRender(_ operations: AdbGuestOperations, mode: String, digest: String) async throws -> String {
         let package = Self.probePackage
         let receipt = "/data/local/tmp/andarium-speech-proof-\(UUID().uuidString).txt"
         let probe = Task {
@@ -119,17 +121,21 @@ struct SpeechGuestProofTests {
             let sent = try await operations.shell("\(command) --es mode \(mode) --ei token 1", limit: .seconds(10))
             try #require(sent.exitCode == 0)
             let response = try await waitForReceipt(receipt, containing: "token=1", operations)
-            #expect(response.contains("verdict=PASS"))
-            #expect(response.lowercased().contains(digest))
+            try #require(response.contains("verdict=PASS"))
+            let prefix = "INSTRUMENTATION_STATUS: pcm_sha256="
+            let line = try #require(response.split(separator: "\n").first { $0.hasPrefix(prefix) })
+            let captured = line.dropFirst(prefix.count).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            try #require(captured == digest)
             _ = try await operations.shell("\(command) --es mode close", limit: .seconds(10))
             let result = try await probe.value
-            #expect(result.exitCode == 0)
+            try #require(result.exitCode == 0)
+            _ = try await operations.shell("rm -- \(receipt)", limit: .seconds(5))
+            return captured
         } catch {
             _ = try? await operations.shell("\(command) --es mode close", limit: .seconds(5))
             _ = try? await operations.shell("rm -- \(receipt)", limit: .seconds(5))
             throw error
         }
-        _ = try await operations.shell("rm -- \(receipt)", limit: .seconds(5))
     }
 
     private func waitForReceipt(_ path: String, containing marker: String,
