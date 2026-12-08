@@ -293,6 +293,41 @@ if(UML_ANDROID_RGB888_BUFFERS_RELEASE AND TARGET uml-darwin-android17)
         RESOURCE_GROUPS cpus:4)
 endif()
 
+# The Virtio-GPU colour extension (kernel/common/gpu/README.md) in an Android
+# guest: with the extension's kernel the guest describes the colour of every
+# frame it commits to the host and the host may offer an EDID with wide-colour
+# and HDR blocks, and no product boot sends anything but sRGB SDR or sees
+# anything but today's EDID. This build's launcher carries the kernel under
+# test, and so does its colour test launcher; the accepted kernel's launcher and
+# that of the host before the extension are built elsewhere and named. It boots
+# Android six times with the macOS launcher, so it is opt-in: name the release
+# under test.
+set(UML_ANDROID_COLOUR_EXTENSION_RELEASE "" CACHE PATH
+    "Installed Android release directory that the android-colour-extension test boots")
+set(UML_ANDROID_COLOUR_EXTENSION_ACCEPTED_EMULATOR "" CACHE FILEPATH
+    "uml-darwin-android17 of this source tree built with the accepted kernel (android-colour-extension)")
+set(UML_ANDROID_COLOUR_EXTENSION_BASELINE_EMULATOR "" CACHE FILEPATH
+    "uml-darwin-android17 of the host before the colour extension (android-colour-extension)")
+if(UML_ANDROID_COLOUR_EXTENSION_RELEASE
+        AND UML_ANDROID_COLOUR_EXTENSION_ACCEPTED_EMULATOR
+        AND UML_ANDROID_COLOUR_EXTENSION_BASELINE_EMULATOR
+        AND TARGET uml-darwin-android17
+        AND TARGET uml-darwin-android17-colour-test)
+    uml_add_integration_test(
+        NAME android-colour-extension
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/run_android_colour_extension.py
+            --release ${UML_ANDROID_COLOUR_EXTENSION_RELEASE}
+            --baseline-emulator ${UML_ANDROID_COLOUR_EXTENSION_BASELINE_EMULATOR}
+            --accepted-emulator ${UML_ANDROID_COLOUR_EXTENSION_ACCEPTED_EMULATOR}
+            --private-emulator $<TARGET_FILE:uml-darwin-android17>
+            --test-emulator $<TARGET_FILE:uml-darwin-android17-colour-test>
+        LABELS guest;boot;android
+        TIMEOUT 3600
+        PROCESSORS 4
+        RESOURCE_GROUPS cpus:4)
+endif()
+
 # The image's 10-bit and half-float render targets
 # (kernarium_wide_render_targets): EGL configs and Vulkan formats of
 # RGBA_1010102 and RGBA_FP16 are rendered to, read back and shown on screen,

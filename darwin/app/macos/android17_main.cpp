@@ -87,6 +87,14 @@ constexpr std::string_view bluetooth_prefix{
 constexpr std::string_view high_refresh_prefix{
 	"androidboot.kernarium.high_refresh="};
 
+#if UML_APP_COLOUR_TEST
+/* The colour test launcher's `--wide-colour-boot-arg`: the guest argument the
+ * Android side reads to select its wide-colour configuration. */
+constexpr std::string_view wide_colour_option{"--wide-colour-boot-arg"};
+constexpr std::string_view wide_colour_argument{
+	"androidboot.kernarium.wide_colour=1"};
+#endif
+
 struct AndroidOptions {
 	std::filesystem::path release;
 	std::filesystem::path data_disk;
@@ -291,6 +299,16 @@ AndroidOptions parse_options(int argc, char *const argv[])
 		has_gnss |= argument == "--gnss" || argument.starts_with("--location=");
 		has_video |= argument == "--video";
 		has_video_encoder |= argument == "--video-encoder";
+#if UML_APP_COLOUR_TEST
+		/* The colour test launcher's boot argument that makes the guest
+		 * select its wide-colour configuration (the first of the run's
+		 * guest arguments; a release's own command line may not carry
+		 * it). */
+		if (argument == wide_colour_option) {
+			options.forwarded.emplace_back(wide_colour_argument);
+			continue;
+		}
+#endif
 		options.forwarded.emplace_back(argument);
 	}
 	if (options.release.empty())

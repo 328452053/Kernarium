@@ -49,6 +49,9 @@
 #if UML_APP_INPUT_SCRIPT
 #include "input/virtio/script.hpp"
 #endif
+#if UML_APP_COLOUR_TEST
+#include "colour_test_options.hpp"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -391,6 +394,9 @@ struct HostGpuOptions {
 	std::uint32_t dots_per_inch {};
 	uml::gpu::OffscreenDisplayOptions offscreen;
 	bool offscreen_option_specified {};
+	/* What the display tells its guest it can show: the sRGB display unless
+	 * a test launcher states otherwise (--display-colour=). */
+	uml::gpu::DisplayColourOptions colour;
 
 	[[nodiscard]] bool operator==(const HostGpuOptions &) const = default;
 };
@@ -704,6 +710,30 @@ PreparedArguments prepare_host_arguments(
 			throw std::invalid_argument(
 				"--input-script belongs to the test launchers; this "
 				"launcher has no scripted input");
+#endif
+#if UML_APP_COLOUR_TEST
+		} else if (valued("--display-colour=")) {
+			const auto colour = uml::gpu::parseDisplayColour(value);
+			if (!colour)
+				throw std::invalid_argument(
+					"--display-colour must be srgb, p3, "
+					"p3-hdr:CV:pq|hlg|both or low-headroom");
+			const bool offer = prepared.gpu.colour.test.offerScanout10Bit;
+			prepared.gpu.colour = *colour;
+			prepared.gpu.colour.test.offerScanout10Bit = offer;
+			prepared.gpu.enabled = true;
+		} else if (argument == "--offer-scanout-10bit") {
+			prepared.gpu.colour.test.offerScanout10Bit = true;
+			prepared.gpu.enabled = true;
+#else
+		} else if (
+			   argument == "--offer-scanout-10bit" ||
+			   argument == "--display-colour" ||
+			   valued("--display-colour=")) {
+			throw std::invalid_argument(
+				"--display-colour and --offer-scanout-10bit belong to "
+				"the colour test launcher; this launcher's display is "
+				"the sRGB one");
 #endif
 		} else if (valued("--camera=")) {
 			if (value == "none")
@@ -1472,6 +1502,7 @@ public:
 								shared_memory_regions_,
 							.deviceMemoryLimit =
 								device_memory_limit_,
+							.colour = prepared_.gpu.colour,
 						});
 			} catch (const std::exception &error) {
 				std::fprintf(stderr,

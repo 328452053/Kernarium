@@ -1,0 +1,2 @@
+[    0.501448][    T1] [drm] features: +virgl +edid +resource_blob +host_visible
+[    0.501449][    T1] [drm] features: +context_init +memory_report

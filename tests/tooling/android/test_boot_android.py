@@ -234,6 +234,23 @@ class BootAndroidTests(unittest.TestCase):
             with self.subTest(arguments=arguments), self.assertRaises(SystemExit):
                 boot_android.parse_arguments(arguments)
 
+    def test_launcher_arguments_come_last_in_the_order_given(self) -> None:
+        plain = boot_android.emulator_command(
+            boot_android.parse_arguments([]), Path("/r"), Path("/i"), Path("/e")
+        )
+        self.assertFalse(any("colour" in argument for argument in plain))
+        options = boot_android.parse_arguments(
+            [
+                "--launcher-argument=--display-colour=p3",
+                "--launcher-argument=--offer-scanout-10bit",
+            ]
+        )
+        command = boot_android.emulator_command(
+            options, Path("/r"), Path("/i"), Path("/e")
+        )
+        self.assertEqual(command[-2:], ["--display-colour=p3", "--offer-scanout-10bit"])
+        self.assertEqual(command[:-2], plain)
+
     def test_audio_output_defaults_to_the_host_and_can_be_null(self) -> None:
         default = boot_android.emulator_command(
             boot_android.parse_arguments([]), Path("/r"), Path("/i"), Path("/e")

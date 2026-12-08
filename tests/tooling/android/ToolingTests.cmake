@@ -219,6 +219,16 @@ uml_add_tooling_test(
     LABELS android
     TIMEOUT 60)
 
+# The colour extension runner's reading of a guest (the host's log, the virtio
+# listing, the EDID, SurfaceFlinger's colour lines) and its judgment of each row,
+# against what guests printed and the ways an observation can be wrong.
+uml_add_tooling_test(
+    NAME android17-colour-extension-runner
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_colour_extension_runner.py
+    LABELS android
+    TIMEOUT 60)
+
 # The 10-bit and half-float runner's reading of what the image's check prints,
 # its judgment of the composed screen, and the ways a run can be wrong.
 uml_add_tooling_test(
