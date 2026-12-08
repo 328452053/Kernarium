@@ -814,8 +814,10 @@ if(TARGET uml_gpu_service)
         in_process_service_lifetime_tests.cpp
         vhost_user_protocol_tests.cpp
         vhost_user_server_lifetime_tests.cpp
-        LIBRARIES uml_gpu_service_test_variant
+        LIBRARIES uml_gpu_service_test_variant uml_emulator_test_variant
+            UML::MemorySharedBacking
         INCLUDES ${_uml_gpu_device_directory} ${CMAKE_CURRENT_SOURCE_DIR}
+            ${PROJECT_SOURCE_DIR}/tests/unit/emulator ${PROJECT_SOURCE_DIR}/darwin
         UNIT_DIRECTORY)
 
     # The display outlives the guest's GPU connection: a VNC client stays

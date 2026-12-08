@@ -316,3 +316,17 @@ target_link_libraries(uml_kernarium_image_boot_tests PRIVATE UML::ImageBoot)
 uml_add_unit_test(NAME kernarium-image-boot
     COMMAND uml_kernarium_image_boot_tests
     LABELS kernarium)
+
+add_executable(uml_kernarium_restart_endpoint_tests restart_endpoint_tests.cpp)
+target_include_directories(uml_kernarium_restart_endpoint_tests PRIVATE
+    ${PROJECT_SOURCE_DIR}/Kernarium/Runtime
+    ${PROJECT_SOURCE_DIR}/darwin
+    ${PROJECT_SOURCE_DIR}/darwin/runtime
+    ${PROJECT_SOURCE_DIR}/tests/unit/emulator)
+target_link_libraries(uml_kernarium_restart_endpoint_tests PRIVATE
+    UML::ConsoleDevice
+    UML::MemorySharedBacking
+    uml_emulator_test_variant)
+uml_add_unit_test(NAME kernarium-restart-endpoints
+    COMMAND uml_kernarium_restart_endpoint_tests
+    LABELS kernarium)

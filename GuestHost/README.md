@@ -40,6 +40,15 @@ The core package also owns the shared Linux key codes.
 `GuestHostCoreTestSupport` supplies JIT fakes to GuestHostCoreTests and
 DeckariumTests. Shared xcconfigs live in `Config/` (`Signing.xcconfig`, `Update.xcconfig`).
 
+## Session readings
+
+GuestHostCore owns the guest statistics and HUD placement rules, the graphics
+refusal notice policy, and the edge controls' idle fade and preference.
+`Sources/GuestReadings.swift` reads statistics, guest memory and graphics
+memory on one serial queue and provides the refusal polling loop. Each app
+decides when it wants readings and supplies its own preference keys and
+display text. The capsule, sparkline and bars live in `UI/`.
+
 ## Update notice
 
 Sideloaded Release builds check a maker-hosted AltStore-format JSON source

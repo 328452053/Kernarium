@@ -192,6 +192,9 @@ uml_add_unit_test(
 uml_add_unit_test(
     NAME runtime-waiting-start-memory-limit
     COMMAND uml_runtime_sequential_run_tests waiting-start-memory-limit)
+uml_add_unit_test(
+    NAME runtime-waiting-start-spent-guest
+    COMMAND uml_runtime_sequential_run_tests waiting-start-spent-guest)
 # Where the build has the ahead-of-time component: the release of a cleanly
 # powered-off guest ends its session, and the next one chooses the component
 # afresh, whatever the last one did.

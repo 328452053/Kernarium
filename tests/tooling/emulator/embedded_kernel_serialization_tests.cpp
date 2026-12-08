@@ -6,7 +6,9 @@
 #include "kernel_resources.hpp"
 #include "kernel_threads.hpp"
 #include "context.hpp"
+#include "platform/descriptor.hpp"
 #include "testing.hpp"
+#include "start_descriptors.hpp"
 
 #include <algorithm>
 #include <array>
@@ -25,8 +27,10 @@
 #include <memory>
 #include <mutex>
 #include <pthread.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <sys/mman.h>
 #include <sys/socket.h>
@@ -697,9 +701,22 @@ void test_non_executable_final_entry_page_is_guest_failure()
 {
 	const auto image = writable_entry_image();
 	auto emulator = make_emulator(image);
-	const char *arguments[]{"embedded-loader-writable-entry"};
-	require(uml_emulator_run(emulator.get(), 1, arguments, nullptr) == 126,
+	int sockets[2]{};
+	require(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0,
+		"could not open the device socketpair");
+	const uml::platform::UniqueDescriptor peer{sockets[0]};
+	uml::emulator::StartDescriptors descriptors;
+	std::vector<std::string> command{"embedded-loader-writable-entry"};
+	descriptors.append_virtio(command, uml::platform::UniqueDescriptor{sockets[1]}, 3);
+	const char *arguments[]{command[0].c_str(), command[1].c_str()};
+	require(uml::emulator::run_with_descriptors(emulator.get(), 2,
+			arguments, nullptr, std::move(descriptors)) == 126,
 		"unsafe embedded entry page reached host execution");
+	pollfd event{.fd = peer.get(), .events = POLLIN, .revents = 0};
+	char byte{};
+	require(poll(&event, 1, 1000) == 1 &&
+		recv(peer.get(), &byte, 1, MSG_PEEK | MSG_DONTWAIT) == 0,
+		"the late loader refusal retained its device socket");
 	require_runtime_window_available();
 }
 
@@ -739,6 +756,29 @@ void test_embedded_image_is_copied_at_creation()
 	const char *arguments[]{"embedded-loader-owned-image"};
 	require(uml_emulator_run(emulator.get(), 1, arguments, nullptr) == 23,
 		"embedded run retained the caller-owned kernel-image buffer");
+	require_runtime_window_available();
+}
+
+void test_loader_transfers_device_socket_at_entry()
+{
+	auto emulator = make_emulator(embedded_image(second_kernel));
+	int sockets[2]{};
+	require(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0,
+		"could not open the vhost-user socketpair");
+	uml::platform::UniqueDescriptor peer{sockets[0]};
+	uml::platform::UniqueDescriptor endpoint{sockets[1]};
+	const auto device =
+		"virtio_uml.device=fd=" + std::to_string(endpoint.get()) + ":3";
+	const char *arguments[]{"embedded-loader-device", device.c_str()};
+	const int fd = endpoint.get();
+	uml::emulator::StartDescriptors descriptors;
+	descriptors.add(std::move(endpoint));
+	const int status = uml::emulator::run_with_descriptors(
+		emulator.get(), 2, arguments, nullptr, std::move(descriptors));
+	require(status == 23 && fcntl(fd, F_GETFD) >= 0,
+		"the loader did not leave the device socket to the entered kernel");
+	// The test kernel returns the endpoint to the fixture.
+	endpoint.reset(fd);
 	require_runtime_window_available();
 }
 
@@ -963,6 +1003,7 @@ int main()
 		test_unaligned_loader_metadata_is_guest_failure();
 		test_non_aarch64_image_is_refused();
 		test_embedded_image_is_copied_at_creation();
+		test_loader_transfers_device_socket_at_entry();
 		test_embedded_runs_start_with_fresh_mmu_domain();
 		test_loader_binds_creating_imports_to_the_ledger();
 		test_same_handle_run_fails_before_global_admission();
