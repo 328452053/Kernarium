@@ -37,6 +37,9 @@ struct BootView: View {
 
     @State private var stage = 0
     @State private var startedAt = Date()
+    /// The Stop question is taken away for a moment so that it is presented
+    /// again.
+    @State private var stopWithdrawn = false
 
     struct Step {
         let title: String
@@ -376,14 +379,22 @@ struct BootView: View {
             .accessibilityIdentifier("boot-stop")
             // An alert, not a confirmation dialog: on iPhone and iPad that is a
             // popover that shows no Cancel.
+            // UIKit refuses it while the Send feedback sheet is going, and
+            // SwiftUI does not ask again: offered until it shows, put away
+            // by its buttons.
             .alert(
                 "Stop the virtual machine?",
-                isPresented: Binding(get: { model.confirmingStop }, set: { model.confirmingStop = $0 })
+                isPresented: Binding(get: { model.confirmingStop && !stopWithdrawn }, set: { _ in })
             ) {
                 Button("Stop", role: .destructive) { model.stopStart() }
-                Button("Cancel", role: .cancel) {}
+                Button("Cancel", role: .cancel) { model.confirmingStop = false }
             } message: {
                 Text("To start it again, close Andarium in the App Switcher and open it again.")
+            }
+            .taskFollowingActive(id: model.confirmingStop) { active in
+                guard active else { return }
+                await PresentedAlert.offer(
+                    $stopWithdrawn, while: { model.confirmingStop }, unless: { PresentedAlert.isUp })
             }
             // Cancel takes the tint: the app's teal is 2.1:1 to 2.3:1 on the
             // dark alert's glass, this one 4.1:1 to 4.7:1. After the alert,
