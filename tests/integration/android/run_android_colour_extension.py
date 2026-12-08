@@ -412,19 +412,22 @@ def guest_faults(observation: Observation) -> list[str]:
 
 
 def common_problems(observation: Observation) -> list[str]:
+    """What is wrong with one boot's frames and EDID. A row that compares two boots asks it of both: a reference
+    whose screen was in motion agrees with a candidate whose most common frame happens to be the same."""
     problems: list[str] = []
+    name = observation.name
     if len(observation.frames.held) < MIN_HELD_FRAMES:
-        problems.append(f"the boot animation held {len(observation.frames.held)} frame(s) before the boot completed "
-                        f"({observation.frames.sampled} samples), not {MIN_HELD_FRAMES} or more")
+        problems.append(f"{name}: the boot animation held {len(observation.frames.held)} frame(s) before the boot "
+                        f"completed ({observation.frames.sampled} samples), not {MIN_HELD_FRAMES} or more")
     frames = observation.frames
     if frames.screen is None or frames.screen_count < STABLE_SAMPLES:
-        problems.append(f"no stable screen frame (the most common had {frames.screen_count} of {frames.window} "
-                        "samples)")
+        problems.append(f"{name}: no stable screen frame (the most common had {frames.screen_count} of "
+                        f"{frames.window} samples)")
     elif len(frames.top) > 1 and frames.screen_count < REST_FACTOR * frames.top[1][1]:
-        problems.append(f"no resting screen frame (the most common had {frames.screen_count} samples, the next "
-                        f"{frames.top[1][1]})")
+        problems.append(f"{name}: no resting screen frame (the most common had {frames.screen_count} samples, the "
+                        f"next {frames.top[1][1]})")
     edid = decode_edid(observation.edid)
-    problems += [f"{observation.name} EDID: {problem}" for problem in edid.problems]
+    problems += [f"{name} EDID: {problem}" for problem in edid.problems]
     return problems
 
 
@@ -511,7 +514,7 @@ def kernel_with_extension(observation: Observation, ten_bit: bool) -> list[str]:
 
 
 def row_k2(accepted: Observation, private: Observation) -> list[str]:
-    problems = common_problems(private) + kernel_with_extension(private, False) + srgb_descriptions(private)
+    problems = common_problems(accepted) + common_problems(private) + kernel_with_extension(private, False) + srgb_descriptions(private)
     problems += srgb_edid(private)
     if private.edid != accepted.edid:
         problems.append("the EDID differs from the accepted kernel's")
@@ -519,7 +522,7 @@ def row_k2(accepted: Observation, private: Observation) -> list[str]:
 
 
 def row_k3(private: Observation, tenbit: Observation) -> list[str]:
-    problems = common_problems(tenbit) + kernel_with_extension(tenbit, True) + srgb_descriptions(tenbit)
+    problems = common_problems(private) + common_problems(tenbit) + kernel_with_extension(tenbit, True) + srgb_descriptions(tenbit)
     problems += srgb_edid(tenbit)
     if tenbit.edid != private.edid:
         problems.append("the EDID differs from the product launcher's")
@@ -545,7 +548,7 @@ def sdr_screen(observation: Observation) -> list[str]:
 
 
 def row_k4(private: Observation, p3: Observation) -> list[str]:
-    problems = common_problems(p3) + kernel_with_extension(p3, False) + srgb_descriptions(p3) + sdr_screen(p3)
+    problems = common_problems(private) + common_problems(p3) + kernel_with_extension(p3, False) + srgb_descriptions(p3) + sdr_screen(p3)
     edid = decode_edid(p3.edid)
     if len(p3.edid) != 2 * EDID_BLOCK:
         problems.append(f"p3: the EDID is {len(p3.edid)} bytes, not a base block and one extension")
@@ -559,7 +562,7 @@ def row_k4(private: Observation, p3: Observation) -> list[str]:
 
 
 def row_k5(private: Observation, hdr: Observation) -> list[str]:
-    problems = common_problems(hdr) + kernel_with_extension(hdr, False) + srgb_descriptions(hdr) + sdr_screen(hdr)
+    problems = common_problems(private) + common_problems(hdr) + kernel_with_extension(hdr, False) + srgb_descriptions(hdr) + sdr_screen(hdr)
     edid = decode_edid(hdr.edid)
     if len(hdr.edid) != 2 * EDID_BLOCK:
         problems.append(f"hdr: the EDID is {len(hdr.edid)} bytes, not a base block and one extension")

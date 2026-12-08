@@ -372,6 +372,24 @@ class RowTest(unittest.TestCase):
                 bad.frames = frames
                 self.assertFails(runner.row_k2(accepted(), bad), expected)
 
+    def test_both_boots_of_a_comparison_must_rest(self) -> None:
+        # A reference whose two most common frames have 30 and 29 samples was in motion, so a candidate whose most
+        # common frame is the same one agrees with nothing: the reference is held to the criterion as the candidate is.
+        moving = runner.Frames(("held-a", "held-b"), "screen-frame", 30, 100, 60,
+                               (("screen-frame", 30), ("other-frame", 29)))
+        for row, names in runner.ROWS.items():
+            if len(names) < 2:
+                continue  # K7 compares nothing: its one boot's screen is not read against another's.
+            for name in names:
+                with self.subTest(row=row, boot=name):
+                    boots = {"baseline": baseline(), "accepted": accepted(), "private": private(),
+                             "tenbit": tenbit(), "p3": p3(), "hdr": hdr()}
+                    self.assertEqual(runner.evaluate(row, boots), [])
+                    boots[name].frames = dataclasses.replace(moving)
+                    self.assertFails(
+                        runner.evaluate(row, boots),
+                        f"{name}: no resting screen frame (the most common had 30 samples, the next 29)")
+
     def test_k1_fails_where_the_accepted_kernel_differs(self) -> None:
         cases = {
             "negotiated colour": (lambda o: setattr(o, "features", listing(22, 23)), "negotiated a colour feature"),
