@@ -594,38 +594,55 @@ class HostSideTests(unittest.TestCase):
                     self.assertNotIn(display_name, contents)
 
 
+# The test guest every Andarium launch of these tests names.
+INSTANCE = "ANDARIUM_GUEST_INSTANCE=debugger-test"
+
+
+def andarium_settings(pairs: list[str], **keywords: bool) -> dict[str, str]:
+    return debugger.launch_settings(
+        andarium.BUNDLE_ID, [INSTANCE, *pairs], **keywords)
+
+
 class LaunchSettingsTests(unittest.TestCase):
     def test_an_andarium_launch_keeps_the_phone_silent_by_default(self) -> None:
         self.assertEqual(
-            debugger.launch_settings(andarium.BUNDLE_ID, ["ANDARIUM_JIT=1"]),
-            {"ANDARIUM_JIT": "1", "ANDARIUM_HAPTICS": "0",
+            andarium_settings(["ANDARIUM_JIT=1"]),
+            {"ANDARIUM_GUEST_INSTANCE": "debugger-test",
+             "ANDARIUM_JIT": "1", "ANDARIUM_HAPTICS": "0",
              "ANDARIUM_JIT_DEBUGGER": "1"})
+
+    def test_an_andarium_launch_without_a_test_guest_is_refused(self) -> None:
+        for pairs in ([], ["ANDARIUM_GUEST_INSTANCE="],
+                      ["ANDARIUM_GUEST_INSTANCE=not valid!"],
+                      ["ANDARIUM_GUEST_INSTANCE=" + "n" * 65]):
+            with self.subTest(pairs=pairs):
+                with self.assertRaisesRegex(
+                        andarium.AndariumError, "ANDARIUM_GUEST_INSTANCE=NAME"):
+                    debugger.launch_settings(andarium.BUNDLE_ID, pairs)
 
     def test_a_run_that_tests_haptics_states_no_haptics_setting(self) -> None:
         self.assertEqual(
-            debugger.launch_settings(andarium.BUNDLE_ID, ["ANDARIUM_JIT=1"], haptics=True),
-            {"ANDARIUM_JIT": "1", "ANDARIUM_JIT_DEBUGGER": "1"})
+            andarium_settings(["ANDARIUM_JIT=1"], haptics=True),
+            {"ANDARIUM_GUEST_INSTANCE": "debugger-test",
+             "ANDARIUM_JIT": "1", "ANDARIUM_JIT_DEBUGGER": "1"})
 
     def test_the_helper_tells_a_debug_build_that_it_serves_unless_told_otherwise(
             self) -> None:
+        self.assertEqual(andarium_settings([])["ANDARIUM_JIT_DEBUGGER"], "1")
         self.assertEqual(
-            debugger.launch_settings(andarium.BUNDLE_ID, [])["ANDARIUM_JIT_DEBUGGER"], "1")
-        self.assertEqual(
-            debugger.launch_settings(
-                andarium.BUNDLE_ID, ["ANDARIUM_JIT_DEBUGGER=0"])["ANDARIUM_JIT_DEBUGGER"], "0")
+            andarium_settings(
+                ["ANDARIUM_JIT_DEBUGGER=0"])["ANDARIUM_JIT_DEBUGGER"], "0")
         # Another application is told nothing about Andarium's setting.
         self.assertNotIn(
             "ANDARIUM_JIT_DEBUGGER", debugger.launch_settings("com.example.Orchid", []))
 
     def test_an_andarium_launch_states_its_jit_policy_unless_told_otherwise(self) -> None:
-        self.assertEqual(
-            debugger.launch_settings(andarium.BUNDLE_ID, [])["ANDARIUM_JIT"], "1")
+        self.assertEqual(andarium_settings([])["ANDARIUM_JIT"], "1")
         # A run that wants the start question, or the gadgets, says so.
         for value in ("auto", "0", "1"):
             with self.subTest(value=value):
                 self.assertEqual(
-                    debugger.launch_settings(
-                        andarium.BUNDLE_ID, [f"ANDARIUM_JIT={value}"])["ANDARIUM_JIT"],
+                    andarium_settings([f"ANDARIUM_JIT={value}"])["ANDARIUM_JIT"],
                     value)
         self.assertNotIn(
             "ANDARIUM_JIT", debugger.launch_settings("com.example.Orchid", []))
@@ -638,7 +655,7 @@ class LaunchSettingsTests(unittest.TestCase):
             andarium.settings_for(cpus=2, memory_mib=1536, engine=engine, host_port=21100)
             for engine in ("jit", "gadgets")
         ]
-        for settings in (*runner, debugger.launch_settings(andarium.BUNDLE_ID, [])):
+        for settings in (*runner, andarium_settings([])):
             with self.subTest(settings=settings):
                 self.assertIn(settings[andarium.JIT_SETTING], ("0", "1"))
         self.assertEqual(andarium.JIT_SETTING, "ANDARIUM_JIT")
@@ -654,8 +671,7 @@ class LaunchSettingsTests(unittest.TestCase):
         for haptics in (False, True):
             with self.subTest(haptics=haptics):
                 with self.assertRaisesRegex(andarium.AndariumError, "--haptics"):
-                    debugger.launch_settings(
-                        andarium.BUNDLE_ID, ["ANDARIUM_HAPTICS=1"], haptics=haptics)
+                    andarium_settings(["ANDARIUM_HAPTICS=1"], haptics=haptics)
 
 
 class MainOptionTests(unittest.TestCase):
@@ -705,12 +721,14 @@ class LaunchEnvironmentTests(unittest.TestCase):
 
     KEY = "DEVICECTL_CHILD_ANDARIUM_HAPTICS"
 
-    def launched_environment(self, *arguments: str, inherited: dict[str, str]) -> dict[str, str]:
+    def launched_environment(
+            self, *arguments: str, inherited: dict[str, str],
+            instance: tuple[str, ...] = ("--env", INSTANCE)) -> dict[str, str]:
         with tempfile.TemporaryDirectory() as name:
             command = [
                 "--device", "fake-device", "--bundle-id", andarium.BUNDLE_ID,
                 "--process-name", "Andarium", "--log", str(pathlib.Path(name) / "log"),
-                "--hold-seconds", "0", *arguments]
+                "--hold-seconds", "0", *instance, *arguments]
             with mock.patch.dict(debugger.os.environ, inherited, clear=True), \
                     mock.patch.object(debugger.ios_device_reports, "preflight"), \
                     mock.patch.object(debugger, "application_pids", return_value=set()), \
@@ -729,6 +747,26 @@ class LaunchEnvironmentTests(unittest.TestCase):
                 environment = self.launched_environment(inherited={"KEPT": "x", **inherited})
                 self.assertEqual(environment[self.KEY], "0")
                 self.assertEqual(environment["KEPT"], "x")
+
+    def test_the_launch_names_its_test_guest(self) -> None:
+        environment = self.launched_environment(inherited={})
+        self.assertEqual(
+            environment["DEVICECTL_CHILD_ANDARIUM_GUEST_INSTANCE"],
+            "debugger-test")
+
+    def test_without_a_test_guest_nothing_is_launched(self) -> None:
+        # An inherited child setting is not the caller's statement.
+        with mock.patch.object(debugger.ios_device.DeviceLog, "start") as start, \
+                mock.patch.object(debugger.ios_device_reports, "preflight") as count, \
+                contextlib.redirect_stderr(io.StringIO()) as stderr:
+            with self.assertRaises(SystemExit) as raised:
+                debugger.main([
+                    "--device", "fake-device", "--bundle-id", andarium.BUNDLE_ID,
+                    "--process-name", "Andarium", "--log", "unused"])
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn("ANDARIUM_GUEST_INSTANCE=NAME", stderr.getvalue())
+        start.assert_not_called()
+        count.assert_not_called()
 
     def test_a_run_that_tests_haptics_does_not_forward_an_inherited_silence(self) -> None:
         environment = self.launched_environment(

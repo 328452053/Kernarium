@@ -75,6 +75,10 @@ JIT_DEBUGGER_SETTING = "ANDARIUM_JIT_DEBUGGER"
 # gadgets. A launch that states none (any other value, such as "auto") meets
 # the start question and the greyed Start of a person's launch.
 JIT_SETTING = "ANDARIUM_JIT"
+# The test guest a harness launch uses, under Library/TestGuests
+# (Andarium/README.md#automation), and the names the application takes.
+INSTANCE_SETTING = "ANDARIUM_GUEST_INSTANCE"
+INSTANCE_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 SLOT_PORT_VARIABLE = slot_ports.SLOT_PORT_VARIABLE
 
 # A launch clears every inherited setting of either family, because one would
@@ -165,6 +169,18 @@ def validate_port(port: int) -> int:
 def host_forward(port: int) -> str:
     """The forward setting: the guest's adbd on the device's loopback."""
     return f"tcp:127.0.0.1:{validate_port(port)}-{GUEST_ADB_PORT}"
+
+
+def require_test_instance(
+        settings: Mapping[str, str], option: str) -> None:
+    """Refuse a harness launch that names no test guest, ``option`` being how
+    the caller's tool states a setting: such a launch opens the device's
+    ordinary virtual machine."""
+    if INSTANCE_NAME.fullmatch(settings.get(INSTANCE_SETTING, "")) is None:
+        raise AndariumError(
+            "a harness launch of Andarium uses a test guest, never the "
+            f"ordinary virtual machine: give {option} {INSTANCE_SETTING}=NAME "
+            "(1 to 64 letters, digits, - or _)")
 
 
 def settings_for(

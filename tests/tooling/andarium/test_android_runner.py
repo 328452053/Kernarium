@@ -37,6 +37,8 @@ sys.path.insert(0, str(REPOSITORY / "tests" / "perf"))
 import run_ios_device_android as runner  # noqa: E402
 
 DEVICE = "fake-device"
+# The test guest every run of these tests names, as every caller must.
+INSTANCE = ["--setting", "ANDARIUM_GUEST_INSTANCE=runner-test"]
 EXISTING = {"keep.txt": b"the owner's file", "rootfs.erofs": b"x" * 64}
 DEVICECTL_ALLOWED = (
     ["device", "info", "lockState"],
@@ -139,7 +141,8 @@ class Scratch:
         return binary.parents[2]
 
     def run(self, *arguments: str, environment: dict[str, str] | None = None,
-            port: bool = True) -> Outcome:
+            port: bool = True,
+            instance: list[str] = INSTANCE) -> Outcome:
         host_port = free_port()
         self.runs += 1
         artifacts = self.root / f"artifacts-{self.runs}"
@@ -157,7 +160,7 @@ class Scratch:
         }
         argv = ["--device", DEVICE, "--poll-interval", "0.05",
                 "--launch-settle", "0",
-                "--artifact-root", str(artifacts), *arguments]
+                "--artifact-root", str(artifacts), *instance, *arguments]
         if port:
             variables["GUEST_SLOT_PORT_BASE"] = str(host_port)
         out, err = io.StringIO(), io.StringIO()
@@ -1064,7 +1067,7 @@ class AndroidRunnerTests(unittest.TestCase):
             self) -> None:
         def settings(*arguments: str) -> dict[str, str]:
             options = runner.parse_arguments(
-                ["--device", DEVICE, *arguments])
+                ["--device", DEVICE, *INSTANCE, *arguments])
             return runner.run_settings(options, 21100)
 
         # A Debug build asks a debugger only when told it serves the request.
@@ -1082,6 +1085,31 @@ class AndroidRunnerTests(unittest.TestCase):
             settings("--engine", "jit", "--setting",
                      "ANDARIUM_JIT_DEBUGGER=0")["ANDARIUM_JIT_DEBUGGER"], "0")
 
+
+    def test_a_launch_names_its_test_guest(self) -> None:
+        outcome = self.run_android(
+            "--app", str(self.scratch.app(automation=True)),
+            "--script", str(self.scratch.script))
+        self.assertEqual(outcome.status, 0, outcome.err)
+        (launch,) = outcome.tool("launch")
+        self.assertEqual(
+            launch["environment"]["ANDARIUM_GUEST_INSTANCE"], "runner-test")
+
+    def test_a_run_that_names_no_test_guest_touches_no_device(self) -> None:
+        # Without the setting, or with a name the application would not take,
+        # the launch would open the ordinary virtual machine.
+        for instance in (
+            [], ["--setting", "ANDARIUM_GUEST_INSTANCE="],
+            ["--setting", "ANDARIUM_GUEST_INSTANCE=not valid!"],
+            ["--setting", "ANDARIUM_GUEST_INSTANCE=" + "n" * 65],
+        ):
+            with self.subTest(instance=instance):
+                outcome = self.run_android(
+                    "--app", str(self.scratch.app(automation=True)),
+                    "--script", str(self.scratch.script), instance=instance)
+                self.assertEqual(outcome.status, 1)
+                self.assertIn("ANDARIUM_GUEST_INSTANCE=NAME", outcome.err)
+                self.assertEqual(outcome.commands, [])
 
     def stand_in_run(self, *arguments: str, prepared: int = 0,
                      console: str = "") -> tuple[Outcome, mock.Mock]:

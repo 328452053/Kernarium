@@ -556,12 +556,14 @@ def launch_settings(
     bundle_id: str, pairs: list[str], *, haptics: bool = False
 ) -> dict[str, str]:
     """The launch settings from the caller's NAME=VALUE pairs. A launch of
-    Andarium keeps the phone silent unless the run tests haptics."""
+    Andarium names its test guest, and keeps the phone silent unless the run
+    tests haptics."""
     settings = {}
     for pair in pairs:
         name, _, value = pair.partition("=")
         settings[name] = value
     if bundle_id == andarium.BUNDLE_ID:
+        andarium.require_test_instance(settings, "--env")
         if andarium.HAPTICS_SETTING in settings:
             raise andarium.AndariumError(
                 f"{andarium.HAPTICS_SETTING} is the --haptics option's, "
@@ -587,7 +589,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="the application's name, as in <name>.app")
     parser.add_argument("--env", action="append", default=[], metavar="NAME=VALUE",
                         help="a launch setting for the application; an Andarium "
-                        "launch states ANDARIUM_JIT=1 unless a pair says "
+                        "launch needs ANDARIUM_GUEST_INSTANCE=NAME and "
+                        "states ANDARIUM_JIT=1 unless a pair says "
                         "otherwise (ANDARIUM_JIT=auto reaches the start question)")
     parser.add_argument(
         "--haptics", action="store_true",
