@@ -83,7 +83,7 @@ AOT artifact (--aot):
     partitions, the library list) equals what it was built with: a changed
     one is pending, as for the other artifacts.
 
-Acknowledgements (--acknowledgements, with --aot):
+Acknowledgements (--acknowledgements with --aot or --deckarium-image):
   - an application that packages the AOT component, or an archive that may,
     lists the notices of the accepted AOT artifact: the Acknowledgements
     resource (the application's own copy with --app, else the work tree's)
@@ -98,7 +98,11 @@ Acknowledgements (--acknowledgements, with --aot):
     installed artifact alone. No decision covers it: the list is the
     application's own statement of its licences. With the artifact not
     installed, nothing can be compared and that fails too, though the
-    artifact's pending tools finding stays one a decision may cover.
+    artifact's pending tools finding stays one a decision may cover;
+  - a Deckarium archive passes --deckarium-image --acknowledgements. The
+    licence inventory must match the accepted package list and cover the
+    components installed outside dpkg. The archive checks the full rendered
+    host notices and requires a descriptor-bound boot-base licence inventory.
 
 The inputs, the descriptors and the files the checks read must be clean in the
 work tree: an uncommitted change would be archived without a commit that
@@ -113,8 +117,7 @@ covers nothing, so it cannot carry over to a later release. A dirty input, a
 staged or packaged artifact that is not the accepted one and a kernel that is
 not the descriptor's are never covered.
 
-Andarium's Release configuration runs it as a build phase when the action is an
-archive; any other build is not checked.
+Deckarium runs it for every archive. Andarium runs it for Release archives.
 """
 
 from __future__ import annotations
@@ -137,6 +140,7 @@ for _tools in ("kernel/common/artifacts", "android/lineage-24/tools", "tools/aot
     sys.path.insert(0, str(HERE / _tools))
 import acknowledgements as acknowledgements_generator  # noqa: E402
 import contract_checks  # noqa: E402
+import deckarium_acknowledgements  # noqa: E402
 import ios_runtime_framework as runtime  # noqa: E402
 import kernel_artifact  # noqa: E402
 import magisk_image  # noqa: E402
@@ -772,7 +776,37 @@ def check_deckarium_system(report, image, values, system, label, installed):
         )
 
 
-def check_deckarium(repo, report, staged, app):
+def check_deckarium_acknowledgements(repo, report, app, installed, manifest):
+    notices = deckarium_acknowledgements
+    source = repo / notices.RESOURCE
+    resource = app / BUNDLED_ACKNOWLEDGEMENTS if app is not None else source
+    try:
+        image, digest, pending = notices.read_inventory(repo, manifest, installed)
+    except (OSError, ValueError, acknowledgements_generator.Problem) as error:
+        report.error("Deckarium's accepted licence inventory is unreadable", str(error))
+        return
+    if pending:
+        report.error(
+            f"Deckarium's accepted image licence inventory has {len(pending)} incomplete rows",
+            *pending,
+        )
+    try:
+        document = read_json(resource)
+        problems = notices.check_document(repo, document, image, digest)
+        if app is not None and resource.read_bytes() != source.read_bytes():
+            problems.append("the packaged resource differs from the committed resource")
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, acknowledgements_generator.Problem) as error:
+        problems = [str(error)]
+    if problems:
+        report.error(
+            "Deckarium's acknowledgements do not match the accepted image or runtime",
+            *problems, "regenerate with scripts/deckarium_acknowledgements.py",
+        )
+    elif not pending:
+        report.note("Deckarium's acknowledgements list the licences of the accepted image and runtime")
+
+
+def check_deckarium(repo, report, staged, app, acknowledgements=False):
     try:
         image = load_image_release()
         values = image.read_acceptance(repo / DECKARIUM_DESCRIPTOR)
@@ -800,11 +834,13 @@ def check_deckarium(repo, report, staged, app):
     elif real_directories(report, installed, f"the installed {label}",
                           ("", "guest", "inventory"), STAGE_DECKARIUM):
         try:
-            image.verify_release(installed, repo, descriptor=repo / DECKARIUM_DESCRIPTOR)
+            manifest = image.verify_release(installed, repo, descriptor=repo / DECKARIUM_DESCRIPTOR)
             installed_ok = True
         except SystemExit as stop:
             report.error(f"the installed {label} is not the one the descriptor accepted", str(stop))
     reference = installed if installed_ok else None
+    if installed_ok and acknowledgements:
+        check_deckarium_acknowledgements(repo, report, app, installed, manifest)
     check_deckarium_system(report, image, values, staged, f"the staged system ({label})", reference)
     if app is not None:
         packaged = app / PACKAGED_DECKARIUM
@@ -1402,8 +1438,7 @@ def main(argv=None):
     parser.add_argument("--aot", action="store_true",
                         help="check the AOT artifact and, with --app, the framework that packages it")
     parser.add_argument("--acknowledgements", action="store_true",
-                        help="with --aot, check that the Acknowledgements list the notices "
-                             "of the accepted AOT artifact")
+                        help="check acknowledgement notices for --aot or --deckarium-image")
     parser.add_argument("--decision", default=None,
                         help=f"the release IDs the user decided to ship as they are "
                              f"(default: ${DECISION_ENV})")
@@ -1411,8 +1446,10 @@ def main(argv=None):
     if (not options.android_release and not options.deckarium_image
             and not options.kernel and not options.aot):
         parser.error("name an artifact: --android-release, --deckarium-image, --kernel or --aot")
-    if options.acknowledgements and not options.aot:
-        parser.error("--acknowledgements compares with the AOT artifact: name --aot too")
+    if options.acknowledgements and not (options.aot or options.deckarium_image):
+        parser.error("--acknowledgements compares with the AOT artifact or Deckarium image: "
+                     "name --aot or --deckarium-image too")
+    deckarium_notices = options.deckarium_image and options.acknowledgements
 
     repo = options.repository.resolve()
     decisions = parse_decisions(
@@ -1437,6 +1474,13 @@ def main(argv=None):
             covered += release_inputs.input_paths(repo / DECKARIUM_INPUT_LIST)
         except release_inputs.InputError:
             pass  # check_deckarium reports the unreadable list
+    if deckarium_notices:
+        covered += [deckarium_acknowledgements.RESOURCE, deckarium_acknowledgements.PROJECT,
+                    deckarium_acknowledgements.LLVM_ARCHIVES, deckarium_acknowledgements.LICENCE_NAMES,
+                    deckarium_acknowledgements.HOST_DIGEST, deckarium_acknowledgements.BOOT_BASE_DESCRIPTOR,
+                    acknowledgements_generator.SOURCE_DIGESTS]
+        covered += [f"{deckarium_acknowledgements.PLATFORMS}/{contract}" for contract in (
+            *deckarium_acknowledgements.HOST_CONTRACTS, *deckarium_acknowledgements.X86_CONTRACTS.values())]
     if options.aot:
         covered += [release_artifact.ACCEPTED_DESCRIPTOR, ANDROID_DESCRIPTOR,
                     *release_artifact.GENERATOR_INPUTS]
@@ -1461,9 +1505,11 @@ def main(argv=None):
     if options.android_release:
         staged = options.staged if options.staged is not None else repo / STAGED_SYSTEM
         check_android(repo, report, staged, options.app)
+    if deckarium_notices:
+        report.error(deckarium_acknowledgements.BOOT_BASE_PENDING, deckarium_acknowledgements.BOOT_BASE_DESCRIPTOR)
     if options.deckarium_image:
         staged = options.deckarium_staged if options.deckarium_staged is not None else repo / STAGED_DECKARIUM
-        check_deckarium(repo, report, staged, options.app)
+        check_deckarium(repo, report, staged, options.app, deckarium_notices)
     for name in options.kernel:
         check_kernel(repo, report, name, options.app)
     if options.aot:
