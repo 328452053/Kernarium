@@ -50,7 +50,7 @@ public protocol GamepadIndicators: AnyObject, Sendable {
 ///
 /// **When it connects.** The relay starts early in boot, so a run (a normal
 /// start, from its first moment until it ends or the guest restarts) connects
-/// at once and tries again every second. Once Android has booted, five
+/// at once and tries again every second. Once the guest has booted, five
 /// attempts in a row that fail end the attempts for that boot, silently: an
 /// older image has no relay, and a person pressed no switch. A connection that
 /// was made and is lost is tried again the same way.
@@ -89,7 +89,7 @@ public protocol GamepadIndicators: AnyObject, Sendable {
 /// Every call returns at once. The work is in order on one queue, and the
 /// streams and the player are only touched there.
 public final class GamepadSession: @unchecked Sendable {
-    /// Attempts that fail in a row, after Android has booted, before the
+    /// Attempts that fail in a row, after the guest has booted, before the
     /// session stops trying for that boot.
     public static let attemptsAfterBoot = 5
     /// The shortest time between two reports that change only an analog value.
@@ -190,7 +190,7 @@ public final class GamepadSession: @unchecked Sendable {
     // MARK: What is wanted
 
     /// What is wanted now: `running` is a normal run of the guest, `booted`
-    /// that Android has reported boot completed in it, and `foreground` that
+    /// that the guest has finished booting, and `foreground` that
     /// the application is in front and holds the guest running.
     public func update(running: Bool, booted: Bool, foreground: Bool) {
         queue.async { [self] in

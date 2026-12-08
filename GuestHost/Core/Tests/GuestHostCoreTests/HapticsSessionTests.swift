@@ -3,7 +3,7 @@
 import Darwin
 import Foundation
 import Testing
-@testable import AndariumCore
+@testable import GuestHostCore
 
 /// The haptics session against a fake guest on the other end of real
 /// sockets and a fake player: where frames go, what is answered, what happens

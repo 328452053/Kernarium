@@ -1,13 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-import CoreHaptics
-import Foundation
-
-/// What the host plays for one element of a score, in Core Haptics' own terms
-/// and independent of the engine: events with their intensity and sharpness,
-/// and the ramps a continuous event follows. `HapticShapes` decides it from the
-/// element, and `makePattern()` turns it into the pattern a player plays; the
-/// pattern builds without an engine, so every shape is tested on any Mac.
+/// What the host plays for one element of a score: events with their
+/// intensity and sharpness, and the ramps a continuous event follows.
+/// `HapticShapes` decides it from the element.
 ///
 /// A shape belongs to one pattern and one player. A ramp is a parameter curve,
 /// which Core Haptics applies to every event of its pattern, so an element
@@ -80,7 +75,7 @@ public struct HapticShape: Equatable, Sendable {
 /// How each element of a score feels. The table is the host's: the wire
 /// carries which effect or primitive the guest asked for and its duration, and
 /// this decides what fills the duration, so the feel is tuned in an app update
-/// and never needs a new Android image. The values are starting points to
+/// and never needs a new guest image. The values are starting points to
 /// tune on a device.
 public enum HapticShapes {
     /// Core Haptics plays a continuous event for at most 30 seconds; a tone
@@ -186,48 +181,4 @@ public enum HapticShapes {
     }
 
     private static func clamp(_ value: Float) -> Float { min(max(value, 0), 1) }
-}
-
-extension HapticShape {
-    /// The Core Haptics pattern that plays the shape. It needs no engine to
-    /// build; it throws what Core Haptics throws for a value it refuses.
-    public func makePattern() throws -> CHHapticPattern {
-        var events: [CHHapticEvent] = []
-        var curves: [CHHapticParameterCurve] = []
-        for piece in pieces {
-            var parameters = [
-                CHHapticEventParameter(parameterID: .hapticIntensity, value: piece.intensity),
-                CHHapticEventParameter(parameterID: .hapticSharpness, value: piece.sharpness),
-            ]
-            switch piece.kind {
-            case .transient:
-                events.append(CHHapticEvent(eventType: .hapticTransient, parameters: parameters, relativeTime: piece.start))
-            case .continuous:
-                if !piece.sustained {
-                    parameters.append(CHHapticEventParameter(parameterID: .sustained, value: 0))
-                    parameters.append(CHHapticEventParameter(parameterID: .decayTime, value: piece.decay))
-                }
-                events.append(
-                    CHHapticEvent(
-                        eventType: .hapticContinuous, parameters: parameters, relativeTime: piece.start,
-                        duration: piece.duration))
-            }
-            if !piece.intensityRamp.isEmpty {
-                curves.append(Self.curve(.hapticIntensityControl, piece.intensityRamp, start: piece.start))
-            }
-            if !piece.sharpnessRamp.isEmpty {
-                curves.append(Self.curve(.hapticSharpnessControl, piece.sharpnessRamp, start: piece.start))
-            }
-        }
-        return try CHHapticPattern(events: events, parameterCurves: curves)
-    }
-
-    private static func curve(
-        _ parameter: CHHapticDynamicParameter.ID, _ points: [Point], start: Double
-    ) -> CHHapticParameterCurve {
-        CHHapticParameterCurve(
-            parameterID: parameter,
-            controlPoints: points.map { .init(relativeTime: $0.time, value: $0.value) },
-            relativeTime: start)
-    }
 }

@@ -256,7 +256,8 @@ HARMLESS_PATHS = (
     "};\n"
 )
 # A symbol of the test-support library, as Swift mangles a type of its module.
-TEST_SUPPORT_SYMBOL = "int _s23AndariumCoreTestSupport13GamepadScriptV7controllerSayAA0A10ControllerVGvgZ(void) { return 1; }\n"
+TEST_SUPPORT_SYMBOL = "int _s23AndariumCoreTestSupport24BluetoothHostFrameReaderVMn(void) { return 1; }\n"
+GUEST_HOST_TEST_SUPPORT_SYMBOL = "int _s24GuestHostCoreTestSupport13GamepadScriptV5namesSaySSGvgZ(void) { return 1; }\n"
 # The name of the setting that asks a Simulator runtime for the silent audio output, as that runtime
 # keeps it.
 SIMULATOR_SETTING = 'const char *fixture(void) { return "KERNARIUM_AUDIO_OUTPUT"; }\n'
@@ -528,9 +529,15 @@ class LinkedTestSupport(Libraries):
     """No library that only tests link is linked into the application."""
 
     def test_a_linked_test_support_library_is_refused(self) -> None:
-        linked, clean = self.build("linked", TEST_SUPPORT_SYMBOL), self.build("clean", CLEAN)
-        self.refuses(self.bundle(linked), "Andarium: links AndariumCoreTestSupport")
-        self.refuses(self.bundle(clean, framework=linked), "Runtime.framework/Runtime: links AndariumCoreTestSupport")
+        clean = self.build("clean", CLEAN)
+        for module, source in (
+            ("AndariumCoreTestSupport", TEST_SUPPORT_SYMBOL),
+            ("GuestHostCoreTestSupport", GUEST_HOST_TEST_SUPPORT_SYMBOL),
+        ):
+            with self.subTest(module=module):
+                linked = self.build(f"linked-{module}", source)
+                self.refuses(self.bundle(linked), f"Andarium: links {module}")
+                self.refuses(self.bundle(clean, framework=linked), f"Runtime.framework/Runtime: links {module}")
 
     def test_the_name_in_a_debug_map_only_is_not_linkage(self) -> None:
         # A Derived Data directory of that name puts it in the object paths and

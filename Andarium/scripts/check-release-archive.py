@@ -207,10 +207,9 @@ TEST_SUPPORT = re.compile(
 # Where a platform keeps its developer libraries: no application loads one from
 # there, whatever its name.
 DEVELOPER_LIBRARIES = re.compile(r"/Developer/(?:Library/(?:Private)?Frameworks|usr/lib)/")
-# The test-support library that only tests and the probe tool link
-# (Andarium/AndariumCore/Package.swift), by its name as it appears in a linked
-# binary: the module name, in Swift's mangled names and in plain text.
-TEST_SUPPORT_LIBRARIES = (b"AndariumCoreTestSupport",)
+# Test-support modules used only by tests and probes, as named in linked
+# code: in Swift's mangled names and in plain text.
+TEST_SUPPORT_LIBRARIES = (b"AndariumCoreTestSupport", b"GuestHostCoreTestSupport")
 # The names of the settings that the iOS Simulator's runtimes read and no device
 # runtime does (Kernarium/README.md): the silent audio output.
 SIMULATOR_ONLY_SETTINGS = (b"KERNARIUM_AUDIO_OUTPUT",)
