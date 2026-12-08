@@ -17,13 +17,16 @@ The Java check reads an RGBA_FP16, an RGBA_8888, an RGBA_1010102 and a
 YUV_420_888 image, and an RGBA_FP16 one of an odd width, through ImageReader and
 Image.getPlanes(). Each row must read exactly the format, plane strides and
 lengths written here and every pixel it expects; the YUV row's checksums of the
-samples it read must be those of the pattern it writes.
+samples it read must be those of the pattern it writes. That row checks the
+round trip and the layout, since its writer and reader share one description of
+the planes: the native yuv420-read is the row that proves the order of U and V.
 
 The two padded rows read buffers whose rows are longer than their pixels. How
 much longer is the allocator's choice: the Java row's buffer is drawn by the CPU
 and its line is written here, while the native row's, rendered by the GPU, is
 held to what it reports: a stride above the width, rows of that stride in bytes
-and a length of all of them.
+and a length of all of them. Both buffers have one pixel of a colour of its own
+in the bottom-right corner, which the row must read there.
 
 For each compose row the tool shows six patches on a full-screen layer of the
 format, prints a SHOWING line and waits for a line on standard input. The runner
@@ -36,11 +39,11 @@ shows the row before does not pass.
 A read row judges its own pixels and the runner requires the plane it read: the
 NDK's strides and length of an RGBA_FP16 or RGBA_8888 plane, the three planes of
 a YUV image, or for RGBA_1010102 the NDK's refusal of a plane with its exact
-code, which is not a pass of pixels. The padded row also requires the last pixel
-of its last row. A row that read a window also requires that the plane call
-leaves the process's descriptors as they were. Each read row
-unlocks its buffer once more after its images are deleted, and the mapper must
-log for every such probe that the buffer was not locked. It
+code, which is not a pass of pixels. The padded row also requires the corner's
+colour in the last pixel of its last row. A row that read a window also
+requires that the plane call leaves the process's descriptors as they were.
+Each read row unlocks its buffer once more after its images are deleted, and
+the mapper must log for every such probe that the buffer was not locked. It
 prints "READING <row>" before the lock, which can end the tool: the tool then
 exits with a signal's status (128 + the signal) and prints no last line, and
 that is the failure of the row named by the last READING line, not a lost tool.
@@ -144,11 +147,12 @@ NDK_PLANES = {"rgba16f": "NDK plane row stride 5760, pixel stride 8, length 2304
 # A row's report of its plane, each number to its last digit: it is compared as a whole, never as a part of the line.
 NDK_PLANE = re.compile(r"NDK plane row stride \d+, pixel stride \d+, length \d+(?=,|$)")
 # The padded window, and what its row reports of the buffer and the plane: the stride in pixels, the row stride and
-# the length. The last pixel of its last row is the last patch's.
+# the length. The last pixel of its last row has a colour of its own, which neither of its neighbours has.
 PADDED_WIDTH, PADDED_HEIGHT = 721, 401
 PADDED_LAYOUT = re.compile(rf"hardware buffer format 22 {PADDED_WIDTH}x{PADDED_HEIGHT} stride (\d+) pixels, "
                            r"NDK plane row stride (\d+), pixel stride 8, length (\d+)(?=,|$)")
-PADDED_LAST_PIXEL = re.compile(r", last pixel \(255,128,0\)(?=,|$)")
+CORNER = (0, 255, 0)
+PADDED_LAST_PIXEL = re.compile(re.escape(", last pixel (%d,%d,%d)" % CORNER) + r"(?=,|$)")
 # The pattern the Java check writes into its YUV image, for each plane (first, across, down): the sample at x, y is
 # (first + across * x + down * y) modulo 256.
 YUV_PATTERN = ((16, 7, 13), (64, 3, 11), (160, 5, 17))
@@ -213,9 +217,10 @@ def java_rows(withheld: bool = False) -> dict[str, str]:
         "java-rgba16f-read": plane(22, 8),
         # A buffer the CPU draws: the allocator pads its 721 pixels to 722.
         "java-rgba16f-padded-read": (plane(22, 8, PADDED_WIDTH, PADDED_HEIGHT, 722)
-                                     + ", last pixel (255,128,0)"),
+                                     + ", last pixel (%d,%d,%d)" % CORNER),
         "java-rgba8888-read": plane(1, 4),
         "java-rgba1010102-read": plane(43, 4),
+        # The round trip and the layout; the native check's yuv420-read is the one that proves the order of U and V.
         "java-yuv420-read": ("image format 35 720x400, planes 3, plane 0 pixel stride 1 row stride 720 length 288000, "
                              f"plane 1 {chroma}, plane 2 {chroma}, crc32 of the planes {yuv_checksums()}, "
                              "every sample as written"),

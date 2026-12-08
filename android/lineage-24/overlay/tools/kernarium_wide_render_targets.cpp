@@ -118,7 +118,9 @@ constexpr int kReadWaitMilliseconds = 5000;
 
 /*
  * The window of a read row. A padded one has an odd width, so that the allocator makes its rows
- * longer than their pixels, and its patches reach the last line, which the row judges too.
+ * longer than their pixels, and its patches reach the last line, which the row judges too. The
+ * pixel in its bottom-right corner has a colour of its own, so that a neighbour does not pass for
+ * it.
  */
 struct ReadWindow {
     int width;
@@ -127,6 +129,7 @@ struct ReadWindow {
 };
 constexpr ReadWindow kReadWindow = {kReadWidth, kReadHeight, false};
 constexpr ReadWindow kPaddedWindow = {721, 401, true};
+constexpr float kCornerColour[3] = {0.0f, 1.0f, 0.0f};
 
 struct Format {
     const char* name;
@@ -283,14 +286,14 @@ float halfToFloat(uint16_t half) {
     return (half & 0x8000) != 0 ? -value : value;
 }
 
-/* The 8-bit colour of the pixel, and the one the patch of the index was drawn with. */
+/* The 8-bit colour of the pixel, and the one it was drawn with. */
 struct PatchColour {
     int got[3];
     int wanted[3];
     bool matches;
 };
 
-PatchColour readPatch(bool half, const uint8_t* pixel, int index) {
+PatchColour readColour(bool half, const uint8_t* pixel, const float* drawn) {
     PatchColour colour = {{0, 0, 0}, {0, 0, 0}, true};
     for (int channel = 0; channel < 3; ++channel) {
         float value;
@@ -302,8 +305,7 @@ PatchColour readPatch(bool half, const uint8_t* pixel, int index) {
             value = static_cast<float>(pixel[channel]) / 255.0f;
         }
         colour.got[channel] = static_cast<int>(clamp01(value) * 255.0f + 0.5f);
-        colour.wanted[channel] =
-                static_cast<int>(clamp01(kUnormCases[index][channel]) * 255.0f + 0.5f);
+        colour.wanted[channel] = static_cast<int>(clamp01(drawn[channel]) * 255.0f + 0.5f);
         colour.matches = colour.matches && abs(colour.got[channel] - colour.wanted[channel]) <= 1;
     }
     return colour;
@@ -421,8 +423,8 @@ void judgeReadBack(const Format& format, const ReaderPixels& pixels, const ReadW
     const uint8_t* line = pixels.data + static_cast<long>(sampleRow) * pixels.rowStride;
     for (int i = 0; i < kPatches; ++i) {
         const int x = i * width / kPatches + width / (2 * kPatches);
-        const PatchColour colour =
-                readPatch(half, line + static_cast<long>(x) * pixels.pixelStride, i);
+        const PatchColour colour = readColour(
+                half, line + static_cast<long>(x) * pixels.pixelStride, kUnormCases[i]);
         row->seen.add(" (%d,%d,%d)", colour.got[0], colour.got[1], colour.got[2]);
         if (!colour.matches) {
             row->fail("patch %d is (%d,%d,%d), not (%d,%d,%d)", i, colour.got[0], colour.got[1],
@@ -432,20 +434,20 @@ void judgeReadBack(const Format& format, const ReaderPixels& pixels, const ReadW
     if (!asked.padded) {
         return;
     }
-    /* A padded window's patches reach its last line, whose last pixel is the last patch's. */
+    /* A padded window's patches reach its last line, whose last pixel is the corner's. */
     const uint8_t* last = pixels.data + static_cast<long>(height - 1) * pixels.rowStride;
     for (int i = 0; i < kPatches; ++i) {
         const int x = i * width / kPatches + width / (2 * kPatches);
-        const PatchColour colour =
-                readPatch(half, last + static_cast<long>(x) * pixels.pixelStride, i);
+        const PatchColour colour = readColour(
+                half, last + static_cast<long>(x) * pixels.pixelStride, kUnormCases[i]);
         if (!colour.matches) {
             row->fail("patch %d of the last line is (%d,%d,%d), not (%d,%d,%d)", i, colour.got[0],
                       colour.got[1], colour.got[2], colour.wanted[0], colour.wanted[1],
                       colour.wanted[2]);
         }
     }
-    const PatchColour corner = readPatch(
-            half, last + static_cast<long>(width - 1) * pixels.pixelStride, kPatches - 1);
+    const PatchColour corner = readColour(
+            half, last + static_cast<long>(width - 1) * pixels.pixelStride, kCornerColour);
     row->seen.add(", last pixel (%d,%d,%d)", corner.got[0], corner.got[1], corner.got[2]);
     if (!corner.matches) {
         row->fail("the last pixel is (%d,%d,%d), not (%d,%d,%d)", corner.got[0], corner.got[1],
@@ -1124,6 +1126,12 @@ void eglWindowRow(const Egl& egl, const Format& format, const char* name, int sh
                 const int left = i * width / kPatches;
                 glScissor(left, height - top - tall, (i + 1) * width / kPatches - left, tall);
                 glClearColor(value[0], value[1], value[2], 1.0f);
+                glClear(GL_COLOR_BUFFER_BIT);
+            }
+            if (asked.padded) {
+                /* GL counts lines from the bottom: this is the last pixel of the image. */
+                glScissor(width - 1, 0, 1, 1);
+                glClearColor(kCornerColour[0], kCornerColour[1], kCornerColour[2], 1.0f);
                 glClear(GL_COLOR_BUFFER_BIT);
             }
             if (!eglSwapBuffers(egl.display, surface)) {

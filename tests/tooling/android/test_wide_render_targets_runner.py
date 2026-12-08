@@ -277,9 +277,10 @@ class OutputTests(unittest.TestCase):
                                   ("no plane", "")):
             with self.subTest(what=what):
                 self.assertEqual(read(replacement), [missing])
-        for what, broken in (("no last pixel", line.replace(", last pixel (255,128,0)", "")),
-                             ("another colour", line.replace("last pixel (255,128,0)", "last pixel (0,0,0)")),
-                             ("a longer one", line.replace("last pixel (255,128,0)", "last pixel (255,128,0)9"))):
+        for what, broken in (("no last pixel", line.replace(", last pixel (0,255,0)", "")),
+                             ("its neighbours' colour", line.replace("last pixel (0,255,0)", "last pixel (255,128,0)")),
+                             ("another colour", line.replace("last pixel (0,255,0)", "last pixel (0,0,0)")),
+                             ("a longer one", line.replace("last pixel (0,255,0)", "last pixel (0,255,0)9"))):
             with self.subTest(what=what):
                 self.assertNotEqual(broken, line)
                 self.assertEqual(problems(replacing(text, f"PASS {row}:", broken)),
@@ -647,7 +648,7 @@ class JavaTests(unittest.TestCase):
         padded = runner.java_rows()["java-rgba16f-padded-read"]
         self.assertIn("image format 22 721x401, planes 1, plane 0 pixel stride 8 row stride 5776 length 2316176, ",
                       padded)
-        self.assertTrue(padded.endswith(", last pixel (255,128,0)"), padded)
+        self.assertTrue(padded.endswith("(255,128,0), last pixel (0,255,0)"), padded)
 
     def test_any_other_layout_is_a_failure(self) -> None:
         text = java_fixture()
@@ -655,9 +656,10 @@ class JavaTests(unittest.TestCase):
                          ("pixel stride 8", "pixel stride 1"), ("length 2304000", "length 288000"),
                          ("row stride 2880", "row stride 3072"), ("pixel stride 2", "pixel stride 1"),
                          ("(64,128,191)", "(64,128,190)"), (", every sample as written", ""),
-                         # The padded row: rows as long as the pixels, a length short of them, no last pixel.
+                         # The padded row: rows as long as the pixels, a length short of them, no last pixel
+                         # and the colour that the corner's neighbours have in its place.
                          ("row stride 5776", "row stride 5768"), ("length 2316176", "length 2312968"),
-                         (", last pixel (255,128,0)", ""),
+                         (", last pixel (0,255,0)", ""), ("last pixel (0,255,0)", "last pixel (255,128,0)"),
                          # The checksum of each plane of the YUV pattern.
                          ("6ece29c7", "6ece29c8"), ("addbcfae", "addbcfaf"), ("6c5f4a6e", "6c5f4a6f"),
                          ("addbcfae 6c5f4a6e", "6c5f4a6e addbcfae")):

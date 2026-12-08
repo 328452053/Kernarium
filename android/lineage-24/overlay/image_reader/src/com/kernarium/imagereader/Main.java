@@ -41,9 +41,11 @@ import java.util.zip.CRC32;
  * image is written through an ImageWriter, so no row depends on the GPU.
  *
  * One half-float image has an odd width, which the allocator gives rows longer than its pixels: its row requires
- * that, and also reads the last pixel. The YUV image is written with a pattern that differs along both axes and
- * between the planes, and its row gives the CRC-32 of the samples read from each plane, for the caller to compare
- * with the pattern's.
+ * that, and also reads the last pixel, drawn in a colour that neither of its neighbours has. The YUV image is written
+ * with a pattern that differs along both axes and between the planes, and its row gives the CRC-32 of the samples
+ * read from each plane, for the caller to compare with the pattern's. That row checks the round trip and the layout,
+ * as writer and reader share the framework's description of the planes: the native check's yuv420-read is the one
+ * that proves the order of U and V.
  *
  * Usage: kernarium_image_reader [--without-wide], which leaves out the half-float and 10-bit rows.
  */
@@ -56,6 +58,7 @@ public final class Main {
     private static final int[][] PATCHES = {
         {0, 128, 255}, {0, 128, 255}, {64, 128, 191}, {128, 128, 128}, {255, 128, 0}, {255, 128, 0},
     };
+    private static final int[] CORNER = {0, 255, 0};
 
     private static int sRows;
     private static int sFailed;
@@ -171,7 +174,7 @@ public final class Main {
                         .setUsage(HardwareBuffer.USAGE_CPU_READ_OFTEN).setMaxImages(2).build()
                 : ImageReader.newInstance(width, height, format, 2);
         try {
-            draw(reader.getSurface(), width, height);
+            draw(reader.getSurface(), width, height, padded);
             try (Image image = acquire(reader)) {
                 Image.Plane plane = planes(image, format, width, height, 1, seen)[0];
                 if (plane.getPixelStride() != bytesPerPixel) {
@@ -192,13 +195,17 @@ public final class Main {
         }
     }
 
-    private static void draw(Surface surface, int width, int height) {
+    private static void draw(Surface surface, int width, int height, boolean corner) {
         Paint paint = new Paint();
         Canvas canvas = surface.lockCanvas(null);
         try {
             for (int i = 0; i < PATCHES.length; i++) {
                 paint.setColor(Color.rgb(PATCHES[i][0], PATCHES[i][1], PATCHES[i][2]));
                 canvas.drawRect(i * width / PATCHES.length, 0, (i + 1) * width / PATCHES.length, height, paint);
+            }
+            if (corner) {
+                paint.setColor(Color.rgb(CORNER[0], CORNER[1], CORNER[2]));
+                canvas.drawRect(width - 1, height - 1, width, height, paint);
             }
         } finally {
             surface.unlockCanvasAndPost(canvas);
@@ -222,11 +229,11 @@ public final class Main {
         return got;
     }
 
-    /** What is wrong with a colour that should be the patch's, or null. */
-    private static String wrongColour(String where, int[] got, int patch) {
+    /** What is wrong with a colour that should be the wanted one, or null. */
+    private static String wrongColour(String where, int[] got, int[] wanted) {
         for (int channel = 0; channel < 3; channel++) {
-            if (Math.abs(got[channel] - PATCHES[patch][channel]) > 1) {
-                return where + " channel " + channel + " is " + got[channel] + ", not " + PATCHES[patch][channel];
+            if (Math.abs(got[channel] - wanted[channel]) > 1) {
+                return where + " channel " + channel + " is " + got[channel] + ", not " + wanted[channel];
             }
         }
         return null;
@@ -247,7 +254,7 @@ public final class Main {
                 int x = i * width / PATCHES.length + width / (2 * PATCHES.length);
                 int[] got = colourAt(pixels, hardwareFormat, line * plane.getRowStride() + x * plane.getPixelStride());
                 if (wrong == null) {
-                    wrong = wrongColour("patch " + i + " of line " + line, got, i);
+                    wrong = wrongColour("patch " + i + " of line " + line, got, PATCHES[i]);
                 }
                 if (line == height / 2) {
                     seen.append(triple(got));
@@ -259,14 +266,14 @@ public final class Main {
         }
     }
 
-    /** The last pixel of the last row, which is the last patch's. */
+    /** The last pixel of the last row, which is the corner's. */
     private static void judgeLastPixel(Image.Plane plane, int hardwareFormat, int width, int height,
             StringBuilder seen) throws Problem {
         ByteBuffer pixels = plane.getBuffer().duplicate().order(ByteOrder.nativeOrder());
         int[] got = colourAt(pixels, hardwareFormat,
                 (height - 1) * plane.getRowStride() + (width - 1) * plane.getPixelStride());
         seen.append(", last pixel").append(triple(got));
-        String wrong = wrongColour("the last pixel", got, PATCHES.length - 1);
+        String wrong = wrongColour("the last pixel", got, CORNER);
         if (wrong != null) {
             throw new Problem(wrong);
         }
