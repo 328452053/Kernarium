@@ -31,6 +31,15 @@
  * is the one these runs use. The limit is the system's own (RLIMIT_AS, which
  * counts every mapping of the process). */
 
+#if defined(UML_NATIVE_TEST_WINDOW_UNDER_TSAN) || \
+	defined(UML_NATIVE_TEST_WINDOW_UNDER_ASAN)
+int main()
+{
+	/* A sanitizer holds shadow memory that the limit would count. */
+	std::puts("skipped under a sanitizer");
+	return EXIT_SUCCESS;
+}
+#else
 namespace {
 
 using uml::testing::require;
@@ -549,12 +558,6 @@ void test_a_larger_window_keeps_the_text_a_load_kept()
 
 int main(int argc, char **argv)
 {
-#if defined(UML_NATIVE_TEST_WINDOW_UNDER_TSAN) || \
-	defined(UML_NATIVE_TEST_WINDOW_UNDER_ASAN)
-	/* A sanitizer holds shadow memory that the limit would count. */
-	std::puts("skipped under a sanitizer");
-	return EXIT_SUCCESS;
-#else
 	try {
 		uml::emulator::testing::place_native_kernel_window(
 			uml::testing::native_test_window_start);
@@ -589,5 +592,5 @@ int main(int argc, char **argv)
 			error.what());
 		return EXIT_FAILURE;
 	}
-#endif
 }
+#endif

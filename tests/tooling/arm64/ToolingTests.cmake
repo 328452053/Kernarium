@@ -138,12 +138,13 @@ if(TARGET uml_arm64_jit_measurement_probe)
     uml_add_tooling_test(
         NAME arm64-jit-measurement-fails-packaging
         COMMAND ${Python3_EXECUTABLE} -B
+            ${PROJECT_SOURCE_DIR}/tests/tooling/support/expect_refusal.py
+            --status 1 --diagnostic "JIT measurement build's"
+            -- ${Python3_EXECUTABLE} -B
             ${PROJECT_SOURCE_DIR}/scripts/check-no-aot-diagnostics.py
             $<TARGET_PROPERTY:uml_arm64_jit_measurement_probe,BINARY_DIR>/CMakeFiles/uml_arm64_jit_measurement_probe.dir
         LABELS audit;package
         TIMEOUT 60)
-    set_tests_properties(arm64-jit-measurement-fails-packaging
-        PROPERTIES PASS_REGULAR_EXPRESSION "JIT measurement build's")
     uml_add_tooling_test(
         NAME arm64-jit-measurement-named-by-packaging
         COMMAND ${Python3_EXECUTABLE} -B
