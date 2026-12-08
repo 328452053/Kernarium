@@ -1083,6 +1083,74 @@ class AndroidRunnerTests(unittest.TestCase):
                      "ANDARIUM_JIT_DEBUGGER=0")["ANDARIUM_JIT_DEBUGGER"], "0")
 
 
+    def stand_in_run(self, *arguments: str, prepared: int = 0,
+                     console: str = "") -> tuple[Outcome, mock.Mock]:
+        """A JIT run on a fake device of its own whose stand-in debugger is
+        replaced by one that logs a preparation of ``prepared`` pages, and
+        what the runner handed it."""
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.scratch = Scratch(pathlib.Path(directory.name).resolve())
+        line = (f"10:00:41 prepared 0x10400000000+0x{prepared * 16384:x}: "
+                f"{prepared} pages in 4.0 s" if prepared else "")
+
+        def serve(_device, _pid, _log, *, capture, **_keywords):
+            process = capture.start(
+                [sys.executable, "-S", "-c", f"print({line!r})"])
+            process.wait(timeout=30)
+            return process
+
+        with mock.patch.object(runner.ios_jit_debugger, "application_pids",
+                               return_value=set()), \
+                mock.patch.object(runner.ios_jit_debugger, "launched_pid",
+                                  return_value=77), \
+                mock.patch.object(runner.ios_jit_debugger, "start_serving",
+                                  side_effect=serve) as serving:
+            outcome = self.run_android(
+                "--app", str(self.scratch.app(automation=True)),
+                "--script", str(self.scratch.script), "--engine", "jit",
+                *arguments, environment={"FAKE_DEVICE_DIAGNOSTIC": console})
+        return outcome, serving
+
+    def test_the_chosen_blessing_reaches_the_stand_in_debugger(self) -> None:
+        mode = runner.ios_jit_debugger.BlessMode
+        for arguments, expected in (
+            ([], mode()),
+            (["--jit-bless-mode", "sbwrite"], mode("sbwrite")),
+            (["--jit-bless-mode", "chunk:8"], mode("chunk", 8)),
+        ):
+            with self.subTest(arguments=arguments):
+                _outcome, serving = self.stand_in_run(*arguments)
+                self.assertEqual(
+                    serving.call_args.kwargs["bless_mode"], expected)
+
+    def test_another_blessing_passes_only_with_every_page_run(self) -> None:
+        def every(pages: int) -> str:
+            return f"JITMEAS region ran code in every one of {pages} pages"
+
+        for mode in ("sbwrite", "chunk:8"):
+            with self.subTest(mode=mode, console="every page"):
+                outcome, _ = self.stand_in_run(
+                    "--jit-bless-mode", mode, prepared=19, console=every(19))
+                self.assertEqual(outcome.status, 0, outcome.err)
+                self.assertEqual(
+                    outcome.summary["jit"]["every_page_pages"], 19)
+            for case, prepared, console in (
+                ("no line", 19, ""), ("another count", 19, every(18)),
+                ("nothing prepared", 0, every(19)),
+            ):
+                with self.subTest(mode=mode, console=case):
+                    outcome, _ = self.stand_in_run(
+                        "--jit-bless-mode", mode, prepared=prepared,
+                        console=console)
+                    self.assertEqual(outcome.status, 1)
+                    self.assertIn("every page of the region ran code",
+                                  outcome.err)
+                    self.assertEqual(outcome.summary["status"], "failed")
+        # The packet is what an ordinary build is served with.
+        outcome, _ = self.stand_in_run(prepared=19)
+        self.assertEqual(outcome.status, 0, outcome.err)
+
     def short_apps(self, limit: int = 2) -> str:
         """A manifest whose only application waits `limit` s for its marker."""
         manifest = self.scratch.root / "apps.tsv"
