@@ -176,8 +176,11 @@ enum ProfileWords {
         String(localized: "Can\u{2019}t be deleted while chosen. Choose another profile first.")
     }
     /// The text of the card of an icon whose profile is chosen already, under
-    /// the title that names the app and the profile (`isElsewhere`).
-    static var alreadyChosen: String { String(localized: "That profile is already chosen for the next start.") }
+    /// the title that names the app and the profile (`isElsewhere`). The card
+    /// has no button then, so it says what is left: to reopen.
+    static var alreadyChosen: String {
+        String(localized: "Already chosen for the next start. Close and reopen Andarium.")
+    }
     /// The question before a snapshot of another profile is deleted: the
     /// snapshot's name (or its date where it has none), then the profile's.
     static func deleteSnapshot(_ item: SnapshotSummary, from profile: String) -> String {
