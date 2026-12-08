@@ -403,9 +403,9 @@ public:
 		if (registries != nullptr && registries->current) {
 			registry_ = registries->current.get();
 			for (std::size_t index = 0; index < count_; ++index)
-				if (!registry_->add(pages_[index], &registries->participant)
-					    .settled)
-					settled_ = false;
+				page_settled_[index] =
+					registry_->add(pages_[index], &registries->participant)
+						.settled;
 		}
 		/* The frame of each page, registered whether or not the cache can
 		 * hold the translation, so that a store through any alias of it
@@ -444,17 +444,19 @@ public:
 	{
 		return frames_[index];
 	}
-	/* Whether the page was registered without being held: refused or failed,
-	 * so a program that covers it has no holder there. */
+	/* Without both holds, a same-location store or a store through an alias
+	 * can land without publishing. Run one instruction and keep no body. */
 	[[nodiscard]] bool unheld(std::size_t index) const noexcept
 	{
-		return frames_[index] == FrameRegistration::refused ||
+		return !page_settled_[index] ||
+			frames_[index] == FrameRegistration::refused ||
 			frames_[index] == FrameRegistration::failed;
 	}
 
 private:
 	std::array<std::uint64_t, 2> pages_{};
 	std::array<FrameRegistration, 2> frames_{};
+	std::array<bool, 2> page_settled_{};
 	std::size_t count_{};
 	CodePageRegistry *registry_{};
 	bool settled_{true};
@@ -2431,13 +2433,12 @@ void Executor::prepare(::uml::memory::GuestAddressSpace &memory,
 	}
 	if (memory_changed)
 		storage_->programs.invalidate();
-	if (memory_changed || !storage_->prepared ||
+	if (memory_changed || !storage_->prepared || !storage_->registries.current ||
 	    storage_->generation != generation) {
 		try {
 			storage_->registries.bind(generation);
 		} catch (...) {
-			/* Without a registry every executable store publishes, which
-			 * is the conservative contract this replaces. */
+			/* Without a registry use transient instructions and tag stores. */
 			storage_->registries.unbind();
 		}
 	}
@@ -2450,6 +2451,12 @@ void Executor::prepare(::uml::memory::GuestAddressSpace &memory,
 	storage_->programs.set_code_change_reader(
 		code_change_reader, execution_context);
 	storage_->prepared = true;
+	if (!storage_->registries.current) {
+		if (storage_->cache_ready)
+			storage_->programs.invalidate();
+		storage_->cache_ready = false;
+		return;
+	}
 	if (!cache_binding_changed && storage_->cache_ready) {
 		/* Every run prepares at its first block: this is its entry. */
 		storage_->programs.note_run(gadget_cache::epoch());

@@ -359,6 +359,22 @@ struct SystemInfoTests {
         #expect(info.abis.isEmpty)
     }
 
+    @Test func hostSpeechNeedsAVersionOneOffer() throws {
+        let missing = try SystemInfo(manifest: Data(manifest.utf8), appVersion: "1")
+        #expect(!missing.supportsHostSpeech)
+        let offers: [(String, Int?)] = [
+            ("1", 1), ("2", 2), ("9", 9), ("0", nil), ("10", nil),
+            ("true", nil), ("1.5", nil), ("\"1\"", nil), ("null", nil),
+        ]
+        for (value, parsed) in offers {
+            let withSpeech = manifest.replacingOccurrences(
+                of: "\"major\": 17", with: "\"major\": 17, \"speech\": \(value)")
+            let info = try SystemInfo(manifest: Data(withSpeech.utf8), appVersion: "1")
+            #expect(info.speech == parsed)
+            #expect(info.supportsHostSpeech == (parsed == 1))
+        }
+    }
+
     @Test func theAbiListComesFromTheManifestInTheImagesOrder() throws {
         let listed = manifest.replacingOccurrences(
             of: "\"security_patch\": \"2026-10-01\"",

@@ -33,12 +33,15 @@ public struct SystemInfo: Equatable, Sendable {
     /// host passes Android's media through only where it is present
     /// (`MediaPassthrough`).
     public var mediaBridge: Int?
+    /// The version of the host speech protocol offered by the Android release.
+    public var speech: Int?
+    public var supportsHostSpeech: Bool { speech == 1 }
     public var appVersion: String
 
     public init(
         version: String, release: String, buildID: String? = nil,
         securityPatch: String? = nil, kernel: String, architecture: String,
-        abis: [String] = [], displayEdges: Int = 0, mediaBridge: Int? = nil, appVersion: String
+        abis: [String] = [], displayEdges: Int = 0, mediaBridge: Int? = nil, speech: Int? = nil, appVersion: String
     ) {
         self.version = version
         self.release = release
@@ -49,6 +52,7 @@ public struct SystemInfo: Equatable, Sendable {
         self.abis = abis
         self.displayEdges = displayEdges
         self.mediaBridge = mediaBridge
+        self.speech = speech
         self.appVersion = appVersion
     }
 
@@ -126,6 +130,7 @@ public struct SystemInfo: Equatable, Sendable {
             abis: (android?["abi_list"] as? [Any])?.compactMap { $0 as? String }.filter { !$0.isEmpty } ?? [],
             displayEdges: Self.displayEdgesVersion(android?["display_edges"]),
             mediaBridge: Self.protocolVersion(android?["media_bridge"]),
+            speech: Self.protocolVersion(android?["speech"]),
             appVersion: appVersion
         )
     }
