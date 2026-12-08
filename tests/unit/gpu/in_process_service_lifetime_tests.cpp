@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "gpu_test_support.hpp"
+#include "emulator_test_support.hpp"
+#include "start_descriptors.hpp"
 #include "guest_end.hpp"
 #include "in_process_service.hpp"
 #include "in_process_service_testing.hpp"
@@ -51,6 +53,37 @@ void endpointsTransferExactlyOnce()
     require(::close(transport) == 0);
     require(::close(input) == 0);
     service.stop();
+}
+
+void refusedStartClosesBothGpuEndpoints()
+{
+    const auto emulator = uml::testing::make_emulator(
+        [](int, char* const[], char* const[]) -> int {
+            uml::testing::fail("the refused launch entered the kernel");
+        });
+    const auto before = descriptorCount();
+    {
+        InProcessGpuOptions options;
+        options.vncPort = 0;
+        options.width = 64;
+        options.height = 64;
+        InProcessGpuService service {std::move(options)};
+        std::vector<std::string> arguments {"uml-test", "--execution-engine=invalid"};
+        uml::emulator::StartDescriptors descriptors;
+        descriptors.append_virtio(arguments, service.takeConnectionDescriptor(),
+            protocol::virtioGpuDeviceId);
+        descriptors.append(arguments, "uml_vnc_input.fd=",
+            service.takeInputConnectionDescriptor());
+        const char* argv[]{arguments[0].c_str(), arguments[1].c_str(),
+            arguments[2].c_str(), arguments[3].c_str()};
+        require(uml::emulator::run_with_descriptors(emulator.get(), 4, argv,
+                    nullptr, std::move(descriptors)) == -UML_EMULATOR_INVALID_ARGUMENT,
+            "the GPU launch was not refused");
+        service.stopConnection();
+    }
+    // Both service threads are gone. The input datagram has no stream EOF.
+    require(descriptorCount() == before,
+        "the refused GPU launch retained a transport or input endpoint");
 }
 
 void transferredEndpointsAreNotClosedByService()
@@ -696,6 +729,7 @@ void runInProcessServiceTests()
     forceRepeatedFailure(StartupFailure::afterInputSocketPair);
     forceRepeatedFailure(StartupFailure::workerEntry);
     endpointsTransferExactlyOnce();
+    refusedStartClosesBothGpuEndpoints();
     transferredEndpointsAreNotClosedByService();
     stopWithoutEndpointTransferIsBalanced();
     partialFrameStopUsesOwnedWake(false);

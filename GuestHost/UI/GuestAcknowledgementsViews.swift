@@ -96,7 +96,9 @@ struct GuestLicenseView<Destination: Hashable, Unavailable: View>: View {
 
     private func summary(_ project: Acknowledgements.Project) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            field(copyrightLabel, "© \(project.copyright)")
+            if !project.copyright.isEmpty {
+                field(copyrightLabel, "© \(project.copyright)")
+            }
             field(licenseLabel, project.license)
         }
         .padding(16)
