@@ -586,8 +586,9 @@ PRODUCT_SYSTEM_EXT_PROPERTIES += ro.kernarium.display_edges=1
 # release manifest records as the boot option "edges".
 PRODUCT_SYSTEM_EXT_PROPERTIES += ro.kernarium.display_edges_boot=1
 
-# Optional Android speech engine that delegates to eSpeak NG.
-PRODUCT_PACKAGES += KernariumSpeech
+# The speech property names the host wire protocol major.
+PRODUCT_PACKAGES += KernariumSpeech kernarium_speech_relay
+PRODUCT_SYSTEM_EXT_PROPERTIES += ro.kernarium.speech=1
 
 # Once boot completes, a script saves the virtual Wi-Fi network (VirtWifi, open)
 # the first time, and saves it again on a boot before the station first joins it

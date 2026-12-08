@@ -27,6 +27,7 @@ static_assert(kAppEnd == AID_APP_END);
 struct Options {
     std::string_view peerType;
     bool peerApp = false;
+    bool peerUserZero = false;
     bool holdHost = false;
 };
 
@@ -45,7 +46,7 @@ inline bool parseUnsigned(std::string_view value, unsigned& result) {
 inline std::optional<Arguments> parseArguments(int argc, const char* const* argv) {
     Arguments args{};
     auto& [port, magic, version, header, maximum] = args.profile;
-    if (argc < 7 || argc > 10 || !parseUnsigned(argv[1], port)
+    if (argc < 7 || argc > 11 || !parseUnsigned(argv[1], port)
             || !parseUnsigned(argv[4], version) || !parseUnsigned(argv[5], header)
             || !parseUnsigned(argv[6], maximum)) {
         return std::nullopt;
@@ -71,13 +72,15 @@ inline std::optional<Arguments> parseArguments(int argc, const char* const* argv
             options.peerType = type;
         } else if (option == "--peer-app" && !options.peerApp) {
             options.peerApp = true;
+        } else if (option == "--peer-user-zero" && !options.peerUserZero) {
+            options.peerUserZero = true;
         } else if (option == "--hold-host" && !options.holdHost) {
             options.holdHost = true;
         } else {
             return std::nullopt;
         }
     }
-    if (options.peerApp && options.peerType.empty()) {
+    if ((options.peerApp && options.peerType.empty()) || (options.peerUserZero && !options.peerApp)) {
         return std::nullopt;
     }
     return args;
@@ -88,7 +91,7 @@ inline bool acceptsUid(const Options& options, uint32_t uid) {
         return uid == kSystemUid;
     }
     const auto appId = uid % kUserOffset;
-    return appId >= kAppStart && appId <= kAppEnd;
+    return appId >= kAppStart && appId <= kAppEnd && (!options.peerUserZero || uid < kUserOffset);
 }
 
 inline std::string_view contextType(std::string_view context) {

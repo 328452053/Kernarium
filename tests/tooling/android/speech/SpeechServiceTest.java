@@ -1,15 +1,23 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 package android.kernarium.speech;
 
+import android.content.Context;
 import android.content.Intent;
 import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.Looper;
 import android.os.Process;
+import android.os.SystemProperties;
+import android.system.Os;
 import android.speech.tts.SynthesisCallback;
 import android.speech.tts.SynthesisRequest;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.TextToSpeechService;
+import android.view.accessibility.AccessibilityManager;
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.nio.ByteBuffer;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
@@ -166,7 +174,105 @@ final class SpeechServiceTest {
         throw new AssertionError("missing service counter " + field);
     }
 
+    private static void hostStartup() throws Exception {
+        var accessibility = new AccessibilityManager();
+        accessibility.enabled = true;
+        Context.service = accessibility;
+        SystemProperties.speech = 1;
+        var service = new SpeechService();
+        var sampled = SpeechService.class.getDeclaredField("touchExploring");
+        sampled.setAccessible(true);
+        var started = new CountDownLatch(1);
+        HandlerThread.prepare = true;
+        HandlerThread.onStart = () -> {
+            try {
+                check(accessibility.sampled && accessibility.listener != null && sampled.getBoolean(service),
+                        "touch exploration was not registered and true before the reader started");
+                started.countDown();
+            } catch (IllegalAccessException denied) {
+                throw new AssertionError(denied);
+            }
+        };
+        try {
+            service.onCreate();
+            var inner = take(TextToSpeech.constructed, "host startup fixture did not connect to eSpeak");
+            check(started.getCount() == 0, "the enabled speech profile started no reader");
+            accessibility.listener.onTouchExplorationStateChanged(false);
+            check(!sampled.getBoolean(service), "service ignored the touch exploration change");
+            legacyLocaleSelection(service, inner);
+            proveHostAdapter(service);
+        } finally {
+            service.onDestroy();
+            for (int turn = 0; turn < 4 && !Handler.posts.isEmpty(); turn++) {
+                Handler.posts.remove().run();
+            }
+            HandlerThread.prepare = false;
+            HandlerThread.onStart = () -> {};
+            Context.service = null;
+            SystemProperties.speech = 0;
+        }
+
+        for (boolean secondary : new boolean[] {false, true}) {
+            Process.user = secondary ? 10 : 0;
+            SystemProperties.speech = secondary ? 1 : 0;
+            var localOnly = new SpeechService();
+            var unexpectedReader = new CountDownLatch(1);
+            HandlerThread.onStart = unexpectedReader::countDown;
+            try {
+                localOnly.onCreate();
+                var inner = take(TextToSpeech.constructed, "local-only startup did not connect to eSpeak");
+                check(unexpectedReader.getCount() == 1, "an absent profile or secondary user started a host reader");
+                legacyLocaleSelection(localOnly, inner);
+            } finally {
+                localOnly.onDestroy();
+                HandlerThread.onStart = () -> {};
+                Process.user = 0;
+                SystemProperties.speech = 0;
+            }
+        }
+    }
+
+    private static void feedHost(SpeechWire.Kind kind, SpeechWire.Body body) {
+        Os.speechInput = SpeechWire.encode(new SpeechWire.Frame(new SpeechWire.Header(kind, 1, 0, 0), body));
+        Looper.myQueue().input();
+    }
+
+    private static void proveHostAdapter(SpeechService service) throws Exception {
+        feedHost(SpeechWire.Kind.HELLO_H, new SpeechWire.HelloHost(1, 0, SpeechWire.SAMPLE_RATE, 1, 1, 0));
+        feedHost(SpeechWire.Kind.VOICES, new SpeechWire.Tags(List.of("en-AU", "en-GB")));
+        check(service.onGetVoices().stream().anyMatch(voice -> voice.getName().equals("en-GB-x-host"))
+                && service.onGetDefaultVoiceNameFor("eng", "GBR", "oxendict").equals("en-GB-x-host"),
+                "the paired adapter did not announce or select the listed host voice");
+        service.onLoadLanguage("eng", "GBR", "oxendict");
+        take(Handler.posts, "language load did not wake the host writer").run();
+        var input = new SpeechWire.FrameInput();
+        input.accept(ByteBuffer.wrap(Os.speechOutput), frame -> {
+            var header = SpeechWire.readHeader(frame, false);
+            check(header.kind() == SpeechWire.Kind.PREWARM
+                    && SpeechWire.decodeBody(header, frame).body().equals(new SpeechWire.Tags(List.of("en-GB"))),
+                    "language load did not send the reduced tag through the host writer");
+        });
+        System.out.println("PASS speech adapter HELLO and VOICES through the local descriptor, then listed language PREWARM");
+    }
+
+    private static void legacyLocaleSelection(SpeechService service, TextToSpeech inner) throws Exception {
+        inner.initialize(TextToSpeech.SUCCESS);
+        var request = new SynthesisRequest("a 中文", 100);
+        request.language = "fra";
+        request.country = "USA";
+        var output = new Callback(false);
+        var task = start(service, request, output);
+        var spoken = take(inner.submissions, "legacy French request did not reach eSpeak");
+        complete(inner, spoken.id());
+        await(task);
+        check(Locale.FRANCE.equals(take(inner.languages, "legacy French locale was not loaded")),
+                "unpaired request did not use stage 2a's French default");
+        check(spoken.text().toString().equals("a 中文") && inner.submissions.isEmpty()
+                && output.successes == 1, "unpaired adapter changed or split the original text");
+    }
+
     static void run() throws Exception {
+        hostStartup();
         var service = new SpeechService();
         service.onCreate();
         TextToSpeech client = take(TextToSpeech.constructed, "inner connection did not start");
@@ -242,13 +348,15 @@ final class SpeechServiceTest {
         var client = take(TextToSpeech.constructed, "inner connection did not start");
         client.initialize(TextToSpeech.SUCCESS);
         try {
-            var first = new SynthesisRequest("stopped before entry", 100);
-            var stopped = new Callback(file);
-            stopped.frameworkStop();
-            service.onStop(first);
-            await(start(service, first, stopped));
-            check(client.submissions.isEmpty() && stopped.stops == 1 && stopped.errors == 0 && stopped.successes == 0,
-                    "stop after callback publication was lost");
+            for (String text : List.of("stopped before entry", "<speak>stopped before entry</speak>")) {
+                var first = new SynthesisRequest(text, 100);
+                var stopped = new Callback(file);
+                stopped.frameworkStop();
+                service.onStop(first);
+                await(start(service, first, stopped));
+                check(client.submissions.isEmpty() && stopped.stops == 1 && stopped.errors == 0 && stopped.successes == 0,
+                        "stop after callback publication was lost");
+            }
 
             var prior = new SynthesisRequest("caller A", 100);
             var priorOutput = new Callback(file);
@@ -285,7 +393,7 @@ final class SpeechServiceTest {
             check(blockedOutput.errors == 0 && blockedOutput.successes == 0 && blockedOutput.stops == 1,
                     "error overwrote the framework stop");
             check(counter(service, "completed") == 1 && counter(service, "failed") == 0
-                    && counter(service, "cancelled") == 3, "framework stop was not counted as cancelled");
+                    && counter(service, "cancelled") == 4, "framework stop was not counted as cancelled");
 
             var failed = new SynthesisRequest("inner error after format", 100);
             var failedOutput = new Callback(file);
