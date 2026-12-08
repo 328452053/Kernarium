@@ -16,6 +16,17 @@ process asks with ``brk #0xf00d`` and registers ``x16`` (the command), ``x0``
   - ``x16 == 0`` asks the debugger to detach, after which the pages stay
     runnable and the process runs with no debugger.
 
+How the debugger makes a page runnable is a choice of the caller
+(``--bless-mode``): ``packet``, the default and what a published debugger does,
+sends one ``M`` packet for one byte of each page through lldb's command
+interpreter; ``sbwrite`` writes that byte through the scripting API; and
+``chunk:N`` writes N zero-filled pages at once through it. Only ``packet`` has
+been used for a run of record, and the modes that write many pages need a
+build that runs code in every page afterwards (``UML_JIT_MEASUREMENT``).
+``--rtt-probe K`` times K one-byte reads and K packets that do nothing before
+the process runs, and ``--lazy-symbols`` has lldb load symbols only when it
+needs them.
+
 This module is that debugger for a harness, in two parts. ``JitService``
 decides each request and touches nothing but what it is given, so a test can
 drive it. ``serve`` is the command lldb runs once attached (``jit_serve``).
@@ -38,13 +49,14 @@ from __future__ import annotations
 __import__("sys").dont_write_bytecode = True
 
 import argparse
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 import json
 import os
 import pathlib
 import re
 import shlex
+import statistics
 import subprocess
 import sys
 import time
@@ -66,8 +78,60 @@ ADDRESS_LIMIT = 1 << 40
 # The byte the debugger writes into each page.
 BLESSING_BYTE = 0x69
 PACKET_RETRIES = 3
+# The ways of making a page runnable.
+BLESS_PACKET = "packet"
+BLESS_SBWRITE = "sbwrite"
+BLESS_CHUNK = "chunk"
+# The most pages one write of ``chunk:N`` takes (16 MiB).
+MAXIMUM_CHUNK_PAGES = 1024
+# The most reads and packets a round-trip probe times.
+MAXIMUM_PROBES = 10000
 # How long to wait for the launched process to be listed.
 PID_TIMEOUT = 90
+
+
+@dataclass(frozen=True)
+class BlessMode:
+    """How the pages of a region are made runnable: the kind, and the pages
+    one write covers (more than one only for ``chunk``)."""
+
+    kind: str = BLESS_PACKET
+    pages: int = 1
+
+    def __str__(self) -> str:
+        return f"{self.kind}:{self.pages}" if self.kind == BLESS_CHUNK else self.kind
+
+
+def parse_bless_mode(text: str) -> BlessMode:
+    if text in (BLESS_PACKET, BLESS_SBWRITE):
+        return BlessMode(text)
+    kind, _, count = text.partition(":")
+    if (kind == BLESS_CHUNK and re.fullmatch(r"[0-9]+", count)
+            and 1 <= int(count) <= MAXIMUM_CHUNK_PAGES):
+        return BlessMode(kind, int(count))
+    raise argparse.ArgumentTypeError(
+        f"a blessing mode is {BLESS_PACKET}, {BLESS_SBWRITE} or "
+        f"{BLESS_CHUNK}:N (1 to {MAXIMUM_CHUNK_PAGES} pages), not {text!r}")
+
+
+def parse_probe_count(text: str) -> int:
+    if re.fullmatch(r"[0-9]+", text) and int(text) <= MAXIMUM_PROBES:
+        return int(text)
+    raise argparse.ArgumentTypeError(
+        f"a probe count is 0 to {MAXIMUM_PROBES}, not {text!r}")
+
+
+def write_spans(address: int, length: int, pages: int) -> Iterator[tuple[int, int]]:
+    """The writes that cover a region of ``length`` bytes at a page-aligned
+    ``address`` with ``pages`` pages in each: their addresses and their bytes,
+    which end where the region does."""
+    span = pages * PAGE_BYTES
+    for offset in range(0, length, span):
+        yield address + offset, min(span, length - offset)
+
+
+def page_count(size: int) -> int:
+    return (size + PAGE_BYTES - 1) // PAGE_BYTES
 
 
 @dataclass(frozen=True)
@@ -89,16 +153,19 @@ class Reply:
 
 
 class JitService:
-    """Decides each request. ``write_byte(address)`` writes the blessing byte
-    at an address through the debugger and says whether it did."""
+    """Decides each request. ``write(address, size)`` makes the ``size`` bytes
+    at an address runnable, through the debugger as ``mode`` says, and says
+    whether it did; the sizes it is given are those of ``write_spans``."""
 
     def __init__(
         self,
-        write_byte: Callable[[int], bool],
+        write: Callable[[int, int], bool],
         log: Callable[[str], None] = lambda _message: None,
+        mode: BlessMode = BlessMode(),
     ) -> None:
-        self._write_byte = write_byte
+        self._write = write
         self._log = log
+        self._mode = mode
         self.prepared_pages = 0
         self.detached = False
 
@@ -127,16 +194,21 @@ class JitService:
         if problem is not None:
             self._log(f"refused: {problem}")
             return 0
-        pages = (length + PAGE_BYTES - 1) // PAGE_BYTES
+        pages = page_count(length)
+        writes = 0
         started = time.monotonic()
-        for page in range(pages):
-            if not self._write_byte(address + page * PAGE_BYTES):
-                self._log(f"the write at page {page} of {pages} failed")
+        for start, size in write_spans(address, length, self._mode.pages):
+            if not self._write(start, size):
+                self._log(
+                    f"the write at page {(start - address) // PAGE_BYTES} "
+                    f"of {pages} failed")
                 return 0
-            self.prepared_pages += 1
+            writes += 1
+            self.prepared_pages += page_count(size)
         seconds = time.monotonic() - started
         self._log(
-            f"prepared {address:#x}+{length:#x}: {pages} pages in {seconds:.1f} s"
+            f"prepared {address:#x}+{length:#x}: {pages} pages in {seconds:.1f} s "
+            f"({self._mode}, {writes} writes)"
         )
         return address
 
@@ -161,12 +233,33 @@ def _packet(interpreter: object, text: str) -> tuple[str, bool]:
     return (found.group(1).strip() if found else ""), result.Succeeded()
 
 
+def rtt_probe(count: int, calls: list[tuple[str, Callable[[], bool]]],
+              log: Callable[[str], None]) -> None:
+    """Time ``count`` of each of the named calls to the process's debug server
+    and log their median and mean; a call that fails ends its own series."""
+    for name, call in calls:
+        times = []
+        for _ in range(count):
+            started = time.monotonic()
+            if not call():
+                log(f"round trip probe: a {name} failed")
+                break
+            times.append(time.monotonic() - started)
+        if times:
+            log(f"round trip probe: {len(times)} {name}s: median "
+                f"{statistics.median(times) * 1000:.3f} ms, mean "
+                f"{statistics.fmean(times) * 1000:.3f} ms")
+
+
 def serve(debugger, command, _context, _result, _internal) -> None:  # noqa: ANN001
-    """``jit_serve [--log FILE] [--timeout SECONDS]``: continue the attached
-    process and serve its requests until it detaches, exits or the time is up."""
+    """``jit_serve [--log FILE] [--timeout SECONDS] [--bless-mode MODE]
+    [--rtt-probe K]``: continue the attached process and serve its requests
+    until it detaches, exits or the time is up."""
     options = argparse.ArgumentParser(prog="jit_serve")
     options.add_argument("--log", type=pathlib.Path)
     options.add_argument("--timeout", type=float, default=900)
+    options.add_argument("--bless-mode", type=parse_bless_mode, default=BlessMode())
+    options.add_argument("--rtt-probe", type=parse_probe_count, default=0)
     parsed = options.parse_args(shlex.split(command))
     log_file = parsed.log.open("ab") if parsed.log else None
     pattern = os.environ.get(LOG_REDACTION)
@@ -182,7 +275,8 @@ def serve(debugger, command, _context, _result, _internal) -> None:  # noqa: ANN
             log_file.flush()
 
     try:
-        _serve(debugger, parsed.timeout, log)
+        _serve(debugger, parsed.timeout, log,
+               mode=parsed.bless_mode, probes=parsed.rtt_probe)
     except Exception:  # noqa: BLE001 - lldb would swallow it silently
         import traceback
 
@@ -193,7 +287,58 @@ def serve(debugger, command, _context, _result, _internal) -> None:  # noqa: ANN
             log_file.close()
 
 
-def _serve(debugger, timeout: float, log: Callable[[str], None]) -> None:  # noqa: ANN001
+def _writer(process, interpreter: object,  # noqa: ANN001
+            mode: BlessMode) -> Callable[[int, int], bool]:
+    """The write ``JitService`` calls for a mode, each tried
+    ``PACKET_RETRIES`` times."""
+    import lldb
+
+    def once(address: int, size: int) -> bool:
+        if mode.kind == BLESS_PACKET:
+            reply, ok = _packet(interpreter, f"M{address:x},1:{BLESSING_BYTE:02x}")
+            return ok and reply in ("OK", "")
+        data = bytes([BLESSING_BYTE]) if mode.kind == BLESS_SBWRITE else bytes(size)
+        failure = lldb.SBError()
+        written = process.WriteMemory(address, data, failure)
+        return failure.Success() and written == len(data)
+
+    def write(address: int, size: int) -> bool:
+        return any(once(address, size) for _ in range(PACKET_RETRIES))
+
+    return write
+
+
+def _probe(process, interpreter: object, count: int,  # noqa: ANN001
+           log: Callable[[str], None]) -> None:
+    """The round-trip probe over the stopped process: reads of the byte at its
+    program counter, uncached, and ``qC`` packets, which change nothing."""
+    import lldb
+
+    pc = process.GetSelectedThread().GetFrameAtIndex(0).GetPC()
+
+    def cache(disabled: bool) -> None:
+        interpreter.HandleCommand(  # type: ignore[attr-defined]
+            "settings set target.process.disable-memory-cache "
+            f"{'true' if disabled else 'false'}", lldb.SBCommandReturnObject())
+
+    def read() -> bool:
+        failure = lldb.SBError()
+        process.ReadMemory(pc, 1, failure)
+        return failure.Success()
+
+    def no_op() -> bool:
+        reply, ok = _packet(interpreter, "qC")
+        return ok and reply.startswith("QC")
+
+    cache(True)
+    try:
+        rtt_probe(count, [("one-byte read", read), ("no-op packet", no_op)], log)
+    finally:
+        cache(False)
+
+
+def _serve(debugger, timeout: float, log: Callable[[str], None], *,  # noqa: ANN001
+           mode: BlessMode = BlessMode(), probes: int = 0) -> None:
     import lldb
 
     interpreter = debugger.GetCommandInterpreter()
@@ -207,6 +352,7 @@ def _serve(debugger, timeout: float, log: Callable[[str], None]) -> None:  # noq
         log("the process is not stopped; nothing to serve")
         return
     log(f"attached to pid {process.GetProcessID()}")
+    attached = time.monotonic()
     # Faults in the JIT's code are the process's to handle.
     for name in ("SIGBUS", "SIGSEGV", "SIGILL"):
         interpreter.HandleCommand(
@@ -214,14 +360,9 @@ def _serve(debugger, timeout: float, log: Callable[[str], None]) -> None:  # noq
             lldb.SBCommandReturnObject(),
         )
 
-    def write_byte(address: int) -> bool:
-        for _ in range(PACKET_RETRIES):
-            reply, ok = _packet(interpreter, f"M{address:x},1:{BLESSING_BYTE:02x}")
-            if ok and reply in ("OK", ""):
-                return True
-        return False
-
-    service = JitService(write_byte, log)
+    if probes:
+        _probe(process, interpreter, probes, log)
+    service = JitService(_writer(process, interpreter, mode), log, mode)
     debugger.SetAsync(False)
     while time.monotonic() < deadline:
         error = process.Continue()
@@ -244,7 +385,8 @@ def _serve(debugger, timeout: float, log: Callable[[str], None]) -> None:  # noq
                 frame.FindRegister("x0").GetValueAsUnsigned(),
                 frame.FindRegister("x1").GetValueAsUnsigned(),
             )
-            log(f"request {request}")
+            log(f"request {request} "
+                f"{time.monotonic() - attached:.1f} s after attaching")
             reply = service.handle(request)
             if reply is not None and not reply.detach:
                 frame.FindRegister("x0").SetValueFromCString(f"{reply.x0:#x}")
@@ -278,14 +420,23 @@ def device_command(*arguments: str) -> list[str]:
 
 
 def attach_command(device: str, pid: int, log: pathlib.Path,
-                   timeout: float) -> list[str]:
+                   timeout: float, *, bless_mode: BlessMode = BlessMode(),
+                   rtt_probe_count: int = 0,
+                   lazy_symbols: bool = False) -> list[str]:
     """lldb, attached to the process, serving it as this file's ``jit_serve``."""
+    settings = (["-o", "settings set symbols.load-on-demand true"]
+                if lazy_symbols else [])
+    serving = f"jit_serve --log {shlex.quote(str(log))} --timeout {timeout:g}"
+    if bless_mode != BlessMode():
+        serving += f" --bless-mode {bless_mode}"
+    if rtt_probe_count:
+        serving += f" --rtt-probe {rtt_probe_count}"
     return [
-        "xcrun", "lldb", "-b",
+        "xcrun", "lldb", "-b", *settings,
         "-o", f"device select {device}",
         "-o", f"device process attach -p {pid}",
         "-o", f"command script import {pathlib.Path(__file__).resolve()}",
-        "-o", f"jit_serve --log {shlex.quote(str(log))} --timeout {timeout:g}",
+        "-o", serving,
     ]
 
 
@@ -359,12 +510,18 @@ def launch_command(device: str, bundle_id: str) -> list[str]:
 
 def start_serving(device: str, pid: int, log: pathlib.Path, *,
                   serve_timeout: float = 900,
-                  capture: ios_device.DeviceLog) -> subprocess.Popen[bytes]:
+                  capture: ios_device.DeviceLog,
+                  bless_mode: BlessMode = BlessMode(),
+                  rtt_probe_count: int = 0,
+                  lazy_symbols: bool = False) -> subprocess.Popen[bytes]:
     """Start lldb serving the stopped process and record filtered diagnostics."""
     environment = {**os.environ,
                    LOG_REDACTION: capture.redact.pattern.decode()}
     return capture.start(
-        attach_command(device, pid, log, serve_timeout), env=environment)
+        attach_command(device, pid, log, serve_timeout, bless_mode=bless_mode,
+                       rtt_probe_count=rtt_probe_count,
+                       lazy_symbols=lazy_symbols),
+        env=environment)
 
 
 def launch_settings(
@@ -417,6 +574,17 @@ def main(argv: list[str] | None = None) -> int:
                         help="how long to wait for the launched process to be listed")
     parser.add_argument("--hold-seconds", type=float, default=600)
     parser.add_argument("--serve-timeout", type=float, default=900)
+    parser.add_argument(
+        "--bless-mode", type=parse_bless_mode, default=BlessMode(),
+        metavar="MODE",
+        help=f"how the debugger makes each page runnable: {BLESS_PACKET} "
+        f"(default), {BLESS_SBWRITE} or {BLESS_CHUNK}:N")
+    parser.add_argument(
+        "--rtt-probe", type=parse_probe_count, default=0, metavar="K",
+        help="time K one-byte reads and K no-op packets before the process runs")
+    parser.add_argument(
+        "--lazy-symbols", action="store_true",
+        help="lldb loads symbols only when it needs them")
     ios_device_reports.add_arguments(parser)
     options = parser.parse_args(argv)
     try:
@@ -454,7 +622,10 @@ def main(argv: list[str] | None = None) -> int:
             debugger_capture = ios_device.DeviceLog(lldb, redact)
             debugger = start_serving(
                 options.device, pid, serve_log,
-                serve_timeout=options.serve_timeout, capture=debugger_capture)
+                serve_timeout=options.serve_timeout, capture=debugger_capture,
+                bless_mode=options.bless_mode,
+                rtt_probe_count=options.rtt_probe,
+                lazy_symbols=options.lazy_symbols)
             try:
                 debugger.wait(timeout=options.serve_timeout + 60)
             finally:
