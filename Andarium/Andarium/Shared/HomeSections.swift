@@ -199,8 +199,8 @@ struct RowDivider: View {
 /// takes, with Change opening their choices (`DisplayRow`); Storage states what
 /// the guest holds of its capacity under a bar, with Resize; Snapshots states
 /// how many there are and the space they use, with Manage opening them. Where
-/// the install has virtual machines to choose from, the row of them follows
-/// Snapshots (`VirtualMachineRow`), with its notes beneath the section.
+/// the install has virtual machines to choose from, the Profiles row takes
+/// the place of Snapshots (`ProfilesRow`), with its notes beneath the section.
 struct SystemSection: View {
     @Environment(AppModel.self) private var model
 
@@ -220,14 +220,14 @@ struct SystemSection: View {
                 RowDivider()
                 StorageRow(guest: guest, stops: model.capacityStopsGiB, resize: { model.sheet = .resize })
                 RowDivider()
-                SnapshotsRow()
                 if let switcher = model.machines {
-                    RowDivider()
-                    VirtualMachineRow(switcher: switcher, inSystemSection: true)
+                    ProfilesRow(switcher: switcher)
+                } else {
+                    SnapshotsRow()
                 }
             } footer: {
                 if let switcher = model.machines {
-                    VirtualMachineNotes(switcher: switcher)
+                    ProfileNotes(switcher: switcher)
                 }
             }
         }
@@ -273,8 +273,15 @@ extension VerticalAlignment {
     static let headerCenter = VerticalAlignment(HeaderCenterID.self)
 }
 
+/// A second line under a row's line, in the accent colour where it says what
+/// the next start does.
+struct SystemRowNote {
+    let text: String
+    var accented = false
+}
+
 /// One row of the Virtual machine section: the icon tile, the title with one
-/// line under it, anything further under that line in the same column (a bar,
+/// line under it (or two), anything further under that in the same column (a bar,
 /// a note), and the row's button at the end. The text column reads as one
 /// accessibility element; the button is the other.
 struct SystemRow<Below: View>: View {
@@ -285,6 +292,7 @@ struct SystemRow<Below: View>: View {
     /// What VoiceOver reads for the title and the line under it, where
     /// the written line does not read well.
     var spoken: String?
+    var note: SystemRowNote?
     @ViewBuilder var below: Below
 
     var body: some View {
@@ -313,6 +321,11 @@ struct SystemRow<Below: View>: View {
             Text(subtitle)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
+            if let note {
+                Text(note.text)
+                    .font(.footnote)
+                    .foregroundStyle(note.accented ? Color.accentColor : Color.secondary)
+            }
         }
         .modifier(SpokenLine(text: spoken))
     }
@@ -367,9 +380,12 @@ struct SystemCapsule: View {
 }
 
 extension SystemRow where Below == EmptyView {
-    init(symbol: String, title: String, subtitle: String, spoken: String? = nil, button: SystemRowButton) {
+    init(
+        symbol: String, title: String, subtitle: String, spoken: String? = nil, note: SystemRowNote? = nil,
+        button: SystemRowButton
+    ) {
         self.init(
-            symbol: symbol, title: title, subtitle: subtitle, button: button, spoken: spoken,
+            symbol: symbol, title: title, subtitle: subtitle, button: button, spoken: spoken, note: note,
             below: { EmptyView() })
     }
 }
@@ -409,6 +425,35 @@ struct SnapshotsRow: View {
             )
         )
         .task { await store.reload() }
+    }
+}
+
+/// The row that stands for Snapshots where the install has virtual machines
+/// to choose from: which one is in use with its snapshots, the choice for the
+/// next start when it is another, and Manage, which opens the Profiles sheet.
+struct ProfilesRow: View {
+    @Environment(AppModel.self) private var model
+    let switcher: VirtualMachineSwitcher
+
+    var body: some View {
+        let store = model.snapshots
+        let summary = ProfilesSummary(
+            inUse: switcher.inUseName,
+            snapshots: store.listing == nil ? nil : ProfileWords.snapshots(store.count, total: store.total),
+            next: switcher.isChangePending ? switcher.nextName : nil,
+            isReadable: switcher.isReadable)
+        SystemRow(
+            symbol: "square.stack.3d.up.fill", title: ProfileWords.title, subtitle: summary.line,
+            spoken: summary.spoken(), note: summary.note,
+            button: SystemRowButton(
+                title: SnapshotWords.manage, identifier: "home-profiles-manage",
+                accessibilityName: ProfileWords.manage,
+                inputLabels: [SnapshotWords.manage, ProfileWords.manage, ProfileWords.title],
+                action: { model.sheet = .profiles }
+            )
+        )
+        .task { await store.reload() }
+        .onAppear { switcher.refresh() }
     }
 }
 

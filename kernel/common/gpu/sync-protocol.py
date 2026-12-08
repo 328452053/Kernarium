@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Synchronize the private Virtio-GPU memory-report header into a kernel tree.
+"""Synchronize the private Virtio-GPU extensions header into a kernel tree.
 
 Every run, with or without --verify, also checks that no feature bit, event bit,
-command or response code of the header is one the tree's own virtio_gpu.h
-already uses, so a kernel base that grows a colliding code is caught here
-instead of on the wire.
+command, response or format code of the header is one the tree's own
+virtio_gpu.h already uses, or one the header uses twice, so a kernel base that
+grows a colliding code is caught here instead of on the wire.
 """
 import re
 import sys
@@ -27,6 +27,7 @@ CLASSES = (
     ("feature bit", re.compile(r"^VIRTIO_GPU_F_")),
     ("event bit", re.compile(r"^VIRTIO_GPU_EVENT_")),
     ("control code", re.compile(r"^VIRTIO_GPU_(CMD|RESP)_")),
+    ("format code", re.compile(r"^VIRTIO_GPU_(UML_)?FORMAT_")),
 )
 
 
@@ -67,20 +68,33 @@ def collisions(ours, theirs):
     return problems
 
 
+def duplicates(values):
+    problems = []
+    for label, pattern in CLASSES:
+        seen = {}
+        for name, value in values.items():
+            if not pattern.match(name):
+                continue
+            if value in seen:
+                problems.append(f"{name} ({label} {value:#x}) is also {seen[value]} in {HEADER}")
+            seen.setdefault(value, name)
+    return problems
+
+
 def main():
     parser, args = parse_args(__doc__)
     source = Path(__file__).with_name(HEADER)
     sync_header(parser, args, source, DESTINATION,
-                "Virtio-GPU memory-report header copy is stale")
+                "Virtio-GPU extensions header copy is stale")
     upstream = args.kernel_source / UPSTREAM
     if not upstream.is_file():
         parser.error(f"{upstream} is missing")
     ours = numbers(source.read_text())
     if not any(name.startswith("VIRTIO_GPU_F_UML_") for name in ours):
         parser.error(f"{HEADER} defines no feature bit")
-    problems = collisions(ours, numbers(upstream.read_text()))
+    problems = duplicates(ours) + collisions(ours, numbers(upstream.read_text()))
     if problems:
-        parser.error("Virtio-GPU memory-report codes collide with the kernel:\n  " + "\n  ".join(problems))
+        parser.error("Virtio-GPU extension codes collide:\n  " + "\n  ".join(problems))
 
 
 if __name__ == "__main__":

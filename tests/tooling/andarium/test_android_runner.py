@@ -37,6 +37,8 @@ sys.path.insert(0, str(REPOSITORY / "tests" / "perf"))
 import run_ios_device_android as runner  # noqa: E402
 
 DEVICE = "fake-device"
+# The test guest every run of these tests names, as every caller must.
+INSTANCE = ["--setting", "ANDARIUM_GUEST_INSTANCE=runner-test"]
 EXISTING = {"keep.txt": b"the owner's file", "rootfs.erofs": b"x" * 64}
 DEVICECTL_ALLOWED = (
     ["device", "info", "lockState"],
@@ -139,7 +141,8 @@ class Scratch:
         return binary.parents[2]
 
     def run(self, *arguments: str, environment: dict[str, str] | None = None,
-            port: bool = True) -> Outcome:
+            port: bool = True,
+            instance: list[str] = INSTANCE) -> Outcome:
         host_port = free_port()
         self.runs += 1
         artifacts = self.root / f"artifacts-{self.runs}"
@@ -157,7 +160,7 @@ class Scratch:
         }
         argv = ["--device", DEVICE, "--poll-interval", "0.05",
                 "--launch-settle", "0",
-                "--artifact-root", str(artifacts), *arguments]
+                "--artifact-root", str(artifacts), *instance, *arguments]
         if port:
             variables["GUEST_SLOT_PORT_BASE"] = str(host_port)
         out, err = io.StringIO(), io.StringIO()
@@ -1047,11 +1050,24 @@ class AndroidRunnerTests(unittest.TestCase):
             options = runner.parse_arguments(["--device", DEVICE, *arguments])
             self.assertEqual(options.jit_debugger, debugger, arguments)
 
+    def test_the_stand_in_debugger_blesses_as_told(self) -> None:
+        for arguments, mode in (
+            ([], "packet"),
+            (["--jit-bless-mode", "sbwrite"], "sbwrite"),
+            (["--jit-bless-mode", "chunk:8"], "chunk:8"),
+        ):
+            options = runner.parse_arguments(["--device", DEVICE, *arguments])
+            self.assertEqual(str(options.jit_bless_mode), mode, arguments)
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(
+                io.StringIO()):
+            runner.parse_arguments(
+                ["--device", DEVICE, "--jit-bless-mode", "chunk:0"])
+
     def test_the_stand_in_debugger_is_told_to_a_debug_build_by_default(
             self) -> None:
         def settings(*arguments: str) -> dict[str, str]:
             options = runner.parse_arguments(
-                ["--device", DEVICE, *arguments])
+                ["--device", DEVICE, *INSTANCE, *arguments])
             return runner.run_settings(options, 21100)
 
         # A Debug build asks a debugger only when told it serves the request.
@@ -1069,6 +1085,99 @@ class AndroidRunnerTests(unittest.TestCase):
             settings("--engine", "jit", "--setting",
                      "ANDARIUM_JIT_DEBUGGER=0")["ANDARIUM_JIT_DEBUGGER"], "0")
 
+
+    def test_a_launch_names_its_test_guest(self) -> None:
+        outcome = self.run_android(
+            "--app", str(self.scratch.app(automation=True)),
+            "--script", str(self.scratch.script))
+        self.assertEqual(outcome.status, 0, outcome.err)
+        (launch,) = outcome.tool("launch")
+        self.assertEqual(
+            launch["environment"]["ANDARIUM_GUEST_INSTANCE"], "runner-test")
+
+    def test_a_run_that_names_no_test_guest_touches_no_device(self) -> None:
+        # Without the setting, or with a name the application would not take,
+        # the launch would open the ordinary virtual machine.
+        for instance in (
+            [], ["--setting", "ANDARIUM_GUEST_INSTANCE="],
+            ["--setting", "ANDARIUM_GUEST_INSTANCE=not valid!"],
+            ["--setting", "ANDARIUM_GUEST_INSTANCE=" + "n" * 65],
+        ):
+            with self.subTest(instance=instance):
+                outcome = self.run_android(
+                    "--app", str(self.scratch.app(automation=True)),
+                    "--script", str(self.scratch.script), instance=instance)
+                self.assertEqual(outcome.status, 1)
+                self.assertIn("ANDARIUM_GUEST_INSTANCE=NAME", outcome.err)
+                self.assertEqual(outcome.commands, [])
+
+    def stand_in_run(self, *arguments: str, prepared: int = 0,
+                     console: str = "") -> tuple[Outcome, mock.Mock]:
+        """A JIT run on a fake device of its own whose stand-in debugger is
+        replaced by one that logs a preparation of ``prepared`` pages, and
+        what the runner handed it."""
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.scratch = Scratch(pathlib.Path(directory.name).resolve())
+        line = (f"10:00:41 prepared 0x10400000000+0x{prepared * 16384:x}: "
+                f"{prepared} pages in 4.0 s" if prepared else "")
+
+        def serve(_device, _pid, _log, *, capture, **_keywords):
+            process = capture.start(
+                [sys.executable, "-S", "-c", f"print({line!r})"])
+            process.wait(timeout=30)
+            return process
+
+        with mock.patch.object(runner.ios_jit_debugger, "application_pids",
+                               return_value=set()), \
+                mock.patch.object(runner.ios_jit_debugger, "launched_pid",
+                                  return_value=77), \
+                mock.patch.object(runner.ios_jit_debugger, "start_serving",
+                                  side_effect=serve) as serving:
+            outcome = self.run_android(
+                "--app", str(self.scratch.app(automation=True)),
+                "--script", str(self.scratch.script), "--engine", "jit",
+                *arguments, environment={"FAKE_DEVICE_DIAGNOSTIC": console})
+        return outcome, serving
+
+    def test_the_chosen_blessing_reaches_the_stand_in_debugger(self) -> None:
+        mode = runner.ios_jit_debugger.BlessMode
+        for arguments, expected in (
+            ([], mode()),
+            (["--jit-bless-mode", "sbwrite"], mode("sbwrite")),
+            (["--jit-bless-mode", "chunk:8"], mode("chunk", 8)),
+        ):
+            with self.subTest(arguments=arguments):
+                _outcome, serving = self.stand_in_run(*arguments)
+                self.assertEqual(
+                    serving.call_args.kwargs["bless_mode"], expected)
+
+    def test_another_blessing_passes_only_with_every_page_run(self) -> None:
+        def every(pages: int) -> str:
+            return f"JITMEAS region ran code in every one of {pages} pages"
+
+        for mode in ("sbwrite", "chunk:8"):
+            with self.subTest(mode=mode, console="every page"):
+                outcome, _ = self.stand_in_run(
+                    "--jit-bless-mode", mode, prepared=19, console=every(19))
+                self.assertEqual(outcome.status, 0, outcome.err)
+                self.assertEqual(
+                    outcome.summary["jit"]["every_page_pages"], 19)
+            for case, prepared, console in (
+                ("no line", 19, ""), ("another count", 19, every(18)),
+                ("nothing prepared", 0, every(19)),
+            ):
+                with self.subTest(mode=mode, console=case):
+                    outcome, _ = self.stand_in_run(
+                        "--jit-bless-mode", mode, prepared=prepared,
+                        console=console)
+                    self.assertEqual(outcome.status, 1)
+                    self.assertIn("every page of the region ran code",
+                                  outcome.err)
+                    self.assertEqual(outcome.summary["status"], "failed")
+        # The packet is what an ordinary build is served with.
+        outcome, _ = self.stand_in_run(prepared=19)
+        self.assertEqual(outcome.status, 0, outcome.err)
 
     def short_apps(self, limit: int = 2) -> str:
         """A manifest whose only application waits `limit` s for its marker."""

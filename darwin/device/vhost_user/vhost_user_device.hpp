@@ -251,6 +251,11 @@ public:
      * it held. A device that must lead with a known state, as the stylus
      * leads with its neutral report, restores it here. */
     virtual void ringEnabledAgain(std::uint32_t /* queueIndex */) noexcept {}
+    /* The features the guest's driver negotiated with SET_FEATURES, which a
+     * device whose behaviour depends on them keeps until the next call; none
+     * (0) when the connection ends. It is not called by a reset of the device
+     * alone, which a guest that negotiates again follows. */
+    virtual void featuresNegotiated(std::uint64_t /* features */) noexcept {}
     /* Whether a request buffer on a disabled ring stays there until the ring
      * is enabled again, rather than being completed empty at once. A guest
      * suspends by disabling its rings and sends nothing after, so a device

@@ -6,10 +6,18 @@ hosting a guest on a Kernarium runtime framework, presenting its display,
 routing input, managing shader caches, the JIT's executable-memory request, and
 handling shared lifecycle and storage rules.
 
-`Sources/` compiles directly into each application module as a synchronized
-folder (so types stay `internal` and `@testable import` reaches them) rather
-than a Swift package, because it depends on prebuilt XCFrameworks under
-`.build/` and the runtime header. Pure platform-independent logic lives in the
+`Sources/` and `UI/` compile directly into each application module as
+synchronized folders (so types stay `internal` and `@testable import` reaches
+them) rather than a Swift package, because the loader is Objective-C++ over the
+runtime header. `Sources/` is what needs the runtime or a live host service:
+the loader, the display and its input, shader caches and system adapters.
+Kernarium, Andarium and Deckarium compile it; the Simulator preview targets
+(`AndariumPreview`, `DeckariumPreview`) do not. `UI/` is the runtime-free
+SwiftUI and UIKit views and window helpers that those three applications and
+both previews compile, so a screen shared by an application and its preview
+lives there. A file there names no runtime, loader, shader cache or live
+adapter, and compiles in the applications' Swift 5 mode and the previews'
+Swift 6 mode. Pure platform-independent logic lives in the
 `Core/` Swift package (`GuestHostCore`, tested with `swift test` /
 `guest-host-core`), which includes the JIT request (`Jit/`: the request,
 answer and status, the call to StikDebug (`StikDebugLive.swift`) with its
@@ -37,7 +45,7 @@ DeckariumTests. Shared xcconfigs live in `Config/` (`Signing.xcconfig`, `Update.
 Sideloaded Release builds check a maker-hosted AltStore-format JSON source
 (extended with a `kernariumUpdates` block carrying format version and per-build
 release pages). Shared logic lives in `Core/Sources/GuestHostCore/Update/` and
-shared views in `Sources/UpdateNoticeViews.swift`; each application supplies
+shared views in `UI/UpdateNoticeViews.swift`; each application supplies
 its original `UpdateAppIdentifier` (`Info.plist`, preserved across re-signing
 by sideloading tools), name, check timing and Home card.
 
@@ -121,4 +129,6 @@ team IDs.
   `GuestPictureInPicture` lives here while background policy stays in each
   application.
 - **Validation.** Any change here affects every application that compiles
-  it; build and test each.
+  it; build and test each. `guesthost-ui-folder` holds that each application
+  and preview target takes `UI/` as a whole folder and no preview takes
+  anything of `Sources/`.

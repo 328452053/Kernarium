@@ -595,6 +595,7 @@ void VhostUserServer::resetConnection() noexcept
     clearMappings();
     resetQueues();
     negotiatedFeatures_ = 0;
+    device_->featuresNegotiated(0);
     negotiatedProtocolFeatures_ = 0;
     featuresConfigured_ = false;
     configChangeWithheld_ = false;
@@ -2588,6 +2589,7 @@ void VhostUserServer::handleMessage(
         if ((negotiatedFeatures_ & ~offeredFeatures) != 0)
             throw std::runtime_error("guest negotiated unknown features");
         featuresConfigured_ = true;
+        device_->featuresNegotiated(negotiatedFeatures_);
         if ((negotiatedFeatures_ & protocol::vhostFeatureProtocol) == 0) {
             for (auto& queue : queues_)
                 queue.enabled = true;

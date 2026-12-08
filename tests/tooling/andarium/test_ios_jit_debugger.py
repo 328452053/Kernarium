@@ -2,24 +2,28 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """The stand-in debugger that serves the JIT's request for executable memory.
 
-``JitService`` decides each request from the three registers and writes the
-blessing byte through a function it is given, so the decisions run here with
-a fake memory: one byte per 16 KiB page of a region the process mapped, a
-refusal for anything else, and a detach on command. The host side's parts
-that need no device are checked too: which listed process is the launch a
-debugger attaches to (never an older instance still listed), the lldb command
-line, and how the Android runner records a run's JIT.
+``JitService`` decides each request from the three registers and makes the
+pages runnable through a function it is given, so the decisions run here with
+a fake memory: a region the process mapped, written one page (or, in the
+chunked mode, several) at a time, a refusal for anything else, and a detach on
+command. What lldb is asked in each blessing mode and by the round-trip probe
+runs against a stand-in lldb module. The host side's parts that need no device
+are checked too: which listed process is the launch a debugger attaches to
+(never an older instance still listed), the lldb command line, and how the
+Android runner records a run's JIT.
 """
 
 from __future__ import annotations
 
 __import__("sys").dont_write_bytecode = True
 
+import argparse
 import contextlib
 import io
 import pathlib
 import sys
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -35,17 +39,23 @@ REGION = 0x10_4000_0000
 PAGE = debugger.PAGE_BYTES
 
 
-def service(*, fail_at: int | None = None) -> tuple[debugger.JitService, list[int], list[str]]:
+def service(*, fail_at: int | None = None,
+            mode: debugger.BlessMode = debugger.BlessMode()
+            ) -> tuple[debugger.JitService, list[int], list[str]]:
     writes: list[int] = []
     messages: list[str] = []
+    sizes: list[int] = []
 
-    def write_byte(address: int) -> bool:
+    def write(address: int, size: int) -> bool:
         if fail_at is not None and len(writes) == fail_at:
             return False
         writes.append(address)
+        sizes.append(size)
         return True
 
-    return debugger.JitService(write_byte, messages.append), writes, messages
+    jit = debugger.JitService(write, messages.append, mode)
+    jit.sizes = sizes
+    return jit, writes, messages
 
 
 class ServiceTests(unittest.TestCase):
@@ -108,6 +118,322 @@ class ServiceTests(unittest.TestCase):
 
     def test_the_request_is_brk_f00d(self) -> None:
         self.assertEqual(debugger.REQUEST_WORD, 0xD4200000 | (0xF00D << 5))
+
+
+class BlessModeTests(unittest.TestCase):
+    """The modes of the command line and the arithmetic of the writes."""
+
+    def test_the_modes_are_named_as_given(self) -> None:
+        for text, kind, pages in (
+            ("packet", "packet", 1), ("sbwrite", "sbwrite", 1),
+            ("chunk:1", "chunk", 1), ("chunk:8", "chunk", 8),
+            ("chunk:1024", "chunk", 1024),
+        ):
+            with self.subTest(text=text):
+                mode = debugger.parse_bless_mode(text)
+                self.assertEqual((mode.kind, mode.pages), (kind, pages))
+                self.assertEqual(str(mode), text)
+        self.assertEqual(debugger.BlessMode(), debugger.parse_bless_mode("packet"))
+
+    def test_any_other_mode_is_refused(self) -> None:
+        for text in ("", "Packet", "packet:2", "sbwrite:1", "chunk", "chunk:",
+                     "chunk:0", "chunk:-8", "chunk:1025", "chunk:8x", "pages:8"):
+            with self.subTest(text=text):
+                with self.assertRaises(argparse.ArgumentTypeError):
+                    debugger.parse_bless_mode(text)
+
+    def test_a_probe_count_is_a_bounded_number(self) -> None:
+        self.assertEqual(debugger.parse_probe_count("0"), 0)
+        self.assertEqual(debugger.parse_probe_count("1000"), 1000)
+        for text in ("", "-1", "1.5", "10001"):
+            with self.subTest(text=text):
+                with self.assertRaises(argparse.ArgumentTypeError):
+                    debugger.parse_probe_count(text)
+
+    def test_the_writes_cover_the_region_once_in_order(self) -> None:
+        for pages in (1, 2, 8, 64):
+            for length in (1, PAGE, PAGE + 1, 7 * PAGE, 64 * PAGE, 65 * PAGE - 8,
+                           7584 * PAGE):
+                with self.subTest(pages=pages, length=length):
+                    spans = list(debugger.write_spans(REGION, length, pages))
+                    self.assertEqual(spans[0][0], REGION)
+                    for (start, size), (following, _) in zip(spans, spans[1:]):
+                        self.assertEqual(start + size, following)
+                        self.assertEqual(size, pages * PAGE)
+                    self.assertEqual(sum(size for _, size in spans), length)
+                    self.assertLessEqual(spans[-1][1], pages * PAGE)
+                    self.assertGreater(spans[-1][1], 0)
+                    self.assertEqual(
+                        len(spans), -(-debugger.page_count(length) // pages))
+                    self.assertTrue(all(start % PAGE == 0 for start, _ in spans))
+
+    def test_a_chunked_request_writes_spans_and_counts_every_page(self) -> None:
+        jit, writes, messages = service(mode=debugger.BlessMode("chunk", 8))
+        reply = jit.handle(debugger.decode(debugger.PREPARE, REGION, 19 * PAGE))
+        self.assertEqual(reply, debugger.Reply(x0=REGION))
+        self.assertEqual(writes, [REGION, REGION + 8 * PAGE, REGION + 16 * PAGE])
+        self.assertEqual(jit.sizes, [8 * PAGE, 8 * PAGE, 3 * PAGE])
+        self.assertEqual(jit.prepared_pages, 19)
+        self.assertRegex(messages[-1], r"19 pages in [0-9.]+ s \(chunk:8, 3 writes\)$")
+        # The runner still reads the region and its time from the line.
+        record = runner.jit_record("", messages[-1])
+        self.assertEqual(
+            (record["region_bytes"], record["region_pages"]), (19 * PAGE, 19))
+
+    def test_a_chunk_that_fails_refuses_the_whole_request(self) -> None:
+        jit, writes, messages = service(
+            fail_at=1, mode=debugger.BlessMode("chunk", 8))
+        reply = jit.handle(debugger.decode(debugger.PREPARE, REGION, 19 * PAGE))
+        self.assertEqual(reply, debugger.Reply(x0=0))
+        self.assertEqual(len(writes), 1)
+        self.assertEqual(messages[-1], "the write at page 8 of 19 failed")
+
+
+class FakeLldb:
+    """The parts of lldb's module and of one stopped process that the serving
+    loop uses. Each ``Continue`` stops at the next request."""
+
+    eStateStopped, eStateDetached, eStateExited = 5, 9, 10
+
+    class SBError:
+        failed = False
+
+        def Success(self) -> bool:
+            return not self.failed
+
+        def Fail(self) -> bool:
+            return self.failed
+
+        def GetCString(self) -> str:
+            return "failed"
+
+    class SBCommandReturnObject:
+        output = ""
+        ok = True
+
+        def GetOutput(self) -> str:
+            return self.output
+
+        def GetError(self) -> str:
+            return ""
+
+        def Succeeded(self) -> bool:
+            return self.ok
+
+    def __init__(self, requests: list[tuple[int, int, int]], *,
+                 write_memory_short: bool = False, read_cache: str = "false",
+                 read_cache_fault: str = "") -> None:
+        # The debugger's disable-memory-cache setting, and how a command on
+        # it goes wrong: "show" or "set" fails, or "ignored" succeeds and
+        # changes nothing.
+        self.read_cache = read_cache
+        self.read_cache_fault = read_cache_fault
+        self.requests = list(requests)
+        self.events: list[tuple] = []
+        self.results: list[int] = []
+        self.registers: dict[str, int] = {}
+        self.pc = 0x1000
+        self.write_memory_short = write_memory_short
+
+    # The debugger and its interpreter.
+    def GetCommandInterpreter(self):
+        return self
+
+    def GetSelectedTarget(self):
+        return self
+
+    def GetProcess(self):
+        return self
+
+    def SetAsync(self, _value: bool) -> None:
+        pass
+
+    def HandleCommand(self, command: str, result) -> None:
+        self.events.append(("command", command))
+        words = command.split()
+        if "target.process.disable-memory-cache" in words:
+            verb = words[1]
+            if self.read_cache_fault == verb:
+                result.ok = False
+            elif verb == "show":
+                result.output = (f"target.process.disable-memory-cache "
+                                 f"(boolean) = {self.read_cache}\n")
+            elif self.read_cache_fault != "ignored":
+                self.read_cache = words[-1]
+        packet = debugger.re.search(r'packet send "([^"]*)"', command)
+        if packet:
+            reply = "QCp1.2" if packet[1] == "qC" else "OK"
+            result.output = f"  response: {reply}\n"
+
+    # The process, which is also its own only thread and frame.
+    def GetState(self) -> int:
+        return self.eStateStopped
+
+    def GetProcessID(self) -> int:
+        return 4242
+
+    def GetSelectedThread(self):
+        return self
+
+    def GetFrameAtIndex(self, _index: int):
+        return self
+
+    def GetStopDescription(self, _length: int) -> str:
+        return "stop"
+
+    def __iter__(self):
+        return iter([self])
+
+    def GetPC(self) -> int:
+        return self.pc
+
+    def SetPC(self, pc: int) -> None:
+        self.pc = pc
+
+    def FindRegister(self, name: str):
+        fake = self
+
+        class Register:
+            def GetValueAsUnsigned(self) -> int:
+                return fake.registers[name]
+
+            def SetValueFromCString(self, text: str) -> None:
+                fake.results.append(int(text, 16))
+
+        return Register()
+
+    def Continue(self):
+        self.events.append(("continue",))
+        command, address, length = self.requests.pop(0)
+        self.registers = {"x16": command, "x0": address, "x1": length}
+        self.pc = 0x1000
+        return self.SBError()
+
+    def ReadUnsignedFromMemory(self, _address: int, _size: int, _error) -> int:
+        return debugger.REQUEST_WORD
+
+    def ReadMemory(self, address: int, size: int, _error) -> bytes:
+        self.events.append(("read", address, size))
+        return bytes(size)
+
+    def WriteMemory(self, address: int, data: bytes, error) -> int:
+        self.events.append(("write", address, data))
+        return len(data) - (1 if self.write_memory_short else 0)
+
+    def Detach(self):
+        return self.SBError()
+
+    def serve(self, **options) -> list[str]:
+        messages: list[str] = []
+        module = types.ModuleType("lldb")
+        for name in ("SBError", "SBCommandReturnObject", "eStateStopped",
+                     "eStateExited", "eStateDetached"):
+            setattr(module, name, getattr(self, name))
+        with mock.patch.dict(sys.modules, {"lldb": module}):
+            debugger._serve(self, 60, messages.append, **options)
+        return messages
+
+
+class LldbTests(unittest.TestCase):
+    """What each mode asks of lldb, and the probe before the first Continue."""
+
+    def requests(self, pages: int) -> list[tuple[int, int, int]]:
+        return [(debugger.PREPARE, REGION, pages * PAGE), (debugger.DETACH, 0, 0)]
+
+    def packets(self, fake: FakeLldb) -> list[str]:
+        return [match[1] for event in fake.events if event[0] == "command"
+                for match in [debugger.re.search(r'send "([^"]*)"', event[1])]
+                if match]
+
+    def writes(self, fake: FakeLldb) -> list[tuple[int, bytes]]:
+        return [(event[1], event[2]) for event in fake.events if event[0] == "write"]
+
+    def test_the_default_sends_one_packet_for_a_byte_of_each_page(self) -> None:
+        fake = FakeLldb(self.requests(3))
+        fake.serve()
+        self.assertEqual(
+            self.packets(fake), [f"M{REGION + n * PAGE:x},1:69" for n in range(3)])
+        self.assertEqual(self.writes(fake), [])
+        self.assertEqual(fake.results, [REGION])
+
+    def test_sbwrite_writes_that_byte_through_the_scripting_api(self) -> None:
+        fake = FakeLldb(self.requests(3))
+        fake.serve(mode=debugger.parse_bless_mode("sbwrite"))
+        self.assertEqual(
+            self.writes(fake), [(REGION + n * PAGE, b"\x69") for n in range(3)])
+        self.assertEqual(self.packets(fake), [])
+        self.assertEqual(fake.results, [REGION])
+
+    def test_chunk_writes_zero_filled_pages(self) -> None:
+        fake = FakeLldb(self.requests(5))
+        fake.serve(mode=debugger.parse_bless_mode("chunk:2"))
+        self.assertEqual(self.writes(fake), [
+            (REGION, bytes(2 * PAGE)), (REGION + 2 * PAGE, bytes(2 * PAGE)),
+            (REGION + 4 * PAGE, bytes(PAGE))])
+        self.assertEqual(fake.results, [REGION])
+
+    def test_a_write_that_stays_short_refuses_the_request(self) -> None:
+        for mode in ("sbwrite", "chunk:2"):
+            with self.subTest(mode=mode):
+                fake = FakeLldb(self.requests(5), write_memory_short=True)
+                messages = fake.serve(mode=debugger.parse_bless_mode(mode))
+                self.assertEqual(len(self.writes(fake)), debugger.PACKET_RETRIES)
+                self.assertEqual(fake.results, [0])
+                self.assertIn("the write at page 0 of 5 failed", messages)
+
+    def test_the_probe_times_reads_and_packets_before_the_process_runs(self) -> None:
+        fake = FakeLldb(self.requests(1))
+        messages = fake.serve(probes=4)
+        first = fake.events.index(("continue",))
+        before = fake.events[:first]
+        self.assertEqual(
+            [event for event in before if event[0] == "read"], [("read", 0x1000, 1)] * 4)
+        commands = [event[1] for event in before if event[0] == "command"]
+        self.assertEqual(
+            sum('packet send "qC"' in command for command in commands), 4)
+        # The cache is off while the calls are timed and as before after them.
+        off = commands.index(
+            "settings set target.process.disable-memory-cache true")
+        back = commands.index(
+            "settings set target.process.disable-memory-cache false")
+        self.assertTrue(all(
+            off < n < back for n, command in enumerate(commands)
+            if "qC" in command))
+        self.assertEqual(fake.read_cache, "false")
+        self.assertEqual(
+            sum(message.startswith("round trip probe: 4 ") for message in messages), 2)
+
+    def test_the_probe_leaves_a_cache_that_was_off_as_it_was(self) -> None:
+        fake = FakeLldb(self.requests(1), read_cache="true")
+        fake.serve(probes=2)
+        self.assertEqual(fake.read_cache, "true")
+
+    def test_the_probe_times_nothing_unless_the_cache_is_off(self) -> None:
+        for fault, said in (("show", "could not be read"),
+                            ("set", "could not be turned off"),
+                            ("ignored", "could not be turned off")):
+            with self.subTest(fault=fault):
+                fake = FakeLldb(self.requests(1), read_cache_fault=fault)
+                messages = fake.serve(probes=4)
+                self.assertFalse(
+                    [event for event in fake.events if event[0] == "read"])
+                self.assertFalse(any(
+                    "qC" in event[1] for event in fake.events
+                    if event[0] == "command"))
+                self.assertEqual(fake.read_cache, "false")
+                (line,) = [m for m in messages
+                           if m.startswith("round trip probe:")
+                           and "put back" not in m]
+                self.assertIn(said, line)
+                # The region is served all the same.
+                self.assertEqual(fake.results, [REGION])
+
+    def test_no_probe_is_made_unless_asked_for(self) -> None:
+        fake = FakeLldb(self.requests(1))
+        fake.serve()
+        self.assertFalse([event for event in fake.events if event[0] == "read"])
+        self.assertFalse(any("disable-memory-cache" in event[1]
+                             for event in fake.events if event[0] == "command"))
 
 
 class HostSideTests(unittest.TestCase):
@@ -190,6 +516,37 @@ class HostSideTests(unittest.TestCase):
         self.assertIn("ios_jit_debugger.py", script)
         self.assertIn("jit_serve --log /work/serve.log --timeout 900", script)
 
+    def test_the_default_serve_asks_for_nothing_new(self) -> None:
+        command = debugger.attach_command(
+            "device", 77, pathlib.Path("/work/serve.log"), 900)
+        script = " ".join(command)
+        for absent in ("--bless-mode", "--rtt-probe", "load-on-demand"):
+            self.assertNotIn(absent, script)
+
+    def test_the_options_reach_lldb_and_the_serving_command(self) -> None:
+        command = debugger.attach_command(
+            "device", 77, pathlib.Path("/work/serve.log"), 900,
+            bless_mode=debugger.parse_bless_mode("chunk:8"),
+            rtt_probe_count=100, lazy_symbols=True)
+        setting = command.index("settings set symbols.load-on-demand true")
+        self.assertLess(setting, command.index("device select device"))
+        self.assertEqual(command[setting - 1], "-o")
+        self.assertIn("--bless-mode chunk:8 --rtt-probe 100", command[-1])
+
+    def test_the_serving_command_reads_its_own_options(self) -> None:
+        seen: dict = {}
+        command = debugger.attach_command(
+            "device", 77, pathlib.Path("/work/serve.log"), 60,
+            bless_mode=debugger.parse_bless_mode("sbwrite"), rtt_probe_count=9)
+        name, arguments = command[-1].split(" ", 1)
+        self.assertEqual(name, "jit_serve")
+        arguments = arguments.replace("/work/serve.log", "/dev/null")
+        with mock.patch.object(debugger, "_serve",
+                               side_effect=lambda *_, **options: seen.update(options)):
+            debugger.serve(None, arguments, None, None, None)
+        self.assertEqual(
+            seen, {"mode": debugger.BlessMode("sbwrite"), "probes": 9})
+
     def test_serving_starts_lldb_on_the_given_pid_without_listing_processes(self) -> None:
         capture = mock.Mock(redact=debugger.ios_device.device_pattern("device"))
         with mock.patch.object(debugger.subprocess, "run") as run:
@@ -212,7 +569,7 @@ class HostSideTests(unittest.TestCase):
             with mock.patch.dict(debugger.os.environ, env, clear=True), \
                     contextlib.redirect_stderr(stderr), \
                     mock.patch.object(debugger, "_serve",
-                                      side_effect=lambda _lldb, _timeout, log: log(diagnostics)):
+                                      side_effect=lambda _lldb, _timeout, log, **_: log(diagnostics)):
                 command_name, arguments = command[-1].split(" ", 1)
                 self.assertEqual(command_name, "jit_serve")
                 debugger.serve(None, arguments, None, None, None)
@@ -237,38 +594,55 @@ class HostSideTests(unittest.TestCase):
                     self.assertNotIn(display_name, contents)
 
 
+# The test guest every Andarium launch of these tests names.
+INSTANCE = "ANDARIUM_GUEST_INSTANCE=debugger-test"
+
+
+def andarium_settings(pairs: list[str], **keywords: bool) -> dict[str, str]:
+    return debugger.launch_settings(
+        andarium.BUNDLE_ID, [INSTANCE, *pairs], **keywords)
+
+
 class LaunchSettingsTests(unittest.TestCase):
     def test_an_andarium_launch_keeps_the_phone_silent_by_default(self) -> None:
         self.assertEqual(
-            debugger.launch_settings(andarium.BUNDLE_ID, ["ANDARIUM_JIT=1"]),
-            {"ANDARIUM_JIT": "1", "ANDARIUM_HAPTICS": "0",
+            andarium_settings(["ANDARIUM_JIT=1"]),
+            {"ANDARIUM_GUEST_INSTANCE": "debugger-test",
+             "ANDARIUM_JIT": "1", "ANDARIUM_HAPTICS": "0",
              "ANDARIUM_JIT_DEBUGGER": "1"})
+
+    def test_an_andarium_launch_without_a_test_guest_is_refused(self) -> None:
+        for pairs in ([], ["ANDARIUM_GUEST_INSTANCE="],
+                      ["ANDARIUM_GUEST_INSTANCE=not valid!"],
+                      ["ANDARIUM_GUEST_INSTANCE=" + "n" * 65]):
+            with self.subTest(pairs=pairs):
+                with self.assertRaisesRegex(
+                        andarium.AndariumError, "ANDARIUM_GUEST_INSTANCE=NAME"):
+                    debugger.launch_settings(andarium.BUNDLE_ID, pairs)
 
     def test_a_run_that_tests_haptics_states_no_haptics_setting(self) -> None:
         self.assertEqual(
-            debugger.launch_settings(andarium.BUNDLE_ID, ["ANDARIUM_JIT=1"], haptics=True),
-            {"ANDARIUM_JIT": "1", "ANDARIUM_JIT_DEBUGGER": "1"})
+            andarium_settings(["ANDARIUM_JIT=1"], haptics=True),
+            {"ANDARIUM_GUEST_INSTANCE": "debugger-test",
+             "ANDARIUM_JIT": "1", "ANDARIUM_JIT_DEBUGGER": "1"})
 
     def test_the_helper_tells_a_debug_build_that_it_serves_unless_told_otherwise(
             self) -> None:
+        self.assertEqual(andarium_settings([])["ANDARIUM_JIT_DEBUGGER"], "1")
         self.assertEqual(
-            debugger.launch_settings(andarium.BUNDLE_ID, [])["ANDARIUM_JIT_DEBUGGER"], "1")
-        self.assertEqual(
-            debugger.launch_settings(
-                andarium.BUNDLE_ID, ["ANDARIUM_JIT_DEBUGGER=0"])["ANDARIUM_JIT_DEBUGGER"], "0")
+            andarium_settings(
+                ["ANDARIUM_JIT_DEBUGGER=0"])["ANDARIUM_JIT_DEBUGGER"], "0")
         # Another application is told nothing about Andarium's setting.
         self.assertNotIn(
             "ANDARIUM_JIT_DEBUGGER", debugger.launch_settings("com.example.Orchid", []))
 
     def test_an_andarium_launch_states_its_jit_policy_unless_told_otherwise(self) -> None:
-        self.assertEqual(
-            debugger.launch_settings(andarium.BUNDLE_ID, [])["ANDARIUM_JIT"], "1")
+        self.assertEqual(andarium_settings([])["ANDARIUM_JIT"], "1")
         # A run that wants the start question, or the gadgets, says so.
         for value in ("auto", "0", "1"):
             with self.subTest(value=value):
                 self.assertEqual(
-                    debugger.launch_settings(
-                        andarium.BUNDLE_ID, [f"ANDARIUM_JIT={value}"])["ANDARIUM_JIT"],
+                    andarium_settings([f"ANDARIUM_JIT={value}"])["ANDARIUM_JIT"],
                     value)
         self.assertNotIn(
             "ANDARIUM_JIT", debugger.launch_settings("com.example.Orchid", []))
@@ -281,7 +655,7 @@ class LaunchSettingsTests(unittest.TestCase):
             andarium.settings_for(cpus=2, memory_mib=1536, engine=engine, host_port=21100)
             for engine in ("jit", "gadgets")
         ]
-        for settings in (*runner, debugger.launch_settings(andarium.BUNDLE_ID, [])):
+        for settings in (*runner, andarium_settings([])):
             with self.subTest(settings=settings):
                 self.assertIn(settings[andarium.JIT_SETTING], ("0", "1"))
         self.assertEqual(andarium.JIT_SETTING, "ANDARIUM_JIT")
@@ -297,8 +671,48 @@ class LaunchSettingsTests(unittest.TestCase):
         for haptics in (False, True):
             with self.subTest(haptics=haptics):
                 with self.assertRaisesRegex(andarium.AndariumError, "--haptics"):
-                    debugger.launch_settings(
-                        andarium.BUNDLE_ID, ["ANDARIUM_HAPTICS=1"], haptics=haptics)
+                    andarium_settings(["ANDARIUM_HAPTICS=1"], haptics=haptics)
+
+
+class MainOptionTests(unittest.TestCase):
+    """The options of the blessing reach the debugger from the command line."""
+
+    def serving(self, *arguments: str) -> dict:
+        with tempfile.TemporaryDirectory() as name:
+            command = [
+                "--device", "fake-device", "--bundle-id", "com.example.Orchid",
+                "--process-name", "Orchid", "--log", str(pathlib.Path(name) / "log"),
+                "--hold-seconds", "0", *arguments]
+            with mock.patch.object(debugger.ios_device_reports, "preflight"), \
+                    mock.patch.object(debugger, "application_pids", return_value=set()), \
+                    mock.patch.object(debugger, "launched_pid", return_value=123), \
+                    mock.patch.object(debugger, "start_serving") as serving, \
+                    mock.patch.object(debugger.ios_device, "device_redactor"), \
+                    mock.patch.object(debugger.ios_device.DeviceLog, "start") as start, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                start.return_value.poll.return_value = 0
+                self.assertEqual(debugger.main(command), 0)
+            return serving.call_args.kwargs
+
+    def test_the_default_is_the_packet_of_each_page(self) -> None:
+        options = self.serving()
+        self.assertEqual(options["bless_mode"], debugger.BlessMode())
+        self.assertEqual(options["rtt_probe_count"], 0)
+        self.assertFalse(options["lazy_symbols"])
+
+    def test_the_options_are_passed_on(self) -> None:
+        options = self.serving(
+            "--bless-mode", "chunk:64", "--rtt-probe", "1000", "--lazy-symbols")
+        self.assertEqual(options["bless_mode"], debugger.BlessMode("chunk", 64))
+        self.assertEqual(options["rtt_probe_count"], 1000)
+        self.assertTrue(options["lazy_symbols"])
+
+    def test_a_bad_mode_is_an_argument_error(self) -> None:
+        with contextlib.redirect_stderr(io.StringIO()) as stderr:
+            with self.assertRaises(SystemExit) as raised:
+                self.serving("--bless-mode", "chunk:0")
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn("chunk:N", stderr.getvalue())
 
 
 class LaunchEnvironmentTests(unittest.TestCase):
@@ -307,12 +721,14 @@ class LaunchEnvironmentTests(unittest.TestCase):
 
     KEY = "DEVICECTL_CHILD_ANDARIUM_HAPTICS"
 
-    def launched_environment(self, *arguments: str, inherited: dict[str, str]) -> dict[str, str]:
+    def launched_environment(
+            self, *arguments: str, inherited: dict[str, str],
+            instance: tuple[str, ...] = ("--env", INSTANCE)) -> dict[str, str]:
         with tempfile.TemporaryDirectory() as name:
             command = [
                 "--device", "fake-device", "--bundle-id", andarium.BUNDLE_ID,
                 "--process-name", "Andarium", "--log", str(pathlib.Path(name) / "log"),
-                "--hold-seconds", "0", *arguments]
+                "--hold-seconds", "0", *instance, *arguments]
             with mock.patch.dict(debugger.os.environ, inherited, clear=True), \
                     mock.patch.object(debugger.ios_device_reports, "preflight"), \
                     mock.patch.object(debugger, "application_pids", return_value=set()), \
@@ -331,6 +747,26 @@ class LaunchEnvironmentTests(unittest.TestCase):
                 environment = self.launched_environment(inherited={"KEPT": "x", **inherited})
                 self.assertEqual(environment[self.KEY], "0")
                 self.assertEqual(environment["KEPT"], "x")
+
+    def test_the_launch_names_its_test_guest(self) -> None:
+        environment = self.launched_environment(inherited={})
+        self.assertEqual(
+            environment["DEVICECTL_CHILD_ANDARIUM_GUEST_INSTANCE"],
+            "debugger-test")
+
+    def test_without_a_test_guest_nothing_is_launched(self) -> None:
+        # An inherited child setting is not the caller's statement.
+        with mock.patch.object(debugger.ios_device.DeviceLog, "start") as start, \
+                mock.patch.object(debugger.ios_device_reports, "preflight") as count, \
+                contextlib.redirect_stderr(io.StringIO()) as stderr:
+            with self.assertRaises(SystemExit) as raised:
+                debugger.main([
+                    "--device", "fake-device", "--bundle-id", andarium.BUNDLE_ID,
+                    "--process-name", "Andarium", "--log", "unused"])
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn("ANDARIUM_GUEST_INSTANCE=NAME", stderr.getvalue())
+        start.assert_not_called()
+        count.assert_not_called()
 
     def test_a_run_that_tests_haptics_does_not_forward_an_inherited_silence(self) -> None:
         environment = self.launched_environment(

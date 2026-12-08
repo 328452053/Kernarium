@@ -20,7 +20,8 @@ logic (re-exporting `GuestHostCore`); `AndariumTests/`, `AndariumUITests/`,
 `AndariumPreviewUITests/`, `Config/`, `scripts/`, and `Andarium.xcodeproj/`
 hold tests, entitlements/manifests/xcconfigs, tooling, and the Xcode project.
 Shared hosting code (runtime loader, display/touch view, shader caches) lives
-in [`../GuestHost/Sources`](../GuestHost/README.md).
+in [`../GuestHost/Sources`](../GuestHost/README.md), and the runtime-free
+views both targets build in `../GuestHost/UI`.
 
 `Andarium.xcodeproj/project.xcproj` uses Xcode 27's JSON format; run
 `xcrun xcprojformatter --update Andarium/Andarium.xcodeproj` after any hand
@@ -40,10 +41,10 @@ ignored `Signing.local.xcconfig`
   `Config/Andarium.entitlements`).
 - `AndariumUITests`: UI tests of `Andarium`, never shipped in the app.
 - `AndariumPreview` and `AndariumPreviewUITests`: Simulator-only mock target
-  (`Shared` + `Preview`, no runtime) driven by launch arguments in
-  `Preview/AppEntry.swift` and `scripts/capture-screens.py`. A hook in `Shared`
-  that only the mock target uses sits behind `ANDARIUM_PREVIEW`, which only
-  this target defines:
+  (`Shared` + `Preview` + `GuestHost/UI`, no runtime) driven by launch
+  arguments in `Preview/AppEntry.swift` and `scripts/capture-screens.py`. A
+  hook in `Shared` that only the mock target uses sits behind
+  `ANDARIUM_PREVIEW`, which only this target defines:
 
 ```sh
 xcodebuild -project Andarium/Andarium.xcodeproj -scheme AndariumPreview \
@@ -239,11 +240,19 @@ controls are gated on runtime `Capabilities`.
   other one (`VirtualMachines.swift`, a name of up to 24 characters in any
   language) is a folder `Library/Guests/<identifier>/` with its own guest,
   snapshots, app catalogue, ADB key and remembered text-message sender.
-  Choosing another on Home (`VirtualMachineSwitcher`) stores it for the next
-  start and asks to close and reopen Andarium; the application never ends
-  itself, and Home names the one in use and the one chosen. Only a person's own
-  launch reads the choice (`AppEntry.readsSavedChoice`): one that states no
-  launch setting, the JIT, engine, debugger and haptics settings and
+  People call them profiles. Home has one Profiles row, which names the one in
+  use and the one chosen and opens the Profiles sheet (`ProfilesSheet`,
+  `ProfilesModel`): each profile is a tree, its root and its snapshots. A root's
+  dialog chooses it (`VirtualMachineSwitcher`) or deletes it, and a root with
+  neither is no button: the one chosen says in a line that another comes first,
+  and the one in use says why as its hint; the plus button
+  opens the name sheet (`ProfileNameSheet`), and a successful create chooses the
+  new one. A choice is stored for the next start and asks to close and reopen
+  Andarium; the application never ends itself. The first-launch screen's
+  capsule (`ProfileLaunchCapsule`) opens the sheet, and the card after an icon
+  of another profile's app (`ProfileIconCard`) chooses that profile. Only a
+  person's own launch reads the choice (`AppEntry.readsSavedChoice`): one that
+  states no launch setting, the JIT, engine, debugger and haptics settings and
   `ANDARIUM_GUEST_INSTANCE` included, and is no test or probe. Every other
   launch, and an erase at launch, acts on the ordinary virtual machine. The one
   in use and the one chosen cannot be deleted; a delete renames the folder
@@ -285,7 +294,11 @@ controls are gated on runtime `Capabilities`.
   pending update, and APFS cloning); each has a single atomic rename commit
   point with startup recovery (`TwoDiskStorage.recoverSnapshots`). Restoring an
   older Android triggers an update on next start; newer Androids or older
-  layouts are refused. Rename works at any time.
+  layouts are refused. Rename works at any time. The Profiles sheet lists the
+  snapshots of every other virtual machine from its own folder
+  (`SnapshotFolder`, `ProfileSnapshots`) and deletes one there, unless that
+  folder records an unfinished restore; taking and restoring belong to the one
+  in use.
 - **Key store records.** `GuestKeyStore` keeps a locked disk's master key
   sealed to the device's chip keys (the `ChipKeys` seam; the application's
   Secure Enclave implementation is not wired yet). `keystore.json` indexes the
@@ -568,7 +581,9 @@ when their feature is absent). The language set belongs to the application:
 another application's catalogs keep their own; the shared GuestHostCore catalog
 follows Andarium's five.
 Terminology rules: "virtual machine" = 虚拟机 / 虛擬機器 / 仮想マシン /
-máquina virtual; Simplified Chinese uses 存储空间 for guest storage (keeping
+máquina virtual; "profile" = 环境 / 環境 / プロファイル / perfil (not 配置文件,
+設定檔 or 个人资料, which read as a settings file or as personal data);
+Simplified Chinese uses 存储空间 for guest storage (keeping
 Apple's 储存空间 for iOS Settings), uses 你, omits spaces around Latin text, and
 keeps spaces before numeric units; Spanish uses the informal tú and says ordenador
 and instantánea (snapshot); Apple's capability names (Increased Memory Limit,
@@ -596,7 +611,9 @@ lines. See [Kernarium's automation runs](../Kernarium/README.md#automation-runs)
 for runtime overrides specific to the Android automation build.
 
 UI probes can open a guestless session. Harness instances isolate guest data
-under `Library/TestGuests/` and support low-space pause testing. The device
+under `Library/TestGuests/` and support low-space pause testing; the device
+runner and the JIT debugger refuse an Andarium launch that names none
+(`ANDARIUM_GUEST_INSTANCE`). The device
 [Android runner](../tests/perf/run_ios_device_android.py) pairs with the
 [JIT debugger](../tests/integration/support/ios_jit_debugger.py).
 
