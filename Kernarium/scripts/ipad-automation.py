@@ -511,8 +511,7 @@ REPORT_PROCESSES = (*ios_device_reports.APPLICATION_PROCESSES,
                     "KernariumAutomation-Runner")
 # The process an application's reports are named for, by bundle identifier;
 # any other bundle is taken to be named like the last part of its identifier.
-BUNDLE_PROCESSES = {"com.imxieyi.Kernarium": "Kernarium",
-                    "com.imxieyi.andarium": "Andarium"}
+BUNDLE_PROCESSES = {"com.imxieyi.Kernarium": "Kernarium"}
 # The host operations that start an application on the device.
 STARTING_COMMANDS = ("launch", "activate")
 APPROVAL_GUARDED_COMMANDS = (*STARTING_COMMANDS, "tap")
@@ -4717,6 +4716,8 @@ def names_andarium(bundle):
 
 def bundle_process(bundle):
     """The process name the reports of an application are filed under."""
+    if names_andarium(bundle):
+        return andarium.APPLICATION.process_name
     return BUNDLE_PROCESSES.get(bundle) or bundle.rsplit(".", 1)[-1]
 
 

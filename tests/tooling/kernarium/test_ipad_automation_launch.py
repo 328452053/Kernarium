@@ -263,10 +263,12 @@ class ActivationTests(unittest.TestCase):
     ) -> None:
         for bundle in COPIES:
             with self.subTest(bundle=bundle):
-                status, sent, _, _ = self.activate(
+                status, sent, checked, _ = self.activate(
                     application=["--bundle", bundle], state=1)
                 self.assertEqual(status, automation.EXIT_FAILED)
                 self.assertEqual(sent, ["state"])
+                # Its reports are filed under the application's name.
+                self.assertEqual(checked, ["Andarium"])
 
     def test_another_application_is_activated_as_it_was(self) -> None:
         for application in ([], *(["--bundle", bundle] for bundle in OTHERS)):
