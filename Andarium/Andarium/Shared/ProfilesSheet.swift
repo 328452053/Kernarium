@@ -182,30 +182,33 @@ struct ProfileTreeSection: View {
         let store = model.snapshots
         let refused = store.takeRefusal != nil
         let reason = store.takeReason
-        return Button {
-            store.requestTake()
-        } label: {
-            VStack(alignment: .leading, spacing: 2) {
+        return VStack(alignment: .leading, spacing: 2) {
+            Button {
+                store.requestTake()
+            } label: {
                 Text(SnapshotWords.take)
                     .font(.body.weight(.semibold))
                     .foregroundStyle(Color.accentColor)
                     .opacity(refused ? 0.4 : 1)
-                if let reason {
-                    Text(reason)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                    .frame(maxWidth: .infinity, minHeight: reason == nil ? 34 : nil, alignment: .leading)
+                    .contentShape(.rect)
             }
-            .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
-            .contentShape(.rect)
+            .buttonStyle(.plain)
+            .disabled(refused)
+            .accessibilityLabel(SnapshotWords.take)
+            .accessibilityHint(reason ?? "")
+            .accessibilityIdentifier("profiles-take")
+            // Outside the button, which would fade it with the words; the
+            // button's hint says it to VoiceOver.
+            if let reason {
+                Text(reason)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityHidden(true)
+            }
         }
-        .buttonStyle(.plain)
-        .disabled(refused)
         .treeRow(.child(.next, last: last), leading: 34)
-        .accessibilityLabel(SnapshotWords.take)
-        .accessibilityHint(reason ?? "")
-        .accessibilityIdentifier("profiles-take")
     }
 
     @ViewBuilder
