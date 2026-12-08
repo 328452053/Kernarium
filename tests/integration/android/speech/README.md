@@ -15,3 +15,16 @@ Android SDK in the build tree. Configure the
 [Android integration preset](../../../../docs/testing.md#opt-in-android-guest-suites)
 with the proof release as `UML_ANDROID_SPEECH_RELEASE` and
 `AndariumSpeechProbe.apk` as `UML_ANDROID_SPEECH_PROBE`.
+
+The host-profile proof uses the same probe and the SMS proof DEX with
+`run_android_speech.py --stage2b`. Its stub plays synthetic PCM through
+the guest relay, and it opens the engine's description page through
+Android's speech settings lookup, with night mode off and on. The sink check uses Android's one-time
+MediaProjection permission in the disposable guest. The
+`--allow-playback-capture` option authorizes that prompt for this test.
+
+The capture check uses the probe's `record-start` and `record-stop`
+commands after granting the probe microphone access. It records up to
+three minutes of 48 kHz mono signed 16-bit little-endian PCM into the
+probe's private `files/speech-microphone.pcm`. The capture harness reads it
+through ADB with `run-as` and deletes it after taking the measurements.

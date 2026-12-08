@@ -596,7 +596,7 @@ bool StaticGuestMemory::copy_from_guest(
 			return false;
 		std::memcpy(destination.data() + completed, source, length);
 #if UML_STATIC_GUEST_MEMORY_TESTING
-		if (registering)
+		if (access == ::uml::memory::MemoryAccess::execute)
 			if (const auto observer =
 				    fetch_observer().load(std::memory_order_acquire))
 				observer(current);

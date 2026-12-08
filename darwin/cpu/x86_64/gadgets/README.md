@@ -129,7 +129,8 @@ runs past them unchecked. Known deviations from x86:
 
 Cached blocks are reused while page stamps match, or after exact byte
 validation against saved source bytes (`executor.cpp`). Stamps are always read
-before source bytes; writers store, bump the stamp, then bump the code-change
+before source bytes. A page without a settled registry hold is decoded for
+a single transient instruction. Writers store, bump the stamp, then bump the code-change
 sequence. Syscall, `CPUID` and `IRET` act as code-change checkpoints; mapping
 changes or interrupts abandon validation, and whole-space changes reset links.
 

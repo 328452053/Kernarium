@@ -13,6 +13,8 @@ import android.os.ParcelFileDescriptor;
 import android.os.PatternMatcher;
 import android.os.Process;
 import android.os.SystemClock;
+import android.os.SystemProperties;
+import android.os.UserHandle;
 import android.speech.tts.SynthesisCallback;
 import android.speech.tts.SynthesisRequest;
 import android.speech.tts.TextToSpeech;
@@ -21,6 +23,7 @@ import android.speech.tts.UtteranceProgressListener;
 import android.speech.tts.Voice;
 import android.system.ErrnoException;
 import android.system.Os;
+import android.view.accessibility.AccessibilityManager;
 import java.io.FileDescriptor;
 import java.io.IOException;
 import java.io.PrintWriter;
@@ -38,19 +41,29 @@ public final class SpeechService extends TextToSpeechService {
     private static final int MFD_CLOEXEC = 1; // Linux memfd_create flag absent from OsConstants.
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final ScheduledThreadPoolExecutor timers = new ScheduledThreadPoolExecutor(1);
-    private final SpeechEngine engine = new SpeechEngine(this::connect, worker, timers,
-            new SpeechEngine.Clock() {
-                @Override
-                public long millis() {
-                    return SystemClock.uptimeMillis();
-                }
+    private final SpeechEngine.Clock clock = new SpeechEngine.Clock() {
+        @Override
+        public long millis() {
+            return SystemClock.uptimeMillis();
+        }
 
-                @Override
-                public void await(Object monitor, long millis) throws InterruptedException {
-                    monitor.wait(millis);
-                }
-            });
+        @Override
+        public void await(Object monitor, long millis) throws InterruptedException {
+            monitor.wait(millis);
+        }
+    };
+    private final SpeechEngine engine = new SpeechEngine(this::connect, worker, timers, clock);
     private Context storageContext;
+    private AccessibilityManager accessibility;
+    private volatile boolean touchExploring;
+    private SpeechHost host;
+    private final AccessibilityManager.TouchExplorationStateChangeListener touchExploration = enabled -> {
+        touchExploring = enabled;
+        SpeechHost current = host;
+        if (current != null) {
+            current.touchChanged();
+        }
+    };
     private final BroadcastReceiver packages = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
@@ -81,6 +94,17 @@ public final class SpeechService extends TextToSpeechService {
         filter.addDataSchemeSpecificPart(SpeechEngine.ESPEAK, PatternMatcher.PATTERN_LITERAL);
         registerReceiver(packages, filter, Context.RECEIVER_NOT_EXPORTED);
         engine.start();
+        if (UserHandle.myUserId() == UserHandle.USER_SYSTEM
+                && SystemProperties.getInt("ro.kernarium.speech", 0) == 1) {
+            accessibility = getSystemService(AccessibilityManager.class);
+            if (accessibility != null) {
+                accessibility.addTouchExplorationStateChangeListener(touchExploration);
+                touchExploring = accessibility.isTouchExplorationEnabled();
+            }
+            var picker = new SpeechPickerNames(storageContext);
+            host = new SpeechHost(clock, () -> touchExploring, SpeechAndroidText::systemLocale);
+            engine.attachHost(host, picker::find, SpeechAndroidText::systemLocale);
+        }
     }
 
     private SpeechEngine.Client connect(Consumer<Boolean> initialized, SpeechEngine.Events events) {
@@ -115,6 +139,11 @@ public final class SpeechService extends TextToSpeechService {
                 @Override
                 public void onAudioAvailable(String id, byte[] bytes) {
                     events.audio(id, bytes);
+                }
+
+                @Override
+                public void onRangeStart(String id, int start, int end, int frames) {
+                    events.range(id, start, end, frames);
                 }
 
                 @Override
@@ -198,6 +227,12 @@ public final class SpeechService extends TextToSpeechService {
         unregisterReceiver(packages);
         super.onDestroy();
         engine.close();
+        if (accessibility != null) {
+            accessibility.removeTouchExplorationStateChangeListener(touchExploration);
+        }
+        if (host != null) {
+            host.close();
+        }
         worker.shutdown();
         timers.shutdownNow();
     }
@@ -214,15 +249,21 @@ public final class SpeechService extends TextToSpeechService {
 
     @Override
     protected void onSynthesizeText(SynthesisRequest request, SynthesisCallback callback) {
-        Locale locale = SpeechVoices.byName(request.getVoiceName());
-        if (locale == null) {
-            locale = SpeechVoices.match(request.getLanguage(), request.getCountry(),
-                    request.getVariant());
+        Locale namedInner = SpeechVoices.byName(request.getVoiceName());
+        Locale local = namedInner != null ? namedInner
+                : SpeechVoices.match(request.getLanguage(), request.getCountry(), request.getVariant());
+        if (local == null) {
+            local = SpeechVoices.DEFAULT;
         }
+        Locale locale = SpeechVoices.fromHostName(request.getVoiceName());
         if (locale == null) {
-            locale = SpeechVoices.DEFAULT;
+            locale = namedInner != null ? namedInner
+                    : SpeechVoices.requested(request.getLanguage(), request.getCountry(), request.getVariant());
         }
-        engine.synthesize(request, new SpeechEngine.Request(request.getCharSequenceText(), locale,
+        if (locale == null || locale.getLanguage().isEmpty()) {
+            locale = local;
+        }
+        engine.synthesize(request, new SpeechEngine.Request(request.getCharSequenceText(), locale, local,
                         request.getSpeechRate(), Math.max(1, request.getPitch()),
                         request.getCallerUid() == Process.myUid()),
                 new SpeechEngine.Output() {
@@ -251,6 +292,11 @@ public final class SpeechService extends TextToSpeechService {
                     }
 
                     @Override
+                    public void range(int frames, int start, int end) {
+                        callback.rangeStart(frames, start, end);
+                    }
+
+                    @Override
                     public SpeechEngine.Outcome finished(boolean success) {
                         int status = finishSynthesis(callback, success ? TextToSpeech.SUCCESS : TextToSpeech.ERROR_SERVICE);
                         return switch (status) {
@@ -269,40 +315,73 @@ public final class SpeechService extends TextToSpeechService {
 
     @Override
     protected int onIsLanguageAvailable(String lang, String country, String variant) {
-        return SpeechVoices.availability(lang, country, variant);
+        Locale requested = SpeechVoices.requested(lang, country, variant);
+        Locale offered = SpeechVoices.hostMatch(requested, hostVoices());
+        int inner = SpeechVoices.availability(lang, country, variant);
+        if (offered == null) {
+            return inner;
+        }
+        int available = offered.equals(requested) ? TextToSpeech.LANG_COUNTRY_VAR_AVAILABLE
+                : offered.getCountry().equals(requested.getCountry()) ? TextToSpeech.LANG_COUNTRY_AVAILABLE
+                : TextToSpeech.LANG_AVAILABLE;
+        return Math.max(inner, available);
     }
 
     @Override
     protected int onLoadLanguage(String lang, String country, String variant) {
+        if (host != null) {
+            host.prewarm(SpeechVoices.requested(lang, country, variant));
+        }
         return onIsLanguageAvailable(lang, country, variant);
     }
 
     @Override
     public int onLoadVoice(String voiceName) {
-        return onIsValidVoiceName(voiceName);
+        int status = onIsValidVoiceName(voiceName);
+        Locale voice = SpeechVoices.fromHostName(voiceName);
+        if (status == TextToSpeech.SUCCESS && voice != null && host != null) {
+            host.prewarm(voice);
+        }
+        return status;
     }
 
     @Override
     public int onIsValidVoiceName(String voiceName) {
-        return SpeechVoices.byName(voiceName) != null ? TextToSpeech.SUCCESS : TextToSpeech.ERROR;
+        Locale hostVoice = SpeechVoices.fromHostName(voiceName);
+        return SpeechVoices.byName(voiceName) != null || (hostVoice != null && hostVoices().contains(hostVoice))
+                ? TextToSpeech.SUCCESS : TextToSpeech.ERROR;
     }
 
     @Override
     public String onGetDefaultVoiceNameFor(String lang, String country, String variant) {
+        Locale offered = SpeechVoices.hostMatch(SpeechVoices.requested(lang, country, variant), hostVoices());
+        if (offered != null) {
+            return SpeechVoices.hostName(offered);
+        }
         Locale locale = SpeechVoices.match(lang, country, variant);
         return locale == null ? null : SpeechVoices.name(locale);
     }
 
     @Override
     public List<Voice> onGetVoices() {
-        return SpeechVoices.LOCALES.stream()
+        var inner = SpeechVoices.LOCALES.stream()
                 .map(locale -> new Voice(SpeechVoices.name(locale), locale, Voice.QUALITY_NORMAL,
-                        Voice.LATENCY_NORMAL, false, Set.of()))
-                .toList();
+                        Voice.LATENCY_NORMAL, false, Set.of()));
+        var fromHost = hostVoices().stream()
+                .map(locale -> new Voice(SpeechVoices.hostName(locale), locale, Voice.QUALITY_HIGH,
+                        Voice.LATENCY_NORMAL, false, Set.of()));
+        return java.util.stream.Stream.concat(inner, fromHost).toList();
+    }
+
+    private List<Locale> hostVoices() {
+        return host == null ? List.of() : host.voices();
     }
 
     @Override
     protected void dump(FileDescriptor fd, PrintWriter writer, String[] args) {
         engine.dump(writer);
+        if (host != null) {
+            host.dump(writer);
+        }
     }
 }
