@@ -774,6 +774,8 @@ public:
 #if UML_JIT_MEMORY_REGION_TEST
 	[[nodiscard]] std::size_t used_bytes() noexcept
 	{
+		if (!ready())
+			return 0;
 		os_unfair_lock_lock(&lock_);
 		const auto used = used_.used(granules_);
 		os_unfair_lock_unlock(&lock_);
