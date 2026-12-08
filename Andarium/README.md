@@ -369,6 +369,11 @@ show the end screen and require reopening the app.
   again and retries a waiting connection at once, so a pause does not end a
   stream that survives it. Android's own autosuspend raises no signal and is
   not covered.
+- **Speech.** An Android release that offers speech protocol version 1 can
+  render speech with installed host voices over vsock 5564. The app sends the
+  synthesized samples back to Android for playback. Speech has no app
+  controls, and speech text is kept in memory for its chunk and absent from
+  logs and records.
 - **Heat and 120 Hz.** Reports only iOS `critical` thermal state over vsock
   5559 (`ThermalProtocol`, hysteresis in `ThermalPolicy`) to cap guest frame
   rate unless Settings' "When hot" is set to Full frame rate

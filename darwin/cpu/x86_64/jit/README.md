@@ -52,14 +52,18 @@ lists the handover exclusion; x86 guest runners accept `UML_TEST_JIT_TIER=N`.
 - Inline software TLB misses call into the engine (preserving all live
   registers); page/granule crossings use a bounce buffer, and cross-granule
   locked operands use `../split_operand_lock.hpp`.
-- The engine joins [`../code_page_registry.hpp`](../code_page_registry.hpp) and
-  registers frame holders before decoding (dropping code for unsettled pages
-  and failing a space after `registration_failure_limit` consecutive failures);
-  stores to cached code or aliased frames publish, stopping the running unit on
+- The engine registers each frame and acquires a settled
+  [page-registry hold](../code_page_registry.hpp) before decoding. It
+  declines a fetch when a hold is unavailable. An unsettled page-registry
+  hold backs off briefly and stays retryable. The space fails after
+  `registration_failure_limit` consecutive registration failures.
+  Pending alias writers can also force invalidation at hand-over. Stores to
+  cached code or aliased frames publish, stopping the running unit on
   self-modification.
-- Mapping and code-change histories sync on entry; `CPUID` and `IRET` end the
-  run (`serialized`) to pick up cross-vCPU code changes, while `SERIALIZE`
-  raises `#UD`.
+- Mapping and code-change histories sync on entry. A whole-page code change
+  can be skipped when the space's page index is complete and has no entry
+  for the page. `CPUID` and `IRET` end the run (`serialized`) to pick up
+  cross-vCPU code changes, while `SERIALIZE` raises `#UD`.
 - Without guard-page signal handlers, FEXCore code buffers check bounds and
   restart compilation at twice the size on overrun.
 - FEXCore writes executable memory only through the owner's `writable_alias`,
