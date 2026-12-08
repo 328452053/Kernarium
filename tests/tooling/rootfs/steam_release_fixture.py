@@ -160,6 +160,8 @@ class Fixture:
             shutil.copyfile(ROOT / "tools/rootfs/vulkan" / relative, self.repo / "tools/rootfs/vulkan" / relative)
         for relative, text in TEXT_FILES.items():
             write(self.repo, relative, text)
+        for relative in image_release.licences.LOCAL_NOTICE_SOURCES.values():
+            write(self.repo, relative, f"Fixture notice for {relative}\n")
         commit(self.repo, "inputs")
         self.provenance_tool = load_tool("deckarium_provenance", "provenance.py")
         self.publisher = load_tool("deckarium_publish_release", "publish-release.py")
@@ -174,6 +176,10 @@ class Fixture:
         lock = json.loads((self.repo / image_release.LOCK).read_text())
         vulkan = self.repo / "tools/rootfs/vulkan"
         rows = steam_inputs.graphics_rows(vulkan / "sources.tsv")
+        runtime = graphics_runtime(rows, vulkan)
+        for section, _, name, _, _, identifier in image_release.licences.GRAPHICS:
+            runtime[section]["licence"] = image_release.licences.notice_record(
+                f"Fixture notice for {name}\n".encode(), identifier)
         return {
             **lock,
             "policy_sha256": "11" * 32,
@@ -182,7 +188,7 @@ class Fixture:
             "graphics_sources": [{"component": name, "release_object": rows[name]["release_object"],
                                   "commit": rows[name]["base_commit"], "tree": rows[name]["base_tree"]}
                                  for name in steam_inputs.GRAPHICS_COMPONENTS],
-            "vulkan_runtime": graphics_runtime(rows, vulkan),
+            "vulkan_runtime": runtime,
             "vulkan_runtime_receipt_sha256": "22" * 32,
             "steam_installer": {"member_sha256": lock["steam_installer_member_sha256"]},
         }
@@ -190,15 +196,20 @@ class Fixture:
     def audit_receipt(self, image: bytes, binaries: bytes, **changes: object) -> str:
         """The receipt the build leaves for a sealed image whose extraction the audit read."""
         receipt = {
-            "schema": 1,
+            "schema": image_release.AUDIT_SCHEMA,
             "image": {"sha256": hashlib.sha256(image).hexdigest(), "size": len(image)},
             "audit": {"script_sha256": hashlib.sha256((self.repo / RELATIVE / "verify-image.py").read_bytes()).hexdigest(),
                       "lock_sha256": hashlib.sha256((self.repo / image_release.LOCK).read_bytes()).hexdigest()},
             "inventory": {"sha256": hashlib.sha256(binaries).hexdigest(), "binaries": 1},
+            "direct_licences": image_release.licences.direct_records(self.direct_rows()),
             "extractor": "fsck.erofs 1.8.10",
         }
         receipt.update(changes)
         return json.dumps(receipt, indent=2, sort_keys=True) + "\n"
+
+    def direct_rows(self) -> list[tuple[str, str, str, str, bytes]]:
+        notices = image_release.licences
+        return notices.graphics_rows(self.provenance()["vulkan_runtime"]) + notices.local_rows(self.repo, tracked=True)
 
     def make_candidate(self, *, pending_installer: bool = False, **overrides: object) -> Path:
         """The producer's output directory for all three variants."""
@@ -223,16 +234,16 @@ class Fixture:
         (common / "binaries.tsv").write_bytes(binaries)
         data = b"Fixture notice\n"
         checksum = notices.digest(data)
+        components = self.direct_rows()
         rows = [("bash", "5.2", "amd64", "", checksum),
-                *((name, "-", "-", identifier, checksum)
-                  for name, (_, _, identifier) in notices.LOCAL_COMPONENTS.items()),
-                *((name, "fixture", "-", identifier, checksum)
-                  for _, _, name, _, _, identifier in notices.GRAPHICS),
+                *((name, version, arch, terms, notices.digest(notice))
+                  for name, version, arch, terms, notice in components),
                 (notices.INSTALLER_ROW, json.loads((self.repo / image_release.LOCK).read_text())[
                     "steam_installer_manifest_version"], "-",
                  "" if pending_installer else "LicenseRef-Fixture-Distribution",
                  "" if pending_installer else checksum)]
-        notices.write_inventory(common / "licences.tsv", common / "copyrights.tar.gz", rows, {checksum: data})
+        notices.write_inventory(common / "licences.tsv", common / "copyrights.tar.gz", rows,
+                                {checksum: data, **{notices.digest(row[4]): row[4] for row in components}})
         (candidate / notices.CANDIDATE_MANIFEST).write_text(json.dumps(
             {"pending_licences": [notices.INSTALLER_ROW] if pending_installer else []}) + "\n")
         self.sum(candidate)
@@ -265,6 +276,36 @@ class Fixture:
         write(self.repo, image_release.DESCRIPTOR,
               image_release.render_acceptance(manifest, image_release.sha256_file(release / image_release.MANIFEST)))
         commit(self.repo, "accept")
+
+    def legacy_descriptor(self, release: Path, packages: str, licences: str) -> str:
+        """Construct a historical release and its matching descriptor without using the publisher."""
+        manifest = image_release.load_manifest(release)
+        archive = image_release.licences.COPYRIGHTS
+        (release / archive).unlink()
+        write(release, "inventory/packages.tsv", packages)
+        write(release, "inventory/licences.tsv", licences)
+        audit = release / "inventory/image-audit.json"
+        receipt = json.loads(audit.read_text())
+        receipt["schema"] = image_release.LEGACY_AUDIT_SCHEMA
+        receipt.pop("direct_licences")
+        audit.write_text(json.dumps(receipt))
+        legacy = {**manifest, "schema_version": image_release.LEGACY_SCHEMA_VERSION}
+        legacy.pop("pending_licences")
+        legacy["inventory"] = []
+        for entry in manifest["inventory"]:
+            path = release / entry["path"]
+            if entry["path"] != archive:
+                legacy["inventory"].append({**entry, "size": path.stat().st_size,
+                                            "sha256": image_release.sha256_file(path)})
+        path = release / image_release.MANIFEST
+        path.write_text(json.dumps(legacy, indent=2, sort_keys=True) + "\n")
+        values = image_release.acceptance_values(legacy, image_release.sha256_file(path))
+        lines = []
+        for suffix, numeric in image_release.ACCEPTANCE_FIELDS:
+            key = image_release.PREFIX + suffix
+            value = values[key]
+            lines.append(f"{key}={value if numeric else repr(value)}\n")
+        return "".join(lines)
 
     def install(self, release: Path) -> Path:
         return self.accepter.install(release, self.repo, self.repo / ".build/deckarium/releases",

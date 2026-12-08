@@ -180,7 +180,11 @@ def build_image(root: Path) -> dict:
     write_elf(root / "usr/bin/sh", AMD64)
     write_elf(root / "usr/bin/pkexec", AMD64)
     for unit in (ROOT / PRODUCER / "enabled-units.txt").read_text().splitlines():
-        if unit.strip() and not unit.startswith("#"):
+        if unit == "kernarium-steam-progress.path":
+            link = root / "etc/systemd/system/paths.target.wants" / unit
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.symlink_to(f"/etc/systemd/system/{unit}")
+        elif unit.strip() and not unit.startswith("#"):
             write(root / "etc/systemd/system/graphical.target.wants" / unit.strip(), "")
     policy = json.loads((ROOT / PRODUCER / "metadata/disk-policy.json").read_text())
     write(root / "usr/share/uml-steam/data-layout", f"{policy['data_layout']}\n")
@@ -686,20 +690,22 @@ class SealedAudit(unittest.TestCase):
 
     def test_the_receipt_names_the_image_the_script_the_lock_and_the_inventory(self) -> None:
         receipt = self.directory / "audit.json"
-        image.write_receipt(receipt, self.image, self.digest, self.output, 1, "fsck.erofs 1.8")
+        components = {"relay": {"version": "-", "licences": "Apache-2.0", "notice_sha256": "6" * 64}}
+        image.write_receipt(receipt, self.image, self.digest, self.output, 1, "fsck.erofs 1.8", components)
         recorded = json.loads(receipt.read_text())
         self.assertEqual(recorded, {
-            "schema": 1, "image": {"sha256": self.digest, "size": 12},
+            "schema": 2, "image": {"sha256": self.digest, "size": 12},
             "audit": {"script_sha256": hashlib.sha256((ROOT / PRODUCER / "verify-image.py").read_bytes()).hexdigest(),
                       "lock_sha256": hashlib.sha256((ROOT / PRODUCER / "sources.json").read_bytes()).hexdigest()},
             "inventory": {"sha256": hashlib.sha256(self.output.read_bytes()).hexdigest(), "binaries": 1},
+            "direct_licences": components,
             "extractor": "fsck.erofs 1.8"})
 
     def test_an_image_that_changed_while_it_was_audited_gets_no_receipt(self) -> None:
         receipt = self.directory / "audit.json"
         self.image.write_bytes(b"sealed image!")
         with self.assertRaisesRegex(RuntimeError, "changed while it was audited"):
-            image.write_receipt(receipt, self.image, self.digest, self.output, 1, "fsck.erofs 1.8")
+            image.write_receipt(receipt, self.image, self.digest, self.output, 1, "fsck.erofs 1.8", {})
         self.assertFalse(receipt.exists())
 
     def test_the_receipt_options_go_together(self) -> None:
@@ -766,6 +772,24 @@ class ImageContract(unittest.TestCase):
     def test_every_listed_unit_must_be_enabled(self) -> None:
         (self.root / "etc/systemd/system/graphical.target.wants/steam-gaming.service").unlink()
         self.refused("does not enable steam-gaming.service")
+
+    def test_progress_watcher_requires_the_paths_target_link_to_its_unit(self) -> None:
+        system = self.root / "etc/systemd/system"
+        name = "kernarium-steam-progress.path"
+        link = system / "paths.target.wants" / name
+        rescue = system / "rescue.target.wants" / name
+        rescue.parent.mkdir()
+        link.rename(rescue)
+        self.refused("through paths.target")
+
+        write(link, "")
+        self.refused("through paths.target")
+        link.unlink()
+        link.symlink_to("../steam-gaming.service")
+        self.refused("through paths.target")
+        link.unlink()
+        link.symlink_to(f"../{name}")
+        image.check_contract(self.root)
 
     def test_the_controller_relay_notice_is_required(self) -> None:
         (self.root / "usr/share/doc/kernarium-gamepad/copyright").unlink()
@@ -2342,7 +2366,8 @@ class Licences(unittest.TestCase):
         text = self.DEP5 + "\nFiles: *\nLicense: GPL-2.0-or-later or MIT\n\nLicense: BSD-3-Clause\n Text.\n"
         self.assertEqual(licences.licence_names(text.encode()), "BSD-3-Clause; GPL-2.0-or-later OR MIT")
         self.assertEqual(licences.licence_names(b"License: Redistribution; copy; without\n"), "")
-        self.assertEqual(licences.licence_names(b"SPDX-License-Identifier: (MIT OR ISC)\nOriginal notice\n"), "(MIT OR ISC)")
+        self.assertEqual(licences.licence_names(b"Original notice\nSPDX-License-Identifier: (MIT OR ISC)\n"), "")
+        self.assertEqual(licences.licence_names((text + "\nFiles: docs/*\nLicense:  \n Original notice\n").encode()), "")
         for name in ("GPL-2+", "unknown", "MIT and redistribution", "LicenseRef-custom"):
             self.assertEqual(licences.licence_names((self.DEP5 + f"\nLicense: {name}\n").encode()), "")
 
@@ -2364,13 +2389,14 @@ class Licences(unittest.TestCase):
         self.assertEqual(rows[-1], ("steam-client-installer", self.installer_version, "-",
                                     "LicenseRef-Fixture-Distribution", licences.digest(self.installer_data)))
         licence_tsv, archive = self.root / "licences.tsv", self.root / "copyrights.tar.gz"
+        components = licences.direct_records(licences.direct_rows(self.root))
         licences.write_inventory(licence_tsv, archive, rows, notices)
-        licences.verify_inventory(self.packages, licence_tsv, archive, self.installer_version)
+        licences.verify_inventory(self.packages, licence_tsv, archive, self.installer_version, components)
         print(f"Fixture copyright archive: {archive.stat().st_size} bytes")
         for altered in ([rows[0], *rows[2:]], [(*rows[0][:3], "invented", rows[0][-1]), *rows[1:]]):
             licences.write_inventory(licence_tsv, archive, altered, notices)
             with self.assertRaisesRegex(ValueError, "differ"):
-                licences.verify_inventory(self.packages, licence_tsv, archive, self.installer_version)
+                licences.verify_inventory(self.packages, licence_tsv, archive, self.installer_version, components)
 
     def test_a_package_missing_from_the_list_or_missing_its_notice_fails(self) -> None:
         licences.add_graphics_notices(self.receipt, self.sources)
@@ -2394,6 +2420,7 @@ class Licences(unittest.TestCase):
 
     def test_candidate_manifest_records_pending_or_approved_installer_notice(self) -> None:
         licences.add_graphics_notices(self.receipt, self.sources)
+        components = licences.direct_records(licences.direct_rows(self.root))
         output = self.root / "licences.tsv"
         archive = self.root / "copyrights.tar.gz"
         manifest = self.root / "candidate-manifest.json"
@@ -2408,12 +2435,12 @@ class Licences(unittest.TestCase):
                 ], check=True, capture_output=True, timeout=15)
                 self.assertEqual(json.loads(manifest.read_text()), {"pending_licences": expected})
                 self.assertEqual(licences.verify_inventory(
-                    self.packages, output, archive, self.installer_version, allow_pending=True), expected)
+                    self.packages, output, archive, self.installer_version, components, allow_pending=True), expected)
                 row = licences.read_tsv(output, licences.LICENCE_HEADER, 5)[-1]
                 if expected:
                     self.assertEqual(row, (licences.INSTALLER_ROW, self.installer_version, "-", "", ""))
                     with self.assertRaisesRegex(ValueError, "pending licence: steam-client-installer"):
-                        licences.verify_inventory(self.packages, output, archive, self.installer_version)
+                        licences.verify_inventory(self.packages, output, archive, self.installer_version, components)
                 else:
                     self.assertEqual(row[-1], licences.digest(self.installer_data))
 

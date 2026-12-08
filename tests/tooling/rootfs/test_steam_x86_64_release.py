@@ -341,6 +341,35 @@ class Publish(ReleaseCase):
         with failure(self, "licence rows differ from the package inventory"):
             self.fixture.publish()
 
+    def test_publish_refuses_tampered_direct_component_rows(self) -> None:
+        fixture = self.fixture
+        path = fixture.candidate / "common/licences.tsv"
+        original = path.read_text().splitlines()
+        rows = {line.split("\t")[0]: line.split("\t") for line in original[1:]}
+        for name, column, value in (("kernarium-gamepad", 3, "INVENTED"),
+                                    ("deckarium-image-files", 1, "invented"),
+                                    ("mesa", 1, "unrelated-release"),
+                                    ("vulkan-loader", 4, rows["mesa"][4]),
+                                    ("kernarium-gamepad", 4, rows["deckarium-image-files"][4])):
+            with self.subTest(component=name, field=column):
+                fields = rows[name].copy()
+                fields[column] = value
+                path.write_text("\n".join("\t".join(fields) if line == "\t".join(rows[name]) else line
+                                          for line in original) + "\n")
+                fixture.sum(fixture.candidate)
+                with failure(self, f"{name}: licence version, identifier or notice differs"):
+                    fixture.publish()
+
+    def test_publish_refuses_a_graphics_notice_that_differs_between_provenance_and_audit(self) -> None:
+        fixture = self.fixture
+        path = fixture.candidate / "common/provenance.json"
+        provenance = json.loads(path.read_text())
+        provenance["vulkan_runtime"]["mesa"]["licence"] = image_release.licences.notice_record(b"Another notice", "MIT")
+        path.write_text(json.dumps(provenance))
+        fixture.sum(fixture.candidate)
+        with failure(self, "mesa: audited licence differs from the producer record"):
+            fixture.publish()
+
     def test_publish_refuses_the_named_pending_installer_even_without_the_pending_manifest_flag(self) -> None:
         fixture = self.fixture
         fixture.candidate = fixture.make_candidate(pending_installer=True)
@@ -503,7 +532,7 @@ class Publish(ReleaseCase):
         path = self.fixture.candidate / "variants/zstd15-64k/audit.json"
         good = json.loads(path.read_text())
         for name, change in (("an extra key", lambda r: r.update(extra=1)), ("a missing key", lambda r: r.pop("extractor")),
-                             ("another schema", lambda r: r.update(schema=2)),
+                             ("another schema", lambda r: r.update(schema=99)),
                              ("a short digest", lambda r: r["image"].update(sha256="ab")),
                              ("no binaries", lambda r: r["inventory"].update(binaries=0))):
             with self.subTest(name):
@@ -887,17 +916,30 @@ class Acceptance(ReleaseCase):
                 operation()
         self.assertFalse((self.repo / ".build/deckarium/releases").exists())
 
-    def test_a_legacy_release_installs_its_declared_files(self) -> None:
-        archive = image_release.licences.COPYRIGHTS
+    def downgrade(self, *, pending: bool) -> str:
+        licences = self.release / "inventory/licences.tsv"
+        lines = [line.split("\t") for line in licences.read_text().splitlines()]
+        if pending:
+            lines[-1][3:] = ["", ""]
+        else:
+            lines = [[name, version, terms] for name, version, _, terms, _ in lines]
+        return self.fixture.legacy_descriptor(
+            self.release, "bash\t5.2\n", "".join("\t".join(row) + "\n" for row in lines))
 
-        def legacy(manifest):
-            manifest["schema_version"] = image_release.LEGACY_SCHEMA_VERSION
-            manifest.pop("pending_licences")
-            manifest["inventory"] = [entry for entry in manifest["inventory"] if entry["path"] != archive]
+    def test_a_pending_release_cannot_be_verified_or_accepted_after_a_schema_downgrade(self) -> None:
+        text = self.downgrade(pending=True)
+        for operation in (lambda: image_release.verify_release(self.release, self.repo),
+                          lambda: self.fixture.accepter.print_acceptance(self.release, self.repo)):
+            with failure(self, "new releases require schema 4"):
+                operation()
+        fx.write(self.repo, image_release.DESCRIPTOR, text)
+        with failure(self, "legacy releases require the committed acceptance descriptor"):
+            self.fixture.install(self.release)
 
-        self.rewrite(self.release, legacy)
-        (self.release / archive).unlink()
-        self.fixture.accept(self.release)
+    def test_a_legacy_release_installs_its_declared_files_against_its_committed_descriptor(self) -> None:
+        text = self.downgrade(pending=False)
+        fx.write(self.repo, image_release.DESCRIPTOR, text)
+        fx.commit(self.repo, "accept legacy fixture")
         installed = self.fixture.install(self.release)
         self.assertEqual(image_release.load_manifest(installed)["schema_version"], image_release.LEGACY_SCHEMA_VERSION)
 

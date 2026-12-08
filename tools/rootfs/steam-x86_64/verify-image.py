@@ -205,12 +205,20 @@ def check_contract(root: Path) -> None:
     """What the image's init, session and shutdown rely on is there."""
     check_overlay(root)
     repository = HERE.parents[2]
-    for relative, source, label in ((licences.RELAY_NOTICE, "LICENSES/Apache-2.0.txt", "controller relay's Apache-2.0"),
-                                    (licences.IMAGE_NOTICE, "LICENSE", "producer's GPL")):
+    for relative, label in ((licences.RELAY_NOTICE, "controller relay's Apache-2.0"),
+                            (licences.IMAGE_NOTICE, "producer's GPL")):
         notice = root / relative
+        source = licences.LOCAL_NOTICE_SOURCES[relative]
         if notice.is_symlink() or not notice.is_file() or notice.read_bytes() != (repository / source).read_bytes():
             raise RuntimeError(f"the image lacks the {label} notice")
     check_relay(root)
+    progress = "kernarium-steam-progress.path"
+    unit_dir = "/etc/systemd/system"
+    wants = f"{unit_dir}/paths.target.wants"
+    link = root / wants.lstrip("/") / progress
+    if (link.parent.is_symlink() or not link.is_symlink()
+            or os.readlink(link) not in (f"{unit_dir}/{progress}", f"../{progress}")):
+        raise RuntimeError(f"the image must enable {progress} through paths.target with its tracked unit")
     for line in (HERE / "enabled-units.txt").read_text().splitlines():
         if line.strip() and not line.startswith("#"):
             if not list((root / "etc/systemd/system").glob(f"*.wants/{line.strip()}")):
@@ -434,7 +442,8 @@ def inventory(root: Path, lock: dict) -> list[tuple[str, str, str]]:
     return sorted(entries)
 
 
-def write_receipt(path: Path, image: Path, expected_sha256: str, output: Path, binaries: int, extractor: str) -> None:
+def write_receipt(path: Path, image: Path, expected_sha256: str, output: Path, binaries: int, extractor: str,
+                  components: dict[str, dict[str, str]]) -> None:
     """Record that the audit read the tree extracted from exactly these image bytes.
 
     `expected_sha256` is the image's digest from before it was extracted; the image
@@ -444,11 +453,12 @@ def write_receipt(path: Path, image: Path, expected_sha256: str, output: Path, b
     if digest != expected_sha256:
         raise RuntimeError("the sealed image changed while it was audited")
     receipt = {
-        "schema": 1,
+        "schema": 2,
         "image": {"sha256": digest, "size": image.stat().st_size},
         "audit": {"script_sha256": lockfile.sha256_file(Path(__file__).resolve()),
                   "lock_sha256": lockfile.sha256_file(lockfile.LOCK)},
         "inventory": {"sha256": lockfile.sha256_file(output), "binaries": binaries},
+        "direct_licences": components,
         "extractor": extractor,
     }
     path.write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
@@ -468,11 +478,12 @@ def main() -> None:
     receipt_options = (args.sealed_image, args.sealed_image_sha256, args.extractor, args.receipt)
     if any(receipt_options) and not all(receipt_options):
         parser.error("--sealed-image, --sealed-image-sha256, --extractor and --receipt go together")
-    entries = inventory(args.root.resolve(strict=True), lockfile.read_lock())
+    root = args.root.resolve(strict=True)
+    entries = inventory(root, lockfile.read_lock())
     args.output.write_text("path\tformat\tarchitecture\n" + "".join("\t".join(row) + "\n" for row in entries))
     if args.receipt:
         write_receipt(args.receipt, args.sealed_image, args.sealed_image_sha256, args.output, len(entries),
-                      args.extractor)
+                      args.extractor, licences.direct_records(licences.direct_rows(root)))
     print(f"Verified {len(entries)} Steam x86-64 binaries")
 
 

@@ -28,6 +28,7 @@ GRAPHICS = (
 RUNTIME = "usr/share/uml-vulkan/guest-runtime.json"
 IMAGE_NOTICE = "usr/share/doc/deckarium-image/copyright"
 RELAY_NOTICE = "usr/share/doc/kernarium-gamepad/copyright"
+LOCAL_NOTICE_SOURCES = {IMAGE_NOTICE: "LICENSE", RELAY_NOTICE: "LICENSES/Apache-2.0.txt"}
 # Program outputs also use this list in the image audit.
 LOCAL_COMPONENTS = {
     "deckarium-image-files": (None, IMAGE_NOTICE, "GPL-2.0-or-later"),
@@ -35,6 +36,7 @@ LOCAL_COMPONENTS = {
     "uml-va-v4l2": ("usr/lib/x86_64-linux-gnu/dri/uml_drv_video.so", IMAGE_NOTICE, "GPL-2.0-or-later"),
     "kernarium-gamepad": ("usr/local/libexec/kernarium-gamepad", RELAY_NOTICE, "Apache-2.0"),
 }
+DIRECT_COMPONENTS = {*LOCAL_COMPONENTS, *(name for _, _, name, *_ in GRAPHICS)}
 PACKAGE_HEADER = "package\tversion\tarchitecture"
 LICENCE_HEADER = PACKAGE_HEADER + "\tlicences\tnotice_sha256"
 COPYRIGHTS = "inventory/copyrights.tar.gz"
@@ -92,9 +94,10 @@ def graphics_rows(runtime: dict, pins: dict | None = None) -> list[tuple[str, st
     for key, pin, name, _, _, identifier in GRAPHICS:
         component = runtime.get(key, {})
         version = pins[pin]["release_ref"]
-        record = component.get("licence")
-        if component.get("release_ref") != version or component.get("release") != version:
+        if (not isinstance(component, dict) or component.get("release_ref") != version
+                or component.get("release") != version):
             raise ValueError(f"{name}: version differs from the pinned release")
+        record = component.get("licence")
         if not isinstance(record, dict) or not isinstance(record.get("text"), str):
             raise ValueError(f"{name}: missing or invalid licence record")
         data = record["text"].encode("utf-8")
@@ -163,18 +166,17 @@ def canonical_expression(value: str) -> str:
 
 
 def licence_names(data: bytes) -> str:
-    """Use canonical names only when the copyright file explicitly declares them."""
+    """Read canonical short names from machine-readable Debian copyright fields."""
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
         return ""
     paragraphs = re.split(r"\n[ \t]*\n", text)
     format_field = re.search(r"^Format:[ \t]*(\S+)[ \t]*$", paragraphs[0], re.M)
-    if format_field and DEP5.fullmatch(format_field[1]):
-        declared = re.findall(r"^License:[ \t]*([^\n]+)$", text, re.M)
-    else:
-        declared = re.findall(r"^SPDX-License-Identifier:[ \t]*([^\n]+)$", text, re.M)
-    names = {canonical_expression(value) for value in declared if value.strip()}
+    if not format_field or not DEP5.fullmatch(format_field[1]):
+        return ""
+    declared = re.findall(r"^License:[ \t]*([^\n]*)$", text, re.M)
+    names = {canonical_expression(value) for value in declared}
     return "; ".join(sorted(names)) if "" not in names else ""
 
 
@@ -233,6 +235,25 @@ def package_notice(root: Path, package: str) -> bytes:
     return data
 
 
+def local_rows(root: Path, *, tracked: bool = False) -> list[tuple[str, str, str, str, bytes]]:
+    rows = []
+    for name, (_, relative, identifier) in LOCAL_COMPONENTS.items():
+        path = root / (LOCAL_NOTICE_SOURCES[relative] if tracked else relative)
+        if path.is_symlink() or not path.is_file() or not (data := path.read_bytes()).strip():
+            raise ValueError(f"{name}: missing notice")
+        rows.append((name, "-", "-", identifier, data))
+    return rows
+
+
+def direct_rows(root: Path) -> list[tuple[str, str, str, str, bytes]]:
+    return graphics_rows(json.loads((root / RUNTIME).read_text())) + local_rows(root)
+
+
+def direct_records(rows: list[tuple[str, str, str, str, bytes]]) -> dict[str, dict[str, str]]:
+    return {name: {"version": version, "licences": terms, "notice_sha256": digest(data)}
+            for name, version, _, terms, data in rows}
+
+
 def inventory(root: Path, packages_path: Path,
               installer_record: Path | None) -> tuple[list[tuple[str, ...]], dict[str, bytes]]:
     packages = read_tsv(packages_path, PACKAGE_HEADER, 3)
@@ -251,13 +272,8 @@ def inventory(root: Path, packages_path: Path,
             raise ValueError(f"invalid dpkg package name: {package!r}")
         data = package_notice(root, package)
         append(package, version, architecture, licence_names(data), data)
-    for row in graphics_rows(json.loads((root / RUNTIME).read_text())):
+    for row in direct_rows(root):
         append(*row)
-    for name, (_, relative, identifier) in LOCAL_COMPONENTS.items():
-        path = root / relative
-        if path.is_symlink() or not path.is_file() or not (data := path.read_bytes()).strip():
-            raise ValueError(f"{name}: missing installed notice")
-        append(name, "-", "-", identifier, data)
     lock = steam_inputs.read_lock()
     if installer_record is None:
         rows.append((INSTALLER_ROW, lock["steam_installer_manifest_version"], "-", "", ""))
@@ -277,6 +293,7 @@ def write_inventory(output: Path, archive: Path, rows: list[tuple[str, ...]], no
 
 
 def verify_inventory(packages: Path, licences: Path, archive: Path, installer_version: str,
+                     components: dict[str, dict[str, str]],
                      *, allow_pending: bool = False) -> list[str]:
     expected = read_tsv(packages, PACKAGE_HEADER, 3)
     rows = read_tsv(licences, LICENCE_HEADER, 5)
@@ -284,7 +301,7 @@ def verify_inventory(packages: Path, licences: Path, archive: Path, installer_ve
     if expected != installed or len(set(expected)) != len(expected):
         raise ValueError("licence rows differ from the package inventory")
     direct = {name for name, _, arch, _, _ in rows if arch == "-"}
-    expected_direct = {*LOCAL_COMPONENTS, *(name for _, _, name, *_ in GRAPHICS), INSTALLER_ROW}
+    expected_direct = {*components, INSTALLER_ROW}
     if direct != expected_direct or len(rows) != len(installed) + len(direct):
         raise ValueError("licence inventory has missing or duplicate directly installed components")
     needed = {}
@@ -300,6 +317,9 @@ def verify_inventory(packages: Path, licences: Path, archive: Path, installer_ve
                 continue
             if not LICENCE_REF.fullmatch(terms) and not canonical_expression(terms):
                 raise ValueError("Steam installer distribution notice needs a reviewed licence identifier")
+        elif arch == "-" and components[name] != {
+                "version": version, "licences": terms, "notice_sha256": checksum}:
+            raise ValueError(f"{name}: licence version, identifier or notice differs from the component record")
         if not re.fullmatch(r"[0-9a-f]{64}", checksum):
             raise ValueError(f"{name}: invalid notice digest")
         if arch != "-":
@@ -354,13 +374,16 @@ def main() -> None:
             write_inventory(options.output, options.copyrights, rows, notices)
             pending = verify_inventory(options.packages, options.output, options.copyrights,
                                        steam_inputs.read_lock()["steam_installer_manifest_version"],
+                                       direct_records(direct_rows(options.root)),
                                        allow_pending=options.pending_installer_notice)
             options.candidate_manifest.write_text(json.dumps({"pending_licences": pending}, indent=2) + "\n",
                                                   encoding="utf-8")
             if pending:
                 print(f"Test candidate has pending licences: {', '.join(pending)}")
             package_rows = [row for row in rows if row[2] != "-"]
-            print(f"Package licence names: {sum(bool(row[3]) for row in package_rows)}/{len(package_rows)}")
+            review = sum(not row[3] for row in package_rows)
+            print(f"Package licence names: {len(package_rows) - review}/{len(package_rows)} "
+                  f"({review} for catalogue review)")
             print(f"Copyright archive: {options.copyrights.stat().st_size} bytes ({len(notices)} notices)")
     except (OSError, ValueError, KeyError, subprocess.SubprocessError, tarfile.TarError) as error:
         parser.exit(1, f"licences.py: {error}\n")
