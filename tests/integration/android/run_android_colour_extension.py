@@ -52,8 +52,9 @@ frame it held is one the other held, in the same order, and boots that held the
 same number of frames held the same frames. The screen after boot is the most
 common frame of a thirty-second window that starts ten seconds after
 sys.boot_completed (the setup wizard of a fresh data disk, whose logo animation
-rests on one frame). It must be at least half of the window's non-black frames
-and the same in every boot. A boot with no held frame, or whose frames differ
+rests on one frame). It must be at least twice as common as any other frame of
+the window (the logo's frames in motion differ from sample to sample) and the
+same in every boot. A boot with no held frame, or whose frames differ
 from the reference's, fails and is run again alone.
 
 Every participating boot's whole launcher log, including the one after the K7
@@ -126,6 +127,9 @@ MIN_HELD_FRAMES = 1
 # The animation's fade to the setup wizard starts about two and a half seconds after boot_completed is read, with
 # frames that depend on the timing: the held frames end before it.
 HELD_MARGIN_SECONDS = 2
+TOP_FRAMES = 6
+# The resting frame is this many times as common as the next: the logo's frames in motion differ from sample to sample.
+REST_FACTOR = 2
 GRAB_SECONDS = 20
 # A guest that answers "Suspend failed: -16" has a wake source of its own due: the suspend is asked again.
 SUSPEND_BUSY = "Suspend failed: -16"
@@ -206,6 +210,7 @@ class Frames:
     screen_count: int = 0
     sampled: int = 0  # Samples the held frames were read from.
     window: int = 0  # Non-black samples of the window the screen frame was read from.
+    top: tuple[tuple[str, int], ...] = ()  # The window's most common frames and their counts.
 
 
 @dataclasses.dataclass
@@ -356,14 +361,9 @@ def visible_frame(frame: bytes) -> tuple[str, bool]:
     return digest.hexdigest()[:16], not any(any(channel) for channel in channels)
 
 
-def most_common(samples: list[tuple[float, str, bool]], start: float, end: float) -> tuple[str | None, int, int]:
-    """The most common non-black frame digest sampled between `start` and `end`, its count and the count of all
-    the non-black samples there."""
-    counts = collections.Counter(digest for when, digest, black in samples if start <= when < end and not black)
-    if not counts:
-        return None, 0, 0
-    digest, count = counts.most_common(1)[0]
-    return digest, count, sum(counts.values())
+def window_counts(samples: list[tuple[float, str, bool]], start: float, end: float) -> collections.Counter:
+    """How often each non-black frame digest was sampled between `start` and `end`."""
+    return collections.Counter(digest for when, digest, black in samples if start <= when < end and not black)
 
 
 def held_frames(samples: list[tuple[float, str, bool]], end: float) -> tuple[str, ...]:
@@ -394,11 +394,11 @@ def held_frames(samples: list[tuple[float, str, bool]], end: float) -> tuple[str
 
 
 def frames_from(samples: list[tuple[float, str, bool]], boot_done: float) -> Frames:
-    screen, screen_count, window = most_common(
-        samples, boot_done + SETTLE_SECONDS, boot_done + SETTLE_SECONDS + WINDOW_SECONDS)
+    counts = window_counts(samples, boot_done + SETTLE_SECONDS, boot_done + SETTLE_SECONDS + WINDOW_SECONDS)
+    top = tuple(counts.most_common(TOP_FRAMES))
     end = boot_done - HELD_MARGIN_SECONDS
-    return Frames(held_frames(samples, end), screen, screen_count,
-                  sum(1 for when, _, black in samples if when < end and not black), window)
+    return Frames(held_frames(samples, end), top[0][0] if top else None, top[0][1] if top else 0,
+                  sum(1 for when, _, black in samples if when < end and not black), sum(counts.values()), top)
 
 
 # ---- The rows: each reads observations and returns what is wrong.
@@ -417,9 +417,12 @@ def common_problems(observation: Observation) -> list[str]:
         problems.append(f"the boot animation held {len(observation.frames.held)} frame(s) before the boot completed "
                         f"({observation.frames.sampled} samples), not {MIN_HELD_FRAMES} or more")
     frames = observation.frames
-    if frames.screen is None or frames.screen_count < STABLE_SAMPLES or frames.screen_count * 2 < frames.window:
+    if frames.screen is None or frames.screen_count < STABLE_SAMPLES:
         problems.append(f"no stable screen frame (the most common had {frames.screen_count} of {frames.window} "
                         "samples)")
+    elif len(frames.top) > 1 and frames.screen_count < REST_FACTOR * frames.top[1][1]:
+        problems.append(f"no resting screen frame (the most common had {frames.screen_count} samples, the next "
+                        f"{frames.top[1][1]})")
     edid = decode_edid(observation.edid)
     problems += [f"{observation.name} EDID: {problem}" for problem in edid.problems]
     return problems
@@ -776,7 +779,8 @@ def summary(observation: Observation) -> str:
         f"  {len(descriptions)} host description(s): " + "; ".join(
             f"flush {d.flush} {d.text}" for d in descriptions[:3]) + (" ..." if len(descriptions) > 3 else ""),
         f"  frames: boot animation held {list(observation.frames.held)} of {observation.frames.sampled} samples, "
-        f"screen {observation.frames.screen} x{observation.frames.screen_count} of {observation.frames.window}",
+        f"screen {observation.frames.screen} x{observation.frames.screen_count} of {observation.frames.window}; "
+        f"window top {list(observation.frames.top)}",
     ]
     if observation.screen:
         lines.append(f"  SurfaceFlinger: modes {observation.screen.modes}, wide colour {observation.screen.wide_colour}, "

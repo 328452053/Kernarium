@@ -292,6 +292,7 @@ class FramesTest(unittest.TestCase):
         frames = runner.frames_from(samples, done)
         self.assertEqual((frames.held, frames.screen, frames.screen_count, frames.sampled, frames.window),
                          (("a", "b"), "rest", 20, 25, 20))
+        self.assertEqual(frames.top, (("rest", 20),))
 
     def test_no_frame_in_a_window_is_none(self) -> None:
         frames = runner.frames_from([(1.0, "x", True)], 100.0)
@@ -363,8 +364,9 @@ class RowTest(unittest.TestCase):
         for frames, expected in ((runner.Frames((), "s", 30, 40), "held 0 frame(s) before the boot completed (40 samples)"),
                                  (runner.Frames(("a", "b"), None, 0), "no stable screen frame"),
                                  (runner.Frames(("a", "b"), "s", 2), "no stable screen frame"),
-                                 # The rest frame is under half of the window's frames: the screen was not at rest.
-                                 (runner.Frames(("a", "b"), "s", 14, 40, 30), "14 of 30 samples")):
+                                 # The screen was in motion: no frame is at rest.
+                                 (runner.Frames(("a", "b"), "s", 14, 40, 30, (("s", 14), ("t", 8))),
+                                  "no resting screen frame (the most common had 14 samples, the next 8)")):
             with self.subTest(frames):
                 bad = private()
                 bad.frames = frames
