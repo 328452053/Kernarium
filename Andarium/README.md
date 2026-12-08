@@ -20,7 +20,8 @@ logic (re-exporting `GuestHostCore`); `AndariumTests/`, `AndariumUITests/`,
 `AndariumPreviewUITests/`, `Config/`, `scripts/`, and `Andarium.xcodeproj/`
 hold tests, entitlements/manifests/xcconfigs, tooling, and the Xcode project.
 Shared hosting code (runtime loader, display/touch view, shader caches) lives
-in [`../GuestHost/Sources`](../GuestHost/README.md).
+in [`../GuestHost/Sources`](../GuestHost/README.md), and the runtime-free
+views both targets build in `../GuestHost/UI`.
 
 `Andarium.xcodeproj/project.xcproj` uses Xcode 27's JSON format; run
 `xcrun xcprojformatter --update Andarium/Andarium.xcodeproj` after any hand
@@ -40,10 +41,10 @@ ignored `Signing.local.xcconfig`
   `Config/Andarium.entitlements`).
 - `AndariumUITests`: UI tests of `Andarium`, never shipped in the app.
 - `AndariumPreview` and `AndariumPreviewUITests`: Simulator-only mock target
-  (`Shared` + `Preview`, no runtime) driven by launch arguments in
-  `Preview/AppEntry.swift` and `scripts/capture-screens.py`. A hook in `Shared`
-  that only the mock target uses sits behind `ANDARIUM_PREVIEW`, which only
-  this target defines:
+  (`Shared` + `Preview` + `GuestHost/UI`, no runtime) driven by launch
+  arguments in `Preview/AppEntry.swift` and `scripts/capture-screens.py`. A
+  hook in `Shared` that only the mock target uses sits behind
+  `ANDARIUM_PREVIEW`, which only this target defines:
 
 ```sh
 xcodebuild -project Andarium/Andarium.xcodeproj -scheme AndariumPreview \

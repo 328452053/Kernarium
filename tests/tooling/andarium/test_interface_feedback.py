@@ -23,7 +23,7 @@ import re
 import sys
 import unittest
 
-SOURCES = ("Andarium/Andarium", "GuestHost/Sources", "Kernarium")
+SOURCES = ("Andarium/Andarium", "GuestHost/Sources", "GuestHost/UI", "Kernarium")
 # The one file that calls SwiftUI's modifier.
 MODIFIER = "Andarium/Andarium/Shared/InterfaceFeedback.swift"
 # Feedback a view plays on its own, which the launch's setting must reach.
