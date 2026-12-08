@@ -160,12 +160,13 @@ if(TARGET uml_cpu_executable_memory_every_page_test)
     uml_add_tooling_test(
         NAME arm64-jit-every-page-check-fails-packaging
         COMMAND ${Python3_EXECUTABLE} -B
+            ${PROJECT_SOURCE_DIR}/tests/tooling/support/expect_refusal.py
+            --status 1 --diagnostic "JIT measurement build's JITMEAS"
+            -- ${Python3_EXECUTABLE} -B
             ${PROJECT_SOURCE_DIR}/scripts/check-no-aot-diagnostics.py
             $<TARGET_PROPERTY:uml_cpu_executable_memory_every_page_test,BINARY_DIR>/CMakeFiles/uml_cpu_executable_memory_every_page_test.dir
         LABELS audit;package
         TIMEOUT 60)
-    set_tests_properties(arm64-jit-every-page-check-fails-packaging
-        PROPERTIES PASS_REGULAR_EXPRESSION "JIT measurement build's JITMEAS")
 endif()
 
 # The SME image scan and idiom corpus classify the words SME code executes

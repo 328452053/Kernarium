@@ -600,7 +600,21 @@ INSTANCE = "ANDARIUM_GUEST_INSTANCE=debugger-test"
 
 def andarium_settings(pairs: list[str], **keywords: bool) -> dict[str, str]:
     return debugger.launch_settings(
-        andarium.BUNDLE_ID, [INSTANCE, *pairs], **keywords)
+        andarium.BUNDLE_ID, [INSTANCE, *pairs], process_name="Andarium",
+        **keywords)
+
+
+def orchid_settings(pairs: list[str], **keywords: bool) -> dict[str, str]:
+    """The settings of an application that is not Andarium."""
+    return debugger.launch_settings(
+        "com.example.Orchid", pairs, process_name="Orchid", **keywords)
+
+
+# An Andarium signed under another identifier, and where a device keeps an
+# installed application.
+RESIGNED = "com.example.ABCDE12345.andarium"
+INSTALLED_PATH = (
+    "/private/var/containers/Bundle/Application/synthetic/Andarium.app")
 
 
 class LaunchSettingsTests(unittest.TestCase):
@@ -618,7 +632,24 @@ class LaunchSettingsTests(unittest.TestCase):
             with self.subTest(pairs=pairs):
                 with self.assertRaisesRegex(
                         andarium.AndariumError, "ANDARIUM_GUEST_INSTANCE=NAME"):
-                    debugger.launch_settings(andarium.BUNDLE_ID, pairs)
+                    debugger.launch_settings(
+                        andarium.BUNDLE_ID, pairs, process_name="Andarium")
+
+    def test_andarium_is_known_by_its_identifier_or_by_its_name(self) -> None:
+        for bundle_id, process_name in (
+                (andarium.BUNDLE_ID, "Orchid"),
+                (andarium.BUNDLE_ID.upper(), "Orchid"),
+                (RESIGNED, "Andarium"),
+                (RESIGNED, "andarium")):
+            with self.subTest(bundle_id=bundle_id, process_name=process_name):
+                with self.assertRaisesRegex(
+                        andarium.AndariumError, "ANDARIUM_GUEST_INSTANCE=NAME"):
+                    debugger.launch_settings(
+                        bundle_id, [], process_name=process_name)
+        self.assertEqual(
+            debugger.launch_settings(
+                RESIGNED, [INSTANCE], process_name="Andarium"),
+            andarium_settings([]))
 
     def test_a_run_that_tests_haptics_states_no_haptics_setting(self) -> None:
         self.assertEqual(
@@ -634,7 +665,7 @@ class LaunchSettingsTests(unittest.TestCase):
                 ["ANDARIUM_JIT_DEBUGGER=0"])["ANDARIUM_JIT_DEBUGGER"], "0")
         # Another application is told nothing about Andarium's setting.
         self.assertNotIn(
-            "ANDARIUM_JIT_DEBUGGER", debugger.launch_settings("com.example.Orchid", []))
+            "ANDARIUM_JIT_DEBUGGER", orchid_settings([]))
 
     def test_an_andarium_launch_states_its_jit_policy_unless_told_otherwise(self) -> None:
         self.assertEqual(andarium_settings([])["ANDARIUM_JIT"], "1")
@@ -645,7 +676,7 @@ class LaunchSettingsTests(unittest.TestCase):
                     andarium_settings([f"ANDARIUM_JIT={value}"])["ANDARIUM_JIT"],
                     value)
         self.assertNotIn(
-            "ANDARIUM_JIT", debugger.launch_settings("com.example.Orchid", []))
+            "ANDARIUM_JIT", orchid_settings([]))
 
     def test_both_helpers_state_the_jit_policy_by_default(self) -> None:
         # The runner's settings state it for either engine, and this helper
@@ -662,10 +693,10 @@ class LaunchSettingsTests(unittest.TestCase):
 
     def test_another_application_is_launched_as_asked(self) -> None:
         self.assertEqual(
-            debugger.launch_settings("com.example.Orchid", ["A=b", "C=d=e"]),
+            orchid_settings(["A=b", "C=d=e"]),
             {"A": "b", "C": "d=e"})
         self.assertEqual(
-            debugger.launch_settings("com.example.Orchid", [], haptics=True), {})
+            orchid_settings([], haptics=True), {})
 
     def test_the_haptics_setting_is_the_option_s_and_not_an_env_pair(self) -> None:
         for haptics in (False, True):
@@ -723,11 +754,15 @@ class LaunchEnvironmentTests(unittest.TestCase):
 
     def launched_environment(
             self, *arguments: str, inherited: dict[str, str],
-            instance: tuple[str, ...] = ("--env", INSTANCE)) -> dict[str, str]:
+            instance: tuple[str, ...] = ("--env", INSTANCE),
+            target: tuple[str, str] = (andarium.BUNDLE_ID, "Andarium"),
+            ) -> dict[str, str]:
         with tempfile.TemporaryDirectory() as name:
+            bundle_id, process_name = target
             command = [
-                "--device", "fake-device", "--bundle-id", andarium.BUNDLE_ID,
-                "--process-name", "Andarium", "--log", str(pathlib.Path(name) / "log"),
+                "--device", "fake-device", "--bundle-id", bundle_id,
+                "--process-name", process_name,
+                "--log", str(pathlib.Path(name) / "log"),
                 "--hold-seconds", "0", *instance, *arguments]
             with mock.patch.dict(debugger.os.environ, inherited, clear=True), \
                     mock.patch.object(debugger.ios_device_reports, "preflight"), \
@@ -767,6 +802,59 @@ class LaunchEnvironmentTests(unittest.TestCase):
         self.assertIn("ANDARIUM_GUEST_INSTANCE=NAME", stderr.getvalue())
         start.assert_not_called()
         count.assert_not_called()
+
+    def refused(self, bundle_id: str, process_name: str,
+                *arguments: str) -> str:
+        """What `main` says as it refuses a launch, having touched nothing."""
+        with mock.patch.object(debugger.ios_device.DeviceLog, "start") as start, \
+                mock.patch.object(debugger.ios_device_reports, "preflight") as count, \
+                mock.patch.object(debugger, "application_pids") as listing, \
+                contextlib.redirect_stderr(io.StringIO()) as stderr:
+            with self.assertRaises(SystemExit) as raised:
+                debugger.main([
+                    "--device", "fake-device", "--bundle-id", bundle_id,
+                    "--process-name", process_name, "--log", "unused",
+                    *arguments])
+        self.assertEqual(raised.exception.code, 2)
+        start.assert_not_called()
+        count.assert_not_called()
+        listing.assert_not_called()
+        return stderr.getvalue()
+
+    def test_a_path_in_the_identifier_s_place_is_refused(self) -> None:
+        # With a test guest named too: the identifier is what the rule reads.
+        for path in (INSTALLED_PATH, INSTALLED_PATH + "/", "Payload/Andarium.app",
+                     "file://" + INSTALLED_PATH):
+            for process_name in ("Andarium", "Orchid"):
+                with self.subTest(path=path, process_name=process_name):
+                    self.assertIn("not a path", self.refused(
+                        path, process_name, "--env", INSTANCE))
+
+    def test_an_application_s_name_that_is_no_name_is_refused(self) -> None:
+        for process_name in ("Andarium.app", "Payload/Andarium", ""):
+            with self.subTest(process_name=process_name):
+                self.assertIn("<name> of <name>.app", self.refused(
+                    RESIGNED, process_name))
+
+    def test_a_copy_under_another_identifier_needs_a_test_guest(self) -> None:
+        self.assertIn(
+            "ANDARIUM_GUEST_INSTANCE=NAME",
+            self.refused(RESIGNED, "Andarium"))
+        environment = self.launched_environment(
+            inherited={}, target=(RESIGNED, "Andarium"))
+        self.assertEqual(
+            environment["DEVICECTL_CHILD_ANDARIUM_GUEST_INSTANCE"],
+            "debugger-test")
+        self.assertEqual(environment[self.KEY], "0")
+
+    def test_kernarium_and_deckarium_need_no_test_guest(self) -> None:
+        for target in (("com.imxieyi.Kernarium", "Kernarium"),
+                       ("com.imxieyi.deckarium", "Deckarium")):
+            with self.subTest(target=target):
+                self.assertEqual(
+                    self.launched_environment(
+                        inherited={"KEPT": "x"}, target=target, instance=()),
+                    {"KEPT": "x"})
 
     def test_a_run_that_tests_haptics_does_not_forward_an_inherited_silence(self) -> None:
         environment = self.launched_environment(

@@ -21,3 +21,12 @@ uml_add_tooling_test(
         --runner ${PROJECT_SOURCE_DIR}/tests/integration/audio/run_ios_interruption.py
     LABELS device;audio
     TIMEOUT 60)
+
+# The wrapper of a packaging row that expects the checker to refuse an input,
+# which holds the exit status that a CTest output expression would ignore.
+uml_add_tooling_test(
+    NAME expect-refusal-wrapper
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/support/test_expect_refusal.py
+    LABELS audit
+    TIMEOUT 60)
