@@ -207,7 +207,7 @@ if(UML_BUILD_UNIT_TESTS)
     target_sources(uml_memory_test_component INTERFACE
         $<TARGET_OBJECTS:uml_memory_shared_backing>
         $<TARGET_OBJECTS:uml_static_mmu_test_variant>
-        $<TARGET_OBJECTS:uml_static_guest_memory>
+        $<TARGET_OBJECTS:uml_static_guest_memory_test_variant>
         $<TARGET_OBJECTS:uml_memory_vm_bridge>)
     if(TARGET uml_native_mmu_test_variant)
         target_sources(uml_memory_test_component INTERFACE

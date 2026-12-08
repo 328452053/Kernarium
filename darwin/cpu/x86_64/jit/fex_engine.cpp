@@ -449,7 +449,7 @@ struct Space final {
 	std::vector<StuckRecord> stuck;
 	/* A record could not be made: the next hand-over drops all code. */
 	bool stuck_lost{};
-	/* Registrations of a page's frame that failed or were refused since one
+	/* Code page registrations that failed or were refused since one
 	 * last succeeded. At the limit the space takes the failed-space outcome:
 	 * the kernel resolves the fetch fault each one reports whenever the page
 	 * is executable, so without a bound a refusal could repeat for good. */
@@ -557,6 +557,7 @@ struct Space final {
 	/* Registers `page` before the decoder reads it (defined after the
 	 * engine). False when no code may be compiled from it now. */
 	[[nodiscard]] bool hold_code_page(std::uint64_t page) noexcept;
+	[[nodiscard]] bool refuse_code_page() noexcept;
 
 	[[nodiscard]] bool has_stuck() const noexcept
 	{
@@ -724,7 +725,6 @@ struct Space final {
 		fp_fault_vector = 0;
 		fp_fault_error = 0;
 		fp_retrying = false;
-		join_registry();
 	}
 
 	[[nodiscard]] std::uint64_t code_changes() const noexcept
@@ -865,6 +865,23 @@ struct FexEngine::Impl final {
 
 namespace {
 
+bool Space::refuse_code_page() noexcept
+{
+	++consecutive_failures;
+	if (diagnostics != nullptr) {
+		++diagnostics->registration_failures;
+		diagnostics->consecutive_registration_failures = consecutive_failures;
+	}
+	if (consecutive_failures >= FexEngine::registration_failure_limit && !failed) {
+		failed = true;
+		if (diagnostics != nullptr)
+			++diagnostics->failed_spaces;
+		std::fputs("Darwin x86 JIT: registering the frames of an address "
+			"space failed too often in a row\n", stderr);
+	}
+	return false;
+}
+
 bool Space::hold_code_page(std::uint64_t page) noexcept
 {
 	/* A compile runs between two guest instructions, with no store translated
@@ -885,35 +902,22 @@ bool Space::hold_code_page(std::uint64_t page) noexcept
 				space.participant.engine_epoch.fetch_add(1, std::memory_order_seq_cst);
 		}
 	} reenter{*this, inside};
-	/* The frame is registered at every query, before the early returns
-	 * below: a space with no registry (its acquisition or join failed under
-	 * memory pressure) still compiles from the frame, and a store through
-	 * another mapping of it must reach this space. */
+	/* A frame holder catches stores through other mappings. A settled
+	 * registry hold is also required for a sibling's store at this VA. */
+	if (!registry)
+		return refuse_code_page();
 	auto registration = register_frame(
 		*engine->memory, engine->execution_context, &participant, page);
 	if (diagnostics != nullptr)
 		++diagnostics->frame_registrations;
 	if (registration.status == FrameRegistration::failed ||
-		registration.status == FrameRegistration::refused) {
-		++consecutive_failures;
-		if (diagnostics != nullptr) {
-			++diagnostics->registration_failures;
-			diagnostics->consecutive_registration_failures = consecutive_failures;
+		registration.status == FrameRegistration::refused)
+		return refuse_code_page();
+	if (!code_pages.contains(page)) {
+		if (!registry->add(page, &participant).settled) {
+			registry->remove(page);
+			return refuse_code_page();
 		}
-		if (consecutive_failures >= FexEngine::registration_failure_limit && !failed) {
-			failed = true;
-			if (diagnostics != nullptr)
-				++diagnostics->failed_spaces;
-			std::fputs("Darwin x86 JIT: registering the frames of an address "
-				"space failed too often in a row\n", stderr);
-		}
-		return false;
-	}
-	consecutive_failures = 0;
-	if (diagnostics != nullptr)
-		diagnostics->consecutive_registration_failures = 0;
-	CodePageRegistry::Settlement settlement;
-	if (registry && !code_pages.contains(page)) {
 		try {
 			code_pages.insert(page);
 		} catch (...) {
@@ -921,13 +925,12 @@ bool Space::hold_code_page(std::uint64_t page) noexcept
 			 * which costs publications, not correctness. */
 			code_pages_incomplete = true;
 		}
-		settlement = registry->add(page, &participant);
 	}
-	/* A participant stuck inside the engine may still land a store that
-	 * publishes nothing; the code compiled from this page is dropped at
-	 * each hand-over until it has moved. */
-	if (!settlement.settled)
-		note_stuck(page, registry, settlement);
+	consecutive_failures = 0;
+	if (diagnostics != nullptr)
+		diagnostics->consecutive_registration_failures = 0;
+	/* A frame registration can still owe an alias writer. Its pending
+	 * stores are handled by the existing hand-over invalidation. */
 	for (const auto &wait : registration.stuck)
 		note_stuck(page, wait.registry, wait.settlement);
 	if (registration.stuck_lost) {
@@ -1949,7 +1952,6 @@ Space *FexEngine::Impl::create(unsigned long generation, ExecutionMode mode, boo
 	}
 	if (space->thread == nullptr)
 		return nullptr;
-	space->join_registry();
 	auto *frame = space->thread->CurrentFrame;
 	space->thread->CallRetStackBase = space->callret.data();
 	frame->State.callret_sp = space->callret.middle();
@@ -2182,6 +2184,7 @@ void FexEngine::apply_changes(unsigned long generation, ExecutionMode mode,
 				    (range.address & guest_page_mask) == range.address &&
 				    !space->code_pages.contains(range.address))
 					continue;
+				++impl_->diagnostics.replayed_code_ranges;
 				space->invalidate_code(range.address, range.length);
 			}
 		}
@@ -2348,6 +2351,10 @@ JitRunResult FexEngine::dispatch(CpuState &cpu, GuestAddressSpace &memory, const
 	 * row: it runs no more, as for a space that could not be made. */
 	if (space->failed)
 		return run;
+	/* One attempt per dispatch. FEX can ask for the same page more than
+	 * once while decoding a fetch fault. */
+	if (!space->registry)
+		space->join_registry();
 	space->reclaim_code_pages();
 	run.stores_ordered = space->orders_stores;
 	space->last_use = ++impl_->clock;

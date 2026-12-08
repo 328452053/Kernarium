@@ -400,15 +400,18 @@ void test_mapping_publication_with_holders()
 		auto *execution = darwin_uml_static_vm_execution_context_create(parent);
 		require(execution != nullptr);
 		require(darwin_uml_static_vm_execution_context_begin(execution, base) == 0);
-		const auto before = darwin_uml_static_vm_execution_context_sequences(execution);
+		const auto interrupted = [&] {
+			return darwin_uml_static_vm_execution_context_sequences(execution)
+				.execution_interrupt != 0;
+		};
+		require(!interrupted(), "a fresh execution is already interrupted");
+		require(hold_frame(child, base).result == DARWIN_UML_STATIC_FRAME_SETTLED);
 		std::thread remap{[&] {
 			require(unmap(parent, base, 1) == 0);
 			require(map(parent, base, backing, 3, 1, rx) == 0);
 		}};
-		require(uml::testing::waitUntil([&] {
-			return state->execution_interrupts.load(std::memory_order_acquire) !=
-				before.execution_interrupt;
-		}, std::chrono::seconds{5}), "mapping writer did not close execution");
+		require(uml::testing::waitUntil(interrupted, std::chrono::seconds{5}),
+			"mapping writer did not close execution");
 		/* The writer is draining execution. An engine that obtained its
 		 * pointer before the interrupt can still register that frame. */
 		require(hold_frame(parent, base).result == DARWIN_UML_STATIC_FRAME_SETTLED);
@@ -420,28 +423,44 @@ void test_mapping_publication_with_holders()
 			"the remap missed the reader's late registration");
 		require(changes_since(child, child_initial).count == 0);
 
-		/* A new holder sees the replacement. Protect and a batched unmap
+		/* A new holder sees the replacement. Protect and a batched replacement
 		 * must each publish while that mapping still owns its holder. */
 		require(hold_frame(parent, base).result == DARWIN_UML_STATIC_FRAME_SETTLED);
-		require(protect(base, 1, ro) == 0);
+		const auto old_stamp = stamp_of(parent, base);
+		require(protect(base, 1, rw) == 0);
 		const auto protected_code = changes_since(parent, replaced.sequence);
 		require(protected_code.count == 1 && precisely(protected_code, base, page));
+		void *writable = nullptr;
+		require(darwin_uml_static_vm_translate(parent, base, DARWIN_UML_STATIC_WRITE,
+			&writable) == DARWIN_UML_STATIC_TRANSLATED);
+		*static_cast<std::byte *>(writable) = std::byte{0x35};
 		require(protect(base, 1, rx) == 0);
+		require(stamp_of(parent, base) > old_stamp);
+		void *readable = nullptr;
+		require(darwin_uml_static_vm_translate(parent, base, DARWIN_UML_STATIC_EXECUTE,
+			&readable) == DARWIN_UML_STATIC_TRANSLATED);
+		require(*static_cast<const std::byte *>(readable) == std::byte{0x35});
+		require(sequence_of(parent) == protected_code.sequence);
 		require(hold_frame(parent, base).result == DARWIN_UML_STATIC_FRAME_SETTLED);
+		backing.put_byte(2 * page, std::byte{0x42});
 		require(darwin_uml_static_vm_batch_begin(parent) == 0);
-		require(unmap(parent, base, 1) == 0);
+		require(map(parent, base, backing, 2, 1, rx) == 0);
+		require(map(parent, cold, backing, 1, 1, rx) == 0);
 		require(darwin_uml_static_vm_batch_end() == 0);
 		const auto batched = changes_since(parent, protected_code.sequence);
 		require(batched.count == 1 && precisely(batched, base, page));
+		require(darwin_uml_static_vm_translate(parent, base, DARWIN_UML_STATIC_EXECUTE,
+			&readable) == DARWIN_UML_STATIC_TRANSLATED);
+		require(*static_cast<const std::byte *>(readable) == std::byte{0x42});
 
 		/* A forked generation sharing the old frame keeps its own holder
 		 * after the parent's replacement. The parent's new frame cannot
 		 * stand in for the old one in an alias-write publication. */
-		require(hold_frame(child, base).result == DARWIN_UML_STATIC_FRAME_SETTLED);
 		const auto child_seen = sequence_of(child);
 		require(darwin_uml_static_vm_invalidate_code_frames(
 			backing.descriptor(), 0, page) == 0);
-		require(precisely(changes_since(child, child_seen), base, 1));
+		require(precisely(changes_since(child, child_seen), base, 1),
+			"the parent's remap removed the child's preexisting holder");
 		require(sequence_of(parent) == batched.sequence);
 		require(map(parent, base, backing, 3, 1, rx) == 0);
 		require(hold_frame(parent, base).result == DARWIN_UML_STATIC_FRAME_SETTLED);
@@ -1857,9 +1876,15 @@ void test_concurrent_registrations_of_one_state()
 
 } // namespace
 
-int main()
+int main(int argc, char **argv)
 {
 	uml::memory::set_domain_provider(&provide_domain);
+	if (argc > 1 && std::strcmp(argv[1], "mapping") == 0) {
+		test_mapping_publication_with_holders();
+		uml::memory::set_domain_provider(nullptr);
+		std::puts("mapping publication with holders passed");
+		return EXIT_SUCCESS;
+	}
 	const auto stripe_before =
 		uml::memory::testing::allocations_under_stripe_lock();
 	/* First: no row after it may ask for coherent kernel code writes. */

@@ -191,6 +191,8 @@ public:
 		std::uint64_t registration_failures{};
 		std::uint64_t consecutive_registration_failures{};
 		std::uint64_t failed_spaces{};
+		/* Code history ranges handed to FEXCore for invalidation. */
+		std::uint64_t replayed_code_ranges{};
 	};
 	/* Failed or refused registrations in a row after which a space gives up. */
 	static constexpr std::uint64_t registration_failure_limit = 64;

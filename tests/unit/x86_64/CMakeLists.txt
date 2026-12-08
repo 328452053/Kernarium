@@ -142,7 +142,8 @@ uml_add_unit_test(
 # registration leaves nothing runnable unregistered.
 uml_add_x86_64_test_binary(uml_x86_64_gadget_alias_tests
     x86_64_gadget_alias_tests.cpp GADGETS
-    LIBRARIES UML::MemoryTestComponent)
+    LIBRARIES UML::MemoryTestComponent
+    DEFINITIONS UML_STATIC_GUEST_MEMORY_TESTING=1)
 target_include_directories(uml_x86_64_gadget_alias_tests PRIVATE
     ${PROJECT_SOURCE_DIR}/darwin/memory
     ${PROJECT_SOURCE_DIR}/darwin/memory/mmu)
