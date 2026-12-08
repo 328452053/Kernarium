@@ -28,6 +28,11 @@
 #ifndef UML_JIT_MEMORY_REGION_ROUTE
 #define UML_JIT_MEMORY_REGION_ROUTE 0
 #endif
+/* A phone measurement build, whose preparation also runs code in every page of
+ * the region (check_every_page). */
+#ifndef UML_JIT_MEASUREMENT
+#define UML_JIT_MEASUREMENT 0
+#endif
 #ifndef UML_JIT_MEMORY_REGION_TEST
 #define UML_JIT_MEMORY_REGION_TEST 0
 #endif
@@ -703,6 +708,10 @@ public:
 		bool runnable = check(executable, writable, size);
 		if (debugger_gone && runnable)
 			runnable = wire(writable, size) && check(executable, writable, size);
+#if UML_JIT_MEASUREMENT
+		if (runnable)
+			runnable = check_every_page(executable, writable, size);
+#endif
 		if (!runnable) {
 			give_back(executable, writable, size);
 			/* Nothing can still write into a departed debugger's region. */
@@ -761,6 +770,18 @@ public:
 		os_unfair_lock_unlock(&lock_);
 		return first == Set::none ? nullptr : base_ + first * region_granule;
 	}
+
+#if UML_JIT_MEMORY_REGION_TEST
+	[[nodiscard]] std::size_t used_bytes() noexcept
+	{
+		if (!ready())
+			return 0;
+		os_unfair_lock_lock(&lock_);
+		const auto used = used_.used(granules_);
+		os_unfair_lock_unlock(&lock_);
+		return used * region_granule;
+	}
+#endif
 
 	/* Whether mapping came from the region; if so its granules return to it.
 	 * The pages stay mapped, blessed and wired for the life of the process. */
@@ -908,8 +929,20 @@ private:
 		return false;
 	}
 
-	/* Writes `mov w0, #value; ret` through the alias at the first and the last
-	 * granule and runs both through the executable mapping. */
+	/* Writes `mov w0, #value; ret` through the alias at `offset` and runs it
+	 * through the executable mapping. The caller holds a FaultGuard. */
+	[[nodiscard]] static bool stub_runs(std::byte *executable,
+		std::byte *writable, std::size_t offset,
+		std::uint32_t value) noexcept
+	{
+		auto *words = reinterpret_cast<std::uint32_t *>(writable + offset);
+		words[0] = 0x52800000U | (value << 5U);
+		words[1] = 0xd65f03c0U;
+		sys_icache_invalidate(executable + offset, 8);
+		return runs(executable + offset, value);
+	}
+
+	/* Runs a stub in the first and the last granule. */
 	[[nodiscard]] static bool check(std::byte *executable,
 		std::byte *writable, std::size_t size) noexcept
 	{
@@ -917,12 +950,7 @@ private:
 		const std::array<std::size_t, 2> offsets{0, size - region_granule};
 		std::uint32_t value = 0x5a5a;
 		for (const auto offset : offsets) {
-			auto *words = reinterpret_cast<std::uint32_t *>(
-				writable + offset);
-			words[0] = 0x52800000U | (value << 5U);
-			words[1] = 0xd65f03c0U;
-			sys_icache_invalidate(executable + offset, 8);
-			if (!runs(executable + offset, value)) {
+			if (!stub_runs(executable, writable, offset, value)) {
 				note("the prepared pages did not run code");
 				return false;
 			}
@@ -930,6 +958,31 @@ private:
 		}
 		return true;
 	}
+
+#if UML_JIT_MEASUREMENT
+	/* A stub in every granule, so a debugger's write that skipped a page
+	 * fails the preparation here and not a guest later. The lines carry the
+	 * measurement build's tag, which the packaging checks refuse in a
+	 * product (scripts/check-no-aot-diagnostics.py). */
+	[[nodiscard]] static bool check_every_page(std::byte *executable,
+		std::byte *writable, std::size_t size) noexcept
+	{
+		const FaultGuard guard;
+		const auto pages = size / region_granule;
+		for (std::size_t page = 0; page < pages; ++page) {
+			if (!stub_runs(executable, writable, page * region_granule,
+				    static_cast<std::uint32_t>(page & 0xffffU))) {
+				std::fprintf(stderr,
+					"JITMEAS region page %zu of %zu did not run code\n",
+					page, pages);
+				return false;
+			}
+		}
+		std::fprintf(stderr,
+			"JITMEAS region ran code in every one of %zu pages\n", pages);
+		return true;
+	}
+#endif
 
 	static constexpr const char *kept_note =
 		"the kernel keeps the writable mapping's page-table entries, so the "
@@ -1080,6 +1133,11 @@ void unwire_on_retirement(bool unwire) noexcept
 unsigned retirement_attempts() noexcept
 {
 	return test_retirement_attempts.load();
+}
+
+std::size_t used_region_bytes() noexcept
+{
+	return region.used_bytes();
 }
 
 int request(std::uint64_t command) noexcept

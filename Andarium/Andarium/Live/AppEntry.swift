@@ -183,6 +183,9 @@ struct AppEntry {
         let switcher = VirtualMachineSwitcher(
             store: store, choice: VirtualMachineChoice(defaults: defaults), inUse: named, forget: forget)
         switcher.storageChanged = { [weak model] in model?.host.freeStorageBytes = freeSpace() }
+        model.profiles.source = FolderProfileSnapshots { machine in
+            machine.map { store.directory(of: $0) } ?? Self.guestDirectory()
+        }
         switcher.finishPendingDeletes()
         return switcher
     }

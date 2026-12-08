@@ -119,6 +119,11 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         "stand-in with --engine gadgets shows the application letting an "
         "attached debugger go when the run keeps the gadgets",
     )
+    parser.add_argument(
+        "--jit-bless-mode", type=ios_jit_debugger.parse_bless_mode,
+        default=ios_jit_debugger.BlessMode(), metavar="MODE",
+        help="how the stand-in debugger makes each page runnable "
+        "(ios_jit_debugger.py's --bless-mode; default its own)")
     parser.add_argument("--disk-size-gib", type=int,
                         help="the guest storage capacity")
     parser.add_argument(
@@ -129,7 +134,8 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--setting", action="append", default=[], metavar="NAME=VALUE",
-        help="another KERNARIUM_* or ANDARIUM_* launch setting",
+        help="another KERNARIUM_* or ANDARIUM_* launch setting; "
+        "ANDARIUM_GUEST_INSTANCE=NAME, the run's test guest, is required",
     )
     parser.add_argument(
         "--host-port", type=int,
@@ -374,6 +380,9 @@ JIT_READY_LINE = "Andarium: JIT ready"
 JIT_FALLBACK_LINE = re.compile(r"Andarium: (Started without JIT: [^\n]*)")
 JIT_PREPARED = re.compile(
     r"prepared 0x[0-9a-f]+\+0x([0-9a-f]+): ([0-9]+) pages in ([0-9.]+) s")
+# A measurement build's line once it has run code in every page of the region.
+JIT_EVERY_PAGE = re.compile(
+    r"JITMEAS region ran code in every one of ([0-9]+) pages")
 
 
 def jit_record(transcript: str, debugger_transcript: str) -> dict:
@@ -389,7 +398,27 @@ def jit_record(transcript: str, debugger_transcript: str) -> dict:
         record["region_bytes"] = int(prepared.group(1), 16)
         record["region_pages"] = int(prepared.group(2))
         record["bless_seconds"] = float(prepared.group(3))
+    every_page = JIT_EVERY_PAGE.search(transcript)
+    if every_page is not None:
+        record["every_page_pages"] = int(every_page.group(1))
     return record
+
+
+def blessing_problem(mode: ios_jit_debugger.BlessMode,
+                     record: dict) -> str | None:
+    """Why a run with another blessing than the packet proves nothing: an
+    application build checks the first and the last page of the region, so
+    only a measurement build shows that such a write reached the others."""
+    if mode.kind == ios_jit_debugger.BLESS_PACKET:
+        return None
+    prepared = record.get("region_pages")
+    ran = record.get("every_page_pages")
+    if prepared is not None and ran == prepared:
+        return None
+    return (f"--jit-bless-mode {mode} counts only with a measurement build's "
+            "line that every page of the region ran code: the debugger "
+            f"prepared {prepared or 'no'} pages and the console reports "
+            f"{ran or 'no'} pages run")
 
 
 def last_line(transcript: str) -> str:
@@ -723,10 +752,10 @@ def wait_for_runtime_return(console: ios_device.Console, timeout: int,
         time.sleep(interval)
 
 def run_settings(options: argparse.Namespace, host_port: int) -> dict[str, str]:
-    """The application's launch settings for one run. With the stand-in
-    debugger a Debug build is told that the debugger serves the JIT's request
-    (a setting of the caller's own wins)."""
-    return andarium.settings_for(
+    """The application's launch settings for one run, which names its test
+    guest. With the stand-in debugger a Debug build is told that the debugger
+    serves the JIT's request (a setting of the caller's own wins)."""
+    settings = andarium.settings_for(
         start=options.start,
         erase=options.erase,
         cpus=options.cpus,
@@ -738,6 +767,8 @@ def run_settings(options: argparse.Namespace, host_port: int) -> dict[str, str]:
         jit_debugger=options.jit_debugger == "stand-in",
         extra=parse_settings(options.setting),
     )
+    andarium.require_test_instance(settings, "--setting")
+    return settings
 
 
 @dataclass
@@ -816,7 +847,8 @@ class Run:
                                 options.device, "Andarium", before,
                                 ios_jit_debugger.PID_TIMEOUT),
                             self.artifact / "jit-debugger.log",
-                            capture=debugger_capture)
+                            capture=debugger_capture,
+                            bless_mode=options.jit_bless_mode)
                     with Iproxy(self.iproxy_program, options.device,
                                 self.host_port,
                                 self.artifact / "iproxy.log", self.redact):
@@ -871,6 +903,10 @@ class Run:
             if self.options.engine == "jit" or self.serves_jit:
                 self.summary["jit"] = jit_record(
                     transcript, debugger_capture.transcript() if debugger_capture else "")
+            unproved = blessing_problem(
+                options.jit_bless_mode, self.summary.get("jit", {}))
+            if unproved is not None:
+                self.problems.append(unproved)
             if "boot_seconds" in self.summary and not (
                 self.summary["thermal"]["complete"]
             ):

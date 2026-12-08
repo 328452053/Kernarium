@@ -1175,6 +1175,7 @@ class ToolBoundaryTests(Scratch):
         def android(extra):
             return android_runner.main([
                 "--device", DEVICE, "--script", str(self.script),
+                "--setting", "ANDARIUM_GUEST_INSTANCE=reports-test",
                 "--artifact-root", str(self.artifacts), *extra])
 
         def run_workload(extra):

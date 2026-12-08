@@ -279,10 +279,11 @@ xcodebuild test -project Andarium/Andarium.xcodeproj -scheme Andarium \
   `HousingTableDriftTests`). Helper APKs such as `AndariumStorageTests` are
   signed with the AOSP test key, never a release key.
 - Tooling CTests (`ctest -N -L tooling`) cover privacy manifests, touch
-  feedback, acknowledgements, local xcconfig ignores, Send feedback/Bluetooth
-  settings, copy-mode document pickers, Release archive checks
-  (`andarium-release-archive`), and the iOS JIT debugger (`run_ios_device_android.py
-  --engine jit` is the device JIT lane).
+  feedback, acknowledgements, local xcconfig ignores, the shared `GuestHost/UI`
+  folder's membership in each application and preview target, Send
+  feedback/Bluetooth settings, copy-mode document pickers, Release archive
+  checks (`andarium-release-archive`), and the iOS JIT debugger
+  (`run_ios_device_android.py --engine jit` is the device JIT lane).
 
 ### UI automation on a device
 

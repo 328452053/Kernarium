@@ -200,11 +200,12 @@ extension AppModel {
         persistNow()
     }
 
-    /// The card's "Take snapshot…": the Snapshots sheet opens and raises its
-    /// own Take prompt once the listing is read and Take is allowed.
+    /// The card's "Take snapshot…": the Snapshots sheet, or the Profiles one
+    /// where there are profiles, opens and raises its own Take prompt once the
+    /// listing is read and Take is allowed.
     func takeSnapshotBeforeRootedUpdate() {
         snapshots.takeWhenReady = true
-        sheet = .snapshots
+        sheet = machines == nil ? .snapshots : .profiles
     }
 
     /// A snapshot was taken: the card that asked for one has nothing left to say.

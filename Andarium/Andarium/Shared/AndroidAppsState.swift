@@ -642,7 +642,8 @@ nonisolated final class AndroidAppsHub: @unchecked Sendable {
     enum Ownership: Equatable, Sendable {
         /// The one this process runs; the identifier of the app in its cache.
         case ours(String)
-        case another(name: String)
+        /// `id` is nil for the ordinary one.
+        case another(id: VirtualMachineID?, name: String)
         case removed
         /// No identity, or a virtual machine that cannot be looked up.
         case unknown
@@ -755,9 +756,9 @@ nonisolated final class AndroidAppsHub: @unchecked Sendable {
         if isIsolated { return .unknown }
         let mine = owner
         if identity.owner == mine { return .ours(identity.component.identifier) }
-        guard let other = identity.owner else { return .another(name: VirtualMachineWords.defaultName) }
+        guard let other = identity.owner else { return .another(id: nil, name: VirtualMachineWords.defaultName) }
         switch machineLookup(other) {
-        case let .named(name): return .another(name: name)
+        case let .named(name): return .another(id: other, name: name)
         case .gone: return .removed
         case .unknown: return .unknown
         }
