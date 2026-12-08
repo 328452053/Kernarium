@@ -2,11 +2,11 @@
 
 import Foundation
 import Testing
-@testable import AndariumCore
+@testable import GuestHostCore
 
 struct SideKeysFadeTests {
     @Test func idleKeysFadeToTheSettingAndKeysInUseStayWhole() {
-        let fade = SideKeysFade()
+        let fade = EdgeControlsFade()
         #expect(!fade.keepsKeysOpaque)
         #expect(fade.opacity(idle: true, idleOpacity: 0.3) == 0.3)
         #expect(fade.opacity(idle: false, idleOpacity: 0.3) == 1)
@@ -17,11 +17,11 @@ struct SideKeysFadeTests {
     /// on the keys hold them the same way, so that a drag that outlasts the
     /// wait never fades them under the finger.
     @Test func eachHoldAloneKeepsTheKeysOpaque() {
-        let settings: [WritableKeyPath<SideKeysFade, Bool>] = [
+        let settings: [WritableKeyPath<EdgeControlsFade, Bool>] = [
             \.voiceOver, \.switchControl, \.reduceTransparency, \.increasedContrast, \.tipShown, \.touching,
         ]
         for setting in settings {
-            var fade = SideKeysFade()
+            var fade = EdgeControlsFade()
             fade[keyPath: setting] = true
             #expect(fade.keepsKeysOpaque, "\(setting)")
             #expect(fade.opacity(idle: true, idleOpacity: 0.3) == 1, "\(setting)")
@@ -31,9 +31,9 @@ struct SideKeysFadeTests {
     }
 
     @Test func theOpacityStaysWithinWhatTheSettingAllows() {
-        let fade = SideKeysFade()
-        #expect(fade.opacity(idle: true, idleOpacity: -2) == SideKeysPreference.minimumIdleOpacity)
-        #expect(fade.opacity(idle: true, idleOpacity: 0) == SideKeysPreference.minimumIdleOpacity)
+        let fade = EdgeControlsFade()
+        #expect(fade.opacity(idle: true, idleOpacity: -2) == EdgeControlsPreference.minimumIdleOpacity)
+        #expect(fade.opacity(idle: true, idleOpacity: 0) == EdgeControlsPreference.minimumIdleOpacity)
         #expect(fade.opacity(idle: true, idleOpacity: 7) == 1)
         #expect(fade.opacity(idle: true, idleOpacity: .nan) == 1)
     }
