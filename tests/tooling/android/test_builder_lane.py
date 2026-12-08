@@ -1177,7 +1177,11 @@ SMS_APK_ENTRY = "SYSTEM_EXT/app/KernariumSms/KernariumSms.apk"
 SPEECH_APK_ENTRY = "SYSTEM_EXT/priv-app/KernariumSpeech/KernariumSpeech.apk"
 
 
-def speech_apk_fixture(binary_xml, variant: str | None) -> bytes:
+SPEECH_PAGE = "android.kernarium.speech.SpeechAboutActivity"
+
+
+def speech_apk_fixture(binary_xml, variant: str | None, *, page: bool) -> bytes:
+    """The speech engine's package; `page` is the host profile's, with the engine's description page."""
     element = binary_xml.Element
     manifest = {"package": "android.kernarium.speech"}
     if variant == "shared-user":
@@ -1194,23 +1198,58 @@ def speech_apk_fixture(binary_xml, variant: str | None) -> bytes:
         element("action", (("name", "android.intent.action.TTS_SERVICE"),)),
         element("category", (("name", "android.intent.category.DEFAULT"),)),
     ))
-    metadata = element("meta-data", (("name", "android.speech.tts"), ("resource", binary_xml.Reference(0x7F010000))))
+    # The metadata names the second xml resource of the table below (type 2, entry 1).
+    reference = 0x7F020002 if variant == "settings-other-resource" else 0x7F020001
+    metadata = element("meta-data", (("name", "android.speech.tts"), ("resource", binary_xml.Reference(reference))))
     query = "com.example.other" if variant == "wrong-query" else "com.reecedunn.espeak"
     children = [
         element("uses-sdk", (("targetSdkVersion", 37),)),
         element("queries", (), (element("package", (("name", query),)), element("intent", (), (
             element("action", (("name", "android.intent.action.TTS_SERVICE"),)),
         )))),
-        element("application", application, (element("service", service, (intent, metadata)),)),
     ]
+    activity = {"name": ".SpeechAboutActivity", "exported": True, "directBootAware": True}
+    activity.update({
+        "page-unexported": {"exported": False},
+        "page-not-direct-boot": {"directBootAware": False},
+        "page-disabled": {"enabled": False},
+        "page-renamed": {"name": ".OtherActivity"},
+        "page-permission": {"permission": "android.permission.BIND_TEXT_SERVICE"},
+        "page-process": {"process": ":page"},
+        "page-label": {"label": "Speech"},
+    }.get(variant, {}))
+    inside = {
+        "page-intent-filter": (element("intent-filter", (), (
+            element("action", (("name", "android.intent.action.VIEW"),)),)),),
+        "page-meta-data": (element("meta-data", (("name", "x"), ("value", "y"))),),
+    }.get(variant, ())
+    components = [element("service", service, (intent, metadata))]
+    if page and variant != "page-missing":
+        components.append(element("activity", tuple(activity.items()), inside))
+    if variant == "page-second":
+        components.append(element("activity", (("name", ".OtherActivity"), ("exported", False))))
+    if variant == "page-alias":
+        components.append(element("activity-alias", (("name", ".Alias"), ("targetActivity", ".SpeechAboutActivity"))))
+    children.append(element("application", application, tuple(components)))
     if variant == "permission":
         children.insert(0, element("uses-permission", (("name", "android.permission.INTERNET"),)))
     tree = element("manifest", tuple(manifest.items()), tuple(children))
     ids = dict(binary_xml.ATTRIBUTES, **ICONS_ATTRIBUTE_IDS)
-    ids.update(priority=0x0101001C, resource=0x01010025)
+    ids.update(priority=0x0101001C, resource=0x01010025, settingsActivity=0x01010225)
+    named = {"settings-unnamed": None, "settings-other": "android.kernarium.speech.OtherActivity",
+             "settings-relative": ".SpeechAboutActivity"}.get(variant, SPEECH_PAGE if page else None)
+    engine = element("tts-engine", () if named is None else (("settingsActivity", named),),
+                     (element("other"),) if variant == "settings-extra-element" else ())
     package = io.BytesIO()
     with zipfile.ZipFile(package, "w") as apk:
         apk.writestr("AndroidManifest.xml", binary_xml.encode_manifest(tree, ids))
+        if variant != "settings-no-table":
+            apk.writestr("resources.arsc", synthetic_resource_table(
+                [], files=[("decoy", "res/xml/decoy.xml"), ("tts_engine", "res/xml/engine.xml")],
+                compact=variant == "page-compact",
+                qualified=frozenset({"decoy", "tts_engine"}) if variant == "settings-qualified" else frozenset()))
+        apk.writestr("res/xml/decoy.xml", binary_xml.encode_manifest(element("tts-engine"), ids))
+        apk.writestr("res/xml/engine.xml", binary_xml.encode_manifest(engine, ids))
     return package.getvalue()
 
 
@@ -1385,11 +1424,12 @@ def synthetic_resource_table(
     arrays: list[tuple[str, list[str]]], *, utf8: bool = True,
     booleans: list[tuple[str, bool]] = (), compact: bool = False,
     integers: list[tuple[str, int]] = (), overlayable: bool = False, qualified: frozenset[str] = frozenset(),
-    strings: list[tuple[str, str | None]] = (),
+    strings: list[tuple[str, str | None]] = (), files: list[tuple[str, str]] = (),
 ) -> bytes:
     """A compiled resource table whose one package holds the given string-array resources, bool
-    resources, integer resources and plain string resources (the bools and integers as compact entries
-    when `compact` is set, as a recent aapt2 writes them), and an <overlayable> section when
+    resources, integer resources, plain string resources and xml `files` by name and package member (the
+    bools, integers and files as compact entries when `compact` is set, as a recent aapt2 writes them),
+    and an <overlayable> section when
     `overlayable` is set. A plain string whose text is None has a reference to another resource as its
     value, as `<string name=...>@string/other</string>` compiles. The resources named in `qualified`
     are defined under a resource configuration (portrait), not by default."""
@@ -1409,9 +1449,10 @@ def synthetic_resource_table(
                             0x100 if utf8 else 0, start, 0)
                 + struct.pack(f"<{len(strings)}I", *offsets) + data)
 
-    values = sorted({item for _, items in arrays for item in items} | {text for _, text in strings if text})
+    values = sorted({item for _, items in arrays for item in items} | {text for _, text in strings if text}
+                    | {member for _, member in files})
     names = ([name for name, _ in arrays] + [name for name, _ in booleans] + [name for name, _ in integers]
-             + [name for name, _ in strings])
+             + [name for name, _ in strings] + [name for name, _ in files])
     configuration = struct.pack("<I", 64) + b"\x00" * 60
     portrait = struct.pack("<I", 64) + b"\x00" * 8 + b"\x01" + b"\x00" * 51  # the orientation qualifier
     type_header = 20 + len(configuration)
@@ -1453,6 +1494,13 @@ def synthetic_resource_table(
                  else struct.pack("<HBBI", 8, 0, 0x01, 0x7F0A0001))  # TYPE_STRING, or TYPE_REFERENCE
         string_entries.append(struct.pack("<HHI", 8, 0, index) + value)
 
+    file_entries = []
+    for index, (_, member) in enumerate(files, start=len(arrays) + len(booleans) + len(integers) + len(strings)):
+        if compact:
+            file_entries.append(struct.pack("<HHI", index, 0x0300 | 0x08, values.index(member)))
+        else:
+            file_entries.append(struct.pack("<HHI", 8, 0, index) + struct.pack("<HBBI", 8, 0, 0x03, values.index(member)))
+
     def configured(type_id: int, entries: list[bytes], entry_names: list[str], *, always: bool) -> bytes:
         """The type's chunk of default definitions and, when some are qualified, a chunk of those."""
         plain = [entry for entry, name in zip(entries, entry_names) if name not in qualified]
@@ -1466,7 +1514,8 @@ def synthetic_resource_table(
     type_names = ["array"]
     for type_name, typed, typed_names in (("bool", bool_entries, [name for name, _ in booleans]),
                                           ("integer", integer_entries, [name for name, _ in integers]),
-                                          ("string", string_entries, [name for name, _ in strings])):
+                                          ("string", string_entries, [name for name, _ in strings]),
+                                          ("xml", file_entries, [name for name, _ in files])):
         if typed:
             type_names.append(type_name)
             chunks += configured(len(type_names), typed, typed_names, always=False)
@@ -3269,6 +3318,16 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     for attribute in ("appdomain", "coredomain")
                     if speech_policy_variant != f"no-{attribute}"
                 )
+                base_allowed = ("activity_service", "package_service", "texttospeech_service",
+                                    "audio_service", "audioserver_service")
+                profile_rules = {
+                    **{service: f"(allow kernarium_speech {service} (service_manager (find)))\n"
+                       for service in ("activity_task_service", "uimode_service")},
+                    **{service: f"(dontaudit kernarium_speech {service} (service_manager (find)))\n"
+                       for service in ("autofill_service", "protolog_configuration_service",
+                                       "sensitive_content_protection_service", "voiceinteraction_service")},
+                    "graphics-getattr": "(dontaudit kernarium_speech graphics_device (chr_file (getattr)))\n",
+                }
                 speech_policy += {
                     "vsock-exception": "(typeattributeset unconstrained_vsock_violators (kernarium_speech))\n",
                     "mls-trusted": "(typeattributeset mlstrustedsubject (kernarium_speech))\n",
@@ -3278,16 +3337,106 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     "extra-service": "(allow kernarium_speech app_api_service (service_manager (find)))\n",
                     "optional-service-allowed": "(typeattributeset speech_pair (kernarium_speech platform_app))\n"
                                                 "(allow speech_pair gpu_service (service_manager (find)))\n",
+                    "optional-service-versioned":
+                        "(typeattributeset speech_pair_202604 (kernarium_speech platform_app))\n"
+                        "(allow speech_pair_202604 gpu_service_202604 (service_manager (find)))\n",
                     "extra-dontaudit": "(dontaudit kernarium_speech app_api_service (service_manager (find)))\n",
+                    "graphics-allow": "(allow kernarium_speech graphics_device (chr_file (getattr)))\n",
+                    "graphics-class": "(dontaudit kernarium_speech graphics_device (blk_file (getattr)))\n",
+                    "extra-file-allow": "(allow kernarium_speech app_data_file (file (read)))\n",
+                    "extra-file-dontaudit": "(dontaudit kernarium_speech proc (file (read)))\n",
+                    "extra-auditallow": "(auditallow kernarium_speech graphics_device (chr_file (getattr)))\n",
+                    "extra-allowx": "(allowx kernarium_speech graphics_device (ioctl chr_file (0x5401)))\n",
+                    # A source that is not the domain's name: an attribute of its own, the set a
+                    # compiler generates for a rule with several sources, and a negated set.
+                    "own-attribute": "(typeattributeset speech_only (kernarium_speech))\n"
+                                     "(allow speech_only app_data_file (file (read)))\n",
+                    "own-attribute-indented": "  (typeattributeset speech_only\n    (kernarium_speech))\n"
+                                              "(allow speech_only app_data_file (file (read)))\n",
+                    "own-attribute-dontaudit": "(typeattributeset speech_only (kernarium_speech))\n"
+                                               "(dontaudit speech_only radio_service (service_manager (find)))\n",
+                    "generated-set": "(typeattributeset base_typeattr_901 (kernarium_speech platform_app))\n"
+                                     "(allow base_typeattr_901 radio_service (service_manager (find)))\n",
+                    "negated-set": "(typeattributeset base_typeattr_902 (and (appdomain) (not (isolated_app))))\n"
+                                   "(allow base_typeattr_902 system_data_file (file (read)))\n",
+                    # Membership as it takes effect: a versioned set is not its current name where a
+                    # statement defines it, in a difference or as a rule's source.
+                    "versioned-difference":
+                        "(typeattribute appdomain_202604)\n"
+                        "(typeattributeset appdomain_202604 (platform_app isolated_app))\n"
+                        "(typeattributeset base_typeattr_904 (and (appdomain) (not (appdomain_202604))))\n"
+                        "(allow base_typeattr_904 gpu_service (service_manager (find)))\n",
+                    "versioned-shared-name": "(typeattribute appdomain_202604)\n"
+                                             "(typeattributeset appdomain_202604 (kernarium_speech))\n"
+                                             "(allow appdomain_202604 role_service (service_manager (find)))\n",
+                    # One that no statement defines stands for its current name.
+                    "versioned-domain": "(allow kernarium_speech_202604 app_data_file (file (read)))\n",
+                    # Fills the platform's sets of "platform-narrowed" below: the speech domain joins
+                    # one and the platform's only other member leaves with the excluded.
+                    "platform-narrowed": "(typeattributeset speech_peers (kernarium_speech))\n"
+                                         "(typeattributeset speech_excluded (platform_app))\n",
+                    # Layout does not hide a rule or a statement.
+                    "indented-rule": "  (allow  kernarium_speech\n      app_data_file (file (read)))\n",
+                    "indented-permissive": "  (typepermissive  kernarium_speech)\n",
+                    "alias": "(typealias speech_alias)\n(typealiasactual speech_alias kernarium_speech)\n",
+                    "transition": "(typetransition kernarium_speech system_data_file file app_data_file)\n",
+                    "typechange": "(typechange kernarium_speech system_data_file file app_data_file)\n",
+                    # Rules a build that does not carry the profile must not hold.
+                    **{f"also-{name}": rule for name, rule in profile_rules.items()},
                 }.get(speech_policy_variant, "")
-                for service in ("activity_service", "accessibility_service", "package_service", "texttospeech_service",
-                                "audio_service", "audioserver_service"):
-                    if speech_policy_variant != f"no-{service}" and (speech_profile or service != "accessibility_service"):
-                        speech_policy += f"(allow kernarium_speech {service} (service_manager (find)))\n"
-                for service in ("gpu_service", "netstats_service", "content_capture_service",
-                                "mediametrics_service", "app_function_service"):
+                # The app_domain macro's own grants and labels, as the builder emits them.
+                memfd = "appdomain_202604" if speech_policy_variant == "memfd-versioned" else "appdomain"
+                if speech_policy_variant == "memfd-versioned":
+                    speech_policy += "(typeattributeset appdomain_202604 (platform_app))\n"
+                speech_policy += (
+                    "(allow kernarium_speech kernarium_speech_userfaultfd (anon_inode (ioctl read create)))\n"
+                    "(allow kernarium_speech appdomain_tmpfs (file (read write getattr map execute)))\n"
+                    f"(allow kernarium_speech {memfd} (memfd_file (read write getattr map execute)))\n"
+                    "(typetransition kernarium_speech tmpfs file appdomain_tmpfs)\n"
+                    + "".join(f'(typetransition kernarium_speech kernarium_speech anon_inode "[{name}]" '
+                              f"kernarium_speech_{label})\n"
+                              for name, label in (("wrapfd", "wrapfd"), ("io_uring", "block_io_uring"),
+                                                  ("userfaultfd", "userfaultfd")))
+                )
+                for service in ("activity_service", "package_service", "texttospeech_service",
+                                "audio_service", "audioserver_service", "gpu_service", "netstats_service",
+                                "content_capture_service", "mediametrics_service", "app_function_service"):
+                    kind = "allow" if service in base_allowed else "dontaudit"
                     if speech_policy_variant != f"no-{service}":
-                        speech_policy += f"(dontaudit kernarium_speech {service} (service_manager (find)))\n"
+                        speech_policy += f"({kind} kernarium_speech {service} (service_manager (find)))\n"
+                if speech_profile and speech_policy_variant != "no-accessibility_service":
+                    speech_policy += "(allow kernarium_speech accessibility_service (service_manager (find)))\n"
+                for name, rule in profile_rules.items() if speech_profile else ():
+                    if speech_policy_variant == f"no-{name}":
+                        continue
+                    if speech_policy_variant == f"widen-{name}":
+                        rule = rule.replace("(find)", "(find list)").replace("(getattr)", "(getattr open)")
+                    if speech_policy_variant == f"conditional-{name}":
+                        rule = f"(booleanif speech_debug (true {rule.strip()}))\n"
+                    speech_policy += rule
+                # The platform's own rules: those the domain inherits with the other applications,
+                # and ones that name it or a set the platform does not give it.
+                speech_plat = {
+                    "inherited": "(typeattributeset base_typeattr_903 (and (appdomain) (not (isolated_app))))\n"
+                                 "(allow base_typeattr_903 system_data_file (file (read)))\n"
+                                 "(allowx base_typeattr_903 system_data_file (ioctl file (0x5401)))\n",
+                    "platform-silence": "(dontaudit kernarium_speech app_api_service (service_manager (find)))\n",
+                    "platform-allow": "(allow kernarium_speech app_data_file (file (read)))\n",
+                    "platform-narrowed":
+                        "(typeattribute speech_peers)\n(typeattributeset speech_peers (platform_app))\n"
+                        "(typeattribute speech_excluded)\n(typeattributeset speech_excluded (isolated_app))\n"
+                        "(typeattributeset base_typeattr_905 (and (speech_peers) (not (speech_excluded))))\n"
+                        "(allow base_typeattr_905 radio_service (service_manager (find)))\n",
+                    # An attribute that nothing fills is no member of a set.
+                    "platform-empty-peer":
+                        "(typeattribute speech_nobody)\n"
+                        "(typeattributeset base_typeattr_906 (kernarium_speech speech_nobody))\n"
+                        "(allow base_typeattr_906 radio_service (service_manager (find)))\n",
+                }.get(speech_policy_variant, "")
+                if speech_policy_variant == "inherited":
+                    speech_policy += ("(allow appdomain app_data_file (file (read)))\n"
+                                      "(dontaudit coredomain proc (file (read)))\n"
+                                      "(dontaudit domain proc (file (getattr)))\n")
                 # Platform, vendor and system_ext policy as the builder emits them: the
                 # platform's core domains, a vendor-owned property that only
                 # vendor_init sets, and the system-owned property adbd reports its host in.
@@ -3341,6 +3490,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     + ("(typepermissive su)\n"
                        if build_variant != "user" or user_permissive_su else "")
                     + sms_policy["plat"]
+                    + speech_plat
                     + "; padding to the size of a real platform policy\n" * (
                         (17 << 20 if oversize_platform_policy else 3_441_569) // 48
                     ),
@@ -3970,7 +4120,9 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     archive.writestr("META/apkcerts.txt", icons["apkcerts"] +
                                      f'name="KernariumSpeech.apk" certificate="{key}.x509.pem" '
                                      'partition="system_ext"\n')
-                archive.writestr(SPEECH_APK_ENTRY, speech_apk_fixture(_ORIENTATION_PROBE, speech_policy_variant))
+                archive.writestr(SPEECH_APK_ENTRY, speech_apk_fixture(
+                    _ORIENTATION_PROBE, speech_policy_variant,
+                    page=speech_profile or speech_policy_variant == "page-without-profile"))
                 # The overlay that releases the home app's pin: built for SDK 28, with the
                 # resource it sets in its table.
                 pinner_overlay = io.BytesIO()
@@ -4849,6 +5001,9 @@ def verify_target_files_fixtures(verifier: Path) -> None:
         legacy = root / "no-host-speech.zip"
         write_fixture(legacy, speech_profile=False)
         run_tool(verifier, "--target-files", legacy, *kernel_options, check=True)
+        inherited = root / "speech-inherited-rules.zip"
+        write_fixture(inherited, speech_policy_variant="inherited")
+        run_tool(verifier, "--target-files", inherited, *kernel_options, check=True)
         # The Bluetooth files the overlay really installs, with their comments and layout, are what the
         # verifier accepts: the texts above are minimal, and the cases below change them.
         overlay_root = verifier.parents[1] / "overlay"
@@ -4865,7 +5020,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
         # A recent aapt2 writes a resource that holds one value as a compact entry.
         compact_good = root / "compact-good.zip"
         write_fixture(compact_good, flip_variant="compact", camera_variant="compact",
-                      wifi_overlay_variant="compact")
+                      wifi_overlay_variant="compact", speech_policy_variant="page-compact")
         run_tool(verifier, "--target-files", compact_good, *kernel_options, check=True)
         # Signed target files are checked with --signed: the release certificate alone is trusted,
         # and only a user build is signed. The unsigned fixtures above hold the test certificate's
@@ -8313,19 +8468,108 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             *((f"speech-no-{service}", {"speech_policy_variant": f"no-{service}"},
                f"does not allow kernarium_speech {service} service_manager find")
               for service in ("activity_service", "package_service", "texttospeech_service",
-                              "audio_service", "audioserver_service")),
+                              "audio_service", "audioserver_service", "activity_task_service",
+                              "uimode_service")),
             ("speech-extra-service", {"speech_policy_variant": "extra-service"}, "unreviewed service_manager find"),
             *((f"speech-no-{service}", {"speech_policy_variant": f"no-{service}"},
                f"does not silence kernarium_speech {service} service_manager find")
               for service in ("gpu_service", "netstats_service", "content_capture_service",
-                              "mediametrics_service", "app_function_service")),
+                              "mediametrics_service", "app_function_service", "autofill_service",
+                              "protolog_configuration_service", "sensitive_content_protection_service",
+                              "voiceinteraction_service")),
+            *((f"speech-widen-{service}", {"speech_policy_variant": f"widen-{service}"},
+               rf"unreviewed allow service_manager rule for kernarium_speech on {service} "
+               rf"with permissions \['find', 'list'\]")
+              for service in ("activity_task_service", "uimode_service")),
+            *((f"speech-widen-{service}", {"speech_policy_variant": f"widen-{service}"},
+               f"unreviewed service_manager dontaudit for kernarium_speech on {service}")
+              for service in ("autofill_service", "protolog_configuration_service",
+                              "sensitive_content_protection_service", "voiceinteraction_service")),
+            ("speech-no-graphics-getattr", {"speech_policy_variant": "no-graphics-getattr"},
+             "does not silence kernarium_speech graphics_device chr_file getattr"),
+            ("speech-widen-graphics-getattr", {"speech_policy_variant": "widen-graphics-getattr"},
+             r"unreviewed dontaudit chr_file rule for kernarium_speech on graphics_device "
+             r"with permissions \['getattr', 'open'\]"),
+            ("speech-graphics-allowed", {"speech_policy_variant": "graphics-allow"},
+             "unreviewed allow chr_file rule for kernarium_speech on graphics_device"),
+            ("speech-graphics-other-class", {"speech_policy_variant": "graphics-class"},
+             "unreviewed dontaudit blk_file rule for kernarium_speech on graphics_device"),
+            ("speech-extra-file-allow", {"speech_policy_variant": "extra-file-allow"},
+             "unreviewed allow file rule for kernarium_speech on app_data_file"),
+            ("speech-extra-file-dontaudit", {"speech_policy_variant": "extra-file-dontaudit"},
+             "unreviewed dontaudit file rule for kernarium_speech on proc"),
+            ("speech-extra-auditallow", {"speech_policy_variant": "extra-auditallow"},
+             "unreviewed auditallow rule for kernarium_speech"),
+            ("speech-extra-allowx", {"speech_policy_variant": "extra-allowx"},
+             "unreviewed allowx rule for kernarium_speech"),
             ("speech-optional-service-allowed", {"speech_policy_variant": "optional-service-allowed"},
              "optional service_manager find"),
             ("speech-extra-dontaudit", {"speech_policy_variant": "extra-dontaudit"},
              "unreviewed service_manager dontaudit"),
+            ("speech-optional-service-versioned", {"speech_policy_variant": "optional-service-versioned"},
+             "optional service_manager find"),
+            ("speech-memfd-versioned", {"speech_policy_variant": "memfd-versioned"},
+             "unreviewed allow memfd_file rule for kernarium_speech on appdomain"),
+            *((f"speech-{variant}", {"speech_policy_variant": variant},
+               "unreviewed allow file rule for kernarium_speech on app_data_file")
+              for variant in ("own-attribute", "own-attribute-indented", "indented-rule", "platform-allow",
+                              "versioned-domain")),
+            ("speech-own-attribute-dontaudit", {"speech_policy_variant": "own-attribute-dontaudit"},
+             "unreviewed service_manager dontaudit for kernarium_speech on radio_service"),
+            ("speech-generated-set", {"speech_policy_variant": "generated-set"},
+             "unreviewed service_manager find on radio_service"),
+            ("speech-negated-set", {"speech_policy_variant": "negated-set"},
+             "unreviewed allow file rule for kernarium_speech on system_data_file"),
+            ("speech-versioned-difference", {"speech_policy_variant": "versioned-difference"},
+             r"optional service_manager find: \(allow base_typeattr_904 gpu_service "),
+            ("speech-versioned-shared-name", {"speech_policy_variant": "versioned-shared-name"},
+             r"unreviewed service_manager find on role_service: \(allow appdomain_202604 role_service "),
+            *((f"speech-{variant}", {"speech_policy_variant": variant},
+               rf"unreviewed service_manager find on radio_service: \(allow {source} radio_service ")
+              for variant, source in (("platform-narrowed", "base_typeattr_905"),
+                                      ("platform-empty-peer", "base_typeattr_906"))),
+            ("speech-platform-silence", {"speech_policy_variant": "platform-silence"},
+             "unreviewed service_manager dontaudit for kernarium_speech on app_api_service"),
+            ("speech-indented-permissive", {"speech_policy_variant": "indented-permissive"},
+             "typepermissive statement for kernarium_speech"),
+            ("speech-alias", {"speech_policy_variant": "alias"},
+             "typealiasactual statement for kernarium_speech"),
+            ("speech-transition", {"speech_policy_variant": "transition"},
+             "unreviewed typetransition rule for kernarium_speech"),
+            ("speech-typechange", {"speech_policy_variant": "typechange"},
+             "unreviewed typechange rule for kernarium_speech"),
+            *((f"speech-conditional-{name}", {"speech_policy_variant": f"conditional-{name}"},
+               f"conditional {kind} rule for kernarium_speech inside booleanif true")
+              for name, kind in (("uimode_service", "allow"), ("graphics-getattr", "dontaudit"))),
+            *((f"speech-no-profile-{name}", {"speech_profile": False, "speech_policy_variant": f"also-{name}"},
+               f"unreviewed service_manager find on {name}")
+              for name in ("activity_task_service", "uimode_service")),
+            *((f"speech-no-profile-{name}", {"speech_profile": False, "speech_policy_variant": f"also-{name}"},
+               f"unreviewed service_manager dontaudit for kernarium_speech on {name}")
+              for name in ("autofill_service", "protolog_configuration_service",
+                           "sensitive_content_protection_service", "voiceinteraction_service")),
+            ("speech-no-profile-graphics-getattr",
+             {"speech_profile": False, "speech_policy_variant": "also-graphics-getattr"},
+             "unreviewed dontaudit chr_file rule for kernarium_speech on graphics_device"),
             ("speech-asks-permission", {"speech_policy_variant": "permission"}, "unexpected uses-permission element"),
             ("speech-other-uid", {"speech_policy_variant": "shared-user"}, "with its own UID"),
             ("speech-wrong-priority", {"speech_policy_variant": "wrong-priority"}, "expected the speech-engine intent filter"),
+            *((f"speech-{variant}", {"speech_policy_variant": variant}, "expected one manifest/application/activity")
+              for variant in ("page-missing", "page-second")),
+            *((f"speech-{variant}", {"speech_policy_variant": variant}, "expected the exported Direct Boot page")
+              for variant in ("page-unexported", "page-not-direct-boot", "page-disabled", "page-renamed")),
+            *((f"speech-page-{key}", {"speech_policy_variant": f"page-{key}"},
+               f"unexpected {key} attribute on the engine page") for key in ("permission", "process", "label")),
+            *((f"speech-page-{element}", {"speech_policy_variant": f"page-{element}"},
+               f"unexpected {element} element in the engine page") for element in ("intent-filter", "meta-data")),
+            ("speech-page-alias", {"speech_policy_variant": "page-alias"}, "unexpected activity-alias element"),
+            ("speech-page-without-host-profile", {"speech_profile": False,
+             "speech_policy_variant": "page-without-profile"}, "unexpected activity element"),
+            *((f"speech-{variant}", {"speech_policy_variant": variant}, "as its settingsActivity")
+              for variant in ("settings-unnamed", "settings-other", "settings-relative", "settings-extra-element",
+                              "settings-other-resource", "settings-qualified")),
+            ("speech-settings-no-table", {"speech_policy_variant": "settings-no-table"},
+             "has no readable speech-engine metadata"),
             ("speech-enables-backup", {"speech_policy_variant": "allow-backup"}, "with backups disabled"),
             ("speech-unexported", {"speech_policy_variant": "unexported"}, "expected the exported Direct Boot speech service"),
             ("speech-disabled-service", {"speech_policy_variant": "disabled-service"}, "speech service to be enabled"),
@@ -10961,6 +11205,72 @@ def verify_default_wallpaper(android_root: Path) -> None:
             fail("a wallpaper that is not LineageOS's regenerates the committed copy")
 
 
+def speech_policy_source_problem(verifier, text: str) -> str | None:
+    """Why |text| is not the kernarium_speech.te the target-files verifier reviews, or None. Every
+    line is a comment, one of the domain's fixed statements or one reviewed rule, from column 0."""
+    fixed = ("type kernarium_speech, domain;", "typeattribute kernarium_speech coredomain;",
+             "app_domain(kernarium_speech)",
+             "neverallow kernarium_speech self:{ tcp_socket udp_socket vsock_socket } *;")
+    rule = re.compile(r"(allow|dontaudit) kernarium_speech (\w+):(\w+) (\w+);")
+    statements, rules = [], []
+    for line in text.splitlines():
+        if not line or line.startswith("#"):
+            continue
+        if line in fixed:
+            statements.append(line)
+        elif match := rule.fullmatch(line):
+            rules.append(match.groups())
+        else:
+            return f"has a line the check does not recognise: {line!r}"
+    if sorted(statements) != sorted(fixed):
+        return "does not have each of the domain's fixed statements once"
+    expected = [("allow", service, "service_manager", "find")
+                for service in verifier.SPEECH_ALLOWED_SERVICES | verifier.SPEECH_PROFILE_SERVICES]
+    expected += [("dontaudit", service, "service_manager", "find") for service in
+                 verifier.SPEECH_SILENCED_SERVICES | verifier.SPEECH_PROFILE_SILENCED_SERVICES]
+    expected += [(named.kind, named.target, named.object_class, " ".join(sorted(named.permissions)))
+                 for named in verifier.SPEECH_NAMED_RULES if named.presence == "profile"]
+    if sorted(rules) != sorted(expected):
+        missing = sorted(set(expected) - set(rules))
+        extra = sorted(rule for rule in rules if rules.count(rule) > expected.count(rule))
+        return f"does not have the rules the verifier reviews: missing {missing}, unreviewed {extra}"
+    return None
+
+
+def verify_speech_policy_source(android_root: Path) -> None:
+    """The speech domain's source holds what the target-files verifier reviews and nothing else."""
+    verifier = load_tool(android_root / "tools/verify-target-files.py")
+    text = (android_root / "overlay/sepolicy/system_ext/private/kernarium_speech.te").read_text()
+    if problem := speech_policy_source_problem(verifier, text):
+        fail(f"kernarium_speech.te {problem}")
+    uimode = "allow kernarium_speech uimode_service:service_manager find;\n"
+    mutants = {
+        "braced-target": text + "allow kernarium_speech { radio_service window_service }:service_manager find;\n",
+        "braced-class": text + "allow kernarium_speech app_data_file:{ file dir } read;\n",
+        "braced-permissions": text.replace(uimode, uimode.replace(" find;", " { find list };")),
+        "braced-source": text + "allow { kernarium_speech platform_app } radio_service:service_manager find;\n",
+        "complement": text + "allow kernarium_speech app_data_file:file ~write;\n",
+        "macro": text + "net_domain(kernarium_speech)\n",
+        "auditallow": text + "auditallow kernarium_speech radio_service:service_manager find;\n",
+        "allowxperm": text + "allowxperm kernarium_speech graphics_device:chr_file ioctl 0x5401;\n",
+        "typeattribute": text + "typeattribute kernarium_speech mlstrustedsubject;\n",
+        "permissive": text + "permissive kernarium_speech;\n",
+        "type-transition": text + "type_transition kernarium_speech tmpfs:file app_data_file;\n",
+        "leading-spaces": text + "  allow kernarium_speech app_data_file:file read;\n",
+        "trailing-statement": text.replace(uimode, uimode.strip() + " allow kernarium_speech proc:file read;\n"),
+        "split-lines": text + "allow kernarium_speech app_data_file:file\n    read;\n",
+        "widened": text.replace(uimode, uimode.replace(" find;", " list;")),
+        "extra-rule": text + "allow kernarium_speech radio_service:service_manager find;\n",
+        "repeated": text + uimode,
+        "dropped-rule": text.replace(uimode, ""),
+        "dropped-neverallow": re.sub(r"(?m)^neverallow .*\n", "", text),
+    }
+    for name, mutant in mutants.items():
+        if mutant == text or speech_policy_source_problem(verifier, mutant) is None:
+            fail(f"the speech policy source check accepts the {name} mutant")
+    print(f"PASS speech policy source check rejected {len(mutants)} mutants")
+
+
 def verify_overlay_sepolicy(android_root: Path) -> None:
     """The overlay checker enforces property ownership, namespaces, and init access."""
     tool = android_root / "tools/check-overlay-sepolicy.py"
@@ -13444,6 +13754,7 @@ def main() -> None:
     verify_setup_wizard_flow(android_root)
     verify_launcher_layouts(android_root)
     verify_overlay_sepolicy(android_root)
+    verify_speech_policy_source(android_root)
     verify_lmkd_gpu_reclaim(android_root)
     verify_network_stack_topic(android_root)
     verify_wifi_tracker_topic(android_root)
