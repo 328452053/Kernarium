@@ -19,11 +19,11 @@
  * Checks which EGL configs the 10-bit and half-float formats get and renders
  * into targets of them through EGL and Vulkan.
  *
- * Thirty-six rows, one line each, then a count line:
+ * Thirty-seven rows, one line each, then a count line:
  *
  *   PASS egl-rgba1010102-clear: <the chosen config or format, and the codes read>
  *   FAIL vulkan-rgba16f-draw: <why>; <what was chosen and read>
- *   PASS: 36 rows, 0 failed
+ *   PASS: 37 rows, 0 failed
  *
  * Fourteen config rows come first: config-first-{rgb888,rgb565,hwui}, alone and
  * -recordable and -target, require that an eight-bit config is the first one an
@@ -42,8 +42,9 @@
  * composed screen. The compose row itself reports that the frames were
  * presented; the caller judges the pixels.
  *
- * Six read rows come last. {egl, vulkan} x {rgba1010102, rgba16f} and
- * egl-rgba8888 put the same six patches in a window that an AImageReader owns,
+ * Seven read rows come last. {egl, vulkan} x {rgba1010102, rgba16f},
+ * egl-rgba16f-padded and egl-rgba8888 put the same six patches in a window that
+ * an AImageReader owns,
  * and read an image on the CPU through AImage_getPlaneData, which locks the
  * buffer with the fence its producer queued it with. The reader's listener
  * drains every queued frame and closes each fence once; the row reads an image
@@ -61,7 +62,10 @@
  *
  * rgba16f and rgba8888 require a plane of eight and four bytes a pixel, a row
  * stride that is the hardware buffer's stride in bytes and a length of all its
- * rows, and judge the six patches through those strides. The NDK has no plane
+ * rows, and judge the six patches through those strides. egl-rgba16f-padded
+ * does so in a window of an odd width, whose rows the allocator makes longer
+ * than their pixels: it requires that, draws the patches down to the last line,
+ * and judges that line and its last pixel too. The NDK has no plane
  * layout for rgba1010102: that row requires the refusal
  * AMEDIA_ERROR_INVALID_PARAMETER, which follows a lock that worked, and fails on
  * any other code or on a plane. Each fenced row also requires that the plane
@@ -111,6 +115,18 @@ constexpr int kReadFrames = 16;
 constexpr int kReadWidth = 720;
 constexpr int kReadHeight = 400;
 constexpr int kReadWaitMilliseconds = 5000;
+
+/*
+ * The window of a read row. A padded one has an odd width, so that the allocator makes its rows
+ * longer than their pixels, and its patches reach the last line, which the row judges too.
+ */
+struct ReadWindow {
+    int width;
+    int height;
+    bool padded;
+};
+constexpr ReadWindow kReadWindow = {kReadWidth, kReadHeight, false};
+constexpr ReadWindow kPaddedWindow = {721, 401, true};
 
 struct Format {
     const char* name;
@@ -267,6 +283,32 @@ float halfToFloat(uint16_t half) {
     return (half & 0x8000) != 0 ? -value : value;
 }
 
+/* The 8-bit colour of the pixel, and the one the patch of the index was drawn with. */
+struct PatchColour {
+    int got[3];
+    int wanted[3];
+    bool matches;
+};
+
+PatchColour readPatch(bool half, const uint8_t* pixel, int index) {
+    PatchColour colour = {{0, 0, 0}, {0, 0, 0}, true};
+    for (int channel = 0; channel < 3; ++channel) {
+        float value;
+        if (half) {
+            uint16_t bits;
+            memcpy(&bits, pixel + channel * 2, sizeof(bits));
+            value = halfToFloat(bits);
+        } else {
+            value = static_cast<float>(pixel[channel]) / 255.0f;
+        }
+        colour.got[channel] = static_cast<int>(clamp01(value) * 255.0f + 0.5f);
+        colour.wanted[channel] =
+                static_cast<int>(clamp01(kUnormCases[index][channel]) * 255.0f + 0.5f);
+        colour.matches = colour.matches && abs(colour.got[channel] - colour.wanted[channel]) <= 1;
+    }
+    return colour;
+}
+
 /*
  * Judges the image the reader window gave. The half-float values and the 8-bit control's bytes
  * are compared at each patch's centre with what the compose rows draw, clamped to 0..1, within one
@@ -276,7 +318,8 @@ float halfToFloat(uint16_t half) {
  * row stride the hardware buffer's stride in bytes and its length all of the image's rows, and
  * the patches are read through these strides.
  */
-void judgeReadBack(const Format& format, const ReaderPixels& pixels, Row* row) {
+void judgeReadBack(const Format& format, const ReaderPixels& pixels, const ReadWindow& asked,
+                   Row* row) {
     row->seen.add(", %d frames drained in %d listener calls (at most %d queued at once), %d with an "
                   "acquire fence, the one read %s, image format %d %dx%d, %d descriptors open "
                   "before the plane call and %d after",
@@ -292,10 +335,10 @@ void judgeReadBack(const Format& format, const ReaderPixels& pixels, Row* row) {
         row->fail("the reader handed back %d fence descriptors that were not open",
                   pixels.deadFences);
     }
-    if (pixels.format != static_cast<int>(format.hal) || pixels.width != kReadWidth ||
-        pixels.height != kReadHeight) {
+    if (pixels.format != static_cast<int>(format.hal) || pixels.width != asked.width ||
+        pixels.height != asked.height) {
         row->fail("the image is format %d %dx%d, not format %u %dx%d", pixels.format, pixels.width,
-                  pixels.height, format.hal, kReadWidth, kReadHeight);
+                  pixels.height, format.hal, asked.width, asked.height);
     }
     if (!pixels.described) {
         row->fail("the image has no hardware buffer to describe");
@@ -303,12 +346,20 @@ void judgeReadBack(const Format& format, const ReaderPixels& pixels, Row* row) {
     }
     row->seen.add(", hardware buffer format %u %ux%u stride %u pixels", pixels.bufferFormat,
                   pixels.bufferWidth, pixels.bufferHeight, pixels.bufferStride);
-    if (pixels.bufferFormat != format.hal || pixels.bufferWidth != kReadWidth ||
-        pixels.bufferHeight != kReadHeight || pixels.bufferStride < pixels.bufferWidth) {
+    if (pixels.bufferFormat != format.hal ||
+        pixels.bufferWidth != static_cast<uint32_t>(asked.width) ||
+        pixels.bufferHeight != static_cast<uint32_t>(asked.height) ||
+        pixels.bufferStride < pixels.bufferWidth) {
         row->fail("the hardware buffer is format %u %ux%u stride %u, not format %u %dx%d with a "
                   "stride of at least its width",
                   pixels.bufferFormat, pixels.bufferWidth, pixels.bufferHeight,
-                  pixels.bufferStride, format.hal, kReadWidth, kReadHeight);
+                  pixels.bufferStride, format.hal, asked.width, asked.height);
+        return;
+    }
+    if (asked.padded && pixels.bufferStride == pixels.bufferWidth) {
+        row->fail("the allocator did not pad the rows of a buffer %u pixels wide, so this row "
+                  "proves nothing",
+                  pixels.bufferWidth);
         return;
     }
     if (pixels.descriptorsAfter != pixels.descriptorsBefore) {
@@ -370,33 +421,40 @@ void judgeReadBack(const Format& format, const ReaderPixels& pixels, Row* row) {
     const uint8_t* line = pixels.data + static_cast<long>(sampleRow) * pixels.rowStride;
     for (int i = 0; i < kPatches; ++i) {
         const int x = i * width / kPatches + width / (2 * kPatches);
-        int got[3];
-        int wanted[3];
-        bool matches = true;
-        const uint8_t* pixel = line + static_cast<long>(x) * pixels.pixelStride;
-        for (int channel = 0; channel < 3; ++channel) {
-            float value;
-            if (half) {
-                uint16_t bits;
-                memcpy(&bits, pixel + channel * 2, sizeof(bits));
-                value = halfToFloat(bits);
-            } else {
-                value = static_cast<float>(pixel[channel]) / 255.0f;
-            }
-            got[channel] = static_cast<int>(clamp01(value) * 255.0f + 0.5f);
-            wanted[channel] = static_cast<int>(clamp01(kUnormCases[i][channel]) * 255.0f + 0.5f);
-            matches = matches && abs(got[channel] - wanted[channel]) <= 1;
+        const PatchColour colour =
+                readPatch(half, line + static_cast<long>(x) * pixels.pixelStride, i);
+        row->seen.add(" (%d,%d,%d)", colour.got[0], colour.got[1], colour.got[2]);
+        if (!colour.matches) {
+            row->fail("patch %d is (%d,%d,%d), not (%d,%d,%d)", i, colour.got[0], colour.got[1],
+                      colour.got[2], colour.wanted[0], colour.wanted[1], colour.wanted[2]);
         }
-        row->seen.add(" (%d,%d,%d)", got[0], got[1], got[2]);
-        if (!matches) {
-            row->fail("patch %d is (%d,%d,%d), not (%d,%d,%d)", i, got[0], got[1], got[2],
-                      wanted[0], wanted[1], wanted[2]);
+    }
+    if (!asked.padded) {
+        return;
+    }
+    /* A padded window's patches reach its last line, whose last pixel is the last patch's. */
+    const uint8_t* last = pixels.data + static_cast<long>(height - 1) * pixels.rowStride;
+    for (int i = 0; i < kPatches; ++i) {
+        const int x = i * width / kPatches + width / (2 * kPatches);
+        const PatchColour colour =
+                readPatch(half, last + static_cast<long>(x) * pixels.pixelStride, i);
+        if (!colour.matches) {
+            row->fail("patch %d of the last line is (%d,%d,%d), not (%d,%d,%d)", i, colour.got[0],
+                      colour.got[1], colour.got[2], colour.wanted[0], colour.wanted[1],
+                      colour.wanted[2]);
         }
+    }
+    const PatchColour corner = readPatch(
+            half, last + static_cast<long>(width - 1) * pixels.pixelStride, kPatches - 1);
+    row->seen.add(", last pixel (%d,%d,%d)", corner.got[0], corner.got[1], corner.got[2]);
+    if (!corner.matches) {
+        row->fail("the last pixel is (%d,%d,%d), not (%d,%d,%d)", corner.got[0], corner.got[1],
+                  corner.got[2], corner.wanted[0], corner.wanted[1], corner.wanted[2]);
     }
 }
 
 /* The marker comes first: the lock can end the process, and the runner names the row it was in. */
-void readBackRow(const Format& format, const char* name, Row* row) {
+void readBackRow(const Format& format, const char* name, const ReadWindow& asked, Row* row) {
     printf("READING %s\n", name);
     fflush(stdout);
     ReaderPixels pixels;
@@ -405,7 +463,7 @@ void readBackRow(const Format& format, const char* name, Row* row) {
         row->fail("%s", problem);
         return;
     }
-    judgeReadBack(format, pixels, row);
+    judgeReadBack(format, pixels, asked, row);
 }
 
 /* The YUV control: three planes whose samples are the ones written, at the strides they report. */
@@ -1016,14 +1074,15 @@ void checkNoFenceLeft(Row* row) {
  * reads (readBack false), or a window that an AImageReader owns, which this row reads.
  */
 void eglWindowRow(const Egl& egl, const Format& format, const char* name, int shift,
-                  int holdSeconds, bool readBack, Row* row) {
+                  int holdSeconds, bool readBack, Row* row,
+                  const ReadWindow& asked = kReadWindow) {
     EGLConfig config = nullptr;
     if (!chooseConfig(egl, format, EGL_WINDOW_BIT, &config, row)) {
         return;
     }
     TestWindow window;
     const char* problem =
-            readBack ? openReaderWindow(static_cast<int>(format.hal), kReadWidth, kReadHeight,
+            readBack ? openReaderWindow(static_cast<int>(format.hal), asked.width, asked.height,
                                         &window)
                      : showTestWindow(static_cast<int>(format.hal), &window);
     if (problem != nullptr) {
@@ -1057,11 +1116,13 @@ void eglWindowRow(const Egl& egl, const Format& format, const char* name, int sh
             glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
             glClear(GL_COLOR_BUFFER_BIT);
             glEnable(GL_SCISSOR_TEST);
+            /* The patches are a band of the window; those of a padded one fill it. */
+            const int top = asked.padded ? 0 : kPatchTop;
+            const int tall = asked.padded ? height : kPatchHeight;
             for (int i = 0; i < kPatches; ++i) {
                 const float* value = kUnormCases[(i + shift) % kPatches];
                 const int left = i * width / kPatches;
-                glScissor(left, height - kPatchTop - kPatchHeight,
-                          (i + 1) * width / kPatches - left, kPatchHeight);
+                glScissor(left, height - top - tall, (i + 1) * width / kPatches - left, tall);
                 glClearColor(value[0], value[1], value[2], 1.0f);
                 glClear(GL_COLOR_BUFFER_BIT);
             }
@@ -1074,7 +1135,7 @@ void eglWindowRow(const Egl& egl, const Format& format, const char* name, int sh
         if (!row->failed) {
             glFinish();
             if (readBack) {
-                readBackRow(format, name, row);
+                readBackRow(format, name, asked, row);
             } else {
                 announceWindow(name, window, holdSeconds);
             }
@@ -1905,7 +1966,7 @@ void vkPresentPatches(const Vulkan& vk, const Format& format, const char* name, 
     row->seen.add(", %d frames of %dx%d presented", presented, window.width, window.height);
     if (!row->failed) {
         if (readBack) {
-            readBackRow(format, name, row);
+            readBackRow(format, name, kReadWindow, row);
         } else {
             announceWindow(name, window, holdSeconds);
         }
@@ -2053,6 +2114,16 @@ int run(bool configs, const Format* formats, int formatCount, int holdSeconds) {
         report(name, row);
     }
     if (formats == kWideFormats) {
+        /* A half-float window of an odd width, whose rows are longer than their pixels. */
+        const char* paddedName = "egl-rgba16f-padded-read";
+        Row padded;
+        if (eglReady) {
+            eglWindowRow(egl, kWideFormats[1], paddedName, 0, 0, true, &padded, kPaddedWindow);
+            leaveIfStalled(paddedName, &padded);
+        } else {
+            padded.fail("EGL does not start: error 0x%x", eglGetError());
+        }
+        report(paddedName, padded);
         /* Reads that applications make today, as controls beside the wide ones. */
         const char* name = "egl-rgba8888-read";
         Row row;
