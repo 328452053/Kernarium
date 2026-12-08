@@ -704,6 +704,13 @@ PRODUCT_ARTIFACT_PATH_REQUIREMENT_ALLOWED_LIST += system/bin/kernarium_egl_confi
 PRODUCT_PACKAGES += kernarium_wide_render_targets
 PRODUCT_ARTIFACT_PATH_REQUIREMENT_ALLOWED_LIST += system/bin/kernarium_wide_render_targets
 
+# A check of CPU reads through ImageReader and Image.getPlanes(): it reads an
+# RGBA half-float image, and as controls 8-bit, 10-bit and YUV 4:2:0 ones,
+# through the layout each image reports, so a guest whose reader refuses or
+# misdescribes one of them fails the run. A Java tool started through
+# app_process like kernarium_oldapp (overlay/image_reader).
+PRODUCT_PACKAGES += kernarium_image_reader
+
 # Hardware video encoding and decoding. The host's VideoToolbox encoders and
 # decoders reach the guest as V4L2 stateful devices, and external/v4l2_codec2
 # exposes them through Codec2: its service is the vendor Codec2 store beside the

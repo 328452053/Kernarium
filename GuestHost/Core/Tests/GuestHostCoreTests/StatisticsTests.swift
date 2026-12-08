@@ -3,7 +3,7 @@
 import Foundation
 import Testing
 
-@testable import AndariumCore
+@testable import GuestHostCore
 
 private let second: UInt64 = 1_000_000_000
 
