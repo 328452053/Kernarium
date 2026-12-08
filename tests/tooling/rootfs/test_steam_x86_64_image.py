@@ -21,6 +21,7 @@ import io
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import signal
 import stat
@@ -982,6 +983,16 @@ class Overlay(unittest.TestCase):
     def test_the_build_gives_the_overlay_to_root_not_to_the_checkouts_owner(self) -> None:
         build = (ROOT / PRODUCER / "build.sh").read_text()
         self.assertIn('cp -a --no-preserve=ownership "$here/overlay/." "$root/"', build)
+
+    def test_a_splash_that_leaves_while_it_is_read_does_not_fail_the_hand_over(self) -> None:
+        script = str(OVERLAY / "usr/local/libexec/kernarium-stop-splash.py")
+        # Gone before its command line is opened, and gone between the open and the read.
+        for error in (FileNotFoundError(), ProcessLookupError()):
+            with self.subTest(error=type(error).__name__), mock.patch.object(Path, "touch"), \
+                    mock.patch.object(Path, "exists", return_value=True), \
+                    mock.patch.object(Path, "read_text", return_value="128"), \
+                    mock.patch.object(Path, "read_bytes", side_effect=error):
+                runpy.run_path(script)
 
     def test_the_splash_reads_the_installed_runtime_record(self) -> None:
         source = (ROOT / PRODUCER / "splash/screen.cpp").read_text()
