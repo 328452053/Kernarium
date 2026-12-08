@@ -12,16 +12,18 @@ row stride in pixels.
 
 Lock the buffer once, as the other RGBA formats are locked, and report
 one plane with a pixel stride of 8, a row stride in bytes and a length
-of the whole image. Image.getFormat() now answers RGBA_FP16 for such an
-image and no longer YUV_420_888. No other format changes.
+of the whole image. A buffer whose stride is below its width, or whose
+length does not fit an int, is refused instead of handed to the app.
+Image.getFormat() now answers RGBA_FP16 for such an image and no longer
+YUV_420_888. No other format changes.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- core/jni/android_media_Utils.cpp | 10 ++++++++++
- 1 file changed, 10 insertions(+)
+ core/jni/android_media_Utils.cpp | 19 +++++++++++++++++++
+ 1 file changed, 19 insertions(+)
 
 diff --git a/core/jni/android_media_Utils.cpp b/core/jni/android_media_Utils.cpp
-index 8f7907fbaaec08011d770bdd13843758d48739ce..eb82dc5dacfe4d12100a5efbd6f17864f2595bab 100644
+index 8f7907fbaaec08011d770bdd13843758d48739ce..898f3d88fc5644d405559ebc05510f8986e1d4ea 100644
 --- a/core/jni/android_media_Utils.cpp
 +++ b/core/jni/android_media_Utils.cpp
 @@ -99,6 +99,7 @@ bool isPossiblyYUV(PixelFormat format) {
@@ -32,19 +34,28 @@ index 8f7907fbaaec08011d770bdd13843758d48739ce..eb82dc5dacfe4d12100a5efbd6f17864
              return false;
  
          case HAL_PIXEL_FORMAT_YV12:
-@@ -525,6 +526,15 @@ status_t getLockedImageInfo(LockedImage* buffer, int idx,
+@@ -525,6 +526,24 @@ status_t getLockedImageInfo(LockedImage* buffer, int idx,
              pStride = bytesPerPixel;
              rStride = buffer->stride * 4;
              break;
-+        case HAL_PIXEL_FORMAT_RGBA_FP16:
++        case HAL_PIXEL_FORMAT_RGBA_FP16: {
 +            // Single plane, 64bpp.
 +            bytesPerPixel = 8;
 +            LOG_ALWAYS_FATAL_IF(idx != 0, "Wrong index: %d", idx);
++            // The length has to cover every row, and to fit the int it is handed on in.
++            const uint64_t length =
++                    static_cast<uint64_t>(buffer->stride) * buffer->height * bytesPerPixel;
++            if (buffer->stride < buffer->width || length > INT32_MAX) {
++                ALOGE("RGBA_FP16: no plane for %ux%u at a stride of %u", buffer->width,
++                      buffer->height, buffer->stride);
++                return BAD_VALUE;
++            }
 +            pData = buffer->data;
-+            dataSize = buffer->stride * buffer->height * bytesPerPixel;
++            dataSize = static_cast<uint32_t>(length);
 +            pStride = bytesPerPixel;
 +            rStride = buffer->stride * 8;
 +            break;
++        }
          case HAL_PIXEL_FORMAT_RGB_565:
              // Single plane, 16bpp.
              bytesPerPixel = 2;
