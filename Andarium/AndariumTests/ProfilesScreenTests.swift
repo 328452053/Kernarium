@@ -273,13 +273,18 @@ final class ProfilesScreenTests {
         #expect(await ScreenTree.eventuallyTrue { home.others.deleteCalls == 1 })
         // Neither a second delete of the row, nor another of the profile, nor the profile's own.
         #expect(!profiles.canDeleteSnapshot(of: games))
-        await profiles.delete(first)
-        await profiles.delete(second)
+        // They are tasks: a delete that was not refused would wait with the first, not fail.
+        let again = Task {
+            await profiles.delete(first)
+            await profiles.delete(second)
+        }
+        try await Task.sleep(for: .milliseconds(300))
         #expect(home.others.deleteCalls == 1)
         #expect(try profiles.actions(for: gamesTree()).delete == nil)
         #expect(try profiles.actions(for: gamesTree()).use)
 
         home.others.releaseDeletes()
+        await again.value
         await running.value
         #expect(profiles.deletingSnapshot == nil)
         #expect(home.others.removals == [FakeProfileSnapshots.Removal(snapshot: held[0].id, machine: home.id("Games"))])
