@@ -38,8 +38,10 @@ directory and Mesa bounds it. Metal's cache has a separate index limit.
 
 The core package also owns the shared Linux key codes, pointer capture and
 session gesture policy, and the gamepad relay and haptics model.
-`GuestHostCoreTestSupport` supplies JIT fakes and gamepad relay fixtures to
-package and hosted tests. Shared xcconfigs live in `Config/` (`Signing.xcconfig`, `Update.xcconfig`).
+`GuestHostCoreTestSupport` supplies JIT fakes and gamepad relay and haptics
+fixtures to package and hosted tests. In a hosted run the test-support
+framework uses the application's `GuestHostCore` framework. Shared xcconfigs
+live in `Config/` (`Signing.xcconfig`, `Update.xcconfig`).
 
 ## Session readings
 
@@ -104,15 +106,16 @@ team IDs.
   `allowsDirectInteraction` and `silentOnTouch` so gestures reach a guest
   screen reader); Kernarium passes neither.
 - **Game controllers.** `GuestGameControllers` connects iOS controllers to the
-  guest HID relay and uses Core Haptics for rumble. The application supplies
-  the run and foreground state and chooses whether to take system gestures.
+  guest HID relay. `GuestHapticsPlayer.swift` turns the core's haptic shapes
+  into Core Haptics patterns for playback. The application supplies the run
+  and foreground state and chooses whether to take system gestures.
 - **Hosting controller.** `GuestHostingController` backs the guest display in
   black and applies the application's pointer lock and edge deferral to its
   scene. The application owns orientation and when those preferences apply.
-- **Hardware input.** `GuestHardwareInputRuntime` connects the system's keyboard
-  and mouse to the runtime. Keyboard (HID Keyboard/Keypad usages) and system pointer
-  routing (`GuestHardwareInput.swift`) are active only when an application
-  supplies `hardwareInput` (Andarium); Kernarium keeps UIKit's default behavior
+- **Hardware input.** `GuestHardwareInputRuntime.swift` connects the system's
+  keyboard and mouse to the runtime. Keyboard (HID Keyboard/Keypad usages) and
+  system pointer routing (`GuestHardwareInput.swift`) are active only when an
+  application supplies `hardwareInput` (Andarium); Kernarium keeps UIKit's default behavior
   and on-screen text path. Pointer touches remain mouse or finger for their
   lifetime, the system pointer hides only over the display, and focus/scene
   loss releases all held keys and buttons.

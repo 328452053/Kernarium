@@ -4,6 +4,50 @@ import CoreHaptics
 import Foundation
 import GuestHostCore
 
+nonisolated extension HapticShape {
+    /// The Core Haptics pattern that plays the shape. It needs no engine to
+    /// build; it throws what Core Haptics throws for a value it refuses.
+    func makePattern() throws -> CHHapticPattern {
+        var events: [CHHapticEvent] = []
+        var curves: [CHHapticParameterCurve] = []
+        for piece in pieces {
+            var parameters = [
+                CHHapticEventParameter(parameterID: .hapticIntensity, value: piece.intensity),
+                CHHapticEventParameter(parameterID: .hapticSharpness, value: piece.sharpness),
+            ]
+            switch piece.kind {
+            case .transient:
+                events.append(CHHapticEvent(eventType: .hapticTransient, parameters: parameters, relativeTime: piece.start))
+            case .continuous:
+                if !piece.sustained {
+                    parameters.append(CHHapticEventParameter(parameterID: .sustained, value: 0))
+                    parameters.append(CHHapticEventParameter(parameterID: .decayTime, value: piece.decay))
+                }
+                events.append(
+                    CHHapticEvent(
+                        eventType: .hapticContinuous, parameters: parameters, relativeTime: piece.start,
+                        duration: piece.duration))
+            }
+            if !piece.intensityRamp.isEmpty {
+                curves.append(Self.curve(.hapticIntensityControl, piece.intensityRamp, start: piece.start))
+            }
+            if !piece.sharpnessRamp.isEmpty {
+                curves.append(Self.curve(.hapticSharpnessControl, piece.sharpnessRamp, start: piece.start))
+            }
+        }
+        return try CHHapticPattern(events: events, parameterCurves: curves)
+    }
+
+    private static func curve(
+        _ parameter: CHHapticDynamicParameter.ID, _ points: [Point], start: Double
+    ) -> CHHapticParameterCurve {
+        CHHapticParameterCurve(
+            parameterID: parameter,
+            controlPoints: points.map { .init(relativeTime: $0.time, value: $0.value) },
+            relativeTime: start)
+    }
+}
+
 /// Supplies the Core Haptics engine for an actuator.
 nonisolated protocol HapticEngineSource: Sendable {
     func engine(for target: HapticTarget) throws -> CHHapticEngine

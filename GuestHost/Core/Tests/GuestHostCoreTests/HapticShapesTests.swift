@@ -1,32 +1,20 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-import CoreHaptics
-import Foundation
+import GuestHostCoreTestSupport
 import Testing
 @testable import GuestHostCore
 
 /// How each element of a score feels, against the design's table, and that
-/// every shape is bounded by the duration the guest reported and builds a
-/// Core Haptics pattern (which needs no engine, so a Mac can check it).
+/// every shape is bounded by the duration the guest reported.
 struct HapticShapesTests {
-    /// The durations the guest's HAL reports, which are its timing contract
-    /// (`getPrimitiveDuration`, `perform`).
-    private static let primitiveDurations: [HapticPrimitive: UInt32] = [
-        .noop: 0, .click: 12, .thud: 60, .spin: 140, .quickRise: 120, .slowRise: 400, .quickFall: 80,
-        .lightTick: 8, .lowTick: 12,
-    ]
-    private static let effectDurations: [HapticEffect: UInt32] = [
-        .click: 12, .doubleClick: 112, .tick: 8, .thud: 60, .pop: 12, .heavyClick: 16, .textureTick: 8,
-    ]
-
     private func primitiveShape(_ primitive: HapticPrimitive, scale: Float = 1) -> HapticShape? {
         HapticShapes.shape(
-            for: .primitive(primitive, scale: scale, durationMilliseconds: Self.primitiveDurations[primitive]!))
+            for: .primitive(primitive, scale: scale, durationMilliseconds: HapticShapeSamples.primitiveDurations[primitive]!))
     }
 
     private func effectShape(_ effect: HapticEffect, _ strength: HapticStrength = .medium) -> HapticShape? {
         HapticShapes.shape(
-            for: .effect(effect, strength: strength, durationMilliseconds: Self.effectDurations[effect]!))
+            for: .effect(effect, strength: strength, durationMilliseconds: HapticShapeSamples.effectDurations[effect]!))
     }
 
     private func transient(_ shape: HapticShape?) -> HapticShape.Piece? {
@@ -156,32 +144,11 @@ struct HapticShapesTests {
         #expect(effectShape(.doubleClick)?.toneIntensity == nil)
     }
 
-    // MARK: Every shape is bounded and builds
-
-    /// Every element a HAL can ask for, at every scale and strength.
-    private func everyElement() -> [HapticEvent] {
-        var events: [HapticEvent] = []
-        for (primitive, duration) in Self.primitiveDurations {
-            for scale in [Float(0), 0.01, 0.5, 1] {
-                events.append(.primitive(primitive, scale: scale, durationMilliseconds: duration))
-            }
-        }
-        for (effect, duration) in Self.effectDurations {
-            for strength in HapticStrength.allCases { events.append(.effect(effect, strength: strength, durationMilliseconds: duration)) }
-        }
-        for duration: UInt32 in [1, 10, 500, 29_999, 30_000, 31_000, UInt32.max] {
-            for intensity in [Float(0.01), 0.5, 1] {
-                for sharpness in [Float(0), 0.5, 1] {
-                    events.append(.tone(durationMilliseconds: duration, intensity: intensity, sharpness: sharpness))
-                }
-            }
-        }
-        return events
-    }
+    // MARK: Every shape is bounded
 
     @Test func noShapePlaysPastTheDurationTheGuestReported() throws {
         var checked = 0
-        for event in everyElement() {
+        for event in HapticShapeSamples.everyElement() {
             guard let shape = HapticShapes.shape(for: event) else { continue }
             checked += 1
             let reported = Double(event.durationMilliseconds) / 1000
@@ -203,7 +170,7 @@ struct HapticShapesTests {
     }
 
     @Test func everyShapeKeepsItsValuesInCoreHapticsRanges() {
-        for event in everyElement() {
+        for event in HapticShapeSamples.everyElement() {
             guard let shape = HapticShapes.shape(for: event) else { continue }
             for piece in shape.pieces {
                 #expect((0...1).contains(piece.intensity) && (0...1).contains(piece.sharpness), "\(event)")
@@ -213,34 +180,6 @@ struct HapticShapesTests {
             }
             if let level = shape.toneIntensity { #expect((0...1).contains(level), "\(event)") }
         }
-    }
-
-    @Test func everyShapeBuildsACoreHapticsPatternWithoutAnEngine() throws {
-        var built = 0
-        for event in everyElement() {
-            guard let shape = HapticShapes.shape(for: event) else { continue }
-            let pattern = try shape.makePattern()
-            built += 1
-            #expect(pattern.duration <= shape.end + 0.05, "\(event)")
-        }
-        #expect(built > 100)
-    }
-
-    @Test func aPatternHasTheShapesEventsAndCurves() throws {
-        let spin = try #require(primitiveShape(.spin))
-        let pattern = try spin.makePattern()
-        // The same through the pattern's own dictionary form.
-        let dictionary = try pattern.exportDictionary()
-        let list = try #require(dictionary[.pattern] as? [[CHHapticPattern.Key: Any]])
-        let events = list.filter { $0[.event] != nil }
-        let curves = list.filter { $0[.parameterCurve] != nil }
-        #expect(events.count == 1)
-        #expect(curves.count == 2)
-
-        let double = try #require(effectShape(.doubleClick)).makePattern()
-        let doubleList = try #require(try double.exportDictionary()[.pattern] as? [[CHHapticPattern.Key: Any]])
-        #expect(doubleList.filter { $0[.event] != nil }.count == 2)
-        #expect(doubleList.filter { $0[.parameterCurve] != nil }.isEmpty)
     }
 }
 
