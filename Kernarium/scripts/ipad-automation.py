@@ -25,11 +25,15 @@ device: never stop a working host without someone to approve its successor.
 Run `start` only while someone can approve, because XCTest gives up 60 s after
 the runner starts and leaves the prompt on screen. The host targets
 com.imxieyi.Kernarium unless --bundle names another application, such as
-com.apple.springboard. A `launch` of Andarium (com.imxieyi.andarium) keeps the
-phone silent by stating ANDARIUM_HAPTICS=0; `launch --haptics` leaves that out
-for a run that tests haptics. `activate` of an Andarium that is not running is
-refused, since the host starts it with no environment: use `launch`
-(`activate --haptics` starts it for a run that tests haptics).
+com.apple.springboard. A `launch` of Andarium (com.imxieyi.andarium, or a copy
+signed again: an identifier with a part that reads andarium) names a test guest
+with --env ANDARIUM_GUEST_INSTANCE=NAME, or says --ordinary-vm, which starts the
+device's ordinary virtual machine and is for a round the owner asked for. It
+keeps the phone silent by stating ANDARIUM_HAPTICS=0; `launch --haptics` leaves
+that out for a run that tests haptics. `activate` of an Andarium that is not
+running is refused, since the host starts it with no environment: use `launch`
+(`activate --ordinary-vm --haptics` starts the ordinary virtual machine for a
+run that tests haptics).
 
 A coordinate tap or drag names points as offsets from the origin of that
 application's frame, which `tree` prints; springboard's frame is the whole
@@ -4670,7 +4674,7 @@ def build_command(options):
     command = {"op": op}
     if op == "launch":
         environment = dict(item.split("=", 1) for item in options.env)
-        if options.bundle == andarium.BUNDLE_ID and not options.haptics:
+        if names_andarium(options.bundle) and not options.haptics:
             # An automated launch keeps the phone silent unless it tests haptics.
             environment[andarium.HAPTICS_SETTING] = andarium.HAPTICS_OFF
         command["environment"] = environment
@@ -4702,6 +4706,15 @@ def build_command(options):
     return command
 
 
+def names_andarium(bundle):
+    """Whether a command on `bundle` acts on Andarium, by the JIT debugger's
+    rule (`andarium.launches_andarium`). The identifier is all this script has,
+    so each part of it is tried as the application's name: a copy signed again
+    keeps the name, with the signer's own part before or after it."""
+    return any(andarium.launches_andarium(bundle, part)
+               for part in bundle.split("."))
+
+
 def bundle_process(bundle):
     """The process name the reports of an application are filed under."""
     return BUNDLE_PROCESSES.get(bundle) or bundle.rsplit(".", 1)[-1]
@@ -4711,14 +4724,14 @@ def bundle_process(bundle):
 NOT_RUNNING_STATES = (0, 1)
 
 
-def activation_keeps_phone_silent(options):
+def activation_allowed(options):
     """Whether `activate` may go to the host. The host's activation starts a
-    stopped application with no launch environment, so a stopped Andarium
-    would start with its haptics on (and a host that is running is never
-    rebuilt to carry one): it is refused, and `launch` is the way to start it,
-    unless the run tests haptics. A running application is only brought to the
-    front."""
-    if options.bundle != andarium.BUNDLE_ID or options.haptics:
+    stopped application with no launch environment (and a host that is running
+    is never rebuilt to carry one), so a stopped Andarium would open the
+    device's ordinary virtual machine with its haptics on: it is refused, and
+    `launch` is the way to start it, unless the run both asks for that machine
+    and tests haptics. A running application is only brought to the front."""
+    if not names_andarium(options.bundle) or (options.ordinary_vm and options.haptics):
         return True
     reply = send(options, {"op": "state"}, options.timeout)
     if not reply.get("ok"):
@@ -4726,10 +4739,17 @@ def activation_keeps_phone_silent(options):
         return False
     state = reply.get("state")
     if state is None or state in NOT_RUNNING_STATES:
-        log(f"refusing to activate {options.bundle}: it is not running, and an "
-            f"activation starts it without {andarium.HAPTICS_SETTING}="
-            f"{andarium.HAPTICS_OFF}, so its haptics would play; use `launch`, "
-            "or `activate --haptics` for a run that tests haptics")
+        if not options.ordinary_vm:
+            log(f"refusing to activate {options.bundle}: it is not running, and an "
+                "activation starts the device's ordinary virtual machine; use "
+                f"`launch --env {andarium.INSTANCE_SETTING}=NAME` for a test guest, "
+                "or `launch --ordinary-vm` for a round the owner asked for")
+        else:
+            log(f"refusing to activate {options.bundle}: it is not running, and an "
+                f"activation starts it without {andarium.HAPTICS_SETTING}="
+                f"{andarium.HAPTICS_OFF}, so its haptics would play; use "
+                "`launch --ordinary-vm`, or add --haptics for a run that tests "
+                "haptics")
         return False
     return True
 
@@ -4748,7 +4768,7 @@ def run_op(options):
             options, [bundle_process(command.get("bundle") or options.bundle)])
         if refusal is not None:
             return refusal
-    if op == "activate" and not activation_keeps_phone_silent(options):
+    if op == "activate" and not activation_allowed(options):
         return EXIT_FAILED
     reply = send(options, command, options.timeout)
     data = reply.pop("data", None)
@@ -4866,6 +4886,11 @@ def parse(argv):
         "setting, so the application's own Haptics switch decides (without it "
         f"the launch states {andarium.HAPTICS_SETTING}={andarium.HAPTICS_OFF} "
         "and the phone stays silent); Kernarium plays none, and ignores it")
+    launch.add_argument(
+        "--ordinary-vm", action="store_true",
+        help="start the device's ordinary virtual machine; for a round the "
+        "owner asked for. An Andarium launch without it names a test guest "
+        f"(--env {andarium.INSTANCE_SETTING}=NAME); other applications ignore it")
     ios_device_reports.add_arguments(launch)
     for name, text in (("activate", "bring the application to the foreground"),
                        ("terminate", "terminate the application"),
@@ -4875,10 +4900,15 @@ def parse(argv):
         if name == "activate":
             sub.add_argument(
                 "--haptics", action="store_true",
-                help="this run tests haptics: a stopped Andarium may then be "
-                "started by activation, with its own Haptics switch deciding "
-                "(without it activation of a stopped Andarium is refused: "
-                "use launch)")
+                help="this run tests haptics: with --ordinary-vm, a stopped "
+                "Andarium may then be started by activation, with its own "
+                "Haptics switch deciding")
+            sub.add_argument(
+                "--ordinary-vm", action="store_true",
+                help="start the device's ordinary virtual machine; for a round "
+                "the owner asked for. Activation of a stopped Andarium starts "
+                "that machine: it is refused without this and --haptics (use "
+                "launch)")
             ios_device_reports.add_arguments(sub)
     for name, text in (("tap", "tap an element or a point in the application"),
                        ("wait", "wait for an element to appear or disappear"),
@@ -4930,6 +4960,20 @@ def parse(argv):
     if options.command == "launch" and any(
             item.partition("=")[0] == andarium.HAPTICS_SETTING for item in options.env):
         parser.error(f"{andarium.HAPTICS_SETTING} is the --haptics option's, not an --env pair")
+    if options.command == "launch" and names_andarium(options.bundle):
+        # Refused here, before anything reaches the device.
+        settings = dict(item.split("=", 1) for item in options.env if "=" in item)
+        name = settings.get(andarium.INSTANCE_SETTING)
+        if options.ordinary_vm:
+            if name is not None:
+                parser.error(f"--ordinary-vm and {andarium.INSTANCE_SETTING} name "
+                             "two different virtual machines: give one")
+        elif name is None or andarium.INSTANCE_NAME.fullmatch(name) is None:
+            parser.error(
+                f"a launch of Andarium names a test guest (--env "
+                f"{andarium.INSTANCE_SETTING}=NAME, 1 to 64 letters, digits, - or _), "
+                "or says --ordinary-vm to start the device's ordinary virtual "
+                "machine, for a round the owner asked for")
     if options.command == "watch" and options.launchd_log and not options.print_launchd_job:
         parser.error("--launchd-log goes with --print-launchd-job")
     return options

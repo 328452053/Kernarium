@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""The UI automation host's `launch` keeps an iPhone silent for Andarium.
+"""The UI automation host's `launch` and `activate` of Andarium.
 
-An automated run on the phone plays no haptics unless it tests them. A launch
-of Andarium states `ANDARIUM_HAPTICS=0`; `--haptics` (the runners' name for a
-run that tests haptics) states nothing, so the application's own Haptics
-switch decides. Kernarium plays no haptics, and its launch is as it was. The
-host's `activate` starts a stopped application with no environment, so a
-stopped Andarium is not activated without `--haptics`.
+A launch of Andarium names a test guest, or says `--ordinary-vm`: with neither
+it would open the device's ordinary virtual machine, and it is not sent. An
+automated run on the phone also plays no haptics unless it tests them: the
+launch states `ANDARIUM_HAPTICS=0`, and `--haptics` (the runners' name for a
+run that tests haptics) states nothing, so the application's own Haptics switch
+decides. The host's `activate` starts a stopped application with no
+environment, so a stopped Andarium is activated only with both options. A copy
+signed under another identifier is Andarium still. Kernarium and every other
+application are launched and activated as they were.
 """
 
 from __future__ import annotations
@@ -31,6 +34,13 @@ SPEC.loader.exec_module(automation)
 
 DEVICE = ["--device", "00000000-0000000000000000"]
 ANDARIUM = ["--bundle", "com.imxieyi.andarium"]
+GUEST = ["--env", "ANDARIUM_GUEST_INSTANCE=bench"]
+STATED = {"ANDARIUM_GUEST_INSTANCE": "bench"}
+# Signed again: a signer's part after the name, or before it, in any case.
+COPIES = ("com.imxieyi.andarium.ABCDE12345", "com.example.ABCDE12345.andarium",
+          "com.example.Andarium", "COM.IMXIEYI.ANDARIUM")
+OTHERS = ("com.imxieyi.Kernarium", "com.imxieyi.deckarium",
+          "com.imxieyi.AndariumPreview", "com.example.Orchid")
 
 
 def launch(*arguments: str, application: list[str] = ()) -> dict:
@@ -38,34 +48,106 @@ def launch(*arguments: str, application: list[str] = ()) -> dict:
         automation.parse([*DEVICE, *application, "launch", *arguments]))
 
 
-def refused_by_parser(*arguments: str) -> bool:
+def parser_refusal(*arguments: str) -> str | None:
+    """What the parser says when it refuses the command line, or None."""
+    errors = io.StringIO()
     try:
-        with contextlib.redirect_stderr(io.StringIO()):
+        with contextlib.redirect_stderr(errors):
             automation.parse([*DEVICE, *arguments])
     except SystemExit:
-        return True
-    return False
+        return errors.getvalue()
+    return None
+
+
+class LaunchGuestTests(unittest.TestCase):
+    def assert_refused(self, *arguments: str, says: str) -> None:
+        refusal = parser_refusal(*arguments)
+        self.assertIsNotNone(refusal, arguments)
+        self.assertIn(says, refusal)
+
+    def test_a_launch_that_names_no_test_guest_is_refused(self) -> None:
+        for arguments in (
+                (), ("--haptics",), ("--env", "ANDARIUM_START=normal"),
+                ("--env", "ANDARIUM_GUEST_INSTANCE"),
+                ("--env", "ANDARIUM_GUEST_INSTANCE="),
+                ("--env", "ANDARIUM_GUEST_INSTANCE=a b"),
+                ("--env", "ANDARIUM_GUEST_INSTANCE=" + "n" * 65),
+                ("--env", "ANDARIUM_GUEST_INSTANCE=bench",
+                 "--env", "ANDARIUM_GUEST_INSTANCE="),
+                ("--arg", "ANDARIUM_GUEST_INSTANCE=bench")):
+            with self.subTest(arguments=arguments):
+                self.assert_refused(
+                    *ANDARIUM, "launch", *arguments, says="--ordinary-vm")
+
+    def test_the_refusal_comes_before_anything_reaches_the_device(self) -> None:
+        reached = mock.Mock(side_effect=AssertionError("reached the device"))
+        with mock.patch.object(automation, "devicectl", reached), \
+                mock.patch.object(automation, "send", reached), \
+                mock.patch.object(automation, "report_slots_refusal", reached), \
+                contextlib.redirect_stderr(io.StringIO()), \
+                self.assertRaises(SystemExit) as stopped:
+            automation.main([*DEVICE, *ANDARIUM, "launch"])
+        self.assertNotEqual(stopped.exception.code, 0)
+        reached.assert_not_called()
+
+    def test_a_launch_that_names_a_test_guest_is_sent(self) -> None:
+        for name in ("bench", "a-b_9", "n" * 64):
+            with self.subTest(name=name):
+                self.assertEqual(
+                    launch("--env", f"ANDARIUM_GUEST_INSTANCE={name}",
+                           application=ANDARIUM)["environment"],
+                    {"ANDARIUM_GUEST_INSTANCE": name, "ANDARIUM_HAPTICS": "0"})
+
+    def test_the_ordinary_virtual_machine_has_an_option_of_its_own(self) -> None:
+        self.assertEqual(
+            launch("--ordinary-vm", application=ANDARIUM)["environment"],
+            {"ANDARIUM_HAPTICS": "0"})
+        self.assertEqual(
+            launch("--ordinary-vm", "--haptics",
+                   application=ANDARIUM)["environment"], {})
+        self.assert_refused(
+            *ANDARIUM, "launch", "--ordinary-vm", *GUEST,
+            says="two different virtual machines")
+
+    def test_a_copy_under_another_identifier_is_andarium(self) -> None:
+        for bundle in COPIES:
+            with self.subTest(bundle=bundle):
+                application = ["--bundle", bundle]
+                self.assert_refused(
+                    *application, "launch", says="--ordinary-vm")
+                self.assertEqual(
+                    launch(*GUEST, application=application)["environment"],
+                    {**STATED, "ANDARIUM_HAPTICS": "0"})
+
+    def test_kernarium_and_every_other_application_need_no_name(self) -> None:
+        self.assertEqual(launch()["environment"], {})
+        for bundle in OTHERS:
+            with self.subTest(bundle=bundle):
+                self.assertEqual(
+                    launch(application=["--bundle", bundle])["environment"], {})
 
 
 class LaunchHapticsTests(unittest.TestCase):
     def test_a_launch_of_andarium_silences_the_phone_by_default(self) -> None:
         self.assertEqual(
-            launch(application=ANDARIUM)["environment"],
-            {"ANDARIUM_HAPTICS": "0"})
+            launch(*GUEST, application=ANDARIUM)["environment"],
+            {**STATED, "ANDARIUM_HAPTICS": "0"})
         self.assertEqual(
-            launch("--env", "ANDARIUM_START=normal", "--env", "A=b",
+            launch(*GUEST, "--env", "ANDARIUM_START=normal", "--env", "A=b",
                    application=ANDARIUM)["environment"],
-            {"ANDARIUM_START": "normal", "A": "b", "ANDARIUM_HAPTICS": "0"})
+            {**STATED, "ANDARIUM_START": "normal", "A": "b",
+             "ANDARIUM_HAPTICS": "0"})
 
     def test_a_launch_that_tests_haptics_states_no_haptics_setting(
         self
     ) -> None:
         self.assertEqual(
-            launch("--haptics", application=ANDARIUM)["environment"], {})
+            launch("--haptics", *GUEST, application=ANDARIUM)["environment"],
+            STATED)
         self.assertEqual(
-            launch("--haptics", "--env", "ANDARIUM_START=normal",
+            launch("--haptics", *GUEST, "--env", "ANDARIUM_START=normal",
                    application=ANDARIUM)["environment"],
-            {"ANDARIUM_START": "normal"})
+            {**STATED, "ANDARIUM_START": "normal"})
 
     def test_a_launch_of_kernarium_is_as_it_was(self) -> None:
         # Kernarium has no vibrator and no haptics of its own to silence.
@@ -80,8 +162,9 @@ class LaunchHapticsTests(unittest.TestCase):
     ) -> None:
         for value in ("0", "1"):
             with self.subTest(value=value):
-                self.assertTrue(refused_by_parser(
-                    *ANDARIUM, "launch", "--env", f"ANDARIUM_HAPTICS={value}"))
+                self.assertIn("--haptics", parser_refusal(
+                    *ANDARIUM, "launch", *GUEST,
+                    "--env", f"ANDARIUM_HAPTICS={value}") or "")
 
     def test_only_a_launch_states_it(self) -> None:
         # The host's activate carries no environment (and a running host is
@@ -96,7 +179,7 @@ class LaunchHapticsTests(unittest.TestCase):
 
 class ActivationTests(unittest.TestCase):
     """Activating an application that is not running starts it, with no
-    environment, so a stopped Andarium is launched silent and not activated."""
+    environment, so a stopped Andarium is launched and not activated."""
 
     def setUp(self) -> None:
         scratch = tempfile.TemporaryDirectory()
@@ -134,35 +217,59 @@ class ActivationTests(unittest.TestCase):
     def test_a_stopped_andarium_is_not_activated_and_the_refusal_names_launch(
         self
     ) -> None:
-        # XCUIApplication.State: unknown 0, notRunning 1.
+        # XCUIApplication.State: unknown 0, notRunning 1. Testing haptics is
+        # no leave to open the ordinary virtual machine.
         for state in (0, 1):
-            with self.subTest(state=state):
-                status, sent, checked, errors = self.activate(state=state)
-                self.assertEqual(status, automation.EXIT_FAILED)
-                self.assertEqual(sent, ["state"])
-                # The report check comes first, as before any device action.
-                self.assertEqual(checked, ["Andarium"])
-                self.assertIn("launch", errors)
-                self.assertIn("--haptics", errors)
+            for arguments in ((), ("--haptics",)):
+                with self.subTest(state=state, arguments=arguments):
+                    status, sent, checked, errors = self.activate(
+                        *arguments, state=state)
+                    self.assertEqual(status, automation.EXIT_FAILED)
+                    self.assertEqual(sent, ["state"])
+                    # The report check comes first, as before any device action.
+                    self.assertEqual(checked, ["Andarium"])
+                    self.assertIn("launch", errors)
+                    self.assertIn("ANDARIUM_GUEST_INSTANCE", errors)
+                    self.assertIn("--ordinary-vm", errors)
+
+    def test_the_ordinary_virtual_machine_alone_does_not_play_haptics(
+        self
+    ) -> None:
+        status, sent, _, errors = self.activate("--ordinary-vm", state=1)
+        self.assertEqual(status, automation.EXIT_FAILED)
+        self.assertEqual(sent, ["state"])
+        self.assertIn("--haptics", errors)
 
     def test_a_running_andarium_is_brought_to_the_front(self) -> None:
         # runningBackgroundSuspended 2, runningBackground 3, runningForeground 4.
         for state in (2, 3, 4):
-            with self.subTest(state=state):
-                status, sent, checked, _ = self.activate(state=state)
-                self.assertEqual(status, 0)
-                self.assertEqual(sent, ["state", "activate"])
-                self.assertEqual(checked, ["Andarium"])
+            for arguments in ((), ("--haptics",), ("--ordinary-vm",)):
+                with self.subTest(state=state, arguments=arguments):
+                    status, sent, checked, _ = self.activate(
+                        *arguments, state=state)
+                    self.assertEqual(status, 0)
+                    self.assertEqual(sent, ["state", "activate"])
+                    self.assertEqual(checked, ["Andarium"])
 
-    def test_a_run_that_tests_haptics_may_start_it_by_activation(self) -> None:
-        status, sent, checked, _ = self.activate("--haptics", state=1)
+    def test_both_options_may_start_it_by_activation(self) -> None:
+        status, sent, checked, _ = self.activate(
+            "--ordinary-vm", "--haptics", state=1)
         self.assertEqual(status, 0)
         self.assertEqual(sent, ["activate"])
         self.assertEqual(checked, ["Andarium"])
 
+    def test_a_stopped_copy_under_another_identifier_is_not_activated(
+        self
+    ) -> None:
+        for bundle in COPIES:
+            with self.subTest(bundle=bundle):
+                status, sent, _, _ = self.activate(
+                    application=["--bundle", bundle], state=1)
+                self.assertEqual(status, automation.EXIT_FAILED)
+                self.assertEqual(sent, ["state"])
+
     def test_another_application_is_activated_as_it_was(self) -> None:
-        for application in ([], ["--bundle", "com.imxieyi.Kernarium"],
-                            ["--bundle", "com.example.Orchid"]):
+        for application in ([], *(["--bundle", bundle] for bundle in OTHERS)):
             with self.subTest(application=application):
                 status, sent, _, _ = self.activate(
                     application=application, state=1)
