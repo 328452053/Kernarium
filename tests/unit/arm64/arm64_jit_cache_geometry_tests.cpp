@@ -918,8 +918,8 @@ void a_tight_cap_is_pinned_in_bytes()
 }
 
 /* The geometry of a phone's budget for one to eight executors, in bytes: the
- * legacy geometry and the legacy executable memory (what a device region is
- * prepared from) are the ones the legacy backend always had, and the v2
+ * legacy geometry and the legacy executable memory (the ceiling of each
+ * executor's own) are the ones the legacy backend always had, and the v2
  * geometry gives the arena what its trims leave. The two halves of the v2
  * rebalance go together: the indirect-link records of a set are three records
  * of 72 bytes with their indexes, which pay the doubled saved words of the set

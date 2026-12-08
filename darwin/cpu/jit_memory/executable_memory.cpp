@@ -762,6 +762,16 @@ public:
 		return first == Set::none ? nullptr : base_ + first * region_granule;
 	}
 
+#if UML_JIT_MEMORY_REGION_TEST
+	[[nodiscard]] std::size_t used_bytes() noexcept
+	{
+		os_unfair_lock_lock(&lock_);
+		const auto used = used_.used(granules_);
+		os_unfair_lock_unlock(&lock_);
+		return used * region_granule;
+	}
+#endif
+
 	/* Whether mapping came from the region; if so its granules return to it.
 	 * The pages stay mapped, blessed and wired for the life of the process. */
 	[[nodiscard]] bool release(void *mapping, std::size_t size) noexcept
@@ -1080,6 +1090,11 @@ void unwire_on_retirement(bool unwire) noexcept
 unsigned retirement_attempts() noexcept
 {
 	return test_retirement_attempts.load();
+}
+
+std::size_t used_region_bytes() noexcept
+{
+	return region.used_bytes();
 }
 
 int request(std::uint64_t command) noexcept

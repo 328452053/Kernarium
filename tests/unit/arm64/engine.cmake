@@ -387,6 +387,17 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
         OBJECTS ${_jit_region_objects} $<TARGET_OBJECTS:uml_cpu_executable_memory_region_test>)
     target_link_libraries(uml_arm64_jit_memory_preparation_region_tests PRIVATE
         UML::CpuContract UML::MemoryComponent)
+    # The pool's executors in a region of exactly the prepared size, for the
+    # phone's cache budget at each vCPU count and the whole cache at four. A
+    # region is prepared once in a process, so each pair is a case of its own.
+    foreach(_uml_region_pair IN ITEMS
+            160-1 192-2 224-3 256-4 272-4 272-5 272-6 304-7 304-8)
+        string(REPLACE "-" ";" _uml_region_args ${_uml_region_pair})
+        uml_add_unit_test(
+            NAME arm64-jit-memory-preparation-region-${_uml_region_pair}
+            COMMAND uml_arm64_jit_memory_preparation_region_tests
+                ${_uml_region_args})
+    endforeach()
 
     uml_add_arm64_unit_test(jit_cache_geometry WITHOUT_HARNESS NO_OBJECTS
         LABELS tsan)
@@ -497,7 +508,8 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
         uml_add_unit_test(NAME arm64-jit-v2_budget-${_uml_jit_tier}
             COMMAND uml_arm64_jit_v2_budget_tests ${_uml_jit_tier})
     endforeach()
-    foreach(BUDGET_TEST IN ITEMS jit_cache_geometry jit_v2_budget)
+    foreach(BUDGET_TEST IN ITEMS
+            jit_cache_geometry jit_v2_budget jit_memory_preparation)
         target_compile_definitions(uml_arm64_${BUDGET_TEST}_tests PRIVATE
             UML_JIT_BUDGET_TEST_HAS_AOT=$<TARGET_EXISTS:uml_arm64_aot_framework>)
     endforeach()

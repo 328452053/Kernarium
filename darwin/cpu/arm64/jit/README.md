@@ -146,8 +146,8 @@ tier keeps its AArch32 blocks dispatch-only and uses transient compilation
 storage. The tier keeps the budget-derived cache set count wherever the smallest
 code arena fits. The linked tiers fund one AArch32 direct-link record per 800
 arena bytes with a minimum of 20. A64 units use their own link state.
-Device preparation uses the executable ceiling of the budget geometry,
-per executor, subject to the region limit.
+Device preparation takes exactly what the executors allocate from this
+geometry, per executor, subject to the region limit.
 
 Guest entry fails if the code or single-instruction arena is unavailable.
 
