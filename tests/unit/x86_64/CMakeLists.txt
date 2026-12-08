@@ -538,7 +538,8 @@ if(TARGET uml_x86_64_jit)
         COMMAND uml_x86_64_jit_cpuid_tests${_t}
         LABELS cpu;x86-64
         TIMEOUT 300)
-    # LDMXCSR of the mode a space already has, in every mode, ends no dispatch.
+    # LDMXCSR and POPF end a dispatch exactly when they leave another
+    # floating-point mode than the space's, in every mode.
     uml_add_x86_64_test_binary(uml_x86_64_jit_fp_mode_tests${_t}
         x86_64_jit_fp_mode_tests.cpp JIT ${_region})
     uml_add_unit_test(
