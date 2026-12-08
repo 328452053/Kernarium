@@ -53,8 +53,15 @@ final class ProfilesCaptureUITests: XCTestCase {
         capture("sheet-many-show-all", "profiles-many", ["-machines", "Work,Games,Music", "-machineInUse", "Default"]) { app in
             XCTAssertTrue(app.buttons["profiles-done"].waitForExistence(timeout: 20))
             let showAll = app.buttons["Show all 14 snapshots"]
-            for _ in 0..<8 where !(showAll.exists && showAll.isHittable) { app.swipeUp() }
-            XCTAssertTrue(showAll.exists, "the list of the profile in use does not fold")
+            // Small steps, until the row is in the middle of the screen: a
+            // whole swipe carries a short iPad sheet past it.
+            let height = app.windows.firstMatch.frame.height
+            let placed = { showAll.exists && (0.4 * height...0.75 * height).contains(showAll.frame.midY) }
+            let at = { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: $0)) }
+            for _ in 0..<40 where !placed() {
+                at(0.7).press(forDuration: 0.05, thenDragTo: at(0.55), withVelocity: .slow, thenHoldForDuration: 0.3)
+            }
+            XCTAssertTrue(placed(), "the list of the profile in use does not fold")
         }
     }
 

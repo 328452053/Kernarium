@@ -280,26 +280,36 @@ struct ProfileDeletingRow: View {
 /// says why in the message: the system leaves a disabled button out.
 struct ProfileActionsDialog: ViewModifier {
     @Environment(AppModel.self) private var model
+    @Environment(\.colorScheme) private var colorScheme
     let tree: ProfileTree
 
     func body(content: Content) -> some View {
         let offered = model.profiles.actions(for: tree)
-        content.confirmationDialog(
-            tree.name,
-            isPresented: Binding(
-                get: { model.profiles.actions == tree.id },
-                set: { if !$0, model.profiles.actions == tree.id { model.profiles.actions = nil } }),
-            titleVisibility: .visible
-        ) {
-            if offered.use {
-                Button(ProfileWords.useAtNextStart) { model.machines?.choose(tree.id.id) }
-            }
-            if let machine = offered.delete {
-                Button(ProfileWords.deleteProfile, role: .destructive) { model.machines?.requestDelete(machine) }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            if let message = offered.message { Text(message) }
+        // The dialog's own view carries the tint, so the row's stay the app's:
+        // the app's teal is too faint on the dark dialog's glass (`BootView`).
+        content.background {
+            Color.clear
+                .accessibilityHidden(true)
+                .confirmationDialog(
+                    tree.name,
+                    isPresented: Binding(
+                        get: { model.profiles.actions == tree.id },
+                        set: { if !$0, model.profiles.actions == tree.id { model.profiles.actions = nil } }),
+                    titleVisibility: .visible
+                ) {
+                    if offered.use {
+                        Button(ProfileWords.useAtNextStart) { model.machines?.choose(tree.id.id) }
+                    }
+                    if let machine = offered.delete {
+                        Button(ProfileWords.deleteProfile, role: .destructive) {
+                            model.machines?.requestDelete(machine)
+                        }
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    if let message = offered.message { Text(message) }
+                }
+                .tint(colorScheme == .dark ? BootView.darkAlertTint : Color.accentColor)
         }
     }
 }
