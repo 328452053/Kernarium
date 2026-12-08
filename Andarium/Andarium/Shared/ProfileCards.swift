@@ -27,13 +27,14 @@ struct ProfileIconCard: View {
     var body: some View {
         if let switcher = model.machines, let elsewhere = switcher.elsewhere {
             // Once that profile is the one chosen there is nothing left to
-            // tap, and the card says only what is left to do.
+            // tap: the card says where the app is, that its profile is chosen
+            // and to reopen; the note under the Profiles row says to reopen
+            // too (`ProfileNotes`).
             let chosen = switcher.chosenID == elsewhere.id
             NoticeCard(
                 symbol: "square.stack.3d.up.fill", color: .accentColor,
                 title: ProfileWords.isElsewhere(app: elsewhere.app, profile: elsewhere.profile),
-                text: chosen
-                    ? VirtualMachineWords.reopen(to: elsewhere.profile) : ProfileWords.chooseThenReopen(elsewhere.profile),
+                text: chosen ? ProfileWords.alreadyChosen : ProfileWords.chooseThenReopen(elsewhere.profile),
                 action: chosen ? nil : NoticeAction(
                     label: ProfileWords.choose(elsewhere.profile), identifier: "profile-icon-choose",
                     perform: {
