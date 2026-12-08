@@ -185,7 +185,12 @@ final class FileBrowserModel {
     /// What Export takes: the selection follows the person between folders.
     var selection: [GuestFile] = []
     var reviewingSelection = false
-    var picking = false
+    /// Import's Files picker is asked for; put back while the app's alert, a
+    /// question or the share sheet stands (`mayPick`, `AppModel.alert`).
+    var picking = false {
+        didSet { if !oldValue, picking, !mayPick() { picking = false } }
+    }
+    @ObservationIgnored var mayPick: () -> Bool = { true }
     var conflict: ImportConflict?
     var transfer: FileTransfer?
     /// What the last import brought, marked in its folder.
