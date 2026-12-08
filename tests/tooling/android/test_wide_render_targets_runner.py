@@ -13,7 +13,8 @@ hold the lines alone, so they prove the reading of the lines and not the
 screen. Every way a run can be wrong is a failure of the
 runner and not a pass; the screen's judgment, the frame it is read from and the
 line-by-line exchange with the tool are checked against a frame, a display
-server and a tool made here.
+server and a tool made here, and the Java step's use of adb against an adb made
+here.
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -296,6 +298,10 @@ class OutputTests(unittest.TestCase):
         line = next(line for line in text.splitlines(keepends=True) if line.startswith("PASS egl-rgba8888-read:"))
         between = without.replace(line, line + probe)
         self.assertEqual(runner.lock_problems(runner.parse(between), said), [none, nowhere])
+        # Another row's line between a probe and its own row's line: the first row line ends the READING line.
+        other = next(line for line in text.splitlines(keepends=True) if line.startswith("PASS egl-rgba16f-draw:"))
+        interrupted = text.replace(other, "").replace(yuv + probe, yuv + probe + other)
+        self.assertEqual(runner.lock_problems(runner.parse(interrupted), said), [none, nowhere])
         # A probe under another row's READING line, before this row's line, is neither row's either.
         crossed = text.replace(first, "READING another\n").replace("READING egl-rgba16f-read\n", first).replace(
             "READING another\n", "READING egl-rgba16f-read\n")
@@ -303,6 +309,31 @@ class OutputTests(unittest.TestCase):
             "egl-rgba1010102-read passed without probing its buffer's locks",
             "egl-rgba16f-read passed without probing its buffer's locks",
             "2 of the probes are in no read row's lines"])
+
+    def test_a_probe_moved_with_its_reading_line_is_no_rows(self) -> None:
+        for capture in ("with-formats.txt", "without-formats.txt"):
+            with self.subTest(capture=capture):
+                lines = fixture(capture).splitlines(keepends=True)
+                at = lines.index("READING yuv420-read\n")
+                pair = lines[at:at + 2]
+                self.assertTrue(pair[1].startswith("UNLOCKPROBE "), pair)
+                del lines[at:at + 2]
+                first = next(number for number, line in enumerate(lines) if line.startswith("READING "))
+                lines[first:first] = pair  # before the first read row's own pair; every row line stays
+                moved = runner.parse("".join(lines))
+                said = "E kernarium_wide_render_targets: Buffer was not locked.\n" * len(moved.probes)
+                self.assertEqual(runner.lock_problems(moved, said),
+                                 ["yuv420-read passed without probing its buffer's locks",
+                                  "1 of the probes are in no read row's lines"])
+
+    def test_a_tool_that_died_after_its_probe_is_still_charged_to_the_row(self) -> None:
+        text = fixture("with-formats.txt")
+        at = text.index("READING yuv420-read\n")
+        kept = text[:text.index("PASS yuv420-read:", at)]
+        self.assertIn("UNLOCKPROBE ", kept[at:])
+        self.assertEqual(problems(kept + f"{runner.EXIT_MARKER}139\n"),
+                         ["yuv420-read FAIL: the tool died of SIGSEGV (exit status 139) during this row, "
+                          "which it had begun to read"])
 
     def test_a_tool_that_left_for_a_stalled_listener_failed_that_row(self) -> None:
         text = fixture("with-formats.txt")
@@ -607,22 +638,45 @@ class CheckTests(unittest.TestCase):
                 commands.append(command)
                 if command.startswith(f"logcat -d --pid={report.probes[0]}"):
                     return "\n".join([test.NOT_LOCKED] * log_lines)
-                if command.startswith("kernarium_image_reader"):
-                    if isinstance(java_output, BaseException):
-                        raise java_output
-                    return java_output.strip()
                 return ""
 
+            def run(self, *arguments: str, timeout: int = 30) -> subprocess.CompletedProcess:
+                commands.append(arguments[-1])
+                if isinstance(java_output, BaseException):
+                    raise java_output
+                return subprocess.CompletedProcess(arguments, 0, java_output, "")
+
+        failure = self.check_against(Guest(), report, withheld)
+        return commands + ([f"failed: {failure}"] if failure else [])
+
+    def check_against(self, device, report, withheld: bool = False) -> str:
+        """What check() raises against the device, with the first tool's run given; "" when it passes."""
         original = runner.run_tool
         runner.run_tool = lambda command, screen: (report, good_screens(report))
         try:
             with contextlib.redirect_stdout(io.StringIO()):
-                runner.check(Guest(), 0, withheld)
+                runner.check(device, 0, withheld)
         except runner.Failure as failure:
-            return commands + [f"failed: {failure}"]
+            return str(failure)
         finally:
             runner.run_tool = original
-        return commands
+        return ""
+
+    def run_with_adb(self, java: bytes, status: int = 0, log_lines: int = 6, gone: bool = False) -> str:
+        """check() with the real Device over an adb made here. `gone`: it deletes itself after the log is read."""
+        with tempfile.TemporaryDirectory() as made:
+            capture, adb = Path(made) / "java-output", Path(made) / "adb"
+            capture.write_bytes(java)
+            adb.write_text("\n".join(
+                ["#!/bin/sh", 'case "$4" in', "logcat*)"]
+                + [f"  echo {shlex.quote(self.NOT_LOCKED)}"] * log_lines
+                + (['  rm "$0"'] if gone else [])
+                + ["  ;;", "kernarium_image_reader*)", f"  cat {shlex.quote(str(capture))}"]
+                + (["  echo 'error: closed' >&2"] if status else [])
+                + [f"  exit {status} ;;", "esac", ""]))
+            adb.chmod(0o755)
+            report = runner.parse(fixture("with-formats.txt"))
+            return self.check_against(runner.guest_proc.Device(str(adb), "guest"), report)
 
     def test_a_good_guest(self) -> None:
         commands = self.run_check()
@@ -636,6 +690,21 @@ class CheckTests(unittest.TestCase):
         self.assertIn("5 times for 6 probes", self.run_check(log_lines=5)[-1])
         wrong = java_fixture().replace("row stride 5760", "row stride 720")
         self.assertIn("java-rgba16f-read read '", self.run_check(java=wrong)[-1])
+
+    def test_adbs_own_status_fails_a_java_check_that_reads_well(self) -> None:
+        good = java_fixture().encode()
+        self.assertEqual(self.run_with_adb(good), "")
+        self.assertEqual(self.run_with_adb(good, status=1), "kernarium_image_reader: adb shell exited 1: error: closed")
+
+    def test_a_java_step_that_adb_cannot_deliver_hides_nothing(self) -> None:
+        for what, java, gone, said in (
+                ("bytes that are not text", b"\xff\n" + java_fixture().encode(), False,
+                 "kernarium_image_reader: 'utf-8' codec can't decode byte 0xff"),
+                ("no adb to start", java_fixture().encode(), True, "kernarium_image_reader: [Errno 2]")):
+            with self.subTest(what=what):
+                found = self.run_with_adb(java, log_lines=5, gone=gone)
+                self.assertIn("5 times for 6 probes", found)
+                self.assertIn(said, found)
 
     def test_a_java_step_that_cannot_be_read_hides_nothing(self) -> None:
         for what, java, said in (

@@ -54,12 +54,14 @@ The runner fails when:
   left open, or without what it judges (the plane and the patches or samples, or
   the 10-bit refusal's code);
 - a passed read row has not exactly one probe of its own, between its READING
-  line and its row line, or a probe is anywhere else, or the tool's log does not
-  say "Buffer was not locked" exactly once for each probe;
+  line and its row line with no other of either between, or a probe is anywhere
+  else, or the tool's log does not say "Buffer was not locked" exactly once for
+  each probe;
 - a Java row fails, is missing or is unknown, or reads anything but its line;
 - the last line's counts do not match the lines;
 - the output does not end with exactly one exit marker after the last line (the
-  shell wrapper appends it), or adb itself exits non-zero.
+  shell wrapper appends it), or adb itself exits non-zero in the run of either
+  tool.
 
 With --expect-withheld the host cannot render to the two formats (the test
 launcher uml-darwin-android17-gpucaps-test), so the guest must offer neither:
@@ -209,7 +211,7 @@ class Report:
     showing: list[Showing] = dataclasses.field(default_factory=list)
     reading: list[str] = dataclasses.field(default_factory=list)  # the rows the tool began to read, in order
     probes: list[int] = dataclasses.field(default_factory=list)  # the process of each extra unlock
-    # The read row of each of them: the one whose READING line precedes it and whose own line follows it.
+    # The read row of each of them, once that row's line closes the READING line before the probe.
     probed: list[str | None] = dataclasses.field(default_factory=list)
     final: tuple[str, int, int] | None = None
     exit_status: int | None = None
@@ -226,7 +228,7 @@ def parse(output: str) -> Report:
     """The tool's lines as a report. A line that is none of the documented ones is a failure."""
     report = Report()
     open_read: str | None = None  # the READING line since the last row line
-    first_probe = 0  # the probes before the last row line
+    first_probe = 0  # the probes before that READING line
     for number, line in enumerate(output.splitlines(), 1):
         if not line.strip():
             continue
@@ -253,19 +255,20 @@ def parse(output: str) -> Report:
         if reading:
             open_read = reading.group(1)
             report.reading.append(open_read)
+            # What was probed before is no row's, also under a READING line that no row line has closed.
+            first_probe = len(report.probes)
             continue
         probe = PROBE_LINE.match(line)
         if probe:
             report.probes.append(int(probe.group(1)))
-            report.probed.append(open_read)
+            report.probed.append(None)
             continue
         row = ROW_LINE.match(line)
         if row:
             report.rows.append((row.group(1), row.group(2), row.group(3)))
-            if row.group(2) != open_read:
-                # What was probed before another row's line is no row's.
-                report.probed[first_probe:] = [None] * (len(report.probed) - first_probe)
-            open_read, first_probe = None, len(report.probed)
+            if row.group(2) == open_read:
+                report.probed[first_probe:] = [open_read] * (len(report.probed) - first_probe)
+            open_read = None
             continue
         raise Failure(f"line {number} is none of the tool's lines: {line!r}")
     return report
@@ -668,8 +671,12 @@ def check(device: guest_proc.Device, vnc_port: int, withheld: bool = False) -> N
     problems += lock_problems(report, log)
     command = f"{JAVA_TOOL}{' --without-wide' if withheld else ''}; echo {EXIT_MARKER}$?"
     try:
-        java = parse(device.shell(command, timeout=JAVA_SECONDS))
-    except (Failure, subprocess.TimeoutExpired) as problem:
+        # Not Device.shell(), which drops adb's own status: the exit marker is the guest's alone.
+        ran = device.run("-s", device.serial, "shell", command, timeout=JAVA_SECONDS)
+        if ran.returncode != 0:
+            problems.append(f"{JAVA_TOOL}: adb shell exited {ran.returncode}: {ran.stderr.strip()[-300:]}")
+        java = parse(ran.stdout.strip())
+    except (Failure, subprocess.TimeoutExpired, OSError, UnicodeError) as problem:
         # Beside what the first tool's run already found, which must be reported whatever this one does.
         problems.append(f"{JAVA_TOOL}: {problem}")
     else:
