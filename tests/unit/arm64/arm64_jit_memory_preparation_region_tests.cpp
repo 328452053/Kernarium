@@ -2,6 +2,7 @@
 #include "cpu/arm64/jit/jit_cache_geometry.hpp"
 #include "cpu/arm64/jit/jit_executor_pool.hpp"
 #include "cpu/arm64/jit/jit_memory_preparation.hpp"
+#include "cpu/arm64/jit/jit_runtime_contract.hpp"
 #include "cpu/jit_memory/executable_memory.hpp"
 #include "cpu/jit_memory/executable_memory_testing.hpp"
 #include "require.hpp"
@@ -26,6 +27,12 @@ namespace arm64 = uml::cpu::arm64;
 namespace jit_memory = uml::cpu::jit_memory;
 using uml::testing::require;
 constexpr std::size_t mib = 1024 * 1024;
+
+[[nodiscard]] constexpr std::size_t whole_granules(std::size_t bytes) noexcept
+{
+	return (bytes + jit_memory::host_page_bytes - 1) /
+		jit_memory::host_page_bytes * jit_memory::host_page_bytes;
+}
 
 void an_oversized_region_fails_before_preparation()
 {
@@ -135,9 +142,16 @@ void the_pool_fills_the_region_exactly(std::size_t total, unsigned vcpus)
 	const auto geometry = arm64::tiered_jit_cache_geometry_for_v2(
 		arm64::derive_jit_cache_geometry(total, vcpus));
 	require(geometry.valid(), "the pair has no executor geometry");
+	/* What one executor takes: its code, tracked-store and
+	 * single-instruction arenas, each in whole granules. Taken from the
+	 * geometry and not from the region, so a region of another size is
+	 * seen even with one executor, whose refused arena shows nowhere else. */
+	const auto each = whole_granules(geometry.arena_bytes) +
+		whole_granules(geometry.tracked_store_arena_bytes) +
+		whole_granules(arm64::single_instruction_arena_size);
 	const auto region = arm64::jit_memory_region_bytes(total, vcpus);
-	require(region != 0 && region % vcpus == 0, "the pair has no region");
-	const auto each = region / vcpus;
+	require(region == each * vcpus,
+		"the region is not the executors' arenas");
 
 	require(arm64::prepare_jit_memory(total, vcpus) ==
 			arm64::JitMemoryStatus::ready,
