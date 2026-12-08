@@ -189,13 +189,15 @@ final class PortForwardingUITests: XCTestCase {
         [element.label, (element.value as? String) ?? ""].joined(separator: ", ")
     }
 
-    /// A swipe from the left edge of the screen, which leaves a pushed page.
+    /// A swipe from the left edge of the page, which leaves a pushed page. On a phone the page is the screen;
+    /// on an iPad Settings is a sheet, and the edge is the sheet's own.
     @MainActor
     private func swipeBack(in app: XCUIApplication) {
-        XCTAssertTrue(app.navigationBars.firstMatch.waitForExistence(timeout: 10))
-        let window = app.windows.firstMatch
-        let start = window.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5)).withOffset(CGVector(dx: 3, dy: 0))
-        let end = window.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5))
+        let bar = app.navigationBars.firstMatch
+        XCTAssertTrue(bar.waitForExistence(timeout: 10))
+        let origin = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
+        let start = origin.withOffset(CGVector(dx: bar.frame.minX + 3, dy: 0))
+        let end = origin.withOffset(CGVector(dx: bar.frame.minX + bar.frame.width * 0.85, dy: 0))
         start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0)
     }
 
