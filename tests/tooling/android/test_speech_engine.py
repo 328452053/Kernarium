@@ -24,6 +24,7 @@ CHECKPOINT_TEST = HERE / "speech/SpeechCheckpointTest.java"
 WIRE_TEST = HERE / "speech/SpeechWireTest.java"
 SESSION_TEST = HERE / "speech/SpeechSessionTest.java"
 ABOUT_TEST = HERE / "speech/SpeechAboutTest.java"
+MUTANT_COMPILER = HERE / "speech/CompileSpeechMutants.java"
 FIXTURE = HERE / "speech/espeak-locales.txt"
 WIRE_FIXTURE = HERE.parents[2] / "tests/unit/andarium/fixtures/speech-golden-frames.txt"
 ANDROID = "{http://schemas.android.com/apk/res/android}"
@@ -303,6 +304,7 @@ def run(tools: dict[str, str], root: Path) -> None:
                "SpeechPickerNames.java": language_entry,
                "SpeechWire.java": wire_entry, "SpeechSession.java": session_entry, ABOUT_SOURCE: about_entry}
 
+    mutants = {}
     for index, (label, (name, original, replacement)) in enumerate(MUTANTS.items()):
         source = (forwarder if name == FILE_RANGE_SOURCE else JAVA / name).read_text()
         if source.count(original) != 1:
@@ -311,11 +313,17 @@ def run(tools: dict[str, str], root: Path) -> None:
         mutant_dir.mkdir()
         mutant = mutant_dir / name
         mutant.write_text(source.replace(original, replacement))
-        subprocess.run([*javac, "-d", mutant_dir, "-cp", classes, mutant], check=True, timeout=20)
+        mutants[label] = mutant
+
+    # Reuse the compiler JVM. Each mutant runs in its own JVM and classpath.
+    subprocess.run([tools["java"], "-Xmx160m", MUTANT_COMPILER, classes, *mutants.values()],
+                   check=True, timeout=45)
+    for label, mutant in mutants.items():
         voice_ranking = label in ("drop exact voice priority", "drop voice script priority", "drop voice country priority")
-        target = language_entry if voice_ranking or label == "language cut exposes markup" else targets.get(name, entry)
+        target = (language_entry if voice_ranking or label == "language cut exposes markup"
+                  else targets.get(mutant.name, entry))
         vm = java_wire if target is wire_entry else java
-        result = subprocess.run([*vm, os.pathsep.join(map(str, (mutant_dir, classes))), *target],
+        result = subprocess.run([*vm, os.pathsep.join(map(str, (mutant.parent, classes))), *target],
                                 text=True, capture_output=True, timeout=10)
         if result.returncode != 1 or "AssertionError" not in result.stderr:
             raise ValueError(f"mutant {label!r} was not rejected by an assertion: {result.stderr}")
