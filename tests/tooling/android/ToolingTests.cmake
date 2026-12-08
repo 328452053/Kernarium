@@ -248,6 +248,16 @@ uml_add_tooling_test(
     LABELS android
     TIMEOUT 60)
 
+# The bounds of the half-float image plane in the framework and media NDK
+# patches, compiled from the patches and tried at their edges; nothing boots.
+uml_add_tooling_test(
+    NAME android17-half-float-plane-guard
+    COMMAND ${CMAKE_COMMAND} -E env UML_CXX=${CMAKE_CXX_COMPILER}
+        ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_half_float_plane_guard.py
+    LABELS android
+    TIMEOUT 60)
+
 # The 10-bit and half-float runner's reading of what the image's check prints,
 # its judgment of the composed screen, and the ways a run can be wrong.
 uml_add_tooling_test(
