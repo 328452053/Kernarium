@@ -33,13 +33,20 @@ struct RefusedPresentationTests {
         }
         @MainActor var alert: UIAlertController? { presented.last as? UIAlertController }
         @MainActor var share: UIActivityViewController? { presented.last as? UIActivityViewController }
-        @MainActor var sheetIsUp: Bool {
-            presented.contains { !($0 is UIAlertController) && !($0 is UIActivityViewController) && !$0.isBeingDismissed }
+        /// What of it is the app's own: all but the side keys' tip, a popover
+        /// that comes and goes by itself.
+        @MainActor var shown: [UIViewController] {
+            presented.filter { $0.modalPresentationStyle != .popover || $0 is UIActivityViewController }
         }
+        /// The sheet on top, an alert or the share sheet over it aside.
+        @MainActor var sheet: UIViewController? {
+            shown.last { !($0 is UIAlertController) && !($0 is UIActivityViewController) && !$0.isBeingDismissed }
+        }
+        @MainActor var sheetIsUp: Bool { sheet != nil }
         /// Nothing stands in the model and nothing is on screen.
         @MainActor var clean: Bool {
             model.alert == nil && model.legacyInstallQuestion == nil && !model.askingToTurnOffHeatLimit
-                && !model.confirmingStop && !model.shareSheetUp && presented.isEmpty
+                && !model.confirmingStop && !model.shareSheetUp && shown.isEmpty
         }
     }
 
@@ -51,8 +58,6 @@ struct RefusedPresentationTests {
         model.launchApplied = true
         model.driver = StubDriver(plan: .normal)
         model.phase = phase
-        // The side keys' tip would be a presentation of its own.
-        model.session.sideKeysOpen = true
         let lease = try await HostWindow.take()
         defer { lease.give() }
         let controller = AndariumHostingController(
@@ -81,10 +86,12 @@ struct RefusedPresentationTests {
         return nil
     }
 
-    /// The person's tap on the alert's OK or Cancel: the button's own action,
-    /// the only thing besides the guest that puts an alert away.
-    private func tap(_ alert: UIAlertController) async -> Bool {
-        guard let action = alert.actions.first(where: { $0.title == "OK" || $0.title == "Cancel" }),
+    /// The person's tap on the alert's OK or Cancel, or on the button
+    /// `named`: the button's own action, the only thing besides the guest that
+    /// puts an alert away.
+    private func tap(_ alert: UIAlertController, _ named: String? = nil) async -> Bool {
+        let wanted = named.map { [$0] } ?? ["OK", "Cancel"]
+        guard let action = alert.actions.first(where: { wanted.contains($0.title ?? "") }),
               let title = action.title,
               await eventually(seconds: 3, { control(labelled: title, in: alert.view) != nil }) else { return false }
         var candidate = control(labelled: title, in: alert.view)
@@ -127,6 +134,16 @@ struct RefusedPresentationTests {
             rig.clean,
             "left standing: alert \(rig.model.alert?.title ?? "-"), legacy \(rig.model.legacyInstallQuestion != nil), heat \(rig.model.askingToTurnOffHeatLimit), stop \(rig.model.confirmingStop), share \(rig.model.shareSheetUp), presented \(rig.presented.count)")
         return seen
+    }
+
+    /// The sheet on top, once it has stopped moving.
+    private func settled(_ rig: Rig) async -> UIViewController? {
+        let up = await eventually {
+            rig.sheet.map { !$0.isBeingPresented && $0.view.window != nil } ?? false
+        }
+        guard up else { return nil }
+        try? await Task.sleep(for: .milliseconds(600))
+        return rig.sheet
     }
 
     /// Settings is shut, the guest has the keys, and Settings opens when asked:
@@ -199,13 +216,193 @@ struct RefusedPresentationTests {
             if sheetFirst { rig.model[keyPath: flag] = true }
             raiseNotice(rig)
             if !sheetFirst { rig.model[keyPath: flag] = true }
+            if sheetFirst {
+                // The sheet came first: it stays, and the alert follows it.
+                #expect(await settled(rig) != nil, "no sheet")
+                #expect(rig.alert == nil)
+                #expect(await closeFeedback(rig))
+            }
             #expect(await answerEverything(rig) == [Self.notice])
             #expect(!rig.model[keyPath: flag])
             rig.model[keyPath: flag] = true
             #expect(await eventually { rig.sheetIsUp }, "the sheet does not open again")
         }
     }
+
+    enum Place: CaseIterable { case home, settings, boot }
+
+    /// The sheet's close button, tapped: the bar button's own action.
+    private func closeFeedback(_ rig: Rig) async -> Bool {
+        guard let sheet = await settled(rig) else { return false }
+        var button: UIBarButtonItem?
+        _ = await eventually(seconds: 3) {
+            button = ToolbarProbe.barItems(under: sheet).first { $0.title == "Cancel" }
+            return button != nil
+        }
+        guard let button, let action = button.action else { return false }
+        return UIApplication.shared.sendAction(action, to: button.target, from: button, for: nil)
+    }
+
+    /// A root alert waits for the sheet and for what the sheet puts over itself,
+    /// and the draft stays until the person lets it go.
+    @Test(arguments: Place.allCases)
+    func anAlertWaitsForASendFeedbackDraft(from place: Place) async throws {
+        try await onScreen(place == .boot ? .booting(.normal) : place == .home ? .home : .running(.normal)) { rig in
+            var draft: SendFeedbackModel?
+            rig.model.feedbackServices.canSendMail = { true }
+            rig.model.feedbackServices.previewPrepare = { draft = $0 }
+            if place == .settings {
+                rig.model.sessionSettingsOpen = true
+                #expect(await settled(rig) != nil, "no Settings")
+            }
+            let flag: ReferenceWritableKeyPath<AppModel, Bool> = place == .boot ? \.feedbackFromBoot : \.feedbackSheetOpen
+            rig.model[keyPath: flag] = true
+            #expect(await eventually { draft != nil })
+            let sheet = try #require(await settled(rig), "no feedback sheet")
+            let model = try #require(draft)
+            model.form.problem = "The game stops"
+            raiseNotice(rig)
+            try await Task.sleep(for: .milliseconds(1500))
+            #expect(rig.sheet === sheet && rig.alert == nil, "the alert did not wait")
+            #expect(rig.model[keyPath: flag] && !model.closed && model.form.problem == "The game stops")
+            #expect(rig.model.alert?.title == Self.notice)
+            // Cancel asks about the draft, with the alert still behind both.
+            #expect(await closeFeedback(rig))
+            #expect(await eventually { rig.alert != nil && rig.alert?.isBeingPresented == false })
+            let question = try #require(rig.alert)
+            #expect(question.title != Self.notice)
+            try await Task.sleep(for: .milliseconds(1000))
+            #expect(rig.alert === question, "the question about the draft was taken away")
+            #expect(await tap(question, "Keep editing"))
+            try await Task.sleep(for: .milliseconds(1500))
+            #expect(rig.sheet === sheet && rig.alert == nil && model.form.problem == "The game stops")
+            // Discarded: the alert follows.
+            #expect(await closeFeedback(rig))
+            #expect(await eventually { rig.alert != nil && rig.alert?.isBeingPresented == false })
+            #expect(await tap(try #require(rig.alert), "Discard"))
+            #expect(await answerEverything(rig) == [Self.notice])
+            #expect(!rig.model[keyPath: flag] && model.closed)
+            if place == .settings { await expectSettingsStillWorks(rig) }
+        }
+    }
+
+    /// Stop is asked as the boot screen's feedback sheet goes: UIKit refuses
+    /// the question then, and it is offered again. The sheet's button opens
+    /// again afterwards, and the question goes with the boot.
+    @Test(arguments: [false, true])
+    func theStopQuestionAskedWhileTheFeedbackSheetGoesIsShown(bootEnds: Bool) async throws {
+        try await onScreen(.booting(.normal)) { rig in
+            try await showSlowStart(rig)
+            rig.model.feedbackServices.canSendMail = { true }
+            rig.model.feedbackFromBoot = true
+            #expect(await closeFeedback(rig))
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(rig.root.presentedViewController?.isBeingDismissed == true, "the sheet is not on its way out")
+            rig.model.askToStop()
+            #expect(await eventually { rig.alert?.title == Self.stopTitle }, "the question does not come")
+            if bootEnds {
+                rig.model.phase = .running(.normal)
+                #expect(await eventually { rig.alert == nil && !rig.model.confirmingStop }, "the question stays")
+                await expectSettingsStillWorks(rig)
+            } else {
+                #expect(await answerEverything(rig) == [Self.stopTitle])
+                rig.model.feedbackFromBoot = true
+                #expect(await eventually { rig.sheetIsUp }, "Send feedback does not open again")
+            }
+        }
+    }
     #endif
+
+    // MARK: Sheets that have settled, and one alert after another
+
+    @Test(arguments: [false, true])
+    func anAlertOverASettledSheetClosesItAndIsShown(homes: Bool) async throws {
+        try await onScreen(homes ? .home : .running(.normal)) { rig in
+            if homes { rig.model.sheet = .info } else { rig.model.sessionSettingsOpen = true }
+            #expect(await settled(rig) != nil, "no sheet")
+            raiseNotice(rig)
+            #expect(await answerEverything(rig) == [Self.notice])
+            if homes {
+                rig.model.sheet = .info
+                #expect(await eventually { rig.sheetIsUp }, "the sheet does not open again")
+            } else {
+                await expectSettingsStillWorks(rig)
+            }
+        }
+    }
+
+    @Test func theHeatQuestionOverASettledSettingsIsAsked() async throws {
+        try await onScreen { rig in
+            try await showHeatNotice(rig)
+            rig.model.sessionSettingsOpen = true
+            #expect(await settled(rig) != nil, "no Settings")
+            rig.model.askToTurnOffHeatLimit()
+            #expect(await answerEverything(rig) == [HeatLimitAlert.title])
+            await expectSettingsStillWorks(rig)
+        }
+    }
+
+    /// The second keeps its turn, whether it comes while the first is up or in
+    /// the same turn; the same words come once.
+    @Test(arguments: [false, true])
+    func aSecondAlertFollowsTheFirst(sameTurn: Bool) async throws {
+        try await onScreen { rig in
+            raiseNotice(rig)
+            if !sameTurn { #expect(await eventually { rig.alert?.title == Self.notice }) }
+            rig.model.alert = AppAlert(title: "Second", message: "Something else happened.")
+            raiseNotice(rig)
+            try await Task.sleep(for: .milliseconds(1200))
+            #expect(rig.alert?.title == Self.notice)
+            #expect(await answerEverything(rig) == [Self.notice, "Second"])
+        }
+    }
+
+    /// The legacy install question and an alert in one turn: neither is lost,
+    /// whichever UIKit lets on first.
+    @Test(arguments: [false, true])
+    func theLegacyQuestionAndAnAlertInOneTurnAreBothAnswered(alertFirst: Bool) async throws {
+        try await onScreen { rig in
+            if alertFirst { raiseNotice(rig) }
+            rig.model.legacyInstallQuestion = LegacyInstallQuestion(target: LegacyTarget(appLevel: 7, requiredLevel: 24))
+            if !alertFirst { raiseNotice(rig) }
+            #expect(Set(await answerEverything(rig)) == [Self.notice, LegacyInstallWords.title])
+        }
+    }
+
+    /// While Andarium is not active nothing is offered again; it is once it is.
+    @Test func nothingIsOfferedAgainWhileTheApplicationIsNotActive() async throws {
+        try await onScreen { rig in
+            let center = NotificationCenter.default
+            center.post(name: UIApplication.willResignActiveNotification, object: UIApplication.shared)
+            defer { center.post(name: UIApplication.didBecomeActiveNotification, object: UIApplication.shared) }
+            // UIKit refuses the alert while Settings opens.
+            rig.model.sessionSettingsOpen = true
+            #expect(await eventually { rig.root.presentedViewController?.isBeingPresented == true })
+            raiseNotice(rig)
+            try await Task.sleep(for: .seconds(3))
+            #expect(rig.alert == nil, "offered while not active")
+            center.post(name: UIApplication.didBecomeActiveNotification, object: UIApplication.shared)
+            #expect(await answerEverything(rig) == [Self.notice])
+        }
+    }
+
+    /// Import's Files picker is one of the sheets the rule covers.
+    @Test func theFileBrowsersPickerIsNotAskedForWhileAnAlertStands() async throws {
+        try await onScreen { rig in
+            let browser = FileBrowserModel(backend: FileBrowserModelTests.ScriptedBackend(), center: NotificationCenter())
+            rig.model.fileBrowser = browser
+            browser.picking = true
+            #expect(browser.picking)
+            raiseNotice(rig)
+            #expect(!browser.picking, "the alert left the picker asked for")
+            browser.picking = true
+            #expect(!browser.picking, "the picker was asked for under the alert")
+            #expect(await answerEverything(rig) == [Self.notice])
+            browser.picking = true
+            #expect(browser.picking)
+            browser.picking = false
+        }
+    }
 
     // MARK: The questions
 
@@ -249,15 +446,19 @@ struct RefusedPresentationTests {
         }
     }
 
+    private func showSlowStart(_ rig: Rig) async throws {
+        rig.model.clock = { 1_600 }
+        rig.model.slowStart.begin(at: 1_000)
+        _ = rig.model.updateSlowStart()
+        try await Task.sleep(for: .milliseconds(700))
+    }
+
     #if FEEDBACK_MAIL
     /// Stop and Send feedback sit side by side on the slow start's notice.
     @Test(arguments: [false, true])
     func theStopQuestionInTheSameTurnAsSendFeedbackIsAskedAndTheSheetOpensLater(sheetFirst: Bool) async throws {
         try await onScreen(.booting(.normal)) { rig in
-            rig.model.clock = { 1_600 }
-            rig.model.slowStart.begin(at: 1_000)
-            _ = rig.model.updateSlowStart()
-            try await Task.sleep(for: .milliseconds(700))
+            try await showSlowStart(rig)
             if sheetFirst { rig.model.feedbackFromBoot = true }
             rig.model.askToStop()
             if !sheetFirst { rig.model.feedbackFromBoot = true }
@@ -271,19 +472,33 @@ struct RefusedPresentationTests {
 
     // MARK: The bug report's share sheet
 
-    private func report() throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appending(path: "report-\(UUID().uuidString).zip")
-        try Data("report".utf8).write(to: url)
-        return url
+    /// A report the stub driver finishes at once, which the app then shares as
+    /// it does any report; `finishing` runs as the driver hands it over.
+    private func finishReport(_ rig: Rig, _ finishing: @escaping @MainActor () -> Void = {}) throws -> URL {
+        let file = FileManager.default.temporaryDirectory.appending(path: "report-\(UUID().uuidString).zip")
+        try Data("report".utf8).write(to: file)
+        let driver = try #require(rig.model.driver as? StubDriver)
+        driver.bugReport = { _ in
+            await finishing()
+            return file
+        }
+        rig.model.createBugReport()
+        return file
     }
 
     @Test(arguments: [false, true])
     func theShareSheetInTheSameTurnAsSettingsLeavesSettingsWorking(settingsFirst: Bool) async throws {
         try await onScreen { rig in
-            let file = try report()
-            if settingsFirst { rig.model.sessionSettingsOpen = true }
-            rig.model.share(file)
-            if !settingsFirst { rig.model.sessionSettingsOpen = true }
+            if settingsFirst {
+                _ = try finishReport(rig) { rig.model.sessionSettingsOpen = true }
+            } else {
+                let present = rig.model.presentShare
+                rig.model.presentShare = { file, finished in
+                    rig.model.sessionSettingsOpen = true
+                    return present(file, finished)
+                }
+                _ = try finishReport(rig)
+            }
             #expect(await eventually { rig.share != nil }, "no share sheet")
             #expect(await answerEverything(rig) == [])
             await expectSettingsStillWorks(rig)
@@ -293,15 +508,55 @@ struct RefusedPresentationTests {
     @Test(arguments: [false, true])
     func anAlertInTheSameTurnAsTheShareSheetIsShown(alertFirst: Bool) async throws {
         try await onScreen { rig in
-            let file = try report()
-            if alertFirst { raiseNotice(rig) }
-            rig.model.share(file)
-            if !alertFirst { raiseNotice(rig) }
+            let present = rig.model.presentShare
+            rig.model.presentShare = { file, finished in
+                let shown = present(file, finished)
+                if !alertFirst { raiseNotice(rig) }
+                return shown
+            }
+            _ = try finishReport(rig) { if alertFirst { raiseNotice(rig) } }
+            #expect(await eventually { rig.share != nil }, "no share sheet")
             // The alert waits for the share sheet; it does not take it away.
             try await Task.sleep(for: .milliseconds(1500))
             #expect(rig.share != nil, "no share sheet")
             #expect(await answerEverything(rig) == [Self.notice])
             #expect(rig.model.guestHasKeys)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func anAlertWaitsForAnOpenShareSheetAndTheReportStays(overSettings: Bool) async throws {
+        try await onScreen { rig in
+            if overSettings {
+                rig.model.sessionSettingsOpen = true
+                #expect(await settled(rig) != nil, "no Settings")
+            }
+            let file = try finishReport(rig)
+            #expect(await eventually { rig.share != nil && rig.share?.isBeingPresented == false }, "no share sheet")
+            let share = try #require(rig.share)
+            raiseNotice(rig)
+            try await Task.sleep(for: .milliseconds(1500))
+            #expect(rig.share === share && !share.isBeingDismissed, "the alert took the share sheet away")
+            #expect(FileManager.default.fileExists(atPath: file.path), "the report is gone")
+            #expect(rig.model.sessionSettingsOpen == overSettings)
+            #expect(await answerEverything(rig) == [Self.notice])
+            #expect(!FileManager.default.fileExists(atPath: file.path))
+            await expectSettingsStillWorks(rig)
+        }
+    }
+
+    /// A report that finishes while an alert is up: the share sheet comes over
+    /// it, and the alert is still there once it closes.
+    @Test func aShareSheetThatComesOverAnAlertLeavesIt() async throws {
+        try await onScreen { rig in
+            raiseNotice(rig)
+            #expect(await eventually { rig.alert != nil && rig.alert?.isBeingPresented == false })
+            _ = try finishReport(rig)
+            #expect(await eventually { rig.share != nil && rig.share?.isBeingPresented == false }, "no share sheet")
+            let share = try #require(rig.share)
+            try await Task.sleep(for: .milliseconds(1500))
+            #expect(rig.share === share && !share.isBeingDismissed, "the share sheet was taken away")
+            #expect(await answerEverything(rig) == [Self.notice])
         }
     }
 }

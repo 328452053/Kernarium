@@ -172,7 +172,10 @@ final class AppModel {
     }
     /// The guest's files, when the runtime behind the screens can reach them.
     var fileBrowser: FileBrowserModel? {
-        didSet { fileBrowser?.isAvailable = { [weak self] in self?.filesAvailable ?? false } }
+        didSet {
+            fileBrowser?.isAvailable = { [weak self] in self?.filesAvailable ?? false }
+            fileBrowser?.mayPick = { [weak self] in self?.refusesSheets == false }
+        }
     }
     /// The system this build of Andarium carries.
     var system: SystemInfo
@@ -197,7 +200,7 @@ final class AppModel {
     /// The sizes the storage rulers offer, in steps of 4 GiB.
     var capacityStopsGiB: [Int] { Limits.capacityStopsGiB(releaseMaximumGiB: releaseMaximumGiB) }
     var sheet: SheetKind? {
-        didSet { if sheet != nil, refusesSheets { sheet = nil } }
+        didSet { if oldValue == nil, sheet != nil, refusesSheets { sheet = nil } }
     }
     var startBlocked = false
     /// Erase guest is asking to be confirmed.
@@ -944,13 +947,13 @@ final class AppModel {
     @ObservationIgnored var feedbackServices = SendFeedbackServices()
     /// The Send feedback sheet is open, over Home or over the session's Settings.
     var feedbackSheetOpen = false {
-        didSet { if feedbackSheetOpen, refusesSheets { feedbackSheetOpen = false } }
+        didSet { if !oldValue, feedbackSheetOpen, refusesSheets { feedbackSheetOpen = false } }
     }
     /// The Send feedback sheet the boot screen's notice opened is open. The
     /// root presents it, so it stays up, with what the person typed, when the
     /// boot ends or the run does.
     var feedbackFromBoot = false {
-        didSet { if feedbackFromBoot, refusesSheets { feedbackFromBoot = false } }
+        didSet { if !oldValue, feedbackFromBoot, refusesSheets { feedbackFromBoot = false } }
     }
     #endif
     #if FOLLOW_X
@@ -994,8 +997,30 @@ final class AppModel {
         }
     }
     /// The screens' alert; the root offers it until it shows (`RootAlert`).
+    /// One set while another is unanswered follows it, the same words only
+    /// once; nil drops them all.
     var alert: AppAlert? {
-        didSet { if alert != nil { closeSheets() } }
+        get { alerts.first }
+        set {
+            guard let newValue else { return alerts = [] }
+            guard !alerts.contains(where: { $0.title == newValue.title && $0.message == newValue.message }) else { return }
+            alerts.append(newValue)
+            if alerts.count == 1, !alertWaits { closeSheets() }
+        }
+    }
+    private var alerts: [AppAlert] = []
+    /// The answer to `alert`: only the one that was on screen goes.
+    func answerAlert(_ id: AppAlert.ID) {
+        if alerts.first?.id == id { alerts.removeFirst() }
+    }
+    /// The alert is not offered yet, and closes nothing: a Send feedback sheet
+    /// is open, with a draft and perhaps something of its own over it, or the
+    /// share sheet of a bug report, whose closing deletes the report.
+    var alertWaits: Bool {
+        #if FEEDBACK_MAIL
+        if feedbackSheetOpen || feedbackFromBoot { return true }
+        #endif
+        return shareSheetUp && !shareCameOverAlert
     }
     /// What a Files picker's failure says, over Settings (`documentPickerFailed`).
     var documentPickerProblem: AppAlert?
@@ -1176,14 +1201,19 @@ final class AppModel {
     /// Settings is open over the session. A sheet has the keys, so the guest
     /// does not hold the keyboard focus meanwhile.
     var sessionSettingsOpen = false {
-        didSet { if sessionSettingsOpen, refusesSheets { sessionSettingsOpen = false } }
+        didSet { if !oldValue, sessionSettingsOpen, refusesSheets { sessionSettingsOpen = false } }
     }
     /// The share sheet of a bug report is up over the session.
     var shareSheetUp = false
+    /// An alert was on screen when that share sheet came, and stays under it.
+    @ObservationIgnored private var shareCameOverAlert = false
     /// An alert, a question or the bug report's share sheet stands. UIKit
     /// refuses a sheet asked for then and SwiftUI takes it for presented: its
     /// flag stays set and the sheet never opens again in this launch. So a
-    /// sheet's flag set now is put back.
+    /// sheet's flag set now is put back: Settings, Home's sheet, the two Send
+    /// feedback sheets and the file browser's picker. Home's own alerts and
+    /// the sheets, popovers and dialogs a screen keeps to itself are outside
+    /// this rule.
     private var refusesSheets: Bool {
         alert != nil || legacyInstallQuestion != nil || askingToTurnOffHeatLimit || confirmingStop || shareSheetUp
     }
@@ -1193,6 +1223,7 @@ final class AppModel {
     private func closeSheets() {
         sheet = nil
         sessionSettingsOpen = false
+        fileBrowser?.picking = false
         #if FEEDBACK_MAIL
         feedbackSheetOpen = false
         feedbackFromBoot = false
@@ -2339,10 +2370,11 @@ final class AppModel {
     }
 
     /// The report is deleted on every outcome of the sheet.
-    func share(_ file: URL) {
+    private func share(_ file: URL) {
         // A sheet asked for in this very turn is not up yet, and UIKit would
         // refuse it under the share sheet (`refusesSheets`).
-        if !PresentedAlert.anythingIsPresented { closeSheets() }
+        if !PresentedAlert.sheetOrAlertIsPresented { closeSheets() }
+        shareCameOverAlert = PresentedAlert.isUp
         shareSheetUp = true
         let shown = presentShare(file) { [weak self] in
             self?.shareSheetUp = false

@@ -195,7 +195,7 @@ struct RootView: View {
 /// The screens' alert (`AppModel.alert`). UIKit refuses it while a sheet is
 /// coming or going or another alert or a share sheet is up, and SwiftUI does
 /// not ask again: it is offered until it shows, and only its button puts it
-/// away.
+/// away. It waits while `AppModel.alertWaits`.
 private struct RootAlert: ViewModifier {
     @Environment(AppModel.self) private var model
     /// The alert is taken away for a moment so that it is presented again.
@@ -205,15 +205,18 @@ private struct RootAlert: ViewModifier {
         content
             .alert(
                 model.alert?.title ?? "",
-                isPresented: Binding(get: { model.alert != nil && !withdrawn }, set: { _ in }),
+                isPresented: Binding(get: { model.alert != nil && !model.alertWaits && !withdrawn }, set: { _ in }),
                 presenting: model.alert
-            ) { _ in
-                Button("OK", role: .cancel) { model.alert = nil }
+            ) { shown in
+                Button("OK", role: .cancel) { model.answerAlert(shown.id) }
             } message: { alert in
                 Text(alert.message.keepingTogether)
             }
-            .task(id: model.alert?.id) {
-                await PresentedAlert.offer($withdrawn, while: { model.alert != nil }, unless: { PresentedAlert.holdsTheScreen })
+            .taskFollowingActive(id: model.alertWaits ? nil : model.alert?.id) { active in
+                guard active else { return }
+                await PresentedAlert.offer(
+                    $withdrawn, while: { model.alert != nil && !model.alertWaits },
+                    unless: { PresentedAlert.holdsTheScreen })
             }
     }
 }
@@ -231,7 +234,7 @@ private struct LegacyInstallAlert: ViewModifier {
         content.background {
             Color.clear
                 .accessibilityHidden(true)
-                .task(id: model.legacyInstallQuestion?.id) { await presentUntilShown() }
+                .taskFollowingActive(id: model.legacyInstallQuestion?.id) { await presentUntilShown(active: $0) }
                 .alert(
                     LegacyInstallWords.title,
                     isPresented: Binding(get: { model.legacyInstallQuestion != nil && !withdrawn }, set: { _ in }),
@@ -253,10 +256,13 @@ extension LegacyInstallAlert {
     /// coming or going, and SwiftUI does not ask again: the alert is offered
     /// while the question stands. An alert that is up, whoever's it is, is left
     /// alone: UIKit shows ours after it.
-    fileprivate func presentUntilShown() async {
+    fileprivate func presentUntilShown(active: Bool) async {
         // The question's own life bounds the offer: its id is the task's, so an
         // answer, the overlay's Cancel or the guest ending cancels the task.
-        await PresentedAlert.offer($withdrawn, while: { model.legacyInstallQuestion != nil }, unless: { PresentedAlert.isUp })
+        if active {
+            await PresentedAlert.offer(
+                $withdrawn, while: { model.legacyInstallQuestion != nil }, unless: { PresentedAlert.isUp })
+        }
         guard !Task.isCancelled, model.legacyInstallQuestion == nil else { return }
         await takeDownAlertOfGoneQuestion()
     }
@@ -275,6 +281,34 @@ extension LegacyInstallAlert {
     }
 
     private static var topAlert: UIAlertController? { PresentedAlert.top }
+}
+
+/// A task that starts again when `id` changes and when the application
+/// becomes or stops being active, and is told which: an alert is offered again
+/// only while it is. The application's own state is read, never SwiftUI's
+/// scenePhase (`TextMessageBarOverlay`).
+private struct TaskFollowingActive: ViewModifier {
+    let id: AnyHashable?
+    let action: @MainActor (Bool) async -> Void
+    @State private var active = false
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { active = UIApplication.shared.applicationState == .active }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+                active = true
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+                active = false
+            }
+            .task(id: [id, AnyHashable(active)]) { await action(active) }
+    }
+}
+
+extension View {
+    func taskFollowingActive(id: AnyHashable?, _ action: @escaping @MainActor (Bool) async -> Void) -> some View {
+        modifier(TaskFollowingActive(id: id, action: action))
+    }
 }
 
 /// What UIKit presents now, for the alerts and questions that must not stand
@@ -301,8 +335,13 @@ enum PresentedAlert {
         chains.joined().contains { $0 is UIAlertController || $0 is UIActivityViewController }
     }
 
-    /// Whether any window presents anything now.
-    static var anythingIsPresented: Bool { chains.contains { !$0.isEmpty } }
+    /// Whether any window presents anything now but a popover, such as the side
+    /// keys' tip.
+    static var sheetOrAlertIsPresented: Bool { chains.joined().contains { $0.modalPresentationStyle != .popover } }
+
+    /// Whether something is on its way on or off screen: SwiftUI may still bring
+    /// the alert after it, and one withdrawn then would show and go.
+    private static var isMoving: Bool { chains.joined().contains { $0.isBeingPresented || $0.isBeingDismissed } }
 
     /// Takes an alert away and offers it again, every half second while it
     /// `stands`, unless something it waits for is `held` on screen.
@@ -311,7 +350,7 @@ enum PresentedAlert {
         while stands() {
             do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
             guard stands() else { return }
-            guard !held() else { continue }
+            guard !held(), !isMoving else { continue }
             withdrawn.wrappedValue = true
             do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
             withdrawn.wrappedValue = false
