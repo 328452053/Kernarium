@@ -564,6 +564,8 @@ framebuffer target. The screen stays 8-bit SDR: neither format is scanned out,
 so Android composes such windows itself. A CPU read of such a window through
 an `AImageReader` locks the buffer with its producer's fence without ending the
 process; the NDK offers no plane of a 10-bit one (`kernarium_wide_render_targets`).
+An image reader, NDK or Java, gives an `RGBA_FP16` image one plane of 8 bytes a
+pixel (`kernarium_wide_render_targets`, `kernarium_image_reader`).
 
 ## Hardware video encoding and decoding
 
