@@ -20,6 +20,14 @@ The coordinator also owns the start's question and the remembered choice.
 Andarium and Deckarium wait for a frame of the presenting window before launch
 preparation and again after publishing the preparing state. Each wait has a
 short deadline for an unavailable or inactive display.
+In a hosted run, the StikDebug request uses the host application's bundle
+identifier as the return destination and skips the scheme query, which
+depends on the host's Info.plist.
+
+Applications configure Mesa's disk shader cache at launch, before loading a
+runtime or creating views. The cache lives below the application's cache
+directory and Mesa bounds it. Metal's cache has a separate index limit.
+
 The core package also owns the shared Linux key codes.
 `GuestHostCoreTestSupport` supplies JIT fakes to GuestHostCoreTests and
 DeckariumTests. Shared xcconfigs live in `Config/` (`Signing.xcconfig`, `Update.xcconfig`).

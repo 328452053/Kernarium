@@ -227,7 +227,8 @@ host voices through `kernarium_speech_relay` on vsock port 5564. Secondary
 users and profiles use eSpeak NG locally. The image advertises the
 protocol major through `ro.kernarium.speech` and the release manifest's
 `android.speech`. The [wire fixture](../../tests/unit/andarium/fixtures/speech-golden-frames.txt)
-pins the protocol.
+pins the protocol. The engine's settings button in Android opens a read-only
+page that describes it.
 
 The engine falls back to eSpeak NG for unsupported languages, an unavailable
 host, and unfinished speech. It sends eSpeak markup whole to the inner engine.

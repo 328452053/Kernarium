@@ -4,6 +4,56 @@
 from pathlib import Path
 
 STUBS = {
+    "app/Activity": """
+public class Activity {
+    public static java.util.Map<Integer, String> resources;
+    public final android.widget.TextView paragraph = new android.widget.TextView();
+    public int layout;
+    protected void onCreate(android.os.Bundle saved) {}
+    public void setContentView(int layout) { this.layout = layout; }
+    public final CharSequence getText(int id) { return resources.get(id); }
+    public final String getString(int id) { return resources.get(id); }
+    @SuppressWarnings("unchecked")
+    public <T extends android.view.View> T findViewById(int id) {
+        return id == android.kernarium.speech.R.id.speech_about_text ? (T) paragraph : null;
+    }
+}""",
+    "kernarium/speech/R": """
+public final class R {
+    public static final class id { public static final int speech_about_text = 1; }
+    public static final class layout { public static final int speech_about = 2; }
+    public static final class string {
+        public static final int speech_about_description = 3, speech_about_other_user = 4, speech_about_language = 5;
+    }
+}""",
+    "view/View": """
+public class View {}""",
+    "widget/TextView": """
+public class TextView extends android.view.View {
+    private CharSequence text = "";
+    public final void setText(CharSequence updated) { text = updated; }
+    public CharSequence getText() { return text; }
+}""",
+    "text/SpannableString": """
+public class SpannableString implements Spanned {
+    private record Span(Object what, int start, int end) {}
+    private final String text;
+    private final java.util.List<Span> spans = new java.util.ArrayList<>();
+    public SpannableString(CharSequence source) { text = source.toString(); }
+    public void setSpan(Object what, int start, int end, int flags) { spans.add(new Span(what, start, end)); }
+    @SuppressWarnings("unchecked")
+    public <T> T[] getSpans(int start, int end, Class<T> kind) {
+        return spans.stream().map(Span::what).filter(kind::isInstance)
+                .toArray(count -> (T[]) java.lang.reflect.Array.newInstance(kind, count));
+    }
+    private Span find(Object what) { return spans.stream().filter(span -> span.what() == what).findFirst().orElseThrow(); }
+    public int getSpanStart(Object what) { return find(what).start(); }
+    public int getSpanEnd(Object what) { return find(what).end(); }
+    public int length() { return text.length(); }
+    public char charAt(int index) { return text.charAt(index); }
+    public CharSequence subSequence(int start, int end) { return text.substring(start, end); }
+    @Override public String toString() { return text; }
+}""",
     "content/Context": """
 public class Context {
     public static final int RECEIVER_NOT_EXPORTED = 4;
@@ -341,6 +391,7 @@ public final class OsConstants {
 }""",
     "text/Spanned": """
 public interface Spanned extends CharSequence {
+    int SPAN_INCLUSIVE_EXCLUSIVE = 17;
     <T> T[] getSpans(int start, int end, Class<T> kind);
     int getSpanStart(Object span);
     int getSpanEnd(Object span);
