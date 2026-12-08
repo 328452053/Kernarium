@@ -304,6 +304,8 @@ generations on overflow or unnamed frames). x86 engines use
 The x86-only product publishes mapping changes to translated code when the
 departing frame may have a code holder. Map replacement, unmap and loss of
 execute still advance the backing stamp and retire cached address translations.
+The x86 JIT runtime's deeper code history uses host pages made resident by
+publication.
 
 ### Ahead-of-time code
 

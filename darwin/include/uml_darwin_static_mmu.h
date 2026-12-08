@@ -32,7 +32,7 @@ struct darwin_uml_static_code_change {
 	uint64_t length;
 };
 
-/* History depth in builds with x86-64 frame accounting. */
+/* History depth in builds with the x86-64 JIT runtime. */
 enum { DARWIN_UML_STATIC_X86_CODE_CHANGE_CAPACITY = 4096 };
 
 struct darwin_uml_static_sequences {
