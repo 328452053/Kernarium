@@ -69,6 +69,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <initializer_list>
 #include <memory>
 #include <new>
@@ -206,7 +207,8 @@ public:
 	/* One dispatch from `cpu`: the block at its RIP, run to its exit. The
 	 * block's stream goes to `stream` when it is given. */
 	[[nodiscard]] Run step(CpuState &cpu,
-		std::vector<std::uintptr_t> *stream = nullptr)
+		std::vector<std::uintptr_t> *stream = nullptr,
+		const std::function<void()> &after_prepare = {})
 	{
 		require(darwin_uml_static_vm_execution_context_begin(context_,
 			cpu.rip) == 0, "the execution context was not entered");
@@ -216,6 +218,8 @@ public:
 		executor_.prepare(memory_, generation_, sequences.mapping_changes,
 			sequences.code_changes, context_, cache_sequences,
 			cache_code_changes, cache_mapping_changes);
+		if (after_prepare)
+			after_prepare();
 		const auto selected = executor_.select_program(
 			memory_, cpu.rip, ExecutionMode::long64, 64);
 		require(selected.status == gadgets::BuildStatus::built &&
@@ -1354,13 +1358,15 @@ void test_a_writer_without_a_registry()
 	x.map(executable, frame, 0, rx, 1);
 	failing_array_size.store(registry_page_counts);
 	/* W's first store: no holder of the frame exists yet. */
-	require(w.run_to_system_call(writer, 1, alias + 1).event == EngineEvent::system_call);
+	require(w.run(writer, 1, alias + 1).retired == 1);
 	require(failing_array_size.load() == 0 && w.registry() == nullptr,
 		"the writer's registry was made");
 	/* X translates, which registers its frame. */
 	require((x.run_to_system_call(executable).rax & 0xff) == 1);
 	/* W stores again through the entry it filled before X existed. */
-	require(w.run_to_system_call(writer, 2, alias + 1).event == EngineEvent::system_call);
+	failing_array_size.store(registry_page_counts);
+	require(w.run(writer, 2, alias + 1).retired == 1);
+	require(failing_array_size.load() == 0 && w.registry() == nullptr);
 	require((x.run_to_system_call(executable).rax & 0xff) == 2,
 		"a store of an executor with no registry did not reach a block "
 		"translated after its first store");
@@ -1404,15 +1410,7 @@ void test_a_reader_without_a_registry()
 	Space writer{generation, false};
 	reader.map(executable, frame, 0, rw | PROT_EXEC, 1);
 	reader.map(writer_pc, code, 0, rx, 1);
-	failing_array_size.store(registry_page_counts);
-	reader.prepare_as(generation);
-	require(failing_array_size.load() == 0 && reader.registry() == nullptr);
-	require(writer.run_to_system_call(writer_pc, 1, executable + 1)
-		.event == EngineEvent::system_call);
-	require(writer.registry() != nullptr && !writer.write_tagged(executable));
-
 	static Space *pending_writer = nullptr;
-	pending_writer = &writer;
 	uml::memory::testing::set_fetch_observer([](std::uint64_t address) noexcept {
 		if (address != executable || pending_writer == nullptr)
 			return;
@@ -1422,7 +1420,16 @@ void test_a_reader_without_a_registry()
 	});
 	const auto state = uml::memory::testing::generation_state(generation);
 	const auto before = state->code_changes.load();
-	const auto first = reader.run(executable);
+	failing_array_size.store(registry_page_counts);
+	CpuState cpu{};
+	cpu.rip = executable;
+	const auto first = reader.step(cpu, nullptr, [&] {
+		require(failing_array_size.load() == 0 && reader.registry() == nullptr);
+		require(writer.run_to_system_call(writer_pc, 1, executable + 1)
+			.event == EngineEvent::system_call);
+		require(writer.registry() != nullptr && !writer.write_tagged(executable));
+		pending_writer = &writer;
+	});
 	uml::memory::testing::set_fetch_observer(nullptr);
 	require(pending_writer == nullptr, "the sibling did not write after the source fetch");
 	require(state->code_changes.load() == before, "the same-location writer published");

@@ -2433,7 +2433,7 @@ void Executor::prepare(::uml::memory::GuestAddressSpace &memory,
 	}
 	if (memory_changed)
 		storage_->programs.invalidate();
-	if (memory_changed || !storage_->prepared ||
+	if (memory_changed || !storage_->prepared || !storage_->registries.current ||
 	    storage_->generation != generation) {
 		try {
 			storage_->registries.bind(generation);
