@@ -5,9 +5,8 @@
 
 #include <cstdio>
 
-#define KERNARIUM_GAMEPAD_LOG(level, ...) \
-    (std::fputs(level " " LOG_TAG ": ", stderr), \
-     std::fprintf(stderr, __VA_ARGS__), std::fputc('\n', stderr))
+#define KERNARIUM_GAMEPAD_LOG(level, format, ...) \
+    std::fprintf(stderr, level " " LOG_TAG ": " format "\n" __VA_OPT__(,) __VA_ARGS__)
 
 #define ALOGE(...) KERNARIUM_GAMEPAD_LOG("error", __VA_ARGS__)
 #define ALOGW(...) KERNARIUM_GAMEPAD_LOG("warning", __VA_ARGS__)

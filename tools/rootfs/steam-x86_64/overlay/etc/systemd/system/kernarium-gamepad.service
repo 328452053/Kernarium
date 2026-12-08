@@ -5,12 +5,16 @@ BindsTo=dev-uhid.device
 After=dev-uhid.device
 
 [Service]
-User=nobody
+User=kernarium-gamepad
 Group=uhid
 NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_VSOCK
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+DevicePolicy=closed
+DeviceAllow=/dev/uhid rw
 ExecStart=/usr/local/libexec/kernarium-gamepad
 Restart=on-failure
 RestartSec=2s
-
-[Install]
-WantedBy=graphical.target

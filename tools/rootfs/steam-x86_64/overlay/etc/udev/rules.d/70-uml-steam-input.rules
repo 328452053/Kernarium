@@ -6,4 +6,4 @@ KERNEL=="uinput", SUBSYSTEM=="misc", GROUP="input", MODE="0660", OPTIONS+="stati
 SUBSYSTEM=="hidraw", GROUP="input", MODE="0660"
 # The relay's private group can create HID devices. systemd starts it when
 # udev has assigned the node to that group.
-KERNEL=="uhid", SUBSYSTEM=="misc", GROUP="uhid", MODE="0660", TAG+="systemd"
+KERNEL=="uhid", SUBSYSTEM=="misc", GROUP="uhid", MODE="0660", TAG+="systemd", ENV{SYSTEMD_WANTS}+="kernarium-gamepad.service"

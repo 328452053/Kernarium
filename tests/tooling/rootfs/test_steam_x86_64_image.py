@@ -170,7 +170,8 @@ def build_image(root: Path) -> dict:
                 if relative not in image.BUILD_OUTPUTS]
     write(root / "var/lib/dpkg/info/fixture.list",
           "/.\n" + "".join(f"/{relative}\n" for relative in packaged) + "/usr/bin/pkexec\n/bin/sh\n")
-    write(root / "etc/group", "root:x:0:\nshadow:x:42:\nutmp:x:43:\nmessagebus:x:997:\numl:x:1000:\n")
+    write(root / "etc/group", "root:x:0:\nshadow:x:42:\nutmp:x:43:\nmessagebus:x:997:\numl:x:1000:\nuhid:x:996:\n")
+    write(root / "etc/passwd", "kernarium-gamepad:x:995:996::/nonexistent:/usr/sbin/nologin\n")
     (root / "bin").symlink_to("usr/bin")
     write_elf(root / "usr/bin/sh", AMD64)
     write_elf(root / "usr/bin/pkexec", AMD64)
@@ -755,6 +756,18 @@ class ImageContract(unittest.TestCase):
         (self.root / "usr/share/doc/kernarium-gamepad/copyright").unlink()
         self.refused("lacks the controller relay's Apache-2.0 notice")
 
+    def test_the_relay_audit_checks_device_activation_and_service_identity(self) -> None:
+        link = self.root / "etc/systemd/system/rescue.target.wants/kernarium-gamepad.service"
+        write(link, "")
+        self.refused("activated by udev")
+        link.unlink()
+        relay = self.root / "usr/local/libexec/kernarium-gamepad"
+        relay.chmod(0o700)
+        self.refused("executable by its service user")
+        relay.chmod(0o755)
+        (self.root / "etc/group").write_text("root:x:0:\n")
+        self.refused("needs a dedicated uhid group")
+
     def test_the_data_layout_is_the_disk_policys_and_the_storage_stages(self) -> None:
         (self.root / "usr/share/uml-steam/data-layout").write_text("1\n")
         self.refused("disk policy")
@@ -842,10 +855,12 @@ class Overlay(unittest.TestCase):
 
     def test_only_the_relays_group_can_open_uhid_after_udev(self) -> None:
         rules = (OVERLAY / "etc/udev/rules.d/70-uml-steam-input.rules").read_text()
-        self.assertIn('KERNEL=="uhid", SUBSYSTEM=="misc", GROUP="uhid", MODE="0660", TAG+="systemd"', rules)
+        self.assertIn('KERNEL=="uhid", SUBSYSTEM=="misc", GROUP="uhid", MODE="0660", TAG+="systemd", '
+                      'ENV{SYSTEMD_WANTS}+="kernarium-gamepad.service"', rules)
         unit = (OVERLAY / "etc/systemd/system/kernarium-gamepad.service").read_text()
-        for line in ("User=nobody", "Group=uhid", "After=dev-uhid.device", "BindsTo=dev-uhid.device",
-                     "ExecStart=/usr/local/libexec/kernarium-gamepad", "WantedBy=graphical.target"):
+        for line in ("User=kernarium-gamepad", "Group=uhid", "After=dev-uhid.device", "BindsTo=dev-uhid.device",
+                     "ExecStart=/usr/local/libexec/kernarium-gamepad", "CapabilityBoundingSet=",
+                     "DevicePolicy=closed", "DeviceAllow=/dev/uhid rw"):
             self.assertIn(line, unit.splitlines())
 
     def test_builder_binds_shared_source_read_only_before_chroot(self) -> None:
@@ -866,13 +881,13 @@ class Overlay(unittest.TestCase):
             path = fake_bin / name
             write(path, f"#!/bin/sh\n{program}\n")
             path.chmod(0o755)
-        subprocess.run(["bash", str(ROOT / PRODUCER / "run-in-root.sh"), str(builder),
-                        "--bind-source", str(source), "/usr/bin/build"],
+        subprocess.run(["bash", str(ROOT / PRODUCER / "relay/run-in-builder.sh"), str(builder),
+                        str(source), "/usr/bin/build"],
                        env={**os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}", "COMMAND_LOG": str(log)},
                        check=True, timeout=10)
         self.assertEqual(log.read_text().splitlines(), [
-            f"--rbind /dev {builder}/dev", f"--make-rslave {builder}/dev",
             f"--bind {source} {builder}/mnt", f"-o remount,bind,ro {builder}/mnt",
+            f"--rbind /dev {builder}/dev", f"--make-rslave {builder}/dev",
             f"chroot {builder} /usr/bin/build",
         ])
 
@@ -937,9 +952,18 @@ class Overlay(unittest.TestCase):
                           'ENV{LIBINPUT_IGNORE_DEVICE}="1"'])
         self.assertTrue(rules.startswith("# SPDX-License-Identifier: GPL-2.0-or-later\n"))
 
-    def test_the_gamepad_relay_is_enabled(self) -> None:
+    def test_the_gamepad_relay_does_not_need_target_enablement(self) -> None:
         text = (ROOT / PRODUCER / "enabled-units.txt").read_text()
-        self.assertIn("kernarium-gamepad.service", text.splitlines())
+        self.assertNotIn("kernarium-gamepad.service", text.splitlines())
+
+    @unittest.skipUnless(shutil.which("c++"), "a C++ compiler is unavailable")
+    def test_the_shared_relay_actually_compiles_with_the_linux_compatibility_headers(self) -> None:
+        shared = ROOT / "android/lineage-24/overlay/gamepad"
+        compat = ROOT / PRODUCER / "relay/compat"
+        command = ["c++", "-std=c++20", "-Wall", "-Wextra", "-Werror", "-fsyntax-only", "-I", str(compat)]
+        if sys.platform != "linux":
+            command += ["-I", str(Path(__file__).with_name("steam_relay_uapi"))]
+        subprocess.run([*command, str(shared / "Relay.cpp"), str(shared / "main.cpp")], check=True, timeout=30)
 
     def test_the_build_gives_the_overlay_to_root_not_to_the_checkouts_owner(self) -> None:
         build = (ROOT / PRODUCER / "build.sh").read_text()

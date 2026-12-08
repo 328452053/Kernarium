@@ -62,6 +62,8 @@ sudo -n cp -a --no-preserve=ownership "$here/overlay/." "$root/"
 sudo -n install -D -m 0644 "$repository/LICENSE" "$root/usr/share/doc/deckarium-image/copyright"
 sudo -n chroot "$root" useradd -m -s /bin/bash -u 1000 -U uml
 sudo -n chroot "$root" groupadd --system uhid
+sudo -n chroot "$root" useradd --system --gid uhid --no-create-home --home-dir /nonexistent \
+	--shell /usr/sbin/nologin kernarium-gamepad
 sudo -n chroot "$root" passwd -d uml
 for group in sudo video audio input render; do
 	if sudo -n chroot "$root" getent group "$group" >/dev/null; then
@@ -159,7 +161,7 @@ if grep -q 'not found' "$work_dir/uml_drv_video.ldd"; then
 	fail "the VA-API backend needs libraries the image lacks: $(grep 'not found' "$work_dir/uml_drv_video.ldd" | tr -d '\t' | tr '\n' ' ')"
 fi
 # Bind the shared source read-only in the builder's private mount namespace.
-"$here/run-in-root.sh" "$builder" --bind-source "$repository/android/lineage-24/overlay/gamepad" \
+"$here/relay/run-in-builder.sh" "$builder" "$repository/android/lineage-24/overlay/gamepad" \
 	env CCACHE_DISABLE=1 sh -eu -c '
 		cd /relay
 		cmake --preset steam-sdk -B /relay-build

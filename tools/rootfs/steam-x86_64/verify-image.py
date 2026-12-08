@@ -209,6 +209,7 @@ def check_contract(root: Path) -> None:
     if (notice.is_symlink() or not notice.is_file()
             or notice.read_bytes() != (HERE.parents[2] / "LICENSES/Apache-2.0.txt").read_bytes()):
         raise RuntimeError("the image lacks the controller relay's Apache-2.0 notice")
+    check_relay(root)
     for line in (HERE / "enabled-units.txt").read_text().splitlines():
         if line.strip() and not line.startswith("#"):
             if not list((root / "etc/systemd/system").glob(f"*.wants/{line.strip()}")):
@@ -231,6 +232,27 @@ def check_contract(root: Path) -> None:
         raise RuntimeError("the home skeleton lacks Steam's links")
     if (root / "var/lib/dpkg").is_symlink():
         raise RuntimeError("the package database must stay in the image's own /var")
+
+
+def check_relay(root: Path) -> None:
+    units = root / "etc/systemd/system"
+    if any(units.glob("*.wants/kernarium-gamepad.service")) or any(units.glob("*.requires/kernarium-gamepad.service")):
+        raise RuntimeError("the controller relay must be activated by udev")
+    groups = [line.split(":") for line in (root / "etc/group").read_text().splitlines()]
+    users = [line.split(":") for line in (root / "etc/passwd").read_text().splitlines()]
+    gids = [fields[2] for fields in groups if len(fields) == 4 and fields[0] == "uhid"]
+    relay = [fields for fields in users if len(fields) == 7 and fields[0] == "kernarium-gamepad"]
+    if (len(gids) != 1 or not gids[0].isdecimal() or not 0 < int(gids[0]) < SYSTEM_IDS):
+        raise RuntimeError("the controller relay needs a dedicated uhid group")
+    if (len(relay) != 1 or not relay[0][2].isdecimal() or not 0 < int(relay[0][2]) < SYSTEM_IDS
+            or relay[0][3] != gids[0] or sum(len(fields) >= 3 and fields[2] == relay[0][2]
+                                             for fields in users) != 1):
+        raise RuntimeError("the controller relay needs a dedicated unprivileged user in uhid")
+    binary = root / "usr/local/libexec/kernarium-gamepad"
+    if not binary.is_file() or not binary.stat().st_mode & stat.S_IXOTH or any(
+            not directory.stat().st_mode & stat.S_IXOTH
+            for directory in (binary.parent, binary.parent.parent, root / "usr")):
+        raise RuntimeError("the controller relay must be executable by its service user")
 
 
 def packaged_paths(root: Path) -> set[str]:

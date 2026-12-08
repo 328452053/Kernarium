@@ -230,8 +230,9 @@ package contents are trusted as the pinned snapshot's packages installed them.
 - **Session.** `steam-gaming.service` starts a Gamescope session as the
   image-owned `uml` user. The session is ready when the X window
   `Steam Big Picture Mode` becomes viewable.
-- **Controllers.** `kernarium-gamepad.service` starts when udev grants its
-  dedicated group access to `/dev/uhid`. It uses the shared
+- **Controllers.** The `/dev/uhid` udev event activates
+  `kernarium-gamepad.service` under a dedicated unprivileged account with
+  access to that device. It uses the shared
   [Android relay sources](../../../android/lineage-24/overlay/gamepad) and
   their AGP1 protocol on vsock port 5558. Only the host CID can connect.
   Host HID descriptors and reports create the guest controllers, and HID output
