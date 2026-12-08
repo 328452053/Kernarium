@@ -32,3 +32,4 @@ patch	SystemUI-end-the-back-gesture-above-the-display-s-bottom-safe-inset.patch
 patch	TTS-Scope-stop-and-terminal-dispatch-to-the-synthesis-request.patch
 patch	media-lock-the-YCbCr-attempt-with-its-own-copy-of-the-fence.patch
 patch	TTS-Preserve-range-argument-order-for-file-synthesis.patch
+patch	media-give-an-RGBA-half-float-image-one-plane-of-8-bytes-a-pixel.patch
