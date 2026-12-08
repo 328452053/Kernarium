@@ -272,9 +272,9 @@ float halfToFloat(uint16_t half) {
  * are compared at each patch's centre with what the compose rows draw, clamped to 0..1, within one
  * code. RGBA_1010102 has no plane layout in the NDK: its row asserts the refusal.
  *
- * The 8-bit control is judged on the NDK's own report: its strides and length are real. The
- * half-float rows are judged on the hardware buffer's description, because what the NDK reports
- * for that format is not its layout; they print the report without judging it.
+ * Both are judged on the NDK's own report: its pixel stride must be the format's pixel size, its
+ * row stride the hardware buffer's stride in bytes and its length all of the image's rows, and
+ * the patches are read through these strides.
  */
 void judgeReadBack(const Format& format, const ReaderPixels& pixels, Row* row) {
     row->seen.add(", %d frames drained in %d listener calls (at most %d queued at once), %d with an "
