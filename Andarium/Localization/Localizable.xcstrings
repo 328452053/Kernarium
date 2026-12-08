@@ -1753,6 +1753,34 @@
         }
       }
     },
+    "A profile with that name already exists." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ya existe un perfil con ese nombre."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "同じ名前のプロファイルがすでにあります。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已有同名的环境。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已有同名的環境。"
+          }
+        }
+      }
+    },
     "A restore did not finish. Starting finishes it." : {
       "localizations" : {
         "es" : {
@@ -1833,34 +1861,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "快照回復未完成，且其快照已遺失或損毀。"
-          }
-        }
-      }
-    },
-    "A virtual machine with that name already exists." : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ya existe una máquina virtual con ese nombre."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "同じ名前の仮想マシンがすでにあります。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已有同名的虚拟机。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已有同名的虛擬機器。"
           }
         }
       }
@@ -5484,30 +5484,59 @@
         }
       }
     },
-    "Choose virtual machine" : {
+    "Choose for next start" : {
+      "comment" : "The action that chooses this profile for the next start.",
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Elegir máquina virtual"
+            "value" : "Elegir para el próximo inicio"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "仮想マシンを選択"
+            "value" : "次回の起動用に選択"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "选择虚拟机"
+            "value" : "选为下次启动项"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "選擇虛擬機器"
+            "value" : "選為下次啟動項目"
+          }
+        }
+      }
+    },
+    "Choose profile" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Elegir perfil"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "プロファイルを選択"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选择环境"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "選擇環境"
           }
         }
       }
@@ -5536,6 +5565,62 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "請在下方選擇如何處理該更新。Android啟動後會打開該應用程式。"
+          }
+        }
+      }
+    },
+    "Choose “%@”" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Elegir «%@»"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@”を選択"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选择“%@”"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "選擇「%@」"
+          }
+        }
+      }
+    },
+    "Choose “%@” for the next start, then close and reopen Andarium." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Elige «%@» para el próximo inicio y, después, cierra y vuelve a abrir Andarium."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "次回の起動用に“%@”を選択してから、Andariumを閉じて開き直してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请将“%@”选为下次启动项，然后关闭并重新打开Andarium。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請將「%@」選為下次啟動項目，然後關閉並重新打開Andarium。"
           }
         }
       }
@@ -5569,12 +5654,12 @@
       }
     },
     "Chosen for next start" : {
-      "comment" : "Under a virtual machine in the Delete menu that cannot be deleted because the next start runs it.",
+      "comment" : "The state of the profile that the next start runs, under its name in the Profiles sheet.",
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Elegida para el próximo inicio"
+            "value" : "Elegido para el próximo inicio"
           }
         },
         "ja" : {
@@ -6616,7 +6701,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Predeterminada"
+            "value" : "Predeterminado"
           }
         },
         "ja" : {
@@ -6691,6 +6776,34 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "刪除連接埠轉送"
+          }
+        }
+      }
+    },
+    "Delete profile…" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eliminar perfil…"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "プロファイルを削除…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "删除环境…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "刪除環境…"
           }
         }
       }
@@ -6803,6 +6916,35 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "刪除…"
+          }
+        }
+      }
+    },
+    "Deleting" : {
+      "comment" : "A row whose profile is being deleted, as VoiceOver reads it.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eliminando"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "削除中"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在删除"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在刪除"
           }
         }
       }
@@ -7314,30 +7456,30 @@
         }
       }
     },
-    "Each virtual machine has its own apps, accounts and files." : {
+    "Each profile has its own apps, accounts and files." : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cada máquina virtual tiene sus propias aplicaciones, cuentas y archivos."
+            "value" : "Cada perfil tiene sus propias aplicaciones, cuentas y archivos."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "仮想マシンごとに、アプリ、アカウント、ファイルは別々です。"
+            "value" : "プロファイルごとに、アプリ、アカウント、ファイルは別々です。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "每个虚拟机都有各自的应用、账户和文件。"
+            "value" : "每个环境都有各自的应用、账户和文件。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "每個虛擬機器都有各自的應用程式、帳號和檔案。"
+            "value" : "每個環境都有各自的應用程式、帳號和檔案。"
           }
         }
       }
@@ -9526,30 +9668,30 @@
         }
       }
     },
-    "It takes no space at first and grows as the virtual machine changes." : {
+    "It takes no space at first and grows as the profile changes." : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "No necesita espacio al principio y crece a medida que la máquina virtual cambia."
+            "value" : "No ocupa espacio al principio y crece a medida que cambia el perfil."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "最初は容量を使いませんが、仮想マシンの変化に伴って増えていきます。"
+            "value" : "最初は容量を使いませんが、プロファイルの変化に伴って増えていきます。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "快照起初不占用空间，会随着虚拟机的变化而增大。"
+            "value" : "快照起初不占用空间，会随着环境的变化而增大。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "快照起初不佔用空間，會隨著虛擬機器的變化而增加。"
+            "value" : "快照起初不佔用空間，會隨著環境的變化而增加。"
           }
         }
       }
@@ -10352,6 +10494,34 @@
         }
       }
     },
+    "Manage profiles and snapshots" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gestionar perfiles e instantáneas"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "プロファイルとスナップショットを管理"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "管理环境和快照"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "管理環境和快照"
+          }
+        }
+      }
+    },
     "Manage snapshots" : {
       "comment" : "VoiceOver name of the Manage button.",
       "localizations" : {
@@ -10920,6 +11090,34 @@
         }
       }
     },
+    "New profile" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nuevo perfil"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新規プロファイル"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新建环境"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新增環境"
+          }
+        }
+      }
+    },
     "New Shortcut" : {
       "localizations" : {
         "es" : {
@@ -10972,63 +11170,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "新增虛擬機器"
-          }
-        }
-      }
-    },
-    "New virtual machine…" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nueva máquina virtual…"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "新しい仮想マシン…"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "新建虚拟机…"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "新增虛擬機器…"
-          }
-        }
-      }
-    },
-    "Next start" : {
-      "comment" : "The heading of the virtual machines to choose from: the one the next start runs.",
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Próximo inicio"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "次回の起動"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "下次启动"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "下次啟動"
           }
         }
       }
@@ -13449,6 +13590,34 @@
         }
       }
     },
+    "Profiles" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Perfiles"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "プロファイル"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "环境"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "環境"
+          }
+        }
+      }
+    },
     "Progress" : {
       "localizations" : {
         "es" : {
@@ -15173,6 +15342,34 @@
         }
       }
     },
+    "Show all %lld snapshots" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mostrar las %lld instantáneas"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld件のスナップショットをすべて表示"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示全部%lld个快照"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "顯示全部%lld個快照"
+          }
+        }
+      }
+    },
     "Show in Search" : {
       "localizations" : {
         "es" : {
@@ -15677,6 +15874,34 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "不包含快照。"
+          }
+        }
+      }
+    },
+    "Snapshots of “%@” can be taken and restored when it is the profile in use." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Las instantáneas de «%@» se pueden crear y restaurar cuando sea el perfil en uso."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@”が使用中のプロファイルのときに、スナップショットの作成と復元ができます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当“%@”是使用中的环境时，可创建和恢复其快照。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "當「%@」是使用中的環境時，可建立和回復其快照。"
           }
         }
       }
@@ -16929,34 +17154,6 @@
         }
       }
     },
-    "Switch" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Cambiar"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "切り替え"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "切换"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "切換"
-          }
-        }
-      }
-    },
     "System" : {
       "comment" : "Title of the sheet where vCPUs and memory are changed.",
       "localizations" : {
@@ -17857,30 +18054,30 @@
         }
       }
     },
-    "The list of virtual machines could not be read." : {
+    "The list of profiles could not be read." : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "No se pudo leer la lista de máquinas virtuales."
+            "value" : "No se pudo leer la lista de perfiles."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "仮想マシンの一覧を読み込めませんでした。"
+            "value" : "プロファイルの一覧を読み込めませんでした。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "无法读取虚拟机列表。"
+            "value" : "无法读取环境列表。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "無法讀取虛擬機器清單。"
+            "value" : "無法讀取環境清單。"
           }
         }
       }
@@ -17994,6 +18191,118 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "下次啟動時會將其更新到%@。"
+          }
+        }
+      }
+    },
+    "The profile chosen for the next start can’t be deleted." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se puede eliminar el perfil elegido para el próximo inicio."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "次回の起動用に選択したプロファイルは削除できません。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法删除已选为下次启动项的环境。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法刪除已選為下次啟動項目的環境。"
+          }
+        }
+      }
+    },
+    "The profile could not be created" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo crear el perfil"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "プロファイルを作成できませんでした"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法创建环境"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法建立環境"
+          }
+        }
+      }
+    },
+    "The profile could not be deleted" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo eliminar el perfil"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "プロファイルを削除できませんでした"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法删除环境"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法刪除環境"
+          }
+        }
+      }
+    },
+    "The profile in use can’t be deleted." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se puede eliminar el perfil en uso."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用中のプロファイルは削除できません。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法删除使用中的环境。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法刪除使用中的環境。"
           }
         }
       }
@@ -18305,34 +18614,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "無法建立虛擬機器"
-          }
-        }
-      }
-    },
-    "The virtual machine could not be deleted" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "No se pudo eliminar la máquina virtual"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仮想マシンを削除できませんでした"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "无法删除虚拟机"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "無法刪除虛擬機器"
           }
         }
       }
@@ -19235,30 +19516,30 @@
         }
       }
     },
-    "This app is in the virtual machine “%@”." : {
+    "This app is in the profile “%@”." : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Esta aplicación está en la máquina virtual «%@»."
+            "value" : "Esta aplicación está en el perfil «%@»."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このアプリは仮想マシン“%@”にあります。"
+            "value" : "このアプリはプロファイル“%@”にあります。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此应用位于虚拟机“%@”中。"
+            "value" : "此应用位于环境“%@”中。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此應用程式位於虛擬機器「%@」中。"
+            "value" : "此應用程式位於環境「%@」中。"
           }
         }
       }
@@ -19431,30 +19712,30 @@
         }
       }
     },
-    "This app’s virtual machine no longer exists." : {
+    "This app’s profile no longer exists." : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "La máquina virtual de esta aplicación ya no existe."
+            "value" : "El perfil de esta aplicación ya no existe."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このアプリの仮想マシンはもう存在しません。"
+            "value" : "このアプリのプロファイルはもう存在しません。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此应用所在的虚拟机已不存在。"
+            "value" : "此应用所在的环境已不存在。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此應用程式所在的虛擬機器已不存在。"
+            "value" : "此應用程式所在的環境已不存在。"
           }
         }
       }
@@ -21329,34 +21610,6 @@
         }
       }
     },
-    "Virtual machines" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Máquinas virtuales"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仮想マシン一覧"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "全部虚拟机"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "全部虛擬機器"
-          }
-        }
-      }
-    },
     "VoiceOver can’t read Android’s screen." : {
       "localizations" : {
         "es" : {
@@ -21870,6 +22123,41 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "「%1$@」已在%2$@中"
+          }
+        }
+      }
+    },
+    "“%@” is in “%@”" : {
+      "comment" : "The title of a card on Home: the first argument is an app's name, the second a profile's.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%1$@” is in “%2$@”"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "«%1$@» está en «%2$@»"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%1$@”は“%2$@”にあります"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%1$@”在“%2$@”中"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「%1$@」在「%2$@」中"
           }
         }
       }

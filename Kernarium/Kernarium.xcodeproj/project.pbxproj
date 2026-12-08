@@ -93,6 +93,11 @@
 			path = ../GuestHost/Sources;
 			sourceTree = "<group>";
 		};
+		D40000000000000000000002 /* GuestHostUI */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = ../GuestHost/UI;
+			sourceTree = "<group>";
+		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -137,6 +142,7 @@
 			children = (
 				8AF5E8D1302C966200B19616 /* Kernarium */,
 				D40000000000000000000001 /* GuestHost */,
+				D40000000000000000000002 /* GuestHostUI */,
 				D40000000000000000000011 /* Config */,
 				8AF5E8E1302C966400B19616 /* KernariumTests */,
 				8AF5E8EB302C966400B19616 /* KernariumUITests */,
@@ -203,6 +209,7 @@
 			fileSystemSynchronizedGroups = (
 				8AF5E8D1302C966200B19616 /* Kernarium */,
 				D40000000000000000000001 /* GuestHost */,
+				D40000000000000000000002 /* GuestHostUI */,
 			);
 			name = Kernarium;
 			packageProductDependencies = (

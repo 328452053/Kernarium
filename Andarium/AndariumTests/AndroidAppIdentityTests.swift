@@ -77,7 +77,7 @@ final class AndroidAppIdentityHubTests {
         #expect(try await AndroidAppQuery().suggestedEntities().map(\.id) == entities.map(\.id))
         #expect(hub.ownership(of: entity.id) == .ours(comet.id))
         // The same app's bare identifier is the ordinary virtual machine's, not this one's.
-        #expect(hub.ownership(of: comet.id) == .another(name: VirtualMachineWords.defaultName))
+        #expect(hub.ownership(of: comet.id) == .another(id: nil, name: VirtualMachineWords.defaultName))
     }
 
     @available(iOS 27.0, *)
@@ -305,23 +305,37 @@ final class AndroidAppIdentityHubTests {
         let hub = AndroidAppsHub.shared
         hub.machineLookup = { $0 == games ? .named("Games") : .gone }
         let model = model()
+        let suite = "andarium-identity-test-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let machines = VirtualMachineSwitcher(
+            store: VirtualMachineStore(root: directory()), choice: VirtualMachineChoice(defaults: defaults),
+            inUse: nil, forget: { _ in true })
+        model.machines = machines
         hub.attach(model)
-        defer { hub.machineLookup = AndroidAppsHub.lookUpMachine }
+        defer {
+            hub.machineLookup = AndroidAppsHub.lookUpMachine
+            defaults.removePersistentDomain(forName: suite)
+        }
 
         let other = AndroidAppEntity(id: "\(games.rawValue):\(comet.id)", name: "Comet Hop")
         let error = await thrown { try await OpenAndroidAppIntent(target: other).perform() }
         #expect(error?.reason == .inMachine("Games"))
         // Nothing was asked of Android, started or handed to the model.
         #expect(model.androidApps.opening == nil && model.androidApps.open.pending == nil)
+        // Home's card gets the app and the profile, by its identifier.
+        #expect(machines.elsewhere == .init(app: "Comet Hop", id: games, profile: "Games"))
 
         // The ordinary virtual machine's icon, made before there were several, names the ordinary one.
         let old = AndroidAppEntity(id: comet.id, name: "Comet Hop")
         #expect(await thrown { try await OpenAndroidAppIntent(target: old).perform() }?.reason
             == .inMachine(VirtualMachineWords.defaultName))
+        #expect(machines.elsewhere == .init(app: "Comet Hop", id: nil, profile: VirtualMachineWords.defaultName))
 
-        // The virtual machine was deleted.
+        // The virtual machine was deleted: there is nothing to choose, so no card.
+        machines.elsewhere = nil
         let gone = AndroidAppEntity(id: "\(VirtualMachineID().rawValue):\(comet.id)", name: "Comet Hop")
         #expect(await thrown { try await OpenAndroidAppIntent(target: gone).perform() }?.reason == .machineRemoved)
+        #expect(machines.elsewhere == nil)
 
         // An identifier that is none, or whose virtual machine cannot be looked up, keeps main's words.
         hub.machineLookup = { _ in .unknown }

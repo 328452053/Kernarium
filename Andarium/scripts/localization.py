@@ -165,7 +165,7 @@ FEATURE_TABLES = {
 
 # Where the compiler-extracted strings of each source tree belong.
 SYNC_SOURCES = {
-    "Localizable": ("Andarium/Andarium/", "GuestHost/Sources/"),
+    "Localizable": ("Andarium/Andarium/", "GuestHost/Sources/", "GuestHost/UI/"),
     "JIT": ("Andarium/Andarium/",),
     "Feedback": ("Andarium/Andarium/",),
     "FollowX": ("Andarium/Andarium/",),
