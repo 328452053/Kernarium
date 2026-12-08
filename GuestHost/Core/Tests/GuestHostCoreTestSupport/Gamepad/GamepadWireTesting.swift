@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-import AndariumCore
+import GuestHostCore
 import Foundation
 
 // The gamepad wire read from the other end: what the guest's relay does with

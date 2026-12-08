@@ -13,7 +13,7 @@ import Foundation
 /// so the bound covers what the stream does with the caller and nothing else.
 /// The wait for the thread to be running has a bound too, of a size no start
 /// reaches.
-func returnsWithoutWaiting(within bound: TimeInterval = 30, _ work: @escaping @Sendable () -> Void) -> Bool {
+public func returnsWithoutWaiting(within bound: TimeInterval = 30, _ work: @escaping @Sendable () -> Void) -> Bool {
     let started = DispatchSemaphore(value: 0)
     let finished = DispatchSemaphore(value: 0)
     Thread {

@@ -388,7 +388,8 @@ show the end screen and require reopening the app.
 - **Game controllers.** Foreground-only HID relay over vsock 5558
   (`GamepadProtocol`) exposing connected controllers (DualSense, DualShock 4,
   Xbox, generic HID) with rumble/light/player LEDs; button presses wake a
-  self-suspended guest.
+  self-suspended guest. [GuestHost](../GuestHost/README.md#rules) owns the
+  host controller and rumble implementation.
 - **Key store wire.** The guest's key services reach the host over vsock 700
   (KeyMint), 702 (Weaver), 703 (fingerprint) and 704 (bootstrap) in KNKS
   frames (`GuestKeyStoreProtocol`, with its bounds in `GuestKeyStoreRules`

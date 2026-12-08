@@ -3,7 +3,7 @@
 import CoreHaptics
 import Foundation
 import Testing
-@testable import AndariumCore
+@testable import GuestHostCore
 
 /// How each element of a score feels, against the design's table, and that
 /// every shape is bounded by the duration the guest reported and builds a

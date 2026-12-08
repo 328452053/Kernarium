@@ -2,7 +2,7 @@
 
 import Foundation
 import Testing
-@testable import AndariumCore
+@testable import GuestHostCore
 
 /// The haptics wire format against the golden frames in
 /// `tests/unit/andarium/fixtures/haptics-golden-frames.txt`, which the guest's
