@@ -82,9 +82,9 @@ struct ProfileTree: Identifiable, Equatable {
         return facts.dropFirst().reduce(facts.first ?? "") { ProfileWords.joined($0, $1) }
     }
 
-    /// Why the root can be deleted by no action, where it is drawn: only the
-    /// profile chosen for the next start says so, since the one in use says
-    /// "In use" and nothing beside it.
+    /// The line under the root that says why it has no delete: only the profile
+    /// chosen for the next start has one. The one in use says "In use" and
+    /// carries its reason as the root's hint.
     var reason: String? {
         standing == .chosen ? ProfileWords.chosenCannotBeDeleted : nil
     }
@@ -134,7 +134,7 @@ struct ProfileActions: Equatable {
     var message: String?
 
     /// Whether there is anything to do: a root that offers nothing opens no
-    /// dialog, and says its reason as a hint instead.
+    /// dialog; the one in use says why as its hint, the one chosen in its line.
     var offersAnything: Bool { use || delete != nil }
 }
 

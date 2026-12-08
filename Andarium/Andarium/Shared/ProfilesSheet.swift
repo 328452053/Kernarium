@@ -137,7 +137,8 @@ struct ProfileTreeSection: View {
     }
 
     /// A button that opens the root's dialog where the dialog offers something;
-    /// otherwise plain words that carry the reason as their hint.
+    /// otherwise plain words: the profile in use carries its reason as their
+    /// hint, the one chosen has its own line (`ProfileTree.reason`).
     private func root(hasChildren: Bool) -> some View {
         let total = model.snapshots.total
         let line = tree.line(total: total)
