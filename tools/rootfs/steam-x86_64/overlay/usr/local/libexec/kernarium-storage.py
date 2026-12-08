@@ -675,6 +675,7 @@ def prepare() -> None:
     print(f"DECKARIUM disk-growth {growth}", flush=True)
     bind_user_var(DATA)
     bind_persistent(DATA)
+    print("DECKARIUM stage game-disk-ready", flush=True)
     status("Starting Steam")
 
 

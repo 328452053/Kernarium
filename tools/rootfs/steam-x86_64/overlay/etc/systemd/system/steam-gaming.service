@@ -23,7 +23,8 @@ TTYReset=yes
 TTYVHangup=yes
 TTYVTDisallocate=yes
 ExecStart=/usr/local/bin/steam-gaming-session
-StandardOutput=journal
+# The Steam supervisor inherits the serial console for stage lines.
+StandardOutput=file:/dev/console
 StandardError=journal
 
 [Install]

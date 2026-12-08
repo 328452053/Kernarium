@@ -787,6 +787,11 @@ class ImageContract(unittest.TestCase):
 
 
 class Overlay(unittest.TestCase):
+    def test_the_gaming_session_sends_stage_stdout_to_the_console(self) -> None:
+        unit = (OVERLAY / "etc/systemd/system/steam-gaming.service").read_text()
+        self.assertIn("\nStandardOutput=file:/dev/console\n", unit)
+        self.assertIn("\nStandardError=journal\n", unit)
+
     def test_the_input_rules_cover_uinput_and_hidraw_for_the_input_group(self) -> None:
         rules = (OVERLAY / "etc/udev/rules.d/70-uml-steam-input.rules").read_text()
         self.assertIn('KERNEL=="uinput"', rules)
@@ -905,6 +910,22 @@ class SessionLauncher(unittest.TestCase):
         """The installer as the storage stage places it: a regular file the user may execute."""
         write(self.client, "installer")
         self.client.chmod(0o755)
+
+    def test_console_markers_follow_client_start_and_visible_big_picture(self) -> None:
+        self.runs.extend(({"code": 42}, {"visible_after": 1}))
+        console = io.StringIO()
+        with contextlib.redirect_stdout(console):
+            self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(self.started, ["screen", "steam", "steam"])
+        self.assertEqual(console.getvalue().splitlines(), [
+            "DECKARIUM stage steam-starting", "DECKARIUM stage steam-ready"])
+
+    def test_an_exited_client_does_not_publish_steam_ready(self) -> None:
+        self.runs.append({"code": 1})
+        console = io.StringIO()
+        with contextlib.redirect_stdout(console):
+            self.assertEqual(session_launcher.main(), 1)
+        self.assertEqual(console.getvalue(), "DECKARIUM stage steam-starting\n")
 
     def big_picture_visible(self) -> bool:
         return self.visible_after is not None and self.current is not None and self.current.polls > self.visible_after
@@ -2466,12 +2487,12 @@ class DiskGrowth(unittest.TestCase):
             ("resize2fs", str(self.device), "2048"),
             ("dumpe2fs", "-h", str(self.device)),
         ])
-        self.assertEqual(self.marks(), ["DECKARIUM disk-growth grown"])
+        self.assertEqual(self.marks(), ["DECKARIUM disk-growth grown", "DECKARIUM stage game-disk-ready"])
 
     def test_same_size_does_not_call_resize(self) -> None:
         storage.prepare()
         self.assertNotIn("resize2fs", [command[0] for command in self.commands])
-        self.assertEqual(self.marks(), ["DECKARIUM disk-growth unchanged"])
+        self.assertEqual(self.marks(), ["DECKARIUM disk-growth unchanged", "DECKARIUM stage game-disk-ready"])
 
     def test_a_smaller_partition_or_unknown_filesystem_size_cannot_trigger_resize(self) -> None:
         self.capacity -= self.block_size
@@ -2482,7 +2503,7 @@ class DiskGrowth(unittest.TestCase):
                 self.console.seek(0)
                 storage.prepare()
                 self.assertNotIn("resize2fs", [command[0] for command in self.commands])
-                self.assertEqual(self.marks(), ["DECKARIUM disk-growth refused"])
+                self.assertEqual(self.marks(), ["DECKARIUM disk-growth refused", "DECKARIUM stage game-disk-ready"])
 
     def test_foreign_mount_refuses_before_any_device_command(self) -> None:
         self.mountinfo.write_text(self.mounted(Path("/mnt/games")))
@@ -2517,7 +2538,7 @@ class DiskGrowth(unittest.TestCase):
                 self.console.seek(0)
                 storage.prepare()
                 self.assertIn("Kernarium: data disk growth refused:", self.console.getvalue())
-                self.assertEqual(self.marks(), ["DECKARIUM disk-growth refused"])
+                self.assertEqual(self.marks(), ["DECKARIUM disk-growth refused", "DECKARIUM stage game-disk-ready"])
 
 
 class StorageStage(unittest.TestCase):

@@ -235,6 +235,18 @@ package contents are trusted as the pinned snapshot's packages installed them.
   client to exit (`steam -shutdown`, at most 40 seconds) before systemd powers
   the machine off.
 
+The host reads these lines from the guest console. Steam's two stage lines are
+each emitted once per gaming session, including sessions that retry bootstrap.
+
+| Stage | Console line | When printed |
+| --- | --- | --- |
+| Disk growth | `DECKARIUM disk-growth grown` | The checked ext4 filesystem's block count increased. |
+| Disk growth | `DECKARIUM disk-growth unchanged` | Ext4 already occupies all whole blocks in the partition. |
+| Disk growth | `DECKARIUM disk-growth refused` | The disk could not be checked, mounted or accepted, or the growth attempt failed. |
+| Game disk ready | `DECKARIUM stage game-disk-ready` | The storage stage has prepared the data disk and its bind mounts. |
+| Steam starting | `DECKARIUM stage steam-starting` | The supervisor starts the first client process. |
+| Steam ready | `DECKARIUM stage steam-ready` | The supervisor first sees the Big Picture window viewable. |
+
 ## Video decode
 
 Valve's x86-64 CEF has no stateful V4L2 decoder, so its only hardware path is
