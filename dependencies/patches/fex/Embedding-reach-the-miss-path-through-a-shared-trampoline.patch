@@ -169,7 +169,7 @@ index ce4e2d26ee7d15eb43b12c39cd4e3de276180eed..ece02acc4c1fa09215e937aad3eb20d4
    }
  
 diff --git a/FEXCore/Source/Interface/Core/JIT/JIT.cpp b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
-index bac34dca2f2406c4e930b6ae37f3c1d5b6350bd5..8a4edda6a8bb5a5686a30f84242f3a8cf8f63087 100644
+index cc8a49e8a3705736a3f91ac5bd426301a0171f7e..5697c00e6e4da732d0c206fac7e2890719447662 100644
 --- a/FEXCore/Source/Interface/Core/JIT/JIT.cpp
 +++ b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
 @@ -915,10 +915,14 @@ CodeBuffer::CodeBufferAllocation Arm64JITCore::AllocateCodeBufferInSharedCache(s
@@ -201,7 +201,7 @@ index bac34dca2f2406c4e930b6ae37f3c1d5b6350bd5..8a4edda6a8bb5a5686a30f84242f3a8c
    EmbedderColdSites.clear();
    EmbedderBudgetSites.clear();
    EmbedderLoopSites.clear();
-@@ -1288,6 +1298,18 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
+@@ -1291,6 +1301,18 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
      LOGMAN_THROW_A_FMT((reinterpret_cast<uintptr_t>(AllocatedInfo.BufferAllocationOffset) % 16) == 0, "Allocated buffer wasn't 16B "
                                                                                                        "aligned?");
  

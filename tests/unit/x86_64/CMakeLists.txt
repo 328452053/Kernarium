@@ -558,6 +558,14 @@ if(TARGET uml_x86_64_jit)
         COMMAND uml_x86_64_jit_cpuid_tests${_t}
         LABELS cpu;x86-64
         TIMEOUT 300)
+    # LDMXCSR and POPF end a dispatch exactly when they leave another
+    # floating-point mode than the space's, in every mode.
+    uml_add_x86_64_test_binary(uml_x86_64_jit_fp_mode_tests${_t}
+        x86_64_jit_fp_mode_tests.cpp JIT ${_region})
+    uml_add_unit_test(
+        NAME x86-64-jit-fp-mode${_n}
+        COMMAND uml_x86_64_jit_fp_mode_tests${_t}
+        LABELS cpu;x86-64)
     # VPDPBUSD and its relatives under every lowering the host can run.
     uml_add_x86_64_test_binary(uml_x86_64_jit_vnni_tests${_t}
         x86_64_jit_vnni_tests.cpp JIT ${_region})
@@ -615,8 +623,11 @@ if(TARGET uml_x86_64_jit)
             COMMAND uml_x86_64_jit_seam_tests
             LABELS cpu;x86-64)
         # The end of an engine through the seam's deleter under Guard Malloc,
-        # run directly because a protected launcher drops the variable.
-        if(EXISTS /usr/lib/libgmalloc.dylib)
+        # run directly because a protected launcher drops the variable. A
+        # binary with AddressSanitizer or ThreadSanitizer is killed at launch
+        # under it (both replace malloc), so such a tree has no such test.
+        if(EXISTS /usr/lib/libgmalloc.dylib AND
+           NOT CMAKE_CXX_FLAGS MATCHES "-fsanitize=[^ ]*(address|thread)")
             uml_add_unit_test(
                 NAME x86-64-jit-seam-guard-malloc
                 COMMAND uml_x86_64_jit_seam_tests
@@ -643,8 +654,10 @@ if(TARGET uml_x86_64_jit)
     # The same binary under Guard Malloc, which a region engine's end must
     # survive: the pages it wrote are given back as its blocks go, and nothing
     # of it is read after it is freed. The binary runs directly, since a
-    # protected launcher such as nice drops DYLD_INSERT_LIBRARIES.
-    if(_n STREQUAL "-region" AND EXISTS /usr/lib/libgmalloc.dylib)
+    # protected launcher such as nice drops DYLD_INSERT_LIBRARIES. An
+    # AddressSanitizer or ThreadSanitizer tree has no such test, as above.
+    if(_n STREQUAL "-region" AND EXISTS /usr/lib/libgmalloc.dylib AND
+       NOT CMAKE_CXX_FLAGS MATCHES "-fsanitize=[^ ]*(address|thread)")
         uml_add_unit_test(
             NAME x86-64-jit-code-memory-region-guard-malloc
             COMMAND uml_x86_64_jit_code_memory_tests${_t}

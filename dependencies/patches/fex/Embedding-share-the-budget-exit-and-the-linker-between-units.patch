@@ -77,10 +77,10 @@ index ece02acc4c1fa09215e937aad3eb20d4d3999c14..682a57a70b4c48c1c23fe7e763212953
      if (!Site->RIPInState) {
        LoadConstant(ARMEmitter::Size::i64Bit, TMP1, Site->GuestRIP);
 diff --git a/FEXCore/Source/Interface/Core/JIT/JIT.cpp b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
-index 8a4edda6a8bb5a5686a30f84242f3a8cf8f63087..5cf4e70bdeb00c2e6292262ecdaffc0e63aafbde 100644
+index 5697c00e6e4da732d0c206fac7e2890719447662..e9a70d8076f388f39fcca2319ab8ccf41e636256 100644
 --- a/FEXCore/Source/Interface/Core/JIT/JIT.cpp
 +++ b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
-@@ -1176,11 +1176,18 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
+@@ -1179,11 +1179,18 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
      b_OrRestart(&l_DoLink);
      br(TMP1);
      BindOrRestart(&l_DoLink);
@@ -101,7 +101,7 @@ index 8a4edda6a8bb5a5686a30f84242f3a8cf8f63087..5cf4e70bdeb00c2e6292262ecdaffc0e
      dc64(0); // HostCode
      if (PendingJumpThunk.PatchSiteAddress) {
        // GuestRIP with an extra step
-@@ -1192,8 +1199,10 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
+@@ -1195,8 +1202,10 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
      dc64(PendingJumpThunk.CallerAddress - ThunkAddress); // CallerOffset
    }
  

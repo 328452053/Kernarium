@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 import Testing
-@testable import AndariumCore
+@testable import GuestHostCore
 
 struct RulerThinningTests {
     /// The memory ruler: a long tick every gibibyte (16 positions of 64 MiB)
