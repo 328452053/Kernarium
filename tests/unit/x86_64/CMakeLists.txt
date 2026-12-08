@@ -538,6 +538,13 @@ if(TARGET uml_x86_64_jit)
         COMMAND uml_x86_64_jit_cpuid_tests${_t}
         LABELS cpu;x86-64
         TIMEOUT 300)
+    # LDMXCSR of the mode a space already has, in every mode, ends no dispatch.
+    uml_add_x86_64_test_binary(uml_x86_64_jit_fp_mode_tests${_t}
+        x86_64_jit_fp_mode_tests.cpp JIT ${_region})
+    uml_add_unit_test(
+        NAME x86-64-jit-fp-mode${_n}
+        COMMAND uml_x86_64_jit_fp_mode_tests${_t}
+        LABELS cpu;x86-64)
     # VPDPBUSD and its relatives under every lowering the host can run.
     uml_add_x86_64_test_binary(uml_x86_64_jit_vnni_tests${_t}
         x86_64_jit_vnni_tests.cpp JIT ${_region})
