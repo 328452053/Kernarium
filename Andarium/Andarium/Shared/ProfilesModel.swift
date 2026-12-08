@@ -82,9 +82,17 @@ struct ProfileTree: Identifiable, Equatable {
         return facts.dropFirst().reduce(facts.first ?? "") { ProfileWords.joined($0, $1) }
     }
 
-    /// What VoiceOver reads for the root.
+    /// Why the root can be deleted by no action, where it is drawn: only the
+    /// profile chosen for the next start says so, since the one in use says
+    /// "In use" and nothing beside it.
+    var reason: String? {
+        standing == .chosen ? ProfileWords.chosenCannotBeDeleted : nil
+    }
+
+    /// What VoiceOver reads for the root. It reads the reason too, as the
+    /// root's hint does not.
     func spoken(total: SnapshotFigure?, locale: Locale = .current) -> String {
-        ([name] + facts(total: total)).joined(separator: VirtualMachineWords.joint(locale))
+        ([name] + facts(total: total) + (reason.map { [$0] } ?? [])).joined(separator: VirtualMachineWords.joint(locale))
     }
 }
 
@@ -162,7 +170,21 @@ enum ProfileWords {
     }
     static var deleteProfile: String { String(localized: "Delete profile\u{2026}") }
     static var inUseStays: String { String(localized: "The profile in use can\u{2019}t be deleted.") }
-    static var chosenStays: String { String(localized: "The profile chosen for the next start can\u{2019}t be deleted.") }
+    /// Under the root of the profile chosen for the next start, which has no
+    /// action: the choice is taken back first, by choosing another.
+    static var chosenCannotBeDeleted: String {
+        String(localized: "Can\u{2019}t be deleted while chosen. Choose another profile first.")
+    }
+    /// The text of the card of an icon whose profile is chosen already, under
+    /// the title that names the app and the profile (`isElsewhere`).
+    static var alreadyChosen: String { String(localized: "That profile is already chosen for the next start.") }
+    /// The question before a snapshot of another profile is deleted: the
+    /// snapshot's name (or its date where it has none), then the profile's.
+    static func deleteSnapshot(_ item: SnapshotSummary, from profile: String) -> String {
+        String(
+            localized: "Delete \u{201C}\(SnapshotWords.title(of: item))\u{201D} from \u{201C}\(profile)\u{201D}?",
+            comment: "The first argument is a snapshot's name, or the date it was taken where it has none; the second is the name of the profile it is in.")
+    }
     static var deleting: String {
         String(localized: "Deleting", comment: "A row whose profile is being deleted, as VoiceOver reads it.")
     }
@@ -241,7 +263,8 @@ final class ProfilesModel {
             // Choosing the one in use takes a pending choice back.
             return ProfileActions(use: switcher.isChangePending, message: ProfileWords.inUseStays)
         case .chosen:
-            return ProfileActions(message: ProfileWords.chosenStays)
+            // Its root says why itself (`ProfileTree.reason`).
+            return ProfileActions()
         case .other:
             let busy = switcher.isDeleting || deletingSnapshot?.profile == tree.id
             return ProfileActions(use: true, delete: busy ? nil : switcher.machines.first { $0.id == tree.id.id })

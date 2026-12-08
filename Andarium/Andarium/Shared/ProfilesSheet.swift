@@ -149,6 +149,14 @@ struct ProfileTreeSection: View {
                 .font(.footnote)
                 .foregroundStyle(tree.standing == .chosen ? Color.accentColor : Color.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            // Why no action deletes it, and what comes first. The row's label
+            // reads it, so the hint does not (`ProfileTree.spoken`).
+            if let reason = tree.reason {
+                Text(reason)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         return Group {
             if offered.offersAnything {
@@ -388,7 +396,7 @@ struct OtherSnapshotPrompts: ViewModifier {
     func body(content: Content) -> some View {
         let target = model.profiles.deleteTarget
         content.alert(
-            target.map { SnapshotWords.deleteTitle(of: $0.item) } ?? "",
+            target.map { ProfileWords.deleteSnapshot($0.item, from: $0.profileName) } ?? "",
             isPresented: Binding(
                 get: { model.profiles.deleteTarget != nil },
                 set: { if !$0 { model.profiles.deleteTarget = nil } }),

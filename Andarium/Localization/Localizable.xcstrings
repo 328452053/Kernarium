@@ -5228,6 +5228,35 @@
         }
       }
     },
+    "Can’t be deleted while chosen. Choose another profile first." : {
+      "comment" : "Under the root of the profile chosen for the next start in the Profiles sheet, which has no action: the choice is taken back first, by choosing another profile.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se puede eliminar mientras esté elegido. Elige primero otro perfil."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "選択中は削除できません。先に別のプロファイルを選択してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已选为下次启动项时无法删除。请先选择其他环境。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已選為下次啟動項目時無法刪除。請先選擇其他環境。"
+          }
+        }
+      }
+    },
     "Can’t be restored" : {
       "localizations" : {
         "es" : {
@@ -6860,6 +6889,41 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "要刪除%@的快照嗎？"
+          }
+        }
+      }
+    },
+    "Delete “%@” from “%@”?" : {
+      "comment" : "The first argument is a snapshot's name, or the date it was taken where it has none; the second is the name of the profile it is in.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Delete “%1$@” from “%2$@”?"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Eliminar «%1$@» de «%2$@»?"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%2$@”から“%1$@”を削除しますか？"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要从“%2$@”中删除“%1$@”吗？"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要從「%2$@」中刪除「%1$@」嗎？"
           }
         }
       }
@@ -17578,6 +17642,35 @@
         }
       }
     },
+    "That profile is already chosen for the next start." : {
+      "comment" : "The text of the card on Home after an icon of another profile's app was opened, once that profile is chosen already; the title above it names the app and the profile.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ese perfil ya está elegido para el próximo inicio."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "そのプロファイルは、すでに次回の起動用に選択されています。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "该环境已选为下次启动项。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "該環境已選為下次啟動項目。"
+          }
+        }
+      }
+    },
     "The app conflicts with an app that’s already installed." : {
       "localizations" : {
         "es" : {
@@ -18191,34 +18284,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "下次啟動時會將其更新到%@。"
-          }
-        }
-      }
-    },
-    "The profile chosen for the next start can’t be deleted." : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "No se puede eliminar el perfil elegido para el próximo inicio."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "次回の起動用に選択したプロファイルは削除できません。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "无法删除已选为下次启动项的环境。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "無法刪除已選為下次啟動項目的環境。"
           }
         }
       }

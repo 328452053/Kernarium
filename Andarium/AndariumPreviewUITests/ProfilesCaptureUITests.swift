@@ -6,6 +6,8 @@ import XCTest
 /// is about, so it fails where a launch state no longer shows it.
 final class ProfilesCaptureUITests: XCTestCase {
     private static let several = ["-machines", "Work,Games", "-machineInUse", "Default"]
+    /// Under the root of the profile chosen for the next start.
+    private static let chosenStays = "Can\u{2019}t be deleted while chosen. Choose another profile first."
 
     override func setUp() {
         continueAfterFailure = false
@@ -78,12 +80,16 @@ final class ProfilesCaptureUITests: XCTestCase {
     func testTheSheetWithAChoicePending() {
         capture("sheet-pending", "profiles", Self.several + ["-machineNext", "Work"]) { app in
             XCTAssertTrue(app.buttons["profiles-done"].waitForExistence(timeout: 20), "no Profiles sheet")
+            XCTAssertTrue(self.root(app, "Default").waitForExistence(timeout: 5))
+            XCTAssertFalse(self.root(app, "Default").label.contains(Self.chosenStays), self.root(app, "Default").label)
             // The list makes a tree further down only when it is scrolled to.
             let row = self.root(app, "Work")
             for _ in 0..<4 where !row.isHittable { app.swipeUp() }
             XCTAssertTrue(row.waitForExistence(timeout: 5), "no root for Work")
-            // The one chosen offers nothing: no button.
+            // The one chosen offers nothing: no button. Its line says why and what comes first; the one in use
+            // says only "In use".
             XCTAssertFalse(row.elementType == .button, "the root of the profile chosen is a button")
+            XCTAssertTrue(row.label.contains(Self.chosenStays), row.label)
         }
     }
 
@@ -130,9 +136,31 @@ final class ProfilesCaptureUITests: XCTestCase {
         capture("icon-card-chosen", "profiles-icon", Self.several + ["-machineNext", "Work"]) { app in
             let card = app.descendants(matching: .any).matching(
                 NSPredicate(format: "label BEGINSWITH %@ AND label CONTAINS %@",
-                            "\u{201C}Maps\u{201D} is in", "Close and reopen Andarium to start")).firstMatch
-            XCTAssertTrue(card.waitForExistence(timeout: 20), "no card that asks only to reopen")
+                            "\u{201C}Maps\u{201D} is in \u{201C}Work\u{201D}",
+                            "That profile is already chosen for the next start.")).firstMatch
+            XCTAssertTrue(card.waitForExistence(timeout: 20), "no card that names the app and its chosen profile")
             XCTAssertFalse(app.buttons["profile-icon-choose"].exists)
+            // The sentence about reopening is the note under the Profiles row, once.
+            XCTAssertFalse(card.label.contains("Close and reopen"), card.label)
+            XCTAssertTrue(app.staticTexts["Close and reopen Andarium to start \u{201C}Work\u{201D}."].exists)
+        }
+    }
+
+    @MainActor
+    func testTheQuestionBeforeASnapshotOfAnotherProfileIsDeleted() {
+        capture("question-other-snapshot", "profiles-deleting", Self.several) { app in
+            XCTAssertTrue(app.buttons["profiles-done"].waitForExistence(timeout: 20))
+            let row = app.buttons.matching(identifier: "profiles-other-snapshot").firstMatch
+            for _ in 0..<4 where !row.isHittable { app.swipeUp() }
+            XCTAssertTrue(row.waitForExistence(timeout: 10))
+            row.tap()
+            XCTAssertTrue(app.buttons["Delete\u{2026}"].waitForExistence(timeout: 10))
+            app.buttons["Delete\u{2026}"].tap()
+            let alert = app.alerts.firstMatch
+            XCTAssertTrue(alert.waitForExistence(timeout: 10))
+            // It names the snapshot and the profile it is in: the first of the others, Games.
+            XCTAssertTrue(alert.label.hasPrefix("Delete \u{201C}"), alert.label)
+            XCTAssertTrue(alert.label.hasSuffix(" from \u{201C}Games\u{201D}?"), alert.label)
         }
     }
 
