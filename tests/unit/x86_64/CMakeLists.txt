@@ -307,6 +307,16 @@ if(TARGET uml_x86_64_jit)
             COMMAND uml_x86_64_timestamp_tests ${_timestamp_frequency}
             LABELS cpu;x86-64)
     endforeach()
+    # The jump the JIT restarts a compile with, from the installed header and
+    # library alone.
+    add_executable(uml_x86_64_jit_restart_jump_tests
+        x86_64_jit_restart_jump_tests.cpp)
+    target_link_libraries(uml_x86_64_jit_restart_jump_tests PRIVATE
+        UML::ThirdPartyFEXCore)
+    uml_add_unit_test(
+        NAME x86-64-jit-restart-jump
+        COMMAND uml_x86_64_jit_restart_jump_tests
+        LABELS cpu;x86-64)
     set(_exclusions "${CMAKE_CURRENT_SOURCE_DIR}/jit_corpus_exclusions.tsv")
     foreach(_route IN ITEMS ordinary region)
     if(_route STREQUAL "region")
