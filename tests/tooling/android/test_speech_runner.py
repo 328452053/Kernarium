@@ -151,7 +151,7 @@ def check_vectors(fixture: Path) -> tuple[int, int, int, int]:
     return count, rejected, refused, stream_count
 
 
-PARAGRAPH = "Uses your Apple device's voices, and eSpeak NG for other languages."
+PARAGRAPH = "Uses your Apple device's voices, and eSpeak NG for languages they don't cover."
 
 
 def view(kind: str, *children: str, text: str = "", resource: str = "", description: str = "",
