@@ -87,10 +87,14 @@ constexpr std::string_view bluetooth_prefix{
 constexpr std::string_view high_refresh_prefix{
 	"androidboot.kernarium.high_refresh="};
 
-#if UML_APP_COLOUR_TEST
-/* The colour test launcher's `--wide-colour-boot-arg`: the guest argument the
- * Android side reads to select its wide-colour configuration. */
+/* The colour test launcher's `--wide-colour-boot-arg` makes the guest
+ * argument the Android side reads to select its wide-colour configuration.
+ * The property is the launcher's own, as the others are: no argument and no
+ * release command line sets it, and no product launcher has the option. */
 constexpr std::string_view wide_colour_option{"--wide-colour-boot-arg"};
+constexpr std::string_view wide_colour_prefix{
+	"androidboot.kernarium.wide_colour="};
+#if UML_APP_COLOUR_TEST
 constexpr std::string_view wide_colour_argument{
 	"androidboot.kernarium.wide_colour=1"};
 #endif
@@ -195,6 +199,16 @@ AndroidOptions parse_options(int argc, char *const argv[])
 			throw std::invalid_argument(
 				"the Android serial number follows --android-serialno or "
 				"--android-identity");
+		if (uml::android::carriesPrefix(argument, wide_colour_prefix))
+			throw std::invalid_argument(
+				"the Android wide-colour mode follows the colour test "
+				"launcher's --wide-colour-boot-arg");
+#if !UML_APP_COLOUR_TEST
+		if (argument == wide_colour_option)
+			throw std::invalid_argument(
+				"--wide-colour-boot-arg belongs to the colour test "
+				"launcher; this launcher's display is the sRGB one");
+#endif
 		if (argument.starts_with(identity_option)) {
 			if (!options.identity_file.empty())
 				throw std::invalid_argument(
@@ -493,7 +507,8 @@ std::vector<std::string> boot_command_line(
 		uml::android::lcdDensityPrefix,
 		uml::android::hwTimeoutMultiplierPrefix,
 		uml::android::safeModePrefix,
-		uml::android::displayEdgesPrefix};
+		uml::android::displayEdgesPrefix,
+		wide_colour_prefix};
 	/* A run that has a serial number of its own drops the release's fixed
 	 * one; a run with none leaves the release's command line as it is. */
 	if (serial)

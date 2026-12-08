@@ -153,11 +153,30 @@ uml_add_tooling_test(
 # The macOS Android launcher's own argument checks, on the built executable
 # (registered where the Android CLI is part of the build).
 if(TARGET uml-darwin-android17)
+    # The colour test launcher joins the run where the build has one.
+    set(_uml_colour_test_launcher "")
+    if(TARGET uml-darwin-android17-colour-test)
+        set(_uml_colour_test_launcher
+            $<TARGET_FILE:uml-darwin-android17-colour-test>)
+    endif()
     uml_add_tooling_test(
         NAME android17-launcher-arguments
         COMMAND ${Python3_EXECUTABLE} -B
             ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_android17_launcher_arguments.py
             $<TARGET_FILE:uml-darwin-android17>
+            ${_uml_colour_test_launcher}
+        LABELS android
+        TIMEOUT 120)
+endif()
+
+# The desktop product launcher's refusal of the same options, where the build
+# has one (the integration tree).
+if(TARGET uml-darwin)
+    uml_add_tooling_test(
+        NAME desktop-launcher-colour-options
+        COMMAND ${Python3_EXECUTABLE} -B
+            ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_desktop_launcher_colour_options.py
+            $<TARGET_FILE:uml-darwin>
         LABELS android
         TIMEOUT 120)
 endif()

@@ -722,6 +722,8 @@ PreparedArguments prepare_host_arguments(
 			prepared.gpu.colour = *colour;
 			prepared.gpu.colour.test.offerScanout10Bit = offer;
 			prepared.gpu.enabled = true;
+		} else if (argument == "--display-colour") {
+			throw std::invalid_argument("--display-colour requires a value");
 		} else if (argument == "--offer-scanout-10bit") {
 			prepared.gpu.colour.test.offerScanout10Bit = true;
 			prepared.gpu.enabled = true;
@@ -735,6 +737,12 @@ PreparedArguments prepare_host_arguments(
 				"the colour test launcher; this launcher's display is "
 				"the sRGB one");
 #endif
+		} else if (argument == "--wide-colour-boot-arg") {
+			/* The Android colour test launcher turns it into the guest's
+			 * argument before it gets here; no other launcher has it. */
+			throw std::invalid_argument(
+				"--wide-colour-boot-arg belongs to the Android colour test "
+				"launcher");
 		} else if (valued("--camera=")) {
 			if (value == "none")
 				prepared.camera = CameraSource::none;

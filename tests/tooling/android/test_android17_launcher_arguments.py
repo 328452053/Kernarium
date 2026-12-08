@@ -24,11 +24,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import key_store_cases  # noqa: E402
 
 EMULATOR = ""
+# The colour test launcher, when the build has one: the only launcher with the
+# wide-colour and display-colour options.
+COLOUR_TEST_EMULATOR = ""
 
 
-def launcher(*arguments: str) -> subprocess.CompletedProcess:
+def launcher(*arguments: str, executable: str = "") -> subprocess.CompletedProcess:
     return subprocess.run(
-        [EMULATOR, "--help", *arguments], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        [executable or EMULATOR, "--help", *arguments], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT, text=True, timeout=30, check=False)
 
 
@@ -77,6 +80,44 @@ class LauncherArgumentTests(unittest.TestCase):
                 ("androidboot.serialno", "serial number")):
             with self.subTest(argument):
                 self.refused(argument, reason)
+
+    def test_the_colour_test_options_are_refused_by_the_product_launcher(self) -> None:
+        # The options of the colour test launcher, the guest argument they make and the
+        # forms in which that argument may be carried.
+        for argument, reason in (
+                ("--wide-colour-boot-arg", "colour test launcher"),
+                ("--display-colour=p3", "colour test launcher"),
+                ("--display-colour=p3-hdr:115:both", "colour test launcher"),
+                ("--display-colour", "colour test launcher"),
+                ("--offer-scanout-10bit", "colour test launcher"),
+                ("androidboot.kernarium.wide_colour=1", "wide-colour mode"),
+                ("androidboot.kernarium.wide_colour=0", "wide-colour mode"),
+                ("quiet androidboot.kernarium.wide_colour=1", "wide-colour mode"),
+                ('"androidboot.kernarium.wide_colour=1"', "wide-colour mode"),
+                ("androidboot.kernarium.wide_colour", "wide-colour mode"),
+                ("quiet androidboot.kernarium.wide_colour", "wide-colour mode")):
+            with self.subTest(argument):
+                self.refused(argument, reason)
+
+    def test_the_colour_test_launcher_takes_its_options_and_keeps_the_property_its_own(self) -> None:
+        if not COLOUR_TEST_EMULATOR:
+            self.skipTest("this build has no colour test launcher")
+        for argument in ("--wide-colour-boot-arg", "--display-colour=srgb", "--display-colour=p3",
+                         "--display-colour=p3-hdr:115:both", "--display-colour=low-headroom",
+                         "--offer-scanout-10bit"):
+            with self.subTest(argument):
+                result = launcher(argument, executable=COLOUR_TEST_EMULATOR)
+                self.assertEqual(result.returncode, 0, result.stdout)
+        # A value is stated, and the property is the launcher's: no argument sets it.
+        for argument, reason in (("--display-colour", "requires a value"),
+                                 ("--display-colour=bogus", "--display-colour must be"),
+                                 ("androidboot.kernarium.wide_colour=1", "wide-colour mode"),
+                                 ("quiet androidboot.kernarium.wide_colour=1", "wide-colour mode"),
+                                 ("androidboot.kernarium.wide_colour", "wide-colour mode")):
+            with self.subTest(argument):
+                result = launcher(argument, executable=COLOUR_TEST_EMULATOR)
+                self.assertNotEqual(result.returncode, 0, f"accepted: {argument!r}")
+                self.assertIn(reason, result.stdout)
 
     def test_ordinary_arguments_and_the_identity_options_are_not_refused(self) -> None:
         for argument in ("quiet", "--android-serialno=TESTONLY123", "--net-mac=02:aa:bb:cc:dd:ee"):
@@ -327,4 +368,6 @@ class LockedFolderTests(unittest.TestCase):
 
 if __name__ == "__main__":
     EMULATOR = sys.argv.pop(1)
+    if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):
+        COLOUR_TEST_EMULATOR = sys.argv.pop(1)
     unittest.main()
