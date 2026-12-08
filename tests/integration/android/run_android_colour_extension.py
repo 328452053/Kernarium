@@ -24,8 +24,9 @@ configuration, and reads what the guest and the host's log show:
       the P3 chromaticities and colorimetry block and no HDR block;
 - K5  a test launcher whose display states HDR (PQ and HLG, a test-only
       pairing): the guest's EDID has the HDR blocks;
-- K7  the guest's suspend and wake on that launcher: the host holds sRGB SDR
-      and the kernel's next commit describes the frame again.
+- K7  the guest's suspend and wake on that launcher: the host keeps the
+      description it held (sRGB SDR here) and the kernel's next commit
+      describes the frame again.
 
 The Android image of this release does not read the wide-colour boot argument
 (androidboot.kernarium.wide_colour), so its SurfaceFlinger lists the NATIVE
@@ -38,22 +39,30 @@ any interface the shell user can read: the kernel's probe line and the
 feature bit stand for them. A device reset has no trigger the shell user can
 pull, and the host unit tests (gpu-scanout-description) own it.
 
-Frames are compared as the digest of the whole BGRX frame of the launcher's
-VNC display. The boot animation pauses on a few frames: the held frames of a
-boot are the non-black frames the sampler saw unchanged for at least a second
+Frames are compared as the digest of the visible channels (blue, green and red;
+the X byte of the launcher's BGRX VNC display is not a colour) of the whole
+frame. What the rows claim is what is compared, no more: the boot animation's
+held frames and the one frame the screen rests on afterwards. Frames in motion
+are not compared. The boot animation pauses on a few frames: the held frames of
+a boot are the non-black frames the sampler saw unchanged for at least a second
 until two seconds before sys.boot_completed was read, in order. How far the
-animation has run when the boot completes differs from boot to boot, and a
-loaded host makes the sampler miss a pause, so two boots agree when they share
-a held frame and the shared frames come in the same order (and disagree when
-they share none). The screen after boot is the most common frame
-of a thirty-second window that starts ten seconds after sys.boot_completed (the
-setup wizard of a fresh data disk, whose logo animation rests on one frame) and
-must be the same in every boot. A boot with no held frame fails and is run again
-alone.
+animation has run when the boot completes differs from boot to boot, so the
+boot that held fewer frames must have held a subsequence of the other's: every
+frame it held is one the other held, in the same order, and boots that held the
+same number of frames held the same frames. The screen after boot is the most
+common frame of a thirty-second window that starts ten seconds after
+sys.boot_completed (the setup wizard of a fresh data disk, whose logo animation
+rests on one frame). It must be at least half of the window's non-black frames
+and the same in every boot. A boot with no held frame, or whose frames differ
+from the reference's, fails and is run again alone.
 
-tests/tooling/android/test_colour_extension_runner.py reads captured output of
-the guest and checks every decision made here. Every wait has a deadline and
-the launcher is stopped through its own process on any exit.
+Every participating boot's whole launcher log, including the one after the K7
+wake, is checked for a guest illegal instruction whichever rows are selected.
+
+tests/tooling/android/test_colour_extension_runner.py reads synthetic inputs
+in the shape of the guest's output and checks every decision made here. Every
+wait has a deadline and the launcher is stopped through its own process on any
+exit.
 """
 
 from __future__ import annotations
@@ -134,6 +143,8 @@ P3_CHROMATICITY = bytes.fromhex("0f91ae5243b0260f5054")
 CHROMATICITY_OFFSET = 0x19
 FEATURES_OFFSET = 0x18
 SRGB_FEATURE_BIT = 0x04
+# The colour fields of SurfaceFlinger's "HWC Support:" line the rows judge.
+HWC_SUPPORT_FIELDS = ("wideColorGamut", "hdr10plus", "hdr10", "hlg", "dv")
 
 CONFIGURATIONS = {
     # name: (emulator option, launcher arguments)
@@ -162,12 +173,12 @@ class Description:
     cause: str
     text: str
     colorimetry: int
-    has_metadata: bool
+    eotf: int | None  # None: the description carries no metadata
 
     @property
     def sdr(self) -> bool:
-        """An sRGB SDR frame: colorimetry 0 and no metadata."""
-        return self.colorimetry == 0 and not self.has_metadata
+        """An sRGB SDR frame: colorimetry 0 and either no metadata or metadata of traditional gamma SDR (EOTF 0)."""
+        return self.colorimetry == 0 and self.eotf in (None, 0)
 
 
 @dataclasses.dataclass
@@ -194,6 +205,7 @@ class Frames:
     screen: str | None = None
     screen_count: int = 0
     sampled: int = 0  # Samples the held frames were read from.
+    window: int = 0  # Non-black samples of the window the screen frame was read from.
 
 
 @dataclasses.dataclass
@@ -241,7 +253,12 @@ def parse_descriptions(log: str) -> list[Description]:
         colourimetry = re.search(r"colorimetry=(\d+)", text)
         if scanout != "0" or not colourimetry:
             raise Failure(f"a description line that is none of the host's: {text!r}")
-        found.append(Description(int(flush), cause, text, int(colourimetry.group(1)), "metadata=none" not in text))
+        # virtio_gpu_device.cpp describeFrame: "metadata=none", or "eotf=<number> primaries=...".
+        eotf = re.search(r"\beotf=(\d+)", text)
+        if "metadata=none" not in text and not eotf:
+            raise Failure(f"a description line that is none of the host's: {text!r}")
+        found.append(Description(int(flush), cause, text, int(colourimetry.group(1)),
+                                 int(eotf.group(1)) if eotf else None))
     return found
 
 
@@ -284,10 +301,16 @@ def decode_edid(data: bytes) -> Edid:
             problems.append(f"block {number} is not a CTA-861 extension")
             continue
         end = block[2]
+        if end > EDID_BLOCK - 1:
+            problems.append(f"block {number}'s data collection ends at {end}, past the block's checksum")
+            continue
         offset = 4
         while offset < end:
             header = block[offset]
             kind, length = header >> 5, header & 0x1F
+            if offset + 1 + length > end:
+                problems.append(f"block {number}'s data block at {offset} runs past the end of the collection ({end})")
+                break
             payload = block[offset + 1:offset + 1 + length]
             if kind == 7 and length >= 1:
                 if payload[0] == 0x05 and length == 3:
@@ -315,16 +338,32 @@ def parse_screen(dump: str) -> Screen:
             flags[name] = value == "true"
     if not modes or wide is None or not support:
         raise Failure("SurfaceFlinger's dump has no colour modes, wide-colour line or HWC support line")
-    return Screen(modes, wide.group(1) == "1", flags, set(re.findall(r"hdrOutputType=(\w+)", dump)))
+    # A changed dump must not read as "no HDR": every support field the rows judge and an output type are required.
+    absent = [name for name in HWC_SUPPORT_FIELDS if name not in flags]
+    output_types = set(re.findall(r"hdrOutputType=(\w+)", dump))
+    if absent or not output_types:
+        raise Failure(f"SurfaceFlinger's dump has no HWC support field(s) {absent}"
+                      if absent else "SurfaceFlinger's dump has no hdrOutputType")
+    return Screen(modes, wide.group(1) == "1", flags, output_types)
 
 
-def most_common(samples: list[tuple[float, str, bool]], start: float, end: float) -> tuple[str | None, int]:
-    """The most common non-black frame digest sampled between `start` and `end`, with its count."""
+def visible_frame(frame: bytes) -> tuple[str, bool]:
+    """The digest of a BGRX frame's visible channels (not its X bytes) and whether those channels are all zero."""
+    channels = [frame[offset::4] for offset in range(3)]
+    digest = hashlib.sha256()
+    for channel in channels:
+        digest.update(channel)
+    return digest.hexdigest()[:16], not any(any(channel) for channel in channels)
+
+
+def most_common(samples: list[tuple[float, str, bool]], start: float, end: float) -> tuple[str | None, int, int]:
+    """The most common non-black frame digest sampled between `start` and `end`, its count and the count of all
+    the non-black samples there."""
     counts = collections.Counter(digest for when, digest, black in samples if start <= when < end and not black)
     if not counts:
-        return None, 0
+        return None, 0, 0
     digest, count = counts.most_common(1)[0]
-    return digest, count
+    return digest, count, sum(counts.values())
 
 
 def held_frames(samples: list[tuple[float, str, bool]], end: float) -> tuple[str, ...]:
@@ -355,24 +394,32 @@ def held_frames(samples: list[tuple[float, str, bool]], end: float) -> tuple[str
 
 
 def frames_from(samples: list[tuple[float, str, bool]], boot_done: float) -> Frames:
-    screen, screen_count = most_common(
+    screen, screen_count, window = most_common(
         samples, boot_done + SETTLE_SECONDS, boot_done + SETTLE_SECONDS + WINDOW_SECONDS)
     end = boot_done - HELD_MARGIN_SECONDS
     return Frames(held_frames(samples, end), screen, screen_count,
-                  sum(1 for when, _, black in samples if when < end and not black))
+                  sum(1 for when, _, black in samples if when < end and not black), window)
 
 
 # ---- The rows: each reads observations and returns what is wrong.
 
+def guest_faults(observation: Observation) -> list[str]:
+    """A guest illegal instruction anywhere in a boot's whole launcher log (the repository treats it as a
+    correctness blocker): the log at the boot reading and at the end, after any suspend and wake."""
+    if SIGILL.search(observation.log) or SIGILL.search(observation.log_after):
+        return [f"{observation.name}: the log shows a guest illegal instruction"]
+    return []
+
+
 def common_problems(observation: Observation) -> list[str]:
     problems: list[str] = []
-    if SIGILL.search(observation.log):
-        problems.append("the log shows a guest illegal instruction")
     if len(observation.frames.held) < MIN_HELD_FRAMES:
         problems.append(f"the boot animation held {len(observation.frames.held)} frame(s) before the boot completed "
                         f"({observation.frames.sampled} samples), not {MIN_HELD_FRAMES} or more")
-    if observation.frames.screen is None or observation.frames.screen_count < STABLE_SAMPLES:
-        problems.append(f"no stable screen frame (the most common had {observation.frames.screen_count} samples)")
+    frames = observation.frames
+    if frames.screen is None or frames.screen_count < STABLE_SAMPLES or frames.screen_count * 2 < frames.window:
+        problems.append(f"no stable screen frame (the most common had {frames.screen_count} of {frames.window} "
+                        "samples)")
     edid = decode_edid(observation.edid)
     problems += [f"{observation.name} EDID: {problem}" for problem in edid.problems]
     return problems
@@ -392,18 +439,13 @@ def srgb_descriptions(observation: Observation) -> list[str]:
 
 
 def same_animation(left: tuple[str, ...], right: tuple[str, ...]) -> bool:
-    """Whether two boots' held frames are the same animation: they share a frame, and the frames they share come in
-    the same order, one boot's being the other's with some left out (a boot may have completed earlier in the
-    animation, and a sampler may have missed a pause). Boots that share no frame, as when every frame's colour
-    differs, are not the same."""
-    in_both_left = [digest for digest in left if digest in right]
-    in_both_right = [digest for digest in right if digest in left]
-
-    def within(small: list[str], large: list[str]) -> bool:
-        remaining = iter(large)
-        return all(digest in remaining for digest in small)
-
-    return bool(in_both_left) and (within(in_both_left, in_both_right) or within(in_both_right, in_both_left))
+    """Whether two boots' held frames are the same animation. How far the animation has run when a boot completes
+    differs, so the boot that held fewer frames (either, when they held as many) must have held a subsequence of
+    the other's: each frame it held is one the other held, in the same order. A frame only one boot held, with as
+    many frames held by both, is a frame that differs."""
+    small, large = (left, right) if len(left) <= len(right) else (right, left)
+    remaining = iter(large)
+    return bool(small) and all(digest in remaining for digest in small)
 
 
 def same_frames(left: Observation, right: Observation) -> list[str]:
@@ -534,8 +576,8 @@ def row_k7(hdr: Observation) -> list[str]:
     problems = []
     if "suspended" not in reading.answer:
         problems.append(f"the host's suspend answered {reading.answer!r}")
-    # The host returned to sRGB SDR on the wake (nothing to log, as it held sRGB SDR) and cleared "described since
-    # reset"; the kernel's notifier did the same and the next commit described the frame again.
+    # The host kept the description it held and cleared "described since reset" on the wake; the kernel's notifier
+    # cleared its own record of what it sent, so the next commit described the frame again.
     if reading.after != reading.before + 1:
         problems.append(f"the host logged {reading.after - reading.before} first description(s) after the wake, "
                         "not one")
@@ -574,8 +616,8 @@ class Sampler(threading.Thread):
             except (OSError, RuntimeError):
                 self.stopping.wait(0.5)
                 continue
-            black = not any(frame)
-            self.samples.append((time.monotonic(), hashlib.sha256(frame).hexdigest()[:16], black))
+            digest, black = visible_frame(frame)
+            self.samples.append((time.monotonic(), digest, black))
             self.stopping.wait(0.2)
 
     def stop(self) -> None:
@@ -734,7 +776,7 @@ def summary(observation: Observation) -> str:
         f"  {len(descriptions)} host description(s): " + "; ".join(
             f"flush {d.flush} {d.text}" for d in descriptions[:3]) + (" ..." if len(descriptions) > 3 else ""),
         f"  frames: boot animation held {list(observation.frames.held)} of {observation.frames.sampled} samples, "
-        f"screen {observation.frames.screen} x{observation.frames.screen_count}",
+        f"screen {observation.frames.screen} x{observation.frames.screen_count} of {observation.frames.window}",
     ]
     if observation.screen:
         lines.append(f"  SurfaceFlinger: modes {observation.screen.modes}, wide colour {observation.screen.wide_colour}, "
@@ -746,7 +788,8 @@ def summary(observation: Observation) -> str:
 
 def evaluate(row: str, observations: dict[str, Observation]) -> list[str]:
     pair = [observations[name] for name in ROWS[row]]
-    return {"K1": row_k1, "K2": row_k2, "K3": row_k3, "K4": row_k4, "K5": row_k5, "K7": row_k7}[row](*pair)
+    faults = [problem for observation in pair for problem in guest_faults(observation)]
+    return faults + {"K1": row_k1, "K2": row_k2, "K3": row_k3, "K4": row_k4, "K5": row_k5, "K7": row_k7}[row](*pair)
 
 
 def needed_emulators(rows: list[str]) -> set[str]:

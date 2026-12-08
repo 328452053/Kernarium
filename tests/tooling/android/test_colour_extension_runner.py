@@ -5,16 +5,18 @@
 run_android_colour_extension.py boots the Android release once per
 configuration and reads the host's log, the guest's virtio listing and EDID,
 SurfaceFlinger's dump and the frames of the launcher's display. The fixtures in
-colour_extension/ are what guests printed: the EDID of today's host, of a
-Display P3 display and of a P3 display with HDR; the launcher's log lines of the
-accepted kernel, of the kernel with the extension (without and with the 10-bit
-scanout formats) and of a suspend and wake; the virtio listing and the part of
-SurfaceFlinger's dump that is about colour. Every row passes on the
+colour_extension/ are synthetic inputs in the shape the runner reads, not
+captured output: the EDIDs the host's builder writes for today's display, for a
+Display P3 display and for a P3 display with HDR; the launcher's log lines of
+the accepted kernel, of the kernel with the extension (without and with the
+10-bit scanout formats) and of a suspend and wake; a virtio listing and the part
+of SurfaceFlinger's dump that is about colour. Every row passes on the
 observations those make and fails, with its own message, on each way the
 observation can differ: a feature the accepted kernel should not negotiate, a
 description that is not sRGB SDR, a missing or duplicated first description, an
 EDID with the wrong blocks, a screen that lists a colour mode this release does
-not, a boot that did not settle, and a frame that differs from the baseline's.
+not, a boot that did not settle, a frame that differs from the baseline's, and
+a guest illegal instruction in any participating boot's log.
 """
 
 from __future__ import annotations
@@ -85,6 +87,12 @@ def observation(name: str, features: str, edid_bytes: bytes, log: str, *, screen
                               boot_property, screen, dataclasses.replace(frames), suspend)
 
 
+def metadata(eotf: int, colorimetry: int = 0) -> str:
+    """The host's description text with metadata (virtio_gpu_device.cpp describeFrame)."""
+    return (f"colorimetry={colorimetry} eotf={eotf} primaries=(34000,16000)(13250,34500)(7500,3000) "
+            "white=(15635,16450) max_luminance=1000 min_luminance=5 max_cll=0 max_fall=0")
+
+
 def baseline() -> runner.Observation:
     return observation("baseline", listing(23), SRGB, text("launcher-accepted.log"), screen=NATIVE_SCREEN)
 
@@ -147,9 +155,19 @@ class ReadingTest(unittest.TestCase):
 
     def test_a_description_that_is_not_srgb_sdr_is_seen(self) -> None:
         wide = ("Virtio-GPU: scanout 0 frame description from flush 7 (command): colorimetry=9 metadata=none\n"
-                "Virtio-GPU: scanout 0 frame description from flush 8 (command): colorimetry=0 eotf=pq primaries=p3 "
-                "white=d65 max_luminance=1000 min_luminance=0.005 max_cll=0 max_fall=0\n")
-        self.assertEqual([d.sdr for d in runner.parse_descriptions(wide)], [False, False])
+                f"Virtio-GPU: scanout 0 frame description from flush 8 (command): {metadata(2)}\n"
+                f"Virtio-GPU: scanout 0 frame description from flush 9 (command): {metadata(0, colorimetry=9)}\n")
+        self.assertEqual([d.sdr for d in runner.parse_descriptions(wide)], [False, False, False])
+
+    def test_metadata_of_traditional_gamma_sdr_is_sdr(self) -> None:
+        # virtio_gpu_uml.h: eotf 0 with metadata, and no metadata, both describe an SDR frame.
+        found = runner.parse_descriptions(f"Virtio-GPU: scanout 0 frame description from flush 8 (command): "
+                                          f"{metadata(0)}\n")
+        self.assertEqual([(d.eotf, d.sdr) for d in found], [(0, True)])
+
+    def test_a_description_with_neither_metadata_nor_an_eotf_is_a_failure(self) -> None:
+        with self.assertRaises(Failure):
+            runner.parse_descriptions("Virtio-GPU: scanout 0 frame description from flush 8 (command): colorimetry=0\n")
 
     def test_a_description_of_another_scanout_or_without_colorimetry_is_a_failure(self) -> None:
         for line in ("Virtio-GPU: scanout 1 frame description from flush 1 (command): colorimetry=0 metadata=none\n",
@@ -191,6 +209,19 @@ class ReadingTest(unittest.TestCase):
                 problems = runner.decode_edid(data).problems
                 self.assertTrue(any(expected in problem for problem in problems), problems)
 
+    def test_a_malformed_extension_is_described_and_never_read_past_its_bounds(self) -> None:
+        cases = {
+            "end past the block": (edited(P3, P3[0x80:0x83], bytes([0x02, 0x03, 200])), "past the block's checksum"),
+            "data block past the end": (edited(P3, bytes.fromhex("e30500"), bytes.fromhex("e70500")),
+                                        "runs past the end of the collection"),
+        }
+        for name, (data, expected) in cases.items():
+            with self.subTest(name):
+                problems = runner.decode_edid(data).problems
+                self.assertTrue(any(expected in problem for problem in problems), problems)
+        # A data block that ends exactly at the collection's end is read in full.
+        self.assertEqual(runner.decode_edid(P3).colorimetry, runner.P3_COLORIMETRY)
+
     def test_what_surfaceflinger_says_of_colour(self) -> None:
         self.assertEqual((NATIVE_SCREEN.modes, NATIVE_SCREEN.wide_colour, NATIVE_SCREEN.hdr_output_types),
                          (["NATIVE"], False, {"SDR"}))
@@ -204,9 +235,14 @@ class ReadingTest(unittest.TestCase):
 
     def test_a_dump_without_the_colour_lines_is_a_failure(self) -> None:
         dump = text("surfaceflinger.txt")
+        support = "wideColorGamut=false hdr10plus=false hdr10=false hlg=false dv=false metadata=0"
         for name, broken in {"modes": dump.replace("color modes:", "colour modes:"),
                              "wide": dump.replace("Device supports wide color", "Device wide color"),
-                             "hwc": dump.replace("HWC Support:", "HWC:"), "empty": ""}.items():
+                             "hwc": dump.replace("HWC Support:", "HWC:"), "empty": "",
+                             # A changed dump must not read as "no HDR".
+                             "support without fields": dump.replace(support, "format changed"),
+                             "support missing a field": dump.replace(" hlg=false", ""),
+                             "no output type": dump.replace("hdrOutputType=SDR", "hdrType=SDR")}.items():
             with self.subTest(name), self.assertRaises(Failure):
                 runner.parse_screen(broken)
 
@@ -254,18 +290,37 @@ class FramesTest(unittest.TestCase):
         samples += self.samples(done + 12, ("rest", 20, False)) + [(done + 20, "black", True)] * 40
         samples += [(done + 45, "late", False)] * 60
         frames = runner.frames_from(samples, done)
-        self.assertEqual((frames.held, frames.screen, frames.screen_count, frames.sampled),
-                         (("a", "b"), "rest", 20, 25))
+        self.assertEqual((frames.held, frames.screen, frames.screen_count, frames.sampled, frames.window),
+                         (("a", "b"), "rest", 20, 25, 20))
 
     def test_no_frame_in_a_window_is_none(self) -> None:
         frames = runner.frames_from([(1.0, "x", True)], 100.0)
-        self.assertEqual((frames.held, frames.screen, frames.screen_count, frames.sampled), ((), None, 0, 0))
+        self.assertEqual((frames.held, frames.screen, frames.screen_count, frames.sampled, frames.window),
+                         ((), None, 0, 0, 0))
 
     def test_the_screen_window_is_half_open(self) -> None:
         done = 50.0
         end = done + runner.SETTLE_SECONDS + runner.WINDOW_SECONDS
         samples = [(done, "before", False), (done + runner.SETTLE_SECONDS, "start", False), (end, "past", False)]
         self.assertEqual(runner.frames_from(samples, done).screen, "start")
+
+
+class VisibleFrameTest(unittest.TestCase):
+    def test_the_x_byte_of_a_pixel_is_not_a_colour(self) -> None:
+        one = bytes([1, 2, 3, 0, 4, 5, 6, 0])
+        other = bytes([1, 2, 3, 255, 4, 5, 6, 7])
+        self.assertEqual(runner.visible_frame(one), runner.visible_frame(other))
+        self.assertFalse(runner.visible_frame(one)[1])
+        self.assertNotEqual(runner.visible_frame(one)[0], runner.visible_frame(bytes([1, 2, 3, 0, 4, 5, 7, 0]))[0])
+
+    def test_a_frame_with_only_x_bytes_is_black(self) -> None:
+        self.assertTrue(runner.visible_frame(bytes([0, 0, 0, 255] * 4))[1])
+        self.assertTrue(runner.visible_frame(b"")[1])
+        # Blue, green and red each count: one lit channel anywhere is not black.
+        for lit in range(3):
+            frame = bytearray(16)
+            frame[8 + lit] = 1
+            self.assertFalse(runner.visible_frame(bytes(frame))[1])
 
 
 class RowTest(unittest.TestCase):
@@ -290,20 +345,26 @@ class RowTest(unittest.TestCase):
         boots["hdr"].suspend_problem = "no socket"
         self.assertFails(runner.evaluate("K7", boots), "no socket")
 
-    def test_a_guest_illegal_instruction_fails_every_row(self) -> None:
-        for line in ("Linux: SIGILL in task 1234\n", "traps: init illegal instruction ip:0x1\n"):
-            with self.subTest(line):
-                bad = private()
-                bad.log += line
-                self.assertFails(runner.row_k2(accepted(), bad), "illegal instruction")
-                bad = accepted()
-                bad.log += line
-                self.assertFails(runner.row_k1(baseline(), bad), "illegal instruction")
+    def test_a_guest_illegal_instruction_in_any_participating_boot_fails_the_row(self) -> None:
+        # Every boot of a row, the reference as well as the one under test, and the log at the end (after the K7
+        # wake) as well as at the boot reading, whichever rows were selected.
+        for row, names in runner.ROWS.items():
+            for name in names:
+                for field in ("log", "log_after"):
+                    for line in ("Linux: SIGILL in task 1234\n", "traps: init illegal instruction ip:0x1\n"):
+                        with self.subTest(row=row, boot=name, field=field, line=line):
+                            boots = {"baseline": baseline(), "accepted": accepted(), "private": private(),
+                                     "tenbit": tenbit(), "p3": p3(), "hdr": hdr()}
+                            setattr(boots[name], field, getattr(boots[name], field) + line)
+                            self.assertFails(runner.evaluate(row, boots),
+                                             f"{name}: the log shows a guest illegal instruction")
 
     def test_a_boot_that_did_not_settle_fails(self) -> None:
         for frames, expected in ((runner.Frames((), "s", 30, 40), "held 0 frame(s) before the boot completed (40 samples)"),
                                  (runner.Frames(("a", "b"), None, 0), "no stable screen frame"),
-                                 (runner.Frames(("a", "b"), "s", 2), "no stable screen frame")):
+                                 (runner.Frames(("a", "b"), "s", 2), "no stable screen frame"),
+                                 # The rest frame is under half of the window's frames: the screen was not at rest.
+                                 (runner.Frames(("a", "b"), "s", 14, 40, 30), "14 of 30 samples")):
             with self.subTest(frames):
                 bad = private()
                 bad.frames = frames
@@ -325,8 +386,8 @@ class RowTest(unittest.TestCase):
                 self.assertFails(runner.row_k1(baseline(), bad), expected)
 
     def test_a_boot_that_completed_earlier_or_later_in_the_animation_agrees(self) -> None:
-        for held in (("held-a", "held-b", "held-c"), ("held-a", "held-b"), ("held-a",), ("held-b", "held-c"),
-                     ("held-b",), ("held-a", "held-c", "held-b")):
+        for held in (("held-a", "held-b", "held-c"), ("held-a", "held-b"), ("held-a",), ("held-b",),
+                     ("held-a", "held-c", "held-b")):
             for first, second in ((baseline(), accepted()), (accepted(), private())):
                 with self.subTest(held):
                     first.frames = runner.Frames(("held-a", "held-b"), "screen-frame", 30)
@@ -340,7 +401,13 @@ class RowTest(unittest.TestCase):
         self.assertTrue(agree(("a", "b"), ("a", "b", "c")))
         self.assertTrue(agree(("a", "b", "a", "c"), ("b", "a", "c")))
         self.assertTrue(agree(("a",), ("a",)))
-        self.assertTrue(agree(("a", "b"), ("x", "b")))  # A frame one boot missed is not a frame that differs.
+        self.assertTrue(agree(("b",), ("a", "b")))
+        # Two boots that held as many frames held the same ones, and the boot that held fewer held some of the
+        # other's: one frame in common is not enough.
+        self.assertFalse(agree(("a", "b"), ("x", "b")))
+        self.assertFalse(agree(("x", "a"), ("y", "a")))
+        self.assertFalse(agree(("a", "b"), ("b", "c")))
+        self.assertFalse(agree(("a", "b", "c"), ("x", "b")))
         self.assertFalse(agree(("a", "b"), ("x", "y")))
         self.assertFalse(agree((), ("a",)))
         self.assertFalse(agree((), ()))
@@ -349,6 +416,9 @@ class RowTest(unittest.TestCase):
         every = accepted()
         every.frames = runner.Frames(("other-a", "other-b"), "screen-frame", 30)
         self.assertTrue(runner.same_frames(baseline(), every))
+        one_shared = accepted()
+        one_shared.frames = runner.Frames(("other-a", "held-b"), "screen-frame", 30)
+        self.assertTrue(runner.same_frames(baseline(), one_shared))
         reordered = accepted()
         reordered.frames = runner.Frames(("held-b", "held-a"), "screen-frame", 30)
         self.assertTrue(runner.same_frames(baseline(), reordered))
@@ -387,9 +457,12 @@ class RowTest(unittest.TestCase):
                     "metadata=none\n")
         self.assertFails(runner.row_k2(accepted(), bad), "not sRGB SDR")
         bad = private()
-        bad.log += ("Virtio-GPU: scanout 0 frame description from flush 9 (command): colorimetry=0 eotf=pq "
-                    "primaries=p3 white=d65 max_luminance=1000 min_luminance=0.005 max_cll=0 max_fall=0\n")
+        bad.log += f"Virtio-GPU: scanout 0 frame description from flush 9 (command): {metadata(2)}\n"
         self.assertFails(runner.row_k2(accepted(), bad), "not sRGB SDR")
+        # Metadata of traditional gamma SDR (EOTF 0) is an SDR description.
+        good = private()
+        good.log += f"Virtio-GPU: scanout 0 frame description from flush 9 (command): {metadata(0)}\n"
+        self.assertEqual(runner.row_k2(accepted(), good), [])
 
     def test_a_description_that_is_not_the_first_one_is_one_of_many_and_one_first_is_required(self) -> None:
         more = private()
@@ -481,6 +554,11 @@ class RowTest(unittest.TestCase):
         bad.log_after += ("Virtio-GPU: scanout 0 frame description from flush 2700 (command): colorimetry=9 "
                           "metadata=none\n")
         self.assertFails(runner.row_k7(bad), "after the wake is not sRGB SDR")
+
+    def test_k7_accepts_sdr_metadata_after_the_wake(self) -> None:
+        good = hdr()
+        good.log_after += f"Virtio-GPU: scanout 0 frame description from flush 2700 (command): {metadata(0)}\n"
+        self.assertEqual(runner.row_k7(good), [])
 
     def test_a_description_after_the_boot_reading_is_not_in_the_boot_log(self) -> None:
         # K5 reads the log of the boot, so the description after a wake (log_after) does not count there.

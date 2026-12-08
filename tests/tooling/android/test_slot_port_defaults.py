@@ -36,6 +36,7 @@ RUNNERS = {
     "run_android_rgb888_buffers": (TESTS / "integration/android/run_android_rgb888_buffers.py", 5592),
     "run_android_wide_render_targets": (
         TESTS / "integration/android/run_android_wide_render_targets.py", 5593),
+    "run_android_colour_extension": (TESTS / "integration/android/run_android_colour_extension.py", 5596),
     "android_launch_suite": (TESTS / "perf/android_launch_suite.py", 5601),
 }
 SLOT = "21300"
