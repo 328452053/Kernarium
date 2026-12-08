@@ -61,6 +61,27 @@ void *operator new[](std::size_t size)
 	return ::operator new(size);
 }
 
+
+/* Fail the next scalar allocation of one libc++ hash node for a page key.
+ * The test verifies that this was the JIT's local page index. */
+thread_local std::size_t failing_scalar_size{};
+
+void *operator new(std::size_t size)
+{
+	if (failing_scalar_size != 0 && size == failing_scalar_size) {
+		failing_scalar_size = 0;
+		throw std::bad_alloc{};
+	}
+	if (auto *block = std::malloc(size != 0 ? size : 1))
+		return block;
+	throw std::bad_alloc{};
+}
+
+void operator delete(void *block) noexcept
+{
+	std::free(block);
+}
+
 namespace {
 
 namespace x86_64 = uml::cpu::x86_64;
@@ -440,6 +461,8 @@ void test_decoder_range()
 	load_return(other, 4);
 	Space space{9203};
 	space.map(executable, frame, 0, rx, 1);
+	uml::memory::testing::generation_state(space.generation())
+		->filter_mapping_code_changes_for_testing = true;
 	const auto backing = uml::memory::testing::mapped_backing(frame.descriptor());
 	require(backing != nullptr);
 	require(space.to_system_call(executable) == 3);
@@ -754,86 +777,101 @@ void test_a_stuck_writer_of_another_generation_drops_the_code()
 	registry->leave(stuck);
 }
 
-/* E5: a space whose registry could not be made still registers the frames it
- * compiles from, so that a store through another mapping of one reaches its
- * code. The space refuses to compile a page until a holder stands: the first
- * registration is made to fail, and the dispatch reports a fetch fault with
- * nothing retired and nothing run; only the next one, whose registration
- * settles, compiles. */
+/* With the reader's registry allocation refused, a sibling joins and writes
+ * the immediate through the same mapping. The old translation, if kept,
+ * would survive: this store finds neither a registry count nor another frame
+ * location to publish to. The reader retries with the registry now available. */
 void test_without_a_registry()
 {
 	const Clean clean;
+	constexpr unsigned long generation = 9205;
 	constexpr std::uint64_t executable = 0x1500'0000;
-	constexpr std::uint64_t alias = 0x2500'0000;
-	constexpr std::uint64_t writer = 0x3500'0000;
+	constexpr std::uint64_t writer_pc = executable + page;
 	constexpr std::size_t page_counts = std::size_t{1} << 18;
 	ScratchBacking frame{"uml-x86-jit-bare-XXXXXX", page};
 	ScratchBacking code{"uml-x86-jit-bare-code-XXXXXX", page};
 	load_return(frame, 1);
 	load_writer(code);
-	Space space{9205};
-	space.map(writer, code, 0, rx, 1);
-	space.map(executable, frame, 0, rx, 1);
-	space.map(alias, frame, 0, rw, 0);
-	const auto backing = uml::memory::testing::mapped_backing(frame.descriptor());
-	require(backing != nullptr);
+	Space reader{generation};
+	Space writer{generation, false};
+	reader.map(executable, frame, 0, rw | PROT_EXEC, 1);
+	reader.map(writer_pc, code, 0, rx, 1);
 
-	namespace testing = uml::memory::testing;
 	failing_array_size.store(page_counts);
 	auto cpu = Space::cpu_at(executable);
-	testing::fail_allocation_at(testing::AllocationSite::holders, 1);
-	const auto refused = space.run(cpu);
-	testing::clear_allocation_failure();
+	const auto first = reader.run(cpu);
 	require(failing_array_size.load() == 0 &&
-		uml::cpu::x86_64::CodePageRegistry::find(space.generation()) == nullptr,
-		"the registry of the space was made");
-	require(refused.execution.reason == uml::cpu::ExitReason::memory_fault &&
-		refused.execution.retired_instructions == 0 && cpu.rip == executable,
-		"a space with no registry compiled a page no holder stood for");
-	require(space.engine().diagnostics().registration_failures == 1);
-	require(space.to_system_call(executable) == 1);
-	require(held_at(backing, space.generation(), executable),
-		"a space without a registry compiled from a frame it had not registered");
-	(void)space.to_system_call(writer, 2, alias + 1);
-	require(space.to_system_call(executable) == 2,
-		"a store through another address did not reach a space with no registry");
-	require(space.engine().diagnostics().registration_failures == 1);
+		x86_64::CodePageRegistry::find(generation) == nullptr,
+		"the registry allocation was not refused");
+	const auto state = uml::memory::testing::generation_state(generation);
+	const auto before = state->code_changes.load();
+	(void)writer.to_system_call(writer_pc, 2, executable + 1);
+	require(x86_64::CodePageRegistry::find(generation) != nullptr);
+	require(state->code_changes.load() == before, "the same-location store published");
+	require(reader.to_system_call(executable) == 2,
+		"the registryless reader kept the immediate that the sibling overwrote");
+	require(first.execution.reason == uml::cpu::ExitReason::memory_fault &&
+		first.execution.retired_instructions == 0,
+		"the reader ran guest code before its registry hold");
 }
 
-/* The writer's side of E5: a space that could not make its registry is not
- * named by a registration that retires write translations, so it cannot be
- * retired from a holder's registration. Every store it makes publishes, the
- * stores to a non-executable page included: W's store, made before any
- * holder of the frame exists, must still reach the code that X, another
- * generation, compiles afterwards. */
-void test_a_writer_without_a_registry()
+void test_replaying_a_whole_page()
 {
 	const Clean clean;
-	constexpr std::uint64_t executable = 0x1c00'0000;
-	constexpr std::uint64_t alias = 0x2c00'0000;
-	constexpr std::uint64_t writer = 0x3c00'0000;
-	constexpr std::size_t page_counts = std::size_t{1} << 18;
-	ScratchBacking frame{"uml-x86-jit-bare-writer-XXXXXX", page};
-	ScratchBacking code{"uml-x86-jit-bare-writer-code-XXXXXX", page};
+	constexpr unsigned long generation = 9216;
+	constexpr std::uint64_t executable = 0x1500'0000;
+	constexpr std::uint64_t cold = executable + page;
+	ScratchBacking frame{"uml-x86-jit-whole-range-XXXXXX", 2 * page};
 	load_return(frame, 1);
-	load_writer(code);
-	Space w{9217};
-	Space x{9218};
-	w.map(writer, code, 0, rx, 1);
-	w.map(alias, frame, 0, rw, 0);
-	x.map(executable, frame, 0, rx, 1);
-	failing_array_size.store(page_counts);
-	/* W's first store, before any holder of the frame exists. */
-	(void)w.to_system_call(writer, 1, alias + 1);
-	require(failing_array_size.load() == 0 &&
-		uml::cpu::x86_64::CodePageRegistry::find(w.generation()) == nullptr,
-		"the registry of the writer was made");
-	require(x.to_system_call(executable) == 1);
-	/* W stores again, through whatever its first store left. */
-	(void)w.to_system_call(writer, 2, alias + 1);
-	require(x.to_system_call(executable) == 2,
-		"a store of a space with no registry did not reach code compiled "
-		"after its first store");
+	Space space{generation};
+	space.map(executable, frame, 0, rx, 1);
+	space.map(cold, frame, 1, rx, 1);
+	require(space.to_system_call(executable) == 1);
+
+	auto &engine = space.engine();
+	std::uint64_t mapping = 0, code = 0;
+	const auto mode = x86_64::ExecutionMode::long64;
+	require(engine.consumed_sequences(generation, mode, mapping, code));
+	const jit::GuestRange ranges[] = {{cold, page}, {executable, page}};
+	const auto before = engine.diagnostics().replayed_code_ranges;
+	load_return(frame, 2);
+	engine.apply_changes(generation, mode,
+		{.mapping_sequence = mapping, .code_sequence = code,
+			.code_ranges = ranges}, false);
+	require(engine.diagnostics().replayed_code_ranges == before + 1,
+		"whole-page replay did not skip exactly the uncached page");
+	require(space.to_system_call(executable) == 2,
+		"whole-page replay missed a cached page");
+}
+
+void test_replaying_with_an_incomplete_page_index()
+{
+	const Clean clean;
+	constexpr unsigned long generation = 9217;
+	constexpr std::uint64_t warm = 0x1500'0000;
+	constexpr std::uint64_t executable = warm + page;
+	ScratchBacking frame{"uml-x86-jit-incomplete-XXXXXX", page};
+	ScratchBacking other{"uml-x86-jit-incomplete-replacement-XXXXXX", page};
+	load_return(frame, 1);
+	load_return(other, 2);
+	Space space{generation};
+	space.map(warm, frame, 0, rx, 1);
+	space.map(executable, frame, 0, rx, 1);
+	uml::memory::testing::generation_state(generation)
+		->filter_mapping_code_changes_for_testing = true;
+	require(space.to_system_call(warm) == 1);
+
+	const auto tracked = space.engine().code_page_storage().space_pages;
+	failing_scalar_size = sizeof(void *) + sizeof(std::size_t) + sizeof(std::uint64_t);
+	require(space.to_system_call(executable) == 1);
+	require(failing_scalar_size == 0 &&
+		space.engine().code_page_storage().space_pages == tracked,
+		"the JIT's local page insertion did not fail");
+	const auto registry = x86_64::CodePageRegistry::find(generation);
+	require(registry && registry->holds(executable), "no working registry hold");
+	space.map(executable, other, 0, rx, 1);
+	require(space.to_system_call(executable) == 2,
+		"whole-page replay skipped a translation missing from the local index");
 }
 
 /* Fails every registration that reaches the holder list, as memory that
@@ -1030,11 +1068,20 @@ int main(int argc, char **argv)
 			});
 		return EXIT_SUCCESS;
 	}
-	/* A row's name as the first argument runs that row alone: "writer",
-	 * "remote". */
-	if (argc > 1 && std::strcmp(argv[1], "writer") == 0) {
-		test_a_writer_without_a_registry();
-		std::puts("writer without a registry ok");
+	/* A row's name as the first argument runs that row alone. */
+	if (argc > 1 && std::strcmp(argv[1], "registry") == 0) {
+		test_without_a_registry();
+		std::puts("registryless reader ok");
+		return EXIT_SUCCESS;
+	}
+	if (argc > 1 && std::strcmp(argv[1], "incomplete") == 0) {
+		test_replaying_with_an_incomplete_page_index();
+		std::puts("incomplete index ok");
+		return EXIT_SUCCESS;
+	}
+	if (argc > 1 && std::strcmp(argv[1], "whole") == 0) {
+		test_replaying_a_whole_page();
+		std::puts("whole-page replay ok");
 		return EXIT_SUCCESS;
 	}
 	if (argc > 1 && std::strcmp(argv[1], "remote") == 0) {
@@ -1070,8 +1117,9 @@ int main(int argc, char **argv)
 	std::puts("failure ok");
 	test_without_a_registry();
 	std::puts("no registry ok");
-	test_a_writer_without_a_registry();
-	std::puts("writer without a registry ok");
+	test_replaying_a_whole_page();
+	test_replaying_with_an_incomplete_page_index();
+	std::puts("whole-page replay ok");
 	test_helper_stores_reach_the_next_instruction();
 	std::puts("helper stores ok");
 	test_a_remote_kernel_write_reaches_the_compiled_code();

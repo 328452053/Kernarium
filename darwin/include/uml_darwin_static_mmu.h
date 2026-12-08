@@ -32,6 +32,9 @@ struct darwin_uml_static_code_change {
 	uint64_t length;
 };
 
+/* History depth in builds with the x86-64 JIT runtime. */
+enum { DARWIN_UML_STATIC_X86_CODE_CHANGE_CAPACITY = 4096 };
+
 struct darwin_uml_static_sequences {
 	uint64_t mapping_changes;
 	uint64_t code_changes;
@@ -204,9 +207,11 @@ const uint64_t *darwin_uml_static_vm_execution_context_code_sequence(
  * A protection or writability change that keeps execute and the bytes, and
  * a mapping where none was, publish none; they appear only in the mapping
  * changes, which name the pages whose cached host addresses to retire (a
- * batch that only maps pages where none was appears in neither).  A
- * published page also moves its code-page stamp, which no store can once the
- * page cannot be executed.
+ * batch that only maps pages where none was appears in neither).
+ * The x86-only product can omit changes to frames with no code holder.
+ * Losing a translatable mapping moves its code-page stamp even when its
+ * range is omitted. Revoking the immutable mapping fact can publish without
+ * moving the stamp.
  */
 int darwin_uml_static_vm_execution_context_code_change_ranges(
 	void *context, uint64_t sequence,
