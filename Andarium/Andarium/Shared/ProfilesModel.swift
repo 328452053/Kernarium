@@ -88,6 +88,35 @@ struct ProfileTree: Identifiable, Equatable {
     }
 }
 
+/// What Home's Profiles row says.
+struct ProfilesSummary {
+    /// The one in use.
+    let inUse: String
+    /// Its snapshots, or nil before they are read.
+    let snapshots: String?
+    /// The choice for the next start, when it is another one.
+    let next: String?
+    let isReadable: Bool
+
+    /// The line under the title; it holds its height while nothing is read.
+    var line: String {
+        snapshots.map { ProfileWords.joined(inUse, $0) } ?? "\u{00A0}"
+    }
+
+    /// The second line: a list that cannot be read says so rather than name
+    /// a choice.
+    var note: SystemRowNote? {
+        guard isReadable else { return SystemRowNote(text: VirtualMachineWords.unreadable) }
+        return next.map { SystemRowNote(text: VirtualMachineWords.nextStart($0), accented: true) }
+    }
+
+    /// What VoiceOver reads for the row.
+    func spoken(locale: Locale = .current) -> String {
+        let said = [ProfileWords.title] + (snapshots == nil ? [] : [line]) + (note.map { [$0.text] } ?? [])
+        return said.joined(separator: VirtualMachineWords.joint(locale))
+    }
+}
+
 /// What the actions of a profile's root offer, and what they say.
 struct ProfileActions: Equatable {
     /// "Use at next start".
@@ -108,6 +137,7 @@ struct OtherSnapshot: Equatable {
 /// (`VirtualMachineWords`) or the snapshots' (`SnapshotWords`).
 enum ProfileWords {
     static var title: String { String(localized: "Profiles") }
+    static var manage: String { String(localized: "Manage profiles and snapshots") }
     static var eachHasItsOwn: String { String(localized: "Each profile has its own apps, accounts and files.") }
     static var noSnapshots: String { String(localized: "No snapshots") }
     static func showAll(_ count: Int) -> String { String(localized: "Show all \(count) snapshots") }

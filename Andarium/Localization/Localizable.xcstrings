@@ -10409,6 +10409,34 @@
         }
       }
     },
+    "Manage profiles and snapshots" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gestionar perfiles e instantáneas"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "プロファイルとスナップショットを管理"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "管理个人资料和快照"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "管理設定檔和快照"
+          }
+        }
+      }
+    },
     "Manage snapshots" : {
       "comment" : "VoiceOver name of the Manage button.",
       "localizations" : {

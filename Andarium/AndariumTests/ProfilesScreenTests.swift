@@ -120,6 +120,75 @@ final class ProfilesScreenTests {
         #expect(home.model.alert == nil)
     }
 
+    // MARK: Home's row
+
+    @Test func homesRowNamesTheProfileInUseItsSnapshotsAndTheNextStart() {
+        let row = { (snapshots: String?, next: String?, readable: Bool) in
+            ProfilesSummary(inUse: "Work", snapshots: snapshots, next: next, isReadable: readable)
+        }
+        let english = Locale(identifier: "en_US")
+        // Not yet read: the line holds its height and says nothing.
+        #expect(row(nil, nil, true).line == "\u{00A0}")
+        #expect(row(nil, nil, true).note == nil)
+        #expect(row(nil, nil, true).spoken(locale: english) == "Profiles")
+        #expect(row(nil, "Games", true).spoken(locale: english) == "Profiles, Next start: Games")
+        #expect(row("No snapshots", nil, true).line == "Work \u{00B7} No snapshots")
+        let pending = row("5 snapshots", "Games", true)
+        #expect(pending.note?.text == "Next start: Games" && pending.note?.accented == true)
+        #expect(pending.spoken(locale: english) == "Profiles, Work \u{00B7} 5 snapshots, Next start: Games")
+        #expect(pending.spoken(locale: Locale(identifier: "zh_CN"))
+            == "Profiles\u{3001}Work \u{00B7} 5 snapshots\u{3001}Next start: Games")
+        // A list that cannot be read says so in the choice's place.
+        let unreadable = row("No snapshots", "Games", false)
+        #expect(unreadable.note?.text == VirtualMachineWords.unreadable && unreadable.note?.accented == false)
+    }
+
+    @Test func homeHasOneProfilesRowInPlaceOfSnapshotsWhereThereAreProfiles() async throws {
+        let home = try ProfilesTestHome(["Games", "Work"], inUse: "Work", snapshots: items(2))
+        defer { home.remove() }
+        home.machines.choose(home.id("Games"))
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let screen = ScreenTree.host(ScrollView { SystemSection() }, model: home.model, in: lease)
+        let manage = { ScreenTree.element(labelled: ProfileWords.manage, in: screen.view) }
+        let said = {
+            ScreenTree.labels(in: screen.view).first {
+                $0.hasPrefix("Profiles, Work \u{00B7} 2 snapshots") && $0.hasSuffix(", Next start: Games")
+            }
+        }
+        #expect(await ScreenTree.eventuallyTrue { manage() != nil && said() != nil },
+            "labels \(ScreenTree.labels(in: screen.view))")
+        #expect(ScreenTree.element(labelled: SnapshotWords.manageAccessibility, in: screen.view) == nil)
+        #expect(ScreenTree.labels(in: screen.view).contains(ProfileWords.eachHasItsOwn))
+        #expect(manage()?.accessibilityActivate() == true)
+        #expect(home.model.sheet == .profiles)
+    }
+
+    @Test func homeWithoutProfilesKeepsTheSnapshotsRow() async throws {
+        let home = try ProfilesTestHome(snapshots: items(2))
+        defer { home.remove() }
+        home.model.machines = nil
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let screen = ScreenTree.host(ScrollView { SystemSection() }, model: home.model, in: lease)
+        #expect(await ScreenTree.eventuallyTrue {
+            ScreenTree.element(labelled: SnapshotWords.manageAccessibility, in: screen.view) != nil
+        }, "labels \(ScreenTree.labels(in: screen.view))")
+        #expect(ScreenTree.element(labelled: ProfileWords.manage, in: screen.view) == nil)
+        #expect(!ScreenTree.labels(in: screen.view).contains(ProfileWords.eachHasItsOwn))
+    }
+
+    @Test func theRootCardsTakeOpensTheProfilesSheetAndAsksForAName() async throws {
+        let home = try ProfilesTestHome(snapshots: items(1))
+        defer { home.remove() }
+        home.model.takeSnapshotBeforeRootedUpdate()
+        #expect(home.model.sheet == .profiles)
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        _ = ScreenTree.host(ProfilesSheet(), model: home.model, in: lease)
+        #expect(await ScreenTree.eventuallyTrue { home.model.snapshots.taking })
+    }
+
     // MARK: The actions
 
     @Test func aRootsActionsSayWhatCanBeDoneWithItsProfileAndWhyNot() async throws {

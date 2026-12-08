@@ -21,34 +21,20 @@ struct VirtualMachinesSection: View {
 }
 
 /// The virtual machine this session runs, the one the next start runs when it is
-/// another, and a menu to choose, make or delete. On Home it follows Snapshots
-/// in the Virtual machine section and is drawn as that section's rows are
-/// (`inSystemSection`); on the first-launch screen it is the one row of
-/// `VirtualMachinesSection`.
+/// another, and a menu to choose, make or delete. It is the one row of the
+/// first-launch screen's `VirtualMachinesSection`.
 struct VirtualMachineRow: View {
     @Environment(AppModel.self) private var model
     let switcher: VirtualMachineSwitcher
-    var inSystemSection = false
 
     var body: some View {
-        Group {
-            if inSystemSection {
-                HStack(alignment: .headerCenter, spacing: 12) {
-                    tile
-                    lines.frame(maxWidth: .infinity, alignment: .leading)
-                    menu
-                }
-                .padding(.vertical, 12)
-            } else {
-                HStack(spacing: 12) {
-                    tile
-                    lines
-                    Spacer(minLength: 8)
-                    menu
-                }
-                .padding(.vertical, 8)
-            }
+        HStack(spacing: 12) {
+            tile
+            lines
+            Spacer(minLength: 8)
+            menu
         }
+        .padding(.vertical, 8)
         .padding(.horizontal, 16)
         .frame(minHeight: 54)
         // The panel the row sits in on the first-launch screen, which a test
@@ -61,20 +47,16 @@ struct VirtualMachineRow: View {
 
     private var tile: some View { IconTile(symbol: "square.stack.3d.up.fill") }
 
-    /// The name and "In use", which the section's rows centre their tile and
-    /// button on, and the next start's line beneath them.
+    /// The name and "In use", and the next start's line beneath them.
     private var lines: some View {
         VStack(alignment: .leading, spacing: 1) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(switcher.inUseName)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("home-virtual-machine-name")
-                Text(VirtualMachineWords.inUse)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .accessibilityIdentifier("home-virtual-machine-state")
-            }
-            .alignmentGuide(.headerCenter) { $0[VerticalAlignment.center] }
+            Text(switcher.inUseName)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("home-virtual-machine-name")
+            Text(VirtualMachineWords.inUse)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("home-virtual-machine-state")
             if switcher.isChangePending {
                 Text(VirtualMachineWords.nextStart(switcher.nextName))
                     .font(.footnote)
@@ -90,24 +72,13 @@ struct VirtualMachineRow: View {
 
     private var menu: some View {
         let enabled = model.busy == nil && !switcher.isDeleting && switcher.isReadable
-        return Group {
-            if inSystemSection {
-                Menu {
-                    menuItems
-                } label: {
-                    SystemCapsule(title: String(localized: "Switch"), isEnabled: enabled)
-                }
-                .buttonStyle(.plain)
-            } else {
-                Menu {
-                    menuItems
-                } label: {
-                    Text("Switch")
-                        .font(.subheadline.weight(.semibold))
-                }
-                .buttonStyle(.bordered)
-            }
+        return Menu {
+            menuItems
+        } label: {
+            Text("Switch")
+                .font(.subheadline.weight(.semibold))
         }
+        .buttonStyle(.bordered)
         .disabled(!enabled)
         .accessibilityLabel(String(localized: "Choose profile"))
         // Voice Control matches what is drawn: "Tap Switch" finds it, as its name does.
@@ -149,7 +120,22 @@ struct VirtualMachineRow: View {
     }
 }
 
-/// What is said beneath the section that holds the row.
+/// What is said beneath the section of Home that holds the Profiles row, which
+/// itself says when the list cannot be read.
+struct ProfileNotes: View {
+    let switcher: VirtualMachineSwitcher
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if switcher.isReadable, switcher.isChangePending {
+                SectionNote(VirtualMachineWords.reopen(to: switcher.nextName).keepingTogether)
+            }
+            SectionNote(ProfileWords.eachHasItsOwn)
+        }
+    }
+}
+
+/// What is said beneath the card of the first launch.
 struct VirtualMachineNotes: View {
     let switcher: VirtualMachineSwitcher
 
