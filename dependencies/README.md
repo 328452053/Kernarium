@@ -24,6 +24,7 @@ under [`platforms/`](platforms).
 | `ios-x86` | `build-ios-x86.sh --platform ios-simulator` |
 | `ios-x86-device` | `build-ios-x86.sh --platform ios` |
 | `kernel-host-tools` | `build-kernel-host-tools.sh`, after `prepare.sh --archive-manifest kernel-host-tools/archives.tsv` |
+| `lint-tools` | `build-lint-tools.sh`, after `prepare.sh --archive-manifest lint-tools/archives.tsv` and `llvm/archives.tsv` |
 | `x86-conformance` | none: prepared only |
 | `andarium-accessibility` | none: prepared only |
 
@@ -55,6 +56,14 @@ under [`platforms/`](platforms).
 - `x86-conformance`: test-only FEX and K x86-64 corpora
   ([`../tools/fex-tests/README.md`](../tools/fex-tests/README.md)); one prepared
   FEX source serves both `macos` and `x86-conformance`.
+- `lint-tools`: offline arm64 macOS formatting and linting prefix containing
+  LLVM `clang-format` (built from `llvm/archives.tsv`), `ruff`, `gersemi`,
+  `shfmt`, `shellcheck`, `swiftlint`, and `rumdl` (from
+  `lint-tools/archives.tsv`). Prepare both archive manifests with `prepare.sh
+  --archive-manifest dependencies/lint-tools/archives.tsv` and `prepare.sh
+  --archive-manifest dependencies/llvm/archives.tsv`, build with
+  `build-lint-tools.sh`, and share an existing prefix across worktrees via
+  `UML_LINT_TOOLS_PREFIX`.
 
 Kernarium's serial console uses libghostty-spm's `GhosttyTerminal` pinned in
 its Xcode project, outside these prefixes.

@@ -89,6 +89,22 @@ uml_add_tooling_test(
     TIMEOUT 60)
 
 uml_add_tooling_test(
+    NAME dependency-lint-tools-manifest
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/dependencies/test_lint_tools_manifest.py
+        --mode manifest
+    LABELS dependency
+    TIMEOUT 60)
+
+uml_add_tooling_test(
+    NAME dependency-lint-tools-prefix-verifier
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/dependencies/test_lint_tools_manifest.py
+        --mode verifier --cmake ${CMAKE_COMMAND}
+    LABELS dependency
+    TIMEOUT 60)
+
+uml_add_tooling_test(
     NAME dependency-runtime-closure
     COMMAND ${PROJECT_SOURCE_DIR}/tests/tooling/dependencies/test_verify_runtime_dependencies.sh
     LABELS dependency
