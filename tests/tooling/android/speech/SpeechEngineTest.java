@@ -173,7 +173,7 @@ public final class SpeechEngineTest {
             rig.engine.attachHost(host, ignored -> null, () -> Locale.US);
             rig.submit = id -> {
                 rig.events.begin(id, PCM);
-                rig.events.range(id, 0, 3, 0);
+                FileRangeForwarder.deliver((start, end, frame) -> rig.events.range(id, start, end, frame), 0, 0, 3);
                 rig.events.audio(id, new byte[12]);
                 rig.events.finished(id, true);
             };
@@ -196,10 +196,21 @@ public final class SpeechEngineTest {
             rig.engine.start();
             var host = new DirectHost(rig, 0, 0);
             rig.engine.attachHost(host, ignored -> null, () -> Locale.US);
+            rig.submit = id -> {
+                rig.events.begin(id, PCM);
+                FileRangeForwarder.Dispatcher dispatch = (start, end, frame) -> rig.events.range(id, start, end, frame);
+                FileRangeForwarder.deliver(dispatch, 0, 0, 3);
+                FileRangeForwarder.deliver(dispatch, 4, 4, 7);
+                rig.events.audio(id, new byte[12]);
+                rig.events.finished(id, true);
+            };
             var output = rig.request("one two three", 100, false);
             check(output.success && output.bytes == 12 && rig.texts.equals(List.of("one two three")),
                     "empty host completion did not delegate the whole chunk");
+            check(output.ranges.equals(List.of("0:0:3", "4:4:7")),
+                    "zero-progress fallback lost the file callback's word ranges");
         }
+        System.out.println("PASS file callback ranges reach zero-progress and checkpoint fallback");
         try (Rig rig = new Rig()) {
             rig.engine.start();
             var host = new DirectHost(rig, 2, 0);
