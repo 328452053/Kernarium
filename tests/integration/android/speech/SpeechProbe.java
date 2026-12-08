@@ -214,6 +214,7 @@ public final class SpeechProbe extends Instrumentation {
             case "host-picker": hostPicker(output); break;
             case "host-character": hostCharacter(output); break;
             case "relay-denied": relayDenied(output); break;
+            case "settings-page": settingsPage(output); break;
             case "capture-request":
                 PROJECTIONS.clear();
                 getTargetContext().startActivity(new Intent(getTargetContext(), CaptureActivity.class)
@@ -438,6 +439,16 @@ public final class SpeechProbe extends Instrumentation {
 
     private static boolean wrapperVoice(Voice voice) {
         return voice.getName().endsWith("-x-espeak") || voice.getName().endsWith("-x-host");
+    }
+
+    /** Opens the engine's settings page as Android's speech settings do, through their hidden helper. */
+    private void settingsPage(Bundle output) throws ReflectiveOperationException {
+        Class<?> engines = Class.forName("android.speech.tts.TtsEngines");
+        Intent page = (Intent) engines.getMethod("getSettingsIntent", String.class)
+                .invoke(engines.getConstructor(Context.class).newInstance(getTargetContext()), ENGINE);
+        require(page != null && page.getComponent() != null, "the engine names no settings activity");
+        output.putString("component", page.getComponent().flattenToString());
+        getTargetContext().startActivity(page.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
     }
 
     private void hostTone(Bundle output, boolean record) throws Exception {
