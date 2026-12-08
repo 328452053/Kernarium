@@ -77,7 +77,9 @@ lists the handover exclusion; x86 guest runners accept `UML_TEST_JIT_TIER=N`.
   compiled again from fewer instructions, and only an instruction that does not
   fit stops the process (`x86-64-jit-code-buffer-wrap`,
   `x86-64-jit-code-buffer-split`, `x86-64-jit-large-unit`). A fixed buffer is
-  one thread's: a second thread on a context is refused.
+  one thread's: a second thread on a context is refused. A buffer no longer
+  than a branch reaches starts with the stubs its units' cold paths share,
+  which take part of its size and stay when it starts over.
 
 ## State at every exit
 

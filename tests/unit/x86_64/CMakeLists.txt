@@ -371,7 +371,7 @@ if(TARGET uml_x86_64_jit)
     uml_add_unit_test(
         NAME x86-64-jit-code-buffer-split${_n}
         COMMAND uml_x86_64_fex_asm_jit_runner${_t} --exclusions "${_exclusions}"
-            --code-buffer-bytes 65536 --require-splits 20 "${_corpus}"
+            --code-buffer-bytes 49152 --require-splits 20 "${_corpus}"
         LABELS cpu;x86-64
         TIMEOUT 300)
     # No block FEXCore emits for the corpus names x18, which Darwin clears
