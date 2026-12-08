@@ -100,8 +100,7 @@ struct SnapshotStore: Sendable {
         let folder = directory(id)
         var isDirectory: ObjCBool = false
         guard manager.fileExists(atPath: folder.path, isDirectory: &isDirectory), isDirectory.boolValue else { return nil }
-        let record = (try? Data(contentsOf: folder.appendingPathComponent(Self.metadataFile)))
-            .flatMap { try? JSONDecoder().decode(SnapshotRecord.self, from: $0) }
+        let record = Self.record(in: folder)
         let bytes = try? Data(contentsOf: folder.appendingPathComponent(InstanceFiles.stateFile))
         let state = bytes.flatMap { try? JSONDecoder().decode(InstanceState.self, from: $0) }
         let data = manager.fileExists(atPath: folder.appendingPathComponent(InstanceFiles.dataDisk).path)
@@ -113,13 +112,23 @@ struct SnapshotStore: Sendable {
     func entries() -> [SnapshotEntry] {
         let names = (try? io.list(root)) ?? []
         let found = names.compactMap { name in SnapshotID(name).flatMap { entry($0) } }
-        return found.sorted {
-            switch ($0.record?.created, $1.record?.created) {
-            case let (a?, b?): a != b ? a > b : $0.id.rawValue < $1.id.rawValue
-            case (nil, nil): $0.id.rawValue < $1.id.rawValue
-            case (_?, nil): true
-            case (nil, _?): false
-            }
+        return found.sorted { Self.isListedBefore(($0.id, $0.record?.created), ($1.id, $1.record?.created)) }
+    }
+
+    /// The record of the snapshot in `folder`; nil where there is none that can be read.
+    static func record(in folder: URL) -> SnapshotRecord? {
+        (try? Data(contentsOf: folder.appendingPathComponent(metadataFile)))
+            .flatMap { try? JSONDecoder().decode(SnapshotRecord.self, from: $0) }
+    }
+
+    /// The order of a listing: newest first, and a snapshot with no readable
+    /// record (no date) after every other.
+    static func isListedBefore(_ a: (id: SnapshotID, created: Date?), _ b: (id: SnapshotID, created: Date?)) -> Bool {
+        switch (a.created, b.created) {
+        case let (first?, second?): first != second ? first > second : a.id.rawValue < b.id.rawValue
+        case (nil, nil): a.id.rawValue < b.id.rawValue
+        case (_?, nil): true
+        case (nil, _?): false
         }
     }
 
@@ -289,10 +298,17 @@ struct SnapshotStore: Sendable {
         case .readable(let restoring):
             if restoring == id { throw SnapshotRefusal.restoreUnfinished }
         }
-        guard FileManager.default.fileExists(atPath: directory(id).path) else { throw SnapshotRefusal.missing }
-        let gone = root.appendingPathComponent(Self.removalPrefix + id.rawValue, isDirectory: true)
+        try Self.remove(id, from: root, io: io)
+    }
+
+    /// The commit of a delete and what follows it, without the checks of a
+    /// restore under way: `SnapshotFolder` has its own.
+    static func remove(_ id: SnapshotID, from root: URL, io: SnapshotFileOperations) throws {
+        let folder = root.appendingPathComponent(id.rawValue, isDirectory: true)
+        guard FileManager.default.fileExists(atPath: folder.path) else { throw SnapshotRefusal.missing }
+        let gone = root.appendingPathComponent(removalPrefix + id.rawValue, isDirectory: true)
         try? io.remove(gone)
-        try io.rename(directory(id), gone)
+        try io.rename(folder, gone)
         try? io.flush(root)
         try? io.remove(gone)
     }
