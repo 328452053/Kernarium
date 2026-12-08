@@ -6832,6 +6832,17 @@ def speech_seapp_rank(entry: dict[str, str], platform: bool, target_sdk: int) ->
             minimum, platform)
 
 
+# The service lookups the speech domain is granted and the ones it is refused quietly.
+SPEECH_ALLOWED_SERVICES = frozenset({
+    "activity_service", "package_service", "texttospeech_service", "audio_service",
+    "audioserver_service", "activity_task_service", "uimode_service"})
+SPEECH_PROFILE_SERVICES = frozenset({"accessibility_service"})
+SPEECH_SILENCED_SERVICES = frozenset({
+    "gpu_service", "netstats_service", "content_capture_service", "mediametrics_service",
+    "app_function_service", "autofill_service", "protolog_configuration_service",
+    "sensitive_content_protection_service", "voiceinteraction_service"})
+
+
 def check_speech_policy(policies: tuple[bytes, ...], seapp_files: list[tuple[str, str]], target_sdk: int,
                         speech_profile: bool) -> None:
     """The packaged speech engine runs as a single named application without a vsock grant."""
@@ -6872,12 +6883,10 @@ def check_speech_policy(policies: tuple[bytes, ...], seapp_files: list[tuple[str
         fail(f"{domain} is in unconstrained_vsock_violators")
 
     exact = CilSets(policies, exact=True)
-    required_services = {"activity_service", "package_service", "texttospeech_service",
-                         "audio_service", "audioserver_service"}
+    required_services = set(SPEECH_ALLOWED_SERVICES)
     if speech_profile:
-        required_services.add("accessibility_service")
-    optional_services = {"gpu_service", "netstats_service", "content_capture_service",
-                         "mediametrics_service", "app_function_service"}
+        required_services |= SPEECH_PROFILE_SERVICES
+    optional_services = set(SPEECH_SILENCED_SERVICES)
     found_services = set()
     silenced_services = set()
     for index, policy in enumerate(policies):
@@ -6908,6 +6917,68 @@ def check_speech_policy(policies: tuple[bytes, ...], seapp_files: list[tuple[str
         fail(f"policy does not allow {domain} {label} service_manager find by named type")
     for label in sorted(optional_services - silenced_services):
         fail(f"policy does not silence {domain} {label} service_manager find by named type")
+    check_speech_named_rules(policies, exact, domain, speech_profile)
+
+
+class SpeechNamedRule(NamedTuple):
+    kind: str
+    target: str
+    object_class: str
+    permissions: frozenset[str]
+    # "required"; "inherited" (what every application domain holds, by app_domain or by an
+    # attribute rule that a compiler spells out per domain); "relay" (the speech profile only)
+    presence: str
+    attribute: bool = False
+
+
+# Every rule that names the speech domain as its source, other than a service_manager find that
+# check_speech_policy reviews by service. The set is pinned: a rule of another kind, class, target
+# or permission set fails the build.
+SPEECH_NAMED_RULES = (
+    SpeechNamedRule("allow", "kernarium_speech_userfaultfd", "anon_inode",
+                    frozenset({"ioctl", "read", "create"}), "inherited"),
+    SpeechNamedRule("allow", "appdomain_tmpfs", "file",
+                    frozenset({"read", "write", "getattr", "map", "execute"}), "inherited"),
+    SpeechNamedRule("allow", "appdomain", "memfd_file",
+                    frozenset({"read", "write", "getattr", "map", "execute"}), "inherited", True),
+    SpeechNamedRule("allow", "kernarium_oldapp_prop", "file",
+                    frozenset({"read", "getattr", "map", "open"}), "inherited"),
+    SpeechNamedRule("allow", SPEECH_SOCKET_TYPE, "sock_file", frozenset({"write"}), "relay"),
+    SpeechNamedRule("allow", SPEECH_RELAY, "unix_stream_socket", frozenset({"connectto"}), "relay"),
+    SpeechNamedRule("dontaudit", "graphics_device", "chr_file", frozenset({"getattr"}), "required"),
+)
+
+
+def check_speech_named_rules(policies: tuple[bytes, ...], exact: CilSets, domain: str,
+                             speech_profile: bool) -> None:
+    """The rules that name the speech domain as their source are exactly the reviewed ones."""
+    reviewed = {(rule.kind, rule.target, rule.object_class): rule for rule in SPEECH_NAMED_RULES
+                if speech_profile or rule.presence != "relay"}
+    rule_line = re.compile(rb"^\((allow|auditallow|dontaudit|allowx|auditallowx|dontauditx) "
+                           + re.escape(domain.encode()) + rb" .*$", re.MULTILINE)
+    class_rule = re.compile(rb"^\((\w+) \S+ (\S+) \((\w+) \(([^()]*)\)\)\)$")
+    found = set()
+    for policy in policies:
+        for match in rule_line.finditer(policy):
+            line = match.group(0)
+            parsed = class_rule.match(line)
+            if parsed is None or match.group(1) not in (b"allow", b"dontaudit"):
+                fail(f"policy has an unreviewed {match.group(1).decode()} rule for {domain}: "
+                     f"{line.decode(errors='replace')[:120]}")
+            kind, target, rule_class, permissions = parsed.groups()
+            label, rule_class = cil_type_name(target), rule_class.decode()
+            if rule_class == "service_manager" and permissions.split() == [b"find"]:
+                continue  # Reviewed by service in check_speech_policy.
+            rule = reviewed.get((kind.decode(), label, rule_class))
+            if (rule is None or frozenset(permissions.decode().split()) != rule.permissions
+                    or not rule.attribute and exact.members(target.decode()) != {label}):
+                fail(f"policy has an unreviewed {kind.decode()} {rule_class} rule for {domain} on "
+                     f"{label} with permissions {sorted(permissions.decode().split())}")
+            found.add((rule.kind, rule.target, rule.object_class))
+    for key, rule in reviewed.items():
+        if rule.presence == "required" and key not in found:
+            fail(f"policy does not {'silence' if rule.kind == 'dontaudit' else 'allow'} {domain} "
+                 f"{rule.target} {rule.object_class} {' '.join(sorted(rule.permissions))} by named type")
 
 
 def check_sms_policy(contexts: list[str], policies: tuple[bytes, ...], seapp_contexts: str,

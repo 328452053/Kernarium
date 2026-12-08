@@ -14,6 +14,10 @@ allow kernarium_speech audio_service:service_manager find;
 allow kernarium_speech audioserver_service:service_manager find;
 # The host session reports changes in AccessibilityManager's touch exploration state.
 allow kernarium_speech accessibility_service:service_manager find;
+# ActivityClient fetches the activity task manager when an activity starts.
+allow kernarium_speech activity_task_service:service_manager find;
+# ViewRootImpl reads UiModeManager's force-invert state for each window.
+allow kernarium_speech uimode_service:service_manager find;
 
 # GraphicsEnvironment probes for GPU reporting during process bind. Speech has no graphics.
 dontaudit kernarium_speech gpu_service:service_manager find;
@@ -25,5 +29,15 @@ dontaudit kernarium_speech content_capture_service:service_manager find;
 dontaudit kernarium_speech mediametrics_service:service_manager find;
 # LoadedApk.removeContextRegistrations probes AppFunctionManager during service cleanup.
 dontaudit kernarium_speech app_function_service:service_manager find;
+# AutofillManager logs that the service is absent and stays off; the page has no input.
+dontaudit kernarium_speech autofill_service:service_manager find;
+# ProtoLog's configuration client logs the absence and returns without a service.
+dontaudit kernarium_speech protolog_configuration_service:service_manager find;
+# ViewRootImpl skips sensitive-content protection when absent; the page marks no view sensitive.
+dontaudit kernarium_speech sensitive_content_protection_service:service_manager find;
+# Activity reports its lifecycle to the voice assistant and returns when there is none.
+dontaudit kernarium_speech voiceinteraction_service:service_manager find;
+# RenderThread's graphics setup stats the DRM node; the page draws the same without it.
+dontaudit kernarium_speech graphics_device:chr_file getattr;
 
 neverallow kernarium_speech self:{ tcp_socket udp_socket vsock_socket } *;

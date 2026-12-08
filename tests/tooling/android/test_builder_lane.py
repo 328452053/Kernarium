@@ -3328,15 +3328,34 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     "optional-service-allowed": "(typeattributeset speech_pair (kernarium_speech platform_app))\n"
                                                 "(allow speech_pair gpu_service (service_manager (find)))\n",
                     "extra-dontaudit": "(dontaudit kernarium_speech app_api_service (service_manager (find)))\n",
+                    "service-wide": "(allow kernarium_speech uimode_service (service_manager (find list)))\n",
+                    "silence-wide": "(dontaudit kernarium_speech autofill_service (service_manager (find list)))\n",
+                    "graphics-wide": "(dontaudit kernarium_speech graphics_device (chr_file (getattr open)))\n",
+                    "graphics-allow": "(allow kernarium_speech graphics_device (chr_file (getattr)))\n",
+                    "graphics-class": "(dontaudit kernarium_speech graphics_device (blk_file (getattr)))\n",
+                    "extra-file-allow": "(allow kernarium_speech app_data_file (file (read)))\n",
+                    "extra-file-dontaudit": "(dontaudit kernarium_speech proc (file (read)))\n",
+                    "extra-auditallow": "(auditallow kernarium_speech graphics_device (chr_file (getattr)))\n",
+                    "extra-allowx": "(allowx kernarium_speech graphics_device (ioctl chr_file (0x5401)))\n",
                 }.get(speech_policy_variant, "")
+                # The app_domain macro's own grants, as the builder emits them.
+                speech_policy += (
+                    "(allow kernarium_speech kernarium_speech_userfaultfd (anon_inode (ioctl read create)))\n"
+                    "(allow kernarium_speech appdomain_tmpfs (file (read write getattr map execute)))\n"
+                    "(allow kernarium_speech appdomain (memfd_file (read write getattr map execute)))\n"
+                )
                 for service in ("activity_service", "accessibility_service", "package_service", "texttospeech_service",
-                                "audio_service", "audioserver_service"):
+                                "audio_service", "audioserver_service", "activity_task_service", "uimode_service"):
                     if speech_policy_variant != f"no-{service}" and (speech_profile or service != "accessibility_service"):
                         speech_policy += f"(allow kernarium_speech {service} (service_manager (find)))\n"
                 for service in ("gpu_service", "netstats_service", "content_capture_service",
-                                "mediametrics_service", "app_function_service"):
+                                "mediametrics_service", "app_function_service", "autofill_service",
+                                "protolog_configuration_service", "sensitive_content_protection_service",
+                                "voiceinteraction_service"):
                     if speech_policy_variant != f"no-{service}":
                         speech_policy += f"(dontaudit kernarium_speech {service} (service_manager (find)))\n"
+                if speech_policy_variant != "no-graphics-getattr":
+                    speech_policy += "(dontaudit kernarium_speech graphics_device (chr_file (getattr)))\n"
                 # Platform, vendor and system_ext policy as the builder emits them: the
                 # platform's core domains, a vendor-owned property that only
                 # vendor_init sets, and the system-owned property adbd reports its host in.
@@ -8364,12 +8383,37 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             *((f"speech-no-{service}", {"speech_policy_variant": f"no-{service}"},
                f"does not allow kernarium_speech {service} service_manager find")
               for service in ("activity_service", "package_service", "texttospeech_service",
-                              "audio_service", "audioserver_service")),
+                              "audio_service", "audioserver_service", "activity_task_service",
+                              "uimode_service")),
             ("speech-extra-service", {"speech_policy_variant": "extra-service"}, "unreviewed service_manager find"),
+            ("speech-service-wide", {"speech_policy_variant": "service-wide"},
+             r"unreviewed allow service_manager rule for kernarium_speech on uimode_service "
+             r"with permissions \['find', 'list'\]"),
             *((f"speech-no-{service}", {"speech_policy_variant": f"no-{service}"},
                f"does not silence kernarium_speech {service} service_manager find")
               for service in ("gpu_service", "netstats_service", "content_capture_service",
-                              "mediametrics_service", "app_function_service")),
+                              "mediametrics_service", "app_function_service", "autofill_service",
+                              "protolog_configuration_service", "sensitive_content_protection_service",
+                              "voiceinteraction_service")),
+            ("speech-silence-wide", {"speech_policy_variant": "silence-wide"},
+             "unreviewed service_manager dontaudit for kernarium_speech on autofill_service"),
+            ("speech-no-graphics-getattr", {"speech_policy_variant": "no-graphics-getattr"},
+             "does not silence kernarium_speech graphics_device chr_file getattr"),
+            ("speech-graphics-wide", {"speech_policy_variant": "graphics-wide"},
+             r"unreviewed dontaudit chr_file rule for kernarium_speech on graphics_device "
+             r"with permissions \['getattr', 'open'\]"),
+            ("speech-graphics-allowed", {"speech_policy_variant": "graphics-allow"},
+             "unreviewed allow chr_file rule for kernarium_speech on graphics_device"),
+            ("speech-graphics-other-class", {"speech_policy_variant": "graphics-class"},
+             "unreviewed dontaudit blk_file rule for kernarium_speech on graphics_device"),
+            ("speech-extra-file-allow", {"speech_policy_variant": "extra-file-allow"},
+             "unreviewed allow file rule for kernarium_speech on app_data_file"),
+            ("speech-extra-file-dontaudit", {"speech_policy_variant": "extra-file-dontaudit"},
+             "unreviewed dontaudit file rule for kernarium_speech on proc"),
+            ("speech-extra-auditallow", {"speech_policy_variant": "extra-auditallow"},
+             "unreviewed auditallow rule for kernarium_speech"),
+            ("speech-extra-allowx", {"speech_policy_variant": "extra-allowx"},
+             "unreviewed allowx rule for kernarium_speech"),
             ("speech-optional-service-allowed", {"speech_policy_variant": "optional-service-allowed"},
              "optional service_manager find"),
             ("speech-extra-dontaudit", {"speech_policy_variant": "extra-dontaudit"},
@@ -11028,6 +11072,35 @@ def verify_default_wallpaper(android_root: Path) -> None:
             fail("a wallpaper that is not LineageOS's regenerates the committed copy")
 
 
+def verify_speech_policy_source(android_root: Path) -> None:
+    """The speech domain's own rules are the sets the target-files verifier reviews."""
+    verifier = load_tool(android_root / "tools/verify-target-files.py")
+    text = (android_root / "overlay/sepolicy/system_ext/private/kernarium_speech.te").read_text()
+    text = "\n".join(line.split("#", 1)[0] for line in text.splitlines())
+    rules = re.findall(r"^(allow|dontaudit)\s+kernarium_speech\s+(\S+?):(\w+)\s+(?:\{([^}]*)\}|(\w+))\s*;",
+                       text, re.MULTILINE)
+    allowed, silenced, others = set(), set(), set()
+    for kind, target, object_class, braced, single in rules:
+        permissions = frozenset((braced or single).split())
+        if object_class == "service_manager" and permissions == {"find"}:
+            (allowed if kind == "allow" else silenced).add(target)
+        else:
+            others.add((kind, target, object_class, permissions))
+    if allowed != verifier.SPEECH_ALLOWED_SERVICES | verifier.SPEECH_PROFILE_SERVICES:
+        fail(f"kernarium_speech.te finds {sorted(allowed)}, not the services the verifier reviews")
+    if silenced != verifier.SPEECH_SILENCED_SERVICES:
+        fail(f"kernarium_speech.te silences {sorted(silenced)}, not the services the verifier reviews")
+    required = {(rule.kind, rule.target, rule.object_class, rule.permissions)
+                for rule in verifier.SPEECH_NAMED_RULES if rule.presence == "required"}
+    if others != required:
+        fail(f"kernarium_speech.te has the rules {sorted(map(str, others))}, not the ones the verifier "
+             f"requires of it: {sorted(map(str, required))}")
+    if len(rules) != len(allowed) + len(silenced) + len(others):
+        fail("kernarium_speech.te repeats a rule")
+    if "neverallow kernarium_speech self:{ tcp_socket udp_socket vsock_socket } *;" not in text:
+        fail("kernarium_speech.te lost its neverallow on sockets")
+
+
 def verify_overlay_sepolicy(android_root: Path) -> None:
     """The overlay checker enforces property ownership, namespaces, and init access."""
     tool = android_root / "tools/check-overlay-sepolicy.py"
@@ -13511,6 +13584,7 @@ def main() -> None:
     verify_setup_wizard_flow(android_root)
     verify_launcher_layouts(android_root)
     verify_overlay_sepolicy(android_root)
+    verify_speech_policy_source(android_root)
     verify_lmkd_gpu_reclaim(android_root)
     verify_network_stack_topic(android_root)
     verify_wifi_tracker_topic(android_root)
