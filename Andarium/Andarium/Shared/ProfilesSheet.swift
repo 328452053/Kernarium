@@ -94,6 +94,10 @@ struct ProfilesSheet: View {
             store.problem = nil
             store.takeWhenReady = false
             model.profiles.closed()
+            // A question started while a restore ran goes with the sheet that
+            // the finished restore closes; where an alert closed it instead,
+            // Home's copy asks it after the alert (`VirtualMachineAlerts`).
+            if !model.refusesSheets { switcher.endQuestions() }
         }
     }
 }
@@ -218,13 +222,14 @@ struct ProfileTreeSection: View {
             } label: {
                 SnapshotRow(item: item, frees: nil, showsSize: false)
                     .opacity(0.75)
-                    .overlay(alignment: .trailing) {
-                        if leaving { ProgressView().controlSize(.small) }
-                    }
                     .contentShape(.rect)
             }
             .buttonStyle(.plain)
             .disabled(leaving)
+            // Outside the disabled button, which would fade it with the row.
+            .overlay(alignment: .trailing) {
+                if leaving { ProgressView().accessibilityHidden(true) }
+            }
             .accessibilityValue(leaving ? ProfileWords.deleting : "")
             .modifier(OtherSnapshotDialog(snapshot: picked))
             .treeRow(.child(.snapshot, last: last), leading: 34)

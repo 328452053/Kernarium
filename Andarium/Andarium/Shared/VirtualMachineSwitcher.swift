@@ -203,6 +203,15 @@ final class VirtualMachineSwitcher {
         draft = ""
     }
 
+    /// Drops the questions that wait to be shown (the name of a new profile,
+    /// the confirmation of a delete, the note after a choice), for the sheet
+    /// that held them is gone. What was typed stays for the next time.
+    func endQuestions() {
+        creating = false
+        pendingDelete = nil
+        choiceAlert = nil
+    }
+
     private var draftCheck: VirtualMachineName.Refusal? {
         VirtualMachineName.refusal(draft, among: reservedNames + machines.map(\.name))
     }
