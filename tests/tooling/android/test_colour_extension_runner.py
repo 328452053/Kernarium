@@ -328,7 +328,7 @@ class RowTest(unittest.TestCase):
     def assertFails(self, problems: list[str], expected: str) -> None:
         self.assertTrue(any(expected in problem for problem in problems), problems)
 
-    def test_every_row_passes_on_what_guests_printed(self) -> None:
+    def test_every_row_passes_on_the_synthetic_fixtures(self) -> None:
         self.assertEqual(runner.row_k1(baseline(), accepted()), [])
         self.assertEqual(runner.row_k2(accepted(), private()), [])
         self.assertEqual(runner.row_k3(private(), tenbit()), [])
