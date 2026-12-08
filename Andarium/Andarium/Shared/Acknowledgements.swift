@@ -269,7 +269,9 @@ struct LicenseView: View {
 
     private func summary(_ project: Acknowledgements.Project) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            field(String(localized: "Copyright"), "© \(project.copyright)")
+            if !project.copyright.isEmpty {
+                field(String(localized: "Copyright"), "© \(project.copyright)")
+            }
             field(String(localized: "License"), project.license)
         }
         .padding(16)

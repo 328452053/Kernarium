@@ -5,6 +5,8 @@
 
 #include "kernarium_wide_render_targets_window.h"
 
+struct AHardwareBuffer;
+
 /*
  * A window that an AImageReader owns, for the rows that read a rendered window
  * back on the CPU. A producer renders into the window as it does into the
@@ -57,6 +59,13 @@ struct ReaderPixels {
     bool roomBefore = false;
     bool roomAfter = false;
 };
+
+/*
+ * Unlocks, once more, a buffer that a reader locked and whose images are deleted, so that it must be
+ * unlocked already: the mapper then says so in this process's log. Prints "UNLOCKPROBE <pid>" for the
+ * caller to count against that log, and releases the reference it is given.
+ */
+void probeUnlock(AHardwareBuffer* buffer);
 
 /* How many descriptors of the process are sync files, and how many were when the window opened. */
 int countSyncFiles();

@@ -27,6 +27,7 @@ import tempfile
 import time
 import unittest
 import zlib
+from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent
 INTEGRATION = HERE.parents[1] / "integration" / "android"
@@ -34,6 +35,7 @@ sys.path.insert(0, str(INTEGRATION))
 import media_bridge_tones as tones  # noqa: E402
 import media_bridge_wire as wire  # noqa: E402
 import run_android_media_bridge as runner  # noqa: E402
+from media_bridge_fixture_state import write_state  # noqa: E402
 
 GOLDEN = runner.GOLDEN
 Failure = runner.Failure
@@ -43,8 +45,11 @@ PLAYER = runner.PLAYER
 # the test's guest changes through a state file. `flags` name the rules it breaks.
 FAKE_TOOL = r'''
 import json, os, select, sys, time
+from pathlib import Path
 sys.path.insert(0, sys.argv[1])
+sys.path.insert(0, sys.argv[4])
 import media_bridge_wire as wire
+from media_bridge_fixture_state import write_state
 flags = set(filter(None, sys.argv[2].split(",")))
 state_path = sys.argv[3] if len(sys.argv) > 3 else ""
 out = sys.stdout.buffer
@@ -98,8 +103,7 @@ def emit(force=False):
 
 def save(data):
     data["version"] += 1
-    with open(state_path, "w") as handle:
-        json.dump(data, handle)
+    write_state(Path(state_path), data)
 
 REQUIRED = {1: 4 | 512, 2: 2 | 512, 4: 32, 5: 16, 6: 256, 7: 64, 8: 8, 9: 1}
 
@@ -501,11 +505,11 @@ class StandIn:
                               "actions": 2 | 4 | 8 | 16 | 32 | 64 | 256 | 512 | 1})
 
     def write_state(self, data: dict) -> None:
-        self.state.write_text(json.dumps(data))
+        write_state(self.state, data)
 
     def open_tool(self, arguments: str = "serve 1") -> runner.Tool:
-        tool = runner.Tool([sys.executable, "-I", str(self.script), str(INTEGRATION), self.flags,
-                            str(self.state) if self.player else ""])
+        tool = runner.Tool([sys.executable, "-I", "-B", str(self.script), str(INTEGRATION), self.flags,
+                            str(self.state) if self.player else "", str(HERE)])
         self.tools.append(tool)
         return tool
 
@@ -671,6 +675,20 @@ class Steps(unittest.TestCase):
             with self.subTest(flag):
                 guest = self.guest(flag)
                 self.fails(step, guest, text=text)
+
+    def test_read_during_state_write_sees_the_previous_session(self) -> None:
+        guest = self.guest(player=True)
+        ended = {**json.loads(guest.state.read_text()), "gone": True}
+
+        def read_mid_write(data, handle):
+            handle.write("{")
+            handle.flush()
+            self.assertIn("state=PlaybackState {state=PLAYING", guest.shell("dumpsys media_session"))
+            handle.write(json.dumps(data)[1:])
+
+        with mock.patch("media_bridge_fixture_state.json.dump", side_effect=read_mid_write):
+            guest.write_state(ended)
+        self.assertIn("have 0 sessions", guest.shell("dumpsys media_session"))
 
     def test_the_player_steps_follow_a_session(self) -> None:
         guest = self.guest(player=True)
