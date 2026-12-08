@@ -130,6 +130,7 @@ struct VirtualMachineRow: View {
                 }
             }
         }
+        Button("Profiles", systemImage: "square.stack.3d.up") { model.sheet = .profiles }
         Button("New virtual machine…", systemImage: "plus") { switcher.beginCreate() }
         if !switcher.machines.isEmpty {
             Menu("Delete…", systemImage: "trash") {

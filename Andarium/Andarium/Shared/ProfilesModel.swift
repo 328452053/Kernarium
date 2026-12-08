@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import AndariumCore
+import Foundation
+import Observation
+
+/// The snapshots of a virtual machine other than the one in use, in its own
+/// folder: they are read, and deleted one at a time. Taking and restoring one
+/// belong to the machine in use (`SnapshotsModel`).
+protocol ProfileSnapshots: Sendable {
+    /// nil is the ordinary virtual machine.
+    func listing(of machine: VirtualMachineID?) async -> SnapshotFolderListing
+    func delete(_ snapshot: SnapshotID, of machine: VirtualMachineID?) async throws
+}
+
+/// The folders on this device, read and written off the main actor.
+struct FolderProfileSnapshots: ProfileSnapshots {
+    /// Where a machine's guest is.
+    let directory: @Sendable (VirtualMachineID?) -> URL
+
+    func listing(of machine: VirtualMachineID?) async -> SnapshotFolderListing {
+        let folder = SnapshotFolder(directory: directory(machine))
+        return await Task.detached(priority: .userInitiated) { folder.listing() }.value
+    }
+
+    func delete(_ snapshot: SnapshotID, of machine: VirtualMachineID?) async throws {
+        let folder = SnapshotFolder(directory: directory(machine))
+        try await Task.detached(priority: .userInitiated) { try folder.delete(snapshot) }.value
+    }
+}
+
+/// A profile in a list; nil is the ordinary one.
+struct ProfileKey: Hashable {
+    let id: VirtualMachineID?
+}
+
+/// A profile as the Profiles sheet draws it: its root, and its snapshots
+/// below, newest first.
+struct ProfileTree: Identifiable, Equatable {
+    enum Standing: Equatable {
+        case inUse
+        /// The one the next start runs, while it is not the one in use.
+        case chosen
+        case other
+    }
+
+    let id: ProfileKey
+    let name: String
+    let standing: Standing
+    /// nil before they are read.
+    let snapshots: [SnapshotSummary]?
+
+    var isInUse: Bool { standing == .inUse }
+
+    /// The snapshots a tree shows: the one in use up to eight, and otherwise
+    /// six; any other up to three, and otherwise one. An unfolded tree shows
+    /// all of them.
+    static func shown(of count: Int, inUse: Bool, unfolded: Bool) -> Int {
+        let (most, folded) = inUse ? (8, 6) : (3, 1)
+        return unfolded || count <= most ? count : folded
+    }
+
+    /// What the root says of the profile under its name: where it stands, and
+    /// its snapshots once they are read. `total` is what the snapshots of the
+    /// profile in use take, which is the only one measured.
+    private func facts(total: SnapshotFigure?) -> [String] {
+        var facts: [String] = []
+        switch standing {
+        case .inUse: facts.append(VirtualMachineWords.inUse)
+        case .chosen: facts.append(VirtualMachineWords.chosenForNextStart)
+        case .other: break
+        }
+        if let snapshots {
+            facts.append(ProfileWords.snapshots(snapshots.count, total: isInUse ? total : nil))
+        }
+        return facts
+    }
+
+    /// The line under the root's name; empty while there is nothing to say.
+    func line(total: SnapshotFigure?) -> String {
+        let facts = facts(total: total)
+        return facts.dropFirst().reduce(facts.first ?? "") { ProfileWords.joined($0, $1) }
+    }
+
+    /// What VoiceOver reads for the root.
+    func spoken(total: SnapshotFigure?, locale: Locale = .current) -> String {
+        ([name] + facts(total: total)).joined(separator: VirtualMachineWords.joint(locale))
+    }
+}
+
+/// The words of the Profiles sheet that are not the virtual machines' own
+/// (`VirtualMachineWords`) or the snapshots' (`SnapshotWords`).
+enum ProfileWords {
+    static var title: String { String(localized: "Profiles") }
+    static var eachHasItsOwn: String { String(localized: "Each profile has its own apps, accounts and files.") }
+    static var noSnapshots: String { String(localized: "No snapshots") }
+    static func showAll(_ count: Int) -> String { String(localized: "Show all \(count) snapshots") }
+    static func otherSnapshots(of name: String) -> String {
+        String(localized: "Snapshots of \u{201C}\(name)\u{201D} can be taken and restored while it is in use.")
+    }
+    static var deleting: String {
+        String(localized: "Deleting", comment: "A row whose profile is being deleted, as VoiceOver reads it.")
+    }
+
+    /// "No snapshots", "5 snapshots", or "5 snapshots \u{00B7} 1.24 GiB".
+    static func snapshots(_ count: Int, total: SnapshotFigure?) -> String {
+        count == 0 ? noSnapshots : SnapshotWords.homeSubtitle(count: count, total: total)
+    }
+
+    static func joined(_ first: String, _ second: String) -> String {
+        String(localized: "\(first) \u{00B7} \(second)")
+    }
+}
+
+/// What the Profiles sheet shows beyond the choice of profiles
+/// (`VirtualMachineSwitcher`) and the snapshots of the one in use
+/// (`SnapshotsModel`): the snapshots of the others and which trees are
+/// unfolded.
+@MainActor @Observable
+final class ProfilesModel {
+    @ObservationIgnored weak var app: AppModel?
+    @ObservationIgnored var source: (any ProfileSnapshots)?
+
+    /// The snapshots of the profiles not in use, as last read.
+    private(set) var others: [ProfileKey: SnapshotFolderListing] = [:]
+    /// Trees that show all their snapshots, while the sheet is open.
+    private(set) var unfolded: Set<ProfileKey> = []
+
+    /// The trees: the profile in use first, then the others in the order of
+    /// the choices. One being deleted has no tree. Where the list of profiles
+    /// could not be read, only the one in use is known.
+    var trees: [ProfileTree] {
+        guard let app, let switcher = app.machines else { return [] }
+        let inUse = switcher.inUse?.id
+        let mine = ProfileTree(
+            id: ProfileKey(id: inUse), name: switcher.inUseName, standing: .inUse,
+            snapshots: app.snapshots.listing?.items)
+        guard switcher.isReadable else { return [mine] }
+        let others = switcher.options.filter { $0.id != inUse && ($0.id == nil || $0.id != switcher.deleting?.id) }
+        return [mine] + others.map { option in
+            let key = ProfileKey(id: option.id)
+            return ProfileTree(
+                id: key, name: option.name, standing: option.isChosen ? .chosen : .other,
+                snapshots: self.others[key]?.items)
+        }
+    }
+
+    /// Reads the snapshots of every profile not in use.
+    func load() async {
+        guard let switcher = app?.machines, let source, switcher.isReadable else { return }
+        for option in switcher.options where option.id != switcher.inUse?.id {
+            others[ProfileKey(id: option.id)] = await source.listing(of: option.id)
+        }
+    }
+
+    func unfold(_ key: ProfileKey) {
+        unfolded.insert(key)
+    }
+
+    /// The sheet closed: the trees fold again.
+    func closed() {
+        unfolded = []
+    }
+}

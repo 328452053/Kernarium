@@ -6807,6 +6807,35 @@
         }
       }
     },
+    "Deleting" : {
+      "comment" : "A row whose profile is being deleted, as VoiceOver reads it.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eliminando"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "削除中"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在删除"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在刪除"
+          }
+        }
+      }
+    },
     "Deleting everything the virtual machine stored." : {
       "localizations" : {
         "es" : {
@@ -15229,6 +15258,34 @@
         }
       }
     },
+    "Show all %lld snapshots" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mostrar las %lld instantáneas"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld件のスナップショットをすべて表示"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示全部%lld个快照"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "顯示全部%lld個快照"
+          }
+        }
+      }
+    },
     "Show in Search" : {
       "localizations" : {
         "es" : {
@@ -15733,6 +15790,34 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "不包含快照。"
+          }
+        }
+      }
+    },
+    "Snapshots of “%@” can be taken and restored while it is in use." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Las instantáneas de «%@» se pueden crear y restaurar mientras está en uso."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@”のスナップショットは、使用中に作成および復元できます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@”的快照可在它处于使用中时创建和恢复。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「%@」的快照可在它使用中時建立和回復。"
           }
         }
       }

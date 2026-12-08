@@ -34,8 +34,12 @@ nonisolated enum VirtualMachineWords {
     /// What VoiceOver reads for the row: the name, that it is in use, and the
     /// choice for the next start when it is another.
     static func spoken(inUse: String, next: String?, locale: Locale = .current) -> String {
-        let joint = ["ja", "zh"].contains(locale.language.languageCode?.identifier) ? "\u{3001}" : ", "
-        return ([inUse, Self.inUse] + (next.map { [nextStart($0)] } ?? [])).joined(separator: joint)
+        ([inUse, Self.inUse] + (next.map { [nextStart($0)] } ?? [])).joined(separator: joint(locale))
+    }
+
+    /// What separates the parts VoiceOver reads of one element.
+    static func joint(_ locale: Locale = .current) -> String {
+        ["ja", "zh"].contains(locale.language.languageCode?.identifier) ? "\u{3001}" : ", "
     }
 
     /// What a failed step says besides its title: the reason where there is one of ours, and
@@ -100,6 +104,8 @@ final class VirtualMachineSwitcher {
     /// A delete is under way: one the person confirmed, or one an earlier
     /// process left half done that this start is finishing.
     private(set) var isDeleting = false
+    /// The one the person confirmed, while it is being removed.
+    private(set) var deleting: VirtualMachine?
     /// The recovery this start began (`finishPendingDeletes`); a test waits for it.
     @ObservationIgnored private(set) var recovery: Task<Void, Never>?
 
@@ -265,6 +271,7 @@ final class VirtualMachineSwitcher {
         }
         pendingDelete = nil
         isDeleting = true
+        deleting = machine
         let store = store
         let forget = forget
         let inUse = inUse?.id
@@ -273,7 +280,6 @@ final class VirtualMachineSwitcher {
             let result = await Task.detached(priority: .userInitiated) {
                 Result { try store.delete(machine.id, inUse: inUse, chosenForNextStart: chosen, forget: forget) }
             }.value
-            isDeleting = false
             switch result {
             case .success(.finished):
                 break
@@ -287,6 +293,8 @@ final class VirtualMachineSwitcher {
                     message: VirtualMachineWords.message(for: error))
             }
             refresh()
+            isDeleting = false
+            deleting = nil
             storageChanged()
         }
     }

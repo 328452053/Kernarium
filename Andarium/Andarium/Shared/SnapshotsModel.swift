@@ -532,7 +532,7 @@ final class SnapshotsModel {
     /// own alert, which does not wait for the sheet to open again.
     private func show(_ alert: AppAlert) {
         guard let app else { return }
-        if app.sheet == .snapshots {
+        if app.sheet == .snapshots || app.sheet == .profiles {
             problem = alert
         } else {
             app.alert = alert

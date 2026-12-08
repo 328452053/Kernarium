@@ -73,6 +73,7 @@ struct HomeView: View {
                 case .display: PresentedDisplaySheet(model: model)
                 case .info: InfoSheet(page: hints.infoPage)
                 case .snapshots: SnapshotsSheet()
+                case .profiles: ProfilesSheet()
                 case .whatsNew:
                     WhatsNewSheet(opening: model.whatsNew)
                         .modifier(ZoomFrom(id: Self.ribbonID, namespace: whatsNewZoom, enabled: !reduceMotion))
