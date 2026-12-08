@@ -3,9 +3,11 @@
 /* The device's side of the colour extension (kernel/common/gpu): a guest
  * describes the frames of its scanout with SET_SCANOUT_DESCRIPTION, the
  * description applies to the flushes that follow it in queue order and never
- * to an earlier one, and the device hands it to the display with every frame.
- * A guest that never describes, one that reset, and one that resumed from a
- * suspend have the description of an sRGB SDR frame. The colour EDID blocks
+ * to an earlier one, and the device hands it to the display with the flush
+ * that presents the frame, not before. A guest that never describes, one that
+ * reset and one that negotiated again have the description of an sRGB SDR
+ * frame; one that resumed from a suspend keeps the one it had, which the
+ * requests kept across the suspend were made under. The colour EDID blocks
  * and the 10-bit formats go to a driver that negotiated them only, and a body
  * the device does not know is refused with the description in force kept. */
 
@@ -351,9 +353,9 @@ void theFirstDescriptionIsLoggedEvenWhenItIsSrgb()
     }
 }
 
-void resetAndResumeReturnToSrgb()
+void resetAndRenegotiationReturnToSrgb()
 {
-    for (const bool resume : {false, true}) {
+    for (const bool negotiate : {false, true}) {
         Guest guest;
         guest.showResource();
         require(guest.describe(withMetadata(colorimetryBt2020Rgb, eotfPq)) ==
@@ -361,20 +363,23 @@ void resetAndResumeReturnToSrgb()
             "the HDR description was refused");
         guest.flush();
         require(guest.lastFrame().hdr(), "the description did not apply");
-        if (resume)
-            guest.device.controlQueueResumed();
+        /* A second SET_FEATURES that keeps the extension is a new start. */
+        if (negotiate)
+            guest.device.featuresNegotiated(protocol::virtioGpuFeatureUmlColor);
         else
             guest.device.reset();
-        require(guest.renderer.told.back() == srgb() &&
-                guest.device.frameDescription() == srgb(),
-            "the display was not told sRGB SDR");
-        require(contains(guest.renderer.lines.back(), resume ? "resume" : "reset"),
+        require(guest.device.frameDescription() == srgb(),
+            "the device kept the description");
+        require(contains(guest.renderer.lines.back(),
+                    negotiate ? "features negotiated" : "reset"),
             "the return to sRGB was not logged with its cause");
-        if (!resume)
+        if (!negotiate)
             guest.showResource();
         guest.flush();
         require(guest.lastFrame() == srgb(),
             "a frame after the return was not sRGB SDR");
+        require(guest.renderer.told.back() == srgb(),
+            "the display was not told sRGB SDR by the flush after the return");
         /* Until the next description. */
         require(guest.describe(wireDescription(colorimetryDisplayP3)) ==
                 GpuResponse::okNoData,
@@ -384,11 +389,12 @@ void resetAndResumeReturnToSrgb()
             "a description after the return did not apply");
     }
 
-    /* A resume that finds sRGB says nothing. */
+    /* A return that finds sRGB says nothing. */
     Guest quiet;
     quiet.device.controlQueueResumed();
+    quiet.device.featuresNegotiated(protocol::virtioGpuFeatureUmlColor);
     require(quiet.renderer.told.empty() && quiet.renderer.lines.empty(),
-        "a resume without a description told or logged");
+        "a return without a description told or logged");
 
     /* The connection's end: the description is the guest's. */
     Guest ended;
@@ -402,6 +408,252 @@ void resetAndResumeReturnToSrgb()
     require(ended.describe(wireDescription(colorimetryDisplayP3)) ==
             GpuResponse::errorUnspecified,
         "a description came through without the extension");
+}
+
+/* A resume keeps what the guest described: a flush kept across the suspend
+ * (behind a fence, or a closed gate) is presented under the description it was
+ * made under, and the next description is said as the first of the resume.
+ * Mutant: the resume returns to sRGB SDR. */
+void aSuspendKeepsTheDescriptionAKeptFlushWasMadeUnder()
+{
+    Guest guest;
+    guest.showResource();
+    require(guest.describe(withMetadata(colorimetryBt2020Rgb, eotfPq)) ==
+            GpuResponse::okNoData,
+        "the HDR description was refused");
+    /* The flush of the same commit is still in the ring when the guest
+     * sleeps. */
+    guest.device.controlQueueResumed();
+    require(guest.device.frameDescription().hdr(),
+        "the resume did not keep the description");
+    guest.flush();
+    require(guest.lastFrame().hdr() &&
+            guest.lastFrame().colorimetry == colorimetryBt2020Rgb,
+        "a flush kept across the suspend was presented as sRGB SDR");
+    /* The first description of the resume is said even when it is the one in
+     * force. */
+    const auto before = guest.renderer.lines.size();
+    require(guest.describe(withMetadata(colorimetryBt2020Rgb, eotfPq)) ==
+                GpuResponse::okNoData &&
+            guest.renderer.lines.size() == before + 1 &&
+            contains(guest.renderer.lines.back(), "first since reset"),
+        "the first description after the resume was not said");
+    require(guest.describe(withMetadata(colorimetryBt2020Rgb, eotfPq)) ==
+                GpuResponse::okNoData &&
+            guest.renderer.lines.size() == before + 1,
+        "the second description after the resume was said");
+    /* And the guest's own description after the wake applies as any. */
+    require(guest.describe(wireDescription(0)) == GpuResponse::okNoData,
+        "the description after the wake was refused");
+    guest.flush();
+    require(guest.lastFrame() == srgb(),
+        "the description after the wake did not apply");
+}
+
+/* The display holds the description of the frame it was handed. A description
+ * for the next frame, which arrives before that frame's flush, does not change
+ * it, and neither does one that no flush follows.
+ * Mutant: the display is told at the description command. */
+void theDisplayHoldsTheDescriptionOfItsFrameUntilTheNextFlush()
+{
+    Guest guest;
+    guest.showResource();
+    require(guest.describe(wireDescription(colorimetryDisplayP3)) ==
+            GpuResponse::okNoData,
+        "the P3 description was refused");
+    guest.flush();
+    require(guest.renderer.held().colorimetry == colorimetryDisplayP3,
+        "the display does not hold the description of its frame");
+    /* The commit of the next frame describes it as sRGB before it flushes. */
+    require(guest.describe(wireDescription(0)) == GpuResponse::okNoData,
+        "the sRGB description was refused");
+    require(guest.renderer.held().colorimetry == colorimetryDisplayP3 &&
+            guest.renderer.told.size() == 1,
+        "the display holds the description of a frame it was not handed");
+    require(guest.device.frameDescription() == srgb(),
+        "the device does not keep the description for the next flush");
+    guest.flush();
+    require(guest.renderer.held() == srgb() && guest.renderer.told.size() == 2,
+        "the next flush did not hand the display its description");
+    require(guest.renderer.frames.size() == 2 &&
+            guest.renderer.frames[0].held.colorimetry == colorimetryDisplayP3 &&
+            guest.renderer.frames[1].held == srgb(),
+        "a frame was presented under another frame's description");
+    /* A description that no flush follows never reaches the display. */
+    require(guest.describe(withMetadata(colorimetryBt2020Rgb, eotfPq)) ==
+            GpuResponse::okNoData,
+        "the HDR description was refused");
+    require(guest.renderer.held() == srgb() && guest.renderer.told.size() == 2,
+        "a description with no flush reached the display");
+}
+
+/* A guest that alternates two descriptions without flushing between them does
+ * not write a line for each, and what it described last still applies. */
+void alternatingDescriptionsAreLoggedBounded()
+{
+    Guest guest;
+    guest.showResource();
+    for (int round = 0; round < 500; ++round) {
+        require(guest.describe(wireDescription(round % 2 == 0 ? 9 : 10)) ==
+                GpuResponse::okNoData,
+            "a description was refused");
+    }
+    const auto& lines = guest.renderer.lines;
+    require(lines.size() <= 32 + 10 && lines.size() >= 32,
+        "the log of alternating descriptions is not bounded: " +
+            std::to_string(lines.size()));
+    require(contains(lines.back(), "change 256"),
+        "the last logged change does not say how many have come");
+    guest.flush();
+    require(guest.lastFrame().colorimetry == 10,
+        "a suppressed log line lost the description");
+    /* A reset starts the count again. */
+    guest.device.reset();
+    const auto before = lines.size();
+    guest.showResource();
+    require(guest.describe(wireDescription(9)) == GpuResponse::okNoData &&
+            lines.size() == before + 1,
+        "the log stayed quiet after a reset");
+}
+
+/* A flush of resource 0, which is no scanout, counts as nothing. */
+void aFlushOfNoScanoutIsNotCounted()
+{
+    Guest guest;
+    protocol::GpuResourceFlush flushed {};
+    flushed.rectangle = {0, 0, frameSize, frameSize};
+    flushed.resourceId = 0;
+    require(guest.send(command(protocol::GpuCommand::resourceFlush, flushed)) ==
+            GpuResponse::errorInvalidResource,
+        "a flush of no resource was not refused");
+    require(guest.device.scanoutFlushCount() == 0,
+        "a flush of no scanout was counted");
+    guest.showResource();
+    guest.flush();
+    require(guest.device.scanoutFlushCount() == 1, "a flush was not counted");
+}
+
+/* A second SET_FEATURES that keeps the extension starts it over: the
+ * description goes, the EDID is judged and reported again, and a private
+ * format the driver gave up is no scanout.
+ * Mutants: the description survives; the EDID line is said once for the
+ * device's life; a 10-bit scanout outlives its feature. */
+void aSecondNegotiationStartsTheExtensionOver()
+{
+    const DisplayColourOptions hdr {
+        .capability = {.wide = true,
+            .hdr = true,
+            .luminanceCode = 115,
+            .transfer = HdrTransfer::both}};
+    Guest plain {0};
+    plain.renderer.options = hdr;
+    auto readEdid = [&] {
+        protocol::GpuGetEdid request {};
+        request.header.type =
+            static_cast<std::uint32_t>(protocol::GpuCommand::getEdid);
+        std::vector<std::uint8_t> bytes(sizeof(request));
+        std::memcpy(bytes.data(), &request, sizeof(request));
+        (void)plain.device.process(bytes, false);
+    };
+    auto notOffered = [&] {
+        std::size_t count = 0;
+        for (const auto& line : plain.renderer.lines) {
+            if (contains(line, "did not negotiate"))
+                ++count;
+        }
+        return count;
+    };
+    readEdid();
+    readEdid();
+    require(notOffered() == 1, "the EDID line was not said once");
+    plain.device.featuresNegotiated(0);
+    readEdid();
+    require(notOffered() == 2, "the EDID line was not said again after a negotiation");
+
+    /* A 10-bit scanout whose feature the driver then gives up. */
+    Guest guest {protocol::virtioGpuFeatureUmlColor |
+        protocol::virtioGpuFeatureUmlScanout10Bit};
+    protocol::GpuResourceCreate2d create {};
+    create.resourceId = scanoutResourceId;
+    create.format = protocol::gpuFormatUmlR10G10B10X2;
+    create.width = frameSize;
+    create.height = frameSize;
+    require(guest.send(command(protocol::GpuCommand::resourceCreate2d, create)) ==
+            GpuResponse::okNoData,
+        "the 10-bit resource was not created");
+    guest.scanout(scanoutResourceId);
+    guest.flush();
+    require(guest.renderer.frames.size() == 1, "the 10-bit frame was not presented");
+    guest.device.featuresNegotiated(protocol::virtioGpuFeatureUmlColor);
+    guest.flush();
+    require(guest.renderer.frames.size() == 1,
+        "a 10-bit scanout outlived the feature");
+    protocol::GpuSetScanout set {};
+    set.rectangle = {0, 0, frameSize, frameSize};
+    set.scanoutId = 0;
+    set.resourceId = scanoutResourceId;
+    require(guest.send(command(protocol::GpuCommand::setScanout, set)) ==
+            GpuResponse::errorInvalidParameter,
+        "a 10-bit resource became a scanout without its feature");
+    /* An ordinary scanout survives a negotiation that keeps its formats. */
+    Guest ordinary;
+    ordinary.showResource();
+    ordinary.device.featuresNegotiated(protocol::virtioGpuFeatureUmlColor);
+    ordinary.flush();
+    require(ordinary.renderer.frames.size() == 1,
+        "a negotiation dropped an ordinary scanout");
+}
+
+/* A held gate that spools a 3D create does not answer it before the format is
+ * judged: a private format the driver did not negotiate waits for the command
+ * to run, which refuses it, and the answer is not OK.
+ * Mutant: the spooling admission does not look at the format. */
+void aHeldGateDoesNotSpoolAPrivateFormatTheDriverLacks()
+{
+    constexpr std::size_t room = sizeof(protocol::GpuControlHeader);
+    constexpr std::uint32_t formats[] {
+        protocol::gpuFormatUmlR10G10B10X2, protocol::gpuFormatUmlR10G10B10A2,
+        static_cast<std::uint32_t>(protocol::GpuFormat::b8g8r8a8Unorm)};
+    for (const bool negotiated : {false, true}) {
+        for (const auto format : formats) {
+            Guest guest {protocol::virtioGpuFeatureUmlColor |
+                (negotiated ? protocol::virtioGpuFeatureUmlScanout10Bit : 0U)};
+            protocol::GpuContextCreate context {};
+            context.header.contextId = 1;
+            require(guest.send(command(
+                        protocol::GpuCommand::contextCreate, context)) ==
+                    GpuResponse::okNoData,
+                "the context was not created");
+            protocol::GpuResourceCreate3d create {};
+            create.header.contextId = 1;
+            create.resourceId = 4;
+            create.target = 2;
+            create.format = format;
+            create.bind = 0x2 | 0x4000;
+            create.width = 8;
+            create.height = 8;
+            create.depth = 1;
+            create.arraySize = 1;
+            const auto request =
+                command(protocol::GpuCommand::resourceCreate3d, create);
+            const bool privateFormat = format != static_cast<std::uint32_t>(
+                protocol::GpuFormat::b8g8r8a8Unorm);
+            const auto held = guest.device.processHeld(
+                request, false, false, room);
+            require(held.answered == (negotiated || !privateFormat),
+                "a held gate decided a 3D create's format wrongly");
+            if (held.answered) {
+                require(guest.device.hasSpooledWork(),
+                    "an answered create was not kept");
+                continue;
+            }
+            /* Run in order, the command is refused, and nothing was kept. */
+            require(!guest.device.hasSpooledWork(),
+                "a refused create was kept");
+            require(guest.send(request) == GpuResponse::errorInvalidParameter,
+                "the create was not refused when it ran");
+        }
+    }
 }
 
 void aDirectFrameCarriesItsDescription()
@@ -675,7 +927,13 @@ int main()
         uml::gpu::testing::aDescriptionAppliesFromTheNextFlush();
         uml::gpu::testing::everyChangeIsLoggedOnceWithItsFlush();
         uml::gpu::testing::theFirstDescriptionIsLoggedEvenWhenItIsSrgb();
-        uml::gpu::testing::resetAndResumeReturnToSrgb();
+        uml::gpu::testing::resetAndRenegotiationReturnToSrgb();
+        uml::gpu::testing::aSuspendKeepsTheDescriptionAKeptFlushWasMadeUnder();
+        uml::gpu::testing::theDisplayHoldsTheDescriptionOfItsFrameUntilTheNextFlush();
+        uml::gpu::testing::alternatingDescriptionsAreLoggedBounded();
+        uml::gpu::testing::aFlushOfNoScanoutIsNotCounted();
+        uml::gpu::testing::aSecondNegotiationStartsTheExtensionOver();
+        uml::gpu::testing::aHeldGateDoesNotSpoolAPrivateFormatTheDriverLacks();
         uml::gpu::testing::aDirectFrameCarriesItsDescription();
         uml::gpu::testing::aBodyTheDeviceDoesNotKnowIsRefused();
         uml::gpu::testing::theColourEdidGoesToANegotiatingDriverOnly();

@@ -869,21 +869,62 @@ void VirtioGpuDevice::featuresNegotiated(std::uint64_t features) noexcept
     /* The 10-bit formats are valid only with the colour extension. */
     scanout10BitNegotiated_ = colourNegotiated_ &&
         (features & protocol::virtioGpuFeatureUmlScanout10Bit) != 0;
+    /* A negotiation starts the extension over, whatever it keeps: the
+     * description in force goes, so that one that survived into a second
+     * SET_FEATURES with the extension still on cannot colour the frames of a
+     * driver that has not described any, the EDID is judged again, and a
+     * scanout in a format the driver no longer has is dropped. */
+    colourNotOfferedReported_ = false;
     descriptionReceived_ = false;
-    if (!colourNegotiated_)
-        setDescription({}, "the connection has no colour extension");
+    descriptionChangesSeen_ = 0;
+    setDescription({}, "features negotiated");
+    if (scanoutResource_ != protocol::invalidResourceId &&
+        !scanoutFormatAccepted()) {
+        clearScanout();
+    }
 }
 
 void VirtioGpuDevice::controlQueueResumed() noexcept
 {
+    /* The description stays in force: the requests the device kept across the
+     * suspend were made under it, and the driver's first commit after it
+     * describes again whatever it holds. Only the next description is said,
+     * as the first of the resume. */
     descriptionReceived_ = false;
-    setDescription({}, "resume");
 }
 
 bool VirtioGpuDevice::acceptsFormat(std::uint32_t format) const noexcept
 {
     return supportedFormat(format) ||
         (scanout10BitNegotiated_ && scanout10BitFormat(format));
+}
+
+bool VirtioGpuDevice::refusesPrivateFormat(std::uint32_t format) const noexcept
+{
+    return scanout10BitFormat(format) && !scanout10BitNegotiated_;
+}
+
+bool VirtioGpuDevice::scanoutFormatAccepted() const noexcept
+{
+    if (const auto iterator = resources_.find(scanoutResource_);
+        iterator != resources_.end()) {
+        return acceptsFormat(static_cast<std::uint32_t>(iterator->second.format));
+    }
+    if (const auto virgl = virglResources_.find(scanoutResource_);
+        virgl != virglResources_.end()) {
+        return acceptsFormat(static_cast<std::uint32_t>(virgl->second.format));
+    }
+    if (blobResources_.contains(scanoutResource_))
+        return acceptsFormat(static_cast<std::uint32_t>(scanoutFormat_));
+    return true;
+}
+
+void VirtioGpuDevice::tellDisplayDescription() noexcept
+{
+    if (presentedDescription_ == description_)
+        return;
+    presentedDescription_ = description_;
+    UML_GPU_DISPLAY.noteFrameDescription(description_);
 }
 
 void VirtioGpuDevice::log(std::string_view line) const noexcept
@@ -897,6 +938,10 @@ void VirtioGpuDevice::log(std::string_view line) const noexcept
 }
 
 namespace {
+
+/* How many changes of description a connection has logged each before the
+ * log takes the powers of two only. */
+constexpr std::uint32_t descriptionChangesLogged = 32;
 
 /* The text of a description for the log: every field the guest committed. */
 std::string describeFrame(const FrameDescription& description)
@@ -932,15 +977,27 @@ void VirtioGpuDevice::setDescription(
 {
     if (next == description_ && !announce)
         return;
-    if (!(next == description_)) {
-        description_ = next;
-        UML_GPU_DISPLAY.noteFrameDescription(description_);
+    /* The display is told when a flush hands it pixels, not now: until then
+     * it still holds the frame of the flush before. */
+    description_ = next;
+    /* A guest that alternates two descriptions writes a line for each, so
+     * after a first few the log takes the powers of two only. The first of
+     * a connection, a reset or a resume is always said. */
+    std::string count;
+    if (!announce) {
+        const auto changes = ++descriptionChangesSeen_;
+        if (changes > descriptionChangesLogged &&
+            (changes & (changes - 1U)) != 0) {
+            return;
+        }
+        if (changes > descriptionChangesLogged)
+            count = ", change " + std::to_string(changes);
     }
     /* It applies to the flushes after the ones the device has seen. */
     try {
         log("Virtio-GPU: scanout 0 frame description from flush " +
             std::to_string(scanoutFlushes_ + 1U) + " (" + std::string(cause) +
-            "): " + describeFrame(description_));
+            count + "): " + describeFrame(description_));
     } catch (...) {
     }
 }
@@ -1234,6 +1291,8 @@ void VirtioGpuDevice::reset() noexcept
     UML_GPU_DISPLAY.setGuestScanoutActive(false);
     /* What the guest described belongs to the guest. */
     descriptionReceived_ = false;
+    descriptionChangesSeen_ = 0;
+    colourNotOfferedReported_ = false;
     setDescription({}, "reset");
     UML_GPU_DISPLAY.resetGuestSession();
     UML_GPU_DISPLAY.clear();
@@ -1832,6 +1891,10 @@ std::optional<VirtioGpuDevice::HeldEffect> VirtioGpuDevice::heldEffect(
             create->width == 0 || create->height == 0 ||
             create->depth == 0 || create->arraySize == 0 ||
             guestPageBuffer(create->target, create->bind) ||
+            /* A private format the driver did not negotiate is refused when
+             * the command runs, and a refused create made no resource to
+             * stand in for. */
+            refusesPrivateFormat(create->format) ||
             resourceInView(create->resourceId).kind !=
                 ResourceView::Kind::none) {
             return std::nullopt;
@@ -2427,8 +2490,7 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
             create->resourceId == protocol::invalidResourceId ||
             create->width == 0 || create->height == 0 ||
             create->depth == 0 || create->arraySize == 0 ||
-            (scanout10BitFormat(create->format) &&
-             !scanout10BitNegotiated_) ||
+            refusesPrivateFormat(create->format) ||
             resourceIdInUse(create->resourceId)) {
             return response(
                 *header, protocol::GpuResponse::errorInvalidParameter);
@@ -3062,6 +3124,13 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
         VirglResource* virglResource = nullptr;
         if (const auto iterator = resources_.find(scanout->resourceId);
             iterator != resources_.end()) {
+            /* A resource made while the driver had the 10-bit feature stays
+             * after a negotiation without it, and is no scanout then. */
+            if (!acceptsFormat(
+                    static_cast<std::uint32_t>(iterator->second.format))) {
+                return response(
+                    *header, protocol::GpuResponse::errorInvalidParameter);
+            }
             width = iterator->second.width;
             height = iterator->second.height;
         } else if (const auto virgl =
@@ -3234,7 +3303,8 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
         /* The session record's frame count and longest gap
          * (platform/frame_figures.hpp): the flush of the guest's scanout,
          * whichever way it is shown. */
-        if (flush->resourceId == scanoutResource_) {
+        if (scanoutResource_ != protocol::invalidResourceId &&
+            flush->resourceId == scanoutResource_) {
             uml::platform::noteScanoutFlush();
             ++scanoutFlushes_;
         }
@@ -3254,6 +3324,7 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
                 return response(*header, protocol::GpuResponse::okNoData);
             auto success = response(
                 *header, protocol::GpuResponse::okNoData);
+            tellDisplayDescription();
             try {
                 UML_GPU_DISPLAY.update(
                     std::span<const std::uint8_t>(resource.pixels),
@@ -3296,6 +3367,7 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
                     *header, protocol::GpuResponse::okNoData);
             auto success = response(
                 *header, protocol::GpuResponse::okNoData);
+            tellDisplayDescription();
             /* The guest flushes a scanout only once the fence of the
              * rendering it shows has retired, and a Virgl context fence
              * retires only when the host GPU has finished that work, so the
@@ -3355,6 +3427,7 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
                     *header, protocol::GpuResponse::okNoData);
             auto success = response(
                 *header, protocol::GpuResponse::okNoData);
+            tellDisplayDescription();
             if (scanoutVirglBlob_) {
                 /* A Virgl context's blob is a GL texture. Show the Metal
                  * texture that stores it when it holds exactly this scanout,

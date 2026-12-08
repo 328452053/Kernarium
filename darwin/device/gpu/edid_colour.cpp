@@ -167,43 +167,4 @@ Result build(
     return result;
 }
 
-Capabilities parseExtension(std::span<const std::uint8_t> extension) noexcept
-{
-    Capabilities capabilities;
-    if (extension.size() < blockSize || extension[0] != ctaTag)
-        return capabilities;
-    const std::size_t end = extension[2] == 0 ? ctaDataOffset : extension[2];
-    std::size_t at = ctaDataOffset;
-    while (at < end && at < checksumOffset) {
-        const std::uint8_t tag = extension[at] >> 5U;
-        const std::size_t length = extension[at] & 0x1fU;
-        if (at + 1U + length > checksumOffset)
-            break;
-        if (tag == extendedTagBlock && length >= 1) {
-            const std::uint8_t code = extension[at + 1U];
-            if (code == extendedColorimetry && length >= 3) {
-                const auto first = extension[at + 2U];
-                const auto second = extension[at + 3U];
-                capabilities.bt2020Cycc = (first & colorimetryBt2020Cycc) != 0;
-                capabilities.bt2020Ycc = (first & colorimetryBt2020Ycc) != 0;
-                capabilities.bt2020Rgb = (first & colorimetryBt2020Rgb) != 0;
-                capabilities.st2113Rgb = (second & colorimetrySt2113Rgb) != 0;
-                capabilities.ictcp = (second & colorimetryIctcp) != 0;
-            } else if (code == extendedHdrStaticMetadata && length >= 3) {
-                capabilities.hasHdrBlock = true;
-                capabilities.pq = (extension[at + 2U] & eotfPq) != 0;
-                capabilities.hlg = (extension[at + 2U] & eotfHlg) != 0;
-                if (length >= 4)
-                    capabilities.desiredMaximum = extension[at + 4U];
-                if (length >= 5)
-                    capabilities.desiredAverage = extension[at + 5U];
-                if (length >= 6)
-                    capabilities.desiredMinimum = extension[at + 6U];
-            }
-        }
-        at += 1U + length;
-    }
-    return capabilities;
-}
-
 } // namespace uml::gpu::edid_colour

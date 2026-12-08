@@ -42,10 +42,14 @@ it offers `VIRTIO_GPU_F_UML_SCANOUT_10BIT` only in a test launcher.
   per scanout. It applies to the flushes that follow it on the control queue,
   waits behind pending fences like any scanout change, and goes to the display
   beside each presented frame (`FrameDescription` in `display.hpp`);
-  presentation, tagging and readback do not use it yet. No description, a
-  device reset and a resume are sRGB SDR. The log names each change once with
-  the flush it applies from, and the first description after a connection,
-  reset or resume even when it changes nothing.
+  presentation, tagging and readback do not use it yet. The device tells the
+  display the description of a frame when the flush hands it the pixels, not
+  when the description arrives. No description, a device reset and a new
+  negotiation are sRGB SDR; a resume keeps the description, which the requests
+  kept across the suspend were made under. The log names each change with the
+  flush it applies from (after thirty-two, only every power of two), and the
+  first description after a connection, reset or resume even when it changes
+  nothing.
 - **EDID:** `edid_colour.cpp` builds the base block and the CTA-861 extension.
   A capability of `{wide colour, extended range, headroom, transfer}` (all off
   in the product) adds the P3 chromaticities, the colorimetry block, and for

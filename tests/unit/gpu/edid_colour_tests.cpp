@@ -13,6 +13,7 @@
 #include "colour_test_options.hpp"
 #include "colour_test_support.hpp"
 #include "edid_colour.hpp"
+#include "edid_colour_reader.hpp"
 #include "require.hpp"
 
 #include <array>
@@ -211,7 +212,7 @@ void displayP3AddsItsPrimariesAndColorimetry(const std::vector<Row>& rows)
     require(extension[2] == 4 + data.size(), "the data blocks end elsewhere");
     for (std::size_t index = 0; index < data.size(); ++index)
         require(extension[4 + index] == data[index], "a P3 block byte is wrong");
-    const auto parsed = edid_colour::parseExtension(extension);
+    const auto parsed = readExtension(extension);
     require(parsed.st2113Rgb && !parsed.bt2020Rgb && !parsed.bt2020Ycc &&
             !parsed.bt2020Cycc && !parsed.ictcp && !parsed.hasHdrBlock &&
             !parsed.pq && !parsed.hlg,
@@ -257,7 +258,7 @@ void hdrAddsItsBlocksForEveryTransfer(const std::vector<Row>& rows)
                 require(extension[4 + index] == data[index],
                     "an HDR block byte is wrong");
             }
-            const auto parsed = edid_colour::parseExtension(extension);
+            const auto parsed = readExtension(extension);
             require(parsed.st2113Rgb && parsed.bt2020Rgb && parsed.bt2020Ycc &&
                     !parsed.bt2020Cycc && parsed.ictcp && parsed.hasHdrBlock,
                 "the colour modes of an HDR display are wrong");
@@ -292,7 +293,7 @@ void hdrImpliesWideAndNeedsHeadroom(const std::vector<Row>& rows)
     const auto fixture = edid_colour::build(base, capability, true, true);
     require(fixture.outcome == edid_colour::Outcome::hdr,
         "the low-headroom fixture was refused");
-    const auto parsed = edid_colour::parseExtension(
+    const auto parsed = readExtension(
         std::span(fixture.bytes).last(edid_colour::blockSize));
     require(parsed.desiredMaximum == 83 && parsed.pq && parsed.hlg,
         "the low-headroom fixture does not state CV 83");
@@ -359,7 +360,7 @@ void theHeadroomBecomesTheLuminanceCode(const std::vector<Row>& rows)
         require((built.outcome == edid_colour::Outcome::hdr) == hdr,
             "the headroom's HDR decision is wrong");
         if (hdr) {
-            const auto parsed = edid_colour::parseExtension(
+            const auto parsed = readExtension(
                 std::span(built.bytes).last(edid_colour::blockSize));
             require(parsed.desiredMaximum == code,
                 "the EDID does not state the headroom's code");
@@ -368,6 +369,52 @@ void theHeadroomBecomesTheLuminanceCode(const std::vector<Row>& rows)
     require(luminanceCodeForHeadroom(0.0) == 0 &&
             luminanceCodeForHeadroom(-1.0) == 0,
         "a headroom that is not positive has no code");
+}
+
+/* A reader that trusted the extension's own lengths would read a block that
+ * ends after the data collection does, or one that runs off the block. */
+void theReaderRefusesAMalformedExtension(const std::vector<Row>& rows)
+{
+    const auto base = baseBlock(rows.front());
+    const auto built = edid_colour::build(
+        base, options(true, true, 115, HdrTransfer::both).capability, true,
+        false);
+    std::array<std::uint8_t, edid_colour::blockSize> extension {};
+    std::copy_n(built.bytes.end() - edid_colour::blockSize,
+        edid_colour::blockSize, extension.begin());
+    require(readExtension(extension).wellFormed &&
+            readExtension(extension).hasHdrBlock,
+        "the reader refuses the extension the builder wrote");
+
+    /* The collection ends inside the last data block. */
+    auto shortCollection = extension;
+    shortCollection[2] = static_cast<std::uint8_t>(shortCollection[2] - 1U);
+    require(!readExtension(shortCollection).wellFormed &&
+            !readExtension(shortCollection).hasHdrBlock,
+        "a block that crosses the collection's end was read");
+
+    /* A block that declares more than the extension has left. */
+    auto runsOff = extension;
+    runsOff[2] = 127;
+    runsOff[120] = 0xff;
+    require(!readExtension(runsOff).wellFormed,
+        "a block that runs off the extension was read");
+
+    /* Neither the end, the revision nor the size is taken on trust. */
+    auto endBeyond = extension;
+    endBeyond[2] = 128;
+    require(!readExtension(endBeyond).wellFormed,
+        "a collection that ends past the checksum was read");
+    auto otherRevision = extension;
+    otherRevision[1] = 2;
+    require(!readExtension(otherRevision).wellFormed,
+        "an extension of another revision was read");
+    require(!readExtension(std::span(extension).first(127)).wellFormed,
+        "a short extension was read");
+    auto empty = extension;
+    empty[2] = 0;
+    require(readExtension(empty).wellFormed && !readExtension(empty).hasHdrBlock,
+        "an extension with no data blocks was refused");
 }
 
 void deviceBuildsWhatTheBuilderBuilds(const std::vector<Row>& rows)
@@ -451,6 +498,7 @@ int main(int argc, char** argv)
         uml::gpu::testing::hdrAddsItsBlocksForEveryTransfer(rows);
         uml::gpu::testing::hdrImpliesWideAndNeedsHeadroom(rows);
         uml::gpu::testing::theHeadroomBecomesTheLuminanceCode(rows);
+        uml::gpu::testing::theReaderRefusesAMalformedExtension(rows);
         uml::gpu::testing::deviceBuildsWhatTheBuilderBuilds(rows);
         uml::gpu::testing::theLauncherStatesTheDisplayColour();
     } catch (const std::exception& error) {

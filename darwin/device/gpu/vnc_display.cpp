@@ -422,7 +422,7 @@ void VncDisplay::update(
             height);
         if (staged.width == 0 || staged.height == 0)
             return;
-        const auto scanout = metalReadback_->stage(
+        auto scanout = metalReadback_->stage(
             stagingImage_->pixels(),
             stagingImage_->rowBytes(),
             mode,
@@ -436,6 +436,9 @@ void VncDisplay::update(
             reportStagingFailure();
             return;
         }
+        /* The staged image is the frame the device is handing this call, and
+         * the description it told the display just before is that frame's. */
+        scanout->description = frameDescription();
         presentStaged(*scanout, target);
         return;
     }

@@ -93,24 +93,4 @@ inline constexpr std::uint8_t hdrMinimumLuminanceCode = 64;
 
 [[nodiscard]] std::uint8_t eotfFlagsOf(HdrTransfer transfer) noexcept;
 
-/* What an EDID's CTA extension tells a guest's EDID parser: the colour modes
- * and HDR types the Android composer lists for it. */
-struct Capabilities {
-    bool bt2020Cycc {};
-    bool bt2020Ycc {};
-    bool bt2020Rgb {};
-    bool st2113Rgb {};
-    bool ictcp {};
-    bool pq {};
-    bool hlg {};
-    bool hasHdrBlock {};
-    std::uint8_t desiredMaximum {};
-    std::uint8_t desiredAverage {};
-    std::uint8_t desiredMinimum {};
-};
-
-/* Reads the colorimetry and HDR blocks of one CTA-861 extension block. */
-[[nodiscard]] Capabilities parseExtension(
-    std::span<const std::uint8_t> extension) noexcept;
-
 } // namespace uml::gpu::edid_colour

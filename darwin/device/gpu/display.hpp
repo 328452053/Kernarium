@@ -58,8 +58,9 @@ struct OffscreenDisplayOptions {
  * committed with it, if any. A guest without the extension, or one that has
  * not described a frame since it started, resumed or was reset, has the
  * default value, which is sRGB SDR. The device keeps one per scanout and
- * hands the one in force to the display with each frame it presents; the
- * display tags, converts or shows nothing differently for it yet. */
+ * hands the one in force to the display with each frame it presents (the
+ * description in force at its flush, not at the next description command);
+ * the display tags, converts or shows nothing differently for it yet. */
 struct FrameDescription {
     /* A DRM_MODE_COLORIMETRY_* value; 0 is Default, which is sRGB. */
     std::uint32_t colorimetry {};
@@ -184,9 +185,14 @@ public:
     {
         return unpackColour(colourOptions_.load(std::memory_order_acquire));
     }
-    /* The device hands the display the description of the frames it presents
-     * from now on, whenever it changes; a frame presented directly carries the
-     * description it had in MetalScanout::description. Read from any thread. */
+    /* The device tells the display the description of a frame just before it
+     * hands it the pixels of the flush (update), when it differs from the one
+     * it told last, so this is the description of the frame the display holds
+     * and not of one the guest has described since. A frame presented
+     * directly carries its description in MetalScanout::description. A display
+     * that shows frames differently for it keeps the description of the
+     * pixels it publishes, read inside update, so that a redraw of them has
+     * theirs. Read from any thread. */
     void noteFrameDescription(const FrameDescription& description)
     {
         std::lock_guard lock(descriptionMutex_);

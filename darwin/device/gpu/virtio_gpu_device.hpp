@@ -101,9 +101,10 @@ public:
      * that feature too. The device's reset keeps them: a guest that resets
      * its device negotiates again. */
     void featuresNegotiated(std::uint64_t features) noexcept;
-    /* The guest enabled its control queue again after a suspend: it sent
-     * nothing while it slept, and describes its frames again when it wakes,
-     * so what it described before the suspend is not in force. */
+    /* The guest enabled its control queue again after a suspend. The
+     * description stays in force, as do the requests kept across the suspend
+     * that were made under it; the first description after it is said as
+     * the first of the resume. */
     void controlQueueResumed() noexcept;
     /* The description the next flush of the guest's scanout will have, and
      * how many flushes of the scanout the device has seen: a description is
@@ -377,6 +378,15 @@ private:
     /* Whether a resource or a scanout may have `format`: one of the formats
      * the device converts, or a 10-bit one the driver negotiated. */
     [[nodiscard]] bool acceptsFormat(std::uint32_t format) const noexcept;
+    /* Whether `format` is a private 10-bit one the driver did not negotiate:
+     * the one test admission to a held gate and the command itself share. */
+    [[nodiscard]] bool refusesPrivateFormat(std::uint32_t format) const noexcept;
+    /* Whether the format of the resource the scanout shows is still one the
+     * driver has. */
+    [[nodiscard]] bool scanoutFormatAccepted() const noexcept;
+    /* Tells the display the description of the flush about to hand it
+     * pixels, when it is not the one it was last told. */
+    void tellDisplayDescription() noexcept;
     /* One line of the device's log. */
     void log(std::string_view line) const noexcept;
     [[nodiscard]] bool readBacking(
@@ -555,6 +565,11 @@ private:
      * reset or resumed. */
     bool descriptionReceived_ {};
     FrameDescription description_ {};
+    /* What the display was last told: the description of the flush it last
+     * took pixels from. */
+    FrameDescription presentedDescription_ {};
+    /* The changes of description since the connection was made or reset. */
+    std::uint32_t descriptionChangesSeen_ {};
     std::uint64_t scanoutFlushes_ {};
     std::uint32_t scanoutResource_ {};
     protocol::GpuRectangle scanoutRectangle_ {};
