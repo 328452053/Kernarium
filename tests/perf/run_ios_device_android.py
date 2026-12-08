@@ -119,6 +119,11 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         "stand-in with --engine gadgets shows the application letting an "
         "attached debugger go when the run keeps the gadgets",
     )
+    parser.add_argument(
+        "--jit-bless-mode", type=ios_jit_debugger.parse_bless_mode,
+        default=ios_jit_debugger.BlessMode(), metavar="MODE",
+        help="how the stand-in debugger makes each page runnable "
+        "(ios_jit_debugger.py's --bless-mode; default its own)")
     parser.add_argument("--disk-size-gib", type=int,
                         help="the guest storage capacity")
     parser.add_argument(
@@ -816,7 +821,8 @@ class Run:
                                 options.device, "Andarium", before,
                                 ios_jit_debugger.PID_TIMEOUT),
                             self.artifact / "jit-debugger.log",
-                            capture=debugger_capture)
+                            capture=debugger_capture,
+                            bless_mode=options.jit_bless_mode)
                     with Iproxy(self.iproxy_program, options.device,
                                 self.host_port,
                                 self.artifact / "iproxy.log", self.redact):

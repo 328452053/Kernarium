@@ -1047,6 +1047,19 @@ class AndroidRunnerTests(unittest.TestCase):
             options = runner.parse_arguments(["--device", DEVICE, *arguments])
             self.assertEqual(options.jit_debugger, debugger, arguments)
 
+    def test_the_stand_in_debugger_blesses_as_told(self) -> None:
+        for arguments, mode in (
+            ([], "packet"),
+            (["--jit-bless-mode", "sbwrite"], "sbwrite"),
+            (["--jit-bless-mode", "chunk:8"], "chunk:8"),
+        ):
+            options = runner.parse_arguments(["--device", DEVICE, *arguments])
+            self.assertEqual(str(options.jit_bless_mode), mode, arguments)
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(
+                io.StringIO()):
+            runner.parse_arguments(
+                ["--device", DEVICE, "--jit-bless-mode", "chunk:0"])
+
     def test_the_stand_in_debugger_is_told_to_a_debug_build_by_default(
             self) -> None:
         def settings(*arguments: str) -> dict[str, str]:
