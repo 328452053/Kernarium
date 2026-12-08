@@ -350,36 +350,35 @@ private:
     unsigned restarts = 0;
     for (;;) {
         int status;
-        {
-            std::optional<detail::BootWatcher> watcher;
-            for (unsigned attempt = 0;; ++attempt) {
-                if (restarts != 0 && !detail::waitForRelease(machine, timing))
-                    return 0;
-                if (!machine.startBoot(restarts, attempt != 0))
-                    return -UML_EMULATOR_RUNTIME_ERROR;
-                /* A hold or stop can arrive during construction. */
-                if ((restarts != 0 && !detail::waitForRelease(machine, timing)) ||
-                    machine.stopRequested()) {
-                    machine.stopBoot();
-                    return 0;
-                }
-                if (attempt == 0)
-                    guard.boot_started(machine.now());
-                if (restarts != 0 && attempt == 0)
-                    watcher.emplace(machine, restarts, timing);
-                status = detail::enter(machine);
-                if (restarts == 0 || status != -UML_EMULATOR_RUNTIME_ERROR ||
-                    attempt == uml::emulator::restart_run_retries)
-                    break;
+        for (unsigned attempt = 0;; ++attempt) {
+            if (restarts != 0 && !detail::waitForRelease(machine, timing))
+                return 0;
+            if (!machine.startBoot(restarts, attempt != 0))
+                return -UML_EMULATOR_RUNTIME_ERROR;
+            /* A hold or stop can arrive during construction. */
+            if ((restarts != 0 && !detail::waitForRelease(machine, timing)) ||
+                machine.stopRequested()) {
                 machine.stopBoot();
-                if (machine.stopRequested())
-                    return 0;
-                machine.say(
-                    "the restarted guest is not handed back yet; trying "
-                    "again (" + std::to_string(attempt + 1) + " of " +
-                    std::to_string(uml::emulator::restart_run_retries) + ")");
-                machine.pause(uml::emulator::restart_run_retry_delay);
+                return 0;
             }
+            {
+                std::optional<detail::BootWatcher> watcher;
+                if (restarts != 0)
+                    watcher.emplace(machine, restarts, timing);
+                guard.boot_started(machine.now());
+                status = detail::enter(machine);
+            }
+            if (restarts == 0 || status != -UML_EMULATOR_RUNTIME_ERROR ||
+                attempt == uml::emulator::restart_run_retries)
+                break;
+            machine.stopBoot();
+            if (machine.stopRequested())
+                return 0;
+            machine.say(
+                "the restarted guest is not handed back yet; trying "
+                "again (" + std::to_string(attempt + 1) + " of " +
+                std::to_string(uml::emulator::restart_run_retries) + ")");
+            machine.pause(uml::emulator::restart_run_retry_delay);
         }
 
         RunEnd end;

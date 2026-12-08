@@ -1606,9 +1606,8 @@ public:
 				arguments.reserve(kernel.size());
 				for (const auto &argument : kernel)
 					arguments.push_back(argument.c_str());
-				if (attempt == 0)
-					guard.boot_started(
-						uml::emulator::RestartLoopGuard::Clock::now());
+				guard.boot_started(
+					uml::emulator::RestartLoopGuard::Clock::now());
 				status = enter(arguments);
 				if (restarts == 0 || status != -UML_EMULATOR_RUNTIME_ERROR ||
 				    attempt == uml::emulator::restart_run_retries)

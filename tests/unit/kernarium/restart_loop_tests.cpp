@@ -185,6 +185,12 @@ public:
         return clock_;
     }
 
+    void advanceClock(Clock::duration elapsed)
+    {
+        std::lock_guard lock(mutex_);
+        clock_ += elapsed;
+    }
+
     void say(const std::string& message) noexcept override
     {
         std::lock_guard lock(mutex_);
@@ -848,6 +854,44 @@ void theBootedEventIsSentWithoutAnAnswerAfterTheBound()
             "a console that never answers was not reported after the bound");
 }
 
+void aHeldRetryStartsItsOwnWatcherAndBootClock()
+{
+    using uml::emulator::early_restart_limit;
+    using uml::emulator::early_restart_window;
+    const Timing timing {.consolePoll = 1ms, .consoleBound = 30ms, .heldPoll = 1ms};
+    FakeMachine machine;
+    for (unsigned boot = 0; boot < early_restart_limit; ++boot)
+        machine.script.push_back(restarts("", 1s));
+    machine.script.push_back(powersOff());
+    machine.refusals = 1;
+    machine.answerFromPoll = 0;
+    machine.onCall = [&](FakeMachine& self, const std::string& call) {
+        if (call == "start 1")
+            self.runWaitsForBooted = self.count("start 1") == 2;
+        else if (call == "start 2")
+            self.runWaitsForBooted = false;
+        else if (call == "pause 500")
+            self.held.store(true);
+        else if (call == "wait-held") {
+            std::this_thread::sleep_for(timing.consoleBound * 4);
+            self.advanceClock(early_restart_window);
+            require(self.count("start 1") == 1 && self.count("booted") == 0,
+                "a refused attempt announced a boot during the hold");
+            self.held.store(false);
+        }
+    };
+
+    uml::testing::Watchdog watchdog{"the held restart retry", 30s};
+    require(kernarium::restart::run(machine, timing) ==
+                KERNARIUM_RUNTIME_RESULT_RESTART_LOOP,
+            "the hold counted toward the replacement's early-restart window");
+    require(machine.count("enter") == early_restart_limit + 1U,
+            "the restart guard let an extra guest enter");
+    require(machine.count("booted 1") == 1U &&
+                machine.called("booted 1 unanswered"),
+            "the replacement did not get exactly one booted event");
+}
+
 void noBootedEventIsSentWhenTheGuestEndsFirst()
 {
     FakeMachine machine;
@@ -1038,6 +1082,8 @@ const uml::testing::NamedTest tests[] {
         theFirstBootAsksNothingOfTheConsole},
     {"the-booted-event-after-the-bound",
         theBootedEventIsSentWithoutAnAnswerAfterTheBound},
+    {"a-held-retry-starts-its-own-watcher-and-boot-clock",
+        aHeldRetryStartsItsOwnWatcherAndBootClock},
     {"no-booted-event-when-the-guest-ends-first",
         noBootedEventIsSentWhenTheGuestEndsFirst},
     {"the-lifecycle-holds-the-next-boot",
