@@ -76,14 +76,30 @@ struct UpdateWordsTests {
         }
     }
 
-    /// With no language named, the words are the ones the bundle negotiates for
-    /// the process: one of the five the application ships.
+    /// With no language named, the words follow the application's localization.
     @Test func theMachinesOwnLanguageIsOneOfTheFive() {
         let shipped = ["en", "ja", "zh-Hans", "zh-Hant", "es"].map { language in
             UpdateWords.$language.withValue(Locale(identifier: language)) { UpdateWords.cardTitle }
         }
         #expect(Set(shipped).count == 5)
         #expect(shipped.contains(UpdateWords.cardTitle), "\(UpdateWords.cardTitle)")
+    }
+
+    @Test func spanishUpdateWordsRequireAnApplicationThatOffersSpanish() {
+        let preferences = ["es", "en"]
+        let deckarium = Bundle.preferredLocalizations(from: ["en", "ja", "zh-Hans", "zh-Hant"], forPreferences: preferences)
+        let andarium = Bundle.preferredLocalizations(from: deckarium + ["es"], forPreferences: preferences)
+        let deckariumTitle = UpdateWords.$language.withValue(UpdateWords.applicationLocale(deckarium)) {
+            UpdateWords.cardTitle
+        }
+        let andariumTitle = UpdateWords.$language.withValue(UpdateWords.applicationLocale(andarium)) {
+            UpdateWords.cardTitle
+        }
+        #expect(deckariumTitle == "Update available")
+        #expect(andariumTitle == text("Update available", in: "es"))
+        #expect(andariumTitle != deckariumTitle)
+        #expect(UpdateWords.applicationLocale([]).identifier == "en")
+        #expect(UpdateWords.applicationLocale(["Base"]).identifier == "en")
     }
 
     @Test(arguments: UpdateWordsTests.languages)

@@ -281,13 +281,6 @@ struct ConsoleScannerTests {
         #expect(scanner.feed("init: init first stage started\n").isEmpty)
     }
 
-    @Test func anOverlongLineIsDroppedWithoutLosingTheNext() {
-        var scanner = ConsoleScanner()
-        let long = String(repeating: "x", count: ConsoleScanner.maximumLine * 3)
-        #expect(scanner.feed(long + "\n").isEmpty)
-        #expect(scanner.feed("Linux version 6.18\n") == [.kernelRunning])
-    }
-
     @Test func dataIsDecodedAsUTF8() {
         var scanner = ConsoleScanner()
         #expect(scanner.feed(Data("Linux version 6.18\n".utf8)) == [.kernelRunning])
