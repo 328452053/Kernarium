@@ -222,10 +222,16 @@ and `tests/integration/android/run_android_edges.py`.
 
 `android.kernarium.speech` appears as **iOS voices** and is available during
 Direct Boot. Its priority of −1 ranks below eSpeak NG, and the image leaves
-engine selection to Android and the user. It delegates synthesis to eSpeak NG
-without framework fallback. It splits plain text at sentence and clause
-boundaries and sends eSpeak markup whole. Each chunk is limited to less than
-4 MiB of PCM, and synthesis deadlines use guest uptime.
+engine selection to Android and the user. In Android user 0 it uses eligible
+host voices through `kernarium_speech_relay` on vsock port 5564. Secondary
+users and profiles use eSpeak NG locally. The image advertises the
+protocol major through `ro.kernarium.speech` and the release manifest's
+`android.speech`. The [wire fixture](../../tests/unit/andarium/fixtures/speech-golden-frames.txt)
+pins the protocol.
+
+The engine falls back to eSpeak NG for unsupported languages, an unavailable
+host, and unfinished speech. It sends eSpeak markup whole to the inner engine.
+Deadlines use guest uptime, and the engine records counts without speech text.
 The [speech proof test](../../tests/integration/android/speech/README.md)
 checks the engine on an enforcing Android image.
 

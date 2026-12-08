@@ -3,6 +3,11 @@ package {
     default_applicable_licenses: ["Android-Apache-2.0"],
 }
 
+filegroup {
+    name: "kernarium_stream_relay_source",
+    srcs: ["main.cpp"],
+}
+
 cc_binary {
     name: "kernarium_stream_relay",
     init_rc: ["kernarium_clipboard.rc"],

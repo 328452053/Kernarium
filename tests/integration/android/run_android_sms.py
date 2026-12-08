@@ -558,6 +558,8 @@ def parse_ps(text: str) -> list[Process]:
 # of the text message port in place of the service, which only accepts from the holder's socket), and the ones of
 # them that a running image has: adbd and its compatibility types, the tracing daemon, the four host-only daemons
 # (the gamepad relay and the vibrator, thermal and sensors HALs), the camera HAL, the composer, and the holder.
+SPEECH_RELAY = "kernarium_speech_relay"
+SPEECH_PORT = 5564
 VSOCK_TYPES = frozenset({
     "adbd", "adbd_202604", "adbd_tradeinmode", "aisealhostservice", "aisealhostservice_virtualizationmanager",
     "compos_fd_server", "compos_verify_virtualizationmanager", "composd_virtualizationmanager",
@@ -567,7 +569,7 @@ VSOCK_TYPES = frozenset({
     "socket_vsock_proxy", "storageproxyd_system", "tombstone_transmit", "traced",
     "trusty_security_vm_launcher_early_virtmgr", "untrusted_app_all_virtualizationmanager",
     "virtualizationmanager_vendor", "virtualizationservice", "virtualizationservice_virtualizationmanager",
-    "vmlauncher_app", "kernarium_sms_listener", "kernarium_stream_relay"})
+    "vmlauncher_app", "kernarium_sms_listener", "kernarium_stream_relay", SPEECH_RELAY})
 RUNNING_VSOCK_TYPES = frozenset({
     "adbd", "traced", "kernarium_gamepad", "hal_vibrator_default", "hal_thermal_default", "hal_sensors_default",
     "hal_camera_default", "hal_graphics_composer_default", "kernarium_sms_listener", "kernarium_stream_relay"})
@@ -576,19 +578,21 @@ EXPECTED_PORTS = frozenset(range(5555, 5561))
 VSOCK_PORTS = range(1, 65536)
 
 
-def inventory_problems(ps_text: str) -> list[str]:
+def inventory_problems(ps_text: str, speech_profile: bool = False) -> list[str]:
     """G6 (1): a process in a domain that may use vsock and is not one of the expected ones, a missing holder
     (the service has a process only while a session runs, so it is allowed and not required), and any crosvm."""
     problems = []
     processes = parse_ps(ps_text)
     domains = {process.domain for process in processes}
+    expected = RUNNING_VSOCK_TYPES | ({SPEECH_RELAY} if speech_profile else set())
     for process in processes:
-        if process.domain in VSOCK_TYPES and process.domain not in RUNNING_VSOCK_TYPES:
+        if process.domain in VSOCK_TYPES and process.domain not in expected:
             problems.append(f"{process.name} (pid {process.pid}) runs in {process.domain}, which may use vsock")
         if process.name.endswith("crosvm") or process.name.startswith("crosvm"):
             problems.append(f"a crosvm process runs (pid {process.pid})")
-    if HOLDER not in domains:
-        problems.append(f"no process runs in {HOLDER}")
+    for required in (HOLDER, SPEECH_RELAY) if speech_profile else (HOLDER,):
+        if required not in domains:
+            problems.append(f"no process runs in {required}")
     return problems
 
 
@@ -681,9 +685,9 @@ def wakelock_problems(power: str, pids: set[int]) -> list[str]:
     return problems
 
 
-def port_problems(answering: set[int], clipboard_boot: bool) -> list[str]:
-    """G6 (2): the clipboard port must answer exactly on a clipboard-enabled boot."""
-    expected = EXPECTED_PORTS | ({5562} if clipboard_boot else set())
+def port_problems(answering: set[int], clipboard_boot: bool, speech_profile: bool = False) -> list[str]:
+    """G6 (2): require the listeners for the boot's enabled profiles."""
+    expected = EXPECTED_PORTS | ({5562} if clipboard_boot else set()) | ({SPEECH_PORT} if speech_profile else set())
     problems = [f"vsock port {port} did not answer" for port in sorted(expected - answering)]
     problems += [f"vsock port {port} answered and is not one of the guest's" for port in sorted(answering - expected)]
     return problems
@@ -1678,7 +1682,10 @@ def row_g6(run: Run) -> None:
         time.sleep(5)
     if guest.shell("pidof crosvm", check=False).strip():
         problems.append("a crosvm process runs")
-    problems += inventory_problems(guest.shell("ps -A -Z"))
+    speech = guest.shell("getprop ro.kernarium.speech").strip()
+    if speech not in ("", "1"):
+        problems.append("the speech relay property must be absent or 1")
+    problems += inventory_problems(guest.shell("ps -A -Z"), speech == "1")
     if getattr(run.options, "adbd_vsock_forward", False):
         clipboard_boot = guest.shell("getprop ro.boot.kernarium.clipboard").strip() == "1"
         answering: set[int] = set()
@@ -1690,7 +1697,7 @@ def row_g6(run: Run) -> None:
                     answering.add(futures[future])
                 if time.monotonic() - started > SWEEP_SECONDS:
                     raise Failure("the port sweep passed its deadline")
-        problems += port_problems(answering, clipboard_boot)
+        problems += port_problems(answering, clipboard_boot, speech == "1")
     else:
         run.note("the port sweep is not shown: adbd's forward reaches only its own port 5555 here, so it can show no "
                  "listener; the verifier's creator and listener sets (U6) hold who may listen")

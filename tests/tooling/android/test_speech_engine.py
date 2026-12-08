@@ -18,7 +18,12 @@ MODULE = OVERLAY / "speech"
 JAVA = MODULE / "src/android/kernarium/speech"
 TEST = HERE / "speech/SpeechEngineTest.java"
 ADAPTER_TEST = HERE / "speech/SpeechServiceTest.java"
+LANGUAGE_TEST = HERE / "speech/SpeechLanguagesTest.java"
+CHECKPOINT_TEST = HERE / "speech/SpeechCheckpointTest.java"
+WIRE_TEST = HERE / "speech/SpeechWireTest.java"
+SESSION_TEST = HERE / "speech/SpeechSessionTest.java"
 FIXTURE = HERE / "speech/espeak-locales.txt"
+WIRE_FIXTURE = HERE.parents[2] / "tests/unit/andarium/fixtures/speech-golden-frames.txt"
 ANDROID = "{http://schemas.android.com/apk/res/android}"
 ENGINE = "android.kernarium.speech"
 ACTION = "android.intent.action.TTS_SERVICE"
@@ -26,7 +31,17 @@ ENGINE_SOURCE = "SpeechEngine.java"
 SERVICE_SOURCE = "SpeechService.java"
 CHUNKS_SOURCE = "SpeechChunks.java"
 VOICES_SOURCE = "SpeechVoices.java"
+FILE_RANGE_SOURCE = "FileRangeForwarder.java"
+FILE_RANGE_PATCH = (OVERLAY.parent / "patches/projects/p0007/series"
+                    / "TTS-Preserve-range-argument-order-for-file-synthesis.patch")
 MUTANTS = {
+    "file callback puts the frame before text offsets": (FILE_RANGE_SOURCE,
+        "dispatchOnRangeStart(start, end, markerInFrames)",
+        "dispatchOnRangeStart(markerInFrames, start, end)"),
+    "include untranslated picker names": ("SpeechPickerNames.java",
+        " || !translated.contains(languageScript(locale))", ""),
+    "retain ambiguous picker names": ("SpeechPickerNames.java", "ambiguous.forEach(names::remove);", ""),
+    "include pseudo picker names": ("SpeechPickerNames.java", " || LocaleList.isPseudoLocale(locale)", ""),
     "no deadline": (ENGINE_SOURCE, "now >= chunk.deadline && end", "now < 0 && end"),
     "no utterance id check": (ENGINE_SOURCE, " || !chunk.id.equals(id)", ""),
     "no rebuild": (ENGINE_SOURCE, "connection == Connection.SUSPECT\n                    ||",
@@ -74,6 +89,110 @@ MUTANTS = {
     "no uptime gap rule": (ENGINE_SOURCE, "gap > 2 * CHECK_MILLIS", "gap > Long.MAX_VALUE"),
     "no markup path": (CHUNKS_SOURCE, "if (isMarkup(content))", "if (false)"),
     "plain chunks trimmed": (CHUNKS_SOURCE, "text.subSequence(offset, end)", "text.subSequence(offset, end).toString().trim()"),
+    "no marker conversion margin": ("SpeechCheckpoint.java", "MARKER_MARGIN_MILLIS = 100",
+                                    "MARKER_MARGIN_MILLIS = 0"),
+    "inner readiness gates the host": (ENGINE_SOURCE, "if (route.host().serves(hostLocale))",
+                                      "if (route.host().serves(hostLocale) && ready(active))"),
+    "resend a zero-progress truncation": (ENGINE_SOURCE, " && start > prior", ""),
+    "lose the host checkpoint": (ENGINE_SOURCE, "start = SpeechChunks.plainStart(prepared.text(), start + result.resume());",
+                                 "start = prior;"),
+    "language cut exposes markup": ("SpeechChunks.java", "start > 0 && startsWithMarkupPrefix(content, start)", "false"),
+    "empty text eligible for host": ("SpeechText.java", "!text.isEmpty() && ", ""),
+    "markup eligible for host": ("SpeechText.java", " && !SpeechChunks.isMarkup(text)", ""),
+    "accept reserved kinds": ("SpeechWire.java", "code != 0 && code != 0x80 && ", ""),
+    "interpret another major as version one": ("SpeechWire.java", "if (major != 1)", "if (false)"),
+    "accept a zero request or chunk": ("SpeechWire.java", "header.request() != 0 && header.chunk() != 0", "true"),
+    "skip hello window bounds": ("SpeechWire.java", "window >= MAX_PCM && window <= WINDOW && (window & 1) == 0", "true"),
+    "accept odd credit": ("SpeechWire.java", "(consumed & 1) == 0", "true"),
+    "accept invalid tags": ("SpeechWire.java", "TAG.matcher(new String(bytes, StandardCharsets.US_ASCII)).matches()", "true"),
+    "accept long PCM": ("SpeechWire.java", "count <= MAX_PCM && ", ""),
+    "generation checked after unknown skip": ("SpeechSession.java", 'require(header.generation() == generation, "generation");',
+                                              'require(header.kind() == null || header.generation() == generation, "generation");'),
+    "empty host completion succeeds": ("SpeechSession.java", "done.samples() == 0 ? End.FAILED : End.COMPLETE", "End.COMPLETE"),
+    "discard the loss prefix": ("SpeechSession.java", "end(open, End.LOSS);", "open.pcm.clear();\n            end(open, End.LOSS);"),
+    "reject a stopped chunk's ACK": ("SpeechSession.java", 'require(!chunk.acknowledged, "ack_order");',
+                                     'require(!chunk.acknowledged && !chunk.stopped, "ack_order");'),
+    "timer fires at the boundary": ("SpeechSession.java", "now <= chunk.deadline", "now < chunk.deadline"),
+    "ACK timer never armed": ("SpeechSession.java", "chunk.deadline = now + ACK_MILLIS + deliveryGap;", "chunk.deadline = Long.MAX_VALUE;"),
+    "no delivery-gap allowance": ("SpeechSession.java", "now + FIRST_MILLIS[ack.detail()] + deliveryGap", "now + FIRST_MILLIS[ack.detail()]"),
+    "no credit timer pause": ("SpeechSession.java", "chunk.heardPcm = true;\n                chunk.deadline = now + PROGRESS_MILLIS + deliveryGap;\n                if (received - credited == SpeechWire.WINDOW)",
+                              "chunk.heardPcm = true;\n                chunk.deadline = now + PROGRESS_MILLIS + deliveryGap;\n                if (false)"),
+    "stale window bypass": ("SpeechSession.java", "received - credited + length <= SpeechWire.WINDOW", "chunk.stopped || received - credited + length <= SpeechWire.WINDOW"),
+    "no range count bound": ("SpeechSession.java", "count < 3", "true"),
+    "no range length bound": ("SpeechSession.java", "range.end() <= chunk.textUnits", "true"),
+    "range splitting a pair closes": ("SpeechSession.java", "if (chunk.splitPairs.get(start) || chunk.splitPairs.get((int) range.end())) {\n            return;",
+                                       "if (chunk.splitPairs.get(start) || chunk.splitPairs.get((int) range.end())) {\n            throw new SpeechWire.InvalidFrame(\"range\");"),
+    "await old DONE before sending the next chunk": ("SpeechSession.java", "if (answerMemory + chunk.answerMemory() > ANSWER_MEMORY)", "if (!answers.isEmpty())"),
+    "write later chunk before output drains": ("SpeechSession.java", " || outputChunk != null", ""),
+    "ignore loss from unsent availability crossing": ("SpeechSession.java", "(available && !writing.chunk.stopped)", "!writing.chunk.stopped"),
+    "no id overflow guard": ("SpeechSession.java", "request > MAX_ID || number > MAX_ID", "false"),
+    "prewarm unadvertised locales": ("SpeechSession.java",
+                                    "tag != null && SpeechLanguages.availableFromHost(locale, voices)", "tag != null"),
+    "no connection clock gap rule": ("SpeechSession.java", "gap > 2000", "gap > Long.MAX_VALUE"),
+    "disconnect on two pending answers": ("SpeechSession.java",
+        "if (answerMemory + chunk.answerMemory() > ANSWER_MEMORY) {",
+        'if (answers.size() >= 2) { close("control_queue");'),
+    "stopped answer keeps the PCM backing array": ("SpeechSession.java",
+        "        chunk.pcm = new ArrayDeque<>(0);\n", ""),
+    "no answer memory bound": ("SpeechSession.java",
+        "answerMemory + chunk.answerMemory() > ANSWER_MEMORY", "false"),
+    "unpaired request loads the host locale": (ENGINE_SOURCE,
+        "return new Request(text, localLocale, rate, pitch, nested);",
+        "return new Request(text, locale, rate, pitch, nested);"),
+    "unpaired request uses host language routing": (ENGINE_SOURCE, " || !route.host().paired()", ""),
+    "drop late ranges with no later PCM": ("SpeechSession.java",
+        "pcm != null || !ranges.isEmpty()", "pcm != null"),
+    "late marker does not wake output": ("SpeechSession.java",
+        "chunk.markers.put(start, range);\n            notifyAll();", "chunk.markers.put(start, range);"),
+    "withdrawal does not wake finish": ("SpeechSession.java",
+        "end(chunk, End.REFUSED);\n            notifyAll();", "end(chunk, End.REFUSED);"),
+    "zero progress uses the highlighted start": (ENGINE_SOURCE,
+        "int from = prepared.fallbackOffset(start);", "int from = prepared.sourceOffset(start);"),
+    "positive progress uses the interval boundary": (ENGINE_SOURCE,
+        "from = prepared.sourceOffset(start);\n                        }",
+        "from = prepared.fallbackOffset(start);\n                        }"),
+    "truncation forgets the source checkpoint": (ENGINE_SOURCE,
+        "if (result.end() == SpeechSession.End.TRUNCATED && start > prior) {\n                        continue;",
+        "if (result.end() == SpeechSession.End.TRUNCATED && start > prior) {\n"
+        "                        from = prepared.fallbackOffset(start);\n                        continue;"),
+    "service starts reader before sampling touch exploration": (SERVICE_SOURCE,
+        "touchExploring = accessibility.isTouchExplorationEnabled();", "accessibility.isTouchExplorationEnabled();"),
+    "legacy image starts a speech reader": (SERVICE_SOURCE,
+        'SystemProperties.getInt("ro.kernarium.speech", 0) == 1', "true"),
+    "drop service prewarm": (SERVICE_SOURCE,
+        "host.prewarm(SpeechVoices.requested(lang, country, variant));", ""),
+    "omit host voices from the service": (SERVICE_SOURCE,
+        "java.util.stream.Stream.concat(inner, fromHost)", "inner"),
+    "secondary user starts a speech reader": (SERVICE_SOURCE,
+        "UserHandle.myUserId() == UserHandle.USER_SYSTEM\n                && ", ""),
+    "drop exact voice priority": (VOICES_SOURCE, "if (locale.equals(requested))", "if (false)"),
+    "drop voice script priority": (VOICES_SOURCE, "if (likelyScript(locale).equals(script))", "if (true)"),
+    "drop voice country priority": (VOICES_SOURCE, "locale.getCountry().equalsIgnoreCase(requested.getCountry()) ? 2 : 1", "1"),
+    "emit legacy Hebrew tag": ("SpeechWire.java", 'case "iw" -> "he";', 'case "iw" -> "iw";'),
+    "skip locale normalization at the wire": ("SpeechWire.java",
+        "new StringBuilder(canonicalLanguage(locale.getLanguage()))", "new StringBuilder(locale.getLanguage())"),
+    "accept duplicate ACK": ("SpeechSession.java",
+        'require(!chunk.acknowledged, "ack_order");', 'require(true, "ack_order");'),
+    "first-output credit pause omitted": ("SpeechSession.java",
+        "if (received - credited == SpeechWire.WINDOW) {\n                        chunk.pausedAt",
+        "if (false) {\n                        chunk.pausedAt"),
+    "open chunk ignores the credit window": ("SpeechSession.java",
+        "received - credited + length <= SpeechWire.WINDOW", "!chunk.stopped || received - credited + length <= SpeechWire.WINDOW"),
+    "send an unclamped host rate": ("SpeechSession.java",
+        "Math.min(SpeechWire.MAX_RATE, Math.max(SpeechWire.MIN_RATE, rate))", "rate"),
+    "send an unclamped host pitch": ("SpeechSession.java",
+        "Math.min(SpeechWire.MAX_PITCH, Math.max(SpeechWire.MIN_PITCH, pitch))", "pitch"),
+    "idle gaps inflate paused time": ("SpeechSession.java",
+        "if (gap > 2000 && open != null && open.deadline != Long.MAX_VALUE) {\n            counts.pause(gap);",
+        "if (gap > 2000) { counts.pause(gap); }\n        if (gap > 2000 && open != null && open.deadline != Long.MAX_VALUE) {"),
+    "reader starts false": ("SpeechSession.java",
+        "new SpeechWire.Reader(enabled ? 1 : 0)", "new SpeechWire.Reader(0)"),
+    "reader changes ignored": ("SpeechSession.java", "reader(true);", "return;"),
+    "listed language load never prewarms": ("SpeechSession.java",
+        "if (!closed && !foreign && tag != null && SpeechLanguages.availableFromHost(locale, voices))",
+        "if (false)"),
+    "finish returns before STOP write": ("SpeechSession.java", "if (finish && !closed && waitingForStop(owner))",
+                                         "if (false)"),
 }
 
 
@@ -98,18 +217,51 @@ def manifest() -> None:
     assert ET.parse(MODULE / "res/xml/tts_engine.xml").getroot().tag == "tts-engine"
 
 
+def file_range_forwarder() -> str:
+    # Run the framework patch's actual dispatch statement against the service's
+    # callback model. The file synthesis dispatcher takes start, end, frame.
+    dispatch, = [line[1:].strip() for line in FILE_RANGE_PATCH.read_text().splitlines()
+                 if line.startswith("+") and "mDispatcher.dispatchOnRangeStart(" in line]
+    return f"""package android.kernarium.speech;
+final class FileRangeForwarder {{
+    interface Dispatcher {{
+        void dispatchOnRangeStart(int start, int end, int frame);
+    }}
+    static void deliver(Dispatcher mDispatcher, int markerInFrames, int start, int end) {{
+        {dispatch}
+    }}
+}}
+"""
+
+
 def run(tools: dict[str, str], root: Path) -> None:
     stubs = write_stubs(root / "stubs")
     sources = sorted(JAVA.glob("*.java"))
+    forwarder = root / FILE_RANGE_SOURCE
+    forwarder.write_text(file_range_forwarder())
     classes = root / "classes"
     javac = [tools["javac"], "-J-Xmx160m", "--release", "17", "-Xlint:all", "-Werror"]
-    subprocess.run([*javac, "-d", classes, *sources, *stubs, TEST, ADAPTER_TEST], check=True, timeout=20)
+    subprocess.run([*javac, "-d", classes, *sources, *stubs, forwarder, TEST, ADAPTER_TEST, LANGUAGE_TEST,
+                    CHECKPOINT_TEST, WIRE_TEST, SESSION_TEST],
+                   check=True, timeout=20)
     java = [tools["java"], "-Xmx128m", "-cp"]
     entry = ["android.kernarium.speech.SpeechEngineTest", FIXTURE]
+    language_entry = ["android.kernarium.speech.SpeechLanguagesTest"]
+    checkpoint_entry = ["android.kernarium.speech.SpeechCheckpointTest"]
+    wire_entry = ["android.kernarium.speech.SpeechWireTest", WIRE_FIXTURE]
+    java_wire = [java[0], "-Djava.locale.useOldISOCodes=true", *java[1:]]
+    session_entry = ["android.kernarium.speech.SpeechSessionTest", WIRE_FIXTURE]
     subprocess.run([*java, classes, *entry], check=True, timeout=12)
+    subprocess.run([*java, classes, *language_entry], check=True, timeout=8)
+    subprocess.run([*java, classes, *checkpoint_entry], check=True, timeout=8)
+    subprocess.run([*java_wire, classes, *wire_entry], check=True, timeout=8)
+    subprocess.run([*java, classes, *session_entry], check=True, timeout=8)
+    targets = {"SpeechCheckpoint.java": checkpoint_entry, "SpeechText.java": language_entry,
+               "SpeechPickerNames.java": language_entry,
+               "SpeechWire.java": wire_entry, "SpeechSession.java": session_entry}
 
     for index, (label, (name, original, replacement)) in enumerate(MUTANTS.items()):
-        source = (JAVA / name).read_text()
+        source = (forwarder if name == FILE_RANGE_SOURCE else JAVA / name).read_text()
         if source.count(original) != 1:
             raise ValueError(f"cannot apply mutant {label!r} exactly once")
         mutant_dir = root / f"mutant-{index}"
@@ -117,7 +269,10 @@ def run(tools: dict[str, str], root: Path) -> None:
         mutant = mutant_dir / name
         mutant.write_text(source.replace(original, replacement))
         subprocess.run([*javac, "-d", mutant_dir, "-cp", classes, mutant], check=True, timeout=20)
-        result = subprocess.run([*java, os.pathsep.join(map(str, (mutant_dir, classes))), *entry],
+        voice_ranking = label in ("drop exact voice priority", "drop voice script priority", "drop voice country priority")
+        target = language_entry if voice_ranking or label == "language cut exposes markup" else targets.get(name, entry)
+        vm = java_wire if target is wire_entry else java
+        result = subprocess.run([*vm, os.pathsep.join(map(str, (mutant_dir, classes))), *target],
                                 text=True, capture_output=True, timeout=10)
         if result.returncode != 1 or "AssertionError" not in result.stderr:
             raise ValueError(f"mutant {label!r} was not rejected by an assertion: {result.stderr}")
