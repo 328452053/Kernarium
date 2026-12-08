@@ -41,6 +41,15 @@ session gesture policy, and the gamepad relay and haptics model.
 `GuestHostCoreTestSupport` supplies JIT fakes and gamepad relay fixtures to
 package and hosted tests. Shared xcconfigs live in `Config/` (`Signing.xcconfig`, `Update.xcconfig`).
 
+## Session readings
+
+GuestHostCore owns the guest statistics and HUD placement rules, the graphics
+refusal notice policy, and the edge controls' idle fade and preference.
+`Sources/GuestReadings.swift` reads statistics, guest memory and graphics
+memory on one serial queue and provides the refusal polling loop. Each app
+decides when it wants readings and supplies its own preference keys and
+display text. The capsule, sparkline and bars live in `UI/`.
+
 ## Update notice
 
 Sideloaded Release builds check a maker-hosted AltStore-format JSON source
