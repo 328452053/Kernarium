@@ -46,14 +46,16 @@ The runner fails when:
   tests/tooling/android/test_wide_render_targets_runner.py reads captured
   output of both);
 - any row says FAIL, or a row has no line, or has two, or one the runner does
-  not know, or the tool died in a read row;
+  not know, or the rows are not in the tool's order, or the tool died in a read
+  row;
 - a compose row passed without a SHOWING line, or the screen never showed its
   patches, or a read row passed without a READING line, without an image that
   carried an acquire fence, without draining its frames, with a fence of them
   left open, or without what it judges (the plane and the patches or samples, or
   the 10-bit refusal's code);
-- fewer probes than passed read rows, or the tool's log does not say "Buffer was
-  not locked" exactly once for each probe;
+- a passed read row has not exactly one probe of its own, between its READING
+  line and its row line, or a probe is anywhere else, or the tool's log does not
+  say "Buffer was not locked" exactly once for each probe;
 - a Java row fails, is missing or is unknown, or reads anything but its line;
 - the last line's counts do not match the lines;
 - the output does not end with exactly one exit marker after the last line (the
@@ -124,6 +126,8 @@ READ_ROWS = tuple(f"{api}-{layout}-read" for api in APIS for layout in FORMATS) 
 # The plane the NDK reports for a 720x400 window of each format it has a layout for.
 NDK_PLANES = {"rgba16f": "NDK plane row stride 5760, pixel stride 8, length 2304000",
               "rgba8888": "NDK plane row stride 2880, pixel stride 4, length 1152000"}
+# A row's report of its plane, each number to its last digit: it is compared as a whole, never as a part of the line.
+NDK_PLANE = re.compile(r"NDK plane row stride \d+, pixel stride \d+, length \d+(?=,|$)")
 # The YV12 frame the tool writes, as the image reports it: the format of the buffer, the luma stride the allocator
 # picks and the half of it for each chroma plane.
 YUV_READ = ("image format 842094169 720x400, planes 3, plane 0 pixel stride 1 row stride 736 length 294384, "
@@ -205,6 +209,8 @@ class Report:
     showing: list[Showing] = dataclasses.field(default_factory=list)
     reading: list[str] = dataclasses.field(default_factory=list)  # the rows the tool began to read, in order
     probes: list[int] = dataclasses.field(default_factory=list)  # the process of each extra unlock
+    # The read row of each of them: the one whose READING line precedes it and whose own line follows it.
+    probed: list[str | None] = dataclasses.field(default_factory=list)
     final: tuple[str, int, int] | None = None
     exit_status: int | None = None
 
@@ -219,6 +225,8 @@ def showing_of(line: str) -> Showing | None:
 def parse(output: str) -> Report:
     """The tool's lines as a report. A line that is none of the documented ones is a failure."""
     report = Report()
+    open_read: str | None = None  # the READING line since the last row line
+    first_probe = 0  # the probes before the last row line
     for number, line in enumerate(output.splitlines(), 1):
         if not line.strip():
             continue
@@ -243,15 +251,21 @@ def parse(output: str) -> Report:
             continue
         reading = READING_LINE.match(line)
         if reading:
-            report.reading.append(reading.group(1))
+            open_read = reading.group(1)
+            report.reading.append(open_read)
             continue
         probe = PROBE_LINE.match(line)
         if probe:
             report.probes.append(int(probe.group(1)))
+            report.probed.append(open_read)
             continue
         row = ROW_LINE.match(line)
         if row:
             report.rows.append((row.group(1), row.group(2), row.group(3)))
+            if row.group(2) != open_read:
+                # What was probed before another row's line is no row's.
+                report.probed[first_probe:] = [None] * (len(report.probed) - first_probe)
+            open_read, first_probe = None, len(report.probed)
             continue
         raise Failure(f"line {number} is none of the tool's lines: {line!r}")
     return report
@@ -281,7 +295,7 @@ def signal_name(status: int) -> str:
 
 
 def layout_problems(report: Report) -> list[str]:
-    """Rows missing, repeated or unknown, and counts or a status that disagree with them."""
+    """Rows missing, repeated, unknown or out of order, and counts or a status that disagree with them."""
     if report.final is None:
         row = died_reading(report)
         if row is None:
@@ -303,11 +317,19 @@ def layout_problems(report: Report) -> list[str]:
     counts: dict[str, int] = {}
     for _, name, _ in report.rows:
         counts[name] = counts.get(name, 0) + 1
-    problems += [f"{name} was printed {count} times" for name, count in counts.items() if count > 1]
-    problems += [f"the row {name} has no line" for name in required_rows() if name not in counts]
+    odd = [f"{name} was printed {count} times" for name, count in counts.items() if count > 1]
+    odd += [f"the row {name} has no line" for name in required_rows() if name not in counts]
     unknown = sorted(set(counts) - set(required_rows()))
     if unknown:
-        problems.append("rows the runner does not know: " + ", ".join(unknown))
+        odd.append("rows the runner does not know: " + ", ".join(unknown))
+    if not odd:
+        # The same rows, once each: the tool prints them in one order, the rows whose lock can end it last.
+        names = [name for _, name, _ in report.rows]
+        for number, (name, wanted) in enumerate(zip(names, required_rows()), 1):
+            if name != wanted:
+                odd.append(f"the rows are out of order: row {number} is {name}, not {wanted}")
+                break
+    problems += odd
     failures = sum(1 for outcome, _, _ in report.rows if outcome != "PASS")
     if len(report.rows) != total or failures != failed:
         problems.append(f"the last line counts {total} rows and {failed} failed, the lines hold "
@@ -335,7 +357,8 @@ def read_row_problem(name: str, seen: str) -> str | None:
             return f"{name} passed without the plane's refusal (-10004) after a successful lock"
     else:
         plane = NDK_PLANES[name.split("-")[1]]
-        if plane not in seen:
+        reported = NDK_PLANE.search(seen)
+        if reported is None or reported.group(0) != plane:
             return f"{name} passed without the plane '{plane}'"
         if "patches (" not in seen:
             return f"{name} passed without judging patches"
@@ -343,11 +366,13 @@ def read_row_problem(name: str, seen: str) -> str | None:
 
 
 def lock_problems(report: Report, log: str) -> list[str]:
-    """Whether every reader released the locks it took, from the tool's probes and the log of its process."""
-    passed = sum(1 for outcome, name, _ in report.rows if name in READ_ROWS and outcome == "PASS")
-    problems = []
-    if len(report.probes) < passed:
-        problems.append(f"{passed} read rows passed but {len(report.probes)} probed their buffer's locks")
+    """Whether every reader released the locks it took, from each row's probe and the log of the tool's process."""
+    problems = [f"{name} passed without probing its buffer's locks" for outcome, name, _ in report.rows
+                if name in READ_ROWS and outcome == "PASS" and name not in report.probed]
+    problems += [f"{name} probed its buffer's locks {report.probed.count(name)} times" for name in READ_ROWS
+                 if report.probed.count(name) > 1]
+    if None in report.probed:
+        problems.append(f"{report.probed.count(None)} of the probes are in no read row's lines")
     unlocked = log.count(NOT_LOCKED)
     if unlocked != len(report.probes):
         problems.append(f"the mapper logged '{NOT_LOCKED}' {unlocked} times for {len(report.probes)} probes: "
@@ -641,10 +666,15 @@ def check(device: guest_proc.Device, vnc_port: int, withheld: bool = False) -> N
     problems = evaluate_withheld(report) if withheld else evaluate(report, screens)
     log = "\n".join(device.shell(f"logcat -d --pid={pid}", timeout=60) for pid in sorted(set(report.probes)))
     problems += lock_problems(report, log)
-    java = parse(device.shell(f"{JAVA_TOOL}{' --without-wide' if withheld else ''}; echo {EXIT_MARKER}$?",
-                              timeout=JAVA_SECONDS))
-    print("-- Java report --\n" + "\n".join(f"{outcome} {name}: {seen}" for outcome, name, seen in java.rows))
-    problems += evaluate_java(java, withheld)
+    command = f"{JAVA_TOOL}{' --without-wide' if withheld else ''}; echo {EXIT_MARKER}$?"
+    try:
+        java = parse(device.shell(command, timeout=JAVA_SECONDS))
+    except (Failure, subprocess.TimeoutExpired) as problem:
+        # Beside what the first tool's run already found, which must be reported whatever this one does.
+        problems.append(f"{JAVA_TOOL}: {problem}")
+    else:
+        print("-- Java report --\n" + "\n".join(f"{outcome} {name}: {seen}" for outcome, name, seen in java.rows))
+        problems += evaluate_java(java, withheld)
     if problems:
         raise Failure("; ".join(problems))
 
