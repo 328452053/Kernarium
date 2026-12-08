@@ -282,21 +282,38 @@ final class VirtualMachineSwitcherTests {
         #expect(machines.canCreate)
     }
 
-    @Test func aTakenOrReservedNameIsRefusedByCreateWithItsReasonAndStaysInTheField() throws {
+    @Test func aTakenOrReservedNameTurnsCreateOffAndSaysWhyAsItIsTyped() throws {
         _ = try make("Work")
         let machines = switcher()
+        machines.beginCreate()
         for taken in ["work", "WORK", " Work ", "Default", "default", VirtualMachineWords.defaultName.uppercased()] {
-            machines.beginCreate()
             machines.draft = taken
-            #expect(machines.canCreate, "\(taken)")
+            #expect(!machines.canCreate && machines.draftRefusal == VirtualMachineWords.exists, "\(taken)")
             machines.create()
-            let failure = try #require(machines.failure, "\(taken)")
-            #expect(failure.title == String(localized: "The profile could not be created"))
-            #expect(failure.message == VirtualMachineWords.exists, "\(taken)")
-            #expect(!machines.creating && machines.draft == taken, "the name was thrown away")
-            machines.failure = nil
+            #expect(machines.creating && machines.draft == taken && machines.failure == nil, "\(taken)")
         }
+        // Nothing is said of a name not yet typed.
+        machines.draft = " "
+        #expect(!machines.canCreate && machines.draftRefusal == nil)
+        machines.draft = String(repeating: "n", count: VirtualMachineName.maximumLength + 1)
+        #expect(!machines.canCreate && machines.draftRefusal == VirtualMachineWords.tooLong)
+        machines.draft = "Games"
+        #expect(machines.canCreate && machines.draftRefusal == nil)
         #expect(machines.machines.map(\.name) == ["Work"])
+    }
+
+    @Test func aNameTakenSinceTheListWasReadIsRefusedByTheStoreAndStaysInTheField() throws {
+        let machines = switcher()
+        _ = try make("Work")
+        machines.beginCreate()
+        machines.draft = "work"
+        #expect(machines.canCreate)
+        machines.create()
+        let failure = try #require(machines.failure)
+        #expect(failure.title == String(localized: "The profile could not be created"))
+        #expect(failure.message == VirtualMachineWords.exists)
+        #expect(!machines.creating && machines.draft == "work", "the name was thrown away")
+        #expect(machines.machines.map(\.name) == ["Work"] && machines.choiceAlert == nil)
     }
 
     @Test func aCreateMakesTheVirtualMachineAndAFailedOneKeepsTheNameInTheField() throws {

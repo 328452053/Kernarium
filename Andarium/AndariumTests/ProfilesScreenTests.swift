@@ -281,6 +281,108 @@ final class ProfilesScreenTests {
         #expect(take()?.accessibilityTraits.contains(.notEnabled) == true)
     }
 
+    // MARK: Naming a new one
+
+    @Test func theNameSheetSaysWhyANameCannotBeUsedAndCreateAsksToReopen() async throws {
+        let home = try ProfilesTestHome(["Games"])
+        defer { home.remove() }
+        home.model.sheet = .profiles
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let screen = ScreenTree.host(ProfilesSheet(), model: home.model, in: lease)
+        let shown = { ScreenTree.top(over: screen) }
+        let create = { ScreenTree.element(labelled: "Create", in: shown().view) }
+        let says = { (words: String) in ScreenTree.labels(in: shown().view).contains { $0.contains(words) } }
+
+        home.machines.beginCreate()
+        #expect(await ScreenTree.eventuallyTrue {
+            says(VirtualMachineWords.tooLong) && says(ProfileWords.eachHasItsOwn) && create() != nil
+        }, "labels \(ScreenTree.labels(in: shown().view))")
+        #expect(create()?.accessibilityTraits.contains(.notEnabled) == true)
+        home.machines.draft = "games"
+        #expect(await ScreenTree.eventuallyTrue { says(VirtualMachineWords.exists) },
+            "labels \(ScreenTree.labels(in: shown().view))")
+        #expect(create()?.accessibilityTraits.contains(.notEnabled) == true)
+        home.machines.draft = "Music"
+        #expect(await ScreenTree.eventuallyTrue { create()?.accessibilityTraits.contains(.notEnabled) == false })
+        #expect(create()?.accessibilityActivate() == true)
+
+        // The sheet closes and the choice's alert comes over the Profiles sheet.
+        #expect(await ScreenTree.eventuallyTrue { shown() is UIAlertController }, "over it \(shown())")
+        #expect(shown().title == String(localized: "Close and reopen Andarium"))
+        #expect(home.machines.nextName == "Music" && !home.machines.creating)
+        screen.dismiss(animated: false)
+    }
+
+    @Test func aCreateTheStoreRefusesSaysSoOverTheProfilesSheet() async throws {
+        let home = try ProfilesTestHome()
+        defer { home.remove() }
+        home.model.sheet = .profiles
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let screen = ScreenTree.host(ProfilesSheet(), model: home.model, in: lease)
+        let shown = { ScreenTree.top(over: screen) }
+        home.machines.beginCreate()
+        #expect(await ScreenTree.eventuallyTrue { shown() !== screen })
+        // Made behind the list's back.
+        _ = try VirtualMachineStore(root: home.root.appendingPathComponent("Guests")).create(name: "Work")
+        home.machines.draft = "Work"
+        home.machines.create()
+        #expect(await ScreenTree.eventuallyTrue { shown() is UIAlertController }, "over it \(shown())")
+        #expect(shown().title == String(localized: "The profile could not be created"))
+        screen.dismiss(animated: false)
+    }
+
+    /// A choice in a dialog asks its question in an alert, which has to come
+    /// up while the dialog goes.
+    @Test func theDialogsOfARootAndOfAnotherSnapshotLeadToTheirAlerts() async throws {
+        let home = try ProfilesTestHome(["Games"])
+        defer { home.remove() }
+        home.others.hold(items(1, prefix: "theirs"), of: home.id("Games"))
+        home.model.sheet = .profiles
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let screen = ScreenTree.host(ProfilesSheet(), model: home.model, in: lease)
+        let shown = { ScreenTree.top(over: screen) }
+        // Waits for `label` on top of the sheet, then activates it.
+        func tap(_ label: String, starting: Bool = false) async throws {
+            let found = await ScreenTree.eventually {
+                ScreenTree.nodes(in: shown().view).first {
+                    starting ? $0.accessibilityLabel?.hasPrefix(label) == true : $0.accessibilityLabel == label
+                }
+            }
+            let node = try #require(found, "no \(label) in \(ScreenTree.labels(in: shown().view))")
+            #expect(node.accessibilityActivate(), "\(label) does not act")
+        }
+        func alert(titled title: String) async -> Bool {
+            await ScreenTree.eventuallyTrue {
+                (shown() as? UIAlertController)?.preferredStyle == .alert && shown().title == title
+            }
+        }
+
+        try await tap("Games, ", starting: true)
+        try await tap(ProfileWords.useAtNextStart)
+        #expect(await alert(titled: String(localized: "Close and reopen Andarium")), "over it \(shown())")
+        try await tap("OK")
+        #expect(await ScreenTree.eventuallyTrue { shown() === screen })
+
+        // Chosen now: back to another to delete it.
+        home.machines.choose(nil)
+        try await tap("Games, ", starting: true)
+        try await tap(ProfileWords.deleteProfile)
+        #expect(await alert(titled: String(localized: "Delete \u{201C}Games\u{201D}?")), "over it \(shown())")
+        try await tap("Cancel")
+        #expect(await ScreenTree.eventuallyTrue { shown() === screen })
+
+        let item = try #require(home.model.profiles.others[ProfileKey(id: home.id("Games"))]?.items.first)
+        try await tap(SnapshotWords.title(of: item), starting: true)
+        try await tap(String(localized: "Delete\u{2026}"))
+        #expect(await alert(titled: SnapshotWords.deleteTitle(of: item)), "over it \(shown())")
+        try await tap("Delete")
+        #expect(await ScreenTree.eventuallyTrue { !home.others.removals.isEmpty })
+        screen.dismiss(animated: false)
+    }
+
     // MARK: The screen
 
     @Test func theSheetDrawsTheTreesWithTheirRowsAndFooters() async throws {

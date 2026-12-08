@@ -135,6 +135,13 @@ enum ScreenTree {
         await eventually { condition() ? true : nil } == true
     }
 
+    /// What is presented on top of everything over `controller`.
+    static func top(over controller: UIViewController) -> UIViewController {
+        var top = controller
+        while let next = top.presentedViewController { top = next }
+        return top
+    }
+
     static func host(_ view: some View, model: AppModel, in lease: HostWindow.Lease) -> UIViewController {
         let controller = UIHostingController(rootView: view.environment(model))
         lease.window.rootViewController = controller

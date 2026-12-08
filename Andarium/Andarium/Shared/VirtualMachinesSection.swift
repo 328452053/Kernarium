@@ -158,34 +158,33 @@ struct VirtualMachineNotes: View {
 struct VirtualMachineAlerts: ViewModifier {
     @Environment(AppModel.self) private var model
     var inSheet = false
+    /// The name sheet is up or on its way out. An alert asked for while it
+    /// closes would be dropped, so the alerts wait until it is gone.
+    @State private var nameSheetUp = false
 
     /// Only one of the two presents at a time.
     private var presents: Bool { inSheet == (model.sheet == .profiles) }
 
-    private func bind<Value>(_ keyPath: ReferenceWritableKeyPath<VirtualMachineSwitcher, Value>, _ fallback: Value) -> Binding<Value> {
+    /// The name sheet. Swiped away, it keeps what was typed for the next time.
+    private var naming: Binding<Bool> {
         Binding(
-            get: { presents ? model.machines?[keyPath: keyPath] ?? fallback : fallback },
-            set: { if presents { model.machines?[keyPath: keyPath] = $0 } })
+            get: { presents && model.machines?.creating == true },
+            set: { if !$0 && presents { model.machines?.creating = false } })
     }
 
     /// A dialog that is up while `value` is set, and clears it when it goes.
     private func present<Value>(_ keyPath: ReferenceWritableKeyPath<VirtualMachineSwitcher, Value?>) -> Binding<Bool> {
-        Binding(
-            get: { presents && model.machines?[keyPath: keyPath] != nil },
+        let waits = nameSheetUp
+        return Binding(
+            get: { presents && !waits && model.machines?[keyPath: keyPath] != nil },
             set: { if !$0 && presents { model.machines?[keyPath: keyPath] = nil } })
     }
 
     func body(content: Content) -> some View {
         let switcher = model.machines
         content
-            .alert("New profile", isPresented: bind(\.creating, false)) {
-                TextField("Name", text: bind(\.draft, ""))
-                    .autocorrectionDisabled()
-                Button("Create") { switcher?.create() }
-                    .disabled(!(switcher?.canCreate ?? false))
-                Button("Cancel", role: .cancel) { switcher?.cancelCreate() }
-            } message: {
-                Text(VirtualMachineWords.tooLong)
+            .sheet(isPresented: naming, onDismiss: { nameSheetUp = false }) {
+                ProfileNameSheet().onAppear { nameSheetUp = true }
             }
             .alert(
                 String(localized: "Close and reopen Andarium"),

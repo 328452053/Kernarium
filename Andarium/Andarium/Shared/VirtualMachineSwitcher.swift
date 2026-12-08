@@ -192,11 +192,24 @@ final class VirtualMachineSwitcher {
         draft = ""
     }
 
-    /// Whether the name typed so far can be a name at all: there is one, and it
-    /// is not too long. Whether another virtual machine has it is known to the
-    /// store, and a Create that finds it says so in an alert and keeps the name.
+    private var draftCheck: VirtualMachineName.Refusal? {
+        VirtualMachineName.refusal(draft, among: reservedNames + machines.map(\.name))
+    }
+
+    /// Why the name typed so far cannot be used, said as it is typed; nothing
+    /// is said of a name not yet typed.
+    var draftRefusal: String? {
+        switch draftCheck {
+        case .exists: VirtualMachineWords.exists
+        case .tooLong: VirtualMachineWords.tooLong
+        case .empty, .unusable, nil: nil
+        }
+    }
+
+    /// Whether Create is on. The store checks the name again, and a Create it
+    /// refuses says so in an alert and keeps the name.
     var canCreate: Bool {
-        isReadable && VirtualMachineName.refusal(draft, among: []) == nil
+        isReadable && draftCheck == nil
     }
 
     func create() {
