@@ -39,7 +39,7 @@ sudo -n tar --zstd -xf "$inputs/builder.tar.zst" -C "$builder"
 # The closure root is a writable copy of the base root the image is made from.
 sudo -n mkdir -p "$builder/graphics/closure" "$builder/graphics/in" "$builder/opt/uml"
 sudo -n tar --zstd -xf "$inputs/base.tar.zst" -C "$builder/graphics/closure"
-# Only the sources the lock names, which --verify has just checked, enter the builder.
+# Copy only the pinned sources and build-only archive that --verify checked.
 sources=$(python3 -B "$here/prepare-inputs.py" --root "$inputs" --list-graphics-directories)
 [ -n "$sources" ] || fail "the lock names no graphics source"
 while IFS= read -r source; do
@@ -47,6 +47,8 @@ while IFS= read -r source; do
 		fail "the verified graphics source is missing: $source"
 	sudo -n cp -a "$inputs/graphics-sources/$source" "$builder/graphics/in/$source"
 done <<< "$sources"
+archive=$(python3 -B "$here/prepare-inputs.py" --root "$inputs" --wayland-protocols-archive)
+sudo -n cp -- "$inputs/$archive" "$builder/graphics/in/"
 sudo -n chown -R 0:0 "$builder/graphics/in"
 # The replay commits never reach the output; they carry the author and committer
 # Git resolves for the user running this script, which build-runtime.py checks.

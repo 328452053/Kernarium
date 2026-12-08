@@ -8,7 +8,7 @@ onto a clone of the fetched, pinned source, configures, builds and installs the
 four runtime components with exactly the options `seal-in-vm.py` verifies, and
 then runs `stage-runtime.py` over them. It runs as root, natively on the target
 architecture, in the Debian root whose libraries the runtime links, and it
-needs no network: the sources are repositories a producer fetched beforehand.
+needs no network: the repositories and build-only archive are prepared beforehand.
 """
 
 from __future__ import annotations
@@ -21,9 +21,13 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tarfile
 from typing import Any, Sequence
 
 SCRIPT_ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPT_ROOT))
+from build_archives import wayland_protocols_pin  # noqa: E402
+
 # The fetched sources belong to another user, which Git refuses unless told it is a replay.
 # A replay commits the series under the identity the caller resolved, never one made up here.
 REPLAY_ENVIRONMENT = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.directory", "GIT_CONFIG_VALUE_0": "*"}
@@ -58,6 +62,23 @@ def prepare_source(runner: Any, patch_series: Any, sealer: Any, fetched: Path, w
     return destination
 
 
+def build_wayland_protocols(runner: Any, archive: Path, work_root: Path) -> Path:
+    """Install only into the builder's private dependency prefix."""
+    unpack = work_root / "sources"
+    with tarfile.open(archive, "r:xz") as source:
+        source.extractall(unpack, filter="data")
+    tree = unpack / archive.name.removesuffix(".tar.xz")
+    build_dir = work_root / "build/wayland-protocols"
+    install = work_root / "stage/wayland-protocols"
+    runner(("meson", "setup", build_dir, tree, "--wrap-mode=nofallback",
+            f"--prefix={install}", "--datadir=share", "-Dtests=false"))
+    runner(("meson", "install", "-C", build_dir))
+    pkgconfig = install / "share/pkgconfig"
+    if not (pkgconfig / "wayland-protocols.pc").is_file():
+        raise RuntimeError("the pinned Wayland protocols build did not install its pkg-config file")
+    return pkgconfig
+
+
 def require_identity(patch_series: Any) -> None:
     """The author and committer Git resolves for the caller must name a mailbox: the replay commits carry them."""
     environment = patch_series.isolated_environment()
@@ -79,6 +100,10 @@ def build(options: argparse.Namespace, runner: Any = run) -> None:
     sources = options.sources.resolve(strict=True)
     require_identity(patch_series)
     sealer.require_new_path(work_root, "work root")
+    archive_name, _, digest = wayland_protocols_pin(metadata_root / "archives.tsv")
+    archive = sources / archive_name
+    if archive.is_symlink() or not archive.is_file() or sealer.sha256(archive) != digest:
+        raise RuntimeError(f"missing or corrupt build-only archive: {archive_name}")
     work_root.mkdir(parents=True)
     for name, value in REPLAY_ENVIRONMENT.items():
         os.environ.setdefault(name, value)
@@ -104,10 +129,11 @@ def build(options: argparse.Namespace, runner: Any = run) -> None:
     protocol_pkgconfig = protocol_build / "meson-uninstalled"
     if not (protocol_pkgconfig / "venus-protocol-uninstalled.pc").is_file():
         raise RuntimeError("the pinned Venus protocol build did not generate its pkg-config file")
+    wayland_pkgconfig = build_wayland_protocols(runner, archive, work_root)
     mesa_build = work_root / "build/mesa"
     mesa_stage = work_root / "stage/mesa"
     runner(("meson", "setup", mesa_build, trees["mesa"], "--wrap-mode=nofallback",
-            f"--pkg-config-path={protocol_pkgconfig}",
+            f"--pkg-config-path={protocol_pkgconfig},{wayland_pkgconfig}",
             *profile["mesa_options"], f"-Dvenus-protocol-dir={protocol_build}"))
     runner(("meson", "compile", "-C", mesa_build))
     runner(("meson", "install", "-C", mesa_build, "--no-rebuild", "--tags", "runtime",
@@ -131,7 +157,7 @@ def parse_arguments(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--architecture", default="amd64", choices=("amd64", "arm64"))
     parser.add_argument("--sources", type=Path, required=True,
-                        help="directory holding one fetched repository per component")
+                        help="directory holding the pinned repositories and Wayland protocols archive")
     parser.add_argument("--work-root", type=Path, required=True, help="absent; the build happens here")
     parser.add_argument("--metadata-root", type=Path, default=SCRIPT_ROOT)
     parser.add_argument("--outer-root", type=Path, default=SCRIPT_ROOT.parents[2])

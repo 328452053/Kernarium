@@ -33,19 +33,21 @@ of what was fetched.
 
 `resolve-pins.py` proposes a lock from the live services and changes nothing;
 `prepare-inputs.py` is the only network stage of a build: it downloads the
-installer package the lock names, verifies it, and builds the Debian base and
-builder roots from the snapshot with `mmdebstrap`; it removes the inputs of
-earlier locks that this one no longer names. A fetched payload is checked
-against the lock before it takes its name, and a fetched source clone before it
-takes its place. `prepare-base.sh` records the digests of the root archives as
-it makes them; a kept archive is reused only when its sums file names exactly the
-archives and their package lists, each once and none a link, in strict
-checksum syntax (a bare name is no row), and all still match. Any other root is rebuilt, never reused or extracted, and only recorded
-digests are receipted. The roots are made for one policy digest, which covers
-the lock, the package lists, `prepare-base.sh`, `run-in-root.sh` and
+pinned installer and graphics inputs, and builds the Debian base and builder
+roots from the snapshot with `mmdebstrap`. The build-only Wayland protocols
+archive is pinned in [`../vulkan/archives.tsv`](../vulkan/archives.tsv). Fetched
+payloads and source clones are checked against their pins before publication.
+`prepare-base.sh` records the digests of the root archives as it makes them;
+a kept archive is reused only when its sums file names exactly the archives
+and their package lists, each once and none a link, in strict checksum syntax
+(a bare name is no row), and all still match. Any other root is rebuilt,
+never reused or extracted, and only recorded digests are receipted. The roots
+are made for one policy digest, which covers the lock, the package lists,
+`prepare-base.sh`, `run-in-root.sh` and
 `steam_inputs.py`. `prepare-inputs.py --root PATH --verify` (or `--no-fetch`)
 re-hashes every prepared payload and reads every prepared source without the
-network, and reports what is missing.
+network. Payload names in the receipt are relative to the prepared root, so a
+verified cache can be relocated.
 Preparation takes an exclusive lock on the resolved input cache and fails
 immediately when it is busy. Verification uses the existing cache lock in
 shared, read-only mode to avoid reading an in-progress publication.
@@ -71,10 +73,9 @@ tools/rootfs/steam-x86_64/build.sh --inputs /work/inputs --graphics /work/graphi
 ```
 
 `build-graphics.sh` builds the guest Venus/Zink runtime inside the builder root
-from the pinned sources, through `../vulkan/build-runtime.py`; only the sources
-the lock names enter the builder. The replay commits there carry the author and
-committer Git resolves for the user running the script, so that user needs a
-configured identity. `build.sh`
+through [`../vulkan/build-runtime.py`](../vulkan/README.md#relocatable-guest-runtime).
+The replay commits carry the author and committer Git resolves for the user
+running the script, so that user needs a configured identity. `build.sh`
 assembles the root, places the installer (`install-installer.py`, which reads
 the binary out of the pinned package and writes it through no link) and seals
 the image in the compression variants `build.sh --variants` names (`zstd3-1m`,
@@ -121,10 +122,11 @@ accepted release below `.build/deckarium/releases`, and
 `stage-system-image.py` stages it as `.build/deckarium-system` (the manifest,
 the image, `guest/disk-policy.json` and the licence inventory), which an
 application bundles as `deckarium-system`.
-The licence inventory identifies Debian packages and directly installed
-components. The graphics receipt carries the notices measured from the Mesa
-Venus and Vulkan Loader source trees. Assembly verifies these against the
-prepared pinned Git objects. The sealed image audit records the version,
+The licence inventory identifies installed Debian packages and directly
+installed components. The Wayland protocols archive and private prefix are
+build-only inputs, not shipped components. The graphics receipt carries the
+notices measured from the Mesa Venus and Vulkan Loader source trees. Assembly
+verifies these against the prepared pinned Git objects. The sealed image audit records the version,
 identifier and notice digest for each directly installed component with a
 notice in the image. Publication compares those records with the licence
 inventory, the pinned graphics provenance and the tracked project notices.

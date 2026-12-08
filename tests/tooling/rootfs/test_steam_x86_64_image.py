@@ -1643,10 +1643,11 @@ class Lock(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "no steam_steamrt_steamrt64 package"):
             lockfile.ClientManifest(text.replace("steam_steamrt_steamrt64", "steam_other_steamrt64")).installer_package()
 
-    def test_the_payload_list_is_the_installer_package_alone(self) -> None:
-        ((url, path, digest, size),) = inputs.payload_specs(Path("/inputs"), self.lock)
+    def test_the_only_valve_payload_is_the_installer_package(self) -> None:
+        [(url, path, digest, size)] = [spec for spec in inputs.payload_specs(self.lock)
+                                      if spec[0].startswith(lockfile.CLIENT_CDN + "/")]
         self.assertEqual(url, f"{lockfile.CLIENT_CDN}/{self.lock['steam_installer_package']}")
-        self.assertEqual(path, Path("/inputs/steam-installer") / self.lock["steam_installer_package"])
+        self.assertEqual(path, f"steam-installer/{self.lock['steam_installer_package']}")
         self.assertEqual((digest, size), (self.lock["steam_installer_package_sha256"],
                                           self.lock["steam_installer_package_size"]))
 
@@ -1754,6 +1755,15 @@ class Download(unittest.TestCase):
             inputs.download("https://example.invalid/x", self.directory / "link", None)
 
 
+def wayland_archive_fixture(manifest: Path) -> tuple[str, str, str, bytes]:
+    name = "wayland-protocols-1.49.tar.xz"
+    url = f"https://example.invalid/{name}"
+    content = b"Wayland protocols archive fixture"
+    digest = hashlib.sha256(content).hexdigest()
+    manifest.write_text(f"name\turl\tsha256\n{name}\t{url}\t{digest}\n")
+    return f"graphics-archives/{name}", url, digest, content
+
+
 class VerifyInputs(unittest.TestCase):
     """`prepare-inputs.py --verify` and `--no-fetch` read what is there; they never fetch."""
 
@@ -1766,10 +1776,19 @@ class VerifyInputs(unittest.TestCase):
         installed = inputs.installer_path(self.root, self.lock)
         installed.parent.mkdir(parents=True)
         installed.write_bytes(package)
-        payloads = [{"url": "https://example.invalid/x", "file": str(installed), "sha256": hashlib.sha256(package).hexdigest()}]
+        manifest = self.directory / "archives.tsv"
+        self.archive, url, digest, content = wayland_archive_fixture(manifest)
+        (self.root / self.archive).parent.mkdir()
+        (self.root / self.archive).write_bytes(content)
+        self.enterContext(mock.patch.object(inputs, "GRAPHICS_ARCHIVES", manifest))
+        payloads = [
+            {"url": "https://example.invalid/x", "file": installed.relative_to(self.root).as_posix(),
+             "sha256": hashlib.sha256(package).hexdigest()},
+            {"url": url, "file": self.archive, "sha256": digest},
+        ]
         for name in inputs.ROOT_FILES:
             (self.root / name).write_text(name)
-            payloads.append({"url": "prepared:debian-trixie-amd64", "file": str(self.root / name),
+            payloads.append({"url": "prepared:debian-trixie-amd64", "file": name,
                              "sha256": hashlib.sha256(name.encode()).hexdigest()})
         self.receipt = {**self.lock, "policy_sha256": inputs.validate_lock(self.lock), "payloads": payloads}
         (self.root / "inputs.json").write_text(json.dumps(self.receipt))
@@ -1803,6 +1822,39 @@ class VerifyInputs(unittest.TestCase):
 
         with mock.patch.object(inputs, "fetch_graphics_source", start_writer), \
                 self.assertRaisesRegex(RuntimeError, "input cache changed during verification"):
+            self.verify()
+
+    def test_wayland_archive_is_required_and_rehashed_offline(self) -> None:
+        archive = self.root / self.archive
+        archive.unlink()
+        with self.assertRaisesRegex(RuntimeError, "prepared payload is missing"):
+            self.verify("--no-fetch")
+        archive.write_bytes(b"changed")
+        with self.assertRaisesRegex(RuntimeError, "cached payload checksum differs"):
+            self.verify()
+        self.receipt["payloads"][1]["sha256"] = hashlib.sha256(b"changed").hexdigest()
+        (self.root / "inputs.json").write_text(json.dumps(self.receipt))
+        with self.assertRaisesRegex(RuntimeError, "receipt differs from its pin"):
+            self.verify()
+
+    def test_a_prepared_cache_can_be_relocated(self) -> None:
+        self.root = self.root.rename(self.directory / "relocated")
+        with mock.patch.object(inputs, "fetch_graphics_source") as verify_graphics:
+            self.verify()
+        self.assertTrue(all(call.args[1].is_relative_to(self.root) for call in verify_graphics.call_args_list))
+
+    def test_payload_names_are_normalized_relative_paths(self) -> None:
+        for name in (str(self.root / self.archive), f"../inputs/{self.archive}", f"./{self.archive}"):
+            with self.subTest(name=name), self.assertRaisesRegex(RuntimeError, "normalized relative path"):
+                self.receipt["payloads"][1]["file"] = name
+                (self.root / "inputs.json").write_text(json.dumps(self.receipt))
+                self.verify()
+
+    def test_a_payload_directory_symlink_is_refused(self) -> None:
+        parent = (self.root / self.archive).parent
+        elsewhere = parent.rename(self.directory / "elsewhere")
+        parent.symlink_to(elsewhere, target_is_directory=True)
+        with self.assertRaisesRegex(RuntimeError, "payload path follows a symlink"):
             self.verify()
 
     def test_a_changed_root_archive_fails_verification(self) -> None:
@@ -1860,8 +1912,19 @@ class PrepareFlow(unittest.TestCase):
         self.enterContext(mock.patch.object(inputs.shutil, "which", return_value="/bin/true"))
         self.enterContext(mock.patch.object(inputs, "fetch_graphics_source",
                                             lambda row, destination, *, fetch=True: {"component": row["component"]}))
-        self.enterContext(mock.patch.object(inputs.urllib.request, "urlopen", lambda url, timeout=None: io.BytesIO(self.package)))
+        manifest = self.directory / "archives.tsv"
+        self.archive, self.archive_url, self.archive_digest, self.archive_content = wayland_archive_fixture(manifest)
+        self.downloads: list[str] = []
+        self.enterContext(mock.patch.object(inputs, "GRAPHICS_ARCHIVES", manifest))
+        self.enterContext(mock.patch.object(inputs.urllib.request, "urlopen", self.serve))
         self.enterContext(mock.patch.object(inputs.subprocess, "run", self.prepare_base))
+
+    def serve(self, url, *, timeout):
+        self.downloads.append(url)
+        if url == self.archive_url:
+            return io.BytesIO(self.archive_content)
+        self.assertEqual(url, f"{lockfile.CLIENT_CDN}/{self.lock['steam_installer_package']}")
+        return io.BytesIO(self.package)
 
     def prepare_base(self, command, check=False, pass_fds=()):
         """What prepare-base.sh leaves behind: the four files and the digests it recorded for them."""
@@ -1885,6 +1948,22 @@ class PrepareFlow(unittest.TestCase):
         for name in inputs.ROOT_FILES:
             self.assertEqual(recorded[name], hashlib.sha256((self.root / name).read_bytes()).hexdigest())
         self.assertEqual(receipt["policy_sha256"], inputs.validate_lock(self.lock))
+
+    def test_wayland_protocols_is_fetched_once_and_recorded_from_the_manifest(self) -> None:
+        self.prepare()
+        self.prepare()
+        receipt = json.loads((self.root / "inputs.json").read_text())
+        self.assertEqual(self.downloads.count(self.archive_url), 1)
+        self.assertIn({"url": self.archive_url, "file": self.archive, "sha256": self.archive_digest},
+                      receipt["payloads"])
+        self.assertEqual((self.root / self.archive).read_bytes(), self.archive_content)
+
+    def test_wrong_wayland_protocols_bytes_never_take_the_pinned_name(self) -> None:
+        self.archive_content = b"not the pinned archive"
+        with self.assertRaisesRegex(RuntimeError, "downloaded checksum differs: wayland-protocols"):
+            self.prepare()
+        self.assertEqual(list((self.root / self.archive).parent.iterdir()), [])
+        self.assertFalse((self.root / "inputs.json").exists())
 
     def test_the_builder_receives_the_pin_for_each_apt_index(self) -> None:
         self.prepare()
