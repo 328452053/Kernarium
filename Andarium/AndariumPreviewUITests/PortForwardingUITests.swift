@@ -92,13 +92,42 @@ final class PortForwardingUITests: XCTestCase {
     // MARK: Acting
 
     /// Types into a number or name field, replacing what it holds. The fields are right-aligned, so a tap at
-    /// their right end puts the caret behind the text and the deletes take it all.
+    /// their right end puts the caret behind the text and the deletes take it all. A number goes in with the
+    /// number pad put away (`putNumberPadAway`).
     @MainActor
     private func type(_ text: String, into field: XCUIElement) {
         XCTAssertTrue(field.waitForExistence(timeout: 10), "\(field) is not there")
         field.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.5)).tap()
         let held = (field.value as? String) ?? ""
         field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: max(held.count, 12)) + text)
+        if text.allSatisfy(\.isNumber) { putNumberPadAway() }
+    }
+
+    /// On an iPad the number pad floats and rises a moment after the typing, and the first tap outside it
+    /// only puts it away: a tap on the apply button or Back that comes while it is up reaches nothing, a tap
+    /// that comes before it rises does. So the typing waits for the keyboard to rise and puts the pad away
+    /// with a tap on the page's title, which does nothing itself; the keyboard under the pad is reachable
+    /// again once it has gone. A phone's number pad is docked and takes no tap.
+    @MainActor
+    private func putNumberPadAway() {
+        guard UIDevice.current.userInterfaceIdiom == .pad else { return }
+        let app = XCUIApplication()
+        let keyboard = app.keyboards.firstMatch
+        // A Simulator that takes its keyboard from the Mac raises none, and then no tap is lost.
+        guard poll(within: 5, until: { keyboard.frame.height > 0 }) else { return }
+        app.navigationBars.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(poll(within: 5, until: { keyboard.isHittable }), "the number pad did not go away")
+    }
+
+    /// Whether `condition` holds before `seconds` pass, asked about every 0.2 s.
+    @MainActor
+    private func poll(within seconds: TimeInterval, until condition: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        while !condition() {
+            if Date() >= deadline { return false }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        }
+        return true
     }
 
     /// Flips a switch with a tap on it.
