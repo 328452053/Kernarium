@@ -23,6 +23,7 @@
 #include "uml_darwin_abi.h"
 
 #include <atomic>
+#include <charconv>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -46,6 +47,7 @@ extern "C" {
 
 #include <cerrno>
 #include <cstdio>
+#include <sys/socket.h>
 #include <unistd.h>
 
 #if UML_EMULATOR_TESTING
@@ -387,6 +389,7 @@ std::atomic<std::uintptr_t> test_native_kernel_window_start{
 /* Where the pre-start RAM trial of a run is made, instead of in the run's
  * window; 0 for the window. */
 std::atomic<std::uintptr_t> test_guest_ram_trial_start{0};
+std::atomic<std::uintptr_t> test_native_window_publish_end{0};
 /* Whether every run's window is one the host places, as on an iOS device. */
 std::atomic_bool test_native_kernel_window_by_the_host{false};
 #endif
@@ -469,13 +472,74 @@ private:
 	bool kept_{};
 };
 
-#if UML_EMULATOR_HAS_KERNEL_RUNNER
-/* What the loader calls as it enters the kernel (uml_elf_run). */
-void keep_aot_choice(void *scope) noexcept
+/* In-process services name a transferred Unix socket as a standalone kernel
+ * argument. Path-based devices have no endpoint to reclaim here. */
+[[nodiscard]] int vhost_user_descriptor(const char *argument) noexcept
 {
-	static_cast<AotChoiceScope *>(scope)->keep();
+	constexpr std::string_view prefix{"virtio_uml.device=fd="};
+	if (argument == nullptr || !std::string_view{argument}.starts_with(prefix))
+		return -1;
+	const auto value = std::string_view{argument}.substr(prefix.size());
+	const auto end = value.data() + value.size();
+	int descriptor = -1;
+	const auto fd = std::from_chars(value.data(), end, descriptor);
+	if (fd.ec != std::errc{} || descriptor < 0 || fd.ptr == end || *fd.ptr != ':')
+		return -1;
+	std::uint32_t device_id;
+	const auto id = std::from_chars(fd.ptr + 1, end, device_id);
+	return id.ec == std::errc{} && id.ptr == end ? descriptor : -1;
 }
-#endif
+
+class VhostUserStartScope final {
+public:
+	VhostUserStartScope(int argc, const char *const argv[]) noexcept
+		: argc_{argc}, argv_{argv} {}
+
+	~VhostUserStartScope()
+	{
+		if (entered_ || argv_ == nullptr || !argument_count_fits(argc_))
+			return;
+		/* Walk the original argv without allocating: even failure to copy
+		 * it leaves us owning these endpoints. Close each number once. */
+		for (int index = 1; index < argc_; ++index) {
+			const int fd = vhost_user_descriptor(argv_[index]);
+			if (fd < 0)
+				continue;
+			int previous = 1;
+			while (previous < index &&
+			       vhost_user_descriptor(argv_[previous]) != fd)
+				++previous;
+			if (previous != index)
+				continue;
+			sockaddr address{};
+			socklen_t size = sizeof(address);
+			if (getsockname(fd, &address, &size) == 0 &&
+			    address.sa_family == AF_UNIX)
+				(void)::close(fd);
+		}
+	}
+
+	void release_to_kernel() noexcept { entered_ = true; }
+
+	VhostUserStartScope(const VhostUserStartScope &) = delete;
+	VhostUserStartScope &operator=(const VhostUserStartScope &) = delete;
+
+private:
+	int argc_;
+	const char *const *argv_;
+	bool entered_{};
+};
+
+struct KernelEntryState final {
+	AotChoiceScope &choice;
+	VhostUserStartScope &vhost_user;
+
+	void enter() noexcept
+	{
+		choice.keep();
+		vhost_user.release_to_kernel();
+	}
+};
 
 class ProcessAddressSpaceAdmission final {
 public:
@@ -570,6 +634,11 @@ void place_guest_ram_trial(std::uintptr_t start) noexcept
 	test_guest_ram_trial_start.store(start, std::memory_order_release);
 }
 
+void set_native_window_publish_end(std::uintptr_t end) noexcept
+{
+	test_native_window_publish_end.store(end, std::memory_order_release);
+}
+
 void set_guest_hand_back_hook(GuestHandBackHook hook, void *context) noexcept
 {
 	guest_hand_back_hook_context.store(context, std::memory_order_release);
@@ -645,7 +714,8 @@ public:
 	}
 
 	[[nodiscard]] int run(int argc, const char *const argv[],
-			      const char *const envp[])
+			      const char *const envp[],
+			      VhostUserStartScope &vhost_user)
 	{
 		/* The mark of the last run of this handle is gone before anything of
 		 * this one can fail, so that a result this run returns for another
@@ -721,6 +791,7 @@ public:
 		 * A start that fails after it and before its guest runs puts the
 		 * session's choice back (AotChoiceScope). */
 		AotChoiceScope choice_scope;
+		[[maybe_unused]] KernelEntryState kernel_entry{choice_scope, vhost_user};
 		if (!prepared.informational) {
 			::uml::runtime::AotRelease release{
 				.id = prepared.aot_release_id,
@@ -810,7 +881,7 @@ public:
 		 * this point the kernel answers a refused mapping by ending the
 		 * process. */
 		::uml::runtime::capture_process_entitlements();
-		const auto native_layout = run_native_kernel_layout(
+		auto native_layout = run_native_kernel_layout(
 			prepared.guest_memory_bytes);
 		if (!native_layout.valid)
 			return native_layout.reservation_failed ?
@@ -835,6 +906,11 @@ public:
 			    guest_ram_trial_layout(native_layout),
 			    prepared.guest_memory_bytes))
 			return refused_for_memory();
+#if UML_EMULATOR_TESTING
+		if (const auto end = test_native_window_publish_end.load(
+			    std::memory_order_acquire); end != 0)
+			native_layout.window_end = end;
+#endif
 		const ::uml::runtime::NativeKernelLayoutScope layout_scope{
 			native_layout};
 		if (!layout_scope.entered())
@@ -879,7 +955,7 @@ public:
 			/* The kernel's own process state is the run's to restore, as
 			 * the loader restores it around a real kernel. */
 			const ::uml::runtime::KernelSignalScope kernel_signals{0, 0};
-			choice_scope.keep();
+			kernel_entry.enter();
 			return entry(static_cast<int>(arguments.size()),
 				argument_pointers.data(), environment_pointers.data());
 		}
@@ -906,7 +982,9 @@ public:
 			native_layout.reserved ? native_layout.window_start : 0U,
 			native_layout.reserved ? native_layout.window_end : 0U,
 			static_cast<int>(arguments.size()), argument_pointers.data(),
-			environment_pointers.data(), keep_aot_choice, &choice_scope);
+			environment_pointers.data(), [](void *state) noexcept {
+				static_cast<KernelEntryState *>(state)->enter();
+			}, &kernel_entry);
 		return result;
 #else
 		return -UML_EMULATOR_UNSUPPORTED;
@@ -2019,10 +2097,11 @@ extern "C" int uml_emulator_get_capabilities(
 extern "C" int uml_emulator_run(uml_emulator *emulator, int argc,
 			       const char *const argv[], const char *const envp[])
 {
+	uml::emulator::VhostUserStartScope vhost_user{argc, argv};
 	if (emulator == nullptr)
 		return -UML_EMULATOR_INVALID_ARGUMENT;
 	try {
-		return emulator->implementation.run(argc, argv, envp);
+		return emulator->implementation.run(argc, argv, envp, vhost_user);
 	} catch (const std::bad_alloc &) {
 		return -UML_EMULATOR_OUT_OF_MEMORY;
 	} catch (...) {

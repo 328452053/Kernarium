@@ -6,6 +6,7 @@
 #include "kernel_resources.hpp"
 #include "kernel_threads.hpp"
 #include "context.hpp"
+#include "platform/descriptor.hpp"
 #include "testing.hpp"
 
 #include <algorithm>
@@ -27,6 +28,7 @@
 #include <pthread.h>
 #include <signal.h>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <sys/mman.h>
 #include <sys/socket.h>
@@ -742,6 +744,26 @@ void test_embedded_image_is_copied_at_creation()
 	require_runtime_window_available();
 }
 
+void test_loader_transfers_device_socket_at_entry()
+{
+	auto emulator = make_emulator(embedded_image(second_kernel));
+	int sockets[2]{};
+	require(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0,
+		"could not open the vhost-user socketpair");
+	uml::platform::UniqueDescriptor peer{sockets[0]};
+	uml::platform::UniqueDescriptor endpoint{sockets[1]};
+	const auto device =
+		"virtio_uml.device=fd=" + std::to_string(endpoint.get()) + ":3";
+	const char *arguments[]{"embedded-loader-device", device.c_str()};
+	const int fd = endpoint.release();
+	const int status = uml_emulator_run(emulator.get(), 2, arguments, nullptr);
+	// The test kernel leaves its endpoint open for inspection.
+	endpoint.reset(fd);
+	require(status == 23 && fcntl(fd, F_GETFD) >= 0,
+		"the loader did not leave the device socket to the entered kernel");
+	require_runtime_window_available();
+}
+
 void test_embedded_runs_start_with_fresh_mmu_domain()
 {
 	TemporaryBacking backing;
@@ -963,6 +985,7 @@ int main()
 		test_unaligned_loader_metadata_is_guest_failure();
 		test_non_aarch64_image_is_refused();
 		test_embedded_image_is_copied_at_creation();
+		test_loader_transfers_device_socket_at_entry();
 		test_embedded_runs_start_with_fresh_mmu_domain();
 		test_loader_binds_creating_imports_to_the_ledger();
 		test_same_handle_run_fails_before_global_admission();
