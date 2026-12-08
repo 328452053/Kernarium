@@ -160,7 +160,8 @@ actions, two gates run:
 - [`scripts/check-release-archive.py`](scripts/check-release-archive.py)
   rejects invalid or placeholder X handles, feedback receivers (including RFC
   2606/6761 domains), or update hosts; private host paths or debug maps in
-  binaries/frameworks; linked test frameworks or `AndariumCoreTestSupport`;
+  binaries/frameworks; linked test frameworks or test-support modules
+  (`AndariumCoreTestSupport`, `GuestHostCoreTestSupport`);
   Simulator-only `KERNARIUM_AUDIO_OUTPUT`; and enforces `CoreBluetooth` /
   `NSBluetoothAlwaysUsageDescription` presence while forbidding peripheral
   usage, Bluetooth background modes, or Bluetooth required-device capabilities.
