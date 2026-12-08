@@ -28,14 +28,11 @@ let package = Package(
             dependencies: [.product(name: "GuestHostCore", package: "Core")],
             resources: [.process("Resources/Localizable.xcstrings")]
         ),
-        // Gamepad test adapters and the guest end of the Bluetooth wire, for
-        // hosted tests and probe tools.
+        // The guest end of the Bluetooth wire and app fakes for hosted tests
+        // and probe tools.
         .target(
             name: "AndariumCoreTestSupport",
-            dependencies: [
-                "AndariumCore",
-                .product(name: "GuestHostCoreTestSupport", package: "Core"),
-            ]
+            dependencies: ["AndariumCore"]
         ),
         // Send feedback's logic, for the package's tests only. Its sources are the
         // application's own, which the application compiles only where Send
@@ -56,7 +53,10 @@ let package = Package(
         // A test-only tool that plays a gamepad script to the guest's relay.
         .executableTarget(
             name: "andarium-gamepad-probe",
-            dependencies: ["AndariumCore", "AndariumCoreTestSupport"]
+            dependencies: [
+                "AndariumCore",
+                .product(name: "GuestHostCoreTestSupport", package: "Core"),
+            ]
         ),
         // A test-only tool that runs the Bluetooth controller, with no radio behind
         // it, against the guest's Bluetooth stream.

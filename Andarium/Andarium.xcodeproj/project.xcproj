@@ -286,6 +286,9 @@
         }, {
           "product-name": "GuestHostCore",
           "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "product-name": "GuestHostCoreTestSupport",
+          "build-phase": { "build-phase": "frameworks" },
         },
       ],
       "build-settings": {
