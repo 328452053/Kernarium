@@ -65,13 +65,15 @@ class RuntimeBuild(unittest.TestCase):
             runtime_root=self.directory / "runtime", receipt=self.directory / "receipt.json",
             closure_root=self.directory / "closure")
         self.commands: list[list[str]] = []
+        self.command_environments: dict[tuple[str, ...], dict[str, str] | None] = {}
         self.prepared: list[str] = []
         self.emit_protocol_metadata = True
         self.emit_wayland_metadata = True
 
-    def record_command(self, arguments) -> None:
+    def record_command(self, arguments, *, env: dict[str, str] | None = None) -> None:
         command = [str(argument) for argument in arguments]
         self.commands.append(command)
+        self.command_environments[tuple(command)] = env
         if (self.emit_protocol_metadata and command[:2] == ["meson", "compile"]
                 and Path(command[3]).name == "venus-protocol"):
             metadata = Path(command[3]) / "meson-uninstalled/venus-protocol-uninstalled.pc"
@@ -161,6 +163,25 @@ class RuntimeBuild(unittest.TestCase):
                                  "Version: 1.1.3")
                 self.assertEqual((directories[1] / "wayland-protocols.pc").read_text().strip(), "Version: 1.49")
                 self.assertIn(f"-Dvenus-protocol-dir={protocol}", mesa)
+
+    def test_only_wayland_protocol_setup_hides_the_optional_scanner(self) -> None:
+        pkgconfig = self.directory / "debian-pkgconfig"
+        pkgconfig.mkdir()
+        (pkgconfig / "wayland-scanner.pc").write_text("Version: 1.23.1\n")
+        inherited = {"PKG_CONFIG_PATH": str(pkgconfig), "PKG_CONFIG_LIBDIR": str(pkgconfig)}
+        with mock.patch.dict(runtime_build.os.environ, inherited):
+            self.build()
+            self.assertEqual({name: runtime_build.os.environ[name] for name in inherited}, inherited)
+        work = self.options.work_root.resolve()
+        setup, = [tuple(command) for command in self.commands
+                  if command[:3] == ["meson", "setup", str(work / "build/wayland-protocols")]]
+        env = self.command_environments[setup]
+        self.assertIsNotNone(env)
+        self.assertEqual(env["PKG_CONFIG_PATH"], "")
+        isolated = Path(env["PKG_CONFIG_LIBDIR"])
+        self.assertTrue(isolated.is_relative_to(work))
+        self.assertEqual(list(isolated.iterdir()), [])
+        self.assertEqual([command for command, env in self.command_environments.items() if env is not None], [setup])
 
     def test_a_changed_wayland_archive_stops_before_building_anything(self) -> None:
         self.archive.write_bytes(b"changed")

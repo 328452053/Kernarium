@@ -63,15 +63,21 @@ def prepare_source(runner: Any, patch_series: Any, sealer: Any, fetched: Path, w
 
 
 def build_wayland_protocols(runner: Any, archive: Path, work_root: Path) -> Path:
-    """Install only into the builder's private dependency prefix."""
+    """Install the protocol XML and pkg-config metadata into a private prefix."""
     unpack = work_root / "sources"
     with tarfile.open(archive, "r:xz") as source:
         source.extractall(unpack, filter="data")
     tree = unpack / archive.name.removesuffix(".tar.xz")
     build_dir = work_root / "build/wayland-protocols"
     install = work_root / "stage/wayland-protocols"
+    # Mesa only needs pkgdatadir. Skip the optional strict enum-header targets:
+    # Debian 13's scanner DTD predates the frozen attribute in these XML files.
+    # Isolate this setup only; Mesa still uses Debian's scanner for its own targets.
+    empty_pkgconfig = work_root / "build/wayland-protocols-empty-pkgconfig"
+    empty_pkgconfig.mkdir(parents=True)
     runner(("meson", "setup", build_dir, tree, "--wrap-mode=nofallback",
-            f"--prefix={install}", "--datadir=share", "-Dtests=false"))
+            f"--prefix={install}", "--datadir=share", "-Dtests=false"),
+           env={**os.environ, "PKG_CONFIG_PATH": "", "PKG_CONFIG_LIBDIR": str(empty_pkgconfig)})
     runner(("meson", "install", "-C", build_dir))
     pkgconfig = install / "share/pkgconfig"
     if not (pkgconfig / "wayland-protocols.pc").is_file():
