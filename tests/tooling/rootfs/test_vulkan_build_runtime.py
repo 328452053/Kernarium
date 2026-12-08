@@ -11,10 +11,13 @@ from __future__ import annotations
 __import__("sys").dont_write_bytecode = True
 
 import argparse
+import hashlib
 import importlib.util
 import io
 from pathlib import Path
+import shutil
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest import mock
@@ -44,16 +47,46 @@ class RuntimeBuild(unittest.TestCase):
         self.sealer = stage_runtime.sealer
         for component in stage_runtime.RUNTIME_COMPONENTS:
             (self.sources / self.sealer.SOURCE_DIRECTORIES[component]).mkdir(parents=True)
+        metadata = self.directory / "metadata"
+        metadata.mkdir()
+        shutil.copy(ROOT / "tools/rootfs/vulkan/sources.tsv", metadata)
+        self.archive = self.sources / "wayland-protocols-1.49.tar.xz"
+        with tarfile.open(self.archive, "w:xz") as archive:
+            check = b"project('wayland-protocols', version: '1.49')\n"
+            entry = tarfile.TarInfo("wayland-protocols-1.49/meson.build")
+            entry.size = len(check)
+            archive.addfile(entry, io.BytesIO(check))
+        digest = hashlib.sha256(self.archive.read_bytes()).hexdigest()
+        (metadata / "archives.tsv").write_text(
+            f"name\turl\tsha256\n{self.archive.name}\thttps://example.invalid/{self.archive.name}\t{digest}\n")
         self.options = argparse.Namespace(
             architecture="amd64", sources=self.sources, work_root=self.directory / "work",
-            metadata_root=ROOT / "tools/rootfs/vulkan", outer_root=ROOT,
+            metadata_root=metadata, outer_root=ROOT,
             runtime_root=self.directory / "runtime", receipt=self.directory / "receipt.json",
             closure_root=self.directory / "closure")
         self.commands: list[list[str]] = []
+        self.command_environments: dict[tuple[str, ...], dict[str, str] | None] = {}
         self.prepared: list[str] = []
+        self.emit_protocol_metadata = True
+        self.emit_wayland_metadata = True
 
-    def record_command(self, arguments) -> None:
-        self.commands.append([str(argument) for argument in arguments])
+    def record_command(self, arguments, *, env: dict[str, str] | None = None) -> None:
+        command = [str(argument) for argument in arguments]
+        self.commands.append(command)
+        self.command_environments[tuple(command)] = env
+        if (self.emit_protocol_metadata and command[:2] == ["meson", "compile"]
+                and Path(command[3]).name == "venus-protocol"):
+            metadata = Path(command[3]) / "meson-uninstalled/venus-protocol-uninstalled.pc"
+            metadata.parent.mkdir(parents=True, exist_ok=True)
+            metadata.write_text("Version: 1.1.3\n")
+        if (self.emit_wayland_metadata and command[:3] == ["meson", "install", "-C"]
+                and Path(command[3]).name == "wayland-protocols"):
+            setup = next(step for step in self.commands if step[:3] == ["meson", "setup", command[3]])
+            self.assertTrue((Path(setup[3]) / "meson.build").is_file())
+            prefix = next(arg.removeprefix("--prefix=") for arg in setup if arg.startswith("--prefix="))
+            metadata = Path(prefix) / "share/pkgconfig/wayland-protocols.pc"
+            metadata.parent.mkdir(parents=True)
+            metadata.write_text("Version: 1.49\n")
 
     def prepare(self, runner, patch_series, sealer, fetched, work_root, metadata_root, row) -> Path:
         self.prepared.append(row["component"])
@@ -70,20 +103,23 @@ class RuntimeBuild(unittest.TestCase):
         steps = [command[:2] for command in self.commands]
         self.assertEqual(steps, [
             ["cmake", "-S"], ["cmake", "--build"], ["meson", "setup"], ["meson", "compile"],
+            ["meson", "setup"], ["meson", "install"],
             ["meson", "setup"], ["meson", "compile"], ["meson", "install"],
-            ["cmake", "-S"], ["cmake", "--build"], ["env", self.commands[9][1]],
+            ["cmake", "-S"], ["cmake", "--build"], ["env", self.commands[-2][1]],
             [sys.executable, "-B"]])
 
     def test_each_component_is_configured_with_the_profiles_options(self) -> None:
         self.build()
         profile = self.sealer.architecture_profile("amd64")
         work = self.options.work_root.resolve()
-        headers, protocol, mesa, install, loader, loader_install = (
-            self.commands[0], self.commands[2], self.commands[4], self.commands[6], self.commands[7],
-            self.commands[9])
+        headers, _, protocol, _, wayland, _, mesa, _, install, loader, _, loader_install, _ = self.commands
         self.assertTrue(set(self.sealer.VULKAN_HEADERS_OPTIONS) <= set(headers))
         self.assertIn(f"-DCMAKE_INSTALL_PREFIX={work}/stage/vulkan-headers", headers)
         self.assertIn("--wrap-mode=nofallback", protocol)
+        self.assertIn("--wrap-mode=nofallback", wayland)
+        self.assertIn(f"--prefix={work}/stage/wayland-protocols", wayland)
+        self.assertIn("--datadir=share", wayland)
+        self.assertIn("-Dtests=false", wayland)
         self.assertTrue(set(profile["mesa_options"]) <= set(mesa))
         self.assertIn("--wrap-mode=nofallback", mesa)
         self.assertIn(f"-Dvenus-protocol-dir={work}/build/venus-protocol", mesa)
@@ -101,9 +137,72 @@ class RuntimeBuild(unittest.TestCase):
         for flag, value in (("--architecture", "amd64"), ("--runtime-root", str(self.options.runtime_root)),
                             ("--receipt", str(self.options.receipt)),
                             ("--closure-root", str(self.options.closure_root)),
-                            ("--metadata-root", str(ROOT / "tools/rootfs/vulkan")),
+                            ("--metadata-root", str(self.options.metadata_root.resolve())),
                             ("--outer-root", str(ROOT))):
             self.assertEqual(stage[stage.index(flag) + 1], value, flag)
+
+    def test_mesa_finds_both_pinned_pkgconfig_dependencies_for_each_architecture(self) -> None:
+        # Mesa 26.3.1 requires venus-protocol == 1.1.3 and wayland-protocols >= 1.49.
+        sources = {row["component"]: row for row in self.sealer.read_tsv(self.options.metadata_root / "sources.tsv")}
+        self.assertEqual(sources["mesa"]["release_ref"], "mesa-26.3.1")
+        self.assertEqual(sources["venus-protocol"]["release_ref"], "v1.1.3")
+        for architecture in ("amd64", "arm64"):
+            with self.subTest(architecture=architecture):
+                self.options.architecture = architecture
+                self.options.work_root = work = (self.directory / architecture).resolve()
+                self.commands.clear()
+                self.build()
+                protocol = work / "build/venus-protocol"
+                mesa = next(command for command in self.commands
+                            if command[:3] == ["meson", "setup", str(work / "build/mesa")])
+                search, = [arg.split("=", 1)[1] for arg in mesa if arg.startswith("--pkg-config-path=")]
+                directories = [Path(directory) for directory in search.split(",")]
+                self.assertEqual(directories, [protocol / "meson-uninstalled",
+                                               work / "stage/wayland-protocols/share/pkgconfig"])
+                self.assertEqual((directories[0] / "venus-protocol-uninstalled.pc").read_text().strip(),
+                                 "Version: 1.1.3")
+                self.assertEqual((directories[1] / "wayland-protocols.pc").read_text().strip(), "Version: 1.49")
+                self.assertIn(f"-Dvenus-protocol-dir={protocol}", mesa)
+
+    def test_only_wayland_protocol_setup_hides_the_optional_scanner(self) -> None:
+        pkgconfig = self.directory / "debian-pkgconfig"
+        pkgconfig.mkdir()
+        (pkgconfig / "wayland-scanner.pc").write_text("Version: 1.23.1\n")
+        inherited = {"PKG_CONFIG_PATH": str(pkgconfig), "PKG_CONFIG_LIBDIR": str(pkgconfig)}
+        with mock.patch.dict(runtime_build.os.environ, inherited):
+            self.build()
+            self.assertEqual({name: runtime_build.os.environ[name] for name in inherited}, inherited)
+        work = self.options.work_root.resolve()
+        setup, = [tuple(command) for command in self.commands
+                  if command[:3] == ["meson", "setup", str(work / "build/wayland-protocols")]]
+        env = self.command_environments[setup]
+        self.assertIsNotNone(env)
+        self.assertEqual(env["PKG_CONFIG_PATH"], "")
+        isolated = Path(env["PKG_CONFIG_LIBDIR"])
+        self.assertTrue(isolated.is_relative_to(work))
+        self.assertEqual(list(isolated.iterdir()), [])
+        self.assertEqual([command for command, env in self.command_environments.items() if env is not None], [setup])
+
+    def test_a_changed_wayland_archive_stops_before_building_anything(self) -> None:
+        self.archive.write_bytes(b"changed")
+        with self.assertRaisesRegex(RuntimeError, "missing or corrupt build-only archive"):
+            self.build()
+        self.assertFalse(self.options.work_root.exists())
+        self.assertEqual(self.commands, [])
+
+    def test_missing_installed_wayland_metadata_stops_before_mesa_setup(self) -> None:
+        self.emit_wayland_metadata = False
+        with self.assertRaisesRegex(RuntimeError, "did not install its pkg-config file"):
+            self.build()
+        self.assertEqual(self.commands[-1][:3], ["meson", "install", "-C"])
+        self.assertEqual(Path(self.commands[-1][3]).name, "wayland-protocols")
+
+    def test_missing_pinned_pkgconfig_metadata_stops_before_mesa_setup(self) -> None:
+        self.emit_protocol_metadata = False
+        with self.assertRaisesRegex(RuntimeError, "did not generate its pkg-config file"):
+            self.build()
+        self.assertEqual(self.commands[-1][:2], ["meson", "compile"])
+        self.assertEqual(Path(self.commands[-1][3]).name, "venus-protocol")
 
     def test_the_replay_makes_up_no_git_identity(self) -> None:
         self.assertFalse([name for name in runtime_build.REPLAY_ENVIRONMENT

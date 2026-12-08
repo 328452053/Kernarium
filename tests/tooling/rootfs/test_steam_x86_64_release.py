@@ -84,6 +84,13 @@ class InputList(unittest.TestCase):
         self.assertEqual(by_path[f"{fx.RELATIVE}/metadata/accepted-release.env"], "excluded")
         self.assertEqual(by_path[f"{fx.RELATIVE}/metadata/disk-policy.json"], "input")
 
+    def test_shared_controller_sources_and_notice_are_release_inputs(self) -> None:
+        by_path = {path: kind for kind, path, _ in self.rows}
+        shared = "android/lineage-24/overlay/gamepad"
+        for name in ("main.cpp", "Relay.cpp", "Relay.h", "gamepad_protocol.hpp"):
+            self.assertEqual(by_path[f"{shared}/{name}"], "input")
+        self.assertEqual(by_path["LICENSES/Apache-2.0.txt"], "input")
+
     def test_the_tracked_descriptor_is_well_formed(self) -> None:
         values = image_release.read_acceptance(ROOT / image_release.DESCRIPTOR)
         if values is not None:
@@ -105,7 +112,8 @@ class Schema(unittest.TestCase):
         self.schema = json.loads((PRODUCER / "metadata/release-manifest.schema.json").read_text())
 
     def test_top_level_keys_are_the_verifiers(self) -> None:
-        self.assertEqual(set(self.schema["required"]), image_release.TOP_LEVEL_KEYS)
+        self.assertEqual(set(self.schema["required"]), image_release.LEGACY_TOP_LEVEL_KEYS)
+        self.assertEqual(set(self.schema["required"] + self.schema["then"]["required"]), image_release.TOP_LEVEL_KEYS)
         self.assertEqual(set(self.schema["properties"]), image_release.TOP_LEVEL_KEYS)
         self.assertFalse(self.schema["additionalProperties"])
 
@@ -132,7 +140,8 @@ class Schema(unittest.TestCase):
         compression = self.schema["properties"]["image"]["properties"]["compression"]["properties"]
         self.assertEqual(set(compression["variant"]["enum"]), set(image_release.VARIANTS))
         self.assertEqual(self.schema["properties"]["product_family"]["const"], image_release.PRODUCT_FAMILY)
-        self.assertEqual(self.schema["properties"]["schema_version"]["const"], image_release.SCHEMA_VERSION)
+        self.assertEqual(self.schema["properties"]["schema_version"]["enum"],
+                         [image_release.LEGACY_SCHEMA_VERSION, image_release.SCHEMA_VERSION])
         self.assertTrue(
             self.schema["properties"]["directory_name"]["pattern"].startswith("^" + image_release.DIRECTORY_PREFIX))
 
@@ -158,6 +167,7 @@ class Publish(ReleaseCase):
         self.assertEqual(release.name, fx.DIRECTORY)
         manifest = image_release.verify_release(release, self.repo)
         self.assertEqual(manifest["acceptance"], "candidate", "only the committed descriptor accepts")
+        self.assertEqual(manifest["pending_licences"], [])
         self.assertEqual(manifest["product_family"], image_release.PRODUCT_FAMILY)
         self.assertEqual(manifest["image"]["compression"],
                          {"algorithm": "zstd", "level": 15, "cluster_bytes": 65536, "variant": "zstd15-64k"})
@@ -324,6 +334,63 @@ class Publish(ReleaseCase):
         with failure(self, "differs from its SHA256SUMS"):
             self.fixture.publish()
 
+    def test_publish_refuses_package_rows_that_disagree_with_the_notice_inventory(self) -> None:
+        packages = self.fixture.candidate / "common/packages.tsv"
+        packages.write_text(packages.read_text().replace("5.2", "7.0"))
+        self.fixture.sum(self.fixture.candidate)
+        with failure(self, "licence rows differ from the package inventory"):
+            self.fixture.publish()
+
+    def test_publish_refuses_tampered_direct_component_rows(self) -> None:
+        fixture = self.fixture
+        path = fixture.candidate / "common/licences.tsv"
+        original = path.read_text().splitlines()
+        rows = {line.split("\t")[0]: line.split("\t") for line in original[1:]}
+        for name, column, value in (("kernarium-gamepad", 3, "INVENTED"),
+                                    ("deckarium-image-files", 1, "invented"),
+                                    ("mesa", 1, "unrelated-release"),
+                                    ("vulkan-loader", 4, rows["mesa"][4]),
+                                    ("kernarium-gamepad", 4, rows["deckarium-image-files"][4])):
+            with self.subTest(component=name, field=column):
+                fields = rows[name].copy()
+                fields[column] = value
+                path.write_text("\n".join("\t".join(fields) if line == "\t".join(rows[name]) else line
+                                          for line in original) + "\n")
+                fixture.sum(fixture.candidate)
+                with failure(self, f"{name}: licence version, identifier or notice differs"):
+                    fixture.publish()
+
+    def test_publish_refuses_a_graphics_notice_that_differs_between_provenance_and_audit(self) -> None:
+        fixture = self.fixture
+        path = fixture.candidate / "common/provenance.json"
+        provenance = json.loads(path.read_text())
+        provenance["vulkan_runtime"]["mesa"]["licence"] = image_release.licences.notice_record(b"Another notice", "MIT")
+        path.write_text(json.dumps(provenance))
+        fixture.sum(fixture.candidate)
+        with failure(self, "mesa: audited licence differs from the producer record"):
+            fixture.publish()
+
+    def test_publish_refuses_the_named_pending_installer_even_without_the_pending_manifest_flag(self) -> None:
+        fixture = self.fixture
+        fixture.candidate = fixture.make_candidate(pending_installer=True)
+        for pending in (["steam-client-installer"], []):
+            with self.subTest(pending=pending):
+                path = fixture.candidate / image_release.licences.CANDIDATE_MANIFEST
+                path.write_text(json.dumps({"pending_licences": pending}))
+                fixture.sum(fixture.candidate)
+                with failure(self, "pending licence: steam-client-installer"):
+                    fixture.publish()
+                self.assertFalse((fixture.release_root / fx.DIRECTORY).exists())
+
+    def test_publish_refuses_a_pending_manifest_even_with_a_named_installer_row(self) -> None:
+        fixture = self.fixture
+        path = fixture.candidate / image_release.licences.CANDIDATE_MANIFEST
+        path.write_text(json.dumps({"pending_licences": ["steam-client-installer"]}))
+        fixture.sum(fixture.candidate)
+        with failure(self, "pending licence: steam-client-installer"):
+            fixture.publish()
+        self.assertFalse(fixture.release_root.exists())
+
     def test_a_candidate_with_a_file_its_checksums_omit_is_refused(self) -> None:
         (self.fixture.candidate / "common/extra.txt").write_text("x\n")
         with failure(self, "does not list exactly"):
@@ -465,7 +532,7 @@ class Publish(ReleaseCase):
         path = self.fixture.candidate / "variants/zstd15-64k/audit.json"
         good = json.loads(path.read_text())
         for name, change in (("an extra key", lambda r: r.update(extra=1)), ("a missing key", lambda r: r.pop("extractor")),
-                             ("another schema", lambda r: r.update(schema=2)),
+                             ("another schema", lambda r: r.update(schema=99)),
                              ("a short digest", lambda r: r["image"].update(sha256="ab")),
                              ("no binaries", lambda r: r["inventory"].update(binaries=0))):
             with self.subTest(name):
@@ -671,7 +738,7 @@ class Verify(ReleaseCase):
     def test_a_licence_inventory_changed_by_one_letter_fails(self) -> None:
         licences = self.release / "inventory/licences.tsv"
         text = licences.read_text()
-        licences.write_text(text.replace("GPL-3+", "GPL-2+"))
+        licences.write_text(text.replace("5.2", "5.3"))
         self.assertEqual(len(text), licences.stat().st_size, "same length, so the size check alone sees nothing")
         with failure(self, "payload digest differs for inventory/licences.tsv"):
             image_release.verify_release(self.release, self.repo)
@@ -833,6 +900,49 @@ class Acceptance(ReleaseCase):
                          manifest["outer"]["input_trees"])
         image_release.verify_release(self.release, self.repo, descriptor=path)
 
+    def test_pending_manifest_is_neither_verified_nor_accepted(self) -> None:
+        resolved = image_release.load_manifest(self.release)
+        self.rewrite(self.release, lambda manifest: manifest.update(pending_licences=["steam-client-installer"]))
+        pending = image_release.load_manifest(self.release)
+        path = self.repo / image_release.DESCRIPTOR
+        path.write_text(image_release.render_acceptance(resolved, pending.sha256))
+        for operation in (
+            lambda: image_release.verify_release(self.release, self.repo, semantic=False),
+            lambda: image_release.render_acceptance(pending, pending.sha256),
+            lambda: self.fixture.accepter.print_acceptance(self.release, self.repo),
+            lambda: self.fixture.install(self.release),
+        ):
+            with failure(self, "pending licence: steam-client-installer"):
+                operation()
+        self.assertFalse((self.repo / ".build/deckarium/releases").exists())
+
+    def downgrade(self, *, pending: bool) -> str:
+        licences = self.release / "inventory/licences.tsv"
+        lines = [line.split("\t") for line in licences.read_text().splitlines()]
+        if pending:
+            lines[-1][3:] = ["", ""]
+        else:
+            lines = [[name, version, terms] for name, version, _, terms, _ in lines]
+        return self.fixture.legacy_descriptor(
+            self.release, "bash\t5.2\n", "".join("\t".join(row) + "\n" for row in lines))
+
+    def test_a_pending_release_cannot_be_verified_or_accepted_after_a_schema_downgrade(self) -> None:
+        text = self.downgrade(pending=True)
+        for operation in (lambda: image_release.verify_release(self.release, self.repo),
+                          lambda: self.fixture.accepter.print_acceptance(self.release, self.repo)):
+            with failure(self, "new releases require schema 4"):
+                operation()
+        fx.write(self.repo, image_release.DESCRIPTOR, text)
+        with failure(self, "legacy releases require the committed acceptance descriptor"):
+            self.fixture.install(self.release)
+
+    def test_a_legacy_release_installs_its_declared_files_against_its_committed_descriptor(self) -> None:
+        text = self.downgrade(pending=False)
+        fx.write(self.repo, image_release.DESCRIPTOR, text)
+        fx.commit(self.repo, "accept legacy fixture")
+        installed = self.fixture.install(self.release)
+        self.assertEqual(image_release.load_manifest(installed)["schema_version"], image_release.LEGACY_SCHEMA_VERSION)
+
     def test_a_descriptor_that_names_nothing_accepts_nothing(self) -> None:
         path = self.root / "none.env"
         path.write_text(image_release.render_no_release())
@@ -844,7 +954,7 @@ class Acceptance(ReleaseCase):
         text = image_release.render_acceptance(image_release.load_manifest(self.release),
                                                image_release.sha256_file(self.release / "release-manifest.json"))
         cases = {
-            "another schema": (text.replace("SCHEMA=3", "SCHEMA=2"), "schema"),
+            "another schema": (text.replace(f"SCHEMA={image_release.SCHEMA_VERSION}", "SCHEMA=2"), "schema"),
             "a missing key": (text.replace("DECKARIUM_IMAGE_ACCEPTED_PAGE_SIZE=4096\n", ""), "keys differ"),
             "a missing manifest digest": (
                 "".join(line + "\n" for line in text.splitlines() if "MANIFEST_SHA256" not in line), "keys differ"),

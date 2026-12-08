@@ -21,6 +21,7 @@ import io
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import signal
 import stat
@@ -44,6 +45,8 @@ LAUNCHER = "usr/local/libexec/kernarium-steam.py"
 STORAGE = "usr/local/libexec/kernarium-storage.py"
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / PRODUCER))
+sys.path.insert(0, str(OVERLAY / "usr/local/libexec"))
+import kernarium_markers  # noqa: E402
 import patch_series  # noqa: E402
 import steam_inputs as lockfile  # noqa: E402
 
@@ -145,6 +148,14 @@ def build_image(root: Path) -> dict:
     """A system tree that satisfies every check, from the real overlay files; returns its lock."""
     for relative in (*image.REQUIRED_ELF, *image.REQUIRED_LIBRARIES):
         write_elf(root / relative, AMD64)
+    for relative in image.REQUIRED_ELF:
+        (root / relative).chmod(0o755)
+    relay_notice = root / "usr/share/doc/kernarium-gamepad/copyright"
+    relay_notice.parent.mkdir(parents=True)
+    shutil.copyfile(ROOT / "LICENSES/Apache-2.0.txt", relay_notice)
+    image_notice = root / "usr/share/doc/deckarium-image/copyright"
+    image_notice.parent.mkdir(parents=True)
+    shutil.copyfile(ROOT / "LICENSE", image_notice)
     binary = installer_binary(b"client")
     installed = root / image.INSTALLER
     installed.parent.mkdir(parents=True)
@@ -163,12 +174,17 @@ def build_image(root: Path) -> dict:
                 if relative not in image.BUILD_OUTPUTS]
     write(root / "var/lib/dpkg/info/fixture.list",
           "/.\n" + "".join(f"/{relative}\n" for relative in packaged) + "/usr/bin/pkexec\n/bin/sh\n")
-    write(root / "etc/group", "root:x:0:\nshadow:x:42:\nutmp:x:43:\nmessagebus:x:997:\numl:x:1000:\n")
+    write(root / "etc/group", "root:x:0:\nshadow:x:42:\nutmp:x:43:\nmessagebus:x:997:\numl:x:1000:\nuhid:x:996:\n")
+    write(root / "etc/passwd", "kernarium-gamepad:x:995:996::/nonexistent:/usr/sbin/nologin\n")
     (root / "bin").symlink_to("usr/bin")
     write_elf(root / "usr/bin/sh", AMD64)
     write_elf(root / "usr/bin/pkexec", AMD64)
     for unit in (ROOT / PRODUCER / "enabled-units.txt").read_text().splitlines():
-        if unit.strip() and not unit.startswith("#"):
+        if unit == "kernarium-steam-progress.path":
+            link = root / "etc/systemd/system/paths.target.wants" / unit
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.symlink_to(f"/etc/systemd/system/{unit}")
+        elif unit.strip() and not unit.startswith("#"):
             write(root / "etc/systemd/system/graphical.target.wants" / unit.strip(), "")
     policy = json.loads((ROOT / PRODUCER / "metadata/disk-policy.json").read_text())
     write(root / "usr/share/uml-steam/data-layout", f"{policy['data_layout']}\n")
@@ -187,6 +203,9 @@ def build_image(root: Path) -> dict:
                                                        "base_tree")}
         sections[section]["patched_tree"] = (lockfile.series_tree(row["series"]) if row["series"] != "-"
                                              else row["base_tree"])
+        sections[section]["release"] = row["release_ref"]
+    for section, _, _, _, _, identifier in licences.GRAPHICS:
+        sections[section]["licence"] = licences.notice_record(b"fixture notice", identifier)
     write(root / "usr/share/uml-vulkan/guest-runtime.json", json.dumps({
         **sections,
         "architecture": {"debian": "amd64"},
@@ -644,6 +663,14 @@ class ImageAudit(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Vulkan runtime differs"):
             self.audit()
 
+    def test_installed_graphics_require_licence_records(self) -> None:
+        metadata = self.root / licences.RUNTIME
+        recorded = json.loads(metadata.read_text())
+        del recorded["vulkan_loader"]["licence"]
+        metadata.write_text(json.dumps(recorded))
+        with self.assertRaisesRegex(RuntimeError, "vulkan-loader: missing or invalid licence"):
+            self.audit()
+
     def test_the_guest_graphics_runtime_is_required(self) -> None:
         (self.root / "usr/share/uml-vulkan/guest-runtime.json").unlink()
         with self.assertRaisesRegex(RuntimeError, "graphics runtime is not installed"):
@@ -663,20 +690,22 @@ class SealedAudit(unittest.TestCase):
 
     def test_the_receipt_names_the_image_the_script_the_lock_and_the_inventory(self) -> None:
         receipt = self.directory / "audit.json"
-        image.write_receipt(receipt, self.image, self.digest, self.output, 1, "fsck.erofs 1.8")
+        components = {"relay": {"version": "-", "licences": "Apache-2.0", "notice_sha256": "6" * 64}}
+        image.write_receipt(receipt, self.image, self.digest, self.output, 1, "fsck.erofs 1.8", components)
         recorded = json.loads(receipt.read_text())
         self.assertEqual(recorded, {
-            "schema": 1, "image": {"sha256": self.digest, "size": 12},
+            "schema": 2, "image": {"sha256": self.digest, "size": 12},
             "audit": {"script_sha256": hashlib.sha256((ROOT / PRODUCER / "verify-image.py").read_bytes()).hexdigest(),
                       "lock_sha256": hashlib.sha256((ROOT / PRODUCER / "sources.json").read_bytes()).hexdigest()},
             "inventory": {"sha256": hashlib.sha256(self.output.read_bytes()).hexdigest(), "binaries": 1},
+            "direct_licences": components,
             "extractor": "fsck.erofs 1.8"})
 
     def test_an_image_that_changed_while_it_was_audited_gets_no_receipt(self) -> None:
         receipt = self.directory / "audit.json"
         self.image.write_bytes(b"sealed image!")
         with self.assertRaisesRegex(RuntimeError, "changed while it was audited"):
-            image.write_receipt(receipt, self.image, self.digest, self.output, 1, "fsck.erofs 1.8")
+            image.write_receipt(receipt, self.image, self.digest, self.output, 1, "fsck.erofs 1.8", {})
         self.assertFalse(receipt.exists())
 
     def test_the_receipt_options_go_together(self) -> None:
@@ -744,6 +773,40 @@ class ImageContract(unittest.TestCase):
         (self.root / "etc/systemd/system/graphical.target.wants/steam-gaming.service").unlink()
         self.refused("does not enable steam-gaming.service")
 
+    def test_progress_watcher_requires_the_paths_target_link_to_its_unit(self) -> None:
+        system = self.root / "etc/systemd/system"
+        name = "kernarium-steam-progress.path"
+        link = system / "paths.target.wants" / name
+        rescue = system / "rescue.target.wants" / name
+        rescue.parent.mkdir()
+        link.rename(rescue)
+        self.refused("through paths.target")
+
+        write(link, "")
+        self.refused("through paths.target")
+        link.unlink()
+        link.symlink_to("../steam-gaming.service")
+        self.refused("through paths.target")
+        link.unlink()
+        link.symlink_to(f"../{name}")
+        image.check_contract(self.root)
+
+    def test_the_controller_relay_notice_is_required(self) -> None:
+        (self.root / "usr/share/doc/kernarium-gamepad/copyright").unlink()
+        self.refused("lacks the controller relay's Apache-2.0 notice")
+
+    def test_the_relay_audit_checks_device_activation_and_service_identity(self) -> None:
+        link = self.root / "etc/systemd/system/rescue.target.wants/kernarium-gamepad.service"
+        write(link, "")
+        self.refused("activated by udev")
+        link.unlink()
+        relay = self.root / "usr/local/libexec/kernarium-gamepad"
+        relay.chmod(0o700)
+        self.refused("executable by its service user")
+        relay.chmod(0o755)
+        (self.root / "etc/group").write_text("root:x:0:\n")
+        self.refused("needs a dedicated uhid group")
+
     def test_the_data_layout_is_the_disk_policys_and_the_storage_stages(self) -> None:
         (self.root / "usr/share/uml-steam/data-layout").write_text("1\n")
         self.refused("disk policy")
@@ -785,12 +848,87 @@ class ImageContract(unittest.TestCase):
 
 
 class Overlay(unittest.TestCase):
+    def test_progress_has_its_own_reporter_and_neither_client_nor_compositor_stdout(self) -> None:
+        units = OVERLAY / "etc/systemd/system"
+        unit = (units / "steam-gaming.service").read_text()
+        self.assertIn("\nStandardOutput=journal\n", unit)
+        self.assertIn("\nStandardError=journal\n", unit)
+        reporter = (units / "kernarium-steam-progress.service").read_text()
+        self.assertIn("\nStandardOutput=file:/dev/console\n", reporter)
+        watcher = (units / "kernarium-steam-progress.path").read_text()
+        for stage in ("steam-starting", "steam-ready"):
+            self.assertIn(f"PathExists={kernarium_markers.STEAM_PROGRESS / stage}", watcher)
+        self.assertIn("kernarium-steam-progress.path", (ROOT / PRODUCER / "enabled-units.txt").read_text().splitlines())
+
+    def test_reference_marker_reader_handles_prompt_fragments_and_plain_lookalikes(self) -> None:
+        with tempfile.TemporaryFile() as console:
+            kernarium_markers.emit("stage steam-starting", console.fileno())
+            console.seek(0)
+            frame = console.read()
+        chunks = (b"DECKARIUM stage steam-ready\r\n$ ", frame[:8], frame[8:17],
+                  frame[17:] + b"\x1eDECKARIUM invalid\x1f")
+        allowed = {b"DECKARIUM stage " + stage for stage in (b"game-disk-ready", b"steam-starting", b"steam-ready")}
+        allowed |= {b"DECKARIUM disk-growth " + result for result in (b"grown", b"unchanged", b"refused")}
+        partial = None
+        found = []
+        for chunk in chunks:
+            for byte in chunk:
+                if byte == 0x1E:
+                    partial = bytearray()
+                elif byte == 0x1F:
+                    if partial is not None and bytes(partial) in allowed:
+                        found.append(bytes(partial))
+                    partial = None
+                elif partial is not None:
+                    partial.append(byte)
+                    if len(partial) > max(map(len, allowed)):
+                        partial = None
+        self.assertEqual(found, [b"DECKARIUM stage steam-starting"])
+
     def test_the_input_rules_cover_uinput_and_hidraw_for_the_input_group(self) -> None:
         rules = (OVERLAY / "etc/udev/rules.d/70-uml-steam-input.rules").read_text()
         self.assertIn('KERNEL=="uinput"', rules)
         self.assertIn('SUBSYSTEM=="hidraw"', rules)
         self.assertEqual(rules.count('GROUP="input"'), 2)
-        self.assertEqual(rules.count('MODE="0660"'), 2)
+        self.assertEqual(rules.count('GROUP="input", MODE="0660"'), 2)
+
+    def test_only_the_relays_group_can_open_uhid_after_udev(self) -> None:
+        rules = (OVERLAY / "etc/udev/rules.d/70-uml-steam-input.rules").read_text()
+        self.assertIn('KERNEL=="uhid", SUBSYSTEM=="misc", GROUP="uhid", MODE="0660", TAG+="systemd", '
+                      'ENV{SYSTEMD_WANTS}+="kernarium-gamepad.service"', rules)
+        unit = (OVERLAY / "etc/systemd/system/kernarium-gamepad.service").read_text()
+        for line in ("User=kernarium-gamepad", "Group=uhid", "After=dev-uhid.device", "BindsTo=dev-uhid.device",
+                     "ExecStart=/usr/local/libexec/kernarium-gamepad", "CapabilityBoundingSet=",
+                     "DevicePolicy=closed", "DeviceAllow=/dev/uhid rw"):
+            self.assertIn(line, unit.splitlines())
+
+    def test_builder_binds_shared_source_read_only_before_chroot(self) -> None:
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        builder = directory / "builder"
+        for name in ("mnt", "dev", "proc"):
+            (builder / name).mkdir(parents=True)
+        source = directory / "read only sources"
+        source.mkdir()
+        fake_bin = directory / "bin"
+        log = directory / "commands"
+        for name, program in {
+            "sudo": 'shift; exec "$@"',
+            "unshare": 'while [ "$1" != -- ]; do shift; done\nshift\nexec "$@"',
+            "mount": 'printf "%s\\n" "$*" >> "$COMMAND_LOG"',
+            "chroot": 'printf "chroot %s\\n" "$*" >> "$COMMAND_LOG"',
+        }.items():
+            path = fake_bin / name
+            write(path, f"#!/bin/sh\n{program}\n")
+            path.chmod(0o755)
+        subprocess.run(["bash", str(ROOT / PRODUCER / "relay/run-in-builder.sh"), str(builder),
+                        str(source), "/usr/bin/build"],
+                       env={**os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}", "COMMAND_LOG": str(log)},
+                       check=True, timeout=10)
+        self.assertEqual(log.read_text().splitlines(), [
+            f"--bind {source} {builder}/mnt", f"-o remount,bind,ro {builder}/mnt",
+            f"--rbind /dev {builder}/dev", f"--make-rslave {builder}/dev",
+            f"chroot {builder} /usr/bin/build",
+        ])
 
     def test_the_shutdown_unit_stops_before_the_session_and_outlasts_the_script(self) -> None:
         unit = (OVERLAY / "etc/systemd/system/steam-shutdown.service").read_text()
@@ -853,14 +991,32 @@ class Overlay(unittest.TestCase):
                           'ENV{LIBINPUT_IGNORE_DEVICE}="1"'])
         self.assertTrue(rules.startswith("# SPDX-License-Identifier: GPL-2.0-or-later\n"))
 
-    def test_the_place_for_the_gamepad_relay_is_documented(self) -> None:
+    def test_the_gamepad_relay_does_not_need_target_enablement(self) -> None:
         text = (ROOT / PRODUCER / "enabled-units.txt").read_text()
-        self.assertIn("gamepad relay", text)
-        self.assertIn("overlay/etc/systemd/system", text)
+        self.assertNotIn("kernarium-gamepad.service", text.splitlines())
+
+    @unittest.skipUnless(shutil.which("c++"), "a C++ compiler is unavailable")
+    def test_the_shared_relay_actually_compiles_with_the_linux_compatibility_headers(self) -> None:
+        shared = ROOT / "android/lineage-24/overlay/gamepad"
+        compat = ROOT / PRODUCER / "relay/compat"
+        command = ["c++", "-std=c++20", "-Wall", "-Wextra", "-Werror", "-fsyntax-only", "-I", str(compat)]
+        if sys.platform != "linux":
+            command += ["-I", str(Path(__file__).with_name("steam_relay_uapi"))]
+        subprocess.run([*command, str(shared / "Relay.cpp"), str(shared / "main.cpp")], check=True, timeout=30)
 
     def test_the_build_gives_the_overlay_to_root_not_to_the_checkouts_owner(self) -> None:
         build = (ROOT / PRODUCER / "build.sh").read_text()
         self.assertIn('cp -a --no-preserve=ownership "$here/overlay/." "$root/"', build)
+
+    def test_a_splash_that_leaves_while_it_is_read_does_not_fail_the_hand_over(self) -> None:
+        script = str(OVERLAY / "usr/local/libexec/kernarium-stop-splash.py")
+        # Gone before its command line is opened, and gone between the open and the read.
+        for error in (FileNotFoundError(), ProcessLookupError()):
+            with self.subTest(error=type(error).__name__), mock.patch.object(Path, "touch"), \
+                    mock.patch.object(Path, "exists", return_value=True), \
+                    mock.patch.object(Path, "read_text", return_value="128"), \
+                    mock.patch.object(Path, "read_bytes", side_effect=error):
+                runpy.run_path(script)
 
     def test_the_splash_reads_the_installed_runtime_record(self) -> None:
         source = (ROOT / PRODUCER / "splash/screen.cpp").read_text()
@@ -874,6 +1030,9 @@ class SessionLauncher(unittest.TestCase):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.runtime = self.directory / "run"
         self.runtime.mkdir()
+        self.progress = self.directory / "markers"
+        self.progress.mkdir()
+        self.enterContext(mock.patch.object(session_launcher, "STEAM_PROGRESS", self.progress))
         self.log = self.directory / ".local/share/Steam/logs/bootstrap_log.txt"
         self.log.parent.mkdir(parents=True)
         self.client = self.directory / ".local/share/Steam/steamrt64/steam"
@@ -904,6 +1063,23 @@ class SessionLauncher(unittest.TestCase):
         write(self.client, "installer")
         self.client.chmod(0o755)
 
+    def test_console_markers_follow_client_start_and_visible_big_picture(self) -> None:
+        self.runs.extend(({"code": 1, "script": {1: ["Fatal Error: Steam needs to be online"]}},
+                          {"code": 42, "visible_after": 1}, {"visible_after": 1}))
+        with mock.patch.object(session_launcher, "mark", wraps=session_launcher.mark) as queued:
+            self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(queued.call_args_list, [mock.call("steam-starting"), mock.call("steam-ready")])
+        with mock.patch.object(kernarium_markers, "emit") as emitted:
+            kernarium_markers.pending_steam_progress(self.progress)
+            kernarium_markers.pending_steam_progress(self.progress)
+        self.assertEqual(emitted.call_args_list, [mock.call("stage steam-starting"), mock.call("stage steam-ready")])
+        self.assertEqual(self.started.count("steam"), 3)
+
+    def test_an_exited_client_does_not_publish_steam_ready(self) -> None:
+        self.runs.append({"code": 1})
+        self.assertEqual(session_launcher.main(), 1)
+        self.assertEqual([p.name for p in self.progress.iterdir()], ["steam-starting"])
+
     def big_picture_visible(self) -> bool:
         return self.visible_after is not None and self.current is not None and self.current.polls > self.visible_after
 
@@ -914,7 +1090,8 @@ class SessionLauncher(unittest.TestCase):
             process.returncode = -15
         return False
 
-    def popen(self, argv, **_):
+    def popen(self, argv, **options):
+        self.assertEqual(options, {"start_new_session": True, "stdout": 2})
         if argv[0].endswith("kernarium-screen"):
             self.started.append("screen")
             return self.process(None)
@@ -1278,6 +1455,8 @@ class SessionLauncherProcesses(unittest.TestCase):
 
     DRIVER = (
         "import importlib.util, sys\n"
+        "from pathlib import Path\n"
+        "sys.path.insert(0, str(Path(sys.argv[1]).parent))\n"
         "spec = importlib.util.spec_from_file_location('launcher', sys.argv[1])\n"
         "launcher = importlib.util.module_from_spec(spec); spec.loader.exec_module(launcher)\n"
         "launcher.STEAM_COMMAND, launcher.SCREEN_COMMAND = sys.argv[2], sys.argv[3]\n"
@@ -1464,10 +1643,11 @@ class Lock(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "no steam_steamrt_steamrt64 package"):
             lockfile.ClientManifest(text.replace("steam_steamrt_steamrt64", "steam_other_steamrt64")).installer_package()
 
-    def test_the_payload_list_is_the_installer_package_alone(self) -> None:
-        ((url, path, digest, size),) = inputs.payload_specs(Path("/inputs"), self.lock)
+    def test_the_only_valve_payload_is_the_installer_package(self) -> None:
+        [(url, path, digest, size)] = [spec for spec in inputs.payload_specs(self.lock)
+                                      if spec[0].startswith(lockfile.CLIENT_CDN + "/")]
         self.assertEqual(url, f"{lockfile.CLIENT_CDN}/{self.lock['steam_installer_package']}")
-        self.assertEqual(path, Path("/inputs/steam-installer") / self.lock["steam_installer_package"])
+        self.assertEqual(path, f"steam-installer/{self.lock['steam_installer_package']}")
         self.assertEqual((digest, size), (self.lock["steam_installer_package_sha256"],
                                           self.lock["steam_installer_package_size"]))
 
@@ -1575,6 +1755,15 @@ class Download(unittest.TestCase):
             inputs.download("https://example.invalid/x", self.directory / "link", None)
 
 
+def wayland_archive_fixture(manifest: Path) -> tuple[str, str, str, bytes]:
+    name = "wayland-protocols-1.49.tar.xz"
+    url = f"https://example.invalid/{name}"
+    content = b"Wayland protocols archive fixture"
+    digest = hashlib.sha256(content).hexdigest()
+    manifest.write_text(f"name\turl\tsha256\n{name}\t{url}\t{digest}\n")
+    return f"graphics-archives/{name}", url, digest, content
+
+
 class VerifyInputs(unittest.TestCase):
     """`prepare-inputs.py --verify` and `--no-fetch` read what is there; they never fetch."""
 
@@ -1587,10 +1776,19 @@ class VerifyInputs(unittest.TestCase):
         installed = inputs.installer_path(self.root, self.lock)
         installed.parent.mkdir(parents=True)
         installed.write_bytes(package)
-        payloads = [{"url": "https://example.invalid/x", "file": str(installed), "sha256": hashlib.sha256(package).hexdigest()}]
+        manifest = self.directory / "archives.tsv"
+        self.archive, url, digest, content = wayland_archive_fixture(manifest)
+        (self.root / self.archive).parent.mkdir()
+        (self.root / self.archive).write_bytes(content)
+        self.enterContext(mock.patch.object(inputs, "GRAPHICS_ARCHIVES", manifest))
+        payloads = [
+            {"url": "https://example.invalid/x", "file": installed.relative_to(self.root).as_posix(),
+             "sha256": hashlib.sha256(package).hexdigest()},
+            {"url": url, "file": self.archive, "sha256": digest},
+        ]
         for name in inputs.ROOT_FILES:
             (self.root / name).write_text(name)
-            payloads.append({"url": "prepared:debian-trixie-amd64", "file": str(self.root / name),
+            payloads.append({"url": "prepared:debian-trixie-amd64", "file": name,
                              "sha256": hashlib.sha256(name.encode()).hexdigest()})
         self.receipt = {**self.lock, "policy_sha256": inputs.validate_lock(self.lock), "payloads": payloads}
         (self.root / "inputs.json").write_text(json.dumps(self.receipt))
@@ -1624,6 +1822,39 @@ class VerifyInputs(unittest.TestCase):
 
         with mock.patch.object(inputs, "fetch_graphics_source", start_writer), \
                 self.assertRaisesRegex(RuntimeError, "input cache changed during verification"):
+            self.verify()
+
+    def test_wayland_archive_is_required_and_rehashed_offline(self) -> None:
+        archive = self.root / self.archive
+        archive.unlink()
+        with self.assertRaisesRegex(RuntimeError, "prepared payload is missing"):
+            self.verify("--no-fetch")
+        archive.write_bytes(b"changed")
+        with self.assertRaisesRegex(RuntimeError, "cached payload checksum differs"):
+            self.verify()
+        self.receipt["payloads"][1]["sha256"] = hashlib.sha256(b"changed").hexdigest()
+        (self.root / "inputs.json").write_text(json.dumps(self.receipt))
+        with self.assertRaisesRegex(RuntimeError, "receipt differs from its pin"):
+            self.verify()
+
+    def test_a_prepared_cache_can_be_relocated(self) -> None:
+        self.root = self.root.rename(self.directory / "relocated")
+        with mock.patch.object(inputs, "fetch_graphics_source") as verify_graphics:
+            self.verify()
+        self.assertTrue(all(call.args[1].is_relative_to(self.root) for call in verify_graphics.call_args_list))
+
+    def test_payload_names_are_normalized_relative_paths(self) -> None:
+        for name in (str(self.root / self.archive), f"../inputs/{self.archive}", f"./{self.archive}"):
+            with self.subTest(name=name), self.assertRaisesRegex(RuntimeError, "normalized relative path"):
+                self.receipt["payloads"][1]["file"] = name
+                (self.root / "inputs.json").write_text(json.dumps(self.receipt))
+                self.verify()
+
+    def test_a_payload_directory_symlink_is_refused(self) -> None:
+        parent = (self.root / self.archive).parent
+        elsewhere = parent.rename(self.directory / "elsewhere")
+        parent.symlink_to(elsewhere, target_is_directory=True)
+        with self.assertRaisesRegex(RuntimeError, "payload path follows a symlink"):
             self.verify()
 
     def test_a_changed_root_archive_fails_verification(self) -> None:
@@ -1681,8 +1912,19 @@ class PrepareFlow(unittest.TestCase):
         self.enterContext(mock.patch.object(inputs.shutil, "which", return_value="/bin/true"))
         self.enterContext(mock.patch.object(inputs, "fetch_graphics_source",
                                             lambda row, destination, *, fetch=True: {"component": row["component"]}))
-        self.enterContext(mock.patch.object(inputs.urllib.request, "urlopen", lambda url, timeout=None: io.BytesIO(self.package)))
+        manifest = self.directory / "archives.tsv"
+        self.archive, self.archive_url, self.archive_digest, self.archive_content = wayland_archive_fixture(manifest)
+        self.downloads: list[str] = []
+        self.enterContext(mock.patch.object(inputs, "GRAPHICS_ARCHIVES", manifest))
+        self.enterContext(mock.patch.object(inputs.urllib.request, "urlopen", self.serve))
         self.enterContext(mock.patch.object(inputs.subprocess, "run", self.prepare_base))
+
+    def serve(self, url, *, timeout):
+        self.downloads.append(url)
+        if url == self.archive_url:
+            return io.BytesIO(self.archive_content)
+        self.assertEqual(url, f"{lockfile.CLIENT_CDN}/{self.lock['steam_installer_package']}")
+        return io.BytesIO(self.package)
 
     def prepare_base(self, command, check=False, pass_fds=()):
         """What prepare-base.sh leaves behind: the four files and the digests it recorded for them."""
@@ -1706,6 +1948,22 @@ class PrepareFlow(unittest.TestCase):
         for name in inputs.ROOT_FILES:
             self.assertEqual(recorded[name], hashlib.sha256((self.root / name).read_bytes()).hexdigest())
         self.assertEqual(receipt["policy_sha256"], inputs.validate_lock(self.lock))
+
+    def test_wayland_protocols_is_fetched_once_and_recorded_from_the_manifest(self) -> None:
+        self.prepare()
+        self.prepare()
+        receipt = json.loads((self.root / "inputs.json").read_text())
+        self.assertEqual(self.downloads.count(self.archive_url), 1)
+        self.assertIn({"url": self.archive_url, "file": self.archive, "sha256": self.archive_digest},
+                      receipt["payloads"])
+        self.assertEqual((self.root / self.archive).read_bytes(), self.archive_content)
+
+    def test_wrong_wayland_protocols_bytes_never_take_the_pinned_name(self) -> None:
+        self.archive_content = b"not the pinned archive"
+        with self.assertRaisesRegex(RuntimeError, "downloaded checksum differs: wayland-protocols"):
+            self.prepare()
+        self.assertEqual(list((self.root / self.archive).parent.iterdir()), [])
+        self.assertFalse((self.root / "inputs.json").exists())
 
     def test_the_builder_receives_the_pin_for_each_apt_index(self) -> None:
         self.prepare()
@@ -2148,23 +2406,142 @@ class InstallerPlacement(unittest.TestCase):
 
 
 class Licences(unittest.TestCase):
-    def test_licence_names_come_from_the_machine_readable_header(self) -> None:
-        text = "Format: x\n\nFiles: *\nLicense: GPL-2+ or MIT\n\nLicense: BSD-3-clause\n Text.\n"
-        self.assertEqual(licences.licence_names(text), ["BSD-3-clause", "GPL-2+", "MIT"])
-        self.assertEqual(licences.licence_names("no header"), [])
+    DEP5 = "Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/\n"
 
-    def test_the_inventory_lists_the_packages_the_image_and_the_one_file_of_valves(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            write(root / "var/lib/dpkg/status",
-                  "Package: bash\nStatus: install ok installed\nVersion: 5.2\n\n"
-                  "Package: gone\nStatus: deinstall ok config-files\nVersion: 1\n")
-            write(root / "usr/share/doc/bash/copyright", "License: GPL-3+\n")
-            rows = licences.inventory(root, "1794536281")
-        self.assertEqual(rows[0], ("bash", "5.2", "GPL-3+"))
-        self.assertNotIn("gone", [row[0] for row in rows])
-        self.assertEqual(rows[-1], ("steam-client-installer", "1794536281", "proprietary"))
-        self.assertEqual([row for row in rows if "steam" in row[0]], [rows[-1]])
+    def setUp(self) -> None:
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.receipt = self.root / licences.RUNTIME
+        self.packages = self.root / "packages.tsv"
+        self.installer = self.root / "installer-notice.json"
+        self.lock = lockfile.read_lock()
+        self.installer_version = self.lock["steam_installer_manifest_version"]
+        self.installer_data = b"Fixture distribution notice\n"
+        write(self.installer, json.dumps({
+            "member_sha256": self.lock["steam_installer_member_sha256"],
+            "identifier": "LicenseRef-Fixture-Distribution",
+            "notice": self.installer_data.decode(),
+            "notice_sha256": licences.digest(self.installer_data),
+        }))
+        self.sources = self.root / "sources"
+        self.pins = lockfile.graphics_rows()
+        write(self.receipt, json.dumps({
+            section: {"release": self.pins[pin]["release_ref"], "release_ref": self.pins[pin]["release_ref"]}
+            for section, pin, *_ in licences.GRAPHICS
+        }))
+        write(self.sources / "mesa/docs/license.rst", "Mesa notice\n")
+        write(self.sources / "Vulkan-Loader/LICENSE.txt", "Loader notice\n")
+        write(self.root / licences.IMAGE_NOTICE, "GNU General Public License\n")
+        write(self.root / licences.RELAY_NOTICE, "Apache License\n")
+        write(self.root / "var/lib/dpkg/status",
+              "Package: bash\nStatus: install ok installed\nVersion: 5.2\nArchitecture: amd64\n\n"
+              "Package: gap\nStatus: hold ok installed\nVersion: 2\nArchitecture: all\n\n"
+              "Package: gone\nStatus: deinstall ok config-files\nVersion: 1\nArchitecture: amd64\n")
+        write(self.packages, licences.PACKAGE_HEADER + "\nbash\t5.2\tamd64\ngap\t2\tall\n")
+        write(self.root / "usr/share/doc/bash/copyright", self.DEP5 + "\nFiles: *\nLicense: GPL-2.0-or-later or MIT\n")
+        # The prose looks named to the old regex and still ships verbatim.
+        write(self.root / "usr/share/doc/gap/copyright", "License: Redistribution; copy; without\n")
+
+    def test_licences_come_only_from_authoritative_short_fields(self) -> None:
+        text = self.DEP5 + "\nFiles: *\nLicense: GPL-2.0-or-later or MIT\n\nLicense: BSD-3-Clause\n Text.\n"
+        self.assertEqual(licences.licence_names(text.encode()), "BSD-3-Clause; GPL-2.0-or-later OR MIT")
+        self.assertEqual(licences.licence_names(b"License: Redistribution; copy; without\n"), "")
+        self.assertEqual(licences.licence_names(b"Original notice\nSPDX-License-Identifier: (MIT OR ISC)\n"), "")
+        self.assertEqual(licences.licence_names((text + "\nFiles: docs/*\nLicense:  \n Original notice\n").encode()), "")
+        for name in ("GPL-2+", "unknown", "MIT and redistribution", "LicenseRef-custom"):
+            self.assertEqual(licences.licence_names((self.DEP5 + f"\nLicense: {name}\n").encode()), "")
+
+    def test_every_package_tuple_has_its_original_notice_and_optional_names(self) -> None:
+        path = self.root / "usr/share/doc/gap/copyright"
+        original = path.read_bytes()
+        path.unlink()
+        write(self.root / "usr/share/doc/shared/copyright", original.decode())
+        path.symlink_to("/usr/share/doc/shared/copyright")
+        licences.add_graphics_notices(self.receipt, self.sources)
+        rows, notices = licences.inventory(self.root, self.packages, self.installer)
+        self.assertEqual(rows[0][:4], ("bash", "5.2", "amd64", "GPL-2.0-or-later OR MIT"))
+        self.assertEqual(rows[1], ("gap", "2", "all", "", hashlib.sha256(original).hexdigest()))
+        self.assertEqual(notices[rows[1][-1]], original)
+        self.assertIn(("mesa", self.pins["mesa"]["release_ref"], "-", "MIT",
+                       hashlib.sha256(b"Mesa notice\n").hexdigest()), rows)
+        self.assertIn(("kernarium-gamepad", "-", "-", "Apache-2.0",
+                       hashlib.sha256(b"Apache License\n").hexdigest()), rows)
+        self.assertEqual(rows[-1], ("steam-client-installer", self.installer_version, "-",
+                                    "LicenseRef-Fixture-Distribution", licences.digest(self.installer_data)))
+        licence_tsv, archive = self.root / "licences.tsv", self.root / "copyrights.tar.gz"
+        components = licences.direct_records(licences.direct_rows(self.root))
+        licences.write_inventory(licence_tsv, archive, rows, notices)
+        licences.verify_inventory(self.packages, licence_tsv, archive, self.installer_version, components)
+        print(f"Fixture copyright archive: {archive.stat().st_size} bytes")
+        for altered in ([rows[0], *rows[2:]], [(*rows[0][:3], "invented", rows[0][-1]), *rows[1:]]):
+            licences.write_inventory(licence_tsv, archive, altered, notices)
+            with self.assertRaisesRegex(ValueError, "differ"):
+                licences.verify_inventory(self.packages, licence_tsv, archive, self.installer_version, components)
+
+    def test_a_package_missing_from_the_list_or_missing_its_notice_fails(self) -> None:
+        licences.add_graphics_notices(self.receipt, self.sources)
+        path = self.root / "usr/share/doc/gap/copyright"
+        path.unlink()
+        with self.assertRaisesRegex(ValueError, "gap: no copyright file"):
+            licences.inventory(self.root, self.packages, self.installer)
+        write(self.packages, licences.PACKAGE_HEADER + "\nbash\t5.2\tamd64\n")
+        with self.assertRaisesRegex(ValueError, "differs from the installed dpkg status"):
+            licences.inventory(self.root, self.packages, self.installer)
+
+    def test_installer_requires_a_named_notice_bound_to_the_pinned_member(self) -> None:
+        original = json.loads(self.installer.read_text())
+        for change, error in (({"identifier": "proprietary"}, "reviewed licence identifier"),
+                              ({"member_sha256": "0" * 64}, "another pinned member"),
+                              ({"notice": ""}, "missing or its digest differs")):
+            with self.subTest(change=change):
+                self.installer.write_text(json.dumps({**original, **change}))
+                with self.assertRaisesRegex(ValueError, error):
+                    licences.installer_licence(self.installer, self.lock)
+
+    def test_candidate_manifest_records_pending_or_approved_installer_notice(self) -> None:
+        licences.add_graphics_notices(self.receipt, self.sources)
+        components = licences.direct_records(licences.direct_rows(self.root))
+        output = self.root / "licences.tsv"
+        archive = self.root / "copyrights.tar.gz"
+        manifest = self.root / "candidate-manifest.json"
+        for state, expected in ((["--pending-installer-notice"], [licences.INSTALLER_ROW]),
+                                (["--installer-notice", str(self.installer)], [])):
+            with self.subTest(state=state):
+                subprocess.run([
+                    sys.executable, "-B", str(ROOT / PRODUCER / "licences.py"),
+                    "--root", str(self.root), "--packages", str(self.packages),
+                    "--output", str(output), "--copyrights", str(archive), "--candidate-manifest", str(manifest),
+                    *state,
+                ], check=True, capture_output=True, timeout=15)
+                self.assertEqual(json.loads(manifest.read_text()), {"pending_licences": expected})
+                self.assertEqual(licences.verify_inventory(
+                    self.packages, output, archive, self.installer_version, components, allow_pending=True), expected)
+                row = licences.read_tsv(output, licences.LICENCE_HEADER, 5)[-1]
+                if expected:
+                    self.assertEqual(row, (licences.INSTALLER_ROW, self.installer_version, "-", "", ""))
+                    with self.assertRaisesRegex(ValueError, "pending licence: steam-client-installer"):
+                        licences.verify_inventory(self.packages, output, archive, self.installer_version, components)
+                else:
+                    self.assertEqual(row[-1], licences.digest(self.installer_data))
+
+    def test_notice_and_version_cannot_be_forged_in_the_receipt(self) -> None:
+        for _, pin, _, directory, notice, _ in licences.GRAPHICS:
+            repository = self.sources / directory
+            subprocess.run(["git", "init", "-q", str(repository)], check=True, timeout=10)
+            subprocess.run(["git", "-C", str(repository), "add", "--", notice], check=True, timeout=10)
+            tree = subprocess.check_output(["git", "-C", str(repository), "write-tree"], text=True, timeout=10)
+            self.pins[pin]["base_commit"] = tree.strip()
+        licences.add_graphics_notices(self.receipt, self.sources)
+        with mock.patch.object(licences.steam_inputs, "graphics_rows", return_value=self.pins):
+            licences.verify_graphics_notices(self.receipt, self.sources)
+            original = json.loads(self.receipt.read_text())
+            for changed, reason in (({"release": "unrelated"}, "version differs"),
+                                    ({"licence": licences.notice_record(b"other notice", "MIT")}, "pinned source"),
+                                    ({"licence": {"text": "wrong", "sha256": "0" * 64}}, "invalid licence")):
+                runtime = {**original, "mesa": {**original["mesa"], **changed}}
+                self.receipt.chmod(0o644)
+                self.receipt.write_text(json.dumps(runtime))
+                with self.assertRaisesRegex(ValueError, reason):
+                    licences.verify_graphics_notices(self.receipt, self.sources)
 
 
 class BootCommand(unittest.TestCase):
@@ -2340,6 +2717,221 @@ class Provenance(unittest.TestCase):
         self.assertTrue(found["tree/directory-link"].startswith("120000 "))
         self.assertTrue(found["tree/script"].startswith("100755 "))
         self.assertTrue(found["tree/file"].startswith("100644 "))
+
+
+class DiskGrowth(unittest.TestCase):
+    """Exercise init's ordering and tool decisions without mounting a real disk."""
+
+    def setUp(self) -> None:
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.device = Path("/dev/ubdb1")
+        self.data = directory / "userdata"
+        self.mountinfo = directory / "mountinfo"
+        self.mountinfo.touch()
+        self.console = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+        self.commands = []
+        self.capacity = 1024 * 4096
+        self.count = 1024
+        self.block_size = 4096
+        self.check_result = 0
+        self.probe_type = "ext4\n"
+        self.resize_result = 0
+        self.bad_header = False
+        self.resize_effective = True
+        self.frames = self.enterContext(mock.patch.object(storage, "emit"))
+        self.enterContext(mock.patch.object(storage, "MOUNTINFO", self.mountinfo))
+        self.enterContext(mock.patch.object(storage, "DATA", self.data))
+        self.enterContext(mock.patch.object(storage, "STATUS", directory / "progress"))
+        self.enterContext(mock.patch.object(storage, "settle_layout"))
+        self.enterContext(mock.patch.object(storage, "bind_user_var"))
+        self.enterContext(mock.patch.object(storage, "bind_persistent"))
+        self.enterContext(mock.patch.object(storage.subprocess, "run", self.run_tool))
+
+        original = Path.stat
+        original_exists = Path.exists
+
+        def stat_device(path, *args, **kwargs):
+            if path == self.device:
+                return types.SimpleNamespace(st_mode=stat.S_IFBLK, st_rdev=os.makedev(98, 17))
+            return original(path, *args, **kwargs)
+
+        self.enterContext(mock.patch.object(Path, "stat", stat_device))
+        self.enterContext(mock.patch.object(Path, "exists",
+                                           lambda path: path == self.device or original_exists(path)))
+
+    def mounted(self, where: Path, mode: str = "rw", super_mode: str = "rw") -> str:
+        # The source is an alias, so source-path matching would miss this mount.
+        return f"25 1 98:17 / {where} {mode},noatime - ext4 /dev/by-name/games {super_mode}\n"
+
+    def run_tool(self, args, *, check=False, **kwargs):
+        name = args[0]
+        self.commands.append(tuple(args))
+        answer = ""
+        rc = 0
+        if name == "blkid":
+            answer = self.probe_type
+        elif name == "e2fsck":
+            if self.check_result is None:
+                raise subprocess.TimeoutExpired(args, 180)
+            rc = self.check_result
+        elif name == "mkfs.ext4":
+            pass
+        elif name == "mount":
+            self.mountinfo.write_text(self.mounted(self.data))
+        elif name == "dumpe2fs":
+            if not self.bad_header:
+                answer = f"Block count:   {self.count}\nBlock size:   {self.block_size}\n"
+        elif name == "blockdev":
+            answer = f"{self.capacity}\n"
+        elif name == "resize2fs":
+            rc = self.resize_result
+            if not rc and self.resize_effective:
+                self.count = int(args[-1])
+        else:
+            self.fail(f"unexpected command {args}")
+        result = subprocess.CompletedProcess(args, rc, stdout=answer)
+        if check:
+            result.check_returncode()
+        return result
+
+    def marks(self) -> list[str]:
+        return ["DECKARIUM " + call.args[0] for call in self.frames.call_args_list]
+
+    def test_growth_uses_whole_filesystem_blocks_on_the_checked_mount(self) -> None:
+        self.capacity = 2048 * self.block_size + 512
+        self.check_result = 1
+        storage.prepare()
+        self.assertEqual(self.commands, [
+            ("blkid", "-p", "-s", "TYPE", "-o", "value", str(self.device)),
+            ("dumpe2fs", "-h", str(self.device)),
+            ("blockdev", "--getsize64", str(self.device)),
+            ("e2fsck", "-p", str(self.device)),
+            ("mount", "-t", "ext4", "-o", "noatime", str(self.device), str(self.data)),
+            ("dumpe2fs", "-h", str(self.device)),
+            ("blockdev", "--getsize64", str(self.device)),
+            ("resize2fs", str(self.device), "2048"),
+            ("dumpe2fs", "-h", str(self.device)),
+        ])
+        self.assertEqual(self.marks(), ["DECKARIUM disk-growth grown", "DECKARIUM stage game-disk-ready"])
+
+    def test_same_size_does_not_call_resize(self) -> None:
+        storage.prepare()
+        self.assertNotIn("resize2fs", [command[0] for command in self.commands])
+        self.assertEqual(self.marks(), ["DECKARIUM disk-growth unchanged", "DECKARIUM stage game-disk-ready"])
+
+    def test_fresh_disk_marker_is_required_to_format_at_prepare(self) -> None:
+        self.probe_type = ""
+        original = Path.open
+
+        def open_device(path, *args, **kwargs):
+            if path == self.device:
+                return io.BytesIO(bytes(1024) + marker)
+            return original(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "open", open_device):
+            marker = b"unknown"
+            with self.assertRaisesRegex(RuntimeError, "unrecognized"):
+                storage.prepare()
+            self.assertEqual([command[0] for command in self.commands], ["blkid"])
+            marker = storage.NEW_DISK
+            self.commands.clear()
+            storage.prepare()
+        self.assertEqual([command[0] for command in self.commands[:4]], ["blkid", "mkfs.ext4", "e2fsck", "mount"])
+
+    def test_preen_timeout_does_not_mount_the_filesystem(self) -> None:
+        self.check_result = None
+        with self.assertRaises(subprocess.TimeoutExpired):
+            storage.prepare()
+        self.assertEqual([command[0] for command in self.commands], ["blkid", "dumpe2fs", "blockdev", "e2fsck"])
+        self.assertEqual(self.marks(), ["DECKARIUM disk-growth refused"])
+
+    def test_a_smaller_partition_or_unknown_filesystem_size_cannot_trigger_resize(self) -> None:
+        self.capacity -= self.block_size
+        for self.bad_header in (False, True):
+            with self.subTest(bad_header=self.bad_header):
+                self.mountinfo.write_text("")
+                self.console.truncate(0)
+                self.console.seek(0)
+                self.frames.reset_mock()
+                self.commands.clear()
+                with self.assertRaisesRegex(RuntimeError, "needs filesystem repair"):
+                    storage.prepare()
+                self.assertTrue(set(command[0] for command in self.commands) <= {"blkid", "dumpe2fs", "blockdev"})
+                self.assertEqual(self.marks(), ["DECKARIUM disk-growth refused"])
+
+    def test_foreign_mount_refuses_before_any_device_command(self) -> None:
+        self.mountinfo.write_text(self.mounted(Path("/mnt/games")))
+        with self.assertRaisesRegex(RuntimeError, "needs filesystem repair"):
+            storage.prepare()
+        self.assertEqual(self.commands, [])
+        self.assertIn("the data disk is already mounted", self.console.getvalue())
+        self.assertEqual(self.marks(), ["DECKARIUM disk-growth refused"])
+
+    def test_online_growth_refuses_a_second_mount_or_read_only_mount(self) -> None:
+        for mounts in (self.mounted(self.data) + self.mounted(Path("/mnt/games")),
+                       self.mounted(self.data, "ro"), self.mounted(self.data, super_mode="ro")):
+            with self.subTest(mounts=mounts):
+                self.mountinfo.write_text(mounts)
+                with self.assertRaisesRegex(RuntimeError, "exclusively"):
+                    storage.grow_filesystem(self.device)
+        self.assertEqual(self.commands, [])
+
+    def test_failed_check_never_mounts_or_resizes(self) -> None:
+        for result in (2, 3, 4, 5):
+            self.check_result = result
+            self.commands.clear()
+            self.frames.reset_mock()
+            with self.assertRaisesRegex(RuntimeError, "needs filesystem repair"):
+                storage.prepare()
+            self.assertEqual([command[0] for command in self.commands], ["blkid", "dumpe2fs", "blockdev", "e2fsck"])
+            self.assertEqual(self.marks(), ["DECKARIUM disk-growth refused"])
+
+    def test_failed_or_ineffective_resize_logs_refusal_and_boot_continues(self) -> None:
+        self.capacity *= 2
+        self.resize_effective = False
+        for self.resize_result in (1, 0):
+            with self.subTest(returncode=self.resize_result):
+                self.mountinfo.write_text("")
+                self.console.truncate(0)
+                self.console.seek(0)
+                self.frames.reset_mock()
+                storage.prepare()
+                self.assertIn("Kernarium: data disk growth refused:", self.console.getvalue())
+                self.assertEqual(self.marks(), ["DECKARIUM disk-growth refused", "DECKARIUM stage game-disk-ready"])
+
+
+class RealExt4Geometry(unittest.TestCase):
+    @unittest.skipUnless(all(shutil.which(tool) for tool in ("mkfs.ext4", "dumpe2fs", "e2fsck")),
+                         "e2fsprogs tools are unavailable")
+    def test_truncated_ext4_is_refused_before_preen_and_unchanged(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            device = Path(directory) / "disk.img"
+            with device.open("wb") as stream:
+                stream.truncate(64 << 20)
+            subprocess.run(["mkfs.ext4", "-Fq", "-b", "4096", str(device)], check=True, timeout=30)
+            with device.open("r+b") as stream:
+                stream.truncate(63 << 20)
+            before = lockfile.sha256_file(device)
+            execute = subprocess.run
+            commands = []
+
+            def run(args, **kwargs):
+                commands.append(args[0])
+                if args[0] == "blkid":
+                    # Use the Linux guest's recognized-ext4 path even when the
+                    # local blkid does not support Linux's -p probing mode.
+                    return subprocess.CompletedProcess(args, 0, stdout="ext4\n")
+                if args[0] == "blockdev":
+                    return subprocess.CompletedProcess(args, 0, stdout=str(device.stat().st_size))
+                return execute(args, **kwargs)
+
+            with mock.patch.object(storage.subprocess, "run", run), contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaisesRegex(RuntimeError, "needs filesystem repair"):
+                    storage.check_filesystem(device)
+            self.assertEqual(commands, ["blkid", "dumpe2fs", "blockdev"])
+            after = lockfile.sha256_file(device)
+            self.assertEqual(after, before)
+            print(f"Truncated ext4 SHA-256 before/after: {before} / {after}")
 
 
 class StorageStage(unittest.TestCase):
