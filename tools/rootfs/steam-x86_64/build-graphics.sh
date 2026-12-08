@@ -72,6 +72,8 @@ producer_stage "$(dirname "$output")" "$(basename "$output")"
 stage=$staging_dir
 sudo -n cp -a "$builder/graphics/runtime" "$stage/runtime"
 sudo -n cp "$builder/graphics/runtime.receipt.json" "$stage/runtime.receipt.json"
+sudo -n python3 -B "$here/licences.py" --measure-graphics "$stage/runtime.receipt.json" \
+	"$builder/graphics/work/sources"
 sudo -n chown -R "$(id -u):$(id -g)" "$stage"
 chmod -R u+rwX "$stage"
 producer_publish "$stage" "$output"

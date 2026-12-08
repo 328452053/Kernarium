@@ -119,6 +119,10 @@ accepted release below `.build/deckarium/releases`, and
 `stage-system-image.py` stages it as `.build/deckarium-system` (the manifest,
 the image, `guest/disk-policy.json` and the licence inventory), which an
 application bundles as `deckarium-system`.
+The licence inventory identifies Debian packages and directly installed
+components. The graphics receipt carries the notices measured from the Mesa
+Venus and Vulkan Loader source trees. The inventory carries their versions,
+licence identifiers and notice digests, and image assembly requires both records.
 `scripts/check-embedded-artifacts.py --deckarium-image` compares the installed,
 staged and packaged copies with the descriptor and the work tree. A change to an
 input that the accepted release does not carry is pending until a release

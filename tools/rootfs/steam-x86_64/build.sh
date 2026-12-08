@@ -59,6 +59,7 @@ mkdir -p "$root"
 sudo -n tar --zstd -xf "$inputs/base.tar.zst" -C "$root"
 # The overlay belongs to root in the image whoever owns the checkout.
 sudo -n cp -a --no-preserve=ownership "$here/overlay/." "$root/"
+sudo -n install -D -m 0644 "$repository/LICENSE" "$root/usr/share/doc/deckarium-image/copyright"
 sudo -n chroot "$root" useradd -m -s /bin/bash -u 1000 -U uml
 sudo -n chroot "$root" passwd -d uml
 for group in sudo video audio input render; do

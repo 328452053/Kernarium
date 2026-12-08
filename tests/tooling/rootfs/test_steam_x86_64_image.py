@@ -2148,23 +2148,60 @@ class InstallerPlacement(unittest.TestCase):
 
 
 class Licences(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.receipt = self.root / licences.RUNTIME
+        self.sources = self.root / "sources"
+        write(self.receipt, json.dumps({"mesa": {"release": "mesa-26.2"},
+                                        "vulkan_loader": {"release": "v1.4.363"}}))
+        write(self.sources / "mesa/docs/license.rst", "Mesa's MIT license and notice\n")
+        write(self.sources / "Vulkan-Loader/LICENSE.txt", "Khronos Apache 2.0 License and notice\n")
+        write(self.root / "usr/share/doc/deckarium-image/copyright", "GNU General Public License\n")
+        write(self.root / "var/lib/dpkg/status", "")
+
     def test_licence_names_come_from_the_machine_readable_header(self) -> None:
         text = "Format: x\n\nFiles: *\nLicense: GPL-2+ or MIT\n\nLicense: BSD-3-clause\n Text.\n"
         self.assertEqual(licences.licence_names(text), ["BSD-3-clause", "GPL-2+", "MIT"])
         self.assertEqual(licences.licence_names("no header"), [])
 
     def test_the_inventory_lists_the_packages_the_image_and_the_one_file_of_valves(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            write(root / "var/lib/dpkg/status",
-                  "Package: bash\nStatus: install ok installed\nVersion: 5.2\n\n"
-                  "Package: gone\nStatus: deinstall ok config-files\nVersion: 1\n")
-            write(root / "usr/share/doc/bash/copyright", "License: GPL-3+\n")
-            rows = licences.inventory(root, "1794536281")
-        self.assertEqual(rows[0], ("bash", "5.2", "GPL-3+"))
+        write(self.root / "var/lib/dpkg/status",
+              "Package: bash\nStatus: install ok installed\nVersion: 5.2\n\n"
+              "Package: gap\nStatus: install ok installed\nVersion: 2\n\n"
+              "Package: gone\nStatus: deinstall ok config-files\nVersion: 1\n")
+        write(self.root / "usr/share/doc/bash/copyright", "License: GPL-3+\n")
+        licences.add_graphics_notices(self.receipt, self.sources)
+        rows = licences.inventory(self.root, "1794536281")
+        self.assertEqual(rows[0], ("bash", "5.2", "GPL-3+", hashlib.sha256(b"License: GPL-3+\n").hexdigest()))
+        self.assertEqual(rows[1], ("gap", "2", "unknown", "-"))
+        self.assertIn(("mesa-venus", "mesa-26.2", "MIT",
+                       hashlib.sha256(b"Mesa's MIT license and notice\n").hexdigest()), rows)
+        self.assertIn(("vulkan-loader", "v1.4.363", "Apache-2.0",
+                       hashlib.sha256(b"Khronos Apache 2.0 License and notice\n").hexdigest()), rows)
+        for name in ("deckarium-image-files", "kernarium-screen", "uml-va-v4l2"):
+            self.assertIn((name, "-", "GPL-2.0-or-later",
+                           hashlib.sha256(b"GNU General Public License\n").hexdigest()), rows)
         self.assertNotIn("gone", [row[0] for row in rows])
-        self.assertEqual(rows[-1], ("steam-client-installer", "1794536281", "proprietary"))
+        self.assertEqual(rows[-1], ("steam-client-installer", "1794536281", "proprietary", "-"))
         self.assertEqual([row for row in rows if "steam" in row[0]], [rows[-1]])
+
+    def test_no_implicit_licence_for_a_direct_install(self) -> None:
+        with self.assertRaisesRegex(ValueError, "mesa-venus: missing or invalid licence"):
+            licences.inventory(self.root, "1794536281")
+        licence_path = self.sources / "Vulkan-Loader/LICENSE.txt"
+        licence_path.unlink()
+        with self.assertRaisesRegex(ValueError, "vulkan-loader: missing source notice"):
+            licences.add_graphics_notices(self.receipt, self.sources)
+        self.assertNotIn("licence", json.loads(self.receipt.read_text())["mesa"])
+
+    def test_a_notice_must_match_the_receipt_digest(self) -> None:
+        licences.add_graphics_notices(self.receipt, self.sources)
+        runtime = json.loads(self.receipt.read_text())
+        runtime["vulkan_loader"]["licence"]["text"] += "changed"
+        self.receipt.chmod(0o644)
+        self.receipt.write_text(json.dumps(runtime))
+        with self.assertRaisesRegex(ValueError, "vulkan-loader: missing or invalid licence"):
+            licences.inventory(self.root, "1794536281")
 
 
 class BootCommand(unittest.TestCase):
