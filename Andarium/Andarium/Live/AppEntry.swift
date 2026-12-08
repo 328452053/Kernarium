@@ -413,6 +413,10 @@ struct AppEntry {
             model.bluetoothReleaseOffers = BluetoothFeature.offered(byRelease: runtime.bluetoothOffered)
             // Home shows the Clipboard row only for a release that names it (`AppModel.clipboardOffered`).
             runtime.clipboardOffered = carried?.bootOptions.clipboard == true
+            runtime.speechOffered = system.supportsHostSpeech
+            if Self.isPersonsLaunch(overrides: launch, environment: environment) {
+                runtime.observeSpeechCheck(appVersion: version)
+            }
             model.clipboardOffered = runtime.clipboardOffered
             model.driver = runtime
             // A start with root that the last session's record shows ended
