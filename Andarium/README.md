@@ -613,7 +613,8 @@ for runtime overrides specific to the Android automation build.
 UI probes can open a guestless session. Harness instances isolate guest data
 under `Library/TestGuests/` and support low-space pause testing; the device
 runner and the JIT debugger refuse an Andarium launch that names none
-(`ANDARIUM_GUEST_INSTANCE`). The device
+(`ANDARIUM_GUEST_INSTANCE`), and so does the UI automation script's `launch`
+unless it says `--ordinary-vm`. The device
 [Android runner](../tests/perf/run_ios_device_android.py) pairs with the
 [JIT debugger](../tests/integration/support/ios_jit_debugger.py).
 

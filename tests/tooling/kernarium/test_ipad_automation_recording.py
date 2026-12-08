@@ -555,13 +555,14 @@ class StartingCommandTests(unittest.TestCase):
                 with self.subTest(command=command, bundle=bundle):
                     self.order.clear()
                     arguments = (["--bundle", bundle] if bundle else [])
-                    # A stopped Andarium is activated only by a run that tests
-                    # haptics (test_ipad_automation_launch.py).
-                    tests_haptics = (
-                        ["--haptics"] if command == "activate"
-                        and bundle == "com.imxieyi.andarium" else [])
+                    # What Andarium's own commands have to say
+                    # (test_ipad_automation_launch.py).
+                    andarium_s = [] if bundle != "com.imxieyi.andarium" else (
+                        ["--env", "ANDARIUM_GUEST_INSTANCE=bench"]
+                        if command == "launch"
+                        else ["--ordinary-vm", "--haptics"])
                     self.assertEqual(
-                        self.run_command(*arguments, command, *tests_haptics), 0)
+                        self.run_command(*arguments, command, *andarium_s), 0)
                     self.assertEqual(self.order, [f"reports:{process}", "send"])
 
     def test_the_other_operations_need_no_report_check(self) -> None:
