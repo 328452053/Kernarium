@@ -228,7 +228,8 @@ recovery checks use a fresh disposable bundle with
 against an existing user bundle.
 
 `KernariumTests` runs on an iPad (reference, all pass), in the iOS Simulator
-(`Kernarium/scripts/run-ios-simulator-tests.sh` for UI tests;
+(`Kernarium/scripts/run-ios-simulator-tests.sh` for UI tests and for
+`GuestRunEndTests`, which boot the KDE image it stages;
 `HostVideoEncoderTests` skips), and as an iPad app on an Apple silicon Mac
 (where `theKeyBarNeverCoversTheConsole`, `anUnfocusedConsoleKeepsEveryRow`,
 `theKeyboardButtonFocusesTheViewOnScreen`, and `anEndedRunIsNeverStartedAgain`

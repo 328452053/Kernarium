@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 import Foundation
+import GuestHostCore
 
 public enum Phase: Equatable, Sendable {
     case home
@@ -190,10 +191,6 @@ public struct RunEnd: Equatable, Sendable {
         appVersion: String, system: SystemInfo, guest: Guest?, uptimeSeconds: Int?,
         entitlements: MemoryEntitlements = .notApplicable
     ) -> String {
-        var lines = [
-            "Andarium \(appVersion) · \(system.release)",
-            "\(system.kernel) · \(Formats.vcpus(guest?.cores ?? 0)) · \(Formats.size(mib: guest?.memoryMiB ?? 0))",
-        ]
         let reason = if let installation = EntitlementNotice.explaining(self, entitlements: entitlements) {
             installation.refusalReason
         } else if let startFailure {
@@ -209,14 +206,16 @@ public struct RunEnd: Equatable, Sendable {
         } else {
             String(localized: "runtime result \(Int(result))", bundle: .module)
         }
-        // A run the host refused for its memory never began, so it did not run
-        // for any time, whatever the caller measured from its start.
-        if let uptimeSeconds, memoryRefusedMiB == nil {
-            lines.append(String(
-                localized: "Virtual machine ended: \(reason) after \(Formats.elapsed(uptimeSeconds))", bundle: .module))
-        } else {
-            lines.append(String(localized: "Virtual machine ended: \(reason)", bundle: .module))
+        return RunReport.text(
+            appName: "Andarium", appVersion: appVersion, release: system.release, kernel: system.kernel,
+            vCPUs: guest?.cores ?? 0, memoryMiB: guest?.memoryMiB ?? 0,
+            uptimeSeconds: uptimeSeconds, memoryRefused: memoryRefusedMiB != nil
+        ) { elapsed in
+            if let elapsed {
+                String(localized: "Virtual machine ended: \(reason) after \(elapsed)", bundle: .module)
+            } else {
+                String(localized: "Virtual machine ended: \(reason)", bundle: .module)
+            }
         }
-        return lines.joined(separator: "\n")
     }
 }

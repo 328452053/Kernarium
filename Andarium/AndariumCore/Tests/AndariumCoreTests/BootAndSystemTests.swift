@@ -281,10 +281,10 @@ struct ConsoleScannerTests {
         #expect(scanner.feed("init: init first stage started\n").isEmpty)
     }
 
-    @Test func anOverlongLineIsDroppedWithoutLosingTheNext() {
+    @Test func anOverlongLineIsDroppedWithoutLosingTheNextChunk() {
         var scanner = ConsoleScanner()
-        let long = String(repeating: "x", count: ConsoleScanner.maximumLine * 3)
-        #expect(scanner.feed(long + "\n").isEmpty)
+        let padding = String(repeating: "x", count: ConsoleScanner.maximumLine)
+        #expect(scanner.feed("init: init first stage started! \(padding)\n").isEmpty)
         #expect(scanner.feed("Linux version 6.18\n") == [.kernelRunning])
     }
 
