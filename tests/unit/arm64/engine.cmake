@@ -372,6 +372,14 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
     uml_add_arm64_unit_test(jit_debugger_fault_early
         NAME arm64-jit-debugger-fault-early WITHOUT_HARNESS
         OBJECTS $<TARGET_OBJECTS:uml_cpu_executable_memory_region_test>)
+    # A measurement build runs code in every page of a prepared region, so a
+    # debugger that leaves one unprepared fails the preparation. A preparation
+    # spends the region, so the missed page runs in its own process.
+    uml_add_arm64_unit_test(jit_debugger_every_page
+        NAME arm64-jit-debugger-every-page WITHOUT_HARNESS
+        OBJECTS $<TARGET_OBJECTS:uml_cpu_executable_memory_every_page_test>)
+    uml_add_unit_test(NAME arm64-jit-debugger-every-page-missed
+        COMMAND uml_arm64_jit_debugger_every_page_tests missed)
     # The size of that region from the JIT cache's geometry, and the
     # preparation seam on a host without the route.
     uml_add_arm64_unit_test(jit_memory_preparation

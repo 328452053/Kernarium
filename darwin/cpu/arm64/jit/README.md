@@ -358,7 +358,9 @@ census included) is published in one window of a few stores on the executor's
 own thread, with no lock, and the reporter copies an executor's counters
 only when no window overlapped the copy, so a line holds a request whole or
 not at all. A window that stayed open for the reporter's bound is counted in
-`torn`, which the proof runs require to be zero. It is the build for a phone
+`torn`, which the proof runs require to be zero. It also runs code in every page
+of the region a debugger prepares, not the first and the last alone, so a
+debugger that skips a page fails the preparation. It is the build for a phone
 measurement and holds no test hook. `scripts/check-no-aot-diagnostics.py`
 refuses it in every package that does not name it
 (`package-ios-frameworks.sh --jit-measurement`), the Andarium archive and the

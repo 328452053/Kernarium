@@ -60,6 +60,12 @@ option(UML_AOT_DIAGNOSTICS
 # unless the packaging says it is a measurement build.
 option(UML_JIT_MEASUREMENT
     "Compile the JIT executor's measurement counters and their reporter, for a phone measurement build (never for a product)" OFF)
+# Such a build also runs code in every page of the region a debugger prepared,
+# not the first and the last alone (jit_memory).
+if(UML_JIT_MEASUREMENT)
+    target_compile_definitions(uml_cpu_executable_memory PRIVATE
+        UML_JIT_MEASUREMENT=1)
+endif()
 set(UML_AOT_INSTANCE_CAPACITY 2048 CACHE STRING
     "How many library instances each executor thread's AOT binder holds before it replaces the oldest")
 if(NOT UML_AOT_INSTANCE_CAPACITY MATCHES "^[0-9]+$" OR
