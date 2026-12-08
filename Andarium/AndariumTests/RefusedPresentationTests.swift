@@ -102,6 +102,9 @@ struct RefusedPresentationTests {
         }
         guard let handler = action.value(forKey: "handler") as AnyObject? else { return false }
         unsafeBitCast(handler, to: (@convention(block) (UIAlertAction) -> Void).self)(action)
+        // A real tap takes the alert away too.
+        try? await Task.sleep(for: .milliseconds(100))
+        if alert.presentingViewController != nil, !alert.isBeingDismissed { alert.dismiss(animated: true) }
         return true
     }
 
