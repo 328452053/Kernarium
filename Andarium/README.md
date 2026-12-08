@@ -239,11 +239,17 @@ controls are gated on runtime `Capabilities`.
   other one (`VirtualMachines.swift`, a name of up to 24 characters in any
   language) is a folder `Library/Guests/<identifier>/` with its own guest,
   snapshots, app catalogue, ADB key and remembered text-message sender.
-  Choosing another on Home (`VirtualMachineSwitcher`) stores it for the next
-  start and asks to close and reopen Andarium; the application never ends
-  itself, and Home names the one in use and the one chosen. Only a person's own
-  launch reads the choice (`AppEntry.readsSavedChoice`): one that states no
-  launch setting, the JIT, engine, debugger and haptics settings and
+  People call them profiles. Home has one Profiles row, which names the one in
+  use and the one chosen and opens the Profiles sheet (`ProfilesSheet`,
+  `ProfilesModel`): each profile is a tree, its root and its snapshots. A root's
+  dialog chooses it (`VirtualMachineSwitcher`) or deletes it; the plus button
+  opens the name sheet (`ProfileNameSheet`), and a successful create chooses the
+  new one. A choice is stored for the next start and asks to close and reopen
+  Andarium; the application never ends itself. The first-launch screen's
+  capsule (`ProfileLaunchCapsule`) opens the sheet, and the card after an icon
+  of another profile's app (`ProfileIconCard`) chooses that profile. Only a
+  person's own launch reads the choice (`AppEntry.readsSavedChoice`): one that
+  states no launch setting, the JIT, engine, debugger and haptics settings and
   `ANDARIUM_GUEST_INSTANCE` included, and is no test or probe. Every other
   launch, and an erase at launch, acts on the ordinary virtual machine. The one
   in use and the one chosen cannot be deleted; a delete renames the folder
@@ -285,7 +291,11 @@ controls are gated on runtime `Capabilities`.
   pending update, and APFS cloning); each has a single atomic rename commit
   point with startup recovery (`TwoDiskStorage.recoverSnapshots`). Restoring an
   older Android triggers an update on next start; newer Androids or older
-  layouts are refused. Rename works at any time.
+  layouts are refused. Rename works at any time. The Profiles sheet lists the
+  snapshots of every other virtual machine from its own folder
+  (`SnapshotFolder`, `ProfileSnapshots`) and deletes one there, unless that
+  folder records an unfinished restore; taking and restoring belong to the one
+  in use.
 - **Key store records.** `GuestKeyStore` keeps a locked disk's master key
   sealed to the device's chip keys (the `ChipKeys` seam; the application's
   Secure Enclave implementation is not wired yet). `keystore.json` indexes the
