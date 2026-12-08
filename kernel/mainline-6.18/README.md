@@ -148,6 +148,9 @@ stats, Binder RT-PI, wakeup reasons): `/dev/ashmem` is absent (`sys.use_memfd`
 must be set, including in recovery). Boot keeps RCU expedited until boot
 completes ([LineageOS README](../../android/lineage-24/README.md#android-product)).
 
+The shared `CONFIG_DRM_VIRTIO_GPU_UML_COLOR` topic (default n) is enabled only
+here; the desktop product keeps the sRGB-only display.
+
 Overlay-only topics stay out of the shared series because they depend on the
 Android guest OS or its SELinux policy: `CONFIG_UML_VNC_INPUT_TOUCHSCREEN`
 (desktop needs tablet buttons/wheel), `CONFIG_DRM_VIRTIO_GPU_STANDARD_FORMATS`

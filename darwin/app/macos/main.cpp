@@ -49,6 +49,9 @@
 #if UML_APP_INPUT_SCRIPT
 #include "input/virtio/script.hpp"
 #endif
+#if UML_APP_COLOUR_TEST
+#include "colour_test_options.hpp"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -391,6 +394,9 @@ struct HostGpuOptions {
 	std::uint32_t dots_per_inch {};
 	uml::gpu::OffscreenDisplayOptions offscreen;
 	bool offscreen_option_specified {};
+	/* What the display tells its guest it can show: the sRGB display unless
+	 * a test launcher states otherwise (--display-colour=). */
+	uml::gpu::DisplayColourOptions colour;
 
 	[[nodiscard]] bool operator==(const HostGpuOptions &) const = default;
 };
@@ -652,6 +658,20 @@ PreparedArguments prepare_host_arguments(
 			value = argument.substr(prefix.size());
 			return true;
 		};
+		/* The guest's wide-colour mode is the Android colour test
+		 * launcher's own argument, made from its --wide-colour-boot-arg:
+		 * no word of any other launcher, however it is spelled or quoted,
+		 * names the property. */
+		if (argument.find(uml::app::wide_colour_property) !=
+		    std::string_view::npos) {
+			if (!configuration.states_wide_colour ||
+			    argument != uml::app::wide_colour_argument)
+				throw std::invalid_argument(
+					"the guest's wide-colour mode is set by the colour "
+					"test launcher's --wide-colour-boot-arg alone");
+			prepared.kernel.push_back(text);
+			continue;
+		}
 		if (argument == "--gpu") {
 			prepared.gpu.enabled = true;
 		} else if (argument == "--audio") {
@@ -705,6 +725,38 @@ PreparedArguments prepare_host_arguments(
 				"--input-script belongs to the test launchers; this "
 				"launcher has no scripted input");
 #endif
+#if UML_APP_COLOUR_TEST
+		} else if (valued("--display-colour=")) {
+			const auto colour = uml::gpu::parseDisplayColour(value);
+			if (!colour)
+				throw std::invalid_argument(
+					"--display-colour must be srgb, p3, "
+					"p3-hdr:CV:pq|hlg|both or low-headroom");
+			const bool offer = prepared.gpu.colour.test.offerScanout10Bit;
+			prepared.gpu.colour = *colour;
+			prepared.gpu.colour.test.offerScanout10Bit = offer;
+			prepared.gpu.enabled = true;
+		} else if (argument == "--display-colour") {
+			throw std::invalid_argument("--display-colour requires a value");
+		} else if (argument == "--offer-scanout-10bit") {
+			prepared.gpu.colour.test.offerScanout10Bit = true;
+			prepared.gpu.enabled = true;
+#else
+		} else if (
+			   argument == "--offer-scanout-10bit" ||
+			   argument == "--display-colour" ||
+			   valued("--display-colour=")) {
+			throw std::invalid_argument(
+				"--display-colour and --offer-scanout-10bit belong to "
+				"the colour test launcher; this launcher's display is "
+				"the sRGB one");
+#endif
+		} else if (argument == "--wide-colour-boot-arg") {
+			/* The Android colour test launcher turns it into the guest's
+			 * argument before it gets here; no other launcher has it. */
+			throw std::invalid_argument(
+				"--wide-colour-boot-arg belongs to the Android colour test "
+				"launcher");
 		} else if (valued("--camera=")) {
 			if (value == "none")
 				prepared.camera = CameraSource::none;
@@ -1472,6 +1524,7 @@ public:
 								shared_memory_regions_,
 							.deviceMemoryLimit =
 								device_memory_limit_,
+							.colour = prepared_.gpu.colour,
 						});
 			} catch (const std::exception &error) {
 				std::fprintf(stderr,

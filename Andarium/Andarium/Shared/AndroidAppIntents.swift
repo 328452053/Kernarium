@@ -144,8 +144,8 @@ nonisolated struct AndroidAppRequestError: Error, CustomLocalizedStringResourceC
     var localizedStringResource: LocalizedStringResource {
         switch reason {
         case .notAnApp: "This isn\u{2019}t an Android app that Andarium can open."
-        case let .inMachine(name): "This app is in the virtual machine \u{201C}\(name)\u{201D}."
-        case .machineRemoved: "This app\u{2019}s virtual machine no longer exists."
+        case let .inMachine(name): "This app is in the profile \u{201C}\(name)\u{201D}."
+        case .machineRemoved: "This app\u{2019}s profile no longer exists."
         }
     }
 }
@@ -185,7 +185,13 @@ struct OpenAndroidAppIntent: OpenIntent {
         let id: String
         switch AndroidAppsHub.shared.ownership(of: target.id) {
         case let .ours(cacheID): id = cacheID
-        case let .another(name): throw AndroidAppRequestError(reason: .inMachine(name))
+        case let .another(machine, profile):
+            // Home says which profile has the app, and offers to choose it.
+            await MainActor.run {
+                AndroidAppsHub.shared.model.machines?.elsewhere = VirtualMachineSwitcher.Elsewhere(
+                    app: name, id: machine, profile: profile)
+            }
+            throw AndroidAppRequestError(reason: .inMachine(profile))
         case .removed: throw AndroidAppRequestError(reason: .machineRemoved)
         case .unknown: throw AndroidAppRequestError()
         }

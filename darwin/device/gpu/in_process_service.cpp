@@ -367,6 +367,7 @@ private:
             /* A client that connects before this is not counted, which a
              * client of a display that was just made cannot tell. */
             display->setClientObserver(options_.clientObserver);
+            display->setColourOptions(options_.colour);
             std::lock_guard lock(displayMutex_);
             display_ = display;
         }

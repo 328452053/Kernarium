@@ -17,7 +17,7 @@ nonisolated enum VirtualMachineWords {
         String(localized: "Next start: \(name)", comment: "A line under the name of the virtual machine in use, once the person has chosen another for the next start: the argument is the name of that one.")
     }
     static var chosenForNextStart: String {
-        String(localized: "Chosen for next start", comment: "Under a virtual machine in the Delete menu that cannot be deleted because the next start runs it.")
+        String(localized: "Chosen for next start", comment: "The state of the profile that the next start runs, under its name in the Profiles sheet.")
     }
     static func reopen(to name: String) -> String { String(localized: "Close and reopen Andarium to start “\(name)”.") }
     static func alertMessage(next: String, inUse: String) -> String {
@@ -25,17 +25,21 @@ nonisolated enum VirtualMachineWords {
             localized: "“\(next)” starts the next time Andarium opens. Until then, Andarium keeps using “\(inUse)”.",
             comment: "Both arguments are names of virtual machines, as the person gave them: first the one chosen for the next start, then the one in use now.")
     }
-    static var exists: String { String(localized: "A virtual machine with that name already exists.") }
+    static var exists: String { String(localized: "A profile with that name already exists.") }
     /// The message of the name dialog (a message cannot change while the dialog is up), and the
     /// reason a name that is too long is refused.
     static var tooLong: String { String(localized: "A name can have up to 24 characters.") }
-    static var unreadable: String { String(localized: "The list of virtual machines could not be read.") }
+    static var unreadable: String { String(localized: "The list of profiles could not be read.") }
 
     /// What VoiceOver reads for the row: the name, that it is in use, and the
     /// choice for the next start when it is another.
     static func spoken(inUse: String, next: String?, locale: Locale = .current) -> String {
-        let joint = ["ja", "zh"].contains(locale.language.languageCode?.identifier) ? "\u{3001}" : ", "
-        return ([inUse, Self.inUse] + (next.map { [nextStart($0)] } ?? [])).joined(separator: joint)
+        ([inUse, Self.inUse] + (next.map { [nextStart($0)] } ?? [])).joined(separator: joint(locale))
+    }
+
+    /// What separates the parts VoiceOver reads of one element.
+    static func joint(_ locale: Locale = .current) -> String {
+        ["ja", "zh"].contains(locale.language.languageCode?.identifier) ? "\u{3001}" : ", "
     }
 
     /// What a failed step says besides its title: the reason where there is one of ours, and
@@ -73,6 +77,14 @@ final class VirtualMachineSwitcher {
         let message: String
     }
 
+    /// An app of another virtual machine whose icon was opened.
+    struct Elsewhere: Equatable {
+        let app: String
+        /// nil is the ordinary virtual machine.
+        let id: VirtualMachineID?
+        let profile: String
+    }
+
     /// One row of the menu of choices.
     struct Option: Identifiable, Equatable {
         /// nil is the ordinary virtual machine.
@@ -100,9 +112,13 @@ final class VirtualMachineSwitcher {
     /// A delete is under way: one the person confirmed, or one an earlier
     /// process left half done that this start is finishing.
     private(set) var isDeleting = false
+    /// The one the person confirmed, while it is being removed.
+    private(set) var deleting: VirtualMachine?
     /// The recovery this start began (`finishPendingDeletes`); a test waits for it.
     @ObservationIgnored private(set) var recovery: Task<Void, Never>?
 
+    /// What Home's card about such an icon says, until it is closed.
+    var elsewhere: Elsewhere?
     var creating = false
     /// What the name field holds. A character no field shows is dropped; a name
     /// that is too long stays as typed, which turns Create off, as a field that
@@ -113,6 +129,8 @@ final class VirtualMachineSwitcher {
             if stripped != draft { draft = stripped }
         }
     }
+    /// The one last made, which the Profiles sheet scrolls to.
+    private(set) var lastMade: VirtualMachineID?
     var pendingDelete: VirtualMachine?
     var choiceAlert: Choice?
     var failure: Failure?
@@ -158,6 +176,7 @@ final class VirtualMachineSwitcher {
         do {
             machines = try store.list()
             isReadable = true
+            if let id = elsewhere?.id, !machines.contains(where: { $0.id == id }) { elsewhere = nil }
             if let chosenID, !machines.contains(where: { $0.id == chosenID }) {
                 choice.choose(nil)
                 self.chosenID = nil
@@ -184,26 +203,52 @@ final class VirtualMachineSwitcher {
         draft = ""
     }
 
-    /// Whether the name typed so far can be a name at all: there is one, and it
-    /// is not too long. Whether another virtual machine has it is known to the
-    /// store, and a Create that finds it says so in an alert and keeps the name.
+    private var draftCheck: VirtualMachineName.Refusal? {
+        VirtualMachineName.refusal(draft, among: reservedNames + machines.map(\.name))
+    }
+
+    /// Why the name typed so far cannot be used, said as it is typed; nothing
+    /// is said of a name not yet typed.
+    var draftRefusal: String? {
+        switch draftCheck {
+        case .exists: VirtualMachineWords.exists
+        case .tooLong: VirtualMachineWords.tooLong
+        case .empty, .unusable, nil: nil
+        }
+    }
+
+    /// The name typed so far is too long, in characters or in bytes: the counter
+    /// of characters alone would not say it.
+    var isDraftTooLong: Bool { draftCheck == .tooLong }
+
+    /// Whether Create is on. The store checks the name again, and a Create it
+    /// refuses says so in an alert and keeps the name.
     var canCreate: Bool {
-        isReadable && VirtualMachineName.refusal(draft, among: []) == nil
+        isReadable && draftCheck == nil
     }
 
     func create() {
         guard canCreate else { return }
         creating = false
         do {
-            _ = try store.create(name: draft, reserved: reservedNames)
+            let machine = try store.create(name: draft, reserved: reservedNames)
             draft = ""
+            refresh()
+            didCreate(machine)
         } catch {
             // The name stays in the field for the next try.
             failure = Failure(
-                title: String(localized: "The virtual machine could not be created"),
+                title: String(localized: "The profile could not be created"),
                 message: VirtualMachineWords.message(for: error))
+            refresh()
         }
-        refresh()
+    }
+
+    /// The step after Create: the new one is chosen for the next start, as a
+    /// person's choice is. Nothing starts or changes in this process.
+    private func didCreate(_ machine: VirtualMachine) {
+        choose(machine.id)
+        lastMade = machine.id
     }
 
     // MARK: Choosing
@@ -265,6 +310,7 @@ final class VirtualMachineSwitcher {
         }
         pendingDelete = nil
         isDeleting = true
+        deleting = machine
         let store = store
         let forget = forget
         let inUse = inUse?.id
@@ -273,7 +319,6 @@ final class VirtualMachineSwitcher {
             let result = await Task.detached(priority: .userInitiated) {
                 Result { try store.delete(machine.id, inUse: inUse, chosenForNextStart: chosen, forget: forget) }
             }.value
-            isDeleting = false
             switch result {
             case .success(.finished):
                 break
@@ -283,10 +328,12 @@ final class VirtualMachineSwitcher {
                 print("Andarium: the deletion of a virtual machine is not finished; the next start finishes it")
             case let .failure(error):
                 failure = Failure(
-                    title: String(localized: "The virtual machine could not be deleted"),
+                    title: String(localized: "The profile could not be deleted"),
                     message: VirtualMachineWords.message(for: error))
             }
             refresh()
+            isDeleting = false
+            deleting = nil
             storageChanged()
         }
     }

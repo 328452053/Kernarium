@@ -386,7 +386,8 @@ void VncDisplay::update(
     std::uint32_t destinationX,
     std::uint32_t destinationY,
     std::uint32_t width,
-    std::uint32_t height)
+    std::uint32_t height,
+    const FrameDescription& description)
 {
     const auto updateEpoch = connectionEpoch();
     const auto mode = geometry_.activeGuestSize();
@@ -422,7 +423,7 @@ void VncDisplay::update(
             height);
         if (staged.width == 0 || staged.height == 0)
             return;
-        const auto scanout = metalReadback_->stage(
+        auto scanout = metalReadback_->stage(
             stagingImage_->pixels(),
             stagingImage_->rowBytes(),
             mode,
@@ -436,6 +437,9 @@ void VncDisplay::update(
             reportStagingFailure();
             return;
         }
+        /* The staged image is the frame this call carries, so the description
+         * is its own. */
+        scanout->description = description;
         presentStaged(*scanout, target);
         return;
     }

@@ -416,6 +416,17 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
         ),
     )
     parser.add_argument(
+        "--launcher-argument",
+        action="append",
+        default=[],
+        metavar="ARGUMENT",
+        help=(
+            "append one argument to the launcher's command line (repeatable; "
+            "write --launcher-argument=--option), for a test launcher's "
+            "options that the product launcher refuses"
+        ),
+    )
+    parser.add_argument(
         "--build",
         action="store_true",
         help="incrementally rebuild the macos-android17 executable before boot",
@@ -574,6 +585,7 @@ def emulator_command(
         f"ncpus={options.cpus}",
         f"mem={options.memory}",
         f"--execution-engine={options.engine}",
+        *getattr(options, "launcher_argument", []),
     ]
 
 

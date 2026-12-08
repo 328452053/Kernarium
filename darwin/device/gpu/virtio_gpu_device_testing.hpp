@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -34,6 +35,18 @@ public:
     /* The rate of the mode the device stated
      * (Display::noteModeRefreshRate). */
     virtual void noteModeRefreshRate(std::uint32_t) noexcept {}
+    /* What the display tells its guest it can show
+     * (Display::colourOptions): the sRGB display unless a test says so. */
+    [[nodiscard]] virtual DisplayColourOptions colourOptions() const noexcept
+    {
+        return {};
+    }
+    /* One line of the device's log, which a test overrides to read it. */
+    virtual void log(std::string_view line) noexcept
+    {
+        std::fwrite(line.data(), 1, line.size(), stderr);
+        std::fputc('\n', stderr);
+    }
     [[nodiscard]] virtual bool guestScanoutChanged(
         std::uint32_t width,
         std::uint32_t height) noexcept = 0;
@@ -94,7 +107,8 @@ public:
         std::uint32_t destinationX,
         std::uint32_t destinationY,
         std::uint32_t width,
-        std::uint32_t height) = 0;
+        std::uint32_t height,
+        const FrameDescription& description) = 0;
 
     [[nodiscard]] virtual VirglRenderer::Capset capset(
         std::uint32_t capsetId) const = 0;

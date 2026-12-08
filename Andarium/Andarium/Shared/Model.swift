@@ -22,7 +22,7 @@ struct IncompleteStorage: Equatable {
 }
 
 enum SheetKind: String, Identifiable, Hashable, CaseIterable {
-    case create, resize, info, system, display, whatsNew, snapshots, appUpdate
+    case create, resize, info, system, display, whatsNew, snapshots, profiles, appUpdate
 
     var id: String { rawValue }
 }
@@ -924,6 +924,8 @@ final class AppModel {
     }
     /// What the snapshot screens show and do (`SnapshotsModel`).
     let snapshots = SnapshotsModel()
+    /// What the Profiles sheet adds to that (`ProfilesModel`).
+    let profiles = ProfilesModel()
     /// Android's apps, the cache of them and the request to open one
     /// (`AppModel+AndroidApps.swift`).
     let androidApps = AndroidAppsState()
@@ -1213,8 +1215,9 @@ final class AppModel {
     /// sheet's flag set now is put back: Settings, Home's sheet, the two Send
     /// feedback sheets and the file browser's picker. Home's own alerts and
     /// the sheets, popovers and dialogs a screen keeps to itself are outside
-    /// this rule.
-    private var refusesSheets: Bool {
+    /// this rule, except that Home's copy of the dialogs of the Profiles sheet
+    /// waits for it (`VirtualMachineAlerts`).
+    var refusesSheets: Bool {
         alert != nil || legacyInstallQuestion != nil || askingToTurnOffHeatLimit || confirmingStop || shareSheetUp
     }
     /// An alert or a question takes the place of the sheets, in the same turn:
@@ -1575,6 +1578,7 @@ final class AppModel {
         self.capabilities = capabilities
         self.createRequirementBytes = createRequirementBytes
         snapshots.app = self
+        profiles.app = self
         jitCoordinator.host = self
         // The notes show an entry about a feature only where the feature's own
         // rule offers it on this device. The rules are asked each time the notes
