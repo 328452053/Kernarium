@@ -1215,8 +1215,9 @@ final class AppModel {
     /// sheet's flag set now is put back: Settings, Home's sheet, the two Send
     /// feedback sheets and the file browser's picker. Home's own alerts and
     /// the sheets, popovers and dialogs a screen keeps to itself are outside
-    /// this rule.
-    private var refusesSheets: Bool {
+    /// this rule, except that Home's copy of the dialogs of the Profiles sheet
+    /// waits for it (`VirtualMachineAlerts`).
+    var refusesSheets: Bool {
         alert != nil || legacyInstallQuestion != nil || askingToTurnOffHeatLimit || confirmingStop || shareSheetUp
     }
     /// An alert or a question takes the place of the sheets, in the same turn:

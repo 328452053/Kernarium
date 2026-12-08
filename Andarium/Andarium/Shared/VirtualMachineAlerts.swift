@@ -14,8 +14,12 @@ struct VirtualMachineAlerts: ViewModifier {
     /// closes would be dropped, so the alerts wait until it is gone.
     @State private var nameSheetUp = false
 
-    /// Only one of the two presents at a time.
-    private var presents: Bool { inSheet == (model.sheet == .profiles) }
+    /// Only one of the two presents at a time. The sheet closes in the turn an
+    /// alert or a question comes, and what Home's copy asked for then would be
+    /// refused with the flag left set: it waits for the answer, and asks then.
+    private var presents: Bool {
+        inSheet ? model.sheet == .profiles : model.sheet != .profiles && !model.refusesSheets
+    }
 
     /// The name sheet. Swiped away, it keeps what was typed for the next time.
     private var naming: Binding<Bool> {
