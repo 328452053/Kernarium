@@ -309,6 +309,7 @@ struct GameControllersTests {
         let relay = Relay()
         let software = GCController.withExtendedGamepad()
         let controllers = make(relay, center: NotificationCenter(), controllers: { [software] in [software] })
+        #expect(ObjectIdentifier(type(of: controllers.session)) == ObjectIdentifier(GamepadSession.self))
         controllers.update(running: true, booted: false, foreground: true)
         #expect(await eventually { relay.connections == 1 })
         relay.send(.hello(version: 1, slotCount: 8))
