@@ -57,9 +57,10 @@ lists the handover exclusion; x86 guest runners accept `UML_TEST_JIT_TIER=N`.
   and failing a space after `registration_failure_limit` consecutive failures);
   stores to cached code or aliased frames publish, stopping the running unit on
   self-modification.
-- Mapping and code-change histories sync on entry; `CPUID` and `IRET` end the
-  run (`serialized`) to pick up cross-vCPU code changes, while `SERIALIZE`
-  raises `#UD`.
+- Mapping and code-change histories sync on entry. A whole-page code change
+  can be skipped when the space's page index is complete and has no entry
+  for the page. `CPUID` and `IRET` end the run (`serialized`) to pick up
+  cross-vCPU code changes, while `SERIALIZE` raises `#UD`.
 - Without guard-page signal handlers, FEXCore code buffers check bounds and
   restart compilation at twice the size on overrun.
 - FEXCore writes executable memory only through the owner's `writable_alias`,

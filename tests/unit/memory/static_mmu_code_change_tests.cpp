@@ -1169,7 +1169,11 @@ public:
 		}
 	}
 
+#if DARWIN_UML_X86_64_GUEST
+	static constexpr std::uint64_t ring_length = 4096;
+#else
 	static constexpr std::uint64_t ring_length = 1024;
+#endif
 
 private:
 	std::atomic_uint64_t changes_{1};

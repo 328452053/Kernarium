@@ -429,6 +429,9 @@ struct Space final {
 	CodePageRegistry::Participant participant;
 	/* The pages this space counted in the registry. */
 	std::unordered_set<std::uint64_t> code_pages;
+	/* Allocation failure can leave translated pages out of the set until
+	 * the next complete code-cache clear. */
+	bool code_pages_incomplete{};
 	/* The code-buffer wraps whose dropped translations this space has given
 	 * its pages back for (`reclaim_code_pages`). */
 	std::uint64_t wraps_seen{};
@@ -639,6 +642,7 @@ struct Space final {
 			for (const auto page : code_pages)
 				registry->remove(page);
 		code_pages.clear();
+		code_pages_incomplete = false;
 	}
 
 	void invalidate_code(std::uint64_t address, std::uint64_t length) noexcept
@@ -915,6 +919,7 @@ bool Space::hold_code_page(std::uint64_t page) noexcept
 		} catch (...) {
 			/* The count can never be returned: the page stays held,
 			 * which costs publications, not correctness. */
+			code_pages_incomplete = true;
 		}
 		settlement = registry->add(page, &participant);
 	}
@@ -2171,8 +2176,14 @@ void FexEngine::apply_changes(unsigned long generation, ExecutionMode mode,
 		if (whole) {
 			space->clear_code();
 		} else {
-			for (const auto &range : changes.code_ranges)
+			for (const auto &range : changes.code_ranges) {
+				if (space->registry && !space->code_pages_incomplete &&
+				    range.length == guest_page_size &&
+				    (range.address & guest_page_mask) == range.address &&
+				    !space->code_pages.contains(range.address))
+					continue;
 				space->invalidate_code(range.address, range.length);
+			}
 		}
 		space->mapping_sequence = changes.mapping_sequence;
 		space->code_sequence = changes.code_sequence;

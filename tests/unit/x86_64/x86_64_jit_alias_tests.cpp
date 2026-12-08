@@ -440,6 +440,8 @@ void test_decoder_range()
 	load_return(other, 4);
 	Space space{9203};
 	space.map(executable, frame, 0, rx, 1);
+	uml::memory::testing::generation_state(space.generation())
+		->filter_mapping_code_changes_for_testing = true;
 	const auto backing = uml::memory::testing::mapped_backing(frame.descriptor());
 	require(backing != nullptr);
 	require(space.to_system_call(executable) == 3);
@@ -775,6 +777,8 @@ void test_without_a_registry()
 	space.map(writer, code, 0, rx, 1);
 	space.map(executable, frame, 0, rx, 1);
 	space.map(alias, frame, 0, rw, 0);
+	uml::memory::testing::generation_state(space.generation())
+		->filter_mapping_code_changes_for_testing = true;
 	const auto backing = uml::memory::testing::mapped_backing(frame.descriptor());
 	require(backing != nullptr);
 

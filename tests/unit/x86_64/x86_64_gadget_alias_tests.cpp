@@ -948,6 +948,8 @@ void test_a_removed_holder_is_registered_again_before_a_link_runs()
 	space.map(alias, frame_b, 0, rw, 0);
 	const auto backing = testing::mapped_backing(frame_b.descriptor());
 	require(backing != nullptr);
+	testing::generation_state(space.generation())
+		->filter_mapping_code_changes_for_testing = true;
 	for (unsigned round = 0; round < 4; ++round)
 		require(space.run_to_system_call(a).rax == 1);
 	require(held_at(holders_of(backing, 0), space.generation(), b));

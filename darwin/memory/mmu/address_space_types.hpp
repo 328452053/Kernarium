@@ -107,12 +107,21 @@ struct GenerationState final {
 		std::atomic_uint64_t address{};
 		std::atomic_uint64_t length{};
 	};
+#if DARWIN_UML_X86_64_GUEST
+	using CodeChangeRing =
+		std::array<CodeChangeRecord, DARWIN_UML_STATIC_X86_CODE_CHANGE_CAPACITY>;
+#else
 	using CodeChangeRing = std::array<CodeChangeRecord, 1024>;
+#endif
 	CodeChangeRing code_history{};
 #if DARWIN_UML_X86_64_GUEST
 	/* The generation's writer locations (frame_accounting.hpp), guarded by
 	 * the mapping lock. */
 	StateAccounting accounting;
+#if UML_MEMORY_ALLOCATION_TESTING
+	/* Exercise the x86-only publication rule in the mixed-ISA unit build. */
+	bool filter_mapping_code_changes_for_testing{};
+#endif
 #endif
 };
 

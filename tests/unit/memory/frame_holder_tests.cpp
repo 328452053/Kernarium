@@ -16,6 +16,7 @@
 #include "require.hpp"
 #include "scratch_backing.hpp"
 #include "stripe_allocation_probe.hpp"
+#include "wait_until.hpp"
 #include "uml_darwin_guest.h"
 #include "uml_darwin_static_mmu.h"
 
@@ -364,6 +365,97 @@ void test_holders_follow_every_primitive()
 	domain.retire();
 	require(holders_of(kept, 4).empty(), "a retired domain left a holder");
 	baseline.clean("M1 holders");
+}
+
+/* Mapping-only publications in the x86 product. The lock and execution gate
+ * must protect the same frame that the decoder obtained before registering. */
+void test_mapping_publication_with_holders()
+{
+	const Baseline baseline;
+	Domain domain{75'090};
+	constexpr unsigned long parent = 790;
+	constexpr unsigned long child = 791;
+	constexpr unsigned long base = 0x790'0000;
+	constexpr unsigned long cold = base + page;
+	ScratchBacking backing{"uml-frame-mapping-XXXXXX", 4 * page};
+	darwin_uml_static_vm_require_coherent_kernel_code_writes();
+	domain.run([&] {
+		require(map(parent, base, backing, 0, 2, rx) == 0);
+		require(map(child, base, backing, 0, 1, rx) == 0);
+		auto state = uml::memory::testing::generation_state(parent);
+		require(state != nullptr);
+		state->filter_mapping_code_changes_for_testing = true;
+		require(darwin_uml_static_vm_activate(parent) == 0);
+		const auto initial = sequence_of(parent);
+		const auto child_initial = sequence_of(child);
+		const auto stamp = stamp_of(parent, cold);
+		require(protect(cold, 1, ro) == 0);
+		require(protect(cold, 1, rx) == 0);
+		require(stamp_of(parent, cold) > stamp);
+		require(map(parent, cold, backing, 2, 1, rx) == 0);
+		require(unmap(parent, cold, 1) == 0);
+		require(sequence_of(parent) == initial,
+			"mapping changes to an executable frame without holders published");
+
+		auto *execution = darwin_uml_static_vm_execution_context_create(parent);
+		require(execution != nullptr);
+		require(darwin_uml_static_vm_execution_context_begin(execution, base) == 0);
+		const auto before = darwin_uml_static_vm_execution_context_sequences(execution);
+		std::thread remap{[&] {
+			require(unmap(parent, base, 1) == 0);
+			require(map(parent, base, backing, 3, 1, rx) == 0);
+		}};
+		require(uml::testing::waitUntil([&] {
+			return state->execution_interrupts.load(std::memory_order_acquire) !=
+				before.execution_interrupt;
+		}, std::chrono::seconds{5}), "mapping writer did not close execution");
+		/* The writer is draining execution. An engine that obtained its
+		 * pointer before the interrupt can still register that frame. */
+		require(hold_frame(parent, base).result == DARWIN_UML_STATIC_FRAME_SETTLED);
+		require(darwin_uml_static_vm_execution_context_end(execution) == 0);
+		remap.join();
+		darwin_uml_static_vm_execution_context_destroy(execution);
+		const auto replaced = changes_since(parent, initial);
+		require(replaced.count == 1 && precisely(replaced, base, page),
+			"the remap missed the reader's late registration");
+		require(changes_since(child, child_initial).count == 0);
+
+		/* A new holder sees the replacement. Protect and a batched unmap
+		 * must each publish while that mapping still owns its holder. */
+		require(hold_frame(parent, base).result == DARWIN_UML_STATIC_FRAME_SETTLED);
+		require(protect(base, 1, ro) == 0);
+		const auto protected_code = changes_since(parent, replaced.sequence);
+		require(protected_code.count == 1 && precisely(protected_code, base, page));
+		require(protect(base, 1, rx) == 0);
+		require(hold_frame(parent, base).result == DARWIN_UML_STATIC_FRAME_SETTLED);
+		require(darwin_uml_static_vm_batch_begin(parent) == 0);
+		require(unmap(parent, base, 1) == 0);
+		require(darwin_uml_static_vm_batch_end() == 0);
+		const auto batched = changes_since(parent, protected_code.sequence);
+		require(batched.count == 1 && precisely(batched, base, page));
+
+		/* A forked generation sharing the old frame keeps its own holder
+		 * after the parent's replacement. The parent's new frame cannot
+		 * stand in for the old one in an alias-write publication. */
+		require(hold_frame(child, base).result == DARWIN_UML_STATIC_FRAME_SETTLED);
+		const auto child_seen = sequence_of(child);
+		require(darwin_uml_static_vm_invalidate_code_frames(
+			backing.descriptor(), 0, page) == 0);
+		require(precisely(changes_since(child, child_seen), base, 1));
+		require(sequence_of(parent) == batched.sequence);
+		require(map(parent, base, backing, 3, 1, rx) == 0);
+		require(hold_frame(parent, base).result == DARWIN_UML_STATIC_FRAME_SETTLED);
+		require(darwin_uml_static_vm_flush_generation(parent) == 0);
+		const auto flushed = changes_since(parent, batched.sequence);
+		require(flushed.count == 1 && flushed.ranges.front().length == 0);
+		require(map(parent, base, backing, 3, 1, rx) == 0);
+		require(unmap(parent, base, 1) == 0);
+		require(sequence_of(parent) == flushed.sequence);
+		require(darwin_uml_static_vm_destroy(parent) == 0);
+		require(darwin_uml_static_vm_destroy(child) == 0);
+	});
+	domain.retire();
+	baseline.clean("mapping publication with holders");
 }
 
 /* M2: the debt a registration owes: every writer but itself when the frame had
@@ -1775,6 +1867,7 @@ int main()
 	test_remote_kernel_write_frame_before_x86_code();
 	test_page_cache_write_before_x86_code();
 	test_holders_follow_every_primitive();
+	test_mapping_publication_with_holders();
 	test_debts();
 	test_publication();
 	test_direct_table();
