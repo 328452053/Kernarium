@@ -3,8 +3,9 @@
 /* The device's side of the colour extension (kernel/common/gpu): a guest
  * describes the frames of its scanout with SET_SCANOUT_DESCRIPTION, the
  * description applies to the flushes that follow it in queue order and never
- * to an earlier one, and the device hands it to the display with the flush
- * that presents the frame, not before. A guest that never describes, one that
+ * to an earlier one, and the device hands it to the display in the call that
+ * publishes the frame's pixels, not before, and never when the frame is not
+ * published. A guest that never describes, one that
  * reset and one that negotiated again have the description of an sRGB SDR
  * frame; one that resumed from a suspend keeps the one it had, which the
  * requests kept across the suspend were made under. The colour EDID blocks
@@ -38,10 +39,20 @@ constexpr std::uint8_t eotfHlg = 3;
 /* A device and its renderer, with a driver that negotiated what the test
  * says. */
 struct Guest {
-    ColourRenderer renderer;
+    ColourRenderer ownedRenderer;
+    /* The display the device presents on: its own, or the one of a guest that
+     * ran before it, which the display outlived. */
+    ColourRenderer& renderer;
     VirtioGpuDevice device {renderer, noGuestReads, noGuestMappings, 160};
 
     explicit Guest(std::uint64_t features = protocol::virtioGpuFeatureUmlColor)
+        : renderer(ownedRenderer)
+    {
+        device.featuresNegotiated(features);
+    }
+
+    Guest(ColourRenderer& display, std::uint64_t features)
+        : renderer(display)
     {
         device.featuresNegotiated(features);
     }
@@ -82,14 +93,70 @@ struct Guest {
             "the scanout was not set");
     }
 
-    void flush(std::uint32_t resourceId = scanoutResourceId)
+    /* A blob shown on the scanout: from the memory of the blob, unless the
+     * display takes the texture the renderer made for it. */
+    void showBlob()
+    {
+        protocol::GpuContextCreate context {};
+        context.header.contextId = 1;
+        require(send(command(protocol::GpuCommand::contextCreate, context)) ==
+                GpuResponse::okNoData,
+            "the context was not created");
+        protocol::GpuResourceCreateBlob create {};
+        create.header.contextId = 1;
+        create.resourceId = scanoutResourceId;
+        create.memory = protocol::blobMemoryHost3d;
+        create.size = std::uint64_t {frameSize} * frameSize * 4U;
+        require(send(command(protocol::GpuCommand::resourceCreateBlob, create)) ==
+                GpuResponse::okNoData,
+            "the blob was not created");
+        protocol::GpuSetScanoutBlob set {};
+        set.rectangle = {0, 0, frameSize, frameSize};
+        set.scanoutId = 0;
+        set.resourceId = scanoutResourceId;
+        set.width = frameSize;
+        set.height = frameSize;
+        set.format =
+            static_cast<std::uint32_t>(protocol::GpuFormat::b8g8r8a8Unorm);
+        set.strides[0] = frameSize * 4U;
+        require(send(command(protocol::GpuCommand::setScanoutBlob, set)) ==
+                GpuResponse::okNoData,
+            "the blob was not made the scanout");
+    }
+
+    [[nodiscard]] GpuResponse flushResponse(
+        std::uint32_t resourceId = scanoutResourceId)
     {
         protocol::GpuResourceFlush flushed {};
         flushed.rectangle = {0, 0, frameSize, frameSize};
         flushed.resourceId = resourceId;
-        require(send(command(protocol::GpuCommand::resourceFlush, flushed)) ==
-                GpuResponse::okNoData,
+        return send(command(protocol::GpuCommand::resourceFlush, flushed));
+    }
+
+    void flush(std::uint32_t resourceId = scanoutResourceId)
+    {
+        require(flushResponse(resourceId) == GpuResponse::okNoData,
             "the flush was refused");
+    }
+
+    /* A Virgl resource shown on the scanout, which the renderer reads back
+     * to present unless the test lets it present directly. */
+    void showVirglResource()
+    {
+        protocol::GpuResourceCreate3d create {};
+        create.resourceId = scanoutResourceId;
+        create.target = 2;
+        create.format =
+            static_cast<std::uint32_t>(protocol::GpuFormat::b8g8r8a8Unorm);
+        create.bind = 0x2 | 0x4000;
+        create.width = frameSize;
+        create.height = frameSize;
+        create.depth = 1;
+        create.arraySize = 1;
+        require(send(command(protocol::GpuCommand::resourceCreate3d, create)) ==
+                GpuResponse::okNoData,
+            "the 3D resource was not created");
+        scanout(scanoutResourceId);
     }
 
     [[nodiscard]] const FrameDescription& lastFrame() const
@@ -118,8 +185,7 @@ void noDescriptionIsSrgbSdr()
         require(frame.held == srgb() && !frame.held.hdr(),
             "a frame with no description was not sRGB SDR");
     }
-    require(guest.renderer.told.empty() && guest.renderer.lines.empty(),
-        "a guest that never described told the display or logged");
+    require(guest.renderer.lines.empty(), "a guest that never described logged");
     /* A guest without the extension has nothing to describe with. */
     Guest plain {0};
     plain.showResource();
@@ -263,20 +329,12 @@ void aDescriptionAppliesFromTheNextFlush()
             frames[3].held.eotf == eotfPq,
         "flush 4 does not have the HDR description");
     require(frames[4].held == srgb(), "flush 5 does not have sRGB again");
-    /* Told to the display only when it changed, in order. */
-    require(guest.renderer.told.size() == 3, "the display was told wrongly");
-    require(guest.renderer.told[0].colorimetry == colorimetryDisplayP3 &&
-            guest.renderer.told[1].eotf == eotfPq &&
-            guest.renderer.told[2] == srgb(),
-        "the display was told something else");
-    /* Described again unchanged: not told again, and not logged again. */
-    const auto told = guest.renderer.told.size();
+    /* Described again unchanged: not logged again. */
     const auto logged = guest.renderer.lines.size();
     require(guest.describe(wireDescription(0)) == GpuResponse::okNoData,
         "a repeat was refused");
-    require(guest.renderer.told.size() == told &&
-            guest.renderer.lines.size() == logged,
-        "an unchanged description was told or logged again");
+    require(guest.renderer.lines.size() == logged,
+        "an unchanged description was logged again");
 }
 
 void everyChangeIsLoggedOnceWithItsFlush()
@@ -326,8 +384,8 @@ void theFirstDescriptionIsLoggedEvenWhenItIsSrgb()
             contains(lines[0], "colorimetry=0") &&
             contains(lines[0], "metadata=none"),
         "the first description was not logged with its flush");
-    require(guest.renderer.told.empty(),
-        "the display was told of a description that changes nothing");
+    require(guest.renderer.frames.size() == 1,
+        "a description presented a frame");
     require(guest.describe(wireDescription(0)) == GpuResponse::okNoData &&
             lines.size() == 1,
         "the second description was logged");
@@ -378,8 +436,8 @@ void resetAndRenegotiationReturnToSrgb()
         guest.flush();
         require(guest.lastFrame() == srgb(),
             "a frame after the return was not sRGB SDR");
-        require(guest.renderer.told.back() == srgb(),
-            "the display was not told sRGB SDR by the flush after the return");
+        require(guest.renderer.held() == srgb(),
+            "the display does not hold sRGB SDR after the flush after the return");
         /* Until the next description. */
         require(guest.describe(wireDescription(colorimetryDisplayP3)) ==
                 GpuResponse::okNoData,
@@ -393,8 +451,8 @@ void resetAndRenegotiationReturnToSrgb()
     Guest quiet;
     quiet.device.controlQueueResumed();
     quiet.device.featuresNegotiated(protocol::virtioGpuFeatureUmlColor);
-    require(quiet.renderer.told.empty() && quiet.renderer.lines.empty(),
-        "a return without a description told or logged");
+    require(quiet.renderer.lines.empty(),
+        "a return without a description logged");
 
     /* The connection's end: the description is the guest's. */
     Guest ended;
@@ -453,7 +511,8 @@ void aSuspendKeepsTheDescriptionAKeptFlushWasMadeUnder()
 /* The display holds the description of the frame it was handed. A description
  * for the next frame, which arrives before that frame's flush, does not change
  * it, and neither does one that no flush follows.
- * Mutant: the display is told at the description command. */
+ * Mutant: a description command presents the frame again under the new
+ * description. */
 void theDisplayHoldsTheDescriptionOfItsFrameUntilTheNextFlush()
 {
     Guest guest;
@@ -468,12 +527,12 @@ void theDisplayHoldsTheDescriptionOfItsFrameUntilTheNextFlush()
     require(guest.describe(wireDescription(0)) == GpuResponse::okNoData,
         "the sRGB description was refused");
     require(guest.renderer.held().colorimetry == colorimetryDisplayP3 &&
-            guest.renderer.told.size() == 1,
+            guest.renderer.frames.size() == 1,
         "the display holds the description of a frame it was not handed");
     require(guest.device.frameDescription() == srgb(),
         "the device does not keep the description for the next flush");
     guest.flush();
-    require(guest.renderer.held() == srgb() && guest.renderer.told.size() == 2,
+    require(guest.renderer.held() == srgb() && guest.renderer.frames.size() == 2,
         "the next flush did not hand the display its description");
     require(guest.renderer.frames.size() == 2 &&
             guest.renderer.frames[0].held.colorimetry == colorimetryDisplayP3 &&
@@ -483,8 +542,149 @@ void theDisplayHoldsTheDescriptionOfItsFrameUntilTheNextFlush()
     require(guest.describe(withMetadata(colorimetryBt2020Rgb, eotfPq)) ==
             GpuResponse::okNoData,
         "the HDR description was refused");
-    require(guest.renderer.held() == srgb() && guest.renderer.told.size() == 2,
+    require(guest.renderer.held() == srgb() && guest.renderer.frames.size() == 2,
         "a description with no flush reached the display");
+}
+
+/* A frame the renderer reads back reaches the display with its description,
+ * in the one call that publishes its pixels: while the readback is in flight,
+ * and when it fails, the display holds the frame before it with that frame's
+ * description, never the next frame's.
+ * Mutant: the display is handed the description before the readback. */
+void aReadbackKeepsTheDisplaysFrameAndItsDescriptionTogether()
+{
+    Guest guest;
+    guest.showVirglResource();
+    guest.renderer.readbackResult = 0;
+    require(guest.describe(wireDescription(colorimetryDisplayP3)) ==
+            GpuResponse::okNoData,
+        "the P3 description was refused");
+    guest.flush();
+    require(guest.renderer.frames.size() == 1 &&
+            guest.renderer.held().colorimetry == colorimetryDisplayP3,
+        "the readback frame was not shown with its description");
+
+    /* The next frame is described sRGB, and its readback is in flight. */
+    require(guest.describe(wireDescription(0)) == GpuResponse::okNoData,
+        "the sRGB description was refused");
+    bool inFlight = false;
+    std::size_t framesInFlight = 0;
+    FrameDescription heldInFlight;
+    guest.renderer.duringReadback = [&] {
+        inFlight = true;
+        framesInFlight = guest.renderer.frames.size();
+        heldInFlight = guest.renderer.held();
+    };
+    guest.flush();
+    require(inFlight, "the flush did not read the resource back");
+    require(framesInFlight == 1 &&
+            heldInFlight.colorimetry == colorimetryDisplayP3,
+        "the display held a frame under the next frame's description while "
+        "its readback was in flight");
+    require(guest.renderer.frames.size() == 2 && guest.renderer.held() == srgb(),
+        "the second frame did not arrive with its description");
+
+    /* An HDR frame whose readback fails is not shown, and the display keeps
+     * the frame before it with its description. */
+    guest.renderer.duringReadback = nullptr;
+    require(guest.describe(withMetadata(colorimetryBt2020Rgb, eotfPq)) ==
+            GpuResponse::okNoData,
+        "the HDR description was refused");
+    guest.renderer.readbackResult = -1;
+    require(guest.flushResponse() == GpuResponse::errorUnspecified,
+        "a failed readback was answered as a success");
+    require(guest.renderer.frames.size() == 2 && guest.renderer.held() == srgb(),
+        "a failed readback changed what the display holds");
+    require(guest.device.frameDescription().hdr(),
+        "the device lost the description of the frame that failed");
+    /* The next readback that succeeds shows that frame's description. */
+    guest.renderer.readbackResult = 0;
+    guest.flush();
+    require(guest.renderer.frames.size() == 3 && guest.renderer.held().hdr(),
+        "the frame after the failure did not arrive with its description");
+}
+
+/* A blob scanout is published under its frame's description by whichever of
+ * its two ways shows it: as the texture the display takes, and, when the
+ * display refuses the texture, from the blob's memory.
+ * Mutant: the frame shown from the blob's memory carries no description. */
+void aBlobFrameIsPublishedUnderItsDescription()
+{
+    Guest guest;
+    guest.renderer.blobScanoutTexture = true;
+    guest.renderer.blobMemory.assign(
+        std::size_t {frameSize} * frameSize * 4U, 0);
+    guest.showBlob();
+    require(guest.describe(withMetadata(colorimetryBt2020Rgb, eotfPq)) ==
+            GpuResponse::okNoData,
+        "the HDR description was refused");
+    guest.flush();
+    require(guest.renderer.frames.size() == 1 &&
+            guest.renderer.frames[0].direct &&
+            guest.renderer.frames[0].carried.hdr(),
+        "a blob texture was not presented under its description");
+
+    /* The display refuses the texture: the frame is the blob's memory. */
+    guest.renderer.presentOutcome = PresentOutcome::unsupported;
+    require(guest.describe(wireDescription(colorimetryDisplayP3)) ==
+            GpuResponse::okNoData,
+        "the P3 description was refused");
+    guest.flush();
+    require(guest.renderer.frames.size() == 2 &&
+            !guest.renderer.frames[1].direct &&
+            guest.renderer.held().colorimetry == colorimetryDisplayP3 &&
+            !guest.renderer.held().hdr(),
+        "a frame shown from a blob's memory did not carry its description");
+}
+
+/* The display outlives the device: the device that borrows it from a guest
+ * that left it in an HDR description presents its own frames with their own
+ * description from its first, whether its driver described, negotiated the
+ * extension or has not got it at all.
+ * Mutant: a device does not hand the display a description it believes the
+ * display already holds. */
+void aDeviceOnTheDisplayOfAnEarlierGuestStartsFromItsOwnDescription()
+{
+    for (const bool virgl : {false, true}) {
+        for (const auto features :
+            {protocol::virtioGpuFeatureUmlColor, std::uint64_t {0}}) {
+            Guest first;
+            if (virgl) {
+                first.showVirglResource();
+                first.renderer.readbackResult = 0;
+            } else {
+                first.showResource();
+            }
+            require(first.describe(withMetadata(colorimetryBt2020Rgb, eotfPq)) ==
+                    GpuResponse::okNoData,
+                "the HDR description was refused");
+            first.flush();
+            require(first.renderer.held().hdr(),
+                "the first guest's HDR frame was not shown");
+
+            /* That guest is gone, and the next one describes nothing. */
+            Guest second {first.renderer, features};
+            if (virgl)
+                second.showVirglResource();
+            else
+                second.showResource();
+            second.flush();
+            require(first.renderer.frames.size() == 2,
+                "the second guest's frame was not presented");
+            require(first.renderer.held() == srgb(),
+                "the display kept the earlier guest's description for a frame "
+                "of a guest that described nothing");
+            /* And what it then describes is its own. */
+            if (features != 0) {
+                require(second.describe(wireDescription(colorimetryDisplayP3)) ==
+                        GpuResponse::okNoData,
+                    "the second guest's description was refused");
+                second.flush();
+                require(first.renderer.held().colorimetry == colorimetryDisplayP3,
+                    "the second guest's description did not reach the display");
+            }
+        }
+    }
 }
 
 /* A guest that alternates two descriptions without flushing between them does
@@ -689,9 +889,9 @@ void aDirectFrameCarriesItsDescription()
         "a direct frame does not carry the description");
     require(guest.renderer.frames[0].carried == srgb(),
         "the earlier frame's description changed");
-    /* The display is told too, for a frame it makes of the CPU copy. */
-    require(guest.renderer.told.size() == 1 && guest.renderer.told[0].hdr(),
-        "the display was not told");
+    /* A display that keeps what it was handed holds it with the texture. */
+    require(guest.renderer.held().hdr(),
+        "the display does not hold the direct frame's description");
 }
 
 void aBodyTheDeviceDoesNotKnowIsRefused()
@@ -704,7 +904,6 @@ void aBodyTheDeviceDoesNotKnowIsRefused()
     guest.flush();
     const auto held = guest.lastFrame();
     const auto logged = guest.renderer.lines.size();
-    const auto told = guest.renderer.told.size();
 
     auto expectRefused = [&](const char* what, GpuResponse expected,
                              const std::vector<std::uint8_t>& request) {
@@ -713,7 +912,7 @@ void aBodyTheDeviceDoesNotKnowIsRefused()
         require(guest.lastFrame() == held && guest.device.frameDescription() == held,
             what);
         require(guest.renderer.lines.size() == logged &&
-                guest.renderer.told.size() == told,
+                guest.renderer.held() == held,
             what);
     };
 
@@ -930,6 +1129,9 @@ int main()
         uml::gpu::testing::resetAndRenegotiationReturnToSrgb();
         uml::gpu::testing::aSuspendKeepsTheDescriptionAKeptFlushWasMadeUnder();
         uml::gpu::testing::theDisplayHoldsTheDescriptionOfItsFrameUntilTheNextFlush();
+        uml::gpu::testing::aReadbackKeepsTheDisplaysFrameAndItsDescriptionTogether();
+        uml::gpu::testing::aBlobFrameIsPublishedUnderItsDescription();
+        uml::gpu::testing::aDeviceOnTheDisplayOfAnEarlierGuestStartsFromItsOwnDescription();
         uml::gpu::testing::alternatingDescriptionsAreLoggedBounded();
         uml::gpu::testing::aFlushOfNoScanoutIsNotCounted();
         uml::gpu::testing::aSecondNegotiationStartsTheExtensionOver();

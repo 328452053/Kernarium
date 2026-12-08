@@ -55,12 +55,16 @@ struct OffscreenDisplayOptions {
 /* What a guest's scanout says its frames hold, from the colour extension's
  * SET_SCANOUT_DESCRIPTION (kernel/common/gpu/virtio_gpu_uml.h): the DRM
  * colorimetry its connector committed and the HDR_OUTPUT_METADATA it
- * committed with it, if any. A guest without the extension, or one that has
- * not described a frame since it started, resumed or was reset, has the
- * default value, which is sRGB SDR. The device keeps one per scanout and
- * hands the one in force to the display with each frame it presents (the
- * description in force at its flush, not at the next description command);
- * the display tags, converts or shows nothing differently for it yet. */
+ * committed with it, if any. A guest without the extension, and one that has
+ * not described a frame since its device was reset or its features were
+ * negotiated again, has the default value, which is sRGB SDR; one that
+ * resumed from a suspend keeps the description it had. The device keeps one
+ * per scanout and hands the one in force at a frame's flush, not at the next
+ * description command, to the display with that frame, in the call that
+ * publishes its pixels (update, or MetalScanout::description). The display
+ * keeps no description of its own between frames: whatever a guest before
+ * this one left, this one's first frame carries its own. A display tags,
+ * converts or shows nothing differently for it yet. */
 struct FrameDescription {
     /* A DRM_MODE_COLORIMETRY_* value; 0 is Default, which is sRGB. */
     std::uint32_t colorimetry {};
@@ -185,24 +189,6 @@ public:
     {
         return unpackColour(colourOptions_.load(std::memory_order_acquire));
     }
-    /* The device tells the display the description of a frame just before it
-     * hands it the pixels of the flush (update), when it differs from the one
-     * it told last, so this is the description of the frame the display holds
-     * and not of one the guest has described since. A frame presented
-     * directly carries its description in MetalScanout::description. A display
-     * that shows frames differently for it keeps the description of the
-     * pixels it publishes, read inside update, so that a redraw of them has
-     * theirs. Read from any thread. */
-    void noteFrameDescription(const FrameDescription& description)
-    {
-        std::lock_guard lock(descriptionMutex_);
-        frameDescription_ = description;
-    }
-    [[nodiscard]] FrameDescription frameDescription() const
-    {
-        std::lock_guard lock(descriptionMutex_);
-        return frameDescription_;
-    }
     /* Native AppKit/UIKit surfaces publish resize readiness from the UI
      * thread. The transport drains and applies it on its GPU owner thread. */
     [[nodiscard]] virtual int resizeEventDescriptor() const noexcept
@@ -289,6 +275,11 @@ public:
         std::lock_guard lock(observerMutex_);
         clientObserver_ = std::move(observer);
     }
+    /* Publishes the pixels of one flush. The description is the one of the
+     * frame they belong to; a display that shows frames differently for it
+     * keeps it with the pixels it holds, so that it never holds the pixels of
+     * one frame with the description of another. A call that does not publish
+     * (a readback that failed never reaches it) changes neither. */
     virtual void update(
         std::span<const std::uint8_t> source,
         std::uint32_t sourceWidth,
@@ -300,7 +291,8 @@ public:
         std::uint32_t destinationX,
         std::uint32_t destinationY,
         std::uint32_t width,
-        std::uint32_t height) = 0;
+        std::uint32_t height,
+        const FrameDescription& description) = 0;
     virtual void fillSelfTestPattern() = 0;
     /* Apple renderer backends expose a scanout as the native MTLTexture they
      * already render into. The opaque pointer keeps AppKit, UIKit, and
@@ -444,8 +436,6 @@ private:
 
     std::atomic<std::uint32_t> colourOptions_ {
         packColour(DisplayColourOptions {})};
-    mutable std::mutex descriptionMutex_;
-    FrameDescription frameDescription_;
     std::atomic_bool guestScanoutActive_ {};
     /* Width in the high word and height in the low one; zero when none. */
     std::atomic<std::uint64_t> guestScanoutMode_ {};

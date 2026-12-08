@@ -4,7 +4,8 @@
 /* A renderer and display for the tests of the colour extension: nothing in the
  * renderer, a display whose size, rate and colour options a test sets, and
  * what the device handed it recorded: the frames with the description each
- * carried, the descriptions it was told of, and the lines it logged. */
+ * carried, the description the display holds with its pixels, and the lines
+ * the device logged. */
 
 #include "colour_capability.hpp"
 #include "display.hpp"
@@ -19,6 +20,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <optional>
 #include <span>
 #include <string>
@@ -38,17 +40,28 @@ public:
     DisplayColourOptions options;
     /* The renderer hands a Metal texture to a Virgl resource's flush. */
     bool directPresentation {};
+    /* What a readback of a Virgl resource answers (0 is success; the default,
+     * failure, is what a renderer with nothing to read answers), and what
+     * runs while it is in flight: the display holds then what it held before
+     * the flush. */
+    int readbackResult {-1};
+    std::function<void()> duringReadback;
+    /* A blob scanout: the renderer gives it a texture, which the display
+     * takes or refuses (presentOutcome), and the blob's memory, from which a
+     * display that refused it is shown the frame. */
+    bool blobScanoutTexture {};
+    PresentOutcome presentOutcome {PresentOutcome::presented};
+    std::vector<std::uint8_t> blobMemory;
 
     /* What the device did. */
     struct Frame {
         bool direct {};
-        /* What the display held when the frame came, and what a direct
-         * frame carried. */
+        /* What the display held once the frame was published, and what a
+         * direct frame carried. */
         FrameDescription held;
         FrameDescription carried;
     };
     std::vector<Frame> frames;
-    std::vector<FrameDescription> told;
     std::vector<std::string> lines;
     std::uint32_t modeRate {};
 
@@ -72,11 +85,6 @@ public:
     {
         return options;
     }
-    void noteFrameDescription(const FrameDescription& description) noexcept override
-    {
-        told.push_back(description);
-        held_ = description;
-    }
     void log(std::string_view line) noexcept override
     {
         lines.emplace_back(line);
@@ -91,10 +99,13 @@ public:
     }
     void resetGuestSession() noexcept override {}
     void clear() noexcept override {}
+    /* A display that holds the description with the pixels it publishes. */
     void update(std::span<const std::uint8_t>, std::uint32_t, std::uint32_t,
         std::size_t, protocol::GpuFormat, std::uint32_t, std::uint32_t,
-        std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) override
+        std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t,
+        const FrameDescription& description) override
     {
+        held_ = description;
         frames.push_back({.direct = false, .held = held_, .carried = {}});
     }
     [[nodiscard]] VirglRenderer::Capset capset(std::uint32_t) const override
@@ -134,16 +145,23 @@ public:
         return -1;
     }
     [[nodiscard]] int mapResource(
-        std::uint32_t, void*&, std::uint64_t&) noexcept override
+        std::uint32_t, void*& mapping, std::uint64_t& size) noexcept override
     {
-        return -1;
+        if (blobMemory.empty())
+            return -1;
+        mapping = blobMemory.data();
+        size = blobMemory.size();
+        return 0;
     }
     void unmapResource(std::uint32_t) noexcept override {}
     [[nodiscard]] int createBlobScanout(std::uint32_t, std::uint32_t,
         std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t,
-        void*&) noexcept override
+        void*& texture) noexcept override
     {
-        return -1;
+        if (!blobScanoutTexture)
+            return -1;
+        texture = &textureStorage_;
+        return 0;
     }
     void releaseBlobScanout(void*) noexcept override {}
     [[nodiscard]] int transferResource(bool, std::uint32_t, std::uint32_t,
@@ -162,7 +180,9 @@ public:
         std::span<std::uint8_t>, std::uint32_t, std::uint32_t, std::uint32_t,
         std::uint32_t) override
     {
-        return -1;
+        if (duringReadback)
+            duringReadback();
+        return readbackResult;
     }
     [[nodiscard]] int resourceMetalTexture(
         std::uint32_t resourceId,
@@ -181,9 +201,12 @@ public:
     [[nodiscard]] PresentOutcome presentMetal(
         const MetalScanout& scanout) noexcept override
     {
+        if (!presentAccepted(presentOutcome))
+            return presentOutcome;
+        held_ = scanout.description;
         frames.push_back(
             {.direct = true, .held = held_, .carried = scanout.description});
-        return PresentOutcome::presented;
+        return presentOutcome;
     }
     [[nodiscard]] bool needsFullCpuFallback() const noexcept override
     {

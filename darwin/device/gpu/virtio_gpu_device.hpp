@@ -384,9 +384,6 @@ private:
     /* Whether the format of the resource the scanout shows is still one the
      * driver has. */
     [[nodiscard]] bool scanoutFormatAccepted() const noexcept;
-    /* Tells the display the description of the flush about to hand it
-     * pixels, when it is not the one it was last told. */
-    void tellDisplayDescription() noexcept;
     /* One line of the device's log. */
     void log(std::string_view line) const noexcept;
     [[nodiscard]] bool readBacking(
@@ -565,9 +562,6 @@ private:
      * reset or resumed. */
     bool descriptionReceived_ {};
     FrameDescription description_ {};
-    /* What the display was last told: the description of the flush it last
-     * took pixels from. */
-    FrameDescription presentedDescription_ {};
     /* The changes of description since the connection was made or reset. */
     std::uint32_t descriptionChangesSeen_ {};
     std::uint64_t scanoutFlushes_ {};

@@ -787,7 +787,8 @@ protocol::GpuResponse VirtioGpuDevice::presentReadback(
             fallbackDamage.x - scanoutRectangle_.x,
             fallbackDamage.y - scanoutRectangle_.y,
             fallbackDamage.width,
-            fallbackDamage.height);
+            fallbackDamage.height,
+            description_);
     } catch (const std::bad_alloc&) {
         return protocol::GpuResponse::errorOutOfMemory;
     } catch (...) {
@@ -917,14 +918,6 @@ bool VirtioGpuDevice::scanoutFormatAccepted() const noexcept
     if (blobResources_.contains(scanoutResource_))
         return acceptsFormat(static_cast<std::uint32_t>(scanoutFormat_));
     return true;
-}
-
-void VirtioGpuDevice::tellDisplayDescription() noexcept
-{
-    if (presentedDescription_ == description_)
-        return;
-    presentedDescription_ = description_;
-    UML_GPU_DISPLAY.noteFrameDescription(description_);
 }
 
 void VirtioGpuDevice::log(std::string_view line) const noexcept
@@ -3324,7 +3317,6 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
                 return response(*header, protocol::GpuResponse::okNoData);
             auto success = response(
                 *header, protocol::GpuResponse::okNoData);
-            tellDisplayDescription();
             try {
                 UML_GPU_DISPLAY.update(
                     std::span<const std::uint8_t>(resource.pixels),
@@ -3338,7 +3330,8 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
                     damage->x - scanoutRectangle_.x,
                     damage->y - scanoutRectangle_.y,
                     damage->width,
-                    damage->height);
+                    damage->height,
+                    description_);
             } catch (const std::bad_alloc&) {
                 return response(
                     *header, protocol::GpuResponse::errorOutOfMemory);
@@ -3367,7 +3360,6 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
                     *header, protocol::GpuResponse::okNoData);
             auto success = response(
                 *header, protocol::GpuResponse::okNoData);
-            tellDisplayDescription();
             /* The guest flushes a scanout only once the fence of the
              * rendering it shows has retired, and a Virgl context fence
              * retires only when the host GPU has finished that work, so the
@@ -3427,7 +3419,6 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
                     *header, protocol::GpuResponse::okNoData);
             auto success = response(
                 *header, protocol::GpuResponse::okNoData);
-            tellDisplayDescription();
             if (scanoutVirglBlob_) {
                 /* A Virgl context's blob is a GL texture. Show the Metal
                  * texture that stores it when it holds exactly this scanout,
@@ -3530,7 +3521,8 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
                     damage->x - scanoutRectangle_.x,
                     damage->y - scanoutRectangle_.y,
                     damage->width,
-                    damage->height);
+                    damage->height,
+                    description_);
             } catch (const std::bad_alloc&) {
                 return response(
                     *header, protocol::GpuResponse::errorOutOfMemory);

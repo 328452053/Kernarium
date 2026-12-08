@@ -41,9 +41,6 @@ public:
     {
         return {};
     }
-    /* The description of the frames presented from now on
-     * (Display::noteFrameDescription). */
-    virtual void noteFrameDescription(const FrameDescription&) noexcept {}
     /* One line of the device's log, which a test overrides to read it. */
     virtual void log(std::string_view line) noexcept
     {
@@ -110,7 +107,8 @@ public:
         std::uint32_t destinationX,
         std::uint32_t destinationY,
         std::uint32_t width,
-        std::uint32_t height) = 0;
+        std::uint32_t height,
+        const FrameDescription& description) = 0;
 
     [[nodiscard]] virtual VirglRenderer::Capset capset(
         std::uint32_t capsetId) const = 0;
