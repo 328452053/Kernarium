@@ -209,6 +209,7 @@ class FakeLldb:
 
     class SBCommandReturnObject:
         output = ""
+        ok = True
 
         def GetOutput(self) -> str:
             return self.output
@@ -217,10 +218,16 @@ class FakeLldb:
             return ""
 
         def Succeeded(self) -> bool:
-            return True
+            return self.ok
 
     def __init__(self, requests: list[tuple[int, int, int]], *,
-                 write_memory_short: bool = False) -> None:
+                 write_memory_short: bool = False, read_cache: str = "false",
+                 read_cache_fault: str = "") -> None:
+        # The debugger's disable-memory-cache setting, and how a command on
+        # it goes wrong: "show" or "set" fails, or "ignored" succeeds and
+        # changes nothing.
+        self.read_cache = read_cache
+        self.read_cache_fault = read_cache_fault
         self.requests = list(requests)
         self.events: list[tuple] = []
         self.results: list[int] = []
@@ -243,6 +250,16 @@ class FakeLldb:
 
     def HandleCommand(self, command: str, result) -> None:
         self.events.append(("command", command))
+        words = command.split()
+        if "target.process.disable-memory-cache" in words:
+            verb = words[1]
+            if self.read_cache_fault == verb:
+                result.ok = False
+            elif verb == "show":
+                result.output = (f"target.process.disable-memory-cache "
+                                 f"(boolean) = {self.read_cache}\n")
+            elif self.read_cache_fault != "ignored":
+                self.read_cache = words[-1]
         packet = debugger.re.search(r'packet send "([^"]*)"', command)
         if packet:
             reply = "QCp1.2" if packet[1] == "qC" else "OK"
@@ -374,11 +391,42 @@ class LldbTests(unittest.TestCase):
         commands = [event[1] for event in before if event[0] == "command"]
         self.assertEqual(
             sum('packet send "qC"' in command for command in commands), 4)
-        cache = [command for command in commands if "disable-memory-cache" in command]
-        self.assertEqual(
-            [command.rsplit(" ", 1)[1] for command in cache], ["true", "false"])
+        # The cache is off while the calls are timed and as before after them.
+        off = commands.index(
+            "settings set target.process.disable-memory-cache true")
+        back = commands.index(
+            "settings set target.process.disable-memory-cache false")
+        self.assertTrue(all(
+            off < n < back for n, command in enumerate(commands)
+            if "qC" in command))
+        self.assertEqual(fake.read_cache, "false")
         self.assertEqual(
             sum(message.startswith("round trip probe: 4 ") for message in messages), 2)
+
+    def test_the_probe_leaves_a_cache_that_was_off_as_it_was(self) -> None:
+        fake = FakeLldb(self.requests(1), read_cache="true")
+        fake.serve(probes=2)
+        self.assertEqual(fake.read_cache, "true")
+
+    def test_the_probe_times_nothing_unless_the_cache_is_off(self) -> None:
+        for fault, said in (("show", "could not be read"),
+                            ("set", "could not be turned off"),
+                            ("ignored", "could not be turned off")):
+            with self.subTest(fault=fault):
+                fake = FakeLldb(self.requests(1), read_cache_fault=fault)
+                messages = fake.serve(probes=4)
+                self.assertFalse(
+                    [event for event in fake.events if event[0] == "read"])
+                self.assertFalse(any(
+                    "qC" in event[1] for event in fake.events
+                    if event[0] == "command"))
+                self.assertEqual(fake.read_cache, "false")
+                (line,) = [m for m in messages
+                           if m.startswith("round trip probe:")
+                           and "put back" not in m]
+                self.assertIn(said, line)
+                # The region is served all the same.
+                self.assertEqual(fake.results, [REGION])
 
     def test_no_probe_is_made_unless_asked_for(self) -> None:
         fake = FakeLldb(self.requests(1))

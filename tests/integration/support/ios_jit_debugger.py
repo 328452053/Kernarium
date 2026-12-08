@@ -88,6 +88,8 @@ MAXIMUM_CHUNK_PAGES = 1024
 MAXIMUM_PROBES = 10000
 # How long to wait for the launched process to be listed.
 PID_TIMEOUT = 90
+# The debugger's own setting that the round-trip probe turns on for its reads.
+READ_CACHE_SETTING = "target.process.disable-memory-cache"
 
 
 @dataclass(frozen=True)
@@ -308,18 +310,31 @@ def _writer(process, interpreter: object,  # noqa: ANN001
     return write
 
 
+def _command(interpreter: object, text: str) -> tuple[str, bool]:
+    import lldb
+
+    result = lldb.SBCommandReturnObject()
+    interpreter.HandleCommand(text, result)  # type: ignore[attr-defined]
+    return result.GetOutput() or "", result.Succeeded()
+
+
+def _read_cache_disabled(interpreter: object) -> str | None:
+    """The debugger's setting, ``true`` or ``false``; None when it does not
+    say."""
+    shown, ok = _command(interpreter, f"settings show {READ_CACHE_SETTING}")
+    found = re.search(r"= (true|false)\s*$", shown)
+    return found[1] if ok and found else None
+
+
 def _probe(process, interpreter: object, count: int,  # noqa: ANN001
            log: Callable[[str], None]) -> None:
     """The round-trip probe over the stopped process: reads of the byte at its
-    program counter, uncached, and ``qC`` packets, which change nothing."""
+    program counter, uncached, and ``qC`` packets, which change nothing. It
+    times nothing unless the debugger's read cache is off, since a cached read
+    is no round trip, and leaves the setting as it found it."""
     import lldb
 
     pc = process.GetSelectedThread().GetFrameAtIndex(0).GetPC()
-
-    def cache(disabled: bool) -> None:
-        interpreter.HandleCommand(  # type: ignore[attr-defined]
-            "settings set target.process.disable-memory-cache "
-            f"{'true' if disabled else 'false'}", lldb.SBCommandReturnObject())
 
     def read() -> bool:
         failure = lldb.SBError()
@@ -330,11 +345,24 @@ def _probe(process, interpreter: object, count: int,  # noqa: ANN001
         reply, ok = _packet(interpreter, "qC")
         return ok and reply.startswith("QC")
 
-    cache(True)
+    saved = _read_cache_disabled(interpreter)
+    if saved is None:
+        log("round trip probe: the read cache setting could not be read; "
+            "nothing was timed")
+        return
     try:
+        _, ok = _command(interpreter, f"settings set {READ_CACHE_SETTING} true")
+        if not ok or _read_cache_disabled(interpreter) != "true":
+            log("round trip probe: the read cache could not be turned off; "
+                "nothing was timed")
+            return
         rtt_probe(count, [("one-byte read", read), ("no-op packet", no_op)], log)
     finally:
-        cache(False)
+        _, ok = _command(
+            interpreter, f"settings set {READ_CACHE_SETTING} {saved}")
+        if not ok:
+            log("round trip probe: the read cache setting was not put back "
+                f"to {saved}")
 
 
 def _serve(debugger, timeout: float, log: Callable[[str], None], *,  # noqa: ANN001
