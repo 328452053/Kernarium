@@ -844,6 +844,12 @@ CIL_DONTAUDIT_RULE = re.compile(rb"^\(dontaudit (\S+) (\S+) \((\w+) \(([^)]*)\)\
 CIL_ALLOW_RULE = re.compile(rb"^\(allow (\S+) (\S+) \((\w+) \(([^)]*)\)\)\)$", re.MULTILINE)
 CIL_NEVERALLOW_RULE = re.compile(rb"^\(neverallow (\S+) (\S+) \((\w+) \(([^)]*)\)\)\)$", re.MULTILINE)
 CIL_PERMISSIVE_TYPE = re.compile(rb"^\(typepermissive (\S+)\)$", re.MULTILINE)
+# A CIL token: a comment, a string, a parenthesis or a name.
+CIL_TOKEN = re.compile(r';[^\n]*|"[^"\n]*"|[()]|[^\s();"]+')
+# The statements cil_statements returns.
+CIL_ACCESS_RULES = frozenset({"allow", "auditallow", "dontaudit", "allowx", "auditallowx", "dontauditx"})
+CIL_LABEL_RULES = frozenset({"typetransition", "typechange", "typemember", "rangetransition"})
+CIL_STATEMENTS = CIL_ACCESS_RULES | CIL_LABEL_RULES | {"typeattributeset", "typealiasactual", "typepermissive"}
 # The only domain that may be permissive, and only in the diagnostics build: the userdebug
 # root shell. A user build has none.
 PERMISSIVE_DOMAINS = {"user": frozenset(), "userdebug": frozenset({"su"})}
@@ -6221,6 +6227,45 @@ def cil_type_name(raw: bytes) -> str:
     return CIL_PLATFORM_VERSION_SUFFIX.sub("", raw.decode())
 
 
+@functools.lru_cache(maxsize=16)
+def cil_statements(policy: bytes) -> tuple[tuple[tuple[str, ...], list[object]], ...]:
+    """The statements of a policy that CIL_STATEMENTS names, in order, each with the keywords of the
+    forms that enclose it. The forms themselves are read, so neither the column a statement starts
+    in nor its spacing or lines matter."""
+    stack: list[list[object]] = [[]]
+    for token in CIL_TOKEN.findall(policy.decode(errors="replace")):
+        if token == "(":
+            stack.append([])
+        elif token == ")":
+            if len(stack) == 1:
+                fail("a policy has an unbalanced CIL form")
+            form = stack.pop()
+            stack[-1].append(form)
+        elif token[0] != ";":
+            stack[-1].append(token)
+    if len(stack) != 1:
+        fail("a policy has an unbalanced CIL form")
+    found: list[tuple[tuple[str, ...], list[object]]] = []
+
+    def walk(forms: list[object], enclosing: tuple[str, ...]) -> None:
+        for form in forms:
+            if not isinstance(form, list):
+                continue
+            head = form[0] if form and isinstance(form[0], str) else ""
+            if head in CIL_STATEMENTS:
+                found.append((enclosing, form))
+            else:
+                walk(form, (*enclosing, head) if head else enclosing)
+
+    walk(stack[0], ())
+    return tuple(found)
+
+
+def cil_text(form: object) -> str:
+    """A CIL form on one line with single spaces."""
+    return form if isinstance(form, str) else f"({' '.join(cil_text(item) for item in form)})"
+
+
 def cil_set_contains(members: object, names: set[str]) -> bool:
     """Whether a CIL set includes a type whose own name and attributes are |names|."""
     if isinstance(members, str):
@@ -6832,15 +6877,28 @@ def speech_seapp_rank(entry: dict[str, str], platform: bool, target_sdk: int) ->
             minimum, platform)
 
 
-# The service lookups the speech domain is granted and the ones it is refused quietly.
+# The service lookups the speech domain is granted and the ones it is refused quietly. The PROFILE
+# sets belong to the speech profile (ro.kernarium.speech=1), whose engine has the host voices and the
+# settings page: a build with the profile has them, and a build without it must not.
 SPEECH_ALLOWED_SERVICES = frozenset({
     "activity_service", "package_service", "texttospeech_service", "audio_service",
-    "audioserver_service", "activity_task_service", "uimode_service"})
-SPEECH_PROFILE_SERVICES = frozenset({"accessibility_service"})
+    "audioserver_service"})
+SPEECH_PROFILE_SERVICES = frozenset({
+    "accessibility_service", "activity_task_service", "uimode_service"})
 SPEECH_SILENCED_SERVICES = frozenset({
     "gpu_service", "netstats_service", "content_capture_service", "mediametrics_service",
-    "app_function_service", "autofill_service", "protolog_configuration_service",
-    "sensitive_content_protection_service", "voiceinteraction_service"})
+    "app_function_service"})
+SPEECH_PROFILE_SILENCED_SERVICES = frozenset({
+    "autofill_service", "protolog_configuration_service", "sensitive_content_protection_service",
+    "voiceinteraction_service"})
+# The labels the domain's own new objects get, as the builder emits them for an application domain:
+# (target, class, object name, new type).
+SPEECH_TYPE_TRANSITIONS = frozenset({
+    ("tmpfs", "file", None, "appdomain_tmpfs"),
+    ("kernarium_speech", "anon_inode", '"[wrapfd]"', "kernarium_speech_wrapfd"),
+    ("kernarium_speech", "anon_inode", '"[io_uring]"', "kernarium_speech_block_io_uring"),
+    ("kernarium_speech", "anon_inode", '"[userfaultfd]"', "kernarium_speech_userfaultfd"),
+})
 
 
 def check_speech_policy(policies: tuple[bytes, ...], seapp_files: list[tuple[str, str]], target_sdk: int,
@@ -6873,7 +6931,11 @@ def check_speech_policy(policies: tuple[bytes, ...], seapp_files: list[tuple[str
         if any(entry.get(field) != expected.get(field)
                for rank, entry in matches if rank == highest for field in fields):
             fail(f"seapp_contexts precedence changes the speech app's {fields[0]} mapping")
-    sets = CilSets(policies)
+    statements = [cil_statements(policy) for policy in policies]
+    attribute_sets = tuple(
+        "".join(f"{cil_text(form)}\n" for _, form in found if form[0] == "typeattributeset").encode()
+        for found in statements)
+    sets = CilSets(attribute_sets)
     for attribute in ("appdomain", "coredomain"):
         if domain not in sets.members(attribute):
             fail(f"{domain} is not in {attribute}")
@@ -6881,43 +6943,8 @@ def check_speech_policy(policies: tuple[bytes, ...], seapp_files: list[tuple[str
         fail(f"{domain} is in mlstrustedsubject")
     if domain in sets.members("unconstrained_vsock_violators"):
         fail(f"{domain} is in unconstrained_vsock_violators")
-
-    exact = CilSets(policies, exact=True)
-    required_services = set(SPEECH_ALLOWED_SERVICES)
-    if speech_profile:
-        required_services |= SPEECH_PROFILE_SERVICES
-    optional_services = set(SPEECH_SILENCED_SERVICES)
-    found_services = set()
-    silenced_services = set()
-    for index, policy in enumerate(policies):
-        for source, target, rule_class, permissions in cil_rules(policy, CIL_ALLOW_RULE):
-            if (rule_class == b"service_manager" and b"find" in permissions
-                    and domain in exact.members(source.decode())
-                    and exact.members(target.decode()) & optional_services):
-                fail(f"policy grants {domain} an optional service_manager find")
-            if rule_class == b"service_manager" and b"find" in permissions and source == domain.encode():
-                label = cil_type_name(target)
-                if label not in required_services or exact.members(target.decode()) != {label}:
-                    fail(f"policy grants {domain} an unreviewed service_manager find on {label}")
-                found_services.add(label)
-            if rule_class != b"vsock_socket" or domain not in sets.members(cil_type_name(source)):
-                continue
-            if index == 0 and exact.members(source.decode()) >= SMS_ORDINARY_APP_DOMAINS | {domain}:
-                continue  # A platform grant inherited by the ordinary app domains.
-            fail(f"{domain} has a dedicated vsock_socket allow rule")
-        for source, target, rule_class, permissions in cil_rules(policy, CIL_DONTAUDIT_RULE):
-            if index == 0 or rule_class != b"service_manager" or domain not in exact.members(source.decode()):
-                continue
-            label = cil_type_name(target)
-            if (source != domain.encode() or exact.members(target.decode()) != {label}
-                    or label not in optional_services or permissions != (b"find",)):
-                fail(f"policy has an unreviewed service_manager dontaudit for {domain} on {label}")
-            silenced_services.add(label)
-    for label in sorted(required_services - found_services):
-        fail(f"policy does not allow {domain} {label} service_manager find by named type")
-    for label in sorted(optional_services - silenced_services):
-        fail(f"policy does not silence {domain} {label} service_manager find by named type")
-    check_speech_named_rules(policies, exact, domain, speech_profile)
+    check_speech_rules(statements, sets, CilSets(attribute_sets, exact=True), CilSets(attribute_sets[:1]),
+                       speech_profile)
 
 
 class SpeechNamedRule(NamedTuple):
@@ -6925,58 +6952,119 @@ class SpeechNamedRule(NamedTuple):
     target: str
     object_class: str
     permissions: frozenset[str]
-    # "required"; "inherited" (what every application domain holds, by app_domain or by an
-    # attribute rule that a compiler spells out per domain); "relay" (the speech profile only)
+    # "profile" (a build with the speech profile has it and no other may); "relay" (accepted with
+    # the speech profile only); "inherited" (what app_domain, or a compiler spelling an attribute
+    # rule out per domain, gives every application domain; accepted where it stands)
     presence: str
-    attribute: bool = False
 
 
-# Every rule that names the speech domain as its source, other than a service_manager find that
-# check_speech_policy reviews by service. The set is pinned: a rule of another kind, class, target
-# or permission set fails the build.
+# The speech domain's own rules other than service_manager lookups, each on the literal target here.
 SPEECH_NAMED_RULES = (
     SpeechNamedRule("allow", "kernarium_speech_userfaultfd", "anon_inode",
                     frozenset({"ioctl", "read", "create"}), "inherited"),
     SpeechNamedRule("allow", "appdomain_tmpfs", "file",
                     frozenset({"read", "write", "getattr", "map", "execute"}), "inherited"),
     SpeechNamedRule("allow", "appdomain", "memfd_file",
-                    frozenset({"read", "write", "getattr", "map", "execute"}), "inherited", True),
+                    frozenset({"read", "write", "getattr", "map", "execute"}), "inherited"),
     SpeechNamedRule("allow", "kernarium_oldapp_prop", "file",
                     frozenset({"read", "getattr", "map", "open"}), "inherited"),
     SpeechNamedRule("allow", SPEECH_SOCKET_TYPE, "sock_file", frozenset({"write"}), "relay"),
     SpeechNamedRule("allow", SPEECH_RELAY, "unix_stream_socket", frozenset({"connectto"}), "relay"),
-    SpeechNamedRule("dontaudit", "graphics_device", "chr_file", frozenset({"getattr"}), "required"),
+    SpeechNamedRule("dontaudit", "graphics_device", "chr_file", frozenset({"getattr"}), "profile"),
 )
 
 
-def check_speech_named_rules(policies: tuple[bytes, ...], exact: CilSets, domain: str,
-                             speech_profile: bool) -> None:
-    """The rules that name the speech domain as their source are exactly the reviewed ones."""
+def check_speech_rules(statements: list[tuple[tuple[tuple[str, ...], list[object]], ...]], sets: CilSets,
+                       exact: CilSets, platform: CilSets, speech_profile: bool) -> None:
+    """The speech domain's own rules are the reviewed ones. |statements| are those of the policies,
+    the platform's first, and |platform| holds the sets of the platform policy alone.
+
+    A rule is the domain's own when its source reaches the domain, whether it names the domain, an
+    attribute that holds it or a set a compiler generates for several sources or a negation, unless
+    the domain inherits it with other domains: a platform rule on a set to which the platform policy
+    gives other members, or a rule of another partition on domain, appdomain or coredomain. Pinned:
+    the kind, literal target, class and permissions of each of the domain's own rules, its type
+    transitions, that no such rule is conditional, and that the rules a build requires name the
+    domain itself. Not pinned: what an inherited rule grants, and which shared attributes the domain
+    joins. Two grants are refused through any source, inherited ones too: a vsock_socket allow other
+    than the platform's to every ordinary application, and a find of a silenced service."""
+    domain = "kernarium_speech"
+    services, silenced = SPEECH_ALLOWED_SERVICES, SPEECH_SILENCED_SERVICES
+    if speech_profile:
+        services |= SPEECH_PROFILE_SERVICES
+        silenced |= SPEECH_PROFILE_SILENCED_SERVICES
+    refused = SPEECH_SILENCED_SERVICES | SPEECH_PROFILE_SILENCED_SERVICES
     reviewed = {(rule.kind, rule.target, rule.object_class): rule for rule in SPEECH_NAMED_RULES
-                if speech_profile or rule.presence != "relay"}
-    rule_line = re.compile(rb"^\((allow|auditallow|dontaudit|allowx|auditallowx|dontauditx) "
-                           + re.escape(domain.encode()) + rb" .*$", re.MULTILINE)
-    class_rule = re.compile(rb"^\((\w+) \S+ (\S+) \((\w+) \(([^()]*)\)\)\)$")
-    found = set()
-    for policy in policies:
-        for match in rule_line.finditer(policy):
-            line = match.group(0)
-            parsed = class_rule.match(line)
-            if parsed is None or match.group(1) not in (b"allow", b"dontaudit"):
-                fail(f"policy has an unreviewed {match.group(1).decode()} rule for {domain}: "
-                     f"{line.decode(errors='replace')[:120]}")
-            kind, target, rule_class, permissions = parsed.groups()
-            label, rule_class = cil_type_name(target), rule_class.decode()
-            if rule_class == "service_manager" and permissions.split() == [b"find"]:
-                continue  # Reviewed by service in check_speech_policy.
-            rule = reviewed.get((kind.decode(), label, rule_class))
-            if (rule is None or frozenset(permissions.decode().split()) != rule.permissions
-                    or not rule.attribute and exact.members(target.decode()) != {label}):
-                fail(f"policy has an unreviewed {kind.decode()} {rule_class} rule for {domain} on "
-                     f"{label} with permissions {sorted(permissions.decode().split())}")
-            found.add((rule.kind, rule.target, rule.object_class))
+                if speech_profile or rule.presence == "inherited"}
+    named = set()  # (kind, target, class) of the unconditional rules that name the domain
+    for index, policy in enumerate(statements):
+        for enclosing, form in policy:
+            kind = form[0]
+            if kind == "typeattributeset":
+                continue
+            if kind in ("typealiasactual", "typepermissive"):
+                if domain in form[1:]:
+                    fail(f"policy has a {kind} statement for {domain}")
+                continue
+            if len(form) < 4 or not isinstance(form[1], str):
+                fail(f"policy has a {kind} rule whose source is not a name: {cil_text(form)[:120]}")
+            source, target = form[1], form[2]
+            name = CIL_PLATFORM_VERSION_SUFFIX.sub("", source)
+            if name != domain and domain not in sets.members(name):
+                continue
+            # The class and permissions of an access rule written as one: (class (permission ...)).
+            object_class, permissions = None, frozenset()
+            listed = form[3] if len(form) == 4 and kind in ("allow", "dontaudit", "auditallow") else None
+            if (isinstance(target, str) and isinstance(listed, list) and len(listed) == 2
+                    and isinstance(listed[0], str) and isinstance(listed[1], list)
+                    and all(isinstance(item, str) for item in listed[1])):
+                object_class, permissions = listed[0], frozenset(listed[1])
+            if kind == "allow" and object_class == "vsock_socket":
+                if index == 0 and exact.members(source) >= SMS_ORDINARY_APP_DOMAINS | {domain}:
+                    continue  # A platform grant inherited by the ordinary app domains.
+                fail(f"{domain} has a dedicated vsock_socket allow rule")
+            if (kind == "allow" and object_class == "service_manager" and "find" in permissions
+                    and (sets.members(CIL_PLATFORM_VERSION_SUFFIX.sub("", target))
+                         | exact.members(target)) & refused):
+                fail(f"policy grants {domain} an optional service_manager find")
+            if name != domain and (name in platform.definitions and platform.members(name) - {domain}
+                                   if index == 0 else name in ("domain", "appdomain", "coredomain")):
+                continue  # Inherited with other domains.
+            if enclosing:
+                fail(f"policy has a conditional {kind} rule for {domain} inside {' '.join(enclosing)}: "
+                     f"{cil_text(form)[:120]}")
+            if kind == "typetransition":
+                transition = (target, form[3], form[4] if len(form) == 6 else None, form[-1])
+                if len(form) not in (5, 6) or transition not in SPEECH_TYPE_TRANSITIONS:
+                    fail(f"policy has an unreviewed typetransition rule for {domain}: {cil_text(form)[:120]}")
+                continue
+            if object_class is None or kind == "auditallow":
+                fail(f"policy has an unreviewed {kind} rule for {domain}: {cil_text(form)[:120]}")
+            label = CIL_PLATFORM_VERSION_SUFFIX.sub("", target)
+            if object_class == "service_manager":
+                wanted = services if kind == "allow" else silenced
+                single = target in wanted and exact.members(target) == {target}
+                if kind == "dontaudit" and not (single and permissions == {"find"}):
+                    fail(f"policy has an unreviewed service_manager dontaudit for {domain} on {label}")
+                if kind == "allow" and "find" in permissions and not single:
+                    fail(f"policy grants {domain} an unreviewed service_manager find on {label}")
+                accepted = permissions == {"find"}
+            else:
+                rule = reviewed.get((kind, target, object_class))
+                accepted = rule is not None and permissions == rule.permissions
+            if not accepted:
+                fail(f"policy has an unreviewed {kind} {object_class} rule for {domain} on {label} "
+                     f"with permissions {sorted(permissions)}")
+            if source == domain:
+                named.add((kind, target, object_class))
+    for label in sorted(services):
+        if ("allow", label, "service_manager") not in named:
+            fail(f"policy does not allow {domain} {label} service_manager find by named type")
+    for label in sorted(silenced):
+        if ("dontaudit", label, "service_manager") not in named:
+            fail(f"policy does not silence {domain} {label} service_manager find by named type")
     for key, rule in reviewed.items():
-        if rule.presence == "required" and key not in found:
+        if rule.presence == "profile" and key not in named:
             fail(f"policy does not {'silence' if rule.kind == 'dontaudit' else 'allow'} {domain} "
                  f"{rule.target} {rule.object_class} {' '.join(sorted(rule.permissions))} by named type")
 

@@ -19,7 +19,7 @@ allow kernarium_speech activity_task_service:service_manager find;
 # ViewRootImpl reads UiModeManager's force-invert state for each window.
 allow kernarium_speech uimode_service:service_manager find;
 
-# GraphicsEnvironment probes for GPU reporting during process bind. Speech has no graphics.
+# GraphicsEnvironment probes for GPU reporting during process bind. Speech reports none.
 dontaudit kernarium_speech gpu_service:service_manager find;
 # ActivityThread initializes TrafficStats even for this network-free process.
 dontaudit kernarium_speech netstats_service:service_manager find;
