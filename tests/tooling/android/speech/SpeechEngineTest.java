@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 package android.kernarium.speech;
 
+import android.os.PersistableBundle;
+import android.text.style.TtsSpan;
+
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
@@ -39,6 +44,7 @@ public final class SpeechEngineTest {
         int terminal;
         boolean success;
         Runnable onAudio;
+        final List<String> ranges = new ArrayList<>();
 
         @Override public boolean start(SpeechEngine.Format format) {
             check(PCM.equals(format), "format");
@@ -55,10 +61,235 @@ public final class SpeechEngineTest {
             return true;
         }
         @Override public boolean stopped() { return false; }
+        @Override public void range(int frames, int start, int end) {
+            ranges.add(frames + ":" + start + ":" + end);
+        }
         @Override public SpeechEngine.Outcome finished(boolean succeeded) {
             check(++terminal == 1, "second terminal call");
             success = succeeded;
             return succeeded ? SpeechEngine.Outcome.COMPLETED : SpeechEngine.Outcome.FAILED;
+        }
+    }
+
+    private static final class DirectHost implements SpeechEngine.Host {
+        private final SpeechSession session;
+        private final SpeechWire.FrameInput codec = new SpeechWire.FrameInput();
+        private final int outcome;
+        private final int pcmBytes;
+        private final List<String> texts = new ArrayList<>();
+        boolean lateRange;
+        boolean truncateAtStart;
+        boolean refuseSuffix;
+        SpeechWire.Range firstRange = new SpeechWire.Range(4, 7, 0);
+
+        DirectHost(Rig rig, int outcome, int pcmBytes) {
+            this(rig, outcome, pcmBytes, true);
+        }
+
+        DirectHost(Rig rig, int outcome, int pcmBytes, boolean pair) {
+            this.outcome = outcome;
+            this.pcmBytes = pcmBytes;
+            session = new SpeechSession(rig, () -> {}, () -> false, () -> Locale.US, new SpeechSession.Counts(), 0);
+            flush();
+            if (!pair) {
+                return;
+            }
+            frame(SpeechWire.Kind.HELLO_H, 0, 0, new SpeechWire.HelloHost(1, 0, 22050, 1, 1, 0));
+            frame(SpeechWire.Kind.VOICES, 0, 0, new SpeechWire.Tags(List.of("en-US")));
+            frame(SpeechWire.Kind.AVAIL, 0, 0, new SpeechWire.Availability(1, 0));
+            flush();
+        }
+
+        private void flush() {
+            for (var write = session.nextWrite(); write != null; write = session.nextWrite()) {
+                write.bytes.position(write.bytes.limit());
+                session.written(write);
+            }
+        }
+
+        private void frame(SpeechWire.Kind kind, long request, long chunk, SpeechWire.Body body) {
+            try {
+                byte[] data = SpeechWire.encode(new SpeechWire.Frame(new SpeechWire.Header(kind, 1, request, chunk), body));
+                codec.accept(ByteBuffer.wrap(data), session::receive);
+            } catch (IOException error) {
+                throw new AssertionError(error);
+            }
+        }
+
+        @Override public boolean paired() { return session.paired(); }
+
+        @Override public boolean serves(Locale locale) { return session.serves(locale); }
+
+        @Override public SpeechEngine.HostTicket submit(Object owner, Locale locale, String text, int rate, int pitch) {
+            check(!truncateAtStart || texts.isEmpty(), "a zero-progress truncation was sent to the host again");
+            var chunk = session.submit(owner, locale, text, rate, pitch);
+            check(chunk != null, "could not submit test host chunk");
+            flush();
+            texts.add(text);
+            if (refuseSuffix && texts.size() > 1) {
+                frame(SpeechWire.Kind.ACK, chunk.request, chunk.number, new SpeechWire.Ack(1, 1));
+                return new SpeechEngine.HostTicket(session, chunk);
+            }
+            frame(SpeechWire.Kind.ACK, chunk.request, chunk.number, new SpeechWire.Ack(0, 0));
+            if (pcmBytes > 0) {
+                if (texts.size() == 1 && !lateRange) {
+                    frame(SpeechWire.Kind.RANGE, chunk.request, chunk.number, firstRange);
+                }
+                frame(SpeechWire.Kind.PCM, chunk.request, chunk.number, new SpeechWire.Samples(new byte[pcmBytes]));
+            }
+            if (!lateRange) {
+                finish(chunk, texts.size() == 1 ? outcome : 0);
+            }
+            return new SpeechEngine.HostTicket(session, chunk);
+        }
+
+        void finish(long request, long chunk, int result) {
+            frame(SpeechWire.Kind.DONE, request, chunk, new SpeechWire.Done(result, pcmBytes / 2));
+        }
+
+        void finish(SpeechSession.Chunk chunk, int result) {
+            finish(chunk.request, chunk.number, result);
+        }
+
+        @Override public void stop(Object owner, boolean finish) {
+            session.stop(owner, false);
+            flush();
+        }
+    }
+
+    private static void hostRouting() {
+        try (Rig rig = new Rig()) {
+            rig.initResult = false;
+            rig.engine.start();
+            var host = new DirectHost(rig, 0, 8);
+            rig.engine.attachHost(host, ignored -> null, () -> Locale.US);
+            var output = rig.request("one two three", 100, false);
+            check(output.success && output.begin == 1 && output.terminal == 1 && output.bytes == 8
+                    && rig.texts.isEmpty(), "unusable eSpeak gated an eligible host run");
+        }
+        try (Rig rig = new Rig()) {
+            rig.engine.start();
+            var host = new DirectHost(rig, 3, 8192);
+            rig.engine.attachHost(host, ignored -> null, () -> Locale.US);
+            rig.submit = id -> {
+                rig.events.begin(id, PCM);
+                FileRangeForwarder.deliver((start, end, frame) -> rig.events.range(id, start, end, frame), 0, 0, 3);
+                rig.events.audio(id, new byte[12]);
+                rig.events.finished(id, true);
+            };
+            var output = rig.request("one two three", 100, false);
+            check(output.success && output.begin == 1 && output.terminal == 1 && output.bytes == 8204,
+                    "fallback did not continue the same framework output");
+            check(rig.texts.equals(List.of("two three")), "fallback did not start at the accepted checkpoint");
+            check(output.ranges.equals(List.of("0:4:7", "4096:4:7")), "range offsets lost the host prefix");
+        }
+        try (Rig rig = new Rig()) {
+            rig.engine.start();
+            var host = new DirectHost(rig, 2, 8192);
+            rig.engine.attachHost(host, ignored -> null, () -> Locale.US);
+            var output = rig.request("one two three", 100, false);
+            check(output.success && output.bytes == 16384 && output.begin == 1 && output.terminal == 1
+                    && host.texts.equals(List.of("one two three", "two three")) && rig.texts.isEmpty(),
+                    "truncation did not send the suffix as the next host chunk");
+        }
+        try (Rig rig = new Rig()) {
+            rig.engine.start();
+            var host = new DirectHost(rig, 0, 0);
+            rig.engine.attachHost(host, ignored -> null, () -> Locale.US);
+            rig.submit = id -> {
+                rig.events.begin(id, PCM);
+                FileRangeForwarder.Dispatcher dispatch = (start, end, frame) -> rig.events.range(id, start, end, frame);
+                FileRangeForwarder.deliver(dispatch, 0, 0, 3);
+                FileRangeForwarder.deliver(dispatch, 4, 4, 7);
+                rig.events.audio(id, new byte[12]);
+                rig.events.finished(id, true);
+            };
+            var output = rig.request("one two three", 100, false);
+            check(output.success && output.bytes == 12 && rig.texts.equals(List.of("one two three")),
+                    "empty host completion did not delegate the whole chunk");
+            check(output.ranges.equals(List.of("0:0:3", "4:4:7")),
+                    "zero-progress fallback lost the file callback's word ranges");
+        }
+        System.out.println("PASS file callback ranges reach zero-progress and checkpoint fallback");
+        try (Rig rig = new Rig()) {
+            rig.engine.start();
+            var host = new DirectHost(rig, 2, 0);
+            host.truncateAtStart = true;
+            rig.engine.attachHost(host, ignored -> null, () -> Locale.US);
+            var output = rig.request("one two three", 100, false);
+            check(output.success && host.texts.equals(List.of("one two three"))
+                    && rig.texts.equals(List.of("one two three")), "zero-progress truncation did not fall back once");
+        }
+        for (boolean loss : new boolean[] {false, true}) {
+            try (Rig rig = new Rig()) {
+                rig.engine.start();
+                var host = new DirectHost(rig, 0, 8192);
+                host.lateRange = true;
+                rig.engine.attachHost(host, ignored -> null, () -> Locale.US);
+                var output = new Output();
+                output.onAudio = () -> {
+                    output.onAudio = null;
+                    host.frame(SpeechWire.Kind.RANGE, 1, 1, new SpeechWire.Range(4, 7, 0));
+                    if (loss) {
+                        host.session.close("io");
+                    } else {
+                        host.finish(1, 1, 0);
+                    }
+                };
+                rig.request("one two three", 100, false, output);
+                check(output.success && output.ranges.equals(List.of("0:4:7")), "late range never reached the callback");
+                check(rig.texts.equals(loss ? List.of("two three") : List.of()), "late range lost the loss checkpoint");
+            }
+        }
+        try (Rig rig = new Rig()) {
+            rig.engine.start();
+            var host = new DirectHost(rig, 0, 0);
+            rig.engine.attachHost(host, ignored -> null, () -> Locale.US);
+            var text = new SpeechLanguagesTest.SpannedText("+123", new TtsSpan(TtsSpan.TYPE_TELEPHONE,
+                    new PersistableBundle()), 0, 4);
+            var output = rig.request(text, 100, false);
+            check(output.success && host.texts.equals(List.of("123"))
+                    && rig.texts.stream().map(Object::toString).toList().equals(List.of("+123")),
+                    "zero-progress fallback did not send the full original telephone text");
+        }
+        for (boolean truncate : new boolean[] {false, true}) {
+            try (Rig rig = new Rig()) {
+                rig.engine.start();
+                var host = new DirectHost(rig, truncate ? 2 : 3, 8192);
+                host.firstRange = new SpeechWire.Range(4, 5, 1000);
+                host.refuseSuffix = truncate;
+                rig.engine.attachHost(host, ignored -> null, () -> Locale.US);
+                String original = "555 ext. 9";
+                var text = new SpeechLanguagesTest.SpannedText(original, new TtsSpan(TtsSpan.TYPE_TELEPHONE,
+                        new PersistableBundle()), 0, original.length());
+                var output = rig.request(text, 100, false);
+                check(output.success && output.terminal == 1 && output.ranges.equals(List.of("1000:9:10"))
+                        && host.texts.equals(truncate ? List.of("555 9", "9") : List.of("555 9"))
+                        && rig.texts.stream().map(Object::toString).toList().equals(List.of("9")),
+                        "positive telephone checkpoint did not resume at the original digit");
+            }
+        }
+        System.out.println("PASS telephone fallback preserves the original interval at zero progress and resumes at a spoken checkpoint");
+        unpairedRouting();
+        System.out.println("PASS speech engine host routing: dormant inner engine, checkpoint fallback and truncation");
+        System.out.println("PASS unpaired inner submissions, late output ranges and original telephone fallback");
+    }
+
+    private static void unpairedRouting() {
+        try (Rig baseline = new Rig(); Rig held = new Rig()) {
+            baseline.engine.start();
+            held.engine.start();
+            var host = new DirectHost(held, 0, 8, false);
+            held.engine.attachHost(host, ignored -> null, () -> Locale.US);
+            for (String text : List.of("", "ກ", "a 中文", "<speak>test</speak>")) {
+                baseline.texts.clear();
+                held.texts.clear();
+                Output expected = baseline.request(text, 100, false);
+                Output actual = held.request(text, 100, false);
+                check(actual.success == expected.success && actual.bytes == expected.bytes
+                        && held.texts.equals(baseline.texts) && held.texts.equals(List.of(text))
+                        && host.texts.isEmpty(), "unpaired routing changed the stage-2a submission");
+            }
         }
     }
 
@@ -720,6 +951,7 @@ public final class SpeechEngineTest {
         rateAndEmptyFormat();
         byteLimitAndDump();
         voices(Path.of(args[0]));
+        hostRouting();
         SpeechServiceTest.run();
         System.out.println("PASS speech engine: deadlines, gaps, markup, bounded queue, voices and counters");
     }

@@ -20,7 +20,7 @@ void require(bool condition, const char* message) {
 }
 
 std::optional<Arguments> parse(std::initializer_list<const char*> options) {
-    std::array<const char*, 11> argv{"relay", "5562", "kernarium_clipboard", "-", "1", "44", "393264"};
+    std::array<const char*, 12> argv{"relay", "5562", "kernarium_clipboard", "-", "1", "44", "393264"};
     std::copy(options.begin(), options.end(), argv.begin() + 7);
     return parseArguments(static_cast<int>(7 + options.size()), argv.data());
 }
@@ -58,11 +58,18 @@ void checkArguments() {
                     && args->options.holdHost, "options in any order");
     }
 
+    constexpr const char* owner = "--peer-user-zero";
+    const auto ownerApp = parse({type, app, owner, hold});
+    require(ownerApp && ownerApp->options.peerUserZero && ownerApp->options.peerApp
+                && ownerApp->options.holdHost && ownerApp->options.peerType == "example_0",
+            "owner app profile takes four options");
     require(!parse({app}) && !parse({app, hold}), "app requires a type");
+    require(!parse({owner}) && !parse({type, owner}) && !parse({app, owner}), "owner requires a typed app");
+    require(!parse({type, app, owner, owner}), "repeated owner restriction");
     require(!parse({type, "--peer-type=other"}), "repeated type");
     require(!parse({type, app, app}), "repeated app");
     require(!parse({hold, hold}), "repeated hold");
-    require(!parse({type, app, hold, "--extra"}), "too many arguments");
+    require(!parse({type, app, owner, hold, "--extra"}), "too many arguments");
     for (const auto* bad : {"", "--unknown", "--peer-type", "--peer-type=", "--peer-type=A",
                             "--peer-type=a-b", "--peer-type=a:b", "--peer-type=a b",
                             "--peer-app=true", "--hold-host=true"}) {
@@ -127,6 +134,12 @@ void checkPeers() {
     for (const auto uid : {9999, 20000, 29999, 90000, 99999, 0, 1000, 109999, 120000}) {
         require(!acceptsPeer(apps, uid, app), "UID outside the application range");
     }
+    const auto owner = parse({"--peer-type=example_0", "--peer-app", "--peer-user-zero"})->options;
+    require(acceptsPeer(owner, 10000, app) && acceptsPeer(owner, 19999, app),
+            "user-zero speech admits the requested type in user zero");
+    require(!acceptsPeer(owner, 110000, app) && !acceptsPeer(owner, 1019999, app)
+                && !acceptsPeer(owner, 10000, system),
+            "user-zero speech denies other users and other domains");
     require(!acceptsPeer(apps, 10000, system), "an application UID must match the requested type");
     require(!acceptsPeer(apps, std::numeric_limits<uint32_t>::max(), app), "maximum UID is outside the app range");
 }

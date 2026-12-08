@@ -2,18 +2,24 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Exercise speech proof verdicts without an Android guest."""
 
+import array
 from pathlib import Path
 from contextlib import contextmanager
+import hashlib
 import io
+import socket
+import struct
 import sys
 import tempfile
 import types
 import unittest
 from unittest.mock import Mock, patch
+import zipfile
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "integration/android"))
 import run_android_speech as runner
+import speech_stub_host as wire
 
 # Build 56, speech-first-logcat.log:13849 and speech-policy-logcat.log:15421.
 # The framework logs this at the client process. PID and TID are fixture values.
@@ -21,7 +27,297 @@ DIRECT_BIND = "12-07 03:56:33.057  3020  612 I TextToSpeech: Sucessfully bound t
 WRAPPER_BIND = "12-07 03:59:12.451  3020  612 I TextToSpeech: Sucessfully bound to android.kernarium.speech\n"
 
 
+def golden_body(code: int, fields: dict[str, str]) -> tuple[bytes, tuple]:
+    def number(key: str) -> int:
+        return int(fields.pop(key))
+
+    def number_or_label(key: str, *names: str) -> int:
+        return names.index(fields.pop(key))
+
+    def packed(layout: str, *values) -> tuple[bytes, tuple]:
+        return struct.pack("<" + layout, *values), values
+
+    if code in (wire.Kind.HELLO_G, wire.Kind.HELLO_H):
+        major, minor = number("major"), number("minor")
+        if major != 1:
+            rest = bytes.fromhex(fields.pop("rest"))
+            return struct.pack("<HH", major, minor) + rest, (major, minor, rest)
+        if code == wire.Kind.HELLO_G:
+            return packed("HHI", major, minor, number("window"))
+        return packed("HHIBBH", major, minor, number("sample-rate"),
+                      number("channels"), number("encoding"), 0)
+    if code == wire.Kind.SPEAK:
+        rate, pitch = number("rate"), number("pitch")
+        tag = fields.pop("tag").encode("ascii")
+        text = bytes.fromhex(fields.pop("text"))
+        return struct.pack("<HHB", rate, pitch, len(tag)) + tag + struct.pack("<H", len(text)) + text, (
+            rate, pitch, tag, text)
+    if code == wire.Kind.STOP:
+        return b"", ()
+    if code == wire.Kind.CREDIT:
+        return packed("Q", number("consumed"))
+    if code in (wire.Kind.PREWARM, wire.Kind.VOICES):
+        tags = fields.pop("tags")
+        values = () if tags == "-" else tuple(tags.split(","))
+        return wire.encode_tags(values), (values,)
+    if code == wire.Kind.READER:
+        return packed("B", number("on"))
+    if code == wire.Kind.AVAIL:
+        return packed("BB", number_or_label("state", "off", "on"),
+                      number_or_label("reason", "none", "memory", "recording", "version"))
+    if code == wire.Kind.ACK:
+        result = number_or_label("result", "accepted", "refused")
+        detail = (number_or_label("class", "warm", "cold", "after-stop", "cold-after-stop") if result == 0
+                  else number_or_label("reason", "", "novoice", "busy", "limit", "bounds", "unavailable"))
+        return packed("BB", result, detail)
+    if code == wire.Kind.PCM:
+        samples = bytes.fromhex(fields.pop("samples"))
+        return samples, (samples,)
+    if code == wire.Kind.RANGE:
+        return packed("III", number("text-start"), number("text-end"), number("start-sample"))
+    if code == wire.Kind.DONE:
+        return packed("BI", number_or_label("outcome", "complete", "stopped", "truncated", "failed"),
+                      number("sent-samples"))
+    raise AssertionError(f"unknown golden kind {code}")
+
+
+def check_frame(name: str, stream: io.BytesIO, from_host: bool, expected: str) -> None:
+    start = stream.tell()
+    decoded = wire.read_frame(stream, from_host=from_host)
+    assert decoded is not None, name
+    if expected == "skip":
+        assert wire.body_fields(decoded) is None, name
+        return
+    kind, *pairs = expected.split()
+    fields = dict(pair.split("=", 1) for pair in pairs)
+    code = wire.Kind[kind]
+    ids = tuple(int(fields.pop(key)) for key in ("generation", "request", "chunk"))
+    body, values = golden_body(code, fields)
+    assert not fields, name
+    assert (decoded.code, decoded.generation, decoded.request, decoded.chunk) == (code, *ids), name
+    assert wire.body_fields(decoded) == values, name
+    assert wire.Frame(code, *ids, body).encode() == decoded.encode() == stream.getvalue()[start:stream.tell()], name
+
+
+def check_vectors(fixture: Path) -> tuple[int, int, int, int]:
+    frames: dict[str, bytes] = {}
+    streams: dict[str, tuple[bytes, bool]] = {}
+    count = rejected = refused = stream_count = 0
+    for line in fixture.read_text().splitlines():
+        if line.startswith("frame "):
+            name, data = line[6:].split(": ", 1)
+            frames[name] = bytes.fromhex(data)
+        elif line.startswith("expect "):
+            name, expected = line[7:].split(": ", 1)
+            original = frames.pop(name)
+            from_host = bool(original[9] & 0x80)
+            stream = io.BytesIO(original)
+            check_frame(name, stream, from_host, expected)
+            assert stream.read() == b"", name
+            count += 1
+        elif line.startswith("reject "):
+            label, data = line.split(": ", 1)
+            _, name, direction, reason = label.split()
+            try:
+                wire.read_frame(io.BytesIO(bytes.fromhex(data)), from_host=direction == "by=guest")
+            except wire.ProtocolError as problem:
+                assert reason == f"reason={problem}", name
+            except EOFError:
+                assert reason == "reason=deadline", name
+            else:
+                raise AssertionError(f"accepted invalid vector {name}")
+            rejected += 1
+        elif line.startswith("refuse "):
+            label, data = line.split(": ", 1)
+            _, name, reason = label.split()
+            frame = wire.read_frame(io.BytesIO(bytes.fromhex(data)), from_host=False)
+            assert frame is not None and frame.code == wire.Kind.SPEAK, name
+            assert reason == "reason=bounds" and not wire.speak_in_bounds(frame.body), name
+            refused += 1
+        elif line.startswith("stream "):
+            label, data = line.split(": ", 1)
+            _, name, direction = label.split()
+            streams[name] = bytes.fromhex(data), direction == "by=guest"
+        elif line.startswith("expect-stream "):
+            name, expected = line[len("expect-stream "):].split(": ", 1)
+            payload, from_host = streams.pop(name)
+            stream = io.BytesIO(payload)
+            for item in expected.split(" | "):
+                check_frame(name, stream, from_host, item)
+            assert stream.read() == b"", name
+            stream_count += 1
+    assert not frames and not streams and count >= 84 and rejected >= 57 and refused >= 18 and stream_count >= 2
+    return count, rejected, refused, stream_count
+
+
 class SpeechRunnerTest(unittest.TestCase):
+    def test_wire_matches_frozen_fixture(self):
+        fixture = Path(__file__).resolve().parents[2] / "unit/andarium/fixtures/speech-golden-frames.txt"
+        frames, rejects, refusals, streams = check_vectors(fixture)
+        print(f"PASS speech stub wire: {frames} frames, {rejects} rejects, {refusals} refusals, {streams} streams")
+
+    def test_hold_uses_the_original_connection(self):
+        host, peer = socket.socketpair()
+        with host, peer:
+            self.assertGreaterEqual(wire.idle_hold(host, 0.01), 0.01)
+            peer.sendall(b"unexpected engine hello")
+            with self.assertRaisesRegex(wire.ProtocolError, "unexpectedly readable or closed"):
+                wire.idle_hold(host, 0.01)
+            host.recv(1024)
+            peer.close()
+            with self.assertRaisesRegex(wire.ProtocolError, "unexpectedly readable or closed"):
+                wire.idle_hold(host, 0.01)
+
+    def test_tones_identify_requests_and_continue_across_frames(self):
+        first, second = map(wire.tone_frequency, (1, 2))
+        self.assertNotEqual(first, second)
+        a, b = (wire.tone(request, 0, 1024) for request in (1, 2))
+        self.assertNotEqual(a, b)
+        self.assertEqual(len(a), 2048)
+        self.assertEqual(a, wire.tone(1, 0, 123) + wire.tone(1, 123, 901))
+        self.assertNotEqual(a, bytes(len(a)))
+
+    def test_stub_sends_the_correlated_pcm_and_stops_before_the_next_ack(self):
+        connection, peer = socket.socketpair()
+        peer.settimeout(5)
+        stub = wire.StubHost(0, connection=connection)
+        try:
+            with peer.makefile("rb") as stream:
+                def send(kind, generation, request, chunk, body):
+                    peer.sendall(wire.Frame(kind, generation, request, chunk, body).encode())
+
+                def receive(kind):
+                    frame = wire.read_frame(stream, from_host=True)
+                    self.assertEqual(frame.code, kind)
+                    return frame
+
+                send(wire.Kind.HELLO_G, 0, 0, 0, struct.pack("<HHI", 1, 0, 32768))
+                receive(wire.Kind.HELLO_H)
+                receive(wire.Kind.VOICES)
+                receive(wire.Kind.AVAIL)
+                stopped = stub.plan("flush-before-ack")
+                speak = struct.pack("<HHB", 100, 100, 5) + b"en-US" + struct.pack("<H", 6) + b"Hello."
+                send(wire.Kind.SPEAK, 1, 1, 1, speak)
+                runner.phase_reached(stub, stopped, "speak")
+                send(wire.Kind.STOP, 1, 1, 0, b"")
+                self.assertEqual(receive(wire.Kind.ACK).request, 1)
+                self.assertEqual(wire.body_fields(receive(wire.Kind.DONE)), (1, 0))
+                trial = stub.plan("normal")
+                send(wire.Kind.SPEAK, 1, 2, 1, speak)
+                self.assertEqual(receive(wire.Kind.ACK).request, 2)
+                receive(wire.Kind.RANGE)
+                pcm = b"".join(receive(wire.Kind.PCM).body for _ in range(3))
+                self.assertEqual(wire.body_fields(receive(wire.Kind.DONE)), (0, len(pcm) // 2))
+                self.assertEqual(hashlib.sha256(pcm).hexdigest(), trial.pcm_sha256)
+                self.assertTrue(stopped.stopped)
+        finally:
+            stub.close()
+            peer.close()
+
+    def test_sink_requires_independent_tone_and_rejects_stopped_tone(self):
+        rate = wire.SAMPLE_RATE
+        stopped = [(1, 2, 0, 180)]
+        good = array.array("h", wire.tone(2, 0, 4096))
+        runner.verify_sink(good, rate, 0, 0, stopped)
+        stale = array.array("h", wire.tone(1, 0, 2048) + wire.tone(2, 0, 2048))
+        with self.assertRaisesRegex(runner.Failure, "stopped request's tone followed"):
+            runner.verify_sink(stale, rate, 0, 0, stopped)
+        with self.assertRaisesRegex(runner.Failure, "missed the independent caller"):
+            runner.verify_sink(array.array("h", [0] * 4096), rate, 0, 0, stopped)
+
+    def test_recovery_requires_its_exact_prefix_and_independent_suffix(self):
+        prefix = wire.tone(1, 0, 2048)
+        wanted = wire.tone(2, 0, 2048) * 2 + bytes(4096)
+        drifted = wanted[:-20]
+        trial = wire.Trial("kill-after-pcm", byte_count=len(prefix), pcm_sha256=hashlib.sha256(prefix).hexdigest())
+        self.assertEqual(runner.verify_recovery_pcm(prefix + drifted, trial, wanted), 20)
+        with self.assertRaisesRegex(runner.Failure, "exact host prefix"):
+            runner.verify_recovery_pcm(bytes(len(prefix)) + drifted, trial, wanted)
+        with self.assertRaisesRegex(runner.Failure, "does not match"):
+            runner.verify_recovery_pcm(prefix + bytes(4096) + wire.tone(2, 0, 2048) * 2, trial, wanted)
+        with self.assertRaisesRegex(runner.Failure, "suffix duration"):
+            try:
+                runner.verify_recovery_pcm(prefix + wanted + bytes(224), trial, wanted)
+            except runner.Failure as failed:
+                self.assertIn("suffix duration", str(failed))
+                raise
+
+    def test_flush_requires_each_callers_own_pcm(self):
+        trials = [wire.Trial("normal", text_sha256=hashlib.sha256(text).hexdigest(), byte_count=8192,
+                             pcm_sha256=str(index)) for index, text in
+                  enumerate((runner.INDEPENDENT_SAMPLE, runner.REPLACEMENT_SAMPLE))]
+        result = {"independent_bytes": "8192", "replacement_bytes": "8192",
+                  "independent_pcm_sha256": "0", "replacement_pcm_sha256": "1"}
+        runner.verify_later_callers(result, trials)
+        for caller in ("independent", "replacement"):
+            with self.assertRaisesRegex(runner.Failure, f"{caller} caller did not receive"):
+                runner.verify_later_callers({**result, f"{caller}_pcm_sha256": "old-request"}, trials)
+
+    def test_unshown_sink_does_not_fail_successful_rows(self):
+        @contextmanager
+        def boot(_options, _adb, _private, _attempt, *, speech_forward):
+            self.assertTrue(speech_forward)
+            yield Mock(), Mock()
+
+        probe = Mock()
+        probe.await_reply.return_value = {"verdict": "READY"}
+        with tempfile.TemporaryDirectory() as directory:
+            options = types.SimpleNamespace(work_dir=Path(directory), probe_apk=Path("probe.apk"))
+            with (
+                patch.object(runner, "boot", boot),
+                patch.object(runner, "install_probe"),
+                patch.object(runner, "Probe", return_value=probe),
+                patch.object(runner, "host_profile_rows", return_value=(False, "espeak")),
+                patch.object(runner, "check_logs") as audit,
+                patch.object(runner.guest_tools, "check_color_crashes"),
+                patch("sys.stdout", new=io.StringIO()),
+            ):
+                try:
+                    self.assertFalse(runner.run_host_profile(options, Path("adb")))
+                except runner.Failure as failed:
+                    self.fail(str(failed))
+                audit.assert_called_once()
+                probe.close.assert_called_once()
+
+    def test_han_expectation_uses_the_reported_guest_locale(self):
+        for locale, tag in (("en-US", "zh-CN"), ("ja-JP", "ja"), ("zh-Hant", "zh-TW"),
+                            ("zh-Hant-MO", "zh-HK"), ("zh-Hant-HK", "zh-HK"), ("zh-Hans-CN", "zh-CN")):
+            self.assertEqual(runner.expected_han(locale), tag)
+
+    def test_wire_unknown_kind_preserves_alignment(self):
+        unknown = wire.Frame(0x90, 19, 0, 0, b"\x00KSPH")
+        known = wire.Frame(wire.Kind.VOICES, 19, 0, 0, wire.encode_tags(("en-US",)))
+        data = io.BytesIO(unknown.encode() + known.encode())
+        self.assertEqual(wire.read_frame(data, from_host=True), unknown)
+        self.assertEqual(wire.read_frame(data, from_host=True), known)
+        self.assertIsNone(wire.read_frame(data, from_host=True))
+        with self.assertRaises(EOFError):
+            wire.read_frame(io.BytesIO(known.encode()[:-1]), from_host=True)
+
+    def test_shell_peer_requires_eacces_and_cleans_up(self):
+        for reply in ("connect: errno=13 EACCES\n", "connect: ok\n", "connect: errno=2 ENOENT\n"):
+            with (patch.object(runner, "adb_text") as adb, patch.object(runner, "shell") as commands):
+                commands.side_effect = (reply, "")
+                guest = Mock()
+                if "EACCES" in reply:
+                    runner.check_shell_peer(guest, Path("probe.dex"))
+                else:
+                    with self.assertRaisesRegex(runner.Failure, "did not get EACCES"):
+                        runner.check_shell_peer(guest, Path("probe.dex"))
+                adb.assert_called_once_with(guest, "push", "probe.dex", "/data/local/tmp/speech-vsockprobe.dex",
+                                            timeout=60)
+                commands.assert_called_with(guest, "rm -f /data/local/tmp/speech-vsockprobe.dex")
+
+    def test_forced_idle_requires_actual_idle_and_unforces_on_failure(self):
+        for state in ("ACTIVE", "IDLE"):
+            with patch.object(runner, "shell", side_effect=("", state + "\n", "")) as commands:
+                guest = Mock()
+                expected = "guest did not enter" if state == "ACTIVE" else "synthetic row failure"
+                with self.assertRaisesRegex(runner.Failure, expected):
+                    with runner.forced_idle(guest):
+                        raise runner.Failure("synthetic row failure")
+                commands.assert_called_with(guest, "dumpsys deviceidle unforce")
+
     def test_absence_uses_root_only_in_disposable_enforcing_guest(self):
         guest = Mock()
         rooted = Mock()
@@ -216,6 +512,35 @@ class SpeechRunnerTest(unittest.TestCase):
         ]
         self.assertEqual(runner.policy_denials("\n".join(audit), "u:r:untrusted_app_36:s0:c42,c56"), audit)
 
+    def test_relay_audit_is_included(self):
+        relay = "avc: denied { write } scontext=u:r:kernarium_speech_relay:s0 permissive=0"
+        other = "avc: denied { write } scontext=u:r:kernarium_speech_test:s0 permissive=0"
+        self.assertEqual(runner.policy_denials(f"{relay}\n{other}", ""), [relay])
+
+    def test_canary_checks_every_dump_and_bugreport_member(self):
+        with tempfile.TemporaryDirectory() as directory:
+            logs = Path(directory)
+            captures = {name: logs / name for name in ("logcat", "dumpsys", "crash")}
+            canary = b"synthetic speech privacy marker"
+            split = b"_" * (65536 - 10) + canary
+            report = logs / "bugreport.zip"
+            for path in captures.values():
+                path.write_bytes(b"no speech text")
+            with zipfile.ZipFile(report, "w") as archive:
+                archive.writestr("report.txt", b"no speech text")
+                archive.writestr("FS/other.txt", b"no speech text")
+            runner.check_canary(canary, captures, report)
+            for name, path in captures.items():
+                path.write_bytes(split)
+                with self.assertRaisesRegex(runner.Failure, f"leaked into {name}"):
+                    runner.check_canary(canary, captures, report)
+                path.write_bytes(b"no speech text")
+            with zipfile.ZipFile(report, "w") as archive:
+                archive.writestr("report.txt", b"no speech text")
+                archive.writestr("FS/other.txt", split)
+            with self.assertRaisesRegex(runner.Failure, "leaked into the bugreport"):
+                runner.check_canary(canary, captures, report)
+
     def test_policy_rejects_denial_during_shutdown(self):
         marker = "12-07 08:09:33.915  101  101 I TtsProof: first-rows-end-62\n"
         # Build 58's denial arrived after the row marker, with fixture identities.
@@ -272,6 +597,27 @@ def mutants() -> None:
     canonical = runner
     source = Path(canonical.__file__).read_text()
     cases = (
+        ("accept an inexact recovery prefix", "hashlib.sha256(prefix).hexdigest() == trial.pcm_sha256", "True",
+         "test_recovery_requires_its_exact_prefix_and_independent_suffix"),
+        ("accept the wrong recovery words", "min(errors) <= total * 0.15", "True",
+         "test_recovery_requires_its_exact_prefix_and_independent_suffix"),
+        ("accept the wrong recovery duration", "difference * 1000 <= PCM_TOLERANCE_MS * SAMPLE_RATE * 2", "True",
+         "test_recovery_requires_its_exact_prefix_and_independent_suffix"),
+        ("accept PCM for the wrong caller", 'result[f"{caller}_pcm_sha256"] == trial.pcm_sha256', "True",
+         "test_flush_requires_each_callers_own_pcm"),
+        ("fail completed rows when sink is unshown", "return shown",
+         'require(shown, "stage 2b row 4 has no sink verdict"); return shown',
+         "test_unshown_sink_does_not_fail_successful_rows"),
+        ("sink accepts an old tone", "not tone_is_present(window, sample_rate, prior)", "True",
+         "test_sink_requires_independent_tone_and_rejects_stopped_tone"),
+        ("sink accepts a silent capture", "tone_is_present(window, sample_rate, later)", "True",
+         "test_sink_requires_independent_tone_and_rejects_stopped_tone"),
+        ("accept unauthorized speech socket connection", 'result == "connect: errno=13 EACCES"', "True",
+         "test_shell_peer_requires_eacces_and_cleans_up"),
+        ("omit speech relay audit", "kernarium_speech(?:_relay)?:", "kernarium_speech:",
+         "test_relay_audit_is_included"),
+        ("canary split across reads", "block = tail + part", "block = part + tail",
+         "test_canary_checks_every_dump_and_bugreport_member"),
         ("end audit at the row marker", 'log.path.read_text(errors="replace"), espeak_context',
          'log.path.read_text(errors="replace").split("first-rows-end", 1)[0], espeak_context',
          "test_policy_rejects_denial_during_shutdown"),

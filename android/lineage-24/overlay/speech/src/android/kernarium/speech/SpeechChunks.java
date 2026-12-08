@@ -94,6 +94,11 @@ final class SpeechChunks {
         return content.startsWith(SPEAK, start) || content.startsWith(XML, start);
     }
 
+    static int plainStart(String content, int start) {
+        return start > 0 && startsWithMarkupPrefix(content, start)
+                ? content.offsetByCodePoints(start, -1) : start;
+    }
+
     static long deadlineMillis(int characters, int rate) {
         long denominator = 14L * rate;
         return Math.min(MAX_MARKUP_MILLIS, Math.max(2000, (300_000L * characters + denominator - 1) / denominator));
