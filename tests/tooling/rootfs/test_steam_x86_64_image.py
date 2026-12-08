@@ -147,6 +147,9 @@ def build_image(root: Path) -> dict:
         write_elf(root / relative, AMD64)
     for relative in image.REQUIRED_ELF:
         (root / relative).chmod(0o755)
+    relay_notice = root / "usr/share/doc/kernarium-gamepad/copyright"
+    relay_notice.parent.mkdir(parents=True)
+    shutil.copyfile(ROOT / "LICENSES/Apache-2.0.txt", relay_notice)
     binary = installer_binary(b"client")
     installed = root / image.INSTALLER
     installed.parent.mkdir(parents=True)
@@ -746,6 +749,10 @@ class ImageContract(unittest.TestCase):
         (self.root / "etc/systemd/system/graphical.target.wants/steam-gaming.service").unlink()
         self.refused("does not enable steam-gaming.service")
 
+    def test_the_controller_relay_notice_is_required(self) -> None:
+        (self.root / "usr/share/doc/kernarium-gamepad/copyright").unlink()
+        self.refused("lacks the controller relay's Apache-2.0 notice")
+
     def test_the_data_layout_is_the_disk_policys_and_the_storage_stages(self) -> None:
         (self.root / "usr/share/uml-steam/data-layout").write_text("1\n")
         self.refused("disk policy")
@@ -797,7 +804,43 @@ class Overlay(unittest.TestCase):
         self.assertIn('KERNEL=="uinput"', rules)
         self.assertIn('SUBSYSTEM=="hidraw"', rules)
         self.assertEqual(rules.count('GROUP="input"'), 2)
-        self.assertEqual(rules.count('MODE="0660"'), 2)
+        self.assertEqual(rules.count('GROUP="input", MODE="0660"'), 2)
+
+    def test_only_the_relays_group_can_open_uhid_after_udev(self) -> None:
+        rules = (OVERLAY / "etc/udev/rules.d/70-uml-steam-input.rules").read_text()
+        self.assertIn('KERNEL=="uhid", SUBSYSTEM=="misc", GROUP="uhid", MODE="0660", TAG+="systemd"', rules)
+        unit = (OVERLAY / "etc/systemd/system/kernarium-gamepad.service").read_text()
+        for line in ("User=nobody", "Group=uhid", "After=dev-uhid.device", "BindsTo=dev-uhid.device",
+                     "ExecStart=/usr/local/libexec/kernarium-gamepad", "WantedBy=graphical.target"):
+            self.assertIn(line, unit.splitlines())
+
+    def test_builder_binds_shared_source_read_only_before_chroot(self) -> None:
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        builder = directory / "builder"
+        for name in ("mnt", "dev", "proc"):
+            (builder / name).mkdir(parents=True)
+        source = directory / "read only sources"
+        source.mkdir()
+        fake_bin = directory / "bin"
+        log = directory / "commands"
+        for name, program in {
+            "sudo": 'shift; exec "$@"',
+            "unshare": 'while [ "$1" != -- ]; do shift; done\nshift\nexec "$@"',
+            "mount": 'printf "%s\\n" "$*" >> "$COMMAND_LOG"',
+            "chroot": 'printf "chroot %s\\n" "$*" >> "$COMMAND_LOG"',
+        }.items():
+            path = fake_bin / name
+            write(path, f"#!/bin/sh\n{program}\n")
+            path.chmod(0o755)
+        subprocess.run(["bash", str(ROOT / PRODUCER / "run-in-root.sh"), str(builder),
+                        "--bind-source", str(source), "/usr/bin/build"],
+                       env={**os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}", "COMMAND_LOG": str(log)},
+                       check=True, timeout=10)
+        self.assertEqual(log.read_text().splitlines(), [
+            f"--rbind /dev {builder}/dev", f"--make-rslave {builder}/dev",
+            f"--bind {source} {builder}/mnt", f"-o remount,bind,ro {builder}/mnt",
+            f"chroot {builder} /usr/bin/build",
+        ])
 
     def test_the_shutdown_unit_stops_before_the_session_and_outlasts_the_script(self) -> None:
         unit = (OVERLAY / "etc/systemd/system/steam-shutdown.service").read_text()
@@ -860,10 +903,9 @@ class Overlay(unittest.TestCase):
                           'ENV{LIBINPUT_IGNORE_DEVICE}="1"'])
         self.assertTrue(rules.startswith("# SPDX-License-Identifier: GPL-2.0-or-later\n"))
 
-    def test_the_place_for_the_gamepad_relay_is_documented(self) -> None:
+    def test_the_gamepad_relay_is_enabled(self) -> None:
         text = (ROOT / PRODUCER / "enabled-units.txt").read_text()
-        self.assertIn("gamepad relay", text)
-        self.assertIn("overlay/etc/systemd/system", text)
+        self.assertIn("kernarium-gamepad.service", text.splitlines())
 
     def test_the_build_gives_the_overlay_to_root_not_to_the_checkouts_owner(self) -> None:
         build = (ROOT / PRODUCER / "build.sh").read_text()
@@ -2180,6 +2222,7 @@ class Licences(unittest.TestCase):
         write(self.sources / "mesa/docs/license.rst", "Mesa's MIT license and notice\n")
         write(self.sources / "Vulkan-Loader/LICENSE.txt", "Khronos Apache 2.0 License and notice\n")
         write(self.root / "usr/share/doc/deckarium-image/copyright", "GNU General Public License\n")
+        write(self.root / "usr/share/doc/kernarium-gamepad/copyright", "Apache License\n")
         write(self.root / "var/lib/dpkg/status", "")
 
     def test_licence_names_come_from_the_machine_readable_header(self) -> None:
@@ -2204,6 +2247,8 @@ class Licences(unittest.TestCase):
         for name in ("deckarium-image-files", "kernarium-screen", "uml-va-v4l2"):
             self.assertIn((name, "-", "GPL-2.0-or-later",
                            hashlib.sha256(b"GNU General Public License\n").hexdigest()), rows)
+        self.assertIn(("kernarium-gamepad", "-", "Apache-2.0",
+                       hashlib.sha256(b"Apache License\n").hexdigest()), rows)
         self.assertNotIn("gone", [row[0] for row in rows])
         self.assertEqual(rows[-1], ("steam-client-installer", "1794536281", "proprietary", "-"))
         self.assertEqual([row for row in rows if "steam" in row[0]], [rows[-1]])

@@ -138,9 +138,7 @@ Gamescope, which only then moves its cursor; the launcher moves the cursor out
 of Gamescope's parking pixel so the keyboard reaches Big Picture before any
 click). A further rule keeps the runtime's absolute "Kernarium Pointer" from
 libinput, so the runtime's relative mouse is the only mouse Gamescope sees.
-`enabled-units.txt` lists the units
-the build enables; the gamepad relay's unit joins it with its file under
-`overlay/etc/systemd/system/`. `splash/` is the C++20 Kernarium boot and
+`enabled-units.txt` lists the units the build enables. `splash/` is the C++20 Kernarium boot and
 installation renderer. The audit (`verify-image.py`) requires Gamescope, the
 splash renderer, the guest graphics runtime and the VA-API backend with its
 session wiring and the installer, and refuses everything else of Valve's: a file
@@ -231,6 +229,12 @@ package contents are trusted as the pinned snapshot's packages installed them.
 - **Session.** `steam-gaming.service` starts a Gamescope session as the
   image-owned `uml` user. The session is ready when the X window
   `Steam Big Picture Mode` becomes viewable.
+- **Controllers.** `kernarium-gamepad.service` starts when udev grants its
+  dedicated group access to `/dev/uhid`. It uses the shared
+  [Android relay sources](../../../android/lineage-24/overlay/gamepad) and
+  their AGP1 protocol on vsock port 5558. Only the host CID can connect.
+  Host HID descriptors and reports create the guest controllers, and HID output
+  reports return to the host for rumble. The relay carries its Apache-2.0 notice.
 - **Shutdown.** `steam-shutdown.service` stops before the session and asks the
   client to exit (`steam -shutdown`, at most 40 seconds) before systemd powers
   the machine off.

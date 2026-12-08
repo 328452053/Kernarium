@@ -84,6 +84,13 @@ class InputList(unittest.TestCase):
         self.assertEqual(by_path[f"{fx.RELATIVE}/metadata/accepted-release.env"], "excluded")
         self.assertEqual(by_path[f"{fx.RELATIVE}/metadata/disk-policy.json"], "input")
 
+    def test_shared_controller_sources_and_notice_are_release_inputs(self) -> None:
+        by_path = {path: kind for kind, path, _ in self.rows}
+        shared = "android/lineage-24/overlay/gamepad"
+        for name in ("main.cpp", "Relay.cpp", "Relay.h", "gamepad_protocol.hpp"):
+            self.assertEqual(by_path[f"{shared}/{name}"], "input")
+        self.assertEqual(by_path["LICENSES/Apache-2.0.txt"], "input")
+
     def test_the_tracked_descriptor_is_well_formed(self) -> None:
         values = image_release.read_acceptance(ROOT / image_release.DESCRIPTOR)
         if values is not None:

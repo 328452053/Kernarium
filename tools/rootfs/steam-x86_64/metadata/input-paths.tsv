@@ -17,6 +17,11 @@
 #
 # kind	path	why
 input	LICENSE	the notice of the producer's own image files
+input	LICENSES/Apache-2.0.txt	the notice carried with the controller relay
+input	android/lineage-24/overlay/gamepad/Relay.cpp	the shared controller relay
+input	android/lineage-24/overlay/gamepad/Relay.h	the shared controller relay interface
+input	android/lineage-24/overlay/gamepad/gamepad_protocol.hpp	the shared controller relay protocol
+input	android/lineage-24/overlay/gamepad/main.cpp	the shared controller relay entry point
 input	tools/rootfs/producer.sh	the helpers every rootfs producer shares
 input	tools/rootfs/steam-x86_64/build-graphics.sh	builds the guest graphics runtime
 input	tools/rootfs/steam-x86_64/build.sh	assembles the system root and its images
@@ -31,6 +36,7 @@ input	tools/rootfs/steam-x86_64/prepare-base.sh	builds the Debian roots from the
 input	tools/rootfs/steam-x86_64/prepare-inputs.py	fetches and verifies the build's inputs
 input	tools/rootfs/steam-x86_64/provenance.py	writes the provenance the release carries
 input	tools/rootfs/steam-x86_64/publish-release.py	writes the manifest fields and assembles the release
+input	tools/rootfs/steam-x86_64/relay	builds the controller relay with its Linux compatibility headers
 input	tools/rootfs/steam-x86_64/run-in-root.sh	runs a command in a Debian root
 input	tools/rootfs/steam-x86_64/sources.json	the lock: the Debian snapshot, Valve's installer, the graphics source list
 input	tools/rootfs/steam-x86_64/splash	the splash renderer the image builds

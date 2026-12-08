@@ -30,6 +30,7 @@ ELF_MACHINES = {3: "I386", 62: "AMD64", 183: "AArch64"}
 ELF_CLASS64, ELF_LITTLE_ENDIAN = 2, 1
 REQUIRED_ELF = (
     "usr/local/libexec/kernarium-screen",
+    "usr/local/libexec/kernarium-gamepad",
     "usr/sbin/blockdev",
     "usr/sbin/dumpe2fs",
     "usr/sbin/resize2fs",
@@ -82,6 +83,7 @@ PROGRAM_DIRECTORIES = ("usr/bin", "usr/sbin", "usr/games", "usr/libexec", "usr/l
 # What the build puts in the tree that no package, the overlay or the Vulkan runtime's record names.
 BUILD_OUTPUTS = (
     "usr/local/libexec/kernarium-screen",
+    "usr/local/libexec/kernarium-gamepad",
     "usr/lib/x86_64-linux-gnu/dri/uml_drv_video.so",
     INSTALLER,
     "usr/share/uml-steam/data-layout",
@@ -203,6 +205,10 @@ def check_overlay(root: Path) -> None:
 def check_contract(root: Path) -> None:
     """What the image's init, session and shutdown rely on is there."""
     check_overlay(root)
+    notice = root / "usr/share/doc/kernarium-gamepad/copyright"
+    if (notice.is_symlink() or not notice.is_file()
+            or notice.read_bytes() != (HERE.parents[2] / "LICENSES/Apache-2.0.txt").read_bytes()):
+        raise RuntimeError("the image lacks the controller relay's Apache-2.0 notice")
     for line in (HERE / "enabled-units.txt").read_text().splitlines():
         if line.strip() and not line.startswith("#"):
             if not list((root / "etc/systemd/system").glob(f"*.wants/{line.strip()}")):

@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[Unit]
+Description=Kernarium controller relay
+BindsTo=dev-uhid.device
+After=dev-uhid.device
+
+[Service]
+User=nobody
+Group=uhid
+NoNewPrivileges=yes
+ExecStart=/usr/local/libexec/kernarium-gamepad
+Restart=on-failure
+RestartSec=2s
+
+[Install]
+WantedBy=graphical.target

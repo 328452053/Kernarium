@@ -61,6 +61,7 @@ sudo -n tar --zstd -xf "$inputs/base.tar.zst" -C "$root"
 sudo -n cp -a --no-preserve=ownership "$here/overlay/." "$root/"
 sudo -n install -D -m 0644 "$repository/LICENSE" "$root/usr/share/doc/deckarium-image/copyright"
 sudo -n chroot "$root" useradd -m -s /bin/bash -u 1000 -U uml
+sudo -n chroot "$root" groupadd --system uhid
 sudo -n chroot "$root" passwd -d uml
 for group in sudo video audio input render; do
 	if sudo -n chroot "$root" getent group "$group" >/dev/null; then
@@ -132,12 +133,13 @@ sudo -n rm -f "$root/etc/machine-id" "$root/var/lib/dbus/machine-id"
 sudo -n ln -s /var/lib/dbus/machine-id "$root/etc/machine-id"
 sudo -n systemctl --root="$root" mask getty@tty1.service
 
-# The splash renderer and the VA-API backend are compiled offline in the
+# First-party guest programs are compiled offline in the
 # prepared builder root, whose libraries are exactly the ones this image ships.
 builder=$work_dir/builder
 mkdir -p "$builder"
 sudo -n tar --zstd -xf "$inputs/builder.tar.zst" -C "$builder"
 sudo -n cp -a "$here/splash" "$builder/splash"
+sudo -n cp -a "$here/relay" "$builder/relay"
 sudo -n cp -a "$repository/tools/video/va-v4l2" "$builder/va-v4l2"
 sudo -n rm -rf "$builder/va-v4l2/build"
 "$here/run-in-root.sh" "$builder" env CCACHE_DISABLE=1 sh -eu -c \
@@ -155,6 +157,20 @@ sudo -n install -D -m 0644 "$builder/va-v4l2-build/uml_drv_video.so" \
 sudo -n chroot "$root" ldd /usr/lib/x86_64-linux-gnu/dri/uml_drv_video.so > "$work_dir/uml_drv_video.ldd"
 if grep -q 'not found' "$work_dir/uml_drv_video.ldd"; then
 	fail "the VA-API backend needs libraries the image lacks: $(grep 'not found' "$work_dir/uml_drv_video.ldd" | tr -d '\t' | tr '\n' ' ')"
+fi
+# Bind the shared source read-only in the builder's private mount namespace.
+"$here/run-in-root.sh" "$builder" --bind-source "$repository/android/lineage-24/overlay/gamepad" \
+	env CCACHE_DISABLE=1 sh -eu -c '
+		cd /relay
+		cmake --preset steam-sdk -B /relay-build
+		cmake --build /relay-build
+	'
+sudo -n install -m 0755 "$builder/relay-build/kernarium-gamepad" "$root/usr/local/libexec/kernarium-gamepad"
+sudo -n install -D -m 0644 "$repository/LICENSES/Apache-2.0.txt" \
+	"$root/usr/share/doc/kernarium-gamepad/copyright"
+sudo -n chroot "$root" ldd /usr/local/libexec/kernarium-gamepad > "$work_dir/kernarium-gamepad.ldd"
+if grep -q 'not found' "$work_dir/kernarium-gamepad.ldd"; then
+	fail "the controller relay needs libraries the image lacks: $(grep 'not found' "$work_dir/kernarium-gamepad.ldd" | tr -d '\t' | tr -d '\n')"
 fi
 sudo -n rm -rf "$builder"
 

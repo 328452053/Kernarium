@@ -95,6 +95,10 @@ def inventory(root: Path, installer_version: str) -> list[tuple[str, str, str, s
         raise ValueError("deckarium-image-files: empty notice")
     for name in ("deckarium-image-files", "kernarium-screen", "uml-va-v4l2"):
         rows.append((name, "-", "GPL-2.0-or-later", digest(notice)))
+    relay_notice = (root / "usr/share/doc/kernarium-gamepad/copyright").read_bytes()
+    if not relay_notice.strip():
+        raise ValueError("kernarium-gamepad: empty notice")
+    rows.append(("kernarium-gamepad", "-", "Apache-2.0", digest(relay_notice)))
     # Valve's installer is the only proprietary file; the client it downloads is not in the image.
     rows.append(("steam-client-installer", installer_version, "proprietary", "-"))
     return rows
