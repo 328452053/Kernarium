@@ -684,6 +684,20 @@ and ID-register fields so both arms ran identical code.
 | Clear the mm-shared mark when its last sharer goes | Accepted. The mark follows the mm's live state, so a briefly shared process returns to plain loads and stores; the kernels now describe the machine in SMBIOS tables and have no `/dev/mem`. The per-entry work cost the arm64 kernels about 4 ns per guest entry, so it is built only into the x86_64 slice. |
 | Leave accesses through RSP plain in ordered code, as FEXCore does by default | Rejected as unsound; ordered code orders them. Message passing through a variable in a thread's own frame showed the forbidden outcome with the exemption and never without it. |
 
+## x86-64 JIT code size
+
+An x86-64 translation carried, for every memory access and every unit, cold
+code that is the same everywhere, while a phone's fixed code buffer fills and
+starts over many times in a large program. Sharing that code should make the
+buffer hold more translations. On a Mac at the phone's cache sizes, host bytes
+per guest byte and buffer restarts both fell.
+
+| Attempt | Disposition and lesson |
+| --- | --- |
+| Enter the miss path through a stub that each code buffer shares, and name the faulting instruction from the unit's RIP entries instead of storing its address at every access | Accepted, most of the saving. Only an exit pays to read the entries, so a miss that resumes costs nothing new. A cold path beyond a short address's reach needs a RIP entry of its own, which only a unit over a megabyte exercises. |
+| Share the budget exit of a unit's entry, and load the linker's address from the frame | Accepted. Code that no hot path runs is the cheap place to save. |
+| Judge the saving by compilations as well as bytes | Measured. Buffer restarts follow the bytes, but compilations fall only where a program's live code comes near the buffer; the largest programs still fill it. |
+
 ## AArch32 gadget engine
 
 Measured on the iPad's A15 (gadget engine) with Geekbench 5 armv7 workloads
