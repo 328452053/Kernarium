@@ -3,7 +3,7 @@
 import AndariumCore
 import SwiftUI
 
-/// "Virtual machines" on the first-launch screen, where there is no guest and
+/// "Profiles" on the first-launch screen, where there is no guest and
 /// so no Virtual machine section for the row to be in. There is nothing to show
 /// where the install has no switcher (a harness's launch, the previews).
 struct VirtualMachinesSection: View {
@@ -11,7 +11,7 @@ struct VirtualMachinesSection: View {
 
     var body: some View {
         if let switcher = model.machines {
-            HomeSection(title: "Virtual machines") {
+            HomeSection(title: "Profiles") {
                 VirtualMachineRow(switcher: switcher)
             } footer: {
                 VirtualMachineNotes(switcher: switcher)
@@ -109,9 +109,9 @@ struct VirtualMachineRow: View {
             }
         }
         .disabled(!enabled)
-        .accessibilityLabel(String(localized: "Choose virtual machine"))
+        .accessibilityLabel(String(localized: "Choose profile"))
         // Voice Control matches what is drawn: "Tap Switch" finds it, as its name does.
-        .accessibilityInputLabels([String(localized: "Switch"), String(localized: "Choose virtual machine")])
+        .accessibilityInputLabels([String(localized: "Switch"), String(localized: "Choose profile")])
         .accessibilityIdentifier("home-virtual-machines")
     }
 
@@ -159,7 +159,7 @@ struct VirtualMachineNotes: View {
             } else if switcher.isChangePending {
                 SectionNote(VirtualMachineWords.reopen(to: switcher.nextName).keepingTogether)
             }
-            SectionNote(String(localized: "Each virtual machine has its own apps, accounts and files."))
+            SectionNote(String(localized: "Each profile has its own apps, accounts and files."))
         }
     }
 }
@@ -179,7 +179,7 @@ struct VirtualMachineAlerts: ViewModifier {
     func body(content: Content) -> some View {
         let switcher = model.machines
         content
-            .alert("New virtual machine", isPresented: bind(\.creating, false)) {
+            .alert("New profile", isPresented: bind(\.creating, false)) {
                 TextField("Name", text: bind(\.draft, ""))
                     .autocorrectionDisabled()
                 Button("Create") { switcher?.create() }

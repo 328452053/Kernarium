@@ -53,7 +53,7 @@ final class VirtualMachinesUITests: XCTestCase {
         XCTAssertFalse(nextLine(app).exists, "a next start is shown where none differs")
         XCTAssertTrue(row(app).label.contains("Default") && row(app).label.contains("In use"), row(app).label)
         XCTAssertTrue(
-            app.staticTexts["Each virtual machine has its own apps, accounts and files."].exists,
+            app.staticTexts["Each profile has its own apps, accounts and files."].exists,
             "the section does not say what a virtual machine has of its own")
     }
 
@@ -151,7 +151,7 @@ final class VirtualMachinesUITests: XCTestCase {
     private func openNewDialog(_ app: XCUIApplication) -> XCUIElement {
         openMenu(app)
         app.buttons["New virtual machine\u{2026}"].tap()
-        let alert = app.alerts["New virtual machine"]
+        let alert = app.alerts["New profile"]
         XCTAssertTrue(alert.waitForExistence(timeout: 5), "no name dialog")
         return alert
     }
@@ -206,10 +206,10 @@ final class VirtualMachinesUITests: XCTestCase {
         XCTAssertTrue(alert.buttons["Create"].isEnabled)
         waitUntilStill(alert)
         alert.buttons["Create"].tap()
-        let refusal = app.alerts["The virtual machine could not be created"]
+        let refusal = app.alerts["The profile could not be created"]
         XCTAssertTrue(refusal.waitForExistence(timeout: 5), "a taken name is made or refused without a word")
         XCTAssertTrue(
-            refusal.staticTexts["A virtual machine with that name already exists."].exists, refusal.debugDescription)
+            refusal.staticTexts["A profile with that name already exists."].exists, refusal.debugDescription)
         refusal.buttons["OK"].tap()
         XCTAssertTrue(refusal.waitForNonExistence(timeout: 5))
         // The name is still in the field of the next dialog.
@@ -244,7 +244,7 @@ final class VirtualMachinesUITests: XCTestCase {
         let snapshots = app.buttons["home-snapshots-manage"]
         let button = app.buttons["home-virtual-machines"]
         XCTAssertTrue(snapshots.waitForExistence(timeout: 10))
-        XCTAssertFalse(app.staticTexts["Virtual machines"].exists, "the row has a heading of its own")
+        XCTAssertFalse(app.staticTexts["Profiles"].exists, "the row has a heading of its own")
         XCTAssertEqual(button.frame.width, snapshots.frame.width, accuracy: 0.5, "the button is not the section's width")
         XCTAssertEqual(button.frame.maxX, snapshots.frame.maxX, accuracy: 0.5, "the button is not on the section's edge")
         let note = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Close and reopen Andarium to start'"))

@@ -25,11 +25,11 @@ nonisolated enum VirtualMachineWords {
             localized: "“\(next)” starts the next time Andarium opens. Until then, Andarium keeps using “\(inUse)”.",
             comment: "Both arguments are names of virtual machines, as the person gave them: first the one chosen for the next start, then the one in use now.")
     }
-    static var exists: String { String(localized: "A virtual machine with that name already exists.") }
+    static var exists: String { String(localized: "A profile with that name already exists.") }
     /// The message of the name dialog (a message cannot change while the dialog is up), and the
     /// reason a name that is too long is refused.
     static var tooLong: String { String(localized: "A name can have up to 24 characters.") }
-    static var unreadable: String { String(localized: "The list of virtual machines could not be read.") }
+    static var unreadable: String { String(localized: "The list of profiles could not be read.") }
 
     /// What VoiceOver reads for the row: the name, that it is in use, and the
     /// choice for the next start when it is another.
@@ -200,7 +200,7 @@ final class VirtualMachineSwitcher {
         } catch {
             // The name stays in the field for the next try.
             failure = Failure(
-                title: String(localized: "The virtual machine could not be created"),
+                title: String(localized: "The profile could not be created"),
                 message: VirtualMachineWords.message(for: error))
         }
         refresh()
@@ -283,7 +283,7 @@ final class VirtualMachineSwitcher {
                 print("Andarium: the deletion of a virtual machine is not finished; the next start finishes it")
             case let .failure(error):
                 failure = Failure(
-                    title: String(localized: "The virtual machine could not be deleted"),
+                    title: String(localized: "The profile could not be deleted"),
                     message: VirtualMachineWords.message(for: error))
             }
             refresh()

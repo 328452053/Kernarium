@@ -217,7 +217,7 @@ final class VirtualMachineSwitcherTests {
         machines.confirmDelete()
         #expect(await eventually { !machines.isDeleting })
         let failure = try #require(machines.failure)
-        #expect(failure.title == String(localized: "The virtual machine could not be deleted"))
+        #expect(failure.title == String(localized: "The profile could not be deleted"))
         // The title says it: the system's sentence names the folder and an identifier no person has seen.
         #expect(failure.message.isEmpty, "\(failure.message)")
         #expect(machines.machines.map(\.name) == ["Games"])
@@ -232,7 +232,7 @@ final class VirtualMachineSwitcherTests {
             machines.draft = "Games"
             machines.create()
             let failure = try #require(machines.failure, Comment(rawValue: step))
-            #expect(failure.title == String(localized: "The virtual machine could not be created"), Comment(rawValue: step))
+            #expect(failure.title == String(localized: "The profile could not be created"), Comment(rawValue: step))
             #expect(failure.message.isEmpty, Comment(rawValue: "\(step): \(failure.message)"))
         }
     }
@@ -291,7 +291,7 @@ final class VirtualMachineSwitcherTests {
             #expect(machines.canCreate, "\(taken)")
             machines.create()
             let failure = try #require(machines.failure, "\(taken)")
-            #expect(failure.title == String(localized: "The virtual machine could not be created"))
+            #expect(failure.title == String(localized: "The profile could not be created"))
             #expect(failure.message == VirtualMachineWords.exists, "\(taken)")
             #expect(!machines.creating && machines.draft == taken, "the name was thrown away")
             machines.failure = nil
