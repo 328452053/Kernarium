@@ -148,7 +148,23 @@ public:
             protocol::virtioGpuFeatureContextInit |
             (gpu_.offersMemoryReport()
                     ? protocol::virtioGpuFeatureUmlMemoryReport
+                    : 0U) |
+            protocol::virtioGpuFeatureUmlColor |
+            (gpu_.offersScanout10Bit()
+                    ? protocol::virtioGpuFeatureUmlScanout10Bit
                     : 0U);
+    }
+
+    void featuresNegotiated(std::uint64_t features) noexcept override
+    {
+        gpu_.featuresNegotiated(features);
+    }
+
+    /* A guest that slept describes its frames again when it wakes. */
+    void ringEnabledAgain(std::uint32_t queueIndex) noexcept override
+    {
+        if (queueIndex == protocol::gpuControlQueue)
+            gpu_.controlQueueResumed();
     }
 
     [[nodiscard]] std::size_t queueCount() const noexcept override
@@ -534,6 +550,9 @@ public:
         case protocol::GpuCommand::updateCursor: name = "UPDATE_CURSOR"; break;
         case protocol::GpuCommand::moveCursor: name = "MOVE_CURSOR"; break;
         case protocol::GpuCommand::umlGetMemory: name = "UML_GET_MEMORY"; break;
+        case protocol::GpuCommand::umlSetScanoutDescription:
+            name = "UML_SET_SCANOUT_DESCRIPTION";
+            break;
         }
         char text[320];
         int length = name != nullptr

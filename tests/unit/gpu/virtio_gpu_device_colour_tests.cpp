@@ -1,0 +1,690 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/* The device's side of the colour extension (kernel/common/gpu): a guest
+ * describes the frames of its scanout with SET_SCANOUT_DESCRIPTION, the
+ * description applies to the flushes that follow it in queue order and never
+ * to an earlier one, and the device hands it to the display with every frame.
+ * A guest that never describes, one that reset, and one that resumed from a
+ * suspend have the description of an sRGB SDR frame. The colour EDID blocks
+ * and the 10-bit formats go to a driver that negotiated them only, and a body
+ * the device does not know is refused with the description in force kept. */
+
+#include "colour_test_support.hpp"
+#include "require.hpp"
+
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <exception>
+#include <string>
+#include <vector>
+
+namespace uml::gpu::testing {
+namespace {
+
+using ::uml::testing::require;
+using protocol::GpuResponse;
+
+constexpr std::uint32_t scanoutResourceId = 7;
+constexpr std::uint32_t frameSize = 64;
+constexpr std::uint32_t colorimetryDisplayP3 = 12;
+constexpr std::uint32_t colorimetryBt2020Rgb = 9;
+constexpr std::uint32_t colorimetryBt2020Ycc = 10;
+constexpr std::uint8_t eotfPq = 2;
+constexpr std::uint8_t eotfHlg = 3;
+
+/* A device and its renderer, with a driver that negotiated what the test
+ * says. */
+struct Guest {
+    ColourRenderer renderer;
+    VirtioGpuDevice device {renderer, noGuestReads, noGuestMappings, 160};
+
+    explicit Guest(std::uint64_t features = protocol::virtioGpuFeatureUmlColor)
+    {
+        device.featuresNegotiated(features);
+    }
+
+    [[nodiscard]] GpuResponse send(const std::vector<std::uint8_t>& request)
+    {
+        return responseOf(device.process(request, false));
+    }
+
+    [[nodiscard]] GpuResponse describe(
+        const virtio_gpu_uml_set_scanout_description& wire)
+    {
+        return send(descriptionCommand(wire));
+    }
+
+    /* A 2D resource shown on the scanout, which flushes then present. */
+    void showResource()
+    {
+        protocol::GpuResourceCreate2d create {};
+        create.resourceId = scanoutResourceId;
+        create.format = static_cast<std::uint32_t>(protocol::GpuFormat::b8g8r8a8Unorm);
+        create.width = frameSize;
+        create.height = frameSize;
+        require(send(command(protocol::GpuCommand::resourceCreate2d, create)) ==
+                GpuResponse::okNoData,
+            "the resource was not created");
+        scanout(scanoutResourceId);
+    }
+
+    void scanout(std::uint32_t resourceId)
+    {
+        protocol::GpuSetScanout set {};
+        set.rectangle = {0, 0, frameSize, frameSize};
+        set.scanoutId = 0;
+        set.resourceId = resourceId;
+        require(send(command(protocol::GpuCommand::setScanout, set)) ==
+                GpuResponse::okNoData,
+            "the scanout was not set");
+    }
+
+    void flush(std::uint32_t resourceId = scanoutResourceId)
+    {
+        protocol::GpuResourceFlush flushed {};
+        flushed.rectangle = {0, 0, frameSize, frameSize};
+        flushed.resourceId = resourceId;
+        require(send(command(protocol::GpuCommand::resourceFlush, flushed)) ==
+                GpuResponse::okNoData,
+            "the flush was refused");
+    }
+
+    [[nodiscard]] const FrameDescription& lastFrame() const
+    {
+        require(!renderer.frames.empty(), "no frame was presented");
+        const auto& frame = renderer.frames.back();
+        return frame.direct ? frame.carried : frame.held;
+    }
+};
+
+FrameDescription srgb() { return {}; }
+
+[[nodiscard]] bool contains(const std::string& line, const std::string& text)
+{
+    return line.find(text) != std::string::npos;
+}
+
+void noDescriptionIsSrgbSdr()
+{
+    Guest guest;
+    guest.showResource();
+    guest.flush();
+    guest.flush();
+    require(guest.renderer.frames.size() == 2, "the flushes were not presented");
+    for (const auto& frame : guest.renderer.frames) {
+        require(frame.held == srgb() && !frame.held.hdr(),
+            "a frame with no description was not sRGB SDR");
+    }
+    require(guest.renderer.told.empty() && guest.renderer.lines.empty(),
+        "a guest that never described told the display or logged");
+    /* A guest without the extension has nothing to describe with. */
+    Guest plain {0};
+    plain.showResource();
+    require(plain.describe(withMetadata(colorimetryDisplayP3, eotfPq)) ==
+            GpuResponse::errorUnspecified,
+        "a driver without the extension described its frames");
+    plain.flush();
+    require(plain.lastFrame() == srgb() && plain.renderer.lines.empty(),
+        "a refused description changed the frames");
+    /* The 10-bit feature alone is not the colour extension. */
+    Guest tenBit {protocol::virtioGpuFeatureUmlScanout10Bit};
+    require(tenBit.describe(wireDescription(colorimetryDisplayP3)) ==
+            GpuResponse::errorUnspecified,
+        "the 10-bit feature alone allowed a description");
+}
+
+void everyColorimetryValueIsKept()
+{
+    Guest guest;
+    guest.showResource();
+    for (std::uint32_t value = 0; value <= 15; ++value) {
+        require(guest.describe(wireDescription(value)) == GpuResponse::okNoData,
+            "a colorimetry value was refused");
+        guest.flush();
+        const auto& frame = guest.lastFrame();
+        require(frame.colorimetry == value && !frame.hasMetadata,
+            "a frame does not carry the colorimetry described");
+        require(guest.device.frameDescription().colorimetry == value,
+            "the device does not keep the colorimetry");
+    }
+    /* Past the last the kernel defines: refused, the last one stays. */
+    require(guest.describe(wireDescription(16)) ==
+            GpuResponse::errorInvalidParameter,
+        "an unknown colorimetry was accepted");
+    guest.flush();
+    require(guest.lastFrame().colorimetry == 15,
+        "a refused colorimetry changed the frames");
+}
+
+void metadataIsPresentAbsentOrSdr()
+{
+    Guest guest;
+    guest.showResource();
+
+    /* Metadata with PQ: every field arrives, and the frame is HDR. */
+    require(guest.describe(withMetadata(colorimetryBt2020Rgb, eotfPq)) ==
+            GpuResponse::okNoData,
+        "metadata was refused");
+    guest.flush();
+    auto frame = guest.lastFrame();
+    require(frame.colorimetry == colorimetryBt2020Rgb && frame.hasMetadata &&
+            frame.eotf == eotfPq && frame.hdr(),
+        "the PQ description is not HDR");
+    require(frame.displayPrimaries[0][0] == 34000 &&
+            frame.displayPrimaries[0][1] == 16000 &&
+            frame.displayPrimaries[1][0] == 13250 &&
+            frame.displayPrimaries[1][1] == 34500 &&
+            frame.displayPrimaries[2][0] == 7500 &&
+            frame.displayPrimaries[2][1] == 3000 &&
+            frame.whitePoint[0] == 15635 && frame.whitePoint[1] == 16450,
+        "the primaries or the white point were not kept");
+    require(frame.maxDisplayMasteringLuminance == 1000 &&
+            frame.minDisplayMasteringLuminance == 50 && frame.maxCll == 800 &&
+            frame.maxFall == 400,
+        "the luminances were not kept");
+
+    /* HLG. */
+    require(guest.describe(withMetadata(colorimetryBt2020Ycc, eotfHlg)) ==
+            GpuResponse::okNoData,
+        "an HLG description was refused");
+    guest.flush();
+    require(guest.lastFrame().eotf == eotfHlg && guest.lastFrame().hdr() &&
+            guest.lastFrame().colorimetry == colorimetryBt2020Ycc,
+        "the HLG description is not HLG");
+
+    /* Metadata that says traditional SDR gamma: present, and not HDR. */
+    require(guest.describe(withMetadata(colorimetryDisplayP3, 0)) ==
+            GpuResponse::okNoData,
+        "SDR metadata was refused");
+    guest.flush();
+    frame = guest.lastFrame();
+    require(frame.hasMetadata && frame.eotf == 0 && !frame.hdr() &&
+            frame.colorimetry == colorimetryDisplayP3,
+        "metadata with the SDR EOTF is HDR");
+    /* Traditional gamma HDR is an EOTF too. */
+    require(guest.describe(withMetadata(colorimetryDisplayP3, 1)) ==
+            GpuResponse::okNoData,
+        "EOTF 1 was refused");
+    guest.flush();
+    require(guest.lastFrame().eotf == 1 && guest.lastFrame().hdr(),
+        "traditional gamma HDR is not HDR");
+
+    /* No metadata: the committed blob is gone, whatever the colorimetry. */
+    require(guest.describe(wireDescription(colorimetryDisplayP3)) ==
+            GpuResponse::okNoData,
+        "a description without metadata was refused");
+    guest.flush();
+    frame = guest.lastFrame();
+    require(!frame.hasMetadata && frame.eotf == 0 && !frame.hdr() &&
+            frame.maxCll == 0 && frame.displayPrimaries[0][0] == 0 &&
+            frame.colorimetry == colorimetryDisplayP3,
+        "a description without metadata kept the last one's");
+    /* A fifth EOTF does not exist. */
+    require(guest.describe(withMetadata(colorimetryDisplayP3, 4)) ==
+            GpuResponse::errorInvalidParameter,
+        "EOTF 4 was accepted");
+    guest.flush();
+    require(!guest.lastFrame().hasMetadata,
+        "a refused EOTF changed the frames");
+}
+
+void aDescriptionAppliesFromTheNextFlush()
+{
+    Guest guest;
+    guest.showResource();
+    /* flush 1: nothing described; then P3; flush 2 and 3; then HDR; flush 4;
+     * then back to sRGB; flush 5. A description never reaches a flush that
+     * came before it in the queue. */
+    guest.flush();
+    require(guest.describe(wireDescription(colorimetryDisplayP3)) ==
+            GpuResponse::okNoData,
+        "the P3 description was refused");
+    guest.flush();
+    guest.flush();
+    require(guest.describe(withMetadata(colorimetryBt2020Rgb, eotfPq)) ==
+            GpuResponse::okNoData,
+        "the HDR description was refused");
+    guest.flush();
+    require(guest.describe(wireDescription(0)) == GpuResponse::okNoData,
+        "the sRGB description was refused");
+    guest.flush();
+    const auto& frames = guest.renderer.frames;
+    require(frames.size() == 5, "five flushes were not five frames");
+    require(frames[0].held == srgb(), "flush 1 saw a later description");
+    require(frames[1].held.colorimetry == colorimetryDisplayP3 &&
+            !frames[1].held.hasMetadata,
+        "flush 2 does not have the P3 description");
+    require(frames[2].held == frames[1].held,
+        "flush 3 does not keep the P3 description");
+    require(frames[3].held.colorimetry == colorimetryBt2020Rgb &&
+            frames[3].held.eotf == eotfPq,
+        "flush 4 does not have the HDR description");
+    require(frames[4].held == srgb(), "flush 5 does not have sRGB again");
+    /* Told to the display only when it changed, in order. */
+    require(guest.renderer.told.size() == 3, "the display was told wrongly");
+    require(guest.renderer.told[0].colorimetry == colorimetryDisplayP3 &&
+            guest.renderer.told[1].eotf == eotfPq &&
+            guest.renderer.told[2] == srgb(),
+        "the display was told something else");
+    /* Described again unchanged: not told again, and not logged again. */
+    const auto told = guest.renderer.told.size();
+    const auto logged = guest.renderer.lines.size();
+    require(guest.describe(wireDescription(0)) == GpuResponse::okNoData,
+        "a repeat was refused");
+    require(guest.renderer.told.size() == told &&
+            guest.renderer.lines.size() == logged,
+        "an unchanged description was told or logged again");
+}
+
+void everyChangeIsLoggedOnceWithItsFlush()
+{
+    Guest guest;
+    guest.showResource();
+    guest.flush();
+    guest.flush();
+    require(guest.describe(wireDescription(colorimetryDisplayP3)) ==
+            GpuResponse::okNoData,
+        "the description was refused");
+    guest.flush();
+    require(guest.describe(withMetadata(colorimetryBt2020Rgb, eotfPq)) ==
+            GpuResponse::okNoData,
+        "the HDR description was refused");
+    const auto& lines = guest.renderer.lines;
+    require(lines.size() == 2, "each change is logged once");
+    /* Two flushes have come: the description applies from the third. */
+    require(contains(lines[0], "from flush 3") &&
+            contains(lines[0], "colorimetry=12") &&
+            contains(lines[0], "metadata=none"),
+        "the first line does not say what changed and from which flush");
+    require(contains(lines[1], "from flush 4") &&
+            contains(lines[1], "colorimetry=9") && contains(lines[1], "eotf=2") &&
+            contains(lines[1], "max_luminance=1000") &&
+            contains(lines[1], "min_luminance=50") &&
+            contains(lines[1], "max_cll=800") && contains(lines[1], "max_fall=400"),
+        "the second line does not say what changed and from which flush");
+    /* The count of flushes runs on across the guest's reset. */
+    guest.device.reset();
+    require(guest.device.scanoutFlushCount() == 3,
+        "the flush count did not survive the reset");
+}
+
+/* A log shows a driver sends descriptions at all by its first one, even
+ * when that is what the device already holds. */
+void theFirstDescriptionIsLoggedEvenWhenItIsSrgb()
+{
+    Guest guest;
+    guest.showResource();
+    guest.flush();
+    require(guest.describe(wireDescription(0)) == GpuResponse::okNoData,
+        "the sRGB description was refused");
+    const auto& lines = guest.renderer.lines;
+    require(lines.size() == 1 && contains(lines[0], "from flush 2") &&
+            contains(lines[0], "first since reset") &&
+            contains(lines[0], "colorimetry=0") &&
+            contains(lines[0], "metadata=none"),
+        "the first description was not logged with its flush");
+    require(guest.renderer.told.empty(),
+        "the display was told of a description that changes nothing");
+    require(guest.describe(wireDescription(0)) == GpuResponse::okNoData &&
+            lines.size() == 1,
+        "the second description was logged");
+
+    /* Each return to nothing described makes the next one the first. */
+    for (const int how : {0, 1, 2}) {
+        const auto before = lines.size();
+        if (how == 0)
+            guest.device.reset();
+        else if (how == 1)
+            guest.device.controlQueueResumed();
+        else
+            guest.device.featuresNegotiated(protocol::virtioGpuFeatureUmlColor);
+        require(lines.size() == before,
+            "a return to sRGB that changes nothing was logged");
+        require(guest.describe(wireDescription(0)) == GpuResponse::okNoData &&
+                lines.size() == before + 1 &&
+                contains(lines.back(), "first since reset"),
+            "the first description after a return was not logged");
+        require(guest.describe(wireDescription(0)) == GpuResponse::okNoData &&
+                lines.size() == before + 1,
+            "the second description after a return was logged");
+    }
+}
+
+void resetAndResumeReturnToSrgb()
+{
+    for (const bool resume : {false, true}) {
+        Guest guest;
+        guest.showResource();
+        require(guest.describe(withMetadata(colorimetryBt2020Rgb, eotfPq)) ==
+                GpuResponse::okNoData,
+            "the HDR description was refused");
+        guest.flush();
+        require(guest.lastFrame().hdr(), "the description did not apply");
+        if (resume)
+            guest.device.controlQueueResumed();
+        else
+            guest.device.reset();
+        require(guest.renderer.told.back() == srgb() &&
+                guest.device.frameDescription() == srgb(),
+            "the display was not told sRGB SDR");
+        require(contains(guest.renderer.lines.back(), resume ? "resume" : "reset"),
+            "the return to sRGB was not logged with its cause");
+        if (!resume)
+            guest.showResource();
+        guest.flush();
+        require(guest.lastFrame() == srgb(),
+            "a frame after the return was not sRGB SDR");
+        /* Until the next description. */
+        require(guest.describe(wireDescription(colorimetryDisplayP3)) ==
+                GpuResponse::okNoData,
+            "a description after the return was refused");
+        guest.flush();
+        require(guest.lastFrame().colorimetry == colorimetryDisplayP3,
+            "a description after the return did not apply");
+    }
+
+    /* A resume that finds sRGB says nothing. */
+    Guest quiet;
+    quiet.device.controlQueueResumed();
+    require(quiet.renderer.told.empty() && quiet.renderer.lines.empty(),
+        "a resume without a description told or logged");
+
+    /* The connection's end: the description is the guest's. */
+    Guest ended;
+    ended.showResource();
+    require(ended.describe(wireDescription(colorimetryDisplayP3)) ==
+            GpuResponse::okNoData,
+        "the description was refused");
+    ended.device.featuresNegotiated(0);
+    require(ended.device.frameDescription() == srgb(),
+        "the connection's end kept the description");
+    require(ended.describe(wireDescription(colorimetryDisplayP3)) ==
+            GpuResponse::errorUnspecified,
+        "a description came through without the extension");
+}
+
+void aDirectFrameCarriesItsDescription()
+{
+    Guest guest;
+    guest.renderer.directPresentation = true;
+    protocol::GpuResourceCreate3d create {};
+    create.resourceId = scanoutResourceId;
+    create.target = 2;
+    create.format = static_cast<std::uint32_t>(protocol::GpuFormat::b8g8r8a8Unorm);
+    create.bind = 0x2 | 0x4000;
+    create.width = frameSize;
+    create.height = frameSize;
+    create.depth = 1;
+    create.arraySize = 1;
+    require(guest.send(command(protocol::GpuCommand::resourceCreate3d, create)) ==
+            GpuResponse::okNoData,
+        "the 3D resource was not created");
+    guest.scanout(scanoutResourceId);
+    guest.flush();
+    require(guest.renderer.frames.size() == 1 &&
+            guest.renderer.frames[0].direct &&
+            guest.renderer.frames[0].carried == srgb(),
+        "a direct frame with no description is not sRGB SDR");
+    require(guest.describe(withMetadata(colorimetryBt2020Rgb, eotfPq)) ==
+            GpuResponse::okNoData,
+        "the HDR description was refused");
+    guest.flush();
+    require(guest.renderer.frames.size() == 2 &&
+            guest.renderer.frames[1].direct &&
+            guest.renderer.frames[1].carried.hdr() &&
+            guest.renderer.frames[1].carried.colorimetry == colorimetryBt2020Rgb,
+        "a direct frame does not carry the description");
+    require(guest.renderer.frames[0].carried == srgb(),
+        "the earlier frame's description changed");
+    /* The display is told too, for a frame it makes of the CPU copy. */
+    require(guest.renderer.told.size() == 1 && guest.renderer.told[0].hdr(),
+        "the display was not told");
+}
+
+void aBodyTheDeviceDoesNotKnowIsRefused()
+{
+    Guest guest;
+    guest.showResource();
+    require(guest.describe(withMetadata(colorimetryDisplayP3, eotfPq)) ==
+            GpuResponse::okNoData,
+        "the description was refused");
+    guest.flush();
+    const auto held = guest.lastFrame();
+    const auto logged = guest.renderer.lines.size();
+    const auto told = guest.renderer.told.size();
+
+    auto expectRefused = [&](const char* what, GpuResponse expected,
+                             const std::vector<std::uint8_t>& request) {
+        require(guest.send(request) == expected, what);
+        guest.flush();
+        require(guest.lastFrame() == held && guest.device.frameDescription() == held,
+            what);
+        require(guest.renderer.lines.size() == logged &&
+                guest.renderer.told.size() == told,
+            what);
+    };
+
+    const auto good = descriptionCommand(wireDescription(colorimetryBt2020Rgb));
+    /* A body that is not 96 bytes. */
+    auto shortBody = good;
+    shortBody.pop_back();
+    expectRefused("a short body", GpuResponse::errorInvalidParameter, shortBody);
+    auto longBody = good;
+    longBody.push_back(0);
+    expectRefused("a long body", GpuResponse::errorInvalidParameter, longBody);
+    expectRefused("a header alone", GpuResponse::errorInvalidParameter,
+        std::vector<std::uint8_t>(good.begin(),
+            good.begin() + sizeof(protocol::GpuControlHeader)));
+
+    auto edited = [&](auto edit) {
+        auto wire = wireDescription(colorimetryBt2020Rgb);
+        edit(wire);
+        return descriptionCommand(wire);
+    };
+    expectRefused("another version", GpuResponse::errorInvalidParameter,
+        edited([](auto& wire) { wire.version = 2; }));
+    expectRefused("version 0", GpuResponse::errorInvalidParameter,
+        edited([](auto& wire) { wire.version = 0; }));
+    expectRefused("another scanout", GpuResponse::errorInvalidScanout,
+        edited([](auto& wire) { wire.scanout_id = 1; }));
+    expectRefused("an unknown flag", GpuResponse::errorInvalidParameter,
+        edited([](auto& wire) { wire.flags = 2; }));
+    expectRefused("a flag beside the known one", GpuResponse::errorInvalidParameter,
+        edited([](auto& wire) {
+            wire.flags = VIRTIO_GPU_UML_DESCRIPTION_METADATA_PRESENT | 0x100;
+        }));
+    expectRefused("a colorimetry past the last", GpuResponse::errorInvalidParameter,
+        edited([](auto& wire) { wire.colorimetry = 16; }));
+    expectRefused("reserved bytes", GpuResponse::errorInvalidParameter,
+        edited([](auto& wire) { wire.reserved[25] = 1; }));
+    expectRefused("metadata without its flag", GpuResponse::errorInvalidParameter,
+        edited([](auto& wire) { wire.metadata.max_cll = 1; }));
+    expectRefused("another metadata type", GpuResponse::errorInvalidParameter,
+        edited([](auto& wire) {
+            wire.flags = VIRTIO_GPU_UML_DESCRIPTION_METADATA_PRESENT;
+            wire.metadata.metadata_type = 1;
+        }));
+    expectRefused("another static metadata type", GpuResponse::errorInvalidParameter,
+        edited([](auto& wire) {
+            wire.flags = VIRTIO_GPU_UML_DESCRIPTION_METADATA_PRESENT;
+            wire.metadata.static_metadata_type = 1;
+        }));
+    expectRefused("an unknown EOTF", GpuResponse::errorInvalidParameter,
+        edited([](auto& wire) {
+            wire.flags = VIRTIO_GPU_UML_DESCRIPTION_METADATA_PRESENT;
+            wire.metadata.eotf = 4;
+        }));
+    /* The one that is whole still applies. */
+    require(guest.send(good) == GpuResponse::okNoData,
+        "a whole body was refused after the others");
+    guest.flush();
+    require(guest.lastFrame().colorimetry == colorimetryBt2020Rgb &&
+            !guest.lastFrame().hasMetadata,
+        "the whole body did not apply");
+}
+
+void theColourEdidGoesToANegotiatingDriverOnly()
+{
+    const DisplayColourOptions hdr {
+        .capability = {.wide = true,
+            .hdr = true,
+            .luminanceCode = 115,
+            .transfer = HdrTransfer::both}};
+    auto edidSize = [](Guest& guest) {
+        protocol::GpuGetEdid request {};
+        request.header.type =
+            static_cast<std::uint32_t>(protocol::GpuCommand::getEdid);
+        std::vector<std::uint8_t> bytes(sizeof(request));
+        std::memcpy(bytes.data(), &request, sizeof(request));
+        const auto reply = guest.device.process(bytes, false);
+        require(responseOf(reply) == GpuResponse::okEdid, "no EDID");
+        protocol::GpuEdid information {};
+        std::memcpy(&information, reply.data(),
+            std::min(reply.size(), sizeof(information)));
+        return information.size;
+    };
+    Guest negotiating;
+    negotiating.renderer.options = hdr;
+    require(edidSize(negotiating) == 256, "a negotiating driver got no blocks");
+    Guest plain {0};
+    plain.renderer.options = hdr;
+    require(edidSize(plain) == 128, "a driver without the extension got blocks");
+    Guest tenBitOnly {protocol::virtioGpuFeatureUmlScanout10Bit};
+    tenBitOnly.renderer.options = hdr;
+    require(edidSize(tenBitOnly) == 128,
+        "the 10-bit feature alone got colour blocks");
+    /* A display with no capability gives every driver the one EDID. */
+    Guest sdr;
+    require(edidSize(sdr) == 128, "an sRGB display's EDID has blocks");
+    /* The driver negotiates again after the connection ended. */
+    negotiating.device.featuresNegotiated(0);
+    require(edidSize(negotiating) == 128, "the blocks outlived the connection");
+    negotiating.device.featuresNegotiated(protocol::virtioGpuFeatureUmlColor);
+    require(edidSize(negotiating) == 256, "a driver that negotiated again");
+}
+
+void tenBitFormatsAreRefusedUnlessNegotiated()
+{
+    constexpr std::uint32_t formats[] {
+        protocol::gpuFormatUmlR10G10B10X2, protocol::gpuFormatUmlR10G10B10A2};
+    for (const auto format : formats) {
+        for (const bool negotiated : {false, true}) {
+            Guest guest {protocol::virtioGpuFeatureUmlColor |
+                (negotiated ? protocol::virtioGpuFeatureUmlScanout10Bit : 0U)};
+            const auto expected = negotiated ? GpuResponse::okNoData
+                                             : GpuResponse::errorInvalidParameter;
+            protocol::GpuResourceCreate2d create2d {};
+            create2d.resourceId = 3;
+            create2d.format = format;
+            create2d.width = 8;
+            create2d.height = 8;
+            require(guest.send(command(
+                        protocol::GpuCommand::resourceCreate2d, create2d)) ==
+                    expected,
+                "a 10-bit RESOURCE_CREATE_2D was decided wrongly");
+            protocol::GpuResourceCreate3d create3d {};
+            create3d.resourceId = 4;
+            create3d.target = 2;
+            create3d.format = format;
+            create3d.width = 8;
+            create3d.height = 8;
+            create3d.depth = 1;
+            create3d.arraySize = 1;
+            require(guest.send(command(
+                        protocol::GpuCommand::resourceCreate3d, create3d)) ==
+                    expected,
+                "a 10-bit RESOURCE_CREATE_3D was decided wrongly");
+            /* A blob scanout: the format is the one thing that differs. */
+            protocol::GpuContextCreate context {};
+            context.header.contextId = 1;
+            require(guest.send(command(
+                        protocol::GpuCommand::contextCreate, context)) ==
+                    GpuResponse::okNoData,
+                "the context was not created");
+            protocol::GpuResourceCreateBlob blobCreate {};
+            blobCreate.header.contextId = 1;
+            blobCreate.resourceId = 9;
+            blobCreate.memory = protocol::blobMemoryHost3d;
+            blobCreate.size = 4096;
+            require(guest.send(command(
+                        protocol::GpuCommand::resourceCreateBlob, blobCreate)) ==
+                    GpuResponse::okNoData,
+                "the blob was not created");
+            protocol::GpuSetScanoutBlob blob {};
+            blob.rectangle = {0, 0, 8, 8};
+            blob.scanoutId = 0;
+            blob.resourceId = 9;
+            blob.width = 8;
+            blob.height = 8;
+            blob.format = format;
+            blob.strides = {32, 0, 0, 0};
+            require(guest.send(command(
+                        protocol::GpuCommand::setScanoutBlob, blob)) == expected,
+                "a 10-bit SET_SCANOUT_BLOB was decided wrongly");
+        }
+    }
+    /* The 10-bit feature without the colour feature negotiates neither. */
+    Guest tenBitOnly {protocol::virtioGpuFeatureUmlScanout10Bit};
+    protocol::GpuResourceCreate2d create {};
+    create.resourceId = 3;
+    create.format = protocol::gpuFormatUmlR10G10B10X2;
+    create.width = 8;
+    create.height = 8;
+    require(tenBitOnly.send(command(
+                protocol::GpuCommand::resourceCreate2d, create)) ==
+            GpuResponse::errorInvalidParameter,
+        "the 10-bit feature without colour allowed a format");
+    /* Today's formats stay as they were. */
+    Guest ordinary {0};
+    create.format = static_cast<std::uint32_t>(protocol::GpuFormat::b8g8r8x8Unorm);
+    require(ordinary.send(command(
+                protocol::GpuCommand::resourceCreate2d, create)) ==
+            GpuResponse::okNoData,
+        "an ordinary format was refused");
+    /* The device does not name the formats it never converts. */
+    create.resourceId = 5;
+    create.format = 0x0f03;
+    require(ordinary.send(command(
+                protocol::GpuCommand::resourceCreate2d, create)) ==
+            GpuResponse::errorInvalidParameter,
+        "an unknown format was accepted");
+}
+
+void theProductOffersNo10BitUnlessATestSaysSo()
+{
+    Guest product;
+    require(!product.device.offersScanout10Bit() &&
+            !protocol::productOffersScanout10Bit,
+        "the product offers the 10-bit formats");
+    Guest test;
+    test.renderer.options.test.offerScanout10Bit = true;
+    require(test.device.offersScanout10Bit(),
+        "the test launcher's offer was not honoured");
+}
+
+} // namespace
+} // namespace uml::gpu::testing
+
+int main()
+{
+    try {
+        uml::gpu::testing::noDescriptionIsSrgbSdr();
+        uml::gpu::testing::everyColorimetryValueIsKept();
+        uml::gpu::testing::metadataIsPresentAbsentOrSdr();
+        uml::gpu::testing::aDescriptionAppliesFromTheNextFlush();
+        uml::gpu::testing::everyChangeIsLoggedOnceWithItsFlush();
+        uml::gpu::testing::theFirstDescriptionIsLoggedEvenWhenItIsSrgb();
+        uml::gpu::testing::resetAndResumeReturnToSrgb();
+        uml::gpu::testing::aDirectFrameCarriesItsDescription();
+        uml::gpu::testing::aBodyTheDeviceDoesNotKnowIsRefused();
+        uml::gpu::testing::theColourEdidGoesToANegotiatingDriverOnly();
+        uml::gpu::testing::tenBitFormatsAreRefusedUnlessNegotiated();
+        uml::gpu::testing::theProductOffersNo10BitUnlessATestSaysSo();
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "%s\n", error.what());
+        return 1;
+    }
+    std::puts("gpu-scanout-description: ok");
+    return 0;
+}

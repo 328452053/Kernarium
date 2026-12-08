@@ -32,6 +32,34 @@ it is closed the device calls nothing of the renderer or the display:
   names guest processes blocked on parked requests so the application can
   freeze them until the gate opens.
 
+## Colour description
+
+The device always offers `VIRTIO_GPU_F_UML_COLOR`
+([contract](../../../kernel/common/gpu/README.md#colour-description-virtio_gpu_f_uml_color));
+it offers `VIRTIO_GPU_F_UML_SCANOUT_10BIT` only in a test launcher.
+
+- **Description:** a driver that negotiated the feature sends one description
+  per scanout. It applies to the flushes that follow it on the control queue,
+  waits behind pending fences like any scanout change, and goes to the display
+  beside each presented frame (`FrameDescription` in `display.hpp`);
+  presentation, tagging and readback do not use it yet. No description, a
+  device reset and a resume are sRGB SDR. The log names each change once with
+  the flush it applies from, and the first description after a connection,
+  reset or resume even when it changes nothing.
+- **EDID:** `edid_colour.cpp` builds the base block and the CTA-861 extension.
+  A capability of `{wide colour, extended range, headroom, transfer}` (all off
+  in the product) adds the P3 chromaticities, the colorimetry block, and for
+  extended range the HDR static metadata block; the result goes only to a
+  driver that negotiated the feature and is otherwise the sRGB EDID, byte for
+  byte. The headroom code is `floor(32 * log2(H * 203 / 50))` and HDR is
+  offered only from code 84.
+- **10-bit formats:** refused in resource creation and scanout setup unless
+  negotiated.
+
+Only a test launcher (`UML_APP_COLOUR_TEST`, never part of a product) sets a
+capability or offers the 10-bit feature (`colour_test_options.hpp`).
+
 ## Build and test
 
 `ctest -R gpu-device-held` in the `macos-unit-gpu` tree holds the contract above.
+`ctest -R '^gpu-(edid-colour|scanout-description)$'` holds the colour contract.

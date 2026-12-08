@@ -204,11 +204,24 @@ if(UML_BUILD_UNIT_TESTS AND UML_TARGET_MACOS)
         uml_dependency_prefix_verify)
 endif()
 
+# The colour blocks the display's EDID carries when it has a wide-colour or HDR
+# capability; see edid_colour.hpp.
+add_library(uml_gpu_edid_colour STATIC edid_colour.cpp)
+add_library(UML::GpuEdidColour ALIAS uml_gpu_edid_colour)
+uml_configure_gpu_component(uml_gpu_edid_colour)
+
+# What only the test launcher `uml-darwin-android17-colour-test` adds: the
+# display colour it states with `--display-colour=`. No product links it.
+add_library(uml_gpu_colour_test_options STATIC colour_test_options.cpp)
+add_library(UML::GpuColourTestOptions ALIAS uml_gpu_colour_test_options)
+uml_configure_gpu_component(uml_gpu_colour_test_options)
+
 add_library(uml_gpu_protocol_device STATIC virtio_gpu_device.cpp)
 uml_configure_gpu_component(uml_gpu_protocol_device)
 target_link_libraries(uml_gpu_protocol_device PUBLIC
     uml_gpu_renderer
     uml_gpu_display
+    UML::GpuEdidColour
     UML::GpuMemoryPressure)
 target_link_libraries(uml_gpu_protocol_device PRIVATE UML::PublishedFigures)
 
@@ -267,6 +280,7 @@ if(UML_BUILD_UNIT_TESTS)
     target_compile_definitions(uml_gpu_protocol_device_test_variant PUBLIC
         UML_GPU_DEVICE_TESTING=1)
     target_link_libraries(uml_gpu_protocol_device_test_variant PUBLIC
+        UML::GpuEdidColour
         UML::GpuContextMemoryLedger
         UML::GpuMemoryPressure
         UML::GpuReclaimWait)
@@ -283,6 +297,7 @@ if(UML_BUILD_UNIT_TESTS)
     target_compile_definitions(uml_gpu_protocol_device_software_test_variant
         PUBLIC UML_GPU_DEVICE_TESTING=1)
     target_link_libraries(uml_gpu_protocol_device_software_test_variant PUBLIC
+        UML::GpuEdidColour
         UML::GpuContextMemoryLedger
         UML::GpuMemoryPressure
         UML::GpuReclaimWait)
@@ -300,6 +315,7 @@ if(UML_BUILD_UNIT_TESTS)
     target_compile_definitions(uml_gpu_server_device_test_variant PUBLIC
         UML_GPU_DEVICE_TESTING=1)
     target_link_libraries(uml_gpu_server_device_test_variant PUBLIC
+        UML::GpuEdidColour
         UML::GpuContextMemoryLedger
         UML::GpuMemoryPressure
         UML::GpuReclaimWait

@@ -866,6 +866,29 @@ if(TARGET uml_gpu_service)
         INCLUDES ${_uml_gpu_device_directory} ${CMAKE_CURRENT_SOURCE_DIR}
         UNIT_DIRECTORY)
 
+    # The private colour extension: the EDID of a display with a wide-colour or
+    # HDR capability (the fixture's path is the test's argument), and what the
+    # device does with a guest's frame descriptions.
+    add_executable(uml_gpu_edid_colour_tests edid_colour_tests.cpp)
+    target_link_libraries(uml_gpu_edid_colour_tests PRIVATE
+        uml_gpu_protocol_device_test_variant
+        UML::GpuColourTestOptions
+        uml_gpu_test_metal_shader_cache)
+    target_include_directories(uml_gpu_edid_colour_tests PRIVATE
+        ${_uml_gpu_device_directory} ${CMAKE_CURRENT_SOURCE_DIR})
+    uml_add_unit_test(NAME gpu-edid-colour
+        COMMAND uml_gpu_edid_colour_tests
+            ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/edid-base-blocks.txt
+        LABELS gpu
+        WORKING_DIRECTORY "${_uml_unit_binary_directory}")
+
+    uml_add_gpu_unit_test(gpu-scanout-description
+        uml_gpu_scanout_description_tests
+        virtio_gpu_device_colour_tests.cpp
+        LIBRARIES uml_gpu_protocol_device_test_variant
+        INCLUDES ${_uml_gpu_device_directory} ${CMAKE_CURRENT_SOURCE_DIR}
+        UNIT_DIRECTORY)
+
     uml_add_gpu_unit_test(gpu-device-command-atomicity
         uml_gpu_device_atomicity_tests
         virtio_gpu_device_lifetime_tests.cpp

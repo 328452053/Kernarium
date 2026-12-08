@@ -52,6 +52,9 @@ struct InProcessGpuOptions {
     /* The most device memory a Venus guest may allocate, counted against
      * everything the host GPU holds for this process, or zero for no bound. */
     std::uint64_t deviceMemoryLimit {};
+    /* What the display tells its guest it can show (Display::setColourOptions):
+     * the sRGB display unless a test launcher states otherwise. */
+    DisplayColourOptions colour {};
 };
 
 /* The device memory budget and what the process holds against it. */

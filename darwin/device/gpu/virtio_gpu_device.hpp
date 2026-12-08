@@ -17,6 +17,7 @@
 #include <functional>
 #include <optional>
 #include <span>
+#include <string_view>
 #include <unordered_set>
 #include <unordered_map>
 #include <variant>
@@ -86,6 +87,36 @@ public:
      * subscribe to an event for a change. It is offered while the renderer has
      * a budget. */
     [[nodiscard]] bool offersMemoryReport() const noexcept;
+    /* The private colour extension (kernel/common/gpu): the guest describes
+     * the colour of the frames of its scanout, and gets an EDID with colour
+     * blocks when the display has a wide-colour or HDR capability. The device
+     * always offers it. The 10-bit scanout formats it also carries are offered
+     * only when the product does (protocol::productOffersScanout10Bit) or a
+     * test launcher says so. */
+    [[nodiscard]] bool offersScanout10Bit() const noexcept;
+    /* The features the guest's driver negotiated, as the transport learns
+     * them with SET_FEATURES, and none when the connection ends. The colour
+     * EDID blocks and the description command go to a driver that negotiated
+     * the colour feature only, and the 10-bit formats to one that negotiated
+     * that feature too. The device's reset keeps them: a guest that resets
+     * its device negotiates again. */
+    void featuresNegotiated(std::uint64_t features) noexcept;
+    /* The guest enabled its control queue again after a suspend: it sent
+     * nothing while it slept, and describes its frames again when it wakes,
+     * so what it described before the suspend is not in force. */
+    void controlQueueResumed() noexcept;
+    /* The description the next flush of the guest's scanout will have, and
+     * how many flushes of the scanout the device has seen: a description is
+     * in force from the flush after the last one it saw. The count runs for
+     * the device's life, across the guest's resets. */
+    [[nodiscard]] const FrameDescription& frameDescription() const noexcept
+    {
+        return description_;
+    }
+    [[nodiscard]] std::uint64_t scanoutFlushCount() const noexcept
+    {
+        return scanoutFlushes_;
+    }
     /* How soon a wake asks the transport to evaluate the subscription. */
     enum class MemoryWake {
         /* Graphics memory changed: once a burst of changes has passed. */
@@ -333,6 +364,21 @@ private:
         const protocol::GpuControlHeader& request) const;
     [[nodiscard]] std::vector<std::uint8_t> edid(
         const protocol::GpuGetEdid& request) const;
+    /* SET_SCANOUT_DESCRIPTION: refused with the description unchanged unless
+     * the driver negotiated the colour feature and the body is whole. */
+    [[nodiscard]] std::vector<std::uint8_t> scanoutDescription(
+        const protocol::GpuControlHeader& header,
+        std::span<const std::uint8_t> request);
+    /* Puts `next` in force from the next flush of the scanout, and says so
+     * once if it differs (or when `announce`): `cause` is what changed it. */
+    void setDescription(
+        const FrameDescription& next, std::string_view cause,
+        bool announce = false) noexcept;
+    /* Whether a resource or a scanout may have `format`: one of the formats
+     * the device converts, or a 10-bit one the driver negotiated. */
+    [[nodiscard]] bool acceptsFormat(std::uint32_t format) const noexcept;
+    /* One line of the device's log. */
+    void log(std::string_view line) const noexcept;
     [[nodiscard]] bool readBacking(
         const Resource& resource,
         std::uint64_t offset,
@@ -500,6 +546,16 @@ private:
     std::atomic<std::uint64_t> wokenRefusals_ {};
     std::vector<SharedMemoryAction> sharedMemoryActions_;
     std::uint64_t nextSharedMemoryActionId_ {1};
+    /* The colour extension: what the driver negotiated, the description in
+     * force for the scanout, and how many flushes of the scanout have come. */
+    bool colourNegotiated_ {};
+    bool scanout10BitNegotiated_ {};
+    mutable bool colourNotOfferedReported_ {};
+    /* Whether a description command has come since the connection was made,
+     * reset or resumed. */
+    bool descriptionReceived_ {};
+    FrameDescription description_ {};
+    std::uint64_t scanoutFlushes_ {};
     std::uint32_t scanoutResource_ {};
     protocol::GpuRectangle scanoutRectangle_ {};
     protocol::GpuFormat scanoutFormat_ {};
