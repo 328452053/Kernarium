@@ -244,7 +244,8 @@ controls are gated on runtime `Capabilities`.
   use and the one chosen and opens the Profiles sheet (`ProfilesSheet`,
   `ProfilesModel`): each profile is a tree, its root and its snapshots. A root's
   dialog chooses it (`VirtualMachineSwitcher`) or deletes it, and a root with
-  neither is no button and says why as its hint; the plus button
+  neither is no button: the one chosen says in a line that another comes first,
+  and the one in use says why as its hint; the plus button
   opens the name sheet (`ProfileNameSheet`), and a successful create chooses the
   new one. A choice is stored for the next start and asks to close and reopen
   Andarium; the application never ends itself. The first-launch screen's

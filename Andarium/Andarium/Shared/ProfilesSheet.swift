@@ -94,6 +94,10 @@ struct ProfilesSheet: View {
             store.problem = nil
             store.takeWhenReady = false
             model.profiles.closed()
+            // A question started while a restore ran goes with the sheet that
+            // the finished restore closes; where an alert closed it instead,
+            // Home's copy asks it after the alert (`VirtualMachineAlerts`).
+            if !model.refusesSheets { switcher.endQuestions() }
         }
     }
 }
@@ -133,7 +137,8 @@ struct ProfileTreeSection: View {
     }
 
     /// A button that opens the root's dialog where the dialog offers something;
-    /// otherwise plain words that carry the reason as their hint.
+    /// otherwise plain words: the profile in use carries its reason as their
+    /// hint, the one chosen has its own line (`ProfileTree.reason`).
     private func root(hasChildren: Bool) -> some View {
         let total = model.snapshots.total
         let line = tree.line(total: total)
@@ -149,6 +154,14 @@ struct ProfileTreeSection: View {
                 .font(.footnote)
                 .foregroundStyle(tree.standing == .chosen ? Color.accentColor : Color.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            // Why no action deletes it, and what comes first. The row's label
+            // reads it, so the hint does not (`ProfileTree.spoken`).
+            if let reason = tree.reason {
+                Text(reason)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         return Group {
             if offered.offersAnything {
@@ -210,13 +223,14 @@ struct ProfileTreeSection: View {
             } label: {
                 SnapshotRow(item: item, frees: nil, showsSize: false)
                     .opacity(0.75)
-                    .overlay(alignment: .trailing) {
-                        if leaving { ProgressView().controlSize(.small) }
-                    }
                     .contentShape(.rect)
             }
             .buttonStyle(.plain)
             .disabled(leaving)
+            // Outside the disabled button, which would fade it with the row.
+            .overlay(alignment: .trailing) {
+                if leaving { ProgressView().accessibilityHidden(true) }
+            }
             .accessibilityValue(leaving ? ProfileWords.deleting : "")
             .modifier(OtherSnapshotDialog(snapshot: picked))
             .treeRow(.child(.snapshot, last: last), leading: 34)
@@ -388,7 +402,7 @@ struct OtherSnapshotPrompts: ViewModifier {
     func body(content: Content) -> some View {
         let target = model.profiles.deleteTarget
         content.alert(
-            target.map { SnapshotWords.deleteTitle(of: $0.item) } ?? "",
+            target.map { ProfileWords.deleteSnapshot($0.item, from: $0.profileName) } ?? "",
             isPresented: Binding(
                 get: { model.profiles.deleteTarget != nil },
                 set: { if !$0 { model.profiles.deleteTarget = nil } }),

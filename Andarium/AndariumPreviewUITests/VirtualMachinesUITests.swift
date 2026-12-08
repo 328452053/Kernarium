@@ -122,6 +122,10 @@ final class VirtualMachinesUITests: XCTestCase {
     func testARootsDialogSaysWhyItsProfileCannotBeDeleted() {
         let app = launch(inUse: "Work", next: "Games", machines: "Work,Games,Music")
         openSheet(app)
+        // The profile in use says only "In use"; the one chosen has a line of its own, below.
+        let reason = "Can\u{2019}t be deleted while chosen. Choose another profile first."
+        XCTAssertTrue(root(app, "Work").waitForExistence(timeout: 5))
+        XCTAssertFalse(root(app, "Work").label.contains(reason), root(app, "Work").label)
         // The one in use can take the choice back, and its dialog says why it is not deleted.
         open(app, root: "Work")
         XCTAssertTrue(app.staticTexts["The profile in use can\u{2019}t be deleted."].waitForExistence(timeout: 5))
@@ -136,7 +140,8 @@ final class VirtualMachinesUITests: XCTestCase {
         XCTAssertFalse(games.elementType == .button, "the root of the profile chosen is a button")
         games.tap()
         XCTAssertFalse(app.buttons["Cancel"].waitForExistence(timeout: 1.5), "a root that offers nothing opened a dialog")
-        XCTAssertFalse(app.staticTexts["The profile chosen for the next start can\u{2019}t be deleted."].exists)
+        // Its line says why, and what comes first.
+        XCTAssertTrue(games.label.contains(reason), games.label)
         open(app, root: "Music")
         XCTAssertTrue(app.buttons["Delete profile\u{2026}"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Choose for next start"].exists)

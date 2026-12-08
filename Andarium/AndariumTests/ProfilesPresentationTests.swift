@@ -14,7 +14,8 @@ import UIKit
 /// Home's copy of the dialogs is not to ask for the same flag in that turn, where
 /// UIKit would refuse one of the two (`RefusedPresentationTests`): the alert
 /// is shown, and what the sheet asked comes back once it is answered, never
-/// a flag set with nothing on screen.
+/// a flag set with nothing on screen. A question asked while a restore runs
+/// goes with the sheet that the finished restore closes.
 /// SwiftUI publishes its accessibility elements only while application
 /// accessibility is on (the Simulator preference
 /// `ApplicationAccessibilityEnabled`); a run without it finds none and fails.
@@ -104,6 +105,61 @@ final class ProfilesPresentationTests {
         return true
     }
 
+    /// The question the person starts in the sheet, and the wait for it to show.
+    private func ask(
+        _ question: Question, in home: ProfilesTestHome, over controller: UIViewController
+    ) async throws {
+        let switcher = home.machines
+        switch question {
+        case .name: switcher.beginCreate()
+        case .delete: switcher.requestDelete(try #require(home.made["Travel"]))
+        case .choice: switcher.choose(home.id("Games"))
+        case .failure: switcher.failure = .init(title: Self.failureTitle, message: "")
+        }
+        #expect(await eventually { isShown(question, over: controller, switcher: switcher) },
+            "\(question) is not shown over the sheet: \(presented(controller))")
+    }
+
+    /// A restore under way when the person asks something of the sheet: the
+    /// finished restore closes the sheet (`SnapshotsModel.finishRestore`, which
+    /// sets `sheet` to nil as done here), with no alert, and the question goes
+    /// with it. It is not left set with nothing on screen, to turn up the
+    /// next time the sheet opens.
+    @Test(arguments: [Question.name, .delete, .choice])
+    func aQuestionAskedWhileARestoreRunsEndsWithTheSheetTheFinishedRestoreCloses(_ question: Question) async throws {
+        let home = try ProfilesTestHome(["Games", "Travel"])
+        defer { home.remove() }
+        let model = home.model
+        let switcher = home.machines
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let controller = AndariumHostingController(
+            rootView: RootView(entry: AppEntry(overrides: LaunchOverrides())).environment(model), model: model)
+        lease.window.rootViewController = controller
+        defer { controller.dismiss(animated: false) }
+
+        model.sheet = .profiles
+        #expect(await eventually { presented(controller).count == 1 && !(presented(controller)[0].isBeingPresented) },
+            "no Profiles sheet: \(presented(controller))")
+        try await Task.sleep(for: .milliseconds(600))
+        try await ask(question, in: home, over: controller)
+        try await Task.sleep(for: .milliseconds(600))
+
+        // The restore ends and closes the sheet; no alert is up.
+        #expect(!model.refusesSheets)
+        model.sheet = nil
+        #expect(await eventually { presented(controller).isEmpty }, "still up: \(presented(controller))")
+        #expect(await eventually { !isSet(question, switcher) }, "\(question) is set with nothing to show it")
+        // Nothing comes back: not on Home, not when the sheet opens again.
+        try await Task.sleep(for: .milliseconds(1000))
+        #expect(!isSet(question, switcher) && presented(controller).isEmpty, "\(question) came back: \(presented(controller))")
+        model.sheet = .profiles
+        #expect(await eventually { presented(controller).count == 1 && !(presented(controller)[0].isBeingPresented) },
+            "no Profiles sheet: \(presented(controller))")
+        try await Task.sleep(for: .milliseconds(1000))
+        #expect(presented(controller).count == 1, "the sheet opened with a question: \(presented(controller))")
+    }
+
     @Test(arguments: Question.allCases)
     func aRootAlertOverAQuestionOfTheSheetIsShownAndTheQuestionComesBackAfterIt(_ question: Question) async throws {
         let home = try ProfilesTestHome(["Games", "Travel"])
@@ -125,14 +181,7 @@ final class ProfilesPresentationTests {
         #expect(await eventually { presented(controller).count == 1 && !(presented(controller)[0].isBeingPresented) },
             "no Profiles sheet: \(presented(controller))")
         try await Task.sleep(for: .milliseconds(600))
-        switch question {
-        case .name: switcher.beginCreate()
-        case .delete: switcher.requestDelete(try #require(home.made["Travel"]))
-        case .choice: switcher.choose(home.id("Games"))
-        case .failure: switcher.failure = .init(title: Self.failureTitle, message: "")
-        }
-        #expect(await eventually { isShown(question, over: controller, switcher: switcher) },
-            "\(question) is not shown over the sheet: \(presented(controller))")
+        try await ask(question, in: home, over: controller)
         try await Task.sleep(for: .milliseconds(600))
 
         // The alert takes the sheet's place, and is the one shown.
@@ -141,12 +190,12 @@ final class ProfilesPresentationTests {
             "the alert is not shown: \(presented(controller)), over \(model.sheet.map { "\($0)" } ?? "no sheet")")
         #expect(model.sheet == nil)
 
-        // Answered, what the sheet asked is on screen again, or no longer set.
+        // Answered, what the sheet asked is on screen again.
         let notice = try #require(alert(controller))
         #expect(await tap(notice, "OK"))
         #expect(await eventually { model.alert == nil })
-        #expect(await eventually(seconds: 10) { !isSet(question, switcher) || isShown(question, over: controller, switcher: switcher) },
-            "\(question) is set and nothing shows it: \(presented(controller))")
+        #expect(await eventually(seconds: 10) { isShown(question, over: controller, switcher: switcher) },
+            "\(question) does not come back: \(presented(controller)), set: \(isSet(question, switcher))")
         // Whatever is up goes the way a person sends it.
         try await Task.sleep(for: .milliseconds(600))
         switch question {
