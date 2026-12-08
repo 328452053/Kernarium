@@ -92,11 +92,9 @@ constexpr std::string_view high_refresh_prefix{
  * The property is the launcher's own, as the others are: no argument and no
  * release command line sets it, and no product launcher has the option. */
 constexpr std::string_view wide_colour_option{"--wide-colour-boot-arg"};
-constexpr std::string_view wide_colour_prefix{
-	"androidboot.kernarium.wide_colour="};
+using uml::app::wide_colour_prefix;
 #if UML_APP_COLOUR_TEST
-constexpr std::string_view wide_colour_argument{
-	"androidboot.kernarium.wide_colour=1"};
+using uml::app::wide_colour_argument;
 #endif
 
 struct AndroidOptions {
@@ -643,6 +641,7 @@ int main(int argc, char *argv[], char *envp[])
 			.input_mode = uml::app::DisplayInput::touchscreen,
 			.console_reports_boot_completion = true,
 			.states_aot_release = true,
+			.states_wide_colour = UML_APP_COLOUR_TEST != 0,
 			.normal_android_boot = [&normal_boot] { return normal_boot; },
 		};
 		if (!information_only) {

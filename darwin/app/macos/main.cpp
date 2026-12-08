@@ -658,6 +658,20 @@ PreparedArguments prepare_host_arguments(
 			value = argument.substr(prefix.size());
 			return true;
 		};
+		/* The guest's wide-colour mode is the Android colour test
+		 * launcher's own argument, made from its --wide-colour-boot-arg:
+		 * no word of any other launcher, however it is spelled or quoted,
+		 * names the property. */
+		if (argument.find(uml::app::wide_colour_property) !=
+		    std::string_view::npos) {
+			if (!configuration.states_wide_colour ||
+			    argument != uml::app::wide_colour_argument)
+				throw std::invalid_argument(
+					"the guest's wide-colour mode is set by the colour "
+					"test launcher's --wide-colour-boot-arg alone");
+			prepared.kernel.push_back(text);
+			continue;
+		}
 		if (argument == "--gpu") {
 			prepared.gpu.enabled = true;
 		} else if (argument == "--audio") {

@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""The desktop product launcher refuses the colour test options and the Android test switch.
+"""The desktop product launcher refuses the colour test options, the Android test switch and its property.
 
 --display-colour, --offer-scanout-10bit and --wide-colour-boot-arg belong to the
 colour test launchers; an argument no launcher knows would reach the guest's
 kernel command line, so the product launcher names each and exits before it
-boots. The check is the built executable's own, with --help so that no guest
-starts.
+boots. So does a word that names the guest property the Android colour test
+launcher makes from its switch (androidboot.kernarium.wide_colour), whatever its
+value, quotes or neighbours: the property is that launcher's own. The check is
+the built executable's own, with --help so that no guest starts.
 """
 
 from __future__ import annotations
@@ -38,6 +40,23 @@ class DesktopLauncherColourOptionTests(unittest.TestCase):
                 result = launcher(argument)
                 self.assertNotEqual(result.returncode, 0, f"accepted: {argument!r}")
                 self.assertIn("colour test launcher", result.stdout)
+
+
+    def test_the_android_wide_colour_property_is_refused_in_every_form(self) -> None:
+        for argument in ("androidboot.kernarium.wide_colour=1", "androidboot.kernarium.wide_colour=0",
+                         "androidboot.kernarium.wide_colour=", "androidboot.kernarium.wide_colour",
+                         '"androidboot.kernarium.wide_colour=1"', "quiet androidboot.kernarium.wide_colour=1",
+                         "quiet androidboot.kernarium.wide_colour", "x=y androidboot.kernarium.wide_colour=1 z"):
+            with self.subTest(argument):
+                result = launcher(argument)
+                self.assertNotEqual(result.returncode, 0, f"accepted: {argument!r}")
+                self.assertIn("colour test launcher", result.stdout)
+
+    def test_ordinary_kernel_arguments_are_not_refused(self) -> None:
+        for argument in ("quiet", "androidboot.kernarium.high_refresh=1", "wide_colour=1"):
+            with self.subTest(argument):
+                result = launcher(argument)
+                self.assertEqual(result.returncode, 0, result.stdout)
 
 
 if __name__ == "__main__":
