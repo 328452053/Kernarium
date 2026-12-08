@@ -1,32 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 import Foundation
+import GuestHostCore
 
-/// What Home and Welcome say when this installation of Andarium was signed
-/// without a capability its memory needs (`MemoryEntitlements`): which one is
-/// missing, what it costs, and where the way to a signature that has it is
-/// written. Start stays possible, so the card is only a notice and has no way
-/// to put it away. The capability names are Apple's, inserted as constants and
-/// never translated.
-///
-/// Increased Memory Limit also gives the process the large address space on a
-/// device where it takes effect, so its card is the one shown whenever it is
-/// missing, whatever Extended Virtual Addressing says. Extended Virtual
-/// Addressing is optional: its card is shown only where the address space
-/// holds no virtual machine at all.
-public enum EntitlementNotice: Equatable, Sendable {
-    case increasedMemoryLimit
-    case extendedVirtualAddressing
+public typealias EntitlementNotice = GuestHostCore.EntitlementNotice
 
-    /// The notice for what is missing, or none: unknown, not applicable and
-    /// present add nothing, so an installation that cannot be judged, the
-    /// Simulator and a Mac show nothing.
-    public static func showing(_ entitlements: MemoryEntitlements) -> EntitlementNotice? {
-        if entitlements.missing.contains(.increasedMemoryLimit) { return .increasedMemoryLimit }
-        if entitlements.missing.contains(.extendedVirtualAddressing) { return .extendedVirtualAddressing }
-        return nil
-    }
-
+extension EntitlementNotice {
     /// The page of the project's wiki about sideloading, which the button
     /// opens, below the project's own address.
     public static let guidePage = "wiki/Sideloading"
@@ -91,26 +70,11 @@ extension EntitlementNotice {
                 bundle: .module)
     }
 
-    /// The text with the button's label (`buttonLabel`, or the label of another
-    /// language) kept on one line: the spaces inside the label become no-break
-    /// spaces, so "How to fix" never ends a line with "fix" starting the next.
-    /// Only a text a screen draws takes it, never a report that is copied. A
-    /// label without a space (Chinese, Japanese) is left as it is.
-    public static func keepingTogether(label: String, in text: String) -> String {
-        guard label.contains(" ") else { return text }
-        return text.replacingOccurrences(of: label, with: label.replacingOccurrences(of: " ", with: "\u{00A0}"))
-    }
-
     /// The clause of the failure screen's report where this installation is
     /// the cause, after "Virtual machine ended:": the capability, in Apple's
     /// English name.
     public var refusalReason: String {
-        let capability: MemoryCapability =
-            switch self {
-            case .increasedMemoryLimit: .increasedMemoryLimit
-            case .extendedVirtualAddressing: .extendedVirtualAddressing
-            }
-        return String(localized: "it could not start (installed without \(capability.name))", bundle: .module)
+        String(localized: "it could not start (installed without \(capability.name))", bundle: .module)
     }
 }
 
