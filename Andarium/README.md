@@ -72,10 +72,10 @@ is `NO` in `Config/Info.plist`.
 
 ### The screen area
 
-Home's "Screen area" setting (shown on devices with a sensor housing, home
-indicator strip, or rounded corners; absent on Mac, Vision Pro, and home-button
-iPhones) selects how the guest fills the display on the next start
-(`ScreenAreaPreference`, default `whole`):
+"Screen area" in Home's Display sheet, beside the resolution (shown on devices
+with a sensor housing, home indicator strip, or rounded corners; absent on Mac,
+Vision Pro, and home-button iPhones), selects how the guest fills the display on
+the next start (`ScreenAreaPreference`, default `whole`):
 
 - **Safe area:** keeps Android clear of housing, corners and indicator strip.
 - **Extend to bottom:** extends into the bottom indicator strip (deferring the
