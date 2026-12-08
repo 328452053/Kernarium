@@ -184,13 +184,15 @@ public:
 		/* Frame registrations made, for pages a query asked for that the
 		 * space did not already hold. */
 		std::uint64_t frame_registrations{};
-		/* Registrations that failed or were refused, each answered with a
-		 * fetch fault the kernel resolves; the longest run of them in a
-		 * row, in any space, since a registration last succeeded; and the
-		 * spaces that reached the limit and take the failed-space outcome. */
+		/* Fetch faults charged to registration failures, the space's run
+		 * of failures since its last successful registration, and spaces
+		 * that reached the limit. Waiting for settlement leaves these
+		 * counts alone. */
 		std::uint64_t registration_failures{};
 		std::uint64_t consecutive_registration_failures{};
 		std::uint64_t failed_spaces{};
+		/* Code history ranges handed to FEXCore for invalidation. */
+		std::uint64_t replayed_code_ranges{};
 	};
 	/* Failed or refused registrations in a row after which a space gives up. */
 	static constexpr std::uint64_t registration_failure_limit = 64;

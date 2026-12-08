@@ -143,6 +143,8 @@ uml_add_unit_test(
 uml_add_x86_64_test_binary(uml_x86_64_gadget_alias_tests
     x86_64_gadget_alias_tests.cpp GADGETS
     LIBRARIES UML::MemoryTestComponent)
+set_property(TARGET uml_x86_64_gadget_alias_tests
+    PROPERTY UML_TEST_OBSERVE_GUEST_FETCH ON)
 target_include_directories(uml_x86_64_gadget_alias_tests PRIVATE
     ${PROJECT_SOURCE_DIR}/darwin/memory
     ${PROJECT_SOURCE_DIR}/darwin/memory/mmu)
