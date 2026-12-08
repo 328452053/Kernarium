@@ -501,7 +501,8 @@ def verify_semantics(release_root: Path, manifest: dict, digests: dict[str, str]
         try:
             licences.verify_inventory(release_root / "inventory/packages.tsv",
                                       release_root / "inventory/licences.tsv",
-                                      release_root / licences.COPYRIGHTS)
+                                      release_root / licences.COPYRIGHTS,
+                                      manifest["installer"]["manifest_version"])
         except (ValueError, OSError, tarfile.TarError) as exc:
             fail(f"invalid release licence inventory: {exc}")
     policy = json.loads((release_root / "guest/disk-policy.json").read_text(encoding="utf-8"))

@@ -67,7 +67,7 @@ tools/rootfs/steam-x86_64/prepare-inputs.py --root /work/inputs
 tools/rootfs/steam-x86_64/build-graphics.sh --inputs /work/inputs --work /work/graphics \
   --output /work/graphics-out
 tools/rootfs/steam-x86_64/build.sh --inputs /work/inputs --graphics /work/graphics-out \
-  --work /work/image --output-dir /work/candidate
+  --installer-notice /work/installer-notice.json --work /work/image --output-dir /work/candidate
 ```
 
 `build-graphics.sh` builds the guest Venus/Zink runtime inside the builder root
@@ -125,8 +125,10 @@ Venus and Vulkan Loader source trees. Assembly verifies these against the
 prepared pinned Git objects. Schema 4 releases reconcile the licence rows
 with the installed package tuples in the package inventory and carry the
 original copyright files, by digest, beside them. Package licence names
-come from machine-readable copyright files and are optional when the
-original notice supplies the terms. An installed package requires a notice.
+come from canonical identifiers explicitly declared by those files. Blank
+names retain the original notice for catalogue review. An installed
+package requires a notice. Building a candidate requires the release-approved
+distribution notice and licence identifier for the pinned Valve installer member.
 `scripts/check-embedded-artifacts.py --deckarium-image` compares the installed,
 staged and packaged copies with the descriptor and the work tree. A change to an
 input that the accepted release does not carry is pending until a release

@@ -2298,6 +2298,16 @@ class Licences(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.receipt = self.root / licences.RUNTIME
         self.packages = self.root / "packages.tsv"
+        self.installer = self.root / "installer-notice.json"
+        self.lock = lockfile.read_lock()
+        self.installer_version = self.lock["steam_installer_manifest_version"]
+        self.installer_data = b"Fixture distribution notice\n"
+        write(self.installer, json.dumps({
+            "member_sha256": self.lock["steam_installer_member_sha256"],
+            "identifier": "LicenseRef-Fixture-Distribution",
+            "notice": self.installer_data.decode(),
+            "notice_sha256": licences.digest(self.installer_data),
+        }))
         self.sources = self.root / "sources"
         self.pins = lockfile.graphics_rows()
         write(self.receipt, json.dumps({
@@ -2313,14 +2323,17 @@ class Licences(unittest.TestCase):
               "Package: gap\nStatus: hold ok installed\nVersion: 2\nArchitecture: all\n\n"
               "Package: gone\nStatus: deinstall ok config-files\nVersion: 1\nArchitecture: amd64\n")
         write(self.packages, licences.PACKAGE_HEADER + "\nbash\t5.2\tamd64\ngap\t2\tall\n")
-        write(self.root / "usr/share/doc/bash/copyright", self.DEP5 + "\nFiles: *\nLicense: GPL-2+ or MIT\n")
+        write(self.root / "usr/share/doc/bash/copyright", self.DEP5 + "\nFiles: *\nLicense: GPL-2.0-or-later or MIT\n")
         # The prose looks named to the old regex and still ships verbatim.
         write(self.root / "usr/share/doc/gap/copyright", "License: Redistribution; copy; without\n")
 
     def test_licences_come_only_from_authoritative_short_fields(self) -> None:
-        text = self.DEP5 + "\nFiles: *\nLicense: GPL-2+ or MIT\n\nLicense: BSD-3-clause\n Text.\n"
-        self.assertEqual(licences.licence_names(text.encode()), "BSD-3-clause; GPL-2+ or MIT")
+        text = self.DEP5 + "\nFiles: *\nLicense: GPL-2.0-or-later or MIT\n\nLicense: BSD-3-Clause\n Text.\n"
+        self.assertEqual(licences.licence_names(text.encode()), "BSD-3-Clause; GPL-2.0-or-later OR MIT")
         self.assertEqual(licences.licence_names(b"License: Redistribution; copy; without\n"), "")
+        self.assertEqual(licences.licence_names(b"SPDX-License-Identifier: (MIT OR ISC)\nOriginal notice\n"), "(MIT OR ISC)")
+        for name in ("GPL-2+", "unknown", "MIT and redistribution", "LicenseRef-custom"):
+            self.assertEqual(licences.licence_names((self.DEP5 + f"\nLicense: {name}\n").encode()), "")
 
     def test_every_package_tuple_has_its_original_notice_and_optional_names(self) -> None:
         path = self.root / "usr/share/doc/gap/copyright"
@@ -2329,33 +2342,44 @@ class Licences(unittest.TestCase):
         write(self.root / "usr/share/doc/shared/copyright", original.decode())
         path.symlink_to("/usr/share/doc/shared/copyright")
         licences.add_graphics_notices(self.receipt, self.sources)
-        rows, notices = licences.inventory(self.root, self.packages, "1794536281")
-        self.assertEqual(rows[0][:4], ("bash", "5.2", "amd64", "GPL-2+ or MIT"))
+        rows, notices = licences.inventory(self.root, self.packages, self.installer)
+        self.assertEqual(rows[0][:4], ("bash", "5.2", "amd64", "GPL-2.0-or-later OR MIT"))
         self.assertEqual(rows[1], ("gap", "2", "all", "", hashlib.sha256(original).hexdigest()))
         self.assertEqual(notices[rows[1][-1]], original)
-        self.assertIn(("mesa-venus", self.pins["mesa"]["release_ref"], "-", "MIT",
+        self.assertIn(("mesa", self.pins["mesa"]["release_ref"], "-", "MIT",
                        hashlib.sha256(b"Mesa notice\n").hexdigest()), rows)
         self.assertIn(("kernarium-gamepad", "-", "-", "Apache-2.0",
                        hashlib.sha256(b"Apache License\n").hexdigest()), rows)
-        self.assertEqual(rows[-1], ("steam-client-installer", "1794536281", "-", "proprietary", "-"))
+        self.assertEqual(rows[-1], ("steam-client-installer", self.installer_version, "-",
+                                    "LicenseRef-Fixture-Distribution", licences.digest(self.installer_data)))
         licence_tsv, archive = self.root / "licences.tsv", self.root / "copyrights.tar.gz"
         licences.write_inventory(licence_tsv, archive, rows, notices)
-        licences.verify_inventory(self.packages, licence_tsv, archive)
+        licences.verify_inventory(self.packages, licence_tsv, archive, self.installer_version)
         print(f"Fixture copyright archive: {archive.stat().st_size} bytes")
         for altered in ([rows[0], *rows[2:]], [(*rows[0][:3], "invented", rows[0][-1]), *rows[1:]]):
             licences.write_inventory(licence_tsv, archive, altered, notices)
             with self.assertRaisesRegex(ValueError, "differ"):
-                licences.verify_inventory(self.packages, licence_tsv, archive)
+                licences.verify_inventory(self.packages, licence_tsv, archive, self.installer_version)
 
     def test_a_package_missing_from_the_list_or_missing_its_notice_fails(self) -> None:
         licences.add_graphics_notices(self.receipt, self.sources)
         path = self.root / "usr/share/doc/gap/copyright"
         path.unlink()
         with self.assertRaisesRegex(ValueError, "gap: no copyright file"):
-            licences.inventory(self.root, self.packages, "1794536281")
+            licences.inventory(self.root, self.packages, self.installer)
         write(self.packages, licences.PACKAGE_HEADER + "\nbash\t5.2\tamd64\n")
         with self.assertRaisesRegex(ValueError, "differs from the installed dpkg status"):
-            licences.inventory(self.root, self.packages, "1794536281")
+            licences.inventory(self.root, self.packages, self.installer)
+
+    def test_installer_requires_a_named_notice_bound_to_the_pinned_member(self) -> None:
+        original = json.loads(self.installer.read_text())
+        for change, error in (({"identifier": "proprietary"}, "reviewed licence identifier"),
+                              ({"member_sha256": "0" * 64}, "another pinned member"),
+                              ({"notice": ""}, "missing or its digest differs")):
+            with self.subTest(change=change):
+                self.installer.write_text(json.dumps({**original, **change}))
+                with self.assertRaisesRegex(ValueError, error):
+                    licences.installer_licence(self.installer, self.lock)
 
     def test_notice_and_version_cannot_be_forged_in_the_receipt(self) -> None:
         for _, pin, _, directory, notice, _ in licences.GRAPHICS:

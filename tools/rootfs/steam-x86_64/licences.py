@@ -22,7 +22,7 @@ import steam_inputs
 
 # (receipt section, source pin, display name, source directory, notice path, identifier)
 GRAPHICS = (
-    ("mesa", "mesa", "mesa-venus", "mesa", "docs/license.rst", "MIT"),
+    ("mesa", "mesa", "mesa", "mesa", "docs/license.rst", "MIT"),
     ("vulkan_loader", "vulkan-loader", "vulkan-loader", "Vulkan-Loader", "LICENSE.txt", "Apache-2.0"),
 )
 RUNTIME = "usr/share/uml-vulkan/guest-runtime.json"
@@ -39,6 +39,24 @@ PACKAGE_HEADER = "package\tversion\tarchitecture"
 LICENCE_HEADER = PACKAGE_HEADER + "\tlicences\tnotice_sha256"
 COPYRIGHTS = "inventory/copyrights.tar.gz"
 DEP5 = re.compile(r"https?://(?:www\.)?debian\.org/doc/packaging-manuals/copyright-format/1\.0/?")
+LICENCE_REF = re.compile(r"LicenseRef-[A-Za-z0-9][A-Za-z0-9.-]*")
+# Keep the names emitted by the producer to reviewed, current SPDX identifiers.
+# Debian-local aliases and unfamiliar terms still have their original notice.
+CANONICAL_NAMES = frozenset("""
+0BSD AFL-2.0 AFL-2.1 Apache-1.1 Apache-2.0 Artistic-1.0 Artistic-2.0
+BSD-1-Clause BSD-2-Clause BSD-3-Clause BSD-3-Clause-Attribution
+BSD-3-Clause-Clear BSD-4-Clause BSL-1.0 CC-BY-3.0 CC-BY-4.0 CC-BY-SA-3.0
+CC-BY-SA-4.0 CC0-1.0 CDDL-1.0 curl FTL GFDL-1.1-only GFDL-1.1-or-later
+GFDL-1.2-only GFDL-1.2-or-later GFDL-1.3-only GFDL-1.3-or-later GPL-1.0-only
+GPL-1.0-or-later GPL-2.0-only GPL-2.0-or-later GPL-3.0-only GPL-3.0-or-later
+ISC LGPL-2.0-only LGPL-2.0-or-later LGPL-2.1-only LGPL-2.1-or-later LGPL-3.0-only
+LGPL-3.0-or-later MIT MIT-0 MIT-CMU MPL-1.1 MPL-2.0 OFL-1.1 OLDAP-2.8
+PSF-2.0 TCL Unicode-DFS-2016 Unicode-3.0 Unlicense X11 Zlib ZPL-2.1
+""".split())
+CANONICAL_EXCEPTIONS = frozenset("""
+Autoconf-exception-2.0 Autoconf-exception-3.0 Bison-exception-2.2 Classpath-exception-2.0
+LLVM-exception Linux-syscall-note
+""".split())
 
 
 def digest(data: bytes) -> str:
@@ -115,22 +133,63 @@ def installed_packages(root: Path) -> set[tuple[str, str, str]]:
     return packages
 
 
+def canonical_expression(value: str) -> str:
+    tokens = re.findall(r"[()]|[^\s()]+", value)
+    result = []
+    depth = 0
+    state = "term"
+    for token in tokens:
+        operator = token.upper()
+        if state == "term" and token == "(":
+            depth += 1
+        elif state == "term" and token in CANONICAL_NAMES:
+            state = "after-name"
+        elif state == "after-name" and operator == "WITH":
+            state, token = "exception", operator
+        elif state == "exception" and token in CANONICAL_EXCEPTIONS:
+            state = "after-term"
+        elif state in ("after-name", "after-term") and token == ")" and depth:
+            state, depth = "after-term", depth - 1
+        elif state in ("after-name", "after-term") and operator in ("AND", "OR"):
+            state, token = "term", operator
+        else:
+            return ""
+        result.append(token)
+    if depth or state not in ("after-name", "after-term"):
+        return ""
+    return " ".join(result).replace("( ", "(").replace(" )", ")")
+
+
 def licence_names(data: bytes) -> str:
-    """Use declared short names from DEP-5, with no inference from prose."""
+    """Use canonical names only when the copyright file explicitly declares them."""
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
         return ""
     paragraphs = re.split(r"\n[ \t]*\n", text)
     format_field = re.search(r"^Format:[ \t]*(\S+)[ \t]*$", paragraphs[0], re.M)
-    if not format_field or not DEP5.fullmatch(format_field[1]):
-        return ""
-    names = set()
-    for paragraph in paragraphs:
-        for name in re.findall(r"^License:[ \t]*([^\n]+)$", paragraph, re.M):
-            if name.strip():
-                names.add(" ".join(name.split()))
-    return "; ".join(sorted(names))
+    if format_field and DEP5.fullmatch(format_field[1]):
+        declared = re.findall(r"^License:[ \t]*([^\n]+)$", text, re.M)
+    else:
+        declared = re.findall(r"^SPDX-License-Identifier:[ \t]*([^\n]+)$", text, re.M)
+    names = {canonical_expression(value) for value in declared if value.strip()}
+    return "; ".join(sorted(names)) if "" not in names else ""
+
+
+def installer_licence(record_path: Path, lock: dict) -> tuple[str, str, str, str, bytes]:
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    if not isinstance(record, dict) or set(record) != {"member_sha256", "identifier", "notice", "notice_sha256"} or any(
+            not isinstance(value, str) for value in record.values()):
+        raise ValueError("Steam installer distribution notice record is incomplete")
+    if record.get("member_sha256") != lock["steam_installer_member_sha256"]:
+        raise ValueError("Steam installer distribution notice names another pinned member")
+    identifier = record.get("identifier", "")
+    if not LICENCE_REF.fullmatch(identifier) and not canonical_expression(identifier):
+        raise ValueError("Steam installer distribution notice needs a reviewed licence identifier")
+    notice = record.get("notice", "").encode("utf-8")
+    if not notice.strip() or record.get("notice_sha256") != digest(notice):
+        raise ValueError("Steam installer distribution notice is missing or its digest differs")
+    return ("steam-client-installer", lock["steam_installer_manifest_version"], "-", identifier, notice)
 
 
 def read_tsv(path: Path, header: str, width: int) -> list[tuple[str, ...]]:
@@ -172,7 +231,7 @@ def package_notice(root: Path, package: str) -> bytes:
     return data
 
 
-def inventory(root: Path, packages_path: Path, installer_version: str) -> tuple[list[tuple[str, ...]], dict[str, bytes]]:
+def inventory(root: Path, packages_path: Path, installer_record: Path) -> tuple[list[tuple[str, ...]], dict[str, bytes]]:
     packages = read_tsv(packages_path, PACKAGE_HEADER, 3)
     if len(set(packages)) != len(packages) or set(packages) != installed_packages(root):
         raise ValueError("package inventory differs from the installed dpkg status")
@@ -196,8 +255,7 @@ def inventory(root: Path, packages_path: Path, installer_version: str) -> tuple[
         if path.is_symlink() or not path.is_file() or not (data := path.read_bytes()).strip():
             raise ValueError(f"{name}: missing installed notice")
         append(name, "-", "-", identifier, data)
-    # Valve's installer has an explicit proprietary record and no shipped notice.
-    rows.append(("steam-client-installer", installer_version, "-", "proprietary", "-"))
+    append(*installer_licence(installer_record, steam_inputs.read_lock()))
     return rows, notices
 
 
@@ -211,7 +269,7 @@ def write_inventory(output: Path, archive: Path, rows: list[tuple[str, ...]], no
             tar.addfile(member, io.BytesIO(data))
 
 
-def verify_inventory(packages: Path, licences: Path, archive: Path) -> None:
+def verify_inventory(packages: Path, licences: Path, archive: Path, installer_version: str) -> None:
     expected = read_tsv(packages, PACKAGE_HEADER, 3)
     rows = read_tsv(licences, LICENCE_HEADER, 5)
     installed = [row[:3] for row in rows if row[2] != "-"]
@@ -222,9 +280,12 @@ def verify_inventory(packages: Path, licences: Path, archive: Path) -> None:
     if direct != expected_direct or len(rows) != len(installed) + len(direct):
         raise ValueError("licence inventory has missing or duplicate directly installed components")
     needed = {}
-    for name, _, arch, terms, checksum in rows:
-        if name == "steam-client-installer" and arch == "-" and terms == "proprietary" and checksum == "-":
-            continue
+    for name, version, arch, terms, checksum in rows:
+        if name == "steam-client-installer" and arch == "-":
+            if version != installer_version:
+                raise ValueError("Steam installer notice version differs from the pinned manifest")
+            if not LICENCE_REF.fullmatch(terms) and not canonical_expression(terms):
+                raise ValueError("Steam installer distribution notice needs a reviewed licence identifier")
         if not re.fullmatch(r"[0-9a-f]{64}", checksum):
             raise ValueError(f"{name}: invalid notice digest")
         if arch != "-":
@@ -253,7 +314,8 @@ def main() -> None:
     stages.add_argument("--verify-graphics", nargs=2, type=Path, metavar=("RECEIPT", "SOURCES"))
     parser.add_argument("--root", type=Path)
     parser.add_argument("--packages", type=Path)
-    parser.add_argument("--installer-version")
+    stages.add_argument("--verify-installer", type=Path, metavar="RECORD")
+    parser.add_argument("--installer-notice", type=Path)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--copyrights", type=Path)
     options = parser.parse_args()
@@ -263,12 +325,16 @@ def main() -> None:
         elif options.verify_graphics:
             verify_graphics_notices(*options.verify_graphics)
             print("Graphics notices match the pinned sources")
+        elif options.verify_installer:
+            installer_licence(options.verify_installer, steam_inputs.read_lock())
+            print("Steam installer distribution notice matches the pinned member and recorded digest")
         else:
-            if None in (options.root, options.packages, options.installer_version, options.output, options.copyrights):
-                parser.error("--root, --packages, --installer-version, --output and --copyrights are required")
-            rows, notices = inventory(options.root, options.packages, options.installer_version)
+            if None in (options.root, options.packages, options.installer_notice, options.output, options.copyrights):
+                parser.error("--root, --packages, --installer-notice, --output and --copyrights are required")
+            rows, notices = inventory(options.root, options.packages, options.installer_notice)
             write_inventory(options.output, options.copyrights, rows, notices)
-            verify_inventory(options.packages, options.output, options.copyrights)
+            verify_inventory(options.packages, options.output, options.copyrights,
+                             steam_inputs.read_lock()["steam_installer_manifest_version"])
             package_rows = [row for row in rows if row[2] != "-"]
             print(f"Package licence names: {sum(bool(row[3]) for row in package_rows)}/{len(package_rows)}")
             print(f"Copyright archive: {options.copyrights.stat().st_size} bytes ({len(notices)} notices)")

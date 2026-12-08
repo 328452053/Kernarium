@@ -228,7 +228,8 @@ class Fixture:
                   for name, (_, _, identifier) in notices.LOCAL_COMPONENTS.items()),
                 *((name, "fixture", "-", identifier, checksum)
                   for _, _, name, _, _, identifier in notices.GRAPHICS),
-                ("steam-client-installer", "fixture", "-", "proprietary", "-")]
+                ("steam-client-installer", json.loads((self.repo / image_release.LOCK).read_text())[
+                    "steam_installer_manifest_version"], "-", "LicenseRef-Fixture-Distribution", checksum)]
         notices.write_inventory(common / "licences.tsv", common / "copyrights.tar.gz", rows, {checksum: data})
         self.sum(candidate)
         return candidate
