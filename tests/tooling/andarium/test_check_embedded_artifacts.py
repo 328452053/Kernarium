@@ -1875,7 +1875,7 @@ class X86KernelTests(unittest.TestCase):
     def test_the_deckarium_archive_phase_requires_the_packaged_kernel_and_image(self) -> None:
         script = build_phase("Check embedded artifacts", DECKARIUM_PROJECT)["script"]
         script = script if isinstance(script, str) else "\n".join(script)
-        self.assertIn("--deckarium-image --acknowledgements &&", script)
+        self.assertIn('--deckarium-image --acknowledgements --configuration "$CONFIGURATION" &&', script)
         command = script.replace(
             '"$SRCROOT/../scripts/check-embedded-artifacts.py"', f'"{SCRIPT}" --repository "{self.fixture.repo}"')
         app = self.fixture.package(framework=None)
@@ -1893,7 +1893,10 @@ class X86KernelTests(unittest.TestCase):
                     self.assertNotEqual(result.returncode, 0, result.stdout)
                     self.assertIn(f"the application embeds no {X86_FRAMEWORK}", result.stderr)
                     self.assertIn("the Deckarium image descriptor or its input list is unreadable", result.stderr)
-                    self.assertIn("the accepted x86-64 boot ramdisk has no licence inventory", result.stderr)
+                    if configuration == "Release":
+                        self.assertIn("the accepted x86-64 boot ramdisk has no licence inventory", result.stderr)
+                    else:
+                        self.assertIn("pending for Release: the accepted x86-64 boot ramdisk", result.stdout)
                 else:
                     self.assertEqual(result.returncode, 0, result.stderr)
 

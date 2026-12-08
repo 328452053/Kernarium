@@ -102,7 +102,8 @@ Acknowledgements (--acknowledgements with --aot or --deckarium-image):
   - a Deckarium archive passes --deckarium-image --acknowledgements. The
     licence inventory must match the accepted package list and cover the
     components installed outside dpkg. The archive checks the full rendered
-    host notices and requires a descriptor-bound boot-base licence inventory.
+    host notices. Missing producer records for the guest graphics and boot
+    base block Release archives.
 
 The inputs, the descriptors and the files the checks read must be clean in the
 work tree: an uncommitted change would be archived without a commit that
@@ -133,6 +134,7 @@ import re
 import stat
 import struct
 import sys
+import tarfile
 from pathlib import Path, PurePosixPath
 
 HERE = Path(__file__).resolve().parents[1]
@@ -776,37 +778,43 @@ def check_deckarium_system(report, image, values, system, label, installed):
         )
 
 
-def check_deckarium_acknowledgements(repo, report, app, installed, manifest):
+def check_deckarium_acknowledgements(repo, report, app, installed, manifest, release=True):
     notices = deckarium_acknowledgements
     source = repo / notices.RESOURCE
     resource = app / BUNDLED_ACKNOWLEDGEMENTS if app is not None else source
     try:
-        image, digest, pending = notices.read_inventory(repo, manifest, installed)
-    except (OSError, ValueError, acknowledgements_generator.Problem) as error:
+        inventory = notices.read_inventory(repo, manifest, installed)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, tarfile.TarError, acknowledgements_generator.Problem) as error:
         report.error("Deckarium's accepted licence inventory is unreadable", str(error))
         return
-    if pending:
+    if inventory.problems:
         report.error(
-            f"Deckarium's accepted image licence inventory has {len(pending)} incomplete rows",
-            *pending,
+            f"Deckarium's accepted image licence inventory has {len(inventory.problems)} incomplete rows",
+            *inventory.problems,
         )
+    if inventory.producer_pending:
+        title = "Deckarium's image producer licence records are pending"
+        if release:
+            report.error(title, *inventory.producer_pending)
+        else:
+            report.note(f"{title} for Release: {'; '.join(inventory.producer_pending)}")
     try:
         document = read_json(resource)
-        problems = notices.check_document(repo, document, image, digest)
+        problems = notices.check_document(repo, document, inventory.project, inventory.digest)
         if app is not None and resource.read_bytes() != source.read_bytes():
             problems.append("the packaged resource differs from the committed resource")
-    except (OSError, ValueError, TypeError, KeyError, AttributeError, acknowledgements_generator.Problem) as error:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, tarfile.TarError, acknowledgements_generator.Problem) as error:
         problems = [str(error)]
     if problems:
         report.error(
             "Deckarium's acknowledgements do not match the accepted image or runtime",
             *problems, "regenerate with scripts/deckarium_acknowledgements.py",
         )
-    elif not pending:
+    elif not inventory.problems and not inventory.producer_pending:
         report.note("Deckarium's acknowledgements list the licences of the accepted image and runtime")
 
 
-def check_deckarium(repo, report, staged, app, acknowledgements=False):
+def check_deckarium(repo, report, staged, app, acknowledgements=False, release=True):
     try:
         image = load_image_release()
         values = image.read_acceptance(repo / DECKARIUM_DESCRIPTOR)
@@ -840,7 +848,7 @@ def check_deckarium(repo, report, staged, app, acknowledgements=False):
             report.error(f"the installed {label} is not the one the descriptor accepted", str(stop))
     reference = installed if installed_ok else None
     if installed_ok and acknowledgements:
-        check_deckarium_acknowledgements(repo, report, app, installed, manifest)
+        check_deckarium_acknowledgements(repo, report, app, installed, manifest, release)
     check_deckarium_system(report, image, values, staged, f"the staged system ({label})", reference)
     if app is not None:
         packaged = app / PACKAGED_DECKARIUM
@@ -1439,6 +1447,8 @@ def main(argv=None):
                         help="check the AOT artifact and, with --app, the framework that packages it")
     parser.add_argument("--acknowledgements", action="store_true",
                         help="check acknowledgement notices for --aot or --deckarium-image")
+    parser.add_argument("--configuration", default="Release",
+                        help="archive configuration for Deckarium producer holds (default: Release)")
     parser.add_argument("--decision", default=None,
                         help=f"the release IDs the user decided to ship as they are "
                              f"(default: ${DECISION_ENV})")
@@ -1505,11 +1515,16 @@ def main(argv=None):
     if options.android_release:
         staged = options.staged if options.staged is not None else repo / STAGED_SYSTEM
         check_android(repo, report, staged, options.app)
+    release = options.configuration == "Release"
     if deckarium_notices:
-        report.error(deckarium_acknowledgements.BOOT_BASE_PENDING, deckarium_acknowledgements.BOOT_BASE_DESCRIPTOR)
+        boot_pending = deckarium_acknowledgements.BOOT_BASE_PENDING
+        if release:
+            report.error(boot_pending, deckarium_acknowledgements.BOOT_BASE_DESCRIPTOR)
+        else:
+            report.note(f"pending for Release: {boot_pending}")
     if options.deckarium_image:
         staged = options.deckarium_staged if options.deckarium_staged is not None else repo / STAGED_DECKARIUM
-        check_deckarium(repo, report, staged, options.app, deckarium_notices)
+        check_deckarium(repo, report, staged, options.app, deckarium_notices, release)
     for name in options.kernel:
         check_kernel(repo, report, name, options.app)
     if options.aot:

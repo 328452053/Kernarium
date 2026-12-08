@@ -644,6 +644,7 @@ def check_document(
     *,
     digest_key: str = AOT_LICENCES_KEY,
     digest_source: str = "an AOT artifact's licences.json",
+    inventory_project: str | None = None,
 ) -> list[str]:
     """Return what is wrong with `document` as the acknowledgements of the app."""
     problems: list[str] = []
@@ -665,7 +666,9 @@ def check_document(
             problems.append(f"{name}: duplicate id")
         seen.add(name)
         for field in ("name", "copyright", "license", "spdx", "group"):
-            if not str(project.get(field) or "").strip():
+            value = project.get(field)
+            if not isinstance(value, str) or (not value.strip() and not (
+                    name == inventory_project and field == "copyright")):
                 problems.append(f"{name}: no {field}")
         if "requires_root" in project and project["requires_root"] is not True:
             problems.append(f"{name}: requires_root is {project['requires_root']!r}, expected true")

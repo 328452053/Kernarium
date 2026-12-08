@@ -5,7 +5,6 @@ kind	name
 licence	0BSD
 licence	AFL-2.0
 licence	AFL-2.1
-licence	all-permissive
 licence	Apache-2
 licence	Apache-2.0
 licence	Artistic-2
@@ -20,17 +19,13 @@ licence	BSD-3-Clause-Attribution
 licence	BSD-3-Clause-Clear
 licence	BSD-4-Clause
 licence	BSD-4-Clause-UC
-licence	BSL
-licence	BSL-1
 licence	BSL-1.0
-licence	BZIP2
 licence	bzip2-1.0.6
 licence	CC-BY-3.0
 licence	CC-BY-3.0-US
 licence	CC-BY-4.0
 licence	CC-BY-SA-3.0
 licence	CC-BY-SA-4.0
-licence	CC0
 licence	CC0-1.0
 licence	CECILL-C
 licence	curl
@@ -41,27 +36,38 @@ licence	FSFUL
 licence	FSFULLR
 licence	FTL
 licence	GFDL-1.1
+licence	GFDL-1.1+
 licence	GFDL-1.1-or-later
 licence	GFDL-1.2
+licence	GFDL-1.2+
 licence	GFDL-1.3
+licence	GFDL-1.3+
 licence	GFDL-1.3-only
 licence	GFDL-1.3-or-later
 licence	GFDL-NIV-1.1
+licence	GFDL-NIV-1.1+
 licence	GFDL-NIV-1.3
+licence	GFDL-NIV-1.3+
 licence	GNU-All-Permissive-License
 licence	GNU-All-Permissive-License-FSF
 licence	GPL-1
+licence	GPL-1+
 licence	GPL-1.0-only
 licence	GPL-1.0-or-later
 licence	GPL-2
+licence	GPL-2+
 licence	GPL-2.0
+licence	GPL-2.0+
 licence	GPL-2.0-only
 licence	GPL-2.0-or-later
 licence	GPL-3
+licence	GPL-3+
 licence	GPL-3.0
+licence	GPL-3.0+
 licence	GPL-3.0-only
 licence	GPL-3.0-or-later
 licence	GPLv3
+licence	GPLv3+
 licence	HPND-sell-variant
 licence	ICU
 licence	IJG
@@ -70,16 +76,22 @@ licence	ISC-License
 licence	Kazlib
 licence	Latex2e
 licence	LGPL-2
+licence	LGPL-2+
 licence	LGPL-2.0
+licence	LGPL-2.0+
 licence	LGPL-2.0-or-later
 licence	LGPL-2.1
+licence	LGPL-2.1+
 licence	LGPL-2.1-only
 licence	LGPL-2.1-or-later
 licence	LGPL-3
+licence	LGPL-3+
 licence	LGPL-3.0
+licence	LGPL-3.0+
 licence	LGPL-3.0-only
 licence	LGPL-3.0-or-later
 licence	LGPLv2.1
+licence	LGPLv2.1+
 licence	Libpng
 licence	libtiff
 licence	Linux-man-pages-copyleft
@@ -95,11 +107,8 @@ licence	MS-PL
 licence	NTP
 licence	OFL-1.1
 licence	OLDAP-2.8
-licence	OpenLDAP
-licence	PD
 licence	public-domain
 licence	PublicDomain
-licence	Python
 licence	RSA-MD
 licence	Sleepycat
 licence	SMAIL-GPL
@@ -110,12 +119,22 @@ licence	TU-Berlin-2.0
 licence	Unicode-3.0
 licence	Unicode-DFS-2016
 licence	Unlicense
-licence	X11
 licence	Zlib
 licence	ZPL-2.1
-exception	Autoconf-exception-2.0
-exception	Autoconf-exception-3.0
-exception	Bison-exception-2.2
-exception	Classpath-exception-2.0
-exception	LLVM-exception
-exception	Linux-syscall-note
+# Schema 4 uses upstream SPDX declarations backed by the original notice.
+schema4-licence	X11
+schema4-licence	CDDL-1.0
+schema4-licence	PSF-2.0
+schema4-licence	Artistic-1.0
+schema4-licence	Apache-1.1
+schema4-licence	Artistic-2.0
+schema4-licence	GFDL-1.1-only
+schema4-licence	GFDL-1.2-only
+schema4-licence	GFDL-1.2-or-later
+schema4-licence	LGPL-2.0-only
+exception	Apache-2.0 WITH LLVM-exception
+exception	GPL-2.0-only WITH Classpath-exception-2.0
+exception	GPL-2.0-or-later WITH Autoconf-exception-2.0
+exception	GPL-3.0-or-later WITH Autoconf-exception-3.0
+exception	GPL-3.0-or-later WITH Bison-exception-2.2
+exception	GPL-2.0-only WITH Linux-syscall-note
