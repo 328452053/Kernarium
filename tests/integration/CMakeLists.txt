@@ -226,6 +226,8 @@ if(TARGET UML::CameraSource)
         COMMENT "Building the freestanding arm64 init of the camera reset tests"
         ARCH_OPTIONS -march=armv8-a)
     add_executable(uml_camera_reset_tests video/camera_reset_tests.cpp)
+    target_include_directories(uml_camera_reset_tests PRIVATE
+        ${PROJECT_SOURCE_DIR}/darwin/emulator/src)
     target_link_libraries(uml_camera_reset_tests PRIVATE
         UML::BootInitramfs
         UML::CameraDevice
@@ -1373,6 +1375,8 @@ uml_add_freestanding_cxx_payload(UML_GUEST_VIDEO_LATE_ANSWER_INIT
     COMMENT "Building the freestanding arm64 init of the late video answer test"
     ARCH_OPTIONS -march=armv8-a)
 add_executable(uml_video_late_answer_tests video/video_late_answer_tests.cpp)
+target_include_directories(uml_video_late_answer_tests PRIVATE
+    ${PROJECT_SOURCE_DIR}/darwin/emulator/src)
 target_link_libraries(uml_video_late_answer_tests PRIVATE
     UML::BootInitramfs
     UML::DelayedAnswerDevice
@@ -1407,6 +1411,8 @@ uml_add_freestanding_cxx_payload(UML_GUEST_VIDEO_ERROR_ANSWER_INIT
     COMMENT "Building the freestanding arm64 init of the failed video buffer test"
     ARCH_OPTIONS -march=armv8-a)
 add_executable(uml_video_error_answer_tests video/video_error_answer_tests.cpp)
+target_include_directories(uml_video_error_answer_tests PRIVATE
+    ${PROJECT_SOURCE_DIR}/darwin/emulator/src)
 target_link_libraries(uml_video_error_answer_tests PRIVATE
     UML::BootInitramfs
     UML::DelayedAnswerDevice
@@ -1441,6 +1447,8 @@ uml_add_freestanding_cxx_payload(UML_GUEST_VHOST_USER_ROUND_TRIPS_INIT
     ARCH_OPTIONS -march=armv8-a)
 add_executable(uml_vhost_user_round_trips_tests
     kernel/vhost_user_round_trips_tests.cpp)
+target_include_directories(uml_vhost_user_round_trips_tests PRIVATE
+    ${PROJECT_SOURCE_DIR}/darwin/emulator/src)
 target_link_libraries(uml_vhost_user_round_trips_tests PRIVATE
     UML::BootInitramfs
     UML::Emulator
@@ -1475,6 +1483,8 @@ uml_add_freestanding_cxx_payload(UML_GUEST_VHOST_USER_SUSPEND_DRAIN_INIT
     ARCH_OPTIONS -march=armv8-a)
 add_executable(uml_vhost_user_suspend_drain_tests
     kernel/vhost_user_suspend_drain_tests.cpp)
+target_include_directories(uml_vhost_user_suspend_drain_tests PRIVATE
+    ${PROJECT_SOURCE_DIR}/darwin/emulator/src)
 target_link_libraries(uml_vhost_user_suspend_drain_tests PRIVATE
     UML::BootInitramfs
     UML::Emulator
