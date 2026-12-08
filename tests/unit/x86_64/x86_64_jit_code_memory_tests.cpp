@@ -25,6 +25,7 @@
 #include "platform/apple/host_features.hpp"
 
 #include "jit_flat_memory.hpp"
+#include "jit_region_wiring.hpp"
 
 #include <atomic>
 #include <cstddef>
@@ -524,7 +525,8 @@ void an_engine_runs_more_code_than_its_buffer_and_lookup_cache_hold()
 		"the chain did not fill the geometry's buffer");
 	expect(engine.code_buffer_restarts() == 0,
 		"a buffer of a fixed size grew");
-	expect(owner::testing::retirement_attempts() > retired_before,
+	expect(uml::testing::retirement_follows_the_wire(retired_before,
+			owner::testing::retirement_attempts()),
 		"no written page of the compiled code was given back");
 	const auto counters = engine.code_memory_counters();
 	std::printf("long chain: %llu buffer wraps, %llu ranges of written pages given back "
