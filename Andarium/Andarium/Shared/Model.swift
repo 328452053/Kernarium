@@ -3581,22 +3581,21 @@ final class AppModel {
     }
 
     private func runGraphicsNoticeLoop() async {
+        #if !ANDARIUM_PREVIEW
         guard let driver else { return }
-        while !Task.isCancelled, graphicsNoticeWanted {
-            if let refusals = await driver.readGraphicsRefusals(), !Task.isCancelled {
-                // An in-place mutation tells the views even when it changes
-                // nothing, and the views' redraw lays the scene's root out;
-                // a reading that finds the same count and the same notice
-                // up is not published.
-                var next = graphicsNotice
-                next.record(refusals: refusals, at: graphicsNoticeClock())
-                if next != graphicsNotice { graphicsNotice = next }
-            }
-            guard !Task.isCancelled else { return }
-            await reclaimGraphicsMemory(with: driver)
-            guard !Task.isCancelled else { return }
-            await graphicsNoticeSleep(GraphicsNotice.pollInterval)
-        }
+        await GuestReadings.pollGraphicsRefusals(
+            wanted: { self.graphicsNoticeWanted },
+            read: { await driver.readGraphicsRefusals() },
+            receive: { refusals in
+                // An in-place mutation notifies the views even when it changes nothing.
+                var next = self.graphicsNotice
+                next.record(refusals: refusals, at: self.graphicsNoticeClock())
+                if next != self.graphicsNotice { self.graphicsNotice = next }
+            },
+            afterReading: { await self.reclaimGraphicsMemory(with: driver) },
+            sleep: { await self.graphicsNoticeSleep($0) }
+        )
+        #endif
     }
 
     /// One look at the graphics memory budget: when it stays nearly full or

@@ -3,7 +3,6 @@
 import AndariumCore
 import Foundation
 import GuestHostCore
-import Metal
 import os
 import TipKit
 import UIKit
@@ -684,25 +683,9 @@ struct AppEntry {
         )
     }
 
-    /// What the loader read of the application's signing and the system's
-    /// measurements (`kernarium_runtime_loader_memory_entitlements`): not
-    /// applicable in the Simulator and on a Mac.
-    static func memoryEntitlements() -> MemoryEntitlements {
-        let read = kernarium_runtime_loader_memory_entitlements()
-        return MemoryEntitlements(
-            increasedMemoryLimit: EntitlementStatus(code: read.increased_memory_limit),
-            extendedVirtualAddressing: EntitlementStatus(code: read.extended_virtual_addressing))
-    }
+    static func memoryEntitlements() -> MemoryEntitlements { GuestHostDeviceProbe.memoryEntitlements() }
 
-    /// The guest is drawn with Metal 4 (the A14 and later). The Simulator
-    /// draws it with the CPU and has no Metal 4 device, so it always can.
-    static func drawsGuestGraphics() -> Bool {
-        #if targetEnvironment(simulator)
-        return true
-        #else
-        return MTLCreateSystemDefaultDevice()?.supportsFamily(.metal4) ?? false
-        #endif
-    }
+    static func drawsGuestGraphics() -> Bool { GuestHostDeviceProbe.graphicsRequirement() == nil }
 
     /// The most guest RAM at each vCPU count, the default a new guest gets, the
     /// size above which iOS is likely to end the application and the host
