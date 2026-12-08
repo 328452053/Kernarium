@@ -45,7 +45,8 @@ legacy handovers, require the baseline counter layout and zero handovers.
 ```sh
 python3 tests/perf/run_guest_geekbench.py --help
 python3 tests/perf/run_ios_device_android.py --device DEVICE-UDID \
-  --app Andarium.app --launch-app settings
+  --app Andarium.app --launch-app settings \
+  --setting ANDARIUM_GUEST_INSTANCE=NAME
 ```
 
 Linux device workloads run through `run_ios_device_workload.py`

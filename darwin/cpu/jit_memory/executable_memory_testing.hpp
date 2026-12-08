@@ -61,6 +61,10 @@ void unwire_on_retirement(bool unwire) noexcept;
  * entries back, whether the call was refused or not. */
 [[nodiscard]] unsigned retirement_attempts() noexcept;
 
+/* The bytes of the prepared region that allocate has served and release has
+ * not taken back, zero before it is ready. */
+[[nodiscard]] std::size_t used_region_bytes() noexcept;
+
 /* One request through the production path, with the command in x16: 0
  * answered, 1 no debugger, 2 timed out, 3 unanswered while a debugger is still
  * attached. */

@@ -146,8 +146,8 @@ tier keeps its AArch32 blocks dispatch-only and uses transient compilation
 storage. The tier keeps the budget-derived cache set count wherever the smallest
 code arena fits. The linked tiers fund one AArch32 direct-link record per 800
 arena bytes with a minimum of 20. A64 units use their own link state.
-Device preparation uses the executable ceiling of the budget geometry,
-per executor, subject to the region limit.
+Device preparation takes exactly what the executors allocate from this
+geometry, per executor, subject to the region limit.
 
 Guest entry fails if the code or single-instruction arena is unavailable.
 
@@ -358,7 +358,9 @@ census included) is published in one window of a few stores on the executor's
 own thread, with no lock, and the reporter copies an executor's counters
 only when no window overlapped the copy, so a line holds a request whole or
 not at all. A window that stayed open for the reporter's bound is counted in
-`torn`, which the proof runs require to be zero. It is the build for a phone
+`torn`, which the proof runs require to be zero. It also runs code in every page
+of the region a debugger prepares, not the first and the last alone, so a
+debugger that skips a page fails the preparation. It is the build for a phone
 measurement and holds no test hook. `scripts/check-no-aot-diagnostics.py`
 refuses it in every package that does not name it
 (`package-ios-frameworks.sh --jit-measurement`), the Andarium archive and the

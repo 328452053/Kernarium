@@ -372,6 +372,14 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
     uml_add_arm64_unit_test(jit_debugger_fault_early
         NAME arm64-jit-debugger-fault-early WITHOUT_HARNESS
         OBJECTS $<TARGET_OBJECTS:uml_cpu_executable_memory_region_test>)
+    # A measurement build runs code in every page of a prepared region, so a
+    # debugger that leaves one unprepared fails the preparation. A preparation
+    # spends the region, so the missed page runs in its own process.
+    uml_add_arm64_unit_test(jit_debugger_every_page
+        NAME arm64-jit-debugger-every-page WITHOUT_HARNESS
+        OBJECTS $<TARGET_OBJECTS:uml_cpu_executable_memory_every_page_test>)
+    uml_add_unit_test(NAME arm64-jit-debugger-every-page-missed
+        COMMAND uml_arm64_jit_debugger_every_page_tests missed)
     # The size of that region from the JIT cache's geometry, and the
     # preparation seam on a host without the route.
     uml_add_arm64_unit_test(jit_memory_preparation
@@ -387,6 +395,17 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
         OBJECTS ${_jit_region_objects} $<TARGET_OBJECTS:uml_cpu_executable_memory_region_test>)
     target_link_libraries(uml_arm64_jit_memory_preparation_region_tests PRIVATE
         UML::CpuContract UML::MemoryComponent)
+    # The pool's executors in a region of exactly the prepared size, for the
+    # phone's cache budget at each vCPU count and the whole cache at four. A
+    # region is prepared once in a process, so each pair is a case of its own.
+    foreach(_uml_region_pair IN ITEMS
+            160-1 192-2 224-3 256-4 272-4 272-5 272-6 304-7 304-8)
+        string(REPLACE "-" ";" _uml_region_args ${_uml_region_pair})
+        uml_add_unit_test(
+            NAME arm64-jit-memory-preparation-region-${_uml_region_pair}
+            COMMAND uml_arm64_jit_memory_preparation_region_tests
+                ${_uml_region_args})
+    endforeach()
 
     uml_add_arm64_unit_test(jit_cache_geometry WITHOUT_HARNESS NO_OBJECTS
         LABELS tsan)
@@ -497,7 +516,8 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
         uml_add_unit_test(NAME arm64-jit-v2_budget-${_uml_jit_tier}
             COMMAND uml_arm64_jit_v2_budget_tests ${_uml_jit_tier})
     endforeach()
-    foreach(BUDGET_TEST IN ITEMS jit_cache_geometry jit_v2_budget)
+    foreach(BUDGET_TEST IN ITEMS
+            jit_cache_geometry jit_v2_budget jit_memory_preparation)
         target_compile_definitions(uml_arm64_${BUDGET_TEST}_tests PRIVATE
             UML_JIT_BUDGET_TEST_HAS_AOT=$<TARGET_EXISTS:uml_arm64_aot_framework>)
     endforeach()
