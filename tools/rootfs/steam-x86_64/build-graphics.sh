@@ -74,6 +74,7 @@ sudo -n cp -a "$builder/graphics/runtime" "$stage/runtime"
 sudo -n cp "$builder/graphics/runtime.receipt.json" "$stage/runtime.receipt.json"
 sudo -n python3 -B "$here/licences.py" --measure-graphics "$stage/runtime.receipt.json" \
 	"$builder/graphics/work/sources"
+python3 -B "$here/licences.py" --verify-graphics "$stage/runtime.receipt.json" "$inputs/graphics-sources"
 sudo -n chown -R "$(id -u):$(id -g)" "$stage"
 chmod -R u+rwX "$stage"
 producer_publish "$stage" "$output"

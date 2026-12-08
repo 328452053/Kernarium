@@ -17,21 +17,28 @@ from __future__ import annotations
 __import__("sys").dont_write_bytecode = True
 
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path, PurePosixPath
 import re
 import stat
 import sys
+import tarfile
 
 HERE = Path(__file__).resolve().parent
 REPOSITORY = HERE.parents[2] if len(HERE.parents) > 2 else HERE
-for _tools in ("kernel/common/artifacts", "android/lineage-24/tools"):
-    if str(REPOSITORY / _tools) not in sys.path:
-        sys.path.insert(0, str(REPOSITORY / _tools))
+for _tools in (HERE, REPOSITORY / "kernel/common/artifacts", REPOSITORY / "android/lineage-24/tools"):
+    if str(_tools) not in sys.path:
+        sys.path.insert(0, str(_tools))
 import android_image  # noqa: E402
 import contract_checks  # noqa: E402
 import release_inputs  # noqa: E402
+
+_licence_spec = importlib.util.spec_from_file_location("deckarium_licences", HERE / "licences.py")
+assert _licence_spec and _licence_spec.loader
+licences = importlib.util.module_from_spec(_licence_spec)
+_licence_spec.loader.exec_module(licences)
 
 _CHECKS = contract_checks.ContractChecks("Deckarium image release")
 error = _CHECKS.error
@@ -50,7 +57,8 @@ INPUT_LIST = f"{METADATA}/input-paths.tsv"
 DISK_POLICY = f"{METADATA}/disk-policy.json"
 LOCK = f"{PRODUCER}/sources.json"
 KERNEL_DESCRIPTOR = "kernel/mainline-6.18/slices/x86_64/artifacts/accepted-4k.env"
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
+LEGACY_SCHEMA_VERSION = 3
 PRODUCT_FAMILY = "deckarium-debian13-x86_64-4k"
 DIRECTORY_PREFIX = "deckarium-debian13-x86_64-4k-"
 MANIFEST = "release-manifest.json"
@@ -62,7 +70,7 @@ VARIANTS = {
     "zstd15-16k": (15, 1 << 14),
 }
 LABELS = {"guest/system.erofs": "uml-steam-x86"}
-PAYLOADS = {
+LEGACY_PAYLOADS = {
     "guest/system.erofs": ("system-image", "erofs"),
     "guest/disk-policy.json": ("disk-policy", "json"),
     "inventory/packages.tsv": ("package-inventory", "tsv"),
@@ -71,6 +79,7 @@ PAYLOADS = {
     "inventory/provenance.json": ("provenance", "json"),
     "inventory/image-audit.json": ("image-audit", "json"),
 }
+PAYLOADS = {**LEGACY_PAYLOADS, licences.COPYRIGHTS: ("copyright-notices", "tar.gz")}
 IMAGES = ("guest/system.erofs",)
 # What an application carries of a release: the manifest, the image, the disk
 # policy the host reads, and the licence inventory its acknowledgements list.
@@ -154,7 +163,8 @@ def file_record(value: object, label: str) -> None:
 
 def validate_manifest(value: object) -> dict:
     manifest = require_exact_keys(value, TOP_LEVEL_KEYS, "release manifest")
-    if manifest["schema_version"] != SCHEMA_VERSION or isinstance(manifest["schema_version"], bool):
+    if type(manifest["schema_version"]) is not int or manifest["schema_version"] not in (
+            LEGACY_SCHEMA_VERSION, SCHEMA_VERSION):
         fail("release manifest schema version is unsupported")
     release_id = require_string(manifest["release_id"], "release ID")
     if RELEASE_ID_RE.fullmatch(release_id) is None:
@@ -233,17 +243,18 @@ def validate_manifest(value: object) -> dict:
     if not isinstance(inventory, list):
         fail("release inventory must be an array")
     seen: list[str] = []
+    payloads = PAYLOADS if manifest["schema_version"] == SCHEMA_VERSION else LEGACY_PAYLOADS
     for index, raw in enumerate(inventory):
         entry = require_exact_keys(raw, INVENTORY_KEYS, f"inventory entry {index}")
         path = safe_relative(entry["path"], f"inventory entry {index} path")
-        if path not in PAYLOADS:
+        if path not in payloads:
             fail(f"undeclared release payload: {path}")
-        if (entry["role"], entry["format"]) != PAYLOADS[path]:
+        if (entry["role"], entry["format"]) != payloads[path]:
             fail(f"inventory role or format differs for {path}")
         require_integer(entry["size"], f"inventory size for {path}", minimum=1)
         require_hex(entry["sha256"], 64, f"inventory SHA-256 for {path}")
         seen.append(path)
-    if seen != sorted(PAYLOADS):
+    if seen != sorted(payloads):
         fail("release inventory differs from its fixed contract")
     return manifest
 
@@ -360,7 +371,7 @@ def render_no_release() -> str:
 def read_acceptance(path: Path) -> dict[str, str] | None:
     """The descriptor's values, or None when it records that nothing is accepted."""
     values = parse_assignments(path, error)
-    if values.get(PREFIX + "SCHEMA") != str(SCHEMA_VERSION):
+    if values.get(PREFIX + "SCHEMA") not in (str(LEGACY_SCHEMA_VERSION), str(SCHEMA_VERSION)):
         fail("accepted descriptor has an unsupported schema")
     if values.get(PREFIX + "RELEASE_ID") == "":
         if set(values) != {PREFIX + "SCHEMA", PREFIX + "RELEASE_ID"}:
@@ -382,7 +393,7 @@ def verify_acceptance(manifest: dict, descriptor: dict[str, str], manifest_sha25
 
 def verify_inventory(release_root: Path, manifest: dict) -> dict[str, str]:
     """Check the files against the manifest's sizes and digests; return each payload's digest."""
-    expected_files = set(PAYLOADS) | {MANIFEST}
+    expected_files = {entry["path"] for entry in manifest["inventory"]} | {MANIFEST}
     expected_dirs = {"."} | {str(parent) for relative in expected_files
                              for parent in PurePosixPath(relative).parents if str(parent) != "."}
     actual_files: set[str] = set()
@@ -486,6 +497,13 @@ def verify_semantics(release_root: Path, manifest: dict, digests: dict[str, str]
     digests = digests or {entry["path"]: sha256_file(release_root / entry["path"]) for entry in manifest["inventory"]}
     check_image(release_root, manifest, "guest/system.erofs", "the system image", digests["guest/system.erofs"])
     verify_audit(release_root, manifest, digests, repository)
+    if manifest["schema_version"] == SCHEMA_VERSION:
+        try:
+            licences.verify_inventory(release_root / "inventory/packages.tsv",
+                                      release_root / "inventory/licences.tsv",
+                                      release_root / licences.COPYRIGHTS)
+        except (ValueError, OSError, tarfile.TarError) as exc:
+            fail(f"invalid release licence inventory: {exc}")
     policy = json.loads((release_root / "guest/disk-policy.json").read_text(encoding="utf-8"))
     if policy.get("data_layout") != manifest["image"]["data_layout"]:
         fail("the disk policy's data layout differs from the manifest's")

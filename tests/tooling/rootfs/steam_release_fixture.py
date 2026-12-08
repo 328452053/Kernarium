@@ -218,9 +218,18 @@ class Fixture:
         (common / "builder.json").write_text(json.dumps({
             "os": "Debian GNU/Linux 13 (trixie)", "architecture": "x86_64",
             "mkfs_erofs": "mkfs.erofs 1.8.10", "mmdebstrap": "mmdebstrap 1.5.7"}) + "\n")
-        (common / "packages.tsv").write_text("bash\t5.2\n")
+        notices = image_release.licences
+        (common / "packages.tsv").write_text(notices.PACKAGE_HEADER + "\nbash\t5.2\tamd64\n")
         (common / "binaries.tsv").write_bytes(binaries)
-        (common / "licences.tsv").write_text("package\tlicence\nbash\tGPL-3+\n")
+        data = b"Fixture notice\n"
+        checksum = notices.digest(data)
+        rows = [("bash", "5.2", "amd64", "", checksum),
+                *((name, "-", "-", identifier, checksum)
+                  for name, (_, _, identifier) in notices.LOCAL_COMPONENTS.items()),
+                *((name, "fixture", "-", identifier, checksum)
+                  for _, _, name, _, _, identifier in notices.GRAPHICS),
+                ("steam-client-installer", "fixture", "-", "proprietary", "-")]
+        notices.write_inventory(common / "licences.tsv", common / "copyrights.tar.gz", rows, {checksum: data})
         self.sum(candidate)
         return candidate
 

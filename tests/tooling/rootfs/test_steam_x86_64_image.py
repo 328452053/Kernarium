@@ -152,6 +152,9 @@ def build_image(root: Path) -> dict:
     relay_notice = root / "usr/share/doc/kernarium-gamepad/copyright"
     relay_notice.parent.mkdir(parents=True)
     shutil.copyfile(ROOT / "LICENSES/Apache-2.0.txt", relay_notice)
+    image_notice = root / "usr/share/doc/deckarium-image/copyright"
+    image_notice.parent.mkdir(parents=True)
+    shutil.copyfile(ROOT / "LICENSE", image_notice)
     binary = installer_binary(b"client")
     installed = root / image.INSTALLER
     installed.parent.mkdir(parents=True)
@@ -195,6 +198,9 @@ def build_image(root: Path) -> dict:
                                                        "base_tree")}
         sections[section]["patched_tree"] = (lockfile.series_tree(row["series"]) if row["series"] != "-"
                                              else row["base_tree"])
+        sections[section]["release"] = row["release_ref"]
+    for section, _, _, _, _, identifier in licences.GRAPHICS:
+        sections[section]["licence"] = licences.notice_record(b"fixture notice", identifier)
     write(root / "usr/share/uml-vulkan/guest-runtime.json", json.dumps({
         **sections,
         "architecture": {"debian": "amd64"},
@@ -650,6 +656,14 @@ class ImageAudit(unittest.TestCase):
         recorded["installed_files"][0]["sha256"] = "00" * 32
         metadata.write_text(json.dumps(recorded))
         with self.assertRaisesRegex(RuntimeError, "Vulkan runtime differs"):
+            self.audit()
+
+    def test_installed_graphics_require_licence_records(self) -> None:
+        metadata = self.root / licences.RUNTIME
+        recorded = json.loads(metadata.read_text())
+        del recorded["vulkan_loader"]["licence"]
+        metadata.write_text(json.dumps(recorded))
+        with self.assertRaisesRegex(RuntimeError, "vulkan-loader: missing or invalid licence"):
             self.audit()
 
     def test_the_guest_graphics_runtime_is_required(self) -> None:
@@ -2278,63 +2292,90 @@ class InstallerPlacement(unittest.TestCase):
 
 
 class Licences(unittest.TestCase):
+    DEP5 = "Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/\n"
+
     def setUp(self) -> None:
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.receipt = self.root / licences.RUNTIME
+        self.packages = self.root / "packages.tsv"
         self.sources = self.root / "sources"
-        write(self.receipt, json.dumps({"mesa": {"release": "mesa-26.2"},
-                                        "vulkan_loader": {"release": "v1.4.363"}}))
-        write(self.sources / "mesa/docs/license.rst", "Mesa's MIT license and notice\n")
-        write(self.sources / "Vulkan-Loader/LICENSE.txt", "Khronos Apache 2.0 License and notice\n")
-        write(self.root / "usr/share/doc/deckarium-image/copyright", "GNU General Public License\n")
-        write(self.root / "usr/share/doc/kernarium-gamepad/copyright", "Apache License\n")
-        write(self.root / "var/lib/dpkg/status", "")
-
-    def test_licence_names_come_from_the_machine_readable_header(self) -> None:
-        text = "Format: x\n\nFiles: *\nLicense: GPL-2+ or MIT\n\nLicense: BSD-3-clause\n Text.\n"
-        self.assertEqual(licences.licence_names(text), ["BSD-3-clause", "GPL-2+", "MIT"])
-        self.assertEqual(licences.licence_names("no header"), [])
-
-    def test_the_inventory_lists_the_packages_the_image_and_the_one_file_of_valves(self) -> None:
+        self.pins = lockfile.graphics_rows()
+        write(self.receipt, json.dumps({
+            section: {"release": self.pins[pin]["release_ref"], "release_ref": self.pins[pin]["release_ref"]}
+            for section, pin, *_ in licences.GRAPHICS
+        }))
+        write(self.sources / "mesa/docs/license.rst", "Mesa notice\n")
+        write(self.sources / "Vulkan-Loader/LICENSE.txt", "Loader notice\n")
+        write(self.root / licences.IMAGE_NOTICE, "GNU General Public License\n")
+        write(self.root / licences.RELAY_NOTICE, "Apache License\n")
         write(self.root / "var/lib/dpkg/status",
-              "Package: bash\nStatus: install ok installed\nVersion: 5.2\n\n"
-              "Package: gap\nStatus: install ok installed\nVersion: 2\n\n"
-              "Package: gone\nStatus: deinstall ok config-files\nVersion: 1\n")
-        write(self.root / "usr/share/doc/bash/copyright", "License: GPL-3+\n")
+              "Package: bash\nStatus: install ok installed\nVersion: 5.2\nArchitecture: amd64\n\n"
+              "Package: gap\nStatus: hold ok installed\nVersion: 2\nArchitecture: all\n\n"
+              "Package: gone\nStatus: deinstall ok config-files\nVersion: 1\nArchitecture: amd64\n")
+        write(self.packages, licences.PACKAGE_HEADER + "\nbash\t5.2\tamd64\ngap\t2\tall\n")
+        write(self.root / "usr/share/doc/bash/copyright", self.DEP5 + "\nFiles: *\nLicense: GPL-2+ or MIT\n")
+        # The prose looks named to the old regex and still ships verbatim.
+        write(self.root / "usr/share/doc/gap/copyright", "License: Redistribution; copy; without\n")
+
+    def test_licences_come_only_from_authoritative_short_fields(self) -> None:
+        text = self.DEP5 + "\nFiles: *\nLicense: GPL-2+ or MIT\n\nLicense: BSD-3-clause\n Text.\n"
+        self.assertEqual(licences.licence_names(text.encode()), "BSD-3-clause; GPL-2+ or MIT")
+        self.assertEqual(licences.licence_names(b"License: Redistribution; copy; without\n"), "")
+
+    def test_every_package_tuple_has_its_original_notice_and_optional_names(self) -> None:
+        path = self.root / "usr/share/doc/gap/copyright"
+        original = path.read_bytes()
+        path.unlink()
+        write(self.root / "usr/share/doc/shared/copyright", original.decode())
+        path.symlink_to("/usr/share/doc/shared/copyright")
         licences.add_graphics_notices(self.receipt, self.sources)
-        rows = licences.inventory(self.root, "1794536281")
-        self.assertEqual(rows[0], ("bash", "5.2", "GPL-3+", hashlib.sha256(b"License: GPL-3+\n").hexdigest()))
-        self.assertEqual(rows[1], ("gap", "2", "unknown", "-"))
-        self.assertIn(("mesa-venus", "mesa-26.2", "MIT",
-                       hashlib.sha256(b"Mesa's MIT license and notice\n").hexdigest()), rows)
-        self.assertIn(("vulkan-loader", "v1.4.363", "Apache-2.0",
-                       hashlib.sha256(b"Khronos Apache 2.0 License and notice\n").hexdigest()), rows)
-        for name in ("deckarium-image-files", "kernarium-screen", "uml-va-v4l2"):
-            self.assertIn((name, "-", "GPL-2.0-or-later",
-                           hashlib.sha256(b"GNU General Public License\n").hexdigest()), rows)
-        self.assertIn(("kernarium-gamepad", "-", "Apache-2.0",
+        rows, notices = licences.inventory(self.root, self.packages, "1794536281")
+        self.assertEqual(rows[0][:4], ("bash", "5.2", "amd64", "GPL-2+ or MIT"))
+        self.assertEqual(rows[1], ("gap", "2", "all", "", hashlib.sha256(original).hexdigest()))
+        self.assertEqual(notices[rows[1][-1]], original)
+        self.assertIn(("mesa-venus", self.pins["mesa"]["release_ref"], "-", "MIT",
+                       hashlib.sha256(b"Mesa notice\n").hexdigest()), rows)
+        self.assertIn(("kernarium-gamepad", "-", "-", "Apache-2.0",
                        hashlib.sha256(b"Apache License\n").hexdigest()), rows)
-        self.assertNotIn("gone", [row[0] for row in rows])
-        self.assertEqual(rows[-1], ("steam-client-installer", "1794536281", "proprietary", "-"))
-        self.assertEqual([row for row in rows if "steam" in row[0]], [rows[-1]])
+        self.assertEqual(rows[-1], ("steam-client-installer", "1794536281", "-", "proprietary", "-"))
+        licence_tsv, archive = self.root / "licences.tsv", self.root / "copyrights.tar.gz"
+        licences.write_inventory(licence_tsv, archive, rows, notices)
+        licences.verify_inventory(self.packages, licence_tsv, archive)
+        print(f"Fixture copyright archive: {archive.stat().st_size} bytes")
+        for altered in ([rows[0], *rows[2:]], [(*rows[0][:3], "invented", rows[0][-1]), *rows[1:]]):
+            licences.write_inventory(licence_tsv, archive, altered, notices)
+            with self.assertRaisesRegex(ValueError, "differ"):
+                licences.verify_inventory(self.packages, licence_tsv, archive)
 
-    def test_no_implicit_licence_for_a_direct_install(self) -> None:
-        with self.assertRaisesRegex(ValueError, "mesa-venus: missing or invalid licence"):
-            licences.inventory(self.root, "1794536281")
-        licence_path = self.sources / "Vulkan-Loader/LICENSE.txt"
-        licence_path.unlink()
-        with self.assertRaisesRegex(ValueError, "vulkan-loader: missing source notice"):
-            licences.add_graphics_notices(self.receipt, self.sources)
-        self.assertNotIn("licence", json.loads(self.receipt.read_text())["mesa"])
-
-    def test_a_notice_must_match_the_receipt_digest(self) -> None:
+    def test_a_package_missing_from_the_list_or_missing_its_notice_fails(self) -> None:
         licences.add_graphics_notices(self.receipt, self.sources)
-        runtime = json.loads(self.receipt.read_text())
-        runtime["vulkan_loader"]["licence"]["text"] += "changed"
-        self.receipt.chmod(0o644)
-        self.receipt.write_text(json.dumps(runtime))
-        with self.assertRaisesRegex(ValueError, "vulkan-loader: missing or invalid licence"):
-            licences.inventory(self.root, "1794536281")
+        path = self.root / "usr/share/doc/gap/copyright"
+        path.unlink()
+        with self.assertRaisesRegex(ValueError, "gap: no copyright file"):
+            licences.inventory(self.root, self.packages, "1794536281")
+        write(self.packages, licences.PACKAGE_HEADER + "\nbash\t5.2\tamd64\n")
+        with self.assertRaisesRegex(ValueError, "differs from the installed dpkg status"):
+            licences.inventory(self.root, self.packages, "1794536281")
+
+    def test_notice_and_version_cannot_be_forged_in_the_receipt(self) -> None:
+        for _, pin, _, directory, notice, _ in licences.GRAPHICS:
+            repository = self.sources / directory
+            subprocess.run(["git", "init", "-q", str(repository)], check=True, timeout=10)
+            subprocess.run(["git", "-C", str(repository), "add", "--", notice], check=True, timeout=10)
+            tree = subprocess.check_output(["git", "-C", str(repository), "write-tree"], text=True, timeout=10)
+            self.pins[pin]["base_commit"] = tree.strip()
+        licences.add_graphics_notices(self.receipt, self.sources)
+        with mock.patch.object(licences.steam_inputs, "graphics_rows", return_value=self.pins):
+            licences.verify_graphics_notices(self.receipt, self.sources)
+            original = json.loads(self.receipt.read_text())
+            for changed, reason in (({"release": "unrelated"}, "version differs"),
+                                    ({"licence": licences.notice_record(b"other notice", "MIT")}, "pinned source"),
+                                    ({"licence": {"text": "wrong", "sha256": "0" * 64}}, "invalid licence")):
+                runtime = {**original, "mesa": {**original["mesa"], **changed}}
+                self.receipt.chmod(0o644)
+                self.receipt.write_text(json.dumps(runtime))
+                with self.assertRaisesRegex(ValueError, reason):
+                    licences.verify_graphics_notices(self.receipt, self.sources)
 
 
 class BootCommand(unittest.TestCase):

@@ -177,6 +177,7 @@ fi
 sudo -n rm -rf "$builder"
 
 # The maintained Vulkan guest owns its own architecture-aware importer.
+python3 -B "$here/licences.py" --verify-graphics "$graphics/runtime.receipt.json" "$inputs/graphics-sources"
 sudo -n python3 -B "$repository/tools/rootfs/vulkan/install-runtime.py" \
 	--architecture amd64 --source "$graphics/runtime" \
 	--receipt "$graphics/runtime.receipt.json" --root "$root"
@@ -196,8 +197,13 @@ mkdir -p "$stage/common" "$stage/variants"
 # The tree is audited before it is sealed (a failure costs no sealing) and again,
 # below, as extracted from each sealed file.
 sudo -n python3 -B "$here/verify-image.py" --root "$root" --output "$stage/common/binaries.tsv"
-sudo -n chroot "$root" dpkg-query -W -f='${binary:Package}\t${Version}\n' | sort > "$stage/common/packages.tsv"
-python3 -B "$here/licences.py" --root "$root" --output "$stage/common/licences.tsv" \
+{
+	printf 'package\tversion\tarchitecture\n'
+	sudo -n chroot "$root" dpkg-query -W -f='${Package}\t${Version}\t${Architecture}\t${db:Status-Status}\n' |
+		awk -F '\t' '$4 == "installed" {print $1 "\t" $2 "\t" $3}' | LC_ALL=C sort
+} > "$stage/common/packages.tsv"
+python3 -B "$here/licences.py" --root "$root" --packages "$stage/common/packages.tsv" \
+	--output "$stage/common/licences.tsv" --copyrights "$stage/common/copyrights.tar.gz" \
 	--installer-version "$(python3 -B -c 'import json,sys; print(json.load(open(sys.argv[1]))["steam_installer_manifest_version"])' "$here/sources.json")"
 python3 -B - "$stage/common/builder.json" <<'BUILDER'
 import json, platform, re, subprocess, sys

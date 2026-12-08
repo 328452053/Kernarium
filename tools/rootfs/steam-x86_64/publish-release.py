@@ -37,6 +37,7 @@ COMMON_FILES = {
     "inventory/packages.tsv": "common/packages.tsv",
     "inventory/binaries.tsv": "common/binaries.tsv",
     "inventory/licences.tsv": "common/licences.tsv",
+    release.licences.COPYRIGHTS: "common/copyrights.tar.gz",
     "inventory/provenance.json": "common/provenance.json",
 }
 # The two files the build host never runs: a change to either needs no new build,

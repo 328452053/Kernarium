@@ -139,7 +139,8 @@ class Schema(unittest.TestCase):
         compression = self.schema["properties"]["image"]["properties"]["compression"]["properties"]
         self.assertEqual(set(compression["variant"]["enum"]), set(image_release.VARIANTS))
         self.assertEqual(self.schema["properties"]["product_family"]["const"], image_release.PRODUCT_FAMILY)
-        self.assertEqual(self.schema["properties"]["schema_version"]["const"], image_release.SCHEMA_VERSION)
+        self.assertEqual(self.schema["properties"]["schema_version"]["enum"],
+                         [image_release.LEGACY_SCHEMA_VERSION, image_release.SCHEMA_VERSION])
         self.assertTrue(
             self.schema["properties"]["directory_name"]["pattern"].startswith("^" + image_release.DIRECTORY_PREFIX))
 
@@ -329,6 +330,13 @@ class Publish(ReleaseCase):
     def test_a_candidate_that_differs_from_its_checksums_is_refused(self) -> None:
         (self.fixture.candidate / "common/packages.tsv").write_text("tampered\n")
         with failure(self, "differs from its SHA256SUMS"):
+            self.fixture.publish()
+
+    def test_publish_refuses_package_rows_that_disagree_with_the_notice_inventory(self) -> None:
+        packages = self.fixture.candidate / "common/packages.tsv"
+        packages.write_text(packages.read_text().replace("5.2", "7.0"))
+        self.fixture.sum(self.fixture.candidate)
+        with failure(self, "licence rows differ from the package inventory"):
             self.fixture.publish()
 
     def test_a_candidate_with_a_file_its_checksums_omit_is_refused(self) -> None:
@@ -678,7 +686,7 @@ class Verify(ReleaseCase):
     def test_a_licence_inventory_changed_by_one_letter_fails(self) -> None:
         licences = self.release / "inventory/licences.tsv"
         text = licences.read_text()
-        licences.write_text(text.replace("GPL-3+", "GPL-2+"))
+        licences.write_text(text.replace("5.2", "5.3"))
         self.assertEqual(len(text), licences.stat().st_size, "same length, so the size check alone sees nothing")
         with failure(self, "payload digest differs for inventory/licences.tsv"):
             image_release.verify_release(self.release, self.repo)
@@ -851,7 +859,7 @@ class Acceptance(ReleaseCase):
         text = image_release.render_acceptance(image_release.load_manifest(self.release),
                                                image_release.sha256_file(self.release / "release-manifest.json"))
         cases = {
-            "another schema": (text.replace("SCHEMA=3", "SCHEMA=2"), "schema"),
+            "another schema": (text.replace(f"SCHEMA={image_release.SCHEMA_VERSION}", "SCHEMA=2"), "schema"),
             "a missing key": (text.replace("DECKARIUM_IMAGE_ACCEPTED_PAGE_SIZE=4096\n", ""), "keys differ"),
             "a missing manifest digest": (
                 "".join(line + "\n" for line in text.splitlines() if "MANIFEST_SHA256" not in line), "keys differ"),

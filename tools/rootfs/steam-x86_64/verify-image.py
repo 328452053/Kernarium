@@ -25,6 +25,7 @@ HERE = Path(__file__).resolve().parent
 OVERLAY = HERE / "overlay"
 sys.path.insert(0, str(HERE))
 import steam_inputs as lockfile  # noqa: E402
+import licences  # noqa: E402
 
 ELF_MACHINES = {3: "I386", 62: "AMD64", 183: "AArch64"}
 ELF_CLASS64, ELF_LITTLE_ENDIAN = 2, 1
@@ -82,9 +83,7 @@ PROGRAM_DIRECTORIES = ("usr/bin", "usr/sbin", "usr/games", "usr/libexec", "usr/l
                        "usr/share/uml-steam", "usr/share/uml-vulkan")
 # What the build puts in the tree that no package, the overlay or the Vulkan runtime's record names.
 BUILD_OUTPUTS = (
-    "usr/local/libexec/kernarium-screen",
-    "usr/local/libexec/kernarium-gamepad",
-    "usr/lib/x86_64-linux-gnu/dri/uml_drv_video.so",
+    *(path for path, _, _ in licences.LOCAL_COMPONENTS.values() if path is not None),
     INSTALLER,
     "usr/share/uml-steam/data-layout",
     "usr/share/uml-steam/home-skel/uml/.bash_logout",
@@ -205,10 +204,12 @@ def check_overlay(root: Path) -> None:
 def check_contract(root: Path) -> None:
     """What the image's init, session and shutdown rely on is there."""
     check_overlay(root)
-    notice = root / "usr/share/doc/kernarium-gamepad/copyright"
-    if (notice.is_symlink() or not notice.is_file()
-            or notice.read_bytes() != (HERE.parents[2] / "LICENSES/Apache-2.0.txt").read_bytes()):
-        raise RuntimeError("the image lacks the controller relay's Apache-2.0 notice")
+    repository = HERE.parents[2]
+    for relative, source, label in ((licences.RELAY_NOTICE, "LICENSES/Apache-2.0.txt", "controller relay's Apache-2.0"),
+                                    (licences.IMAGE_NOTICE, "LICENSE", "producer's GPL")):
+        notice = root / relative
+        if notice.is_symlink() or not notice.is_file() or notice.read_bytes() != (repository / source).read_bytes():
+            raise RuntimeError(f"the image lacks the {label} notice")
     check_relay(root)
     for line in (HERE / "enabled-units.txt").read_text().splitlines():
         if line.strip() and not line.startswith("#"):
@@ -422,6 +423,10 @@ def inventory(root: Path, lock: dict) -> list[tuple[str, str, str]]:
     pins = lockfile.graphics_identity_errors(recorded)
     if pins:
         raise RuntimeError(f"the installed Vulkan runtime is not built from the pinned sources: {pins[:3]}")
+    try:
+        licences.graphics_rows(recorded)
+    except ValueError as error:
+        raise RuntimeError(str(error)) from error
     strays = unaccounted_programs(root, recorded)
     if strays:
         raise RuntimeError(f"programs or libraries that no package, overlay file or build output accounts for: {strays[:5]}")

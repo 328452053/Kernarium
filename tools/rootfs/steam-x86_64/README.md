@@ -121,8 +121,12 @@ the image, `guest/disk-policy.json` and the licence inventory), which an
 application bundles as `deckarium-system`.
 The licence inventory identifies Debian packages and directly installed
 components. The graphics receipt carries the notices measured from the Mesa
-Venus and Vulkan Loader source trees. The inventory carries their versions,
-licence identifiers and notice digests, and image assembly requires both records.
+Venus and Vulkan Loader source trees. Assembly verifies these against the
+prepared pinned Git objects. Schema 4 releases reconcile the licence rows
+with the installed package tuples in the package inventory and carry the
+original copyright files, by digest, beside them. Package licence names
+come from machine-readable copyright files and are optional when the
+original notice supplies the terms. An installed package requires a notice.
 `scripts/check-embedded-artifacts.py --deckarium-image` compares the installed,
 staged and packaged copies with the descriptor and the work tree. A change to an
 input that the accepted release does not carry is pending until a release
