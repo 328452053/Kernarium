@@ -34,6 +34,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <mach/mach_time.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -916,7 +917,18 @@ bool Space::hold_code_page(std::uint64_t page) noexcept
 	if (!code_pages.contains(page)) {
 		if (!registry->add(page, &participant).settled) {
 			registry->remove(page);
-			return refuse_code_page();
+			/* An expired epoch can refuse every retry immediately. Pause
+			 * before reporting the retryable fault, with our epoch even
+			 * and the registry unlocked. The Mach wait allows hibernate
+			 * to suspend this thread while it sleeps. */
+			mach_timebase_info_data_t base{};
+			(void)mach_timebase_info(&base);
+			const auto deadline = mach_absolute_time() +
+				1'000'000ULL * base.denom / base.numer;
+			while (mach_wait_until(deadline) == KERN_ABORTED &&
+			       mach_absolute_time() < deadline) {
+			}
+			return false;
 		}
 		try {
 			code_pages.insert(page);

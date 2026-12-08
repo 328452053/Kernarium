@@ -54,10 +54,12 @@ lists the handover exclusion; x86 guest runners accept `UML_TEST_JIT_TIER=N`.
   locked operands use `../split_operand_lock.hpp`.
 - The engine registers each frame and acquires a settled
   [page-registry hold](../code_page_registry.hpp) before decoding. It
-  declines a fetch when either hold fails and fails a space after
-  `registration_failure_limit` consecutive refusals. Pending alias writers
-  can also force invalidation at hand-over. Stores to cached code or aliased
-  frames publish, stopping the running unit on self-modification.
+  declines a fetch when a hold is unavailable. An unsettled page-registry
+  hold backs off briefly and stays retryable. The space fails after
+  `registration_failure_limit` consecutive registration failures.
+  Pending alias writers can also force invalidation at hand-over. Stores to
+  cached code or aliased frames publish, stopping the running unit on
+  self-modification.
 - Mapping and code-change histories sync on entry. A whole-page code change
   can be skipped when the space's page index is complete and has no entry
   for the page. `CPUID` and `IRET` end the run (`serialized`) to pick up

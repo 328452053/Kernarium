@@ -292,20 +292,30 @@ void test_stuck_participant(unsigned long generation)
 			.orders_stores = false,
 		}).execution;
 	};
-	const auto refused = run();
-	expect(refused.reason == uml::cpu::ExitReason::memory_fault &&
-		refused.retired_instructions == 0 && cpu.rip == code_page, name,
-		"the decoder ran code before the writer was settled");
+	constexpr auto attempts = x86_64::jit::FexEngine::registration_failure_limit + 1;
+	bool all_retryable = true;
+	for (std::uint64_t attempt = 0; attempt < attempts; ++attempt) {
+		const auto refused = run();
+		all_retryable &= refused.reason == uml::cpu::ExitReason::memory_fault &&
+			refused.retired_instructions == 0 && cpu.rip == code_page;
+	}
+	expect(all_retryable, name, "fetches stopped being retryable with the writer still inside");
+	expect(engine.diagnostics().registration_failures == 0, name,
+		"waiting for the writer counted as a registration failure");
 	memory.function_bytes()[1] = std::byte{2};
 	stuck.engine_epoch.store(2, std::memory_order_release);
+	const auto finished = run();
 	registry->leave(stuck);
 	expect(registry->leaves_inside_engine() == 0, name,
 		"a participant left the registry inside the engine");
-	const auto finished = run();
 	expect(finished.reason == uml::cpu::ExitReason::system_call, name,
 		"the retried fetch did not reach its system call");
-	expect(cpu.gpr(x86_64::Register::rax) == 2, name,
+	const auto eax = cpu.gpr(x86_64::Register::rax);
+	expect(eax == 2, name,
 		"the retried fetch ran the old code after the late store");
+	if (all_retryable && finished.reason == uml::cpu::ExitReason::system_call && eax == 2)
+		std::printf("ok stuck: %llu retryable fetches, eax=%llu after the writer left the engine\n",
+			static_cast<unsigned long long>(attempts), eax);
 }
 
 } // namespace
