@@ -283,8 +283,7 @@ def read_inventory(repo: Path, manifest: dict, location: Path) -> tuple[dict, st
             problems.append(f"{package} {version}: licence row has no installed package or image component")
             continue
         tokens = [token.strip() for token in names.split(";")]
-        named = [token for token in tokens if named_licence(token, licences, exceptions)
-                 or (name == "steam-client-installer" and token == "proprietary")]
+        named = [token for token in tokens if named_licence(token, licences, exceptions)]
         if len(named) != len(tokens):
             problems.append(f"{package} {version}: unnamed licence in {INVENTORY}: {names or '(empty)'}")
         if named:
