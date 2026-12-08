@@ -17,7 +17,7 @@ nonisolated enum VirtualMachineWords {
         String(localized: "Next start: \(name)", comment: "A line under the name of the virtual machine in use, once the person has chosen another for the next start: the argument is the name of that one.")
     }
     static var chosenForNextStart: String {
-        String(localized: "Chosen for next start", comment: "Under a virtual machine in the Delete menu that cannot be deleted because the next start runs it.")
+        String(localized: "Chosen for next start", comment: "The state of the profile that the next start runs, under its name in the Profiles sheet.")
     }
     static func reopen(to name: String) -> String { String(localized: "Close and reopen Andarium to start “\(name)”.") }
     static func alertMessage(next: String, inUse: String) -> String {

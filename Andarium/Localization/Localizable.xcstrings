@@ -5625,7 +5625,7 @@
       }
     },
     "Chosen for next start" : {
-      "comment" : "Under a virtual machine in the Delete menu that cannot be deleted because the next start runs it.",
+      "comment" : "The state of the profile that the next start runs, under its name in the Profiles sheet.",
       "localizations" : {
         "es" : {
           "stringUnit" : {
