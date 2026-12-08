@@ -62,6 +62,107 @@ final class SpeechBridgeTests {
         #expect(!inLog && !inPreferences && !String(describing: record).contains(canary))
     }
 
+    @Test func slowInventoryLeavesTheMainActorAvailableDuringPairing() async throws {
+        let started = Mutex(false)
+        let completedOnMain = Mutex<Bool?>(nil)
+        let release = DispatchSemaphore(value: 0)
+        let guest = FakeSpeechGuest()
+        let bridge = SpeechBridge(opener: guest, renderer: FakeSpeechRenderer(), recording: { false },
+                                  voiceList: {
+            started.withLock { $0 = true }
+            _ = release.wait(timeout: .now() + .seconds(1))
+            completedOnMain.withLock { $0 = Thread.isMainThread }
+            return [FakeSpeechVoices.english]
+        })
+        bridge.setAskable(true)
+        bridge.guestWillStart()
+        defer { release.signal(); bridge.end() }
+        try await until { started.withLock { $0 } }
+        // This turn on the main actor must occur while enumeration is blocked.
+        let heartbeat = Task { @MainActor in completedOnMain.withLock { $0 == nil } }
+        #expect(await heartbeat.value)
+        release.signal()
+        let peer = try await connect(guest)
+        _ = try await pair(peer)
+        #expect(completedOnMain.withLock { $0 } == false)
+    }
+
+    @Test func voiceNoticeRefreshesTheInventoryUsedForAdmission() async throws {
+        let guest = FakeSpeechGuest()
+        let notifications = NotificationCenter()
+        let inventory = Mutex([FakeSpeechVoices.english])
+        let renderer = FakeSpeechRenderer()
+        let bridge = SpeechBridge(opener: guest, renderer: renderer, center: notifications,
+                                  recording: { false }, voiceList: { inventory.withLock { $0 } })
+        bridge.setAskable(true)
+        bridge.guestWillStart()
+        defer { bridge.end() }
+        let peer = try await connect(guest)
+        let generation = try await pair(peer)
+        inventory.withLock { $0 = [FakeSpeechVoices.chinese] }
+        notifications.post(name: AVSpeechSynthesizer.availableVoicesDidChangeNotification, object: nil)
+        #expect(try await peer.read().body == .voices(["zh-CN"]))
+        try peer.speak(generation, request: 1)
+        #expect(try await peer.read().body == .refused(.noVoice))
+    }
+
+    @Test func noticeDuringVoiceRetryRefreshesAfterTheFallbackSnapshot() async throws {
+        let calls = Mutex(0)
+        let resume = DispatchSemaphore(value: 0)
+        let voices = [FakeSpeechVoices.enhanced, FakeSpeechVoices.english]
+        let inventory = SpeechVoiceInventory(enumerate: {
+            let first = calls.withLock { count in
+                count += 1
+                return count == 1
+            }
+            if first { _ = resume.wait(timeout: .now() + .seconds(2)) }
+            return voices
+        })
+        var snapshots: [[SpeechVoice]] = []
+        inventory.onChange = { snapshots.append($0) }
+        defer { resume.signal() }
+        inventory.refresh(excluding: FakeSpeechVoices.enhanced.identifier)
+        try await until { calls.withLock { $0 } == 1 }
+        inventory.refresh()
+        resume.signal()
+        try await until { snapshots.count == 2 }
+        #expect(snapshots == [[FakeSpeechVoices.english], voices])
+    }
+
+    @Test func vanishedVoiceRefreshKeepsTheFallbackForLaterRequests() async throws {
+        let guest = FakeSpeechGuest()
+        let renderer = FakeSpeechRenderer()
+        renderer.unavailableVoiceIDs = [FakeSpeechVoices.enhanced.identifier]
+        let calls = Mutex(0)
+        let resume = DispatchSemaphore(value: 0)
+        let clock = FakeSpeechClock()
+        let bridge = SpeechBridge(opener: guest, renderer: renderer, now: { clock.now }, recording: { false }, voiceList: {
+            let refresh = calls.withLock { count in
+                count += 1
+                return count == 2
+            }
+            if refresh { _ = resume.wait(timeout: .now() + .seconds(2)) }
+            return [FakeSpeechVoices.enhanced, FakeSpeechVoices.english]
+        })
+        bridge.setAskable(true)
+        bridge.guestWillStart()
+        defer { resume.signal(); bridge.end() }
+        let peer = try await connect(guest)
+        let generation = try await pair(peer)
+        try peer.speak(generation, request: 1)
+        try await until { calls.withLock { $0 } == 2 }
+        try peer.send(Frame(generation: generation, request: 1, chunk: 1, body: .stop))
+        resume.signal()
+        #expect(try await peer.read().body == .accepted(.cold))
+        #expect(renderer.selected == [FakeSpeechVoices.english])
+        #expect(try await peer.read().body == .done(.stopped, sentSamples: 0))
+        try peer.speak(generation, request: 2)
+        #expect(try await peer.read().body == .accepted(.coldAfterStop))
+        #expect(renderer.preparedVoiceIDs == [FakeSpeechVoices.enhanced.identifier,
+                                              FakeSpeechVoices.english.identifier, FakeSpeechVoices.english.identifier])
+        #expect(calls.withLock { $0 } == 2)
+    }
+
     @Test func lateBufferFromClosedConnectionRetiresSlotWithoutEndingNewChunk() async throws {
         let guest = FakeSpeechGuest()
         let clock = Mutex<TimeInterval>(0)

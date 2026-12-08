@@ -14,15 +14,11 @@ struct SpeechSessionTests {
     private final class Environment: SpeechSessionEnvironment {
         var now: TimeInterval = 0
         var recording = false
-        private var inventory = [FakeSpeechVoices.english]
+        var voiceList = [FakeSpeechVoices.english]
         private(set) var voiceListReads = 0
-        var voiceList: [SpeechVoice] {
-            get {
-                voiceListReads += 1
-                return inventory
-            }
-            set { inventory = newValue }
-        }
+        private weak var session: SpeechSession?
+        var delayInventory = false
+        private var excludedVoice: String?
         let fake = FakeSpeechRenderer()
         var renderer: any SpeechRendering { fake }
         var sent: [Frame] = []
@@ -42,6 +38,22 @@ struct SpeechSessionTests {
         func send(_ frame: Frame) { sent.append(frame) }
         func protocolError() { closed = true }
         func schedule() {}
+
+        func makeSession(generation: UInt32, work: SpeechHostResources = SpeechHostResources()) -> SpeechSession {
+            let stream = SpeechSession(generation: generation, work: work, environment: self)
+            session = stream
+            return stream
+        }
+
+        func requestVoiceInventory(excluding unavailableID: String?) {
+            voiceListReads += 1
+            excludedVoice = unavailableID
+            if !delayInventory { deliverInventory() }
+        }
+
+        func deliverInventory() {
+            session?.voicesChanged(voiceList.filter { $0.identifier != excludedVoice })
+        }
     }
 
     @Test func allHostScenarios() throws {
@@ -63,7 +75,7 @@ struct SpeechSessionTests {
             let rig = Environment()
             let work = SpeechHostResources()
             rig.fake.warmVoiceIDs.insert(FakeSpeechVoices.english.identifier)
-            let session = SpeechSession(generation: generation, work: work, environment: rig)
+            let session = rig.makeSession(generation: generation, work: work)
             var expectingWarmTags = false
             for step in parts[1].split(separator: " ") {
                 if expectingWarmTags {
@@ -252,7 +264,7 @@ struct SpeechSessionTests {
             session.close()
         }
         let rig = Environment()
-        let session = SpeechSession(generation: 2, work: work, environment: rig)
+        let session = rig.makeSession(generation: 2, work: work)
         try input(.helloGuest(major: 1, minor: 0, window: 8192), session, generation: 0)
         #expect(rig.sent.isEmpty)
         #expect(session.deadline == 1)
@@ -313,7 +325,7 @@ struct SpeechSessionTests {
         let session = try paired(rig, work: work)
         try speak(1, session)
         rig.voiceList = []
-        session.voicesChanged()
+        rig.requestVoiceInventory(excluding: nil)
         for request in UInt32(2)...50 {
             try speak(request, session)
             #expect(rig.sent.last?.body == .refused(.busy))
@@ -343,10 +355,54 @@ struct SpeechSessionTests {
         #expect(rig.sent.last?.body == .accepted(.cold))
         rig.fake.emit(.finished)
         #expect(rig.voiceListReads == 1)
-        session.voicesChanged()
+        rig.requestVoiceInventory(excluding: nil)
         try speak(2, session)
         #expect(rig.sent.last?.body == .refused(.noVoice))
         #expect(rig.voiceListReads == 2)
+    }
+
+    @Test(arguments: [true, false])
+    func firstRequestWaitsForInventoryOnlyUntilItsACKDeadline(deliveredInTime: Bool) throws {
+        let rig = Environment()
+        rig.delayInventory = true
+        let session = rig.makeSession(generation: 1)
+        try input(.helloGuest(major: 1, minor: 1, window: 32768), session, generation: 0)
+        #expect(rig.sent.isEmpty)
+        rig.now = 0.16
+        session.poll()
+        #expect(rig.sent.map(\.body) == [.helloHost(major: 1, minor: 0), .voices([]), .availability(nil)])
+        rig.sent.removeAll()
+
+        try speak(1, session)
+        #expect(session.isAwaitingVoice)
+        #expect(rig.sent.isEmpty && rig.fake.tokens.isEmpty)
+        rig.now = deliveredInTime ? 0.25 : 0.32
+        if deliveredInTime {
+            rig.deliverInventory()
+            #expect(rig.sent.last?.body == .accepted(.cold))
+        } else {
+            session.poll()
+            #expect(rig.sent.last?.body == .refused(.noVoice))
+            rig.deliverInventory()
+            #expect(rig.sent.count == 1 && rig.fake.tokens.isEmpty)
+            try speak(2, session)
+            #expect(rig.sent.last?.body == .accepted(.cold))
+        }
+        #expect(!session.isAwaitingVoice && rig.fake.tokens.count == 1)
+    }
+
+    @Test func voiceArrivalCannotSubmitAfterAvailabilityWithdraws() throws {
+        let rig = Environment()
+        let session = try paired(rig)
+        rig.fake.unavailableVoiceIDs = [FakeSpeechVoices.english.identifier]
+        rig.delayInventory = true
+        try speak(1, session)
+        #expect(session.isAwaitingVoice)
+        rig.recording = true
+        session.recordingChanged()
+        rig.deliverInventory()
+        #expect(rig.sent.map(\.body) == [.availability(.recording), .refused(.unavailable)])
+        #expect(!session.isAwaitingVoice && rig.fake.tokens.isEmpty)
     }
 
     @Test(arguments: [true, false], [true, false])
@@ -380,7 +436,7 @@ struct SpeechSessionTests {
         let work = SpeechHostResources()
         for _ in 0..<5 { _ = work.limits.sessionWait(at: 0) }
         let rig = Environment()
-        let session = SpeechSession(generation: 1, work: work, environment: rig)
+        let session = rig.makeSession(generation: 1, work: work)
         try input(.helloGuest(major: 1, minor: 0, window: 8192), session, generation: 0)
         #expect(session.deadline == 1)
         try input(.reader(false), session)
@@ -482,7 +538,7 @@ struct SpeechSessionTests {
         let work = SpeechHostResources()
         for generation in UInt32(1)...6 {
             let rig = Environment()
-            let session = SpeechSession(generation: generation, work: work, environment: rig)
+            let session = rig.makeSession(generation: generation, work: work)
             try input(.foreignGuest(major: 2, minor: 0, rest: Data()), session, generation: 0)
             if generation == 6 {
                 #expect(rig.sent.isEmpty)
@@ -498,7 +554,7 @@ struct SpeechSessionTests {
         }
         let rig = Environment()
         rig.now = 1
-        let compatible = SpeechSession(generation: 7, work: work, environment: rig)
+        let compatible = rig.makeSession(generation: 7, work: work)
         try input(.helloGuest(major: 1, minor: 0, window: 8192), compatible, generation: 0)
         #expect(rig.sent.isEmpty)
         #expect(compatible.deadline == 2)
@@ -506,7 +562,7 @@ struct SpeechSessionTests {
 
     @Test func versionIdleIgnoresVersionOneChecks() throws {
         let rig = Environment()
-        let session = SpeechSession(generation: 1, work: SpeechHostResources(), environment: rig)
+        let session = rig.makeSession(generation: 1, work: SpeechHostResources())
         try input(.foreignGuest(major: 2, minor: 3, rest: Data([1, 2])), session, generation: 0)
         #expect(rig.sent.map(\.body) == [.helloHost(major: 1, minor: 0), .availability(.version)])
         rig.sent.removeAll()
@@ -516,7 +572,7 @@ struct SpeechSessionTests {
     }
 
     private func paired(_ rig: Environment, window: UInt32 = 32768, work: SpeechHostResources? = nil) throws -> SpeechSession {
-        let session = SpeechSession(generation: 1, work: work ?? SpeechHostResources(), environment: rig)
+        let session = rig.makeSession(generation: 1, work: work ?? SpeechHostResources())
         try input(.helloGuest(major: 1, minor: 1, window: window), session, generation: 0)
         rig.sent.removeAll()
         return session

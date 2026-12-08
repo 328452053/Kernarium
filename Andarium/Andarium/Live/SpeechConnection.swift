@@ -61,6 +61,8 @@ final class SpeechConnection {
         stream?.send(bytes)
     }
 
+    func setReadingPaused(_ paused: Bool) { stream?.setReadingPaused(paused) }
+
     func didPair(epoch: UInt64) {
         if self.epoch == epoch { nextDelay = 1 }
     }

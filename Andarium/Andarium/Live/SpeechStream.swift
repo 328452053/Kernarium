@@ -37,6 +37,8 @@ final class SpeechStream {
     private var generation = 0
     private var opening = false
     private var paused = false
+    private var readingPaused = false
+    private var readerIsSuspended: Bool { paused || readingPaused }
     private var incoming = Data()
     private var expected: Int?
     private var outgoing = Data()
@@ -75,7 +77,7 @@ final class SpeechStream {
         opening = false
         if let reader {
             Darwin.shutdown(descriptor, SHUT_RDWR)
-            if paused { reader.resume() }
+            if readerIsSuspended { reader.resume() }
             reader.cancel()
         }
         reader = nil
@@ -90,15 +92,30 @@ final class SpeechStream {
 
     func setPaused(_ paused: Bool) {
         guard paused != self.paused else { return }
+        let wasSuspended = readerIsSuspended
         self.paused = paused
+        updateReader(wasSuspended: wasSuspended)
         if paused {
+            clearWriteDeadline()
+        } else {
+            flush()
+        }
+    }
+
+    func setReadingPaused(_ paused: Bool) {
+        let wasSuspended = readerIsSuspended
+        readingPaused = paused
+        updateReader(wasSuspended: wasSuspended)
+    }
+
+    private func updateReader(wasSuspended: Bool) {
+        guard wasSuspended != readerIsSuspended else { return }
+        if readerIsSuspended {
             reader?.suspend()
             clearFrameDeadline()
-            clearWriteDeadline()
         } else {
             reader?.resume()
             if !incoming.isEmpty { startFrameDeadline() }
-            flush()
         }
     }
 
@@ -140,12 +157,12 @@ final class SpeechStream {
         source.setCancelHandler { Darwin.close(opened) }
         reader = source
         source.activate()
-        if paused { source.suspend() }
+        if readerIsSuspended { source.suspend() }
         event(.opened)
     }
 
     private func read() {
-        guard descriptor >= 0, !paused else { return }
+        guard descriptor >= 0, !readerIsSuspended else { return }
         if let frameDue, now >= frameDue { lost(); return }
         let remaining = (expected ?? SpeechProtocol.headerSize) - incoming.count
         var bytes = [UInt8](repeating: 0, count: min(remaining, 4096))

@@ -444,6 +444,7 @@ struct SpeechHostComponentsTests {
         let interrupted = SpeechCheckRunner(version: next, defaults: defaults, makeRenderer: { renderer },
                                             voiceList: { FakeSpeechVoices.all }, now: { clock.now })
         interrupted.update(home: true, runActive: false, foreground: true, thermal: .nominal)
+        try await until { renderer.tokens.count == 22 }
         interrupted.update(home: true, runActive: true, foreground: true, thermal: .nominal)
         #expect(renderer.releases == 2)
         #expect(SpeechSilentCheck.result(for: next, defaults: defaults) == nil)

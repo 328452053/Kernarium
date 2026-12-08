@@ -14,7 +14,7 @@ final class SpeechBridge {
     private let work: SpeechHostResources
     private let clock: @MainActor () -> TimeInterval
     private let readRecording: @MainActor () -> Bool
-    private let readVoices: @MainActor () -> [SpeechVoice]
+    private let inventory: SpeechVoiceInventory
     private let renderer: any SpeechRendering
     private let center: NotificationCenter
     private var observers: [NSObjectProtocol] = []
@@ -34,14 +34,15 @@ final class SpeechBridge {
          work: SpeechHostResources? = nil, center: NotificationCenter = .default,
          now: @escaping @MainActor () -> TimeInterval = SpeechClock.now,
          recording: @escaping @MainActor () -> Bool = { AVAudioSession.sharedInstance().category == .playAndRecord },
-         voiceList: @escaping @MainActor () -> [SpeechVoice] = SpeechRenderer.availableVoices) {
+         voiceList: @escaping @Sendable () -> [SpeechVoice] = SpeechRenderer.availableVoices) {
         self.opener = opener
         self.renderer = renderer ?? SpeechRenderer()
         self.work = work ?? SpeechHostResources()
         self.center = center
         self.clock = now
         self.readRecording = recording
-        self.readVoices = voiceList
+        inventory = SpeechVoiceInventory(enumerate: voiceList)
+        inventory.onChange = { [weak self] list in self?.voicesChanged(list) }
     }
 
     isolated deinit { end() }
@@ -54,10 +55,11 @@ final class SpeechBridge {
                 },
                 center.addObserver(forName: AVSpeechSynthesizer.availableVoicesDidChangeNotification,
                                    object: nil, queue: .main) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.voicesChanged() }
+                    MainActor.assumeIsolated { self?.inventory.refresh() }
                 },
             ]
         }
+        inventory.loadIfIdle()
         recordingChanged()
         connection.guestWillStart()
     }
@@ -135,13 +137,10 @@ final class SpeechBridge {
         schedule()
     }
 
-    private func voicesChanged() {
-        if let session { session.voicesChanged() }
-        else {
-            work.voices.update(readVoices())
-            let identifiers = Set(work.voices.eligible.map(\.identifier))
-            renderer.retainVoices(identifiers)
-        }
+    private func voicesChanged(_ list: [SpeechVoice]) {
+        guard !ended else { return }
+        if let session { session.voicesChanged(list) }
+        else { work.updateVoices(list, renderer: renderer) }
         schedule()
     }
 
@@ -152,6 +151,7 @@ final class SpeechBridge {
 
     private func schedule() {
         guard !ended else { return }
+        connection.setReadingPaused(session?.isAwaitingVoice == true)
         let next = session?.deadline
             ?? (session == nil ? [work.retention.releaseAt, work.memoryUntil].compactMap { $0 }.min() : nil)
         guard next != due else { return }
@@ -182,7 +182,10 @@ final class SpeechBridge {
 
         var now: TimeInterval { owner?.clock() ?? 0 }
         var recording: Bool { owner?.readRecording() ?? false }
-        var voiceList: [SpeechVoice] { owner?.readVoices() ?? [] }
+        func requestVoiceInventory(excluding unavailableID: String?) {
+            if let unavailableID { owner?.inventory.refresh(excluding: unavailableID) }
+            else { owner?.inventory.loadIfIdle() }
+        }
 
         func send(_ frame: SpeechProtocol.Frame) { owner?.send(frame, epoch: epoch) }
         func protocolError() { owner?.connection.drop(epoch: epoch) }

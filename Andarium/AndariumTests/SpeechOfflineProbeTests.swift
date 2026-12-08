@@ -11,11 +11,14 @@ import Testing
 @MainActor
 @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["ANDARIUM_SPEECH_OFFLINE_PROBE"] == "1"))
 struct SpeechOfflineProbeTests {
-    @Test(arguments: [UInt16(10), 100, 600])
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["ANDARIUM_SPEECH_TIMINGS_ONLY"] != "1"),
+          arguments: [UInt16(10), 100, 600])
     func markerOffsetsAndOfflinePCMAtEachRate(requested: UInt16) async throws {
-        let voices = SpeechRenderer.availableVoices().filter {
-            $0.eligible && AVSpeechSynthesisVoice(identifier: $0.identifier) != nil
-        }
+        let voices = await Task.detached {
+            SpeechRenderer.availableVoices().filter {
+                $0.eligible && AVSpeechSynthesisVoice(identifier: $0.identifier) != nil
+            }
+        }.value
         try #require(!voices.isEmpty)
         let qualities: [SpeechVoice.Quality] = [.standard, .enhanced, .premium]
         for quality in qualities {
@@ -77,48 +80,69 @@ struct SpeechOfflineProbeTests {
     }
 
     @Test func mainActorSpeechCallTimings() async throws {
-        var enumeration: [Double] = []
+        let enumeration = Mutex<[Double]>([])
+        let enumeratedOnMain = Mutex(false)
+        var listed: [SpeechVoice]?
+        let inventory = SpeechVoiceInventory(enumerate: {
+            if Thread.isMainThread { enumeratedOnMain.withLock { $0 = true } }
+            let began = ContinuousClock.now
+            let voices = SpeechRenderer.availableVoices()
+            let elapsed = Self.milliseconds(since: began)
+            enumeration.withLock { $0.append(elapsed) }
+            return voices
+        })
+        inventory.onChange = { listed = $0 }
+        var lookup: [Double] = []
         var creation: [Double] = []
         var submission: [Double] = []
         var stop: [Double] = []
         for _ in 0..<20 {
-            var began = ContinuousClock.now
-            let voices = AVSpeechSynthesisVoice.speechVoices()
-            enumeration.append(milliseconds(since: began))
-            let voice = try #require(voices.first {
-                $0.language == "en-US" && $0.quality == .default
-                    && $0.voiceTraits.intersection([.isPersonalVoice, .isNoveltyVoice]).isEmpty
+            listed = nil
+            inventory.refresh()
+            let deadline = ContinuousClock.now + .seconds(2)
+            while listed == nil && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            let voices = try #require(listed)
+            let selected = try #require(voices.first {
+                $0.tag == "en-US" && $0.quality == .standard && $0.eligible
             })
+            var began = ContinuousClock.now
+            let resolved = AVSpeechSynthesisVoice(identifier: selected.identifier)
+            lookup.append(Self.milliseconds(since: began))
+            let voice = try #require(resolved)
             let utterance = SpeechRenderer.utterance("Synthetic phrase.", voice: voice,
                                                      rate: SpeechRate(rate: 100, pitch: 100))
             began = ContinuousClock.now
             let synth = AVSpeechSynthesizer()
-            creation.append(milliseconds(since: began))
+            creation.append(Self.milliseconds(since: began))
             SpeechRenderer.configureAudioSession(onMac: ProcessInfo.processInfo.isiOSAppOnMac) {
                 synth.usesApplicationAudioSession = $0
             }
             began = ContinuousClock.now
             synth.write(utterance, toBufferCallback: { _ in })
-            submission.append(milliseconds(since: began))
+            submission.append(Self.milliseconds(since: began))
             began = ContinuousClock.now
             _ = synth.stopSpeaking(at: .immediate)
-            stop.append(milliseconds(since: began))
+            stop.append(Self.milliseconds(since: began))
             await Task.yield()
         }
+        #expect(!enumeratedOnMain.withLock { $0 })
         #if targetEnvironment(simulator)
         let destination = "Simulator"
         #else
         let destination = ProcessInfo.processInfo.isiOSAppOnMac ? "Mac" : "device"
         #endif
-        for (name, samples) in [("enumeration", enumeration), ("creation", creation),
-                                ("write", submission), ("stop", stop)] {
+        for (name, samples) in [("background-enumeration", enumeration.withLock { $0 }),
+                                ("main-lookup", lookup), ("main-creation", creation),
+                                ("main-write", submission), ("main-stop", stop)] {
             let ordered = samples.sorted()
             let summary = String(format: "p50=%.3f ms p95=%.3f ms", ordered[9], ordered[18])
             print("SPEECH_TIMING \(destination) \(name) n=20 \(summary)")
         }
     }
 
-    private func milliseconds(since start: ContinuousClock.Instant) -> Double {
+    private nonisolated static func milliseconds(since start: ContinuousClock.Instant) -> Double {
         let duration = start.duration(to: ContinuousClock.now).components
         return Double(duration.seconds) * 1000 + Double(duration.attoseconds) / 1e15
     }

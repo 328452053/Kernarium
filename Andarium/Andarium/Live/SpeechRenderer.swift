@@ -70,7 +70,7 @@ final class SpeechRenderer: SpeechRendering {
         }
     }
 
-    static func availableVoices() -> [SpeechVoice] {
+    nonisolated static func availableVoices() -> [SpeechVoice] {
         AVSpeechSynthesisVoice.speechVoices().map { voice in
             let quality: SpeechVoice.Quality
             switch voice.quality {
@@ -213,6 +213,56 @@ final class SpeechRenderer: SpeechRendering {
         let retained = existing.map { voices.remove(at: $0) } ?? RetainedVoice(voice: voice)
         voices.insert(retained, at: 0)
         if voices.count > 4 { voices.removeLast() }
+    }
+}
+
+/// Keep one enumeration in flight and coalesce invalidations into one follow-up.
+@MainActor
+final class SpeechVoiceInventory {
+    private struct Refresh {
+        let excluded: String?
+    }
+
+    private let enumerate: @Sendable () -> [SpeechVoice]
+    private var loading = false
+    private var queued: Refresh?
+    var onChange: (@MainActor ([SpeechVoice]) -> Void)?
+
+    init(enumerate: @escaping @Sendable () -> [SpeechVoice]) {
+        self.enumerate = enumerate
+    }
+
+    func loadIfIdle() {
+        if !loading { start(Refresh(excluded: nil)) }
+    }
+
+    func refresh(excluding unavailableID: String? = nil) {
+        let request = Refresh(excluded: unavailableID ?? queued?.excluded)
+        if loading { queued = request }
+        else { start(request) }
+    }
+
+    private func start(_ refresh: Refresh) {
+        loading = true
+        let enumerate = self.enumerate
+        let excluded = refresh.excluded
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let voices = enumerate().filter { $0.identifier != excluded }
+            await self?.finished(voices)
+        }
+    }
+
+    private func finished(_ voices: [SpeechVoice]) {
+        if let followup = queued {
+            queued = nil
+            start(followup)
+            // A failed lookup needs the read that follows it. An ordinary
+            // notice can refresh again after this result serves the retry.
+            if followup.excluded != nil { return }
+        } else {
+            loading = false
+        }
+        onChange?(voices)
     }
 }
 

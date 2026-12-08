@@ -9,20 +9,21 @@ final class SpeechCheckRunner {
     private let version: SpeechSilentCheck.Version
     private let defaults: UserDefaults
     private let makeRenderer: @MainActor () -> any SpeechRendering
-    private let voiceList: @MainActor () -> [SpeechVoice]
+    private let inventory: SpeechVoiceInventory
     private let now: @MainActor () -> TimeInterval
     private var attempted = false
+    private var loadingVoices = false
     private var attempt: Attempt?
     private var thermalObserver: NSObjectProtocol?
 
     init(version: SpeechSilentCheck.Version, defaults: UserDefaults = .standard,
          makeRenderer: @escaping @MainActor () -> any SpeechRendering = { SpeechRenderer(alternate: false) },
-         voiceList: @escaping @MainActor () -> [SpeechVoice] = SpeechRenderer.availableVoices,
+         voiceList: @escaping @Sendable () -> [SpeechVoice] = SpeechRenderer.availableVoices,
          now: @escaping @MainActor () -> TimeInterval = { SpeechClock.now() }) {
         self.version = version
         self.defaults = defaults
         self.makeRenderer = makeRenderer
-        self.voiceList = voiceList
+        inventory = SpeechVoiceInventory(enumerate: voiceList)
         self.now = now
     }
 
@@ -48,8 +49,16 @@ final class SpeechCheckRunner {
             triedThisLaunch: attempted, previous: previous)
         else { return }
         attempted = true
+        loadingVoices = true
+        inventory.onChange = { [weak self] list in self?.qualify(list, previous: previous) }
+        inventory.loadIfIdle()
+    }
+
+    private func qualify(_ list: [SpeechVoice], previous: SpeechSilentCheck.Result?) {
+        guard loadingVoices else { return }
+        loadingVoices = false
         var voices = SpeechVoices()
-        voices.update(voiceList())
+        voices.update(list)
         guard let english = voices.select("en-US", silentCheck: true),
               let chinese = voices.select("zh-CN", silentCheck: true)
         else {
@@ -68,6 +77,7 @@ final class SpeechCheckRunner {
     }
 
     func cancel() {
+        loadingVoices = false
         let cancelled = attempt
         attempt = nil
         cancelled?.end()
