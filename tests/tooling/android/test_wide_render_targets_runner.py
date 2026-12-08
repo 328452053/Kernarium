@@ -209,11 +209,16 @@ class OutputTests(unittest.TestCase):
     def test_the_yuv_read_row_must_read_every_sample_of_three_planes(self) -> None:
         text = fixture("with-formats.txt")
         line = next(line for line in text.splitlines(keepends=True) if line.startswith("PASS yuv420-read:"))
-        for old, new in ((", every sample as written", ""), ("planes 3", "planes 1"), ("image format 35", "image format 1"),
-                         ("plane 0 pixel stride 1 ", "plane 0 pixel stride 2 ")):
+        for old, new in ((", every sample as written", ""), ("planes 3", "planes 1"),
+                         ("image format 842094169", "image format 35"),
+                         ("plane 0 pixel stride 1 ", "plane 0 pixel stride 2 "),
+                         ("plane 0 pixel stride 1 row stride 736 length 294384",
+                          "plane 0 pixel stride 1 row stride 720 length 288000"),
+                         ("plane 2 pixel stride 1 row stride 368 length 73592",
+                          "plane 2 pixel stride 1 row stride 368 length 73528")):
             with self.subTest(new=new):
                 self.assertEqual(problems(replacing(text, "PASS yuv420-read:", line.replace(old, new))),
-                                 ["yuv420-read passed without every sample of the three planes of a YUV_420_888 image"])
+                                 ["yuv420-read passed without every sample of the three planes of a YV12 image"])
 
     def test_every_reader_must_have_released_its_locks(self) -> None:
         report = runner.parse(fixture("with-formats.txt"))
@@ -351,7 +356,7 @@ class WithheldTests(unittest.TestCase):
                          ["yuv420-read passed without reading"])
         line = next(line for line in text.splitlines(keepends=True) if line.startswith("PASS yuv420-read:"))
         self.assertEqual(self.evaluate(replacing(text, "PASS yuv420-read:", line.replace("planes 3", "planes 1"))),
-                         ["yuv420-read passed without every sample of the three planes of a YUV_420_888 image"])
+                         ["yuv420-read passed without every sample of the three planes of a YV12 image"])
 
     def test_a_read_row_that_began_to_read(self) -> None:
         text = fixture("without-formats.txt")

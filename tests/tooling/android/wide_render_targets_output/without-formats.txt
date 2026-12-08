@@ -37,6 +37,6 @@ UNLOCKPROBE 4242
 PASS egl-rgba8888-read: config 1 (8/8/8/8 fixed), window format 1, 16 frames of 720x400 presented, 16 frames drained in 16 listener calls (at most 1 queued at once), 16 with an acquire fence, the one read still pending, image format 1 720x400, 28 descriptors open before the plane call and 28 after, hardware buffer format 1 720x400 stride 720 pixels, NDK plane row stride 2880, pixel stride 4, length 1152000, patches (0,128,255) (0,128,255) (64,128,191) (128,128,128) (255,128,0) (255,128,0), 5 sync files open before the window and 0 after it closed
 READING yuv420-read
 UNLOCKPROBE 4242
-PASS yuv420-read: image format 35 720x400, planes 3, plane 0 pixel stride 1 row stride 720 length 288000, plane 1 pixel stride 1 row stride 368 length 73528, plane 2 pixel stride 1 row stride 368 length 73528, every sample as written
+PASS yuv420-read: image format 842094169 720x400, planes 3, plane 0 pixel stride 1 row stride 736 length 294384, plane 1 pixel stride 1 row stride 368 length 73592, plane 2 pixel stride 1 row stride 368 length 73592, every sample as written
 FAIL: 36 rows, 24 failed
 kernarium-exit=1

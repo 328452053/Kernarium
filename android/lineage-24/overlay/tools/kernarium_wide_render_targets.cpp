@@ -424,10 +424,9 @@ void yuvReadRow(const char* name, Row* row) {
         row->seen.add(", plane %d pixel stride %d row stride %d length %d", plane,
                       image.pixelStride[plane], image.rowStride[plane], image.length[plane]);
     }
-    if (image.format != AIMAGE_FORMAT_YUV_420_888 || image.width != kReadWidth ||
-        image.height != kReadHeight || image.planes != 3) {
-        row->fail("the image is not a %dx%d YUV_420_888 one with three planes", kReadWidth,
-                  kReadHeight);
+    if (image.format != kYv12 || image.width != kReadWidth || image.height != kReadHeight ||
+        image.planes != 3) {
+        row->fail("the image is not a %dx%d YV12 one with three planes", kReadWidth, kReadHeight);
     } else if (!image.readable) {
         row->fail("a plane gave no samples that fit its strides and length");
     } else if (image.wrong != 0) {

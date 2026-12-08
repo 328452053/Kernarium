@@ -124,7 +124,11 @@ READ_ROWS = tuple(f"{api}-{layout}-read" for api in APIS for layout in FORMATS) 
 # The plane the NDK reports for a 720x400 window of each format it has a layout for.
 NDK_PLANES = {"rgba16f": "NDK plane row stride 5760, pixel stride 8, length 2304000",
               "rgba8888": "NDK plane row stride 2880, pixel stride 4, length 1152000"}
-YUV_READ = ("image format 35 720x400, planes 3, plane 0 pixel stride 1 ", ", every sample as written")
+# The YV12 frame the tool writes, as the image reports it: the format of the buffer, the luma stride the allocator
+# picks and the half of it for each chroma plane.
+YUV_READ = ("image format 842094169 720x400, planes 3, plane 0 pixel stride 1 row stride 736 length 294384, "
+            "plane 1 pixel stride 1 row stride 368 length 73592, plane 2 pixel stride 1 row stride 368 length 73592, "
+            "every sample as written")
 # What the guest's mapper logs for an unlock of a buffer that holds no lock.
 NOT_LOCKED = "Buffer was not locked"
 JAVA_TOOL = "kernarium_image_reader"
@@ -314,9 +318,9 @@ def layout_problems(report: Report) -> list[str]:
 def read_row_problem(name: str, seen: str) -> str | None:
     """What a passing read row's line does not say: it read an image that carried a fence, and what it judged."""
     if name == "yuv420-read":
-        if all(said in seen for said in YUV_READ):
+        if YUV_READ in seen:
             return None
-        return f"{name} passed without every sample of the three planes of a YUV_420_888 image"
+        return f"{name} passed without every sample of the three planes of a YV12 image"
     fenced = re.search(r"(\d+) with an acquire fence", seen)
     if fenced is None or int(fenced.group(1)) < 1:
         return f"{name} passed without an image that carried an acquire fence"

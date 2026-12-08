@@ -31,8 +31,6 @@
 
 namespace {
 
-/* HAL_PIXEL_FORMAT_YV12, which the NDK has no name for. */
-constexpr int32_t kYv12 = 0x32315659;
 constexpr uint8_t kChromaU = 90;
 constexpr uint8_t kChromaV = 200;
 constexpr int kWaitMilliseconds = 5000;

@@ -3,6 +3,9 @@
 
 #include <stdint.h>
 
+/* HAL_PIXEL_FORMAT_YV12, which the NDK has no name for: the format the frame is written in and the image reports. */
+constexpr int32_t kYv12 = 0x32315659;
+
 /*
  * A control for the read rows: a YUV 4:2:0 image read on the CPU through an
  * AImageReader. The tool writes one YV12 frame into the reader's window with
