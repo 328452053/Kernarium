@@ -56,6 +56,9 @@ class CodeChangeRing final {
 public:
 #if DARWIN_UML_X86_64_JIT || (DARWIN_UML_X86_64_GUEST && UML_MEMORY_ALLOCATION_TESTING)
 	static constexpr std::size_t capacity = DARWIN_UML_STATIC_X86_CODE_CHANGE_CAPACITY;
+#else
+	static constexpr std::size_t capacity = 1024;
+#endif
 
 	CodeChangeRing()
 		: storage_{static_cast<std::byte *>(
@@ -109,17 +112,6 @@ private:
 	enum Phase : std::uint8_t { cold, initializing, ready };
 	std::byte *const storage_;
 	std::array<std::atomic<Phase>, pages> states_{};
-#else
-	static constexpr std::size_t capacity = 1024;
-
-	[[nodiscard]] CodeChangeRecord *record(std::size_t index, bool) noexcept
-	{
-		return &records_[index];
-	}
-
-private:
-	std::array<CodeChangeRecord, capacity> records_{};
-#endif
 };
 
 struct GenerationState final {
@@ -133,8 +125,8 @@ struct GenerationState final {
 	{
 	}
 #else
-	GenerationState() noexcept = default;
-	explicit GenerationState(std::shared_ptr<DomainHeap> domain_heap) noexcept
+	GenerationState() = default;
+	explicit GenerationState(std::shared_ptr<DomainHeap> domain_heap)
 		: heap{std::move(domain_heap)}, fill_index{heap.get()}
 	{
 	}
