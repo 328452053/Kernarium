@@ -60,9 +60,11 @@ option(UML_AOT_DIAGNOSTICS
 # unless the packaging says it is a measurement build.
 option(UML_JIT_MEASUREMENT
     "Compile the JIT executor's measurement counters and their reporter, for a phone measurement build (never for a product)" OFF)
-# Such a build also runs code in every page of the region a debugger prepared,
-# not the first and the last alone (jit_memory).
-if(UML_JIT_MEASUREMENT)
+# Such a build of the arm64 guest also runs code in every page of the region a
+# debugger prepared, not the first and the last alone (jit_memory). The x86-64
+# runtime shares that memory's owner and keeps the two-page check.
+if(UML_JIT_MEASUREMENT AND UML_IOS_DEBUGGER_JIT AND
+   NOT UML_X86_64_USERSPACE_ONLY)
     target_compile_definitions(uml_cpu_executable_memory PRIVATE
         UML_JIT_MEASUREMENT=1)
 endif()
