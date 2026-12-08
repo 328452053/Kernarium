@@ -40,6 +40,7 @@ parse_env = _CHECKS.parse_env
 
 SPEECH_PROPERTY = "ro.kernarium.speech"
 SPEECH_PROPERTIES_ENTRY = "SYSTEM_EXT/etc/build.prop"
+SPEECH_RECOVERY_PROPERTIES_ENTRY = "RECOVERY/RAMDISK/prop.default"
 SPEECH_RELAY_ENTRY = "SYSTEM_EXT/bin/kernarium_speech_relay"
 SPEECH_INIT_ENTRY = "SYSTEM_EXT/etc/init/kernarium_speech.rc"
 
@@ -47,6 +48,7 @@ SPEECH_INIT_ENTRY = "SYSTEM_EXT/etc/init/kernarium_speech.rc"
 def speech_version(archive: zipfile.ZipFile) -> int | None:
     """The optional host profile, as declared by the packaged property and files."""
     values = []
+    recovery_values = []
     installed = set()
     for info in archive.infolist():
         name = info.filename
@@ -59,11 +61,17 @@ def speech_version(archive: zipfile.ZipFile) -> int | None:
         for line in archive.read(info).decode("utf-8", errors="strict").splitlines():
             key, equals, value = line.partition("=")
             if equals and key.strip() == SPEECH_PROPERTY:
-                values.append((name, value.strip()))
-    if not values and not installed:
+                # The recovery ramdisk combines the partition properties for recovery boot.
+                if name == SPEECH_RECOVERY_PROPERTIES_ENTRY:
+                    recovery_values.append(value.strip())
+                else:
+                    values.append((name, value.strip()))
+    if not values and not recovery_values and not installed:
         return None
     if values != [(SPEECH_PROPERTIES_ENTRY, "1")]:
         fail(f"the speech relay profile must set exactly {SPEECH_PROPERTY}=1 in {SPEECH_PROPERTIES_ENTRY}")
+    if recovery_values not in ([], ["1"]):
+        fail(f"{SPEECH_RECOVERY_PROPERTIES_ENTRY} may only contain a single copy of {SPEECH_PROPERTY}=1")
     missing = {SPEECH_RELAY_ENTRY, SPEECH_INIT_ENTRY} - installed
     if missing:
         fail(f"the speech relay profile is missing {', '.join(sorted(missing))}")

@@ -248,9 +248,11 @@ struct SendFeedbackInstallMethodScreenTests {
         defer { lease.give() }
         var shown: SendFeedbackModel?
         let controller = hostSheet(fixture, in: lease, prepare: { shown = $0 })
+        // The sheet hands its model over from a task of its own, which can run after the first drawing.
         let drawn = await eventually {
             controller.view.layoutIfNeeded()
-            return nodes(in: controller.view).first { $0.accessibilityLabel == "Installed with" }?.accessibilityValue == "Feather"
+            return shown != nil
+                && nodes(in: controller.view).first { $0.accessibilityLabel == "Installed with" }?.accessibilityValue == "Feather"
         }
         try #require(drawn, "the remembered tool is the sheet's first")
         #expect(shown?.installMethod == .feather)

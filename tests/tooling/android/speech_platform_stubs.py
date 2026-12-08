@@ -194,7 +194,9 @@ public final class LocaleList {
     public LocaleList(java.util.Locale... locales) { this.locales = java.util.List.of(locales); }
     public boolean isEmpty() { return locales.isEmpty(); }
     public java.util.Locale get(int index) { return index < locales.size() ? locales.get(index) : null; }
-    public static boolean isPseudoLocale(java.util.Locale locale) { return false; }
+    public static boolean isPseudoLocale(java.util.Locale locale) {
+        return java.util.Set.of("en-XA", "ar-XB").contains(locale.toLanguageTag());
+    }
 }""",
     "os/ParcelFileDescriptor": """
 public class ParcelFileDescriptor implements AutoCloseable {
@@ -428,18 +430,23 @@ public class AccessibilityManager {
         return true;
     }
 }""",
-    "com/android/internal/app/LocaleStore": """
-public class LocaleStore {
-    public record LocaleInfo(java.util.Locale locale, String name, String country) {
-        public java.util.Locale getLocale() { return locale; }
-        public String getFullNameNative() { return name; }
-        public String getFullCountryNameNative() { return country; }
+    "com/android/internal/app/LocalePicker": """
+public class LocalePicker {
+    public static String[] getSystemAssetLocales() {
+        return new String[] {"ja", "en", "fr", "zh-TW"};
     }
-    public static java.util.Set<LocaleInfo> getLevelLocales(android.content.Context context,
-            java.util.Set<String> excluded, LocaleInfo parent, boolean translatedOnly) {
-        if (!translatedOnly) throw new AssertionError("include untranslated locales");
-        if (parent == null) return java.util.Set.of(new LocaleInfo(java.util.Locale.JAPANESE, "日本語", ""));
-        return java.util.Set.of(new LocaleInfo(java.util.Locale.JAPAN, "日本語 (日本)", "日本"));
+    public static String[] getSupportedLocales(android.content.Context context) {
+        return new String[] {"ja-JP", "ja-JP-u-nu-latn", "en-CA", "fr-CA", "en-XA", "km-KH",
+                "zh-Hant-TW", "zh-Hans-CN"};
+    }
+}""",
+    "com/android/internal/app/LocaleHelper": """
+public class LocaleHelper {
+    public static String getDisplayName(java.util.Locale locale, java.util.Locale display, boolean sentenceCase) {
+        return locale.getDisplayName(display);
+    }
+    public static String getDisplayCountry(java.util.Locale locale, java.util.Locale display) {
+        return locale.getDisplayCountry(display);
     }
 }""",
 }

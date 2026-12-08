@@ -149,6 +149,13 @@ final class SpeechLanguagesTest {
         var names = SpeechPickerNames.load(new Context());
         check(Locale.JAPANESE.equals(names.get("日本語")) && Locale.JAPAN.equals(names.get("日本")),
                 "picker did not share both the language and region labels");
+        check(!names.containsKey("Canada"), "country label shared by two languages was accepted");
+        check(!names.containsValue(Locale.forLanguageTag("en-XA")), "picker accepted a pseudo locale");
+        check(!names.containsValue(Locale.forLanguageTag("km-KH")), "picker accepted an untranslated locale");
+        check(names.containsValue(Locale.forLanguageTag("zh-Hant-TW"))
+                        && !names.containsValue(Locale.forLanguageTag("zh-Hans-CN")),
+                "picker used assets for a different script");
+        System.out.println("PASS native picker names from locale resources, including script and ambiguity checks");
     }
 
     record SpannedText(String text, Object span, int start, int end) implements Spanned {

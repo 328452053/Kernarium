@@ -70,8 +70,7 @@ struct HomeView: View {
                 case .create: NewGuestSheet()
                 case .resize: ResizeSheet()
                 case .system: SystemSheet()
-                case .resolution: ResolutionSheet()
-                case .screenArea: ScreenAreaSheet()
+                case .display: PresentedDisplaySheet(model: model)
                 case .info: InfoSheet(page: hints.infoPage)
                 case .snapshots: SnapshotsSheet()
                 case .whatsNew:
@@ -84,7 +83,7 @@ struct HomeView: View {
                 }
             }
             .environment(model)
-            .foldSheet(model)
+            .homeSheetPlacement(kind, model)
         }
         #if FEEDBACK_MAIL
         .sendFeedbackSheet(model)
@@ -813,6 +812,20 @@ struct ZoomFrom: ViewModifier {
             content.navigationTransition(.zoom(sourceID: id, in: namespace))
         } else {
             content
+        }
+    }
+}
+
+private extension View {
+    /// Where a sheet of Home's stands on the folding phone. Display gives
+    /// itself the whole height while VoiceOver runs, so it places itself
+    /// (`PresentedDisplaySheet`): a placement out here would override that one.
+    @ViewBuilder
+    func homeSheetPlacement(_ kind: SheetKind, _ model: AppModel) -> some View {
+        if kind == .display {
+            self
+        } else {
+            foldSheet(model)
         }
     }
 }

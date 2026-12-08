@@ -1121,10 +1121,15 @@ def host_profile_rows(guest: Guest, probe: Probe, private: Path, options: argpar
         finally:
             restore_espeak(guest)
         wait_for_rebuild(guest, rebuilds)
-        gap = host_stats(guest)["hostLongestGapMillis"]
+        counters = host_stats(guest)
+        gap = counters["hostLongestGapMillis"]
+        measured_gap = (gap + 9) // 10 * 10
+        embedded_gap = counters.get("hostDeliveryGapMillis")
+        require(measured_gap == embedded_gap,
+                f"relay gap {gap} ms rounds to {measured_gap} ms but embedded G is {embedded_gap} ms")
         print(f"PASS 2 host tone {baseline['bytes']} bytes; first non-silent PCM "
               f"{baseline['first_non_silent_ms']} ms and {disabled['first_non_silent_ms']} ms with eSpeak NG disabled; "
-              f"relay gap {gap} ms G={(gap + 9) // 10 * 10} ms", flush=True)
+              f"relay gap {gap} ms G={embedded_gap} ms", flush=True)
 
         host_storm(guest, probe, host, private)
         if options.allow_playback_capture:

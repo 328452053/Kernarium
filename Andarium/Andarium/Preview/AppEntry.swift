@@ -196,7 +196,7 @@ struct AppEntry {
     /// Where Home scrolls to for a screen that shows a lower section.
     private static let scrollTargets: [String: String] = [
         "home-options": "erase", "home-erase": "erase", "erase": "erase",
-        "home-resolution": "resolution", "home-screen-area": "screen-area",
+        "home-display": "display",
         "home-capabilities": "capabilities", "home-mic-on": "capabilities", "home-mic-denied": "capabilities",
         "home-haptics-off": "capabilities",
         "home-mic-alert": "capabilities",
@@ -1037,10 +1037,8 @@ struct AppEntry {
             }
             await model.refreshCameraReserve().value
             model.sheet = .system
-        case "resolution-sheet":
-            model.sheet = .resolution
-        case "screen-area-sheet":
-            model.sheet = .screenArea
+        case "display-sheet":
+            model.sheet = .display
         case "home-mic-alert":
             model.setMicrophone(true)
         case "home-location-alert", "home-location-restricted-alert", "home-location-services-off-alert",

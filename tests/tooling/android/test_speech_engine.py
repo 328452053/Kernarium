@@ -37,7 +37,17 @@ SERVICE_SOURCE = "SpeechService.java"
 CHUNKS_SOURCE = "SpeechChunks.java"
 VOICES_SOURCE = "SpeechVoices.java"
 ABOUT_SOURCE = "SpeechAboutActivity.java"
+FILE_RANGE_SOURCE = "FileRangeForwarder.java"
+FILE_RANGE_PATCH = (OVERLAY.parent / "patches/projects/p0007/series"
+                    / "TTS-Preserve-range-argument-order-for-file-synthesis.patch")
 MUTANTS = {
+    "file callback puts the frame before text offsets": (FILE_RANGE_SOURCE,
+        "dispatchOnRangeStart(start, end, markerInFrames)",
+        "dispatchOnRangeStart(markerInFrames, start, end)"),
+    "include untranslated picker names": ("SpeechPickerNames.java",
+        " || !translated.contains(languageScript(locale))", ""),
+    "retain ambiguous picker names": ("SpeechPickerNames.java", "ambiguous.forEach(names::remove);", ""),
+    "include pseudo picker names": ("SpeechPickerNames.java", " || LocaleList.isPseudoLocale(locale)", ""),
     "no deadline": (ENGINE_SOURCE, "now >= chunk.deadline && end", "now < 0 && end"),
     "no utterance id check": (ENGINE_SOURCE, " || !chunk.id.equals(id)", ""),
     "no rebuild": (ENGINE_SOURCE, "connection == Connection.SUSPECT\n                    ||",
@@ -248,12 +258,31 @@ def engine_page() -> None:
         assert strings[2].text == language, folder
 
 
+def file_range_forwarder() -> str:
+    # Run the framework patch's actual dispatch statement against the service's
+    # callback model. The file synthesis dispatcher takes start, end, frame.
+    dispatch, = [line[1:].strip() for line in FILE_RANGE_PATCH.read_text().splitlines()
+                 if line.startswith("+") and "mDispatcher.dispatchOnRangeStart(" in line]
+    return f"""package android.kernarium.speech;
+final class FileRangeForwarder {{
+    interface Dispatcher {{
+        void dispatchOnRangeStart(int start, int end, int frame);
+    }}
+    static void deliver(Dispatcher mDispatcher, int markerInFrames, int start, int end) {{
+        {dispatch}
+    }}
+}}
+"""
+
+
 def run(tools: dict[str, str], root: Path) -> None:
     stubs = write_stubs(root / "stubs")
     sources = sorted(JAVA.glob("*.java"))
+    forwarder = root / FILE_RANGE_SOURCE
+    forwarder.write_text(file_range_forwarder())
     classes = root / "classes"
     javac = [tools["javac"], "-J-Xmx160m", "--release", "17", "-Xlint:all", "-Werror"]
-    subprocess.run([*javac, "-d", classes, *sources, *stubs, TEST, ADAPTER_TEST, LANGUAGE_TEST,
+    subprocess.run([*javac, "-d", classes, *sources, *stubs, forwarder, TEST, ADAPTER_TEST, LANGUAGE_TEST,
                     CHECKPOINT_TEST, WIRE_TEST, SESSION_TEST, ABOUT_TEST],
                    check=True, timeout=20)
     java = [tools["java"], "-Xmx128m", "-cp"]
@@ -271,10 +300,11 @@ def run(tools: dict[str, str], root: Path) -> None:
     subprocess.run([*java, classes, *session_entry], check=True, timeout=8)
     subprocess.run([*java, classes, *about_entry], check=True, timeout=8)
     targets = {"SpeechCheckpoint.java": checkpoint_entry, "SpeechText.java": language_entry,
+               "SpeechPickerNames.java": language_entry,
                "SpeechWire.java": wire_entry, "SpeechSession.java": session_entry, ABOUT_SOURCE: about_entry}
 
     for index, (label, (name, original, replacement)) in enumerate(MUTANTS.items()):
-        source = (JAVA / name).read_text()
+        source = (forwarder if name == FILE_RANGE_SOURCE else JAVA / name).read_text()
         if source.count(original) != 1:
             raise ValueError(f"cannot apply mutant {label!r} exactly once")
         mutant_dir = root / f"mutant-{index}"

@@ -17,7 +17,7 @@ import static android.kernarium.speech.SpeechWire.Kind;
 
 /** One connection. The socket thread calls receive, tick and the writer methods. */
 final class SpeechSession {
-    static final int DELIVERY_GAP_MILLIS = 0; // Rounded up from the image proof's relay measurement.
+    static final int DELIVERY_GAP_MILLIS = 10; // Rounded up from the image proof's relay measurement.
     static final int FRAME_MILLIS = 2000;
     private static final int ACK_MILLIS = 200;
     private static final int PROGRESS_MILLIS = 250;

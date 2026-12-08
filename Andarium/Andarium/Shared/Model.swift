@@ -22,7 +22,7 @@ struct IncompleteStorage: Equatable {
 }
 
 enum SheetKind: String, Identifiable, Hashable, CaseIterable {
-    case create, resize, info, system, resolution, screenArea, whatsNew, snapshots, appUpdate
+    case create, resize, info, system, display, whatsNew, snapshots, appUpdate
 
     var id: String { rawValue }
 }
@@ -257,14 +257,17 @@ final class AppModel {
     /// The guest's display as the next start lays it out at the choice at
     /// `index` of `resolutionChoices`; nil until the display's size is known.
     func resolutionLayout(at index: Int) -> GuestDisplayLayout? {
-        let choices = resolutionChoices
-        return displayPoints.flatMap {
-            GuestDisplayLayout(scale: choices.scale(at: index), points: $0, nativeScale: screenNativeScale)
-        }
+        resolutionLayout(of: resolutionChoices.scale(at: index), points: displayPoints)
+    }
+    /// The guest's display at `scale` on a display `points` large; nil while
+    /// the size is not known.
+    func resolutionLayout(of scale: GuestDisplayScale, points: CGSize?) -> GuestDisplayLayout? {
+        points.flatMap { GuestDisplayLayout(scale: scale, points: $0, nativeScale: screenNativeScale) }
     }
     /// The index of `resolution` among the choices.
     var resolutionIndex: Int { resolutionChoices.index(nearest: resolution) }
-    /// The guest's display as the next start lays it out.
+    /// The guest's display as the next start lays it out; nil until the
+    /// display's size is known.
     var resolutionLayout: GuestDisplayLayout? { resolutionLayout(at: resolutionIndex) }
     /// A screen and a display the Simulator preview states to show other
     /// devices; nothing in the application does.
@@ -349,9 +352,12 @@ final class AppModel {
     /// which Home states the guest's size from: option 2's area, the whole cover
     /// with an image that tells Android the camera under option 3, the
     /// safe-area width beside it without.
-    var statedSessionPlan: SessionPlan? {
+    var statedSessionPlan: SessionPlan? { statedSessionPlan(for: areaInForce) }
+
+    /// The same under `option`, the option in force.
+    private func statedSessionPlan(for option: ScreenArea) -> SessionPlan? {
         fold.flatMap {
-            SessionPlan($0, area: sessionDefersBottomEdge ? areaInForce : .safeArea, housingCovered: displayEdges >= 1)
+            SessionPlan($0, area: sessionDefersBottomEdge ? option : .safeArea, housingCovered: displayEdges >= 1)
         }
     }
     /// Home's "Screen area" as the person chose it, one value for every
@@ -416,7 +422,7 @@ final class AppModel {
     /// 0 for a release that carries none, which is told nothing.
     var displayEdges: Int { system.displayEdges }
 
-    /// Whether Home shows "Screen area": on every device that has a sensor
+    /// Whether Home's Display offers "Screen area": on every device that has a sensor
     /// housing, a home indicator's strip or corners to gain from (a folding
     /// iPhone, an iPhone with a strip, an iPad), whatever the release; a Mac, a
     /// Vision Pro and an iPhone with a home button keep the safe area.
@@ -441,7 +447,10 @@ final class AppModel {
     /// What this scene needs of the guest's rectangle and of Android under the
     /// option in force, whether or not the release can be told anything; nil
     /// while the readings disagree.
-    private var areaNeed: EdgesNeed? {
+    private var areaNeed: EdgesNeed? { areaNeed(for: areaInForce) }
+
+    /// The same under `option`, the option in force.
+    private func areaNeed(for option: ScreenArea) -> EdgesNeed? {
         // Every input is read before the screen is looked at: a watch that starts with no screen
         // (`EdgesRuntime`) then watches the rest too, and a change of any of them reaches it.
         let bottomDeferred = sessionDefersBottomEdge
@@ -450,7 +459,7 @@ final class AppModel {
         let previous = lastSettledNeed?.layout?.shape
         guard let screen else { return nil }
         return GuestEdges.need(
-            for: screen, bottomDeferred: bottomDeferred, area: areaInForce, pixelsPerPoint: pixelsPerPoint,
+            for: screen, bottomDeferred: bottomDeferred, area: option, pixelsPerPoint: pixelsPerPoint,
             previous: previous)
     }
 
@@ -679,10 +688,25 @@ final class AppModel {
 
     /// The size Home states for the guest's display where the next start
     /// gives the guest more than the scene's safe area; nil keeps the scene's.
-    var statedGuestSize: CGSize? {
-        if let plan = statedSessionPlan { return plan.guest.size }
-        guard let screen, screen.fillsScreen, let layout = areaNeed?.layout else { return nil }
+    var statedGuestSize: CGSize? { statedGuestSize(for: areaInForce) }
+
+    private func statedGuestSize(for option: ScreenArea) -> CGSize? {
+        if let plan = statedSessionPlan(for: option) { return plan.guest.size }
+        guard let screen, screen.fillsScreen, let layout = areaNeed(for: option)?.layout else { return nil }
         return layout.guest.size
+    }
+
+    /// The size, in points, of the display the next start would give the guest
+    /// with `choice` as "Screen area": what Home states now (`displayPoints`)
+    /// where `choice` changes nothing or the preview states the size.
+    func displayPoints(for choice: ScreenArea) -> CGSize? {
+        guard statedDisplayPoints == nil, let display = screenAreaDisplay else { return displayPoints }
+        let option = choice.inForce(on: display, releaseHasHelper: displayEdges >= 1)
+        guard option != areaInForce else { return displayPoints }
+        if let size = statedGuestSize(for: option) { return size }
+        // Option 1 on a display that does not fold, which nothing states: the session's safe area.
+        if option == .safeArea, let screen, screen.fillsScreen { return screen.safeArea.size }
+        return displayPoints
     }
 
     var sessionPreset = SessionPreset()

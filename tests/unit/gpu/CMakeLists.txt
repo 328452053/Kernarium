@@ -673,6 +673,19 @@ if(TARGET uml_gpu_service)
         uml_gpu_host_gl_tests host_gl_scanout_caps_tests.cpp
         DISPATCH UNIT_DIRECTORY)
 
+    # The capability sets the test launcher withholds the wide render targets
+    # from: those two render bits go, and nothing else.
+    if(TARGET uml_gpu_renderer_withheld_caps_test)
+        uml_add_gpu_unit_test(gpu-withheld-render-caps
+            uml_gpu_withheld_render_caps_tests withheld_render_caps_tests.cpp
+            LIBRARIES uml_gpu_renderer_withheld_caps_test
+                uml_gpu_withheld_render_caps_test ${_uml_host_gl_libraries}
+            INCLUDES ${_uml_gpu_device_directory}
+            UNIT_DIRECTORY)
+        set_tests_properties(gpu-withheld-render-caps
+            PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
+
     # A layout the guest names has to fit the host storage behind it.
     uml_add_gpu_unit_test(gpu-import-bounds
         uml_gpu_import_bounds_tests host_gl_import_bounds_tests.mm
