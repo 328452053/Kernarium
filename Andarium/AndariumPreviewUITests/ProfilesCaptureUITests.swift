@@ -29,7 +29,7 @@ final class ProfilesCaptureUITests: XCTestCase {
     func testTheSheetWithTheOrdinaryOneAloneAndNoSnapshot() {
         capture("sheet-default-alone", "profiles-none", ["-machines", ",", "-machineInUse", "Default"]) { app in
             XCTAssertTrue(self.element(app, "profiles-take").waitForExistence(timeout: 20))
-            XCTAssertEqual(app.buttons.matching(identifier: "profiles-root").count, 1)
+            XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "profiles-root").count, 1)
         }
     }
 
@@ -75,10 +75,24 @@ final class ProfilesCaptureUITests: XCTestCase {
     }
 
     @MainActor
-    func testTheDialogOfTheProfileInUse() {
-        capture("dialog-in-use", "profiles", Self.several) { app in
+    func testTheSheetWithAChoicePending() {
+        capture("sheet-pending", "profiles", Self.several + ["-machineNext", "Work"]) { app in
+            XCTAssertTrue(app.buttons["profiles-done"].waitForExistence(timeout: 20), "no Profiles sheet")
+            // The list makes a tree further down only when it is scrolled to.
+            let row = self.root(app, "Work")
+            for _ in 0..<4 where !row.isHittable { app.swipeUp() }
+            XCTAssertTrue(row.waitForExistence(timeout: 5), "no root for Work")
+            // The one chosen offers nothing: no button.
+            XCTAssertFalse(row.elementType == .button, "the root of the profile chosen is a button")
+        }
+    }
+
+    @MainActor
+    func testTheDialogOfTheProfileInUseWhileAChoiceIsPending() {
+        capture("dialog-in-use", "profiles", Self.several + ["-machineNext", "Work"]) { app in
             self.open(app, root: "Default")
             XCTAssertTrue(app.staticTexts["The profile in use can\u{2019}t be deleted."].waitForExistence(timeout: 10))
+            XCTAssertTrue(app.buttons["Choose for next start"].exists)
         }
     }
 
@@ -107,6 +121,38 @@ final class ProfilesCaptureUITests: XCTestCase {
     func testTheCardAfterAnIconOfAnotherProfile() {
         capture("icon-card", "profiles-icon", Self.several) { app in
             XCTAssertTrue(app.buttons["profile-icon-choose"].waitForExistence(timeout: 20))
+        }
+    }
+
+    @MainActor
+    func testTheCardOfAnIconWhoseProfileIsChosenAlready() {
+        // The profile of the icon is the last of the list: Work.
+        capture("icon-card-chosen", "profiles-icon", Self.several + ["-machineNext", "Work"]) { app in
+            let card = app.descendants(matching: .any).matching(
+                NSPredicate(format: "label BEGINSWITH %@ AND label CONTAINS %@",
+                            "\u{201C}Maps\u{201D} is in", "Close and reopen Andarium to start")).firstMatch
+            XCTAssertTrue(card.waitForExistence(timeout: 20), "no card that asks only to reopen")
+            XCTAssertFalse(app.buttons["profile-icon-choose"].exists)
+        }
+    }
+
+    @MainActor
+    func testASnapshotOfAnotherProfileWhileItIsDeleted() {
+        capture("sheet-deleting-snapshot", "profiles-deleting", Self.several) { app in
+            XCTAssertTrue(app.buttons["profiles-done"].waitForExistence(timeout: 20))
+            let row = app.buttons.matching(identifier: "profiles-other-snapshot").firstMatch
+            for _ in 0..<4 where !row.isHittable { app.swipeUp() }
+            XCTAssertTrue(row.waitForExistence(timeout: 10))
+            row.tap()
+            XCTAssertTrue(app.buttons["Delete\u{2026}"].waitForExistence(timeout: 10))
+            app.buttons["Delete\u{2026}"].tap()
+            let alert = app.alerts.firstMatch
+            XCTAssertTrue(alert.waitForExistence(timeout: 10))
+            alert.buttons["Delete"].tap()
+            XCTAssertTrue(alert.waitForNonExistence(timeout: 10))
+            XCTAssertTrue(
+                app.descendants(matching: .any).matching(NSPredicate(format: "value == %@", "Deleting")).firstMatch
+                    .waitForExistence(timeout: 10))
         }
     }
 
@@ -144,7 +190,7 @@ final class ProfilesCaptureUITests: XCTestCase {
 
     /// The root of the profile `name` in the sheet.
     private func root(_ app: XCUIApplication, _ name: String) -> XCUIElement {
-        app.buttons.matching(identifier: "profiles-root")
+        app.descendants(matching: .any).matching(identifier: "profiles-root")
             .matching(NSPredicate(format: "label == %@ OR label BEGINSWITH %@", name, name + ",")).firstMatch
     }
 

@@ -45,9 +45,9 @@ final class VirtualMachinesUITests: XCTestCase {
         XCTAssertTrue(app.buttons["profiles-done"].waitForExistence(timeout: 10), "the Profiles sheet did not open")
     }
 
-    /// The root of the profile `name`: its actions open from it.
+    /// The root of the profile `name`: its actions open from it where it has any, and it is then a button.
     private func root(_ app: XCUIApplication, _ name: String) -> XCUIElement {
-        app.buttons.matching(identifier: "profiles-root")
+        app.descendants(matching: .any).matching(identifier: "profiles-root")
             .matching(NSPredicate(format: "label == %@ OR label BEGINSWITH %@", name, name + ",")).firstMatch
     }
 
@@ -76,7 +76,7 @@ final class VirtualMachinesUITests: XCTestCase {
     func testTheRowNamesTheOneInUseAndHasNoChoicePending() {
         let app = launch()
         XCTAssertTrue(row(app).waitForExistence(timeout: 10))
-        XCTAssertTrue(row(app).label.hasPrefix("Profiles, Default \u{00B7} "), row(app).label)
+        XCTAssertTrue(row(app).label.hasPrefix("Profiles, Default\u{00A0}\u{00B7} "), row(app).label)
         XCTAssertFalse(row(app).label.contains("Next start"), "a next start is shown where none differs")
         XCTAssertFalse(app.buttons["home-snapshots-manage"].exists, "Snapshots has a row of its own")
         XCTAssertTrue(
@@ -89,7 +89,7 @@ final class VirtualMachinesUITests: XCTestCase {
         let app = launch()
         openSheet(app)
         open(app, root: "Work")
-        app.buttons["Use at next start"].tap()
+        app.buttons["Choose for next start"].tap()
         let alert = app.alerts["Close and reopen Andarium"]
         XCTAssertTrue(alert.waitForExistence(timeout: 5), "choosing another says nothing")
         XCTAssertTrue(alert.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Work' AND label CONTAINS 'Default'")).firstMatch.exists, alert.debugDescription)
@@ -111,7 +111,7 @@ final class VirtualMachinesUITests: XCTestCase {
         XCTAssertTrue(row(app).label.contains("Next start: Work"), row(app).label)
         openSheet(app)
         open(app, root: "Default")
-        app.buttons["Use at next start"].tap()
+        app.buttons["Choose for next start"].tap()
         XCTAssertFalse(app.alerts.firstMatch.waitForExistence(timeout: 2), "taking the choice back asked something")
         app.buttons["profiles-done"].tap()
         XCTAssertTrue(row(app).waitForExistence(timeout: 5))
@@ -122,18 +122,24 @@ final class VirtualMachinesUITests: XCTestCase {
     func testARootsDialogSaysWhyItsProfileCannotBeDeleted() {
         let app = launch(inUse: "Work", next: "Games", machines: "Work,Games,Music")
         openSheet(app)
+        // The one in use can take the choice back, and its dialog says why it is not deleted.
         open(app, root: "Work")
         XCTAssertTrue(app.staticTexts["The profile in use can\u{2019}t be deleted."].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Delete profile\u{2026}"].exists)
+        XCTAssertTrue(app.buttons["Choose for next start"].exists)
         closeDialog(app)
-        open(app, root: "Games")
-        XCTAssertTrue(
-            app.staticTexts["The profile chosen for the next start can\u{2019}t be deleted."].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["Delete profile\u{2026}"].exists)
-        closeDialog(app)
+        // The one chosen offers nothing: its root is no button and opens no dialog.
+        let games = root(app, "Games")
+        _ = games.waitForExistence(timeout: 5)
+        for _ in 0..<4 where !games.isHittable { app.swipeUp() }
+        XCTAssertTrue(games.waitForExistence(timeout: 5), "no root for Games")
+        XCTAssertFalse(games.elementType == .button, "the root of the profile chosen is a button")
+        games.tap()
+        XCTAssertFalse(app.buttons["Cancel"].waitForExistence(timeout: 1.5), "a root that offers nothing opened a dialog")
+        XCTAssertFalse(app.staticTexts["The profile chosen for the next start can\u{2019}t be deleted."].exists)
         open(app, root: "Music")
         XCTAssertTrue(app.buttons["Delete profile\u{2026}"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["Use at next start"].exists)
+        XCTAssertTrue(app.buttons["Choose for next start"].exists)
     }
 
     @MainActor

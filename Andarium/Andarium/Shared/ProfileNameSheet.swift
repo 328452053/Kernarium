@@ -19,6 +19,7 @@ struct ProfileNameSheet: View {
         @Bindable var switcher = switcher
         let count = VirtualMachineName.trimmed(switcher.draft).count
         let refusal = switcher.draftRefusal
+        let tooLong = switcher.isDraftTooLong
         return NavigationStack {
             Form {
                 Section {
@@ -33,7 +34,9 @@ struct ProfileNameSheet: View {
                         Text(verbatim: "\(count)/\(VirtualMachineName.maximumLength)")
                             .font(.footnote)
                             .monospacedDigit()
-                            .foregroundStyle(count > VirtualMachineName.maximumLength ? Color.red : Color.secondary)
+                            // Red where the refusal says so: a name can be too long in
+                            // bytes with fewer characters than the limit.
+                            .foregroundStyle(tooLong ? Color.red : Color.secondary)
                             .accessibilityHidden(true)
                     }
                 } footer: {

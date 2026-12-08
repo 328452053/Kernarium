@@ -119,11 +119,15 @@ struct ProfilesSummary {
 
 /// What the actions of a profile's root offer, and what they say.
 struct ProfileActions: Equatable {
-    /// "Use at next start".
+    /// "Choose for next start".
     var use = false
     /// The virtual machine "Delete profile\u{2026}" asks about; nil offers none.
     var delete: VirtualMachine?
     var message: String?
+
+    /// Whether there is anything to do: a root that offers nothing opens no
+    /// dialog, and says its reason as a hint instead.
+    var offersAnything: Bool { use || delete != nil }
 }
 
 /// A snapshot of a profile that is not in use.
@@ -142,7 +146,7 @@ enum ProfileWords {
     static var noSnapshots: String { String(localized: "No snapshots") }
     static func showAll(_ count: Int) -> String { String(localized: "Show all \(count) snapshots") }
     static func otherSnapshots(of name: String) -> String {
-        String(localized: "Snapshots of \u{201C}\(name)\u{201D} can be taken and restored while it is in use.")
+        String(localized: "Snapshots of \u{201C}\(name)\u{201D} can be taken and restored when it is the profile in use.")
     }
     static func isElsewhere(app: String, profile: String) -> String {
         String(
@@ -153,8 +157,8 @@ enum ProfileWords {
         String(localized: "Choose \u{201C}\(name)\u{201D} for the next start, then close and reopen Andarium.")
     }
     static func choose(_ name: String) -> String { String(localized: "Choose \u{201C}\(name)\u{201D}") }
-    static var useAtNextStart: String {
-        String(localized: "Use at next start", comment: "The action that chooses this profile for the next start.")
+    static var chooseForNextStart: String {
+        String(localized: "Choose for next start", comment: "The action that chooses this profile for the next start.")
     }
     static var deleteProfile: String { String(localized: "Delete profile\u{2026}") }
     static var inUseStays: String { String(localized: "The profile in use can\u{2019}t be deleted.") }
@@ -168,8 +172,12 @@ enum ProfileWords {
         count == 0 ? noSnapshots : SnapshotWords.homeSubtitle(count: count, total: total)
     }
 
-    static func joined(_ first: String, _ second: String) -> String {
-        String(localized: "\(first) \u{00B7} \(second)")
+    /// Two parts of one line. The dot stays with the part before it, as in
+    /// `Resolution.joined`, so that a line never starts with it; Chinese and
+    /// Japanese break between any two characters and keep the plain space
+    /// (`WhatsNewRibbon.separator`).
+    static func joined(_ first: String, _ second: String, language: String = WhatsNewRibbon.appLanguage) -> String {
+        [first, second].joined(separator: WhatsNewRibbon.separator(inLanguage: language))
     }
 }
 
@@ -188,6 +196,9 @@ final class ProfilesModel {
     /// delete asks about.
     var picked: OtherSnapshot?
     var deleteTarget: OtherSnapshot?
+    /// The snapshot whose delete is under way: its row waits, and nothing else
+    /// of its profile is deleted meanwhile.
+    private(set) var deletingSnapshot: OtherSnapshot?
 
     /// The snapshots of the profiles not in use, as last read.
     private(set) var others: [ProfileKey: SnapshotFolderListing] = [:]
@@ -232,23 +243,26 @@ final class ProfilesModel {
         case .chosen:
             return ProfileActions(message: ProfileWords.chosenStays)
         case .other:
-            return ProfileActions(
-                use: true, delete: switcher.isDeleting ? nil : switcher.machines.first { $0.id == tree.id.id })
+            let busy = switcher.isDeleting || deletingSnapshot?.profile == tree.id
+            return ProfileActions(use: true, delete: busy ? nil : switcher.machines.first { $0.id == tree.id.id })
         }
     }
 
     /// Whether a snapshot of another profile can be deleted now: not while a
-    /// profile is being deleted, and not while its folder has a restore that
-    /// did not finish.
+    /// profile is being deleted or a snapshot is, and not while its folder has
+    /// a restore that did not finish.
     func canDeleteSnapshot(of key: ProfileKey) -> Bool {
-        guard let switcher = app?.machines, !switcher.isDeleting, let listing = others[key] else { return false }
+        guard let switcher = app?.machines, !switcher.isDeleting, deletingSnapshot == nil, let listing = others[key]
+        else { return false }
         return !listing.hasUnfinishedRestore
     }
 
     /// The confirmed delete of a snapshot of another profile, then its folder
-    /// is read again.
+    /// is read again. The snapshot is `deletingSnapshot` until then.
     func delete(_ target: OtherSnapshot) async {
         guard let app, let source, canDeleteSnapshot(of: target.profile) else { return }
+        deletingSnapshot = target
+        defer { deletingSnapshot = nil }
         do {
             try await source.delete(target.item.id, of: target.profile.id)
         } catch {

@@ -24,13 +24,16 @@ struct RailSpec: Equatable {
     var above = false
     /// The line goes out at the bottom edge.
     var below = false
+    /// What the row holds under the line its dot is on: the dot sits half of it
+    /// above the middle of the row.
+    var beneath: CGFloat = 0
 
     static func root(inUse: Bool, hasChildren: Bool) -> RailSpec {
         RailSpec(dot: .root(inUse: inUse), below: hasChildren)
     }
 
-    static func child(_ dot: Dot, last: Bool) -> RailSpec {
-        RailSpec(dot: dot, isChild: true, above: true, below: !last)
+    static func child(_ dot: Dot, last: Bool, beneath: CGFloat = 0) -> RailSpec {
+        RailSpec(dot: dot, isChild: true, above: true, below: !last, beneath: beneath)
     }
 }
 
@@ -43,7 +46,7 @@ struct RailCanvas: View {
 
     var body: some View {
         Canvas { context, size in
-            let y = size.height / 2
+            let y = (size.height - spec.beneath) / 2
             let center = CGPoint(x: spec.isChild ? x0 + step : x0, y: y)
             var path = Path()
             if spec.above {

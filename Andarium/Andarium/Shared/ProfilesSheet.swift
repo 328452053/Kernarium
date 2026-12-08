@@ -113,13 +113,7 @@ struct ProfileTreeSection: View {
         Section {
             root(hasChildren: tree.isInUse || !shown.isEmpty)
             if tree.isInUse {
-                take(last: shown.isEmpty)
-            }
-            if !tree.isInUse, tree.snapshots?.isEmpty == true {
-                Text(ProfileWords.noSnapshots)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .treeRow(RailSpec(dot: .none), leading: 30)
+                ProfileTakeRow(last: shown.isEmpty)
             }
             ForEach(shown) { item in
                 snapshot(item, last: !folded && item.id == shown.last?.id)
@@ -138,77 +132,57 @@ struct ProfileTreeSection: View {
         }
     }
 
+    /// A button that opens the root's dialog where the dialog offers something;
+    /// otherwise plain words that carry the reason as their hint.
     private func root(hasChildren: Bool) -> some View {
         let total = model.snapshots.total
         let line = tree.line(total: total)
         let spoken = tree.spoken(total: total)
-        return Button {
-            model.profiles.actions = tree.id
-        } label: {
-            HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(tree.name)
-                        .font(.headline)
-                        .lineLimit(2)
-                        .truncationMode(.middle)
-                    // Keeps its height while the snapshots are read.
-                    Text(line.isEmpty ? "\u{00A0}" : line)
-                        .font(.footnote)
-                        .foregroundStyle(tree.standing == .chosen ? Color.accentColor : Color.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 8)
-                Image(systemName: "ellipsis")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(Color.accentColor)
-                    .frame(width: 30, height: 30)
-                    .glassEffect(.regular.interactive(), in: .circle)
-            }
-            .contentShape(.rect)
+        let offered = model.profiles.actions(for: tree)
+        let words = VStack(alignment: .leading, spacing: 1) {
+            Text(tree.name)
+                .font(.headline)
+                .lineLimit(2)
+                .truncationMode(.middle)
+            // Keeps its height while the snapshots are read.
+            Text(line.isEmpty ? "\u{00A0}" : line)
+                .font(.footnote)
+                .foregroundStyle(tree.standing == .chosen ? Color.accentColor : Color.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
-        .buttonStyle(.plain)
-        .modifier(ProfileActionsDialog(tree: tree))
+        return Group {
+            if offered.offersAnything {
+                Button {
+                    model.profiles.actions = tree.id
+                } label: {
+                    HStack(spacing: 8) {
+                        words
+                        Spacer(minLength: 8)
+                        Image(systemName: "ellipsis")
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(Color.accentColor)
+                            .frame(width: 30, height: 30)
+                            .glassEffect(.regular.interactive(), in: .circle)
+                    }
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .modifier(ProfileActionsDialog(tree: tree))
+            } else {
+                HStack(spacing: 8) {
+                    words
+                    Spacer(minLength: 8)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityHint(offered.message ?? "")
+            }
+        }
         .treeRow(.root(inUse: tree.isInUse, hasChildren: hasChildren), leading: 30)
         .accessibilityLabel(spoken)
         .accessibilityInputLabels([tree.name, spoken])
         .accessibilityAddTraits(.isHeader)
         .accessibilityIdentifier("profiles-root")
         .id(tree.id)
-    }
-
-    /// Take snapshot, the first child of the tree in use, where the snapshot
-    /// will hang; drawn off with its reason where one cannot be taken.
-    private func take(last: Bool) -> some View {
-        let store = model.snapshots
-        let refused = store.takeRefusal != nil
-        let reason = store.takeReason
-        return VStack(alignment: .leading, spacing: 2) {
-            Button {
-                store.requestTake()
-            } label: {
-                Text(SnapshotWords.take)
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(Color.accentColor)
-                    .opacity(refused ? 0.4 : 1)
-                    .frame(maxWidth: .infinity, minHeight: reason == nil ? 34 : nil, alignment: .leading)
-                    .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-            .disabled(refused)
-            .accessibilityLabel(SnapshotWords.take)
-            .accessibilityHint(reason ?? "")
-            .accessibilityIdentifier("profiles-take")
-            // Outside the button, which would fade it with the words; the
-            // button's hint says it to VoiceOver.
-            if let reason {
-                Text(reason)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityHidden(true)
-            }
-        }
-        .treeRow(.child(.next, last: last), leading: 34)
     }
 
     @ViewBuilder
@@ -229,17 +203,24 @@ struct ProfileTreeSection: View {
             .accessibilityIdentifier("profiles-snapshot")
         } else {
             let picked = OtherSnapshot(profile: tree.id, profileName: tree.name, item: item)
+            // Its delete is under way: the row waits and offers nothing.
+            let leaving = model.profiles.deletingSnapshot == picked
             Button {
                 model.profiles.picked = picked
             } label: {
                 SnapshotRow(item: item, frees: nil, showsSize: false)
                     .opacity(0.75)
+                    .overlay(alignment: .trailing) {
+                        if leaving { ProgressView().controlSize(.small) }
+                    }
                     .contentShape(.rect)
             }
             .buttonStyle(.plain)
+            .disabled(leaving)
+            .accessibilityValue(leaving ? ProfileWords.deleting : "")
             .modifier(OtherSnapshotDialog(snapshot: picked))
             .treeRow(.child(.snapshot, last: last), leading: 34)
-            .accessibilityIdentifier("profiles-snapshot")
+            .accessibilityIdentifier("profiles-other-snapshot")
         }
     }
 
@@ -256,6 +237,51 @@ struct ProfileTreeSection: View {
         .buttonStyle(.plain)
         .treeRow(.child(.none, last: true), leading: 34)
         .accessibilityIdentifier("profiles-show-all")
+    }
+}
+
+/// Take snapshot, the first child of the tree in use, where the snapshot will
+/// hang; drawn off with its reason where one cannot be taken.
+struct ProfileTakeRow: View {
+    @Environment(AppModel.self) private var model
+    let last: Bool
+    /// What the row holds under its title: the reason and the space before it.
+    /// The dot sits on the title's line, not in the middle of both.
+    @State private var beneath: CGFloat = 0
+
+    var body: some View {
+        let store = model.snapshots
+        let refused = store.takeRefusal != nil
+        let reason = store.takeReason
+        VStack(alignment: .leading, spacing: 2) {
+            Button {
+                store.requestTake()
+            } label: {
+                // The button dims it where it is off.
+                Text(SnapshotWords.take)
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .frame(maxWidth: .infinity, minHeight: reason == nil ? 34 : nil, alignment: .leading)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .disabled(refused)
+            .accessibilityLabel(SnapshotWords.take)
+            // VoiceOver says the reason as the value, which a person who turned
+            // hints off hears too; the words below are not read twice.
+            .accessibilityValue(reason ?? "")
+            .accessibilityIdentifier("profiles-take")
+            // Outside the button, which would fade it with the title.
+            if let reason {
+                Text(reason)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .onGeometryChange(for: CGFloat.self, of: { $0.size.height }, action: { beneath = $0 + 2 })
+                    .accessibilityHidden(true)
+            }
+        }
+        .treeRow(.child(.next, last: last, beneath: reason == nil ? 0 : beneath), leading: 34)
     }
 }
 
@@ -280,13 +306,11 @@ struct ProfileDeletingRow: View {
 /// says why in the message: the system leaves a disabled button out.
 struct ProfileActionsDialog: ViewModifier {
     @Environment(AppModel.self) private var model
-    @Environment(\.colorScheme) private var colorScheme
     let tree: ProfileTree
 
     func body(content: Content) -> some View {
         let offered = model.profiles.actions(for: tree)
-        // The dialog's own view carries the tint, so the row's stay the app's:
-        // the app's teal is too faint on the dark dialog's glass (`BootView`).
+        // The dialog's own view carries the tint, so the row's stay the app's.
         content.background {
             Color.clear
                 .accessibilityHidden(true)
@@ -298,7 +322,7 @@ struct ProfileActionsDialog: ViewModifier {
                     titleVisibility: .visible
                 ) {
                     if offered.use {
-                        Button(ProfileWords.useAtNextStart) { model.machines?.choose(tree.id.id) }
+                        Button(ProfileWords.chooseForNextStart) { model.machines?.choose(tree.id.id) }
                     }
                     if let machine = offered.delete {
                         Button(ProfileWords.deleteProfile, role: .destructive) {
@@ -309,8 +333,21 @@ struct ProfileActionsDialog: ViewModifier {
                 } message: {
                     if let message = offered.message { Text(message) }
                 }
-                .tint(colorScheme == .dark ? BootView.darkAlertTint : Color.accentColor)
+                .modifier(ProfileDialogTint())
         }
+    }
+}
+
+/// The tint of the sheet's dialogs: the app's teal, lightened in the dark,
+/// where the app's own is 2.1:1 to 2.3:1 on the dialog's glass and this one
+/// 4.1:1 to 4.7:1. The boot screen's alerts have the same teal.
+struct ProfileDialogTint: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+
+    static let dark = Color(red: 0.36, green: 0.82, blue: 0.78)
+
+    func body(content: Content) -> some View {
+        content.tint(colorScheme == .dark ? Self.dark : Color.accentColor)
     }
 }
 
@@ -321,19 +358,24 @@ struct OtherSnapshotDialog: ViewModifier {
     let snapshot: OtherSnapshot
 
     func body(content: Content) -> some View {
-        content.confirmationDialog(
-            SnapshotWords.title(of: snapshot.item),
-            isPresented: Binding(
-                get: { model.profiles.picked == snapshot },
-                set: { if !$0, model.profiles.picked == snapshot { model.profiles.picked = nil } }),
-            titleVisibility: .visible
-        ) {
-            if model.profiles.canDeleteSnapshot(of: snapshot.profile) {
-                Button("Delete\u{2026}", role: .destructive) { model.profiles.deleteTarget = snapshot }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(ProfileWords.otherSnapshots(of: snapshot.profileName))
+        content.background {
+            Color.clear
+                .accessibilityHidden(true)
+                .confirmationDialog(
+                    SnapshotWords.title(of: snapshot.item),
+                    isPresented: Binding(
+                        get: { model.profiles.picked == snapshot },
+                        set: { if !$0, model.profiles.picked == snapshot { model.profiles.picked = nil } }),
+                    titleVisibility: .visible
+                ) {
+                    if model.profiles.canDeleteSnapshot(of: snapshot.profile) {
+                        Button("Delete\u{2026}", role: .destructive) { model.profiles.deleteTarget = snapshot }
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text(ProfileWords.otherSnapshots(of: snapshot.profileName))
+                }
+                .modifier(ProfileDialogTint())
         }
     }
 }

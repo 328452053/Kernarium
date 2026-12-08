@@ -9,8 +9,9 @@ import Foundation
 /// the person's. "-machines" states them ("," for the ordinary one alone), and
 /// these screens open what is about them: "profiles" the Profiles sheet,
 /// "profiles-many" with a long list for the one in use, "profiles-none" with no
-/// snapshot anywhere, "profiles-take-refused" where none can be taken now, and
-/// "profiles-icon" Home after an icon of another profile's app.
+/// snapshot anywhere, "profiles-take-refused" where none can be taken now,
+/// "profiles-deleting" where a delete of another profile's snapshot never ends,
+/// and "profiles-icon" Home after an icon of another profile's app.
 @MainActor
 enum MachinesPreview {
     static let suite = "andarium-machines-preview"
@@ -23,13 +24,14 @@ enum MachinesPreview {
         model.machines = switcher(machines: machines, inUse: inUse, next: next)
         guard let switcher = model.machines else { return }
         let others = switcher.options.map(\.id).filter { $0 != switcher.inUse?.id }
-        model.profiles.source = PreviewProfileSnapshots(screen == "profiles-none" ? [] : others)
+        model.profiles.source = PreviewProfileSnapshots(
+            screen == "profiles-none" ? [] : others, deletesEnd: screen != "profiles-deleting")
     }
 
     /// What a screen opens once Home is up.
     static func applyDeferred(screen: String, to model: AppModel) {
         switch screen {
-        case "profiles", "profiles-many", "profiles-none", "profiles-take-refused":
+        case "profiles", "profiles-many", "profiles-none", "profiles-take-refused", "profiles-deleting":
             model.sheet = .profiles
         case "profiles-icon":
             guard let switcher = model.machines,
@@ -61,9 +63,12 @@ enum MachinesPreview {
 /// has two, the second five, so that its tree folds, and the rest none.
 actor PreviewProfileSnapshots: ProfileSnapshots {
     private var listings: [VirtualMachineID?: SnapshotFolderListing] = [:]
+    /// False keeps a delete under way, for a picture of it.
+    private let deletesEnd: Bool
 
     @MainActor
-    init(_ others: [VirtualMachineID?]) {
+    init(_ others: [VirtualMachineID?], deletesEnd: Bool = true) {
+        self.deletesEnd = deletesEnd
         let items = PreviewSnapshotSeed.sample().items
         var listings: [VirtualMachineID?: SnapshotFolderListing] = [:]
         for (machine, count) in zip(others, [2, 5]) {
@@ -76,7 +81,8 @@ actor PreviewProfileSnapshots: ProfileSnapshots {
         listings[machine] ?? SnapshotFolderListing()
     }
 
-    func delete(_ snapshot: SnapshotID, of machine: VirtualMachineID?) {
+    func delete(_ snapshot: SnapshotID, of machine: VirtualMachineID?) async {
+        if !deletesEnd { try? await Task.sleep(for: .seconds(3600)) }
         listings[machine]?.items.removeAll { $0.id == snapshot }
     }
 }

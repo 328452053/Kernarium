@@ -132,7 +132,7 @@ struct BootView: View {
     private var alertIsDark: Bool { dimmed || colorScheme == .dark }
 
     /// The app's teal, lightened for the dark alert's buttons.
-    static let darkAlertTint = Color(red: 0.36, green: 0.82, blue: 0.78)
+    private static let darkAlertTint = Color(red: 0.36, green: 0.82, blue: 0.78)
 
     @ViewBuilder
     private var backdrop: some View {

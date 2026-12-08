@@ -53,9 +53,9 @@ final class ProfilesScreenTests {
         home.machines.choose(home.id("Travel"))
         await home.read()
         let total = try #require(home.model.snapshots.total)
-        let inUse = "In use \u{00B7} \(SnapshotWords.homeSubtitle(count: 2, total: total))"
+        let inUse = "In use\u{00A0}\u{00B7} \(SnapshotWords.homeSubtitle(count: 2, total: total))"
         #expect(trees().map { $0.line(total: total) } == [
-            inUse, "No snapshots", "3 snapshots", "Chosen for next start \u{00B7} 1 snapshot",
+            inUse, "No snapshots", "3 snapshots", "Chosen for next start\u{00A0}\u{00B7} 1 snapshot",
         ])
         #expect(trees()[0].spoken(total: total, locale: Locale(identifier: "en_US"))
             == "Work, In use, \(SnapshotWords.homeSubtitle(count: 2, total: total))")
@@ -132,12 +132,12 @@ final class ProfilesScreenTests {
         #expect(row(nil, nil, true).note == nil)
         #expect(row(nil, nil, true).spoken(locale: english) == "Profiles")
         #expect(row(nil, "Games", true).spoken(locale: english) == "Profiles, Next start: Games")
-        #expect(row("No snapshots", nil, true).line == "Work \u{00B7} No snapshots")
+        #expect(row("No snapshots", nil, true).line == "Work\u{00A0}\u{00B7} No snapshots")
         let pending = row("5 snapshots", "Games", true)
         #expect(pending.note?.text == "Next start: Games" && pending.note?.accented == true)
-        #expect(pending.spoken(locale: english) == "Profiles, Work \u{00B7} 5 snapshots, Next start: Games")
+        #expect(pending.spoken(locale: english) == "Profiles, Work\u{00A0}\u{00B7} 5 snapshots, Next start: Games")
         #expect(pending.spoken(locale: Locale(identifier: "zh_CN"))
-            == "Profiles\u{3001}Work \u{00B7} 5 snapshots\u{3001}Next start: Games")
+            == "Profiles\u{3001}Work\u{00A0}\u{00B7} 5 snapshots\u{3001}Next start: Games")
         // A list that cannot be read says so in the choice's place.
         let unreadable = row("No snapshots", "Games", false)
         #expect(unreadable.note?.text == VirtualMachineWords.unreadable && unreadable.note?.accented == false)
@@ -153,7 +153,7 @@ final class ProfilesScreenTests {
         let manage = { ScreenTree.element(labelled: ProfileWords.manage, in: screen.view) }
         let said = {
             ScreenTree.labels(in: screen.view).first {
-                $0.hasPrefix("Profiles, Work \u{00B7} 2 snapshots") && $0.hasSuffix(", Next start: Games")
+                $0.hasPrefix("Profiles, Work\u{00A0}\u{00B7} 2 snapshots") && $0.hasSuffix(", Next start: Games")
             }
         }
         #expect(await ScreenTree.eventuallyTrue { manage() != nil && said() != nil },
@@ -200,11 +200,13 @@ final class ProfilesScreenTests {
         }
         let defaultName = VirtualMachineWords.defaultName
         #expect(try actions("Work") == ProfileActions(message: ProfileWords.inUseStays))
+        #expect(!(try actions("Work")).offersAnything)
         #expect(try actions("Games") == ProfileActions(use: true, delete: home.made["Games"]))
         // The ordinary one is never deleted.
         #expect(try actions(defaultName) == ProfileActions(use: true))
         home.machines.choose(home.id("Games"))
         #expect(try actions("Games") == ProfileActions(message: ProfileWords.chosenStays))
+        #expect(!(try actions("Games")).offersAnything)
         // With a choice pending, the one in use can take it back.
         #expect(try actions("Work") == ProfileActions(use: true, message: ProfileWords.inUseStays))
         #expect(try actions("Travel") == ProfileActions(use: true, delete: home.made["Travel"]))
@@ -252,6 +254,112 @@ final class ProfilesScreenTests {
         #expect(await ScreenTree.eventuallyTrue { !home.machines.isDeleting })
     }
 
+    @Test func aSnapshotDeleteUnderWayWaitsAndBlocksAnotherAndItsProfilesDelete() async throws {
+        let home = try ProfilesTestHome(["Games"])
+        defer { home.remove() }
+        home.others.hold(items(2, prefix: "g"), of: home.id("Games"))
+        await home.read()
+        let profiles = home.model.profiles
+        let games = ProfileKey(id: home.id("Games"))
+        let held = try #require(profiles.others[games]?.items)
+        let first = OtherSnapshot(profile: games, profileName: "Games", item: held[0])
+        let second = OtherSnapshot(profile: games, profileName: "Games", item: held[1])
+        let gamesTree = { try #require(profiles.trees.first { $0.id == games }) }
+        #expect(try profiles.actions(for: gamesTree()).delete == home.made["Games"])
+
+        home.others.holdDeletes()
+        let running = Task { await profiles.delete(first) }
+        #expect(await ScreenTree.eventuallyTrue { profiles.deletingSnapshot == first })
+        #expect(await ScreenTree.eventuallyTrue { home.others.deleteCalls == 1 })
+        // Neither a second delete of the row, nor another of the profile, nor the profile's own.
+        #expect(!profiles.canDeleteSnapshot(of: games))
+        await profiles.delete(first)
+        await profiles.delete(second)
+        #expect(home.others.deleteCalls == 1)
+        #expect(try profiles.actions(for: gamesTree()).delete == nil)
+        #expect(try profiles.actions(for: gamesTree()).use)
+
+        home.others.releaseDeletes()
+        await running.value
+        #expect(profiles.deletingSnapshot == nil)
+        #expect(home.others.removals == [FakeProfileSnapshots.Removal(snapshot: held[0].id, machine: home.id("Games"))])
+        #expect(profiles.others[games]?.items.map(\.id) == [held[1].id])
+        #expect(profiles.canDeleteSnapshot(of: games))
+        #expect(try profiles.actions(for: gamesTree()).delete == home.made["Games"])
+    }
+
+    @Test func theRowOfASnapshotBeingDeletedWaitsOnTheScreen() async throws {
+        let home = try ProfilesTestHome(["Games"])
+        defer { home.remove() }
+        home.others.hold(items(1, prefix: "theirs"), of: home.id("Games"))
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let screen = ScreenTree.host(ProfilesSheet(), model: home.model, in: lease)
+        let games = ProfileKey(id: home.id("Games"))
+        let waiting = {
+            ScreenTree.nodes(in: screen.view).first { $0.accessibilityValue == ProfileWords.deleting }
+        }
+        #expect(await ScreenTree.eventuallyTrue { home.model.profiles.others[games] != nil && waiting() == nil },
+            "labels \(ScreenTree.labels(in: screen.view))")
+        let item = try #require(home.model.profiles.others[games]?.items.first)
+        home.others.holdDeletes()
+        let running = Task {
+            await home.model.profiles.delete(OtherSnapshot(profile: games, profileName: "Games", item: item))
+        }
+        #expect(await ScreenTree.eventuallyTrue { waiting() != nil }, "labels \(ScreenTree.labels(in: screen.view))")
+        #expect(waiting()?.accessibilityTraits.contains(.notEnabled) == true)
+        // A delete that fails leaves the row where it was, and no longer waiting.
+        home.others.refuseDeletes(.busy)
+        home.others.releaseDeletes()
+        await running.value
+        let title = SnapshotWords.title(of: item)
+        let back = {
+            ScreenTree.nodes(in: screen.view).first { $0.accessibilityLabel?.hasPrefix(title) == true }
+        }
+        #expect(await ScreenTree.eventuallyTrue { waiting() == nil && back() != nil },
+            "still \(String(describing: waiting())) back \(String(describing: back()))")
+        #expect(back()?.accessibilityTraits.contains(.notEnabled) == false)
+    }
+
+    @Test func aRootThatOffersNothingIsNoButtonAndSaysItsReasonAsItsHint() async throws {
+        let home = try ProfilesTestHome(["Games", "Work"], inUse: "Work")
+        defer { home.remove() }
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let screen = ScreenTree.host(ProfilesSheet(), model: home.model, in: lease)
+        let root = { (name: String) in
+            ScreenTree.nodes(in: screen.view).first {
+                $0.accessibilityTraits.contains(.header) && $0.accessibilityLabel?.hasPrefix(name + ", ") == true
+            }
+        }
+        // The profile in use, with nothing pending: nothing to open.
+        #expect(await ScreenTree.eventuallyTrue { root("Work") != nil && root("Games") != nil },
+            "labels \(ScreenTree.labels(in: screen.view))")
+        #expect(root("Work")?.accessibilityTraits.contains(.button) == false)
+        #expect(root("Work")?.accessibilityHint == ProfileWords.inUseStays)
+        // Another one offers to be chosen: a button, with no hint to say.
+        #expect(root("Games")?.accessibilityTraits.contains(.button) == true)
+        #expect(root("Games")?.accessibilityHint?.isEmpty ?? true)
+        // The one chosen offers nothing; the one in use can take the choice back.
+        home.machines.choose(home.id("Games"))
+        #expect(await ScreenTree.eventuallyTrue { root("Games")?.accessibilityTraits.contains(.button) == false })
+        #expect(root("Games")?.accessibilityHint == ProfileWords.chosenStays)
+        #expect(root("Work")?.accessibilityTraits.contains(.button) == true)
+        #expect(root("Work")?.accessibilityHint?.isEmpty ?? true)
+    }
+
+    @Test func aProfileWithoutSnapshotsSaysSoOnceInItsRoot() async throws {
+        let home = try ProfilesTestHome(["Games"])
+        defer { home.remove() }
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let screen = ScreenTree.host(ProfilesSheet(), model: home.model, in: lease)
+        #expect(await ScreenTree.eventuallyTrue {
+            ScreenTree.labels(in: screen.view).contains("Games, \(ProfileWords.noSnapshots)")
+        }, "labels \(ScreenTree.labels(in: screen.view))")
+        #expect(!ScreenTree.labels(in: screen.view).contains(ProfileWords.noSnapshots))
+    }
+
     @Test func takeSnapshotIsARowOfTheTreeInUseAndAsksForAName() async throws {
         let home = try ProfilesTestHome(["Games"], snapshots: items(1, prefix: "mine"))
         defer { home.remove() }
@@ -276,9 +384,11 @@ final class ProfilesScreenTests {
         defer { lease.give() }
         let screen = ScreenTree.host(ProfilesSheet(), model: home.model, in: lease)
         let take = { ScreenTree.element(labelled: SnapshotWords.take, in: screen.view) }
-        #expect(await ScreenTree.eventuallyTrue { take()?.accessibilityHint == reason },
+        // The reason is the value, which VoiceOver says whether it reads hints or not, and the hint says nothing.
+        #expect(await ScreenTree.eventuallyTrue { take()?.accessibilityValue == reason },
             "labels \(ScreenTree.labels(in: screen.view))")
         #expect(take()?.accessibilityTraits.contains(.notEnabled) == true)
+        #expect(take()?.accessibilityHint?.isEmpty ?? true)
     }
 
     // MARK: The first-launch screen
@@ -303,7 +413,7 @@ final class ProfilesScreenTests {
         defer { home.remove() }
         home.machines.choose(home.id("Games"))
         #expect(ProfileLaunchCapsule.footnote(home.machines)
-            == "\(VirtualMachineWords.inUse) \u{00B7} \(VirtualMachineWords.nextStart("Games"))")
+            == "\(VirtualMachineWords.inUse)\u{00A0}\u{00B7} \(VirtualMachineWords.nextStart("Games"))")
         let guests = home.root.appendingPathComponent("Guests")
         try FileManager.default.removeItem(at: guests)
         try Data().write(to: guests)
@@ -342,11 +452,15 @@ final class ProfilesScreenTests {
         #expect(home.machines.nextName == "Games" && home.machines.choiceAlert?.next == "Games")
         #expect(home.machines.elsewhere == nil)
 
-        // Chosen already: the card says the same and offers nothing to tap but its close.
+        // Chosen already: the card says what is left to do, and offers nothing to tap but its close.
         home.machines.elsewhere = .init(app: "Maps", id: home.id("Games"), profile: "Games")
+        let left = [
+            ProfileWords.isElsewhere(app: "Maps", profile: "Games"), VirtualMachineWords.reopen(to: "Games"),
+        ].map(\.keepingTogether).joined(separator: ", ")
         #expect(await ScreenTree.eventuallyTrue {
-            ScreenTree.element(labelled: words, in: screen.view) != nil && card() == nil
+            ScreenTree.element(labelled: left, in: screen.view) != nil && card() == nil
         }, "\(showed())")
+        #expect(!ScreenTree.labels(in: screen.view).contains { $0.contains(ProfileWords.chooseThenReopen("Games").keepingTogether) })
         let close = try #require(ScreenTree.element(labelled: String(localized: "Dismiss"), in: screen.view))
         #expect(close.accessibilityActivate())
         #expect(home.machines.elsewhere == nil)
@@ -398,6 +512,32 @@ final class ProfilesScreenTests {
         screen.dismiss(animated: false)
     }
 
+    @Test func aNameTooLongInBytesIsToldTooLongThoughTheCountIsUnderTheLimit() throws {
+        let home = try ProfilesTestHome(["Games"])
+        defer { home.remove() }
+        let machines = home.machines
+        // Seven characters of 25 bytes each: 175 bytes, where 160 is the most.
+        machines.draft = String(repeating: "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}", count: 7)
+        #expect(VirtualMachineName.trimmed(machines.draft).count == 7)
+        #expect(machines.isDraftTooLong && machines.draftRefusal == VirtualMachineWords.tooLong && !machines.canCreate)
+        machines.draft = String(repeating: "a", count: VirtualMachineName.maximumLength + 1)
+        #expect(machines.isDraftTooLong)
+        machines.draft = String(repeating: "a", count: VirtualMachineName.maximumLength)
+        #expect(!machines.isDraftTooLong && machines.canCreate)
+        machines.draft = ""
+        #expect(!machines.isDraftTooLong)
+        machines.draft = "games"
+        #expect(!machines.isDraftTooLong && machines.draftRefusal == VirtualMachineWords.exists)
+    }
+
+    @Test func theJointKeepsItsDotWithTheWordBeforeWhereALanguageBreaksAtSpaces() {
+        #expect(ProfileWords.joined("In use", "No snapshots", language: "en") == "In use\u{00A0}\u{00B7} No snapshots")
+        #expect(ProfileWords.joined("In use", "No snapshots", language: "es") == "In use\u{00A0}\u{00B7} No snapshots")
+        // Chinese and Japanese break between any two characters.
+        #expect(ProfileWords.joined("使用中", "无快照", language: "zh-Hans") == "使用中 \u{00B7} 无快照")
+        #expect(ProfileWords.joined("使用中", "なし", language: "ja") == "使用中 \u{00B7} なし")
+    }
+
     @Test func aCreateTheStoreRefusesSaysSoOverTheProfilesSheet() async throws {
         let home = try ProfilesTestHome()
         defer { home.remove() }
@@ -429,10 +569,11 @@ final class ProfilesScreenTests {
         let screen = ScreenTree.host(ProfilesSheet(), model: home.model, in: lease)
         let shown = { ScreenTree.top(over: screen) }
         // Waits for `label` on top of the sheet, then activates it.
-        func tap(_ label: String, starting: Bool = false) async throws {
+        func tap(_ label: String, starting: Bool = false, without: String? = nil) async throws {
             let found = await ScreenTree.eventually {
                 ScreenTree.nodes(in: shown().view).first {
-                    starting ? $0.accessibilityLabel?.hasPrefix(label) == true : $0.accessibilityLabel == label
+                    let spoken = $0.accessibilityLabel ?? ""
+                    return (starting ? spoken.hasPrefix(label) : spoken == label) && !(without.map(spoken.contains) ?? false)
                 }
             }
             let node = try #require(found, "no \(label) in \(ScreenTree.labels(in: shown().view))")
@@ -445,14 +586,14 @@ final class ProfilesScreenTests {
         }
 
         try await tap("Games, ", starting: true)
-        try await tap(ProfileWords.useAtNextStart)
+        try await tap(ProfileWords.chooseForNextStart)
         #expect(await alert(titled: String(localized: "Close and reopen Andarium")), "over it \(shown())")
         try await tap("OK")
         #expect(await ScreenTree.eventuallyTrue { shown() === screen })
 
         // Chosen now: back to another to delete it.
         home.machines.choose(nil)
-        try await tap("Games, ", starting: true)
+        try await tap("Games, ", starting: true, without: VirtualMachineWords.chosenForNextStart)
         try await tap(ProfileWords.deleteProfile)
         #expect(await alert(titled: String(localized: "Delete \u{201C}Games\u{201D}?")), "over it \(shown())")
         try await tap("Cancel")

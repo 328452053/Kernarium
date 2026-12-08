@@ -242,7 +242,8 @@ controls are gated on runtime `Capabilities`.
   People call them profiles. Home has one Profiles row, which names the one in
   use and the one chosen and opens the Profiles sheet (`ProfilesSheet`,
   `ProfilesModel`): each profile is a tree, its root and its snapshots. A root's
-  dialog chooses it (`VirtualMachineSwitcher`) or deletes it; the plus button
+  dialog chooses it (`VirtualMachineSwitcher`) or deletes it, and a root with
+  neither is no button and says why as its hint; the plus button
   opens the name sheet (`ProfileNameSheet`), and a successful create chooses the
   new one. A choice is stored for the next start and asks to close and reopen
   Andarium; the application never ends itself. The first-launch screen's
@@ -578,7 +579,9 @@ when their feature is absent). The language set belongs to the application:
 another application's catalogs keep their own; the shared GuestHostCore catalog
 follows Andarium's five.
 Terminology rules: "virtual machine" = 虚拟机 / 虛擬機器 / 仮想マシン /
-máquina virtual; Simplified Chinese uses 存储空间 for guest storage (keeping
+máquina virtual; "profile" = 环境 / 環境 / プロファイル / perfil (not 配置文件,
+設定檔 or 个人资料, which read as a settings file or as personal data);
+Simplified Chinese uses 存储空间 for guest storage (keeping
 Apple's 储存空间 for iOS Settings), uses 你, omits spaces around Latin text, and
 keeps spaces before numeric units; Spanish uses the informal tú and says ordenador
 and instantánea (snapshot); Apple's capability names (Increased Memory Limit,

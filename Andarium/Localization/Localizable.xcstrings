@@ -1770,13 +1770,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已有同名的个人资料。"
+            "value" : "已有同名的环境。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已有同名的設定檔。"
+            "value" : "已有同名的環境。"
           }
         }
       }
@@ -5484,6 +5484,35 @@
         }
       }
     },
+    "Choose for next start" : {
+      "comment" : "The action that chooses this profile for the next start.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Elegir para el próximo inicio"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "次回の起動用に選択"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选为下次启动项"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "選為下次啟動項目"
+          }
+        }
+      }
+    },
     "Choose profile" : {
       "localizations" : {
         "es" : {
@@ -5501,13 +5530,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "选择个人资料"
+            "value" : "选择环境"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "選擇設定檔"
+            "value" : "選擇環境"
           }
         }
       }
@@ -6672,7 +6701,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Predeterminada"
+            "value" : "Predeterminado"
           }
         },
         "ja" : {
@@ -6768,13 +6797,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "删除个人资料…"
+            "value" : "删除环境…"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "刪除設定檔…"
+            "value" : "刪除環境…"
           }
         }
       }
@@ -7444,13 +7473,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "每个个人资料都有各自的应用、账户和文件。"
+            "value" : "每个环境都有各自的应用、账户和文件。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "每個設定檔都有各自的應用程式、帳號和檔案。"
+            "value" : "每個環境都有各自的應用程式、帳號和檔案。"
           }
         }
       }
@@ -9644,7 +9673,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "No necesita espacio al principio y crece a medida que el perfil cambia."
+            "value" : "No ocupa espacio al principio y crece a medida que cambia el perfil."
           }
         },
         "ja" : {
@@ -9656,13 +9685,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "快照起初不占用空间，会随着个人资料的变化而增大。"
+            "value" : "快照起初不占用空间，会随着环境的变化而增大。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "快照起初不佔用空間，會隨著設定檔的變化而增加。"
+            "value" : "快照起初不佔用空間，會隨著環境的變化而增加。"
           }
         }
       }
@@ -10482,13 +10511,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "管理个人资料和快照"
+            "value" : "管理环境和快照"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "管理設定檔和快照"
+            "value" : "管理環境和快照"
           }
         }
       }
@@ -11072,19 +11101,19 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "新しいプロファイル"
+            "value" : "新規プロファイル"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "新建个人资料"
+            "value" : "新建环境"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "新增設定檔"
+            "value" : "新增環境"
           }
         }
       }
@@ -13578,13 +13607,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "个人资料"
+            "value" : "环境"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "設定檔"
+            "value" : "環境"
           }
         }
       }
@@ -15849,30 +15878,30 @@
         }
       }
     },
-    "Snapshots of “%@” can be taken and restored while it is in use." : {
+    "Snapshots of “%@” can be taken and restored when it is the profile in use." : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Las instantáneas de «%@» se pueden crear y restaurar mientras está en uso."
+            "value" : "Las instantáneas de «%@» se pueden crear y restaurar cuando sea el perfil en uso."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "“%@”のスナップショットは、使用中に作成および復元できます。"
+            "value" : "“%@”が使用中のプロファイルのときに、スナップショットの作成と復元ができます。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "“%@”的快照可在它处于使用中时创建和恢复。"
+            "value" : "当“%@”是使用中的环境时，可创建和恢复其快照。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "「%@」的快照可在它使用中時建立和回復。"
+            "value" : "當「%@」是使用中的環境時，可建立和回復其快照。"
           }
         }
       }
@@ -18042,13 +18071,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "无法读取个人资料列表。"
+            "value" : "无法读取环境列表。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "無法讀取設定檔清單。"
+            "value" : "無法讀取環境清單。"
           }
         }
       }
@@ -18183,13 +18212,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "无法删除已选为下次启动项的个人资料。"
+            "value" : "无法删除已选为下次启动项的环境。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "無法刪除已選為下次啟動項目的設定檔。"
+            "value" : "無法刪除已選為下次啟動項目的環境。"
           }
         }
       }
@@ -18211,13 +18240,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "无法创建个人资料"
+            "value" : "无法创建环境"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "無法建立設定檔"
+            "value" : "無法建立環境"
           }
         }
       }
@@ -18239,13 +18268,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "无法删除个人资料"
+            "value" : "无法删除环境"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "無法刪除設定檔"
+            "value" : "無法刪除環境"
           }
         }
       }
@@ -18267,13 +18296,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "无法删除使用中的个人资料。"
+            "value" : "无法删除使用中的环境。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "無法刪除使用中的設定檔。"
+            "value" : "無法刪除使用中的環境。"
           }
         }
       }
@@ -19504,13 +19533,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此应用位于个人资料“%@”中。"
+            "value" : "此应用位于环境“%@”中。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此應用程式位於設定檔「%@」中。"
+            "value" : "此應用程式位於環境「%@」中。"
           }
         }
       }
@@ -19700,13 +19729,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此应用所在的个人资料已不存在。"
+            "value" : "此应用所在的环境已不存在。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此應用程式所在的設定檔已不存在。"
+            "value" : "此應用程式所在的環境已不存在。"
           }
         }
       }
@@ -21435,35 +21464,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在更新到%@。應用程式和檔案都會保留。"
-          }
-        }
-      }
-    },
-    "Use at next start" : {
-      "comment" : "The action that chooses this profile for the next start.",
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Usar en el próximo inicio"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "次回の起動で使用"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "下次启动时使用"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "下次啟動時使用"
           }
         }
       }

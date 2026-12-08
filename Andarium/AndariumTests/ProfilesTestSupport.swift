@@ -14,6 +14,9 @@ final class FakeProfileSnapshots: ProfileSnapshots, @unchecked Sendable {
     private var listings: [VirtualMachineID?: SnapshotFolderListing] = [:]
     private var removed: [Removal] = []
     private var refusal: SnapshotRefusal?
+    private var deletesHeld = false
+    private var deletesWaiting: [CheckedContinuation<Void, Never>] = []
+    private var calls = 0
 
     struct Removal: Equatable {
         let snapshot: SnapshotID
@@ -21,6 +24,22 @@ final class FakeProfileSnapshots: ProfileSnapshots, @unchecked Sendable {
     }
 
     var removals: [Removal] { lock.withLock { removed } }
+    /// How many deletes were asked of it, those that are held included.
+    var deleteCalls: Int { lock.withLock { calls } }
+
+    /// The deletes asked from now on wait until `releaseDeletes`.
+    func holdDeletes() {
+        lock.withLock { deletesHeld = true }
+    }
+
+    func releaseDeletes() {
+        let waiting = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            deletesHeld = false
+            defer { deletesWaiting = [] }
+            return deletesWaiting
+        }
+        waiting.forEach { $0.resume() }
+    }
 
     func hold(_ items: [SnapshotSummary], of machine: VirtualMachineID?, unfinishedRestore: Bool = false) {
         lock.withLock {
@@ -37,6 +56,14 @@ final class FakeProfileSnapshots: ProfileSnapshots, @unchecked Sendable {
     }
 
     func delete(_ snapshot: SnapshotID, of machine: VirtualMachineID?) async throws {
+        lock.withLock { calls += 1 }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let waits = lock.withLock { () -> Bool in
+                if deletesHeld { deletesWaiting.append(continuation) }
+                return deletesHeld
+            }
+            if !waits { continuation.resume() }
+        }
         try lock.withLock {
             if let refusal { throw refusal }
             removed.append(Removal(snapshot: snapshot, machine: machine))

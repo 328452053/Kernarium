@@ -217,6 +217,10 @@ final class VirtualMachineSwitcher {
         }
     }
 
+    /// The name typed so far is too long, in characters or in bytes: the counter
+    /// of characters alone would not say it.
+    var isDraftTooLong: Bool { draftCheck == .tooLong }
+
     /// Whether Create is on. The store checks the name again, and a Create it
     /// refuses says so in an alert and keeps the name.
     var canCreate: Bool {
