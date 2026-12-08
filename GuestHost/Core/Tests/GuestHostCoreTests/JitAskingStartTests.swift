@@ -717,19 +717,4 @@ struct JitAskingStartTests {
         #expect(rig.driver.asked.isEmpty)
         #expect(!rig.coordinator.startWaitsForStikDebug)
     }
-
-    @Test(arguments: [false, true])
-    func installedAppRouteOffersTurnOnOnlyOutsideHostedRuns(hosted: Bool) {
-        let rig = AskingRig()
-        var probes: [URL] = []
-        rig.coordinator.stikDebug?.canOpen = {
-            StikDebugLink.canOpenFromInstalledApp(hosted: hosted) { url in
-                probes.append(url)
-                return true
-            }
-        }
-        rig.coordinator.refresh()
-        #expect(rig.coordinator.turnOnOffered == !hosted)
-        #expect(probes == (hosted ? [] : [StikDebugRequest.probe]))
-    }
 }

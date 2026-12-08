@@ -12,8 +12,7 @@ public struct StikDebugLink {
     public var canOpen: @MainActor () -> Bool
     /// Opens the call; false when the system did not open it.
     public var open: @MainActor (URL) async -> Bool
-    /// This process's bundle identifier, read when the call is made: a
-    /// sideloading tool signs a copy under another one.
+    /// The bundle identifier StikDebug returns to, read when the call is made.
     public var bundleIdentifier: @MainActor () -> String?
     public var processIdentifier: @MainActor () -> Int32
 
@@ -27,11 +26,6 @@ public struct StikDebugLink {
         self.open = open
         self.bundleIdentifier = bundleIdentifier
         self.processIdentifier = processIdentifier
-    }
-
-    /// The installed application's call names its own bundle identifier.
-    public static func canOpenFromInstalledApp(hosted: Bool, canOpenURL: (URL) -> Bool) -> Bool {
-        !hosted && canOpenURL(StikDebugRequest.probe)
     }
 }
 
