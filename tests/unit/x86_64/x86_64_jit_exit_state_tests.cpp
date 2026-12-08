@@ -2,9 +2,10 @@
 /* The guest state the x86-64 JIT leaves when a dispatch ends inside a unit: a
  * memory fault at the first, a middle or the last access of a block, a locked
  * operand across a 16-byte granule, a budget that ends before a block, and
- * single steps. Each case checks the instruction pointer, the registers and
- * the memory against what the guest program implies, and prints them, so the
- * output of two builds of the translator compares line by line.
+ * single steps. Each case checks the instruction pointer, the registers, the
+ * memory, a fault's address and access and the arithmetic flags against what
+ * the guest program implies, and prints them, so the output of two builds of
+ * the translator compares line by line.
  *
  * The `far` cases run more blocks than a fixed code buffer holds, so units sit
  * all over it, up to its end, and its translations are dropped once. A budget,
@@ -24,6 +25,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -32,6 +34,7 @@ namespace {
 namespace x86_64 = uml::cpu::x86_64;
 using Register = x86_64::Register;
 using uml::cpu::ExitReason;
+using uml::memory::MemoryAccess;
 
 constexpr std::uint64_t code_base = 0x10000;
 /* Above the far cases' guest code. */
@@ -151,6 +154,13 @@ void dump(const std::string &label, const uml::cpu::ExecutionResult &result,
 		static_cast<unsigned long long>(digest));
 }
 
+void expect_fault(const uml::cpu::ExecutionResult &result, std::uint64_t address,
+	MemoryAccess access, const std::string &label)
+{
+	expect(result.fault.address == address, label, "fault address");
+	expect(result.fault.access == access, label, "access type");
+}
+
 /* Three accesses among register work: a load, a store and a load. */
 Program three_accesses()
 {
@@ -226,6 +236,8 @@ void faults(const char *name, int bad, std::uint64_t bad_address, bool warm)
 	}
 	static constexpr int instruction[] = {1, 3, 5};
 	expect(result.reason == ExitReason::memory_fault, label, "reason");
+	expect_fault(result, bad_address,
+		bad == 1 ? MemoryAccess::write : MemoryAccess::read, label);
 	expect(cpu.rip == program.at[instruction[bad]], label, "rip");
 	expect(result.retired_instructions ==
 		static_cast<std::size_t>(instruction[bad]), label, "retired");
@@ -273,8 +285,12 @@ Program locked_add()
 	return program;
 }
 
-void locked(const char *name, std::uint64_t operand, bool succeeds)
+/* `fault` is the access a failing operand is reported as, none for one that
+ * succeeds. */
+void locked(const char *name, std::uint64_t operand,
+	std::optional<MemoryAccess> fault = {})
 {
+	const bool succeeds = !fault;
 	const auto program = locked_add();
 	Machine machine{program};
 	fill(machine);
@@ -294,6 +310,7 @@ void locked(const char *name, std::uint64_t operand, bool succeeds)
 				name, "rcx");
 		} else {
 			expect(result.reason == ExitReason::memory_fault, name, "reason");
+			expect_fault(result, operand, *fault, name);
 			expect(cpu.rip == program.at[1], name, "rip");
 			expect(result.retired_instructions == 1, name, "retired");
 			expect(cpu.gpr(Register::rax) == 5, name, "rax");
@@ -356,6 +373,60 @@ void budgets()
 	}
 }
 
+/* The first block's sum leaves arithmetic flags that the second block reads,
+ * and a budget ends at either block's entry. */
+void flags_across_a_budget()
+{
+	Program program;
+	program.add({0x48, 0x01, 0xd8})  /* add rax, rbx */
+		.add({0xeb, 0x00})       /* jmp to the next instruction */
+		.add({0x9c})             /* pushfq */
+		.add({0x5a})             /* pop rdx */
+		.add({0x0f, 0x05});      /* syscall */
+	struct Sum {
+		std::uint64_t rax;
+		std::uint64_t rbx;
+		/* CF, PF, AF, ZF, SF and OF of the sum. */
+		std::uint64_t flags;
+	};
+	static constexpr Sum sums[] = {
+		{0x7fffffffffffffffULL, 1, 0x894},
+		{0x8000000000000000ULL, 0x8000000000000000ULL, 0x845},
+		{5, 0xfffffffffffffffdULL, 0x011},
+		{1, 1, 0},
+	};
+	Machine machine{program};
+	fill(machine);
+	/* Compiles and links both blocks. */
+	auto warming = entry_state();
+	expect(machine.run(warming, 100).reason == ExitReason::system_call,
+		"flags", "the warming run");
+	for (const auto &sum : sums) {
+		const std::string label = "flags " + std::to_string(sum.flags);
+		/* The sum has to set or clear every flag it starts without. */
+		const auto seeded = flag_mask & ~sum.flags;
+		auto cpu = entry_state();
+		cpu.gpr(Register::rax) = sum.rax;
+		cpu.gpr(Register::rbx) = sum.rbx;
+		cpu.rflags |= seeded;
+		auto result = machine.run(cpu, 1);
+		dump(label + " before", result, cpu, machine.digest());
+		expect(result.reason == ExitReason::instruction_budget &&
+			cpu.rip == program.at[0], label, "stops before the sum");
+		expect((cpu.rflags & flag_mask) == seeded, label, "flags kept");
+		result = machine.run(cpu, 2);
+		dump(label, result, cpu, machine.digest());
+		expect(result.reason == ExitReason::instruction_budget &&
+			cpu.rip == program.at[2], label, "stops after the sum");
+		expect((cpu.rflags & flag_mask) == sum.flags, label, "flags at the exit");
+		result = machine.run(cpu, 100);
+		dump(label + " resumed", result, cpu, machine.digest());
+		expect(result.reason == ExitReason::system_call, label, "resumed");
+		expect((cpu.gpr(Register::rdx) & flag_mask) == sum.flags, label,
+			"flags after the resume");
+	}
+}
+
 /* A block that branches back to itself until RCX is zero. */
 void loop_budget()
 {
@@ -403,6 +474,8 @@ void steps(bool by_flag, int bad)
 		dump(label, result, cpu, machine.digest());
 		if (index == faulting) {
 			expect(result.reason == ExitReason::memory_fault, label, "reason");
+			expect_fault(result, bad == 1 ? unmapped + 16 : unmapped + 24,
+				bad == 1 ? MemoryAccess::write : MemoryAccess::read, label);
 			expect(cpu.rip == program.at[index], label, "rip");
 			return;
 		}
@@ -501,6 +574,7 @@ void far(std::uint32_t buffer_bytes)
 		result = machine.run(probe, far_block_instructions);
 		++counted;
 		expect(result.reason == ExitReason::memory_fault, label, "last fault");
+		expect_fault(result, unmapped, MemoryAccess::read, label);
 		expect(probe.rip == block_at(block) + far_last_load_offset, label,
 			"last fault rip");
 		expect(result.retired_instructions == far_last_load_retired, label,
@@ -513,6 +587,7 @@ void far(std::uint32_t buffer_bytes)
 		probe.gpr(Register::rsi) = unmapped;
 		result = machine.run(probe, far_block_instructions);
 		expect(result.reason == ExitReason::memory_fault, label, "locked fault");
+		expect_fault(result, unmapped + 0x7c, MemoryAccess::read, label);
 		expect(probe.rip == block_at(block) + 5, label, "locked fault rip");
 		expect(result.retired_instructions == 1, label, "locked fault retired");
 		if (block % (20 * far_step) == 0)
@@ -549,12 +624,14 @@ int main(int argc, char **argv)
 			}
 		}
 		crossing_pages();
-		locked("locked in a page", data_base + 0x10c, true);
-		locked("locked across pages", data_base + 0xffc, true);
-		locked("locked across the end", data_end - 4, false);
-		locked("locked split in a hole", unmapped + 12, false);
-		locked("locked in a hole", unmapped, false);
+		locked("locked in a page", data_base + 0x10c);
+		locked("locked across pages", data_base + 0xffc);
+		/* A split operand is read into the host's copy first. */
+		locked("locked across the end", data_end - 4, MemoryAccess::read);
+		locked("locked split in a hole", unmapped + 12, MemoryAccess::read);
+		locked("locked in a hole", unmapped, MemoryAccess::write);
 		budgets();
+		flags_across_a_budget();
 		loop_budget();
 		for (const bool by_flag : {true, false}) {
 			steps(by_flag, -1);
