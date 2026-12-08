@@ -33,10 +33,9 @@ struct GuestDisplayAccessibility: Equatable {
 }
 
 struct GuestDisplayView: UIViewControllerRepresentable {
-    /// Kernarium's on-screen text: the guest's view then takes characters
-    /// (`TextGuestMetalView`) and this says whether the system keyboard shows.
-    /// Without it the view takes no text, so becoming first responder shows
-    /// no keyboard and no shortcut bar, whatever has the focus.
+    /// Opts the display into on-screen text input when it is created. Keep
+    /// the binding in place and change its value to show or hide the system
+    /// keyboard independently of hardware focus.
     var keyboardVisible: Binding<Bool>?
     /// How many guest pixels the display draws to a point of the view, or the
     /// screen's own pixels (`GuestDisplayScale`). The density the guest is told
@@ -100,11 +99,7 @@ struct GuestDisplayView: UIViewControllerRepresentable {
         view.hardwareInput = hardwareInput
         view.stylus = stylus
         view.applyAccessibility(accessibility)
-        if let keyboardVisible {
-            view.setKeyboardVisible(keyboardVisible.wrappedValue)
-        } else {
-            view.setHardwareFocus(hardwareFocus)
-        }
+        view.setKeyboardFocus(softwareVisible: keyboardVisible?.wrappedValue == true, hardwareFocus: hardwareFocus)
         view.reportLayout()
     }
 
@@ -113,6 +108,7 @@ struct GuestDisplayView: UIViewControllerRepresentable {
         coordinator: ()
     ) {
         controller.metalView.cancelTrackedTouches()
+        controller.bindSceneGeometry(nil)
         controller.metalView.finishHostResize()
         controller.metalView.hardwareInput = nil
         // The stylus is let go of last: a view that is replaced attached its
@@ -124,14 +120,30 @@ struct GuestDisplayView: UIViewControllerRepresentable {
 
 
 
+/// A window scene supplies the resize-gesture state independently of the
+/// view controller's size transitions.
+protocol GuestDisplaySceneGeometry: AnyObject {
+    func observeInteractiveResize(_ changed: @escaping @MainActor (Bool) -> Void) -> NSKeyValueObservation
+}
+
+extension UIWindowScene: GuestDisplaySceneGeometry {
+    func observeInteractiveResize(_ changed: @escaping @MainActor (Bool) -> Void) -> NSKeyValueObservation {
+        observe(\.effectiveGeometry, options: [.initial, .new]) { scene, _ in
+            MainActor.assumeIsolated { changed(scene.effectiveGeometry.isInteractivelyResizing) }
+        }
+    }
+}
+
 final class GuestDisplayViewController: UIViewController {
     let metalView: GuestMetalView
     private var resizeHold = GuestResizeHold()
+    private weak var observedScene: (any GuestDisplaySceneGeometry)?
     private var sceneGeometryObservation: NSKeyValueObservation?
 
     init(metalView: GuestMetalView) {
         self.metalView = metalView
         super.init(nibName: nil, bundle: nil)
+        metalView.windowDidChange = { [weak self] in self?.updateSceneGeometryObservation() }
     }
 
     @available(*, unavailable)
@@ -159,19 +171,30 @@ final class GuestDisplayViewController: UIViewController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        guard sceneGeometryObservation == nil,
-              let scene = view.window?.windowScene else { return }
-        // An interactive window resize reports no transition of its own to
-        // hold across, so the scene's geometry says when the gesture runs.
-        sceneGeometryObservation = scene.observe(
-            \.effectiveGeometry, options: [.initial, .new]
-        ) { [weak self] scene, _ in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                self.perform(self.resizeHold.interactiveResizeChanged(
-                    scene.effectiveGeometry.isInteractivelyResizing
-                ))
-            }
+        updateSceneGeometryObservation()
+    }
+
+    override func viewWillLayoutSubviews() {
+        super.viewWillLayoutSubviews()
+        // A retained window can change scenes without the view changing windows.
+        updateSceneGeometryObservation()
+    }
+
+    private func updateSceneGeometryObservation() {
+        bindSceneGeometry(metalView.window?.windowScene)
+    }
+
+    func bindSceneGeometry(_ scene: (any GuestDisplaySceneGeometry)?) {
+        if let scene, observedScene === scene { return }
+        guard scene != nil || sceneGeometryObservation != nil else { return }
+        sceneGeometryObservation?.invalidate()
+        sceneGeometryObservation = nil
+        observedScene = scene
+        // Let go of the old scene's gesture, not an ongoing view transition.
+        perform(resizeHold.interactiveResizeChanged(false))
+        sceneGeometryObservation = scene?.observeInteractiveResize { [weak self, weak scene] resizing in
+            guard let self, let scene, self.observedScene === scene else { return }
+            self.perform(self.resizeHold.interactiveResizeChanged(resizing))
         }
     }
 
@@ -212,9 +235,11 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
     @objc private(set) var umlGuestResizeInProgress = false
     /// A host resize has ended: the final layout was reported while it ran, and the flag is clear.
     var resizeDidEnd: (@MainActor () -> Void)?
+    fileprivate var windowDidChange: (@MainActor () -> Void)?
     private var touchContacts = GuestTouchContacts<ObjectIdentifier>()
     private var guestContentSize: CGSize?
     private var hardwareFocusWanted = false
+    fileprivate private(set) var softwareKeyboardWanted = false
     private var hoverRecognizer: UIHoverGestureRecognizer?
     private var scrollRecognizers: [UIPanGestureRecognizer] = []
     private var pointerInteraction: UIPointerInteraction?
@@ -426,14 +451,6 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
         isAccessibilityElement ? true : super.accessibilityActivate()
     }
 
-    func setKeyboardVisible(_ visible: Bool) {
-        if visible {
-            becomeFirstResponder()
-        } else {
-            resignFirstResponder()
-        }
-    }
-
     // MARK: Touches
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -616,31 +633,35 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
             cancelTrackedTouches()
             hardwareInput?.releaseAll()
             releaseStylus()
-        } else if hardwareFocusWanted {
-            claimHardwareFocus()
+        } else if hardwareFocusWanted || softwareKeyboardWanted {
+            claimKeyboardFocus()
         }
         if window != nil, appliedAccessibility?.takesFocus == true, !focusWasAllowed {
             applyAccessibility(appliedAccessibility)
         }
+        windowDidChange?()
     }
 
-    // MARK: Hardware keyboard
+    // MARK: Keyboard focus
 
-    /// Whether the display holds the keyboard focus for the hardware keys.
-    /// Becoming first responder of a view that takes no text shows no
-    /// keyboard, so the display holds it whenever the guest is on screen and
-    /// nothing else (a sheet, an alert) needs the keys.
+    func setKeyboardFocus(softwareVisible: Bool, hardwareFocus: Bool) {
+        let softwareWanted = softwareVisible && self is TextGuestMetalView
+        let reload = isFirstResponder && softwareKeyboardWanted != softwareWanted
+        softwareKeyboardWanted = softwareWanted
+        setHardwareFocus(hardwareFocus)
+        if reload, isFirstResponder { reloadInputViews() }
+    }
+
     func setHardwareFocus(_ wanted: Bool) {
-        guard hardwareInput != nil || !wanted else { return }
-        hardwareFocusWanted = wanted
-        if wanted {
-            claimHardwareFocus()
+        hardwareFocusWanted = wanted && hardwareInput != nil
+        if hardwareFocusWanted || softwareKeyboardWanted {
+            claimKeyboardFocus()
         } else if isFirstResponder {
             resignFirstResponder()
         }
     }
 
-    private func claimHardwareFocus() {
+    private func claimKeyboardFocus() {
         guard window != nil, !isFirstResponder else { return }
         becomeFirstResponder()
     }
@@ -648,7 +669,7 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
     /// A touch on the display is the person turning to the guest: it takes
     /// the keys back from anything that had them.
     private func reclaimHardwareFocus() {
-        if hardwareFocusWanted { claimHardwareFocus() }
+        if hardwareFocusWanted { claimKeyboardFocus() }
     }
 
     @discardableResult
@@ -861,7 +882,12 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
 /// keyboard map, by character. Andarium's view takes no text, and its keys
 /// are positions (`GuestHardwareInput`).
 final class TextGuestMetalView: GuestMetalView, UIKeyInput {
-    var hasText: Bool { true }
+    private lazy var emptyInputView = UIView(frame: .zero)
+
+    // Replace the system keyboard, not the first responder, while only
+    // hardware keys are wanted.
+    override var inputView: UIView? { softwareKeyboardWanted ? nil : emptyInputView }
+    var hasText: Bool { softwareKeyboardWanted }
     var keyboardType: UIKeyboardType = .asciiCapable
     var autocorrectionType: UITextAutocorrectionType = .no
     var autocapitalizationType: UITextAutocapitalizationType = .none
@@ -870,6 +896,7 @@ final class TextGuestMetalView: GuestMetalView, UIKeyInput {
     var smartInsertDeleteType: UITextSmartInsertDeleteType = .no
 
     func insertText(_ text: String) {
+        guard softwareKeyboardWanted else { return }
         for character in text {
             guard let stroke = LinuxKeyboard.stroke(for: character) else {
                 print("Kernarium: unsupported keyboard character \(character)")
@@ -887,6 +914,7 @@ final class TextGuestMetalView: GuestMetalView, UIKeyInput {
     }
 
     func deleteBackward() {
+        guard softwareKeyboardWanted else { return }
         sendKey(code: LinuxKeyboard.backspace, pressed: true)
         sendKey(code: LinuxKeyboard.backspace, pressed: false)
     }

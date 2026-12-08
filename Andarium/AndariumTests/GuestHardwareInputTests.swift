@@ -471,6 +471,44 @@ struct GuestHardwareInputTests {
         #expect(!bare.isFirstResponder)
     }
 
+    @Test func hidingTheSoftwareKeyboardKeepsTheSameDisplaysHardwareFocus() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let sink = RecordingSink()
+        let input = makeInput(sink)
+        var laidOut: GuestMetalView?
+        func display(software: Bool, hardware: Bool) -> GuestDisplayView {
+            GuestDisplayView(
+                keyboardVisible: .constant(software), scale: .points,
+                hardwareInput: input, hardwareFocus: hardware
+            ) { view, _ in laidOut = view }
+        }
+
+        let host = UIHostingController(rootView: display(software: false, hardware: true))
+        lease.window.rootViewController = host
+        #expect(await eventually { laidOut != nil })
+        let view = try #require(laidOut as? TextGuestMetalView)
+        #expect(view.isFirstResponder, "a closed software keyboard must not take hardware focus")
+        #expect(view.inputView != nil)
+        input.keyDown(usage: 0x04, alphaShift: false)
+
+        host.rootView = display(software: true, hardware: true)
+        #expect(await eventually { laidOut === view && view.isFirstResponder && view.inputView == nil })
+        #expect(await eventually { host.view.keyboardLayoutGuide.layoutFrame.height > 60 })
+
+        host.rootView = display(software: false, hardware: true)
+        #expect(await eventually { laidOut === view && view.isFirstResponder && view.inputView != nil })
+        #expect(await eventually { host.view.keyboardLayoutGuide.layoutFrame.height <= host.view.safeAreaInsets.bottom })
+        #expect(sink.events.last == .key(0x04, true), "changing the software keyboard must not lift a held key")
+
+        // These are the display's inputs when a sheet needs the focus and when it gives it back.
+        host.rootView = display(software: false, hardware: false)
+        #expect(await eventually { laidOut === view && !view.isFirstResponder })
+        #expect(sink.events.last == .key(0x04, false))
+        host.rootView = display(software: false, hardware: true)
+        #expect(await eventually { laidOut === view && view.isFirstResponder && view.inputView != nil })
+    }
+
     private func eventually(_ condition: () -> Bool) async -> Bool {
         let deadline = ContinuousClock.now + .seconds(10)
         while !condition(), ContinuousClock.now < deadline {
