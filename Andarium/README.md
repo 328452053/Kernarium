@@ -239,11 +239,18 @@ controls are gated on runtime `Capabilities`.
   other one (`VirtualMachines.swift`, a name of up to 24 characters in any
   language) is a folder `Library/Guests/<identifier>/` with its own guest,
   snapshots, app catalogue, ADB key and remembered text-message sender.
-  Choosing another on Home (`VirtualMachineSwitcher`) stores it for the next
-  start and asks to close and reopen Andarium; the application never ends
-  itself, and Home names the one in use and the one chosen. Only a person's own
-  launch reads the choice (`AppEntry.readsSavedChoice`): one that states no
-  launch setting, the JIT, engine, debugger and haptics settings and
+  People call them profiles. Home has one Profiles row, which names the one in
+  use and the one chosen and opens the Profiles sheet (`ProfilesSheet`,
+  `ProfilesModel`): each profile is a tree, its root and its snapshots. A root's
+  dialog chooses it (`VirtualMachineSwitcher`) or deletes it, and a root with
+  neither is no button and says why as its hint; the plus button
+  opens the name sheet (`ProfileNameSheet`), and a successful create chooses the
+  new one. A choice is stored for the next start and asks to close and reopen
+  Andarium; the application never ends itself. The first-launch screen's
+  capsule (`ProfileLaunchCapsule`) opens the sheet, and the card after an icon
+  of another profile's app (`ProfileIconCard`) chooses that profile. Only a
+  person's own launch reads the choice (`AppEntry.readsSavedChoice`): one that
+  states no launch setting, the JIT, engine, debugger and haptics settings and
   `ANDARIUM_GUEST_INSTANCE` included, and is no test or probe. Every other
   launch, and an erase at launch, acts on the ordinary virtual machine. The one
   in use and the one chosen cannot be deleted; a delete renames the folder
@@ -285,7 +292,11 @@ controls are gated on runtime `Capabilities`.
   pending update, and APFS cloning); each has a single atomic rename commit
   point with startup recovery (`TwoDiskStorage.recoverSnapshots`). Restoring an
   older Android triggers an update on next start; newer Androids or older
-  layouts are refused. Rename works at any time.
+  layouts are refused. Rename works at any time. The Profiles sheet lists the
+  snapshots of every other virtual machine from its own folder
+  (`SnapshotFolder`, `ProfileSnapshots`) and deletes one there, unless that
+  folder records an unfinished restore; taking and restoring belong to the one
+  in use.
 - **Key store records.** `GuestKeyStore` keeps a locked disk's master key
   sealed to the device's chip keys (the `ChipKeys` seam; the application's
   Secure Enclave implementation is not wired yet). `keystore.json` indexes the
@@ -568,7 +579,9 @@ when their feature is absent). The language set belongs to the application:
 another application's catalogs keep their own; the shared GuestHostCore catalog
 follows Andarium's five.
 Terminology rules: "virtual machine" = 虚拟机 / 虛擬機器 / 仮想マシン /
-máquina virtual; Simplified Chinese uses 存储空间 for guest storage (keeping
+máquina virtual; "profile" = 环境 / 環境 / プロファイル / perfil (not 配置文件,
+設定檔 or 个人资料, which read as a settings file or as personal data);
+Simplified Chinese uses 存储空间 for guest storage (keeping
 Apple's 储存空间 for iOS Settings), uses 你, omits spaces around Latin text, and
 keeps spaces before numeric units; Spanish uses the informal tú and says ordenador
 and instantánea (snapshot); Apple's capability names (Increased Memory Limit,

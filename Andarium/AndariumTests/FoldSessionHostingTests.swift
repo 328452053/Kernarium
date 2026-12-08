@@ -1405,13 +1405,13 @@ struct FoldSessionHostingTests {
     /// lays out by the window the system has, which is not the pose's here, and
     /// its bar and strip are the captures'.
     private func welcome(
-        on pose: Pose, plain: Bool = false, withSection: Bool = false
+        on pose: Pose, plain: Bool = false, withProfiles: Bool = false
     ) async throws -> (column: CGRect, footer: CGRect, scrolls: Bool) {
         let lease = try await HostWindow.take()
         defer { lease.give() }
         let model = steadyModel()
         model.guest = nil
-        if withSection {
+        if withProfiles {
             let folder = FileManager.default.temporaryDirectory
                 .appendingPathComponent("welcome-\(UUID().uuidString)", isDirectory: true)
             let defaults = try #require(UserDefaults(suiteName: "welcome-\(UUID().uuidString)"))
@@ -1493,11 +1493,11 @@ struct FoldSessionHostingTests {
         }
     }
 
-    /// With the Virtual machines section Welcome is in a scroll view in every pose, flat included: on the
-    /// smallest iPhone the section with a long name and a choice pending is taller than its place.
+    /// With profiles Welcome is in a scroll view in every pose, flat included: on the smallest iPhone
+    /// their capsule and a card can make it taller than its place.
     @Test(arguments: Pose.allCases)
-    func welcomeWithTheVirtualMachinesSectionIsInAScrollViewInEveryPose(_ pose: Pose) async throws {
-        let shown = try await welcome(on: pose, withSection: true)
+    func welcomeWithProfilesIsInAScrollViewInEveryPose(_ pose: Pose) async throws {
+        let shown = try await welcome(on: pose, withProfiles: true)
         #expect(shown.scrolls, "\(pose): Welcome with the section does not scroll")
     }
 
