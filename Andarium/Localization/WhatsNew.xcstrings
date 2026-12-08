@@ -204,31 +204,31 @@
         }
       }
     },
-    "Android now fills the whole screen by default. Choose how much under Screen area on Home." : {
+    "Android now fills the whole screen by default. Choose how much under Display on Home." : {
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android ocupa toda la pantalla de forma predeterminada. Puedes ajustar el área en Inicio › Área de pantalla."
+            "value" : "Android ocupa toda la pantalla de forma predeterminada. Puedes elegir el área que ocupa en Inicio › Pantalla."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Androidが初期状態で全画面に表示されるようになりました。“ホーム”の“画面の範囲”で選べます。"
+            "value" : "Androidが初期状態で全画面に表示されるようになりました。範囲は“ホーム”の“画面表示”で選べます。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android现在默认全屏显示。可在“主页”的“屏幕区域”中选择。"
+            "value" : "Android现在默认全屏显示。可在“主页”的“显示”中选择屏幕区域。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android現在預設全螢幕顯示。可在「首頁」的「螢幕範圍」中選擇。"
+            "value" : "Android現在預設全螢幕顯示。可在「首頁」的「顯示」中選擇螢幕範圍。"
           }
         }
       }
