@@ -306,8 +306,7 @@ final class VirtualMachineSwitcherTests {
         machines.create()
         #expect(!machines.creating && machines.draft.isEmpty && machines.failure == nil)
         #expect(machines.machines.map(\.name) == ["Games"])
-        // Making one does not change the choice or ask to reopen: that is a choice of its own.
-        #expect(storedChoice == nil && machines.choiceAlert == nil && !machines.isChangePending)
+        machines.choiceAlert = nil
 
         let blocker = root.appendingPathComponent("Guests")
         try FileManager.default.removeItem(at: blocker)
@@ -320,6 +319,55 @@ final class VirtualMachineSwitcherTests {
         machines.create()
         #expect(machines.draft == "Music" && machines.failure == nil, "create is off, not failed")
         #expect(!machines.canCreate)
+    }
+
+    @Test func aCreateChoosesTheNewOneForTheNextStartAndAsksToReopenOnce() throws {
+        let machines = switcher()
+        machines.beginCreate()
+        machines.draft = "Games"
+        machines.create()
+        let made = try #require(machines.machines.first)
+        #expect(storedChoice == made.id.rawValue)
+        #expect(machines.isChangePending && machines.nextName == "Games" && machines.lastMade == made.id)
+        // Nothing starts or changes in this process.
+        #expect(machines.inUse == nil)
+        let alert = try #require(machines.choiceAlert)
+        #expect(alert == VirtualMachineSwitcher.Choice(next: "Games", inUse: VirtualMachineWords.defaultName))
+        machines.choiceAlert = nil
+        machines.refresh()
+        #expect(machines.choiceAlert == nil, "the alert came back")
+    }
+
+    @Test func aCreateWhileAnotherChoiceIsPendingReplacesThatChoice() throws {
+        let work = try make("Work")[0]
+        let machines = switcher()
+        machines.choose(work.id)
+        machines.choiceAlert = nil
+        machines.beginCreate()
+        machines.draft = "Games"
+        machines.create()
+        let made = try #require(machines.machines.first { $0.name == "Games" })
+        #expect(storedChoice == made.id.rawValue)
+        #expect(machines.choiceAlert?.next == "Games")
+        #expect(machines.options.filter(\.isChosen).map(\.name) == ["Games"])
+    }
+
+    @Test func aCreateThatFailsChoosesNothing() throws {
+        let work = try make("Work")[0]
+        let failing = VirtualMachineStore(root: store.root, disk: FailingDisk(failing: ["write"]))
+        let machines = switcher(store: failing)
+        // Neither with no choice made nor with one pending.
+        for chosen in [nil, work.id] {
+            if let chosen { machines.choose(chosen) }
+            machines.choiceAlert = nil
+            let before = storedChoice
+            machines.beginCreate()
+            machines.draft = "Games"
+            machines.create()
+            #expect(machines.failure != nil && machines.choiceAlert == nil && machines.lastMade == nil)
+            #expect(storedChoice == before)
+            machines.failure = nil
+        }
     }
 
     @Test func anUnreadableFolderOffersNothingAndChoosesNothing() throws {

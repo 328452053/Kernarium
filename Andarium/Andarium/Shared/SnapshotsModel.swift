@@ -514,6 +514,15 @@ final class SnapshotsModel {
 
     // MARK: Outcomes
 
+    /// A delete in another profile's folder (`ProfilesModel`) that did not go ahead.
+    func tellDeleteFailure(_ error: any Error, of item: SnapshotSummary) {
+        if let refusal = error as? SnapshotRefusal {
+            tell(.delete, refusal: refusal, snapshot: item)
+        } else {
+            tell(.delete, failure: error)
+        }
+    }
+
     private func tell(_ operation: SnapshotOperation, refusal: SnapshotRefusal, snapshot: SnapshotSummary? = nil) {
         guard let app else { return }
         show(AppAlert(

@@ -6695,6 +6695,34 @@
         }
       }
     },
+    "Delete profile…" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eliminar perfil…"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "プロファイルを削除…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "删除个人资料…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "刪除設定檔…"
+          }
+        }
+      }
+    },
     "Delete snapshot…" : {
       "localizations" : {
         "es" : {
@@ -18139,6 +18167,34 @@
         }
       }
     },
+    "The profile chosen for the next start can’t be deleted." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se puede eliminar el perfil elegido para el próximo inicio."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "次回の起動用に選択したプロファイルは削除できません。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法删除已选为下次启动项的个人资料。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法刪除已選為下次啟動項目的設定檔。"
+          }
+        }
+      }
+    },
     "The profile could not be created" : {
       "localizations" : {
         "es" : {
@@ -18191,6 +18247,34 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "無法刪除設定檔"
+          }
+        }
+      }
+    },
+    "The profile in use can’t be deleted." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se puede eliminar el perfil en uso."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用中のプロファイルは削除できません。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法删除使用中的个人资料。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法刪除使用中的設定檔。"
           }
         }
       }
@@ -21352,6 +21436,35 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在更新到%@。應用程式和檔案都會保留。"
+          }
+        }
+      }
+    },
+    "Use at next start" : {
+      "comment" : "The action that chooses this profile for the next start.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usar en el próximo inicio"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "次回の起動で使用"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下次启动时使用"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下次啟動時使用"
           }
         }
       }

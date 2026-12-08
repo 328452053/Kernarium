@@ -120,6 +120,98 @@ final class ProfilesScreenTests {
         #expect(home.model.alert == nil)
     }
 
+    // MARK: The actions
+
+    @Test func aRootsActionsSayWhatCanBeDoneWithItsProfileAndWhyNot() async throws {
+        let home = try ProfilesTestHome(["Games", "Travel", "Work"], inUse: "Work")
+        defer { home.remove() }
+        let actions = { (name: String) throws -> ProfileActions in
+            let tree = try #require(home.model.profiles.trees.first { $0.name == name })
+            return home.model.profiles.actions(for: tree)
+        }
+        let defaultName = VirtualMachineWords.defaultName
+        #expect(try actions("Work") == ProfileActions(message: ProfileWords.inUseStays))
+        #expect(try actions("Games") == ProfileActions(use: true, delete: home.made["Games"]))
+        // The ordinary one is never deleted.
+        #expect(try actions(defaultName) == ProfileActions(use: true))
+        home.machines.choose(home.id("Games"))
+        #expect(try actions("Games") == ProfileActions(message: ProfileWords.chosenStays))
+        // With a choice pending, the one in use can take it back.
+        #expect(try actions("Work") == ProfileActions(use: true, message: ProfileWords.inUseStays))
+        #expect(try actions("Travel") == ProfileActions(use: true, delete: home.made["Travel"]))
+        // No delete starts while one runs.
+        home.machines.requestDelete(try #require(home.made["Travel"]))
+        home.machines.confirmDelete()
+        #expect(try actions(defaultName) == ProfileActions(use: true))
+        home.machines.choose(home.id("Work"))
+        #expect(try actions("Games") == ProfileActions(use: true))
+        #expect(await ScreenTree.eventuallyTrue { !home.machines.isDeleting })
+    }
+
+    @Test func anotherProfilesSnapshotIsDeletedFromItsOwnFolderAndOnlyWhereThatFolderAllows() async throws {
+        let home = try ProfilesTestHome(["Games", "Travel"])
+        defer { home.remove() }
+        home.others.hold(items(2, prefix: "g"), of: home.id("Games"))
+        home.others.hold(items(1, prefix: "t"), of: home.id("Travel"), unfinishedRestore: true)
+        home.model.sheet = .profiles
+        await home.read()
+        let profiles = home.model.profiles
+        let games = ProfileKey(id: home.id("Games"))
+        #expect(profiles.canDeleteSnapshot(of: games))
+        #expect(!profiles.canDeleteSnapshot(of: ProfileKey(id: home.id("Travel"))), "a restore did not finish there")
+
+        let held = try #require(profiles.others[games]?.items)
+        let first = OtherSnapshot(profile: games, profileName: "Games", item: held[0])
+        await profiles.delete(first)
+        #expect(home.others.removals == [FakeProfileSnapshots.Removal(snapshot: held[0].id, machine: home.id("Games"))])
+        #expect(profiles.others[games]?.items.map(\.id) == [held[1].id])
+        #expect(home.model.snapshots.problem == nil)
+        #expect(home.driver.log.allSatisfy { !$0.contains("delete") }, "the profile in use was touched")
+
+        // A refusal is told in the sheet, and the snapshot stays.
+        home.others.refuseDeletes(.missing)
+        await profiles.delete(OtherSnapshot(profile: games, profileName: "Games", item: held[1]))
+        let problem = try #require(home.model.snapshots.problem)
+        #expect(problem.title == SnapshotWords.problemTitle(.delete))
+        #expect(!problem.message.isEmpty && home.model.alert == nil)
+        #expect(profiles.others[games]?.items.map(\.id) == [held[1].id])
+
+        // Nothing of any profile is deleted while a profile is.
+        home.machines.requestDelete(try #require(home.made["Travel"]))
+        home.machines.confirmDelete()
+        #expect(!profiles.canDeleteSnapshot(of: games))
+        #expect(await ScreenTree.eventuallyTrue { !home.machines.isDeleting })
+    }
+
+    @Test func takeSnapshotIsARowOfTheTreeInUseAndAsksForAName() async throws {
+        let home = try ProfilesTestHome(["Games"], snapshots: items(1, prefix: "mine"))
+        defer { home.remove() }
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let screen = ScreenTree.host(ProfilesSheet(), model: home.model, in: lease)
+        let take = { ScreenTree.element(labelled: SnapshotWords.take, in: screen.view) }
+        #expect(await ScreenTree.eventuallyTrue {
+            home.model.snapshots.total != nil && take()?.accessibilityTraits.contains(.notEnabled) == false
+        }, "labels \(ScreenTree.labels(in: screen.view))")
+        #expect(!home.model.snapshots.taking)
+        #expect(take()?.accessibilityActivate() == true)
+        #expect(await ScreenTree.eventuallyTrue { home.model.snapshots.taking })
+    }
+
+    @Test func aTakeThatIsRefusedIsDrawnOffWithItsReason() async throws {
+        let home = try ProfilesTestHome(snapshots: items(1, prefix: "mine"))
+        defer { home.remove() }
+        home.driver.createRefusal = .notShutDown
+        let reason = try #require(SnapshotWords.takeReason(.notShutDown))
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let screen = ScreenTree.host(ProfilesSheet(), model: home.model, in: lease)
+        let take = { ScreenTree.element(labelled: SnapshotWords.take, in: screen.view) }
+        #expect(await ScreenTree.eventuallyTrue { take()?.accessibilityHint == reason },
+            "labels \(ScreenTree.labels(in: screen.view))")
+        #expect(take()?.accessibilityTraits.contains(.notEnabled) == true)
+    }
+
     // MARK: The screen
 
     @Test func theSheetDrawsTheTreesWithTheirRowsAndFooters() async throws {

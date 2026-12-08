@@ -88,6 +88,22 @@ struct ProfileTree: Identifiable, Equatable {
     }
 }
 
+/// What the actions of a profile's root offer, and what they say.
+struct ProfileActions: Equatable {
+    /// "Use at next start".
+    var use = false
+    /// The virtual machine "Delete profile\u{2026}" asks about; nil offers none.
+    var delete: VirtualMachine?
+    var message: String?
+}
+
+/// A snapshot of a profile that is not in use.
+struct OtherSnapshot: Equatable {
+    let profile: ProfileKey
+    let profileName: String
+    let item: SnapshotSummary
+}
+
 /// The words of the Profiles sheet that are not the virtual machines' own
 /// (`VirtualMachineWords`) or the snapshots' (`SnapshotWords`).
 enum ProfileWords {
@@ -98,6 +114,12 @@ enum ProfileWords {
     static func otherSnapshots(of name: String) -> String {
         String(localized: "Snapshots of \u{201C}\(name)\u{201D} can be taken and restored while it is in use.")
     }
+    static var useAtNextStart: String {
+        String(localized: "Use at next start", comment: "The action that chooses this profile for the next start.")
+    }
+    static var deleteProfile: String { String(localized: "Delete profile\u{2026}") }
+    static var inUseStays: String { String(localized: "The profile in use can\u{2019}t be deleted.") }
+    static var chosenStays: String { String(localized: "The profile chosen for the next start can\u{2019}t be deleted.") }
     static var deleting: String {
         String(localized: "Deleting", comment: "A row whose profile is being deleted, as VoiceOver reads it.")
     }
@@ -120,6 +142,13 @@ enum ProfileWords {
 final class ProfilesModel {
     @ObservationIgnored weak var app: AppModel?
     @ObservationIgnored var source: (any ProfileSnapshots)?
+
+    /// The root whose actions are up.
+    var actions: ProfileKey?
+    /// The snapshot of another profile whose actions are up, and the one its
+    /// delete asks about.
+    var picked: OtherSnapshot?
+    var deleteTarget: OtherSnapshot?
 
     /// The snapshots of the profiles not in use, as last read.
     private(set) var others: [ProfileKey: SnapshotFolderListing] = [:]
@@ -153,12 +182,52 @@ final class ProfilesModel {
         }
     }
 
+    /// What the actions of `tree`'s root offer. The ordinary virtual machine
+    /// is never deleted, and no delete starts while another runs.
+    func actions(for tree: ProfileTree) -> ProfileActions {
+        guard let switcher = app?.machines else { return ProfileActions() }
+        switch tree.standing {
+        case .inUse:
+            // Choosing the one in use takes a pending choice back.
+            return ProfileActions(use: switcher.isChangePending, message: ProfileWords.inUseStays)
+        case .chosen:
+            return ProfileActions(message: ProfileWords.chosenStays)
+        case .other:
+            return ProfileActions(
+                use: true, delete: switcher.isDeleting ? nil : switcher.machines.first { $0.id == tree.id.id })
+        }
+    }
+
+    /// Whether a snapshot of another profile can be deleted now: not while a
+    /// profile is being deleted, and not while its folder has a restore that
+    /// did not finish.
+    func canDeleteSnapshot(of key: ProfileKey) -> Bool {
+        guard let switcher = app?.machines, !switcher.isDeleting, let listing = others[key] else { return false }
+        return !listing.hasUnfinishedRestore
+    }
+
+    /// The confirmed delete of a snapshot of another profile, then its folder
+    /// is read again.
+    func delete(_ target: OtherSnapshot) async {
+        guard let app, let source, canDeleteSnapshot(of: target.profile) else { return }
+        do {
+            try await source.delete(target.item.id, of: target.profile.id)
+        } catch {
+            app.snapshots.tellDeleteFailure(error, of: target.item)
+        }
+        others[target.profile] = await source.listing(of: target.profile.id)
+        app.machines?.storageChanged()
+    }
+
     func unfold(_ key: ProfileKey) {
         unfolded.insert(key)
     }
 
-    /// The sheet closed: the trees fold again.
+    /// The sheet closed: the trees fold again and nothing is asked.
     func closed() {
         unfolded = []
+        actions = nil
+        picked = nil
+        deleteTarget = nil
     }
 }

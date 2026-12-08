@@ -20,34 +20,46 @@ struct ProfilesSheet: View {
     private func sheet(_ switcher: VirtualMachineSwitcher) -> some View {
         @Bindable var store = model.snapshots
         return NavigationStack(path: $store.route) {
-            List {
-                if !switcher.isReadable {
-                    Section {
-                        Text(VirtualMachineWords.unreadable).foregroundStyle(.secondary)
-                    }
-                }
-                ForEach(model.profiles.trees) { tree in
-                    ProfileTreeSection(tree: tree)
-                }
-                if let deleting = switcher.deleting {
-                    Section {
-                        ProfileDeletingRow(name: deleting.name)
-                    }
-                }
-                Section {
-                } footer: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        if switcher.isReadable, switcher.isChangePending {
-                            Text(VirtualMachineWords.reopen(to: switcher.nextName).keepingTogether)
+            ScrollViewReader { proxy in
+                List {
+                    if !switcher.isReadable {
+                        Section {
+                            Text(VirtualMachineWords.unreadable).foregroundStyle(.secondary)
                         }
-                        Text(ProfileWords.eachHasItsOwn)
                     }
+                    ForEach(model.profiles.trees) { tree in
+                        ProfileTreeSection(tree: tree)
+                    }
+                    if let deleting = switcher.deleting {
+                        Section {
+                            ProfileDeletingRow(name: deleting.name)
+                        }
+                    }
+                    Section {
+                    } footer: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            if switcher.isReadable, switcher.isChangePending {
+                                Text(VirtualMachineWords.reopen(to: switcher.nextName).keepingTogether)
+                            }
+                            Text(ProfileWords.eachHasItsOwn)
+                        }
+                    }
+                }
+                .listSectionSpacing(14)
+                // The profile just made is brought into view.
+                .onChange(of: switcher.lastMade) { _, made in
+                    if let made { withAnimation { proxy.scrollTo(ProfileKey(id: made), anchor: .center) } }
                 }
             }
-            .listSectionSpacing(14)
             .navigationTitle(ProfileWords.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("New profile", systemImage: "plus") { switcher.beginCreate() }
+                        .disabled(!switcher.isReadable || switcher.isDeleting)
+                        .accessibilityInputLabels([String(localized: "New profile"), String(localized: "New")])
+                        .accessibilityIdentifier("profiles-new")
+                }
                 ToolbarItem(placement: .topBarLeading) {
                     if store.isWorking {
                         ProgressView().accessibilityLabel("Working")
@@ -66,6 +78,8 @@ struct ProfilesSheet: View {
             }
         }
         .modifier(SnapshotPrompts())
+        .modifier(OtherSnapshotPrompts())
+        .modifier(VirtualMachineAlerts(inSheet: true))
         .presentationSizing(.form)
         .task {
             await store.reload()
@@ -97,7 +111,10 @@ struct ProfileTreeSection: View {
         let shown = Array(all.prefix(count))
         let folded = count < all.count
         Section {
-            root(hasChildren: !shown.isEmpty)
+            root(hasChildren: tree.isInUse || !shown.isEmpty)
+            if tree.isInUse {
+                take(last: shown.isEmpty)
+            }
             if !tree.isInUse, tree.snapshots?.isEmpty == true {
                 Text(ProfileWords.noSnapshots)
                     .font(.subheadline)
@@ -124,25 +141,71 @@ struct ProfileTreeSection: View {
     private func root(hasChildren: Bool) -> some View {
         let total = model.snapshots.total
         let line = tree.line(total: total)
-        return HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(tree.name)
-                    .font(.headline)
-                    .lineLimit(2)
-                    .truncationMode(.middle)
-                // Keeps its height while the snapshots are read.
-                Text(line.isEmpty ? "\u{00A0}" : line)
-                    .font(.footnote)
-                    .foregroundStyle(tree.standing == .chosen ? Color.accentColor : Color.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+        let spoken = tree.spoken(total: total)
+        return Button {
+            model.profiles.actions = tree.id
+        } label: {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(tree.name)
+                        .font(.headline)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                    // Keeps its height while the snapshots are read.
+                    Text(line.isEmpty ? "\u{00A0}" : line)
+                        .font(.footnote)
+                        .foregroundStyle(tree.standing == .chosen ? Color.accentColor : Color.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                Image(systemName: "ellipsis")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 30, height: 30)
+                    .glassEffect(.regular.interactive(), in: .circle)
             }
-            Spacer(minLength: 8)
+            .contentShape(.rect)
         }
+        .buttonStyle(.plain)
+        .modifier(ProfileActionsDialog(tree: tree))
         .treeRow(.root(inUse: tree.isInUse, hasChildren: hasChildren), leading: 30)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(tree.spoken(total: total))
+        .accessibilityLabel(spoken)
+        .accessibilityInputLabels([tree.name, spoken])
         .accessibilityAddTraits(.isHeader)
         .accessibilityIdentifier("profiles-root")
+        .id(tree.id)
+    }
+
+    /// Take snapshot, the first child of the tree in use, where the snapshot
+    /// will hang; drawn off with its reason where one cannot be taken.
+    private func take(last: Bool) -> some View {
+        let store = model.snapshots
+        let refused = store.takeRefusal != nil
+        let reason = store.takeReason
+        return Button {
+            store.requestTake()
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(SnapshotWords.take)
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .opacity(refused ? 0.4 : 1)
+                if let reason {
+                    Text(reason)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .disabled(refused)
+        .treeRow(.child(.next, last: last), leading: 34)
+        .accessibilityLabel(SnapshotWords.take)
+        .accessibilityHint(reason ?? "")
+        .accessibilityIdentifier("profiles-take")
     }
 
     @ViewBuilder
@@ -162,11 +225,18 @@ struct ProfileTreeSection: View {
             .animation(.default, value: store.fresh)
             .accessibilityIdentifier("profiles-snapshot")
         } else {
-            SnapshotRow(item: item, frees: nil, showsSize: false)
-                .opacity(0.75)
-                .treeRow(.child(.snapshot, last: last), leading: 34)
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("profiles-snapshot")
+            let picked = OtherSnapshot(profile: tree.id, profileName: tree.name, item: item)
+            Button {
+                model.profiles.picked = picked
+            } label: {
+                SnapshotRow(item: item, frees: nil, showsSize: false)
+                    .opacity(0.75)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .modifier(OtherSnapshotDialog(snapshot: picked))
+            .treeRow(.child(.snapshot, last: last), leading: 34)
+            .accessibilityIdentifier("profiles-snapshot")
         }
     }
 
@@ -200,5 +270,79 @@ struct ProfileDeletingRow: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel([name, ProfileWords.deleting].joined(separator: VirtualMachineWords.joint()))
         .accessibilityIdentifier("profiles-deleting")
+    }
+}
+
+/// A root's actions, at the row they belong to. A delete that is not offered
+/// says why in the message: the system leaves a disabled button out.
+struct ProfileActionsDialog: ViewModifier {
+    @Environment(AppModel.self) private var model
+    let tree: ProfileTree
+
+    func body(content: Content) -> some View {
+        let offered = model.profiles.actions(for: tree)
+        content.confirmationDialog(
+            tree.name,
+            isPresented: Binding(
+                get: { model.profiles.actions == tree.id },
+                set: { if !$0, model.profiles.actions == tree.id { model.profiles.actions = nil } }),
+            titleVisibility: .visible
+        ) {
+            if offered.use {
+                Button(ProfileWords.useAtNextStart) { model.machines?.choose(tree.id.id) }
+            }
+            if let machine = offered.delete {
+                Button(ProfileWords.deleteProfile, role: .destructive) { model.machines?.requestDelete(machine) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            if let message = offered.message { Text(message) }
+        }
+    }
+}
+
+/// What a snapshot of another profile offers: Delete where its folder allows
+/// it. It can be taken and restored only while its profile is in use.
+struct OtherSnapshotDialog: ViewModifier {
+    @Environment(AppModel.self) private var model
+    let snapshot: OtherSnapshot
+
+    func body(content: Content) -> some View {
+        content.confirmationDialog(
+            SnapshotWords.title(of: snapshot.item),
+            isPresented: Binding(
+                get: { model.profiles.picked == snapshot },
+                set: { if !$0, model.profiles.picked == snapshot { model.profiles.picked = nil } }),
+            titleVisibility: .visible
+        ) {
+            if model.profiles.canDeleteSnapshot(of: snapshot.profile) {
+                Button("Delete\u{2026}", role: .destructive) { model.profiles.deleteTarget = snapshot }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(ProfileWords.otherSnapshots(of: snapshot.profileName))
+        }
+    }
+}
+
+/// The confirmation of deleting a snapshot of another profile. Nothing of it is
+/// measured, so no size is named.
+struct OtherSnapshotPrompts: ViewModifier {
+    @Environment(AppModel.self) private var model
+
+    func body(content: Content) -> some View {
+        let target = model.profiles.deleteTarget
+        content.alert(
+            target.map { SnapshotWords.deleteTitle(of: $0.item) } ?? "",
+            isPresented: Binding(
+                get: { model.profiles.deleteTarget != nil },
+                set: { if !$0 { model.profiles.deleteTarget = nil } }),
+            presenting: target
+        ) { target in
+            Button("Delete", role: .destructive) { Task { await model.profiles.delete(target) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text(SnapshotWords.deleteMessage(frees: nil))
+        }
     }
 }

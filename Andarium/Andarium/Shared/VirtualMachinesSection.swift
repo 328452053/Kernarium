@@ -165,16 +165,28 @@ struct VirtualMachineNotes: View {
     }
 }
 
-/// The dialogs of the row's menu. They are attached once, at the root of Home,
-/// above the choice of layout: Home lays itself out again while the keyboard
-/// is up, which recreates the row and would take a dialog of its own away.
+/// The dialogs of choosing, making and deleting. They are attached at the root
+/// of Home, above the choice of layout: Home lays itself out again while the
+/// keyboard is up, which recreates the row and would take a dialog of its own
+/// away. The Profiles sheet has its own, which presents them while it is up.
 struct VirtualMachineAlerts: ViewModifier {
     @Environment(AppModel.self) private var model
+    var inSheet = false
+
+    /// Only one of the two presents at a time.
+    private var presents: Bool { inSheet == (model.sheet == .profiles) }
 
     private func bind<Value>(_ keyPath: ReferenceWritableKeyPath<VirtualMachineSwitcher, Value>, _ fallback: Value) -> Binding<Value> {
         Binding(
-            get: { model.machines?[keyPath: keyPath] ?? fallback },
-            set: { model.machines?[keyPath: keyPath] = $0 })
+            get: { presents ? model.machines?[keyPath: keyPath] ?? fallback : fallback },
+            set: { if presents { model.machines?[keyPath: keyPath] = $0 } })
+    }
+
+    /// A dialog that is up while `value` is set, and clears it when it goes.
+    private func present<Value>(_ keyPath: ReferenceWritableKeyPath<VirtualMachineSwitcher, Value?>) -> Binding<Bool> {
+        Binding(
+            get: { presents && model.machines?[keyPath: keyPath] != nil },
+            set: { if !$0 && presents { model.machines?[keyPath: keyPath] = nil } })
     }
 
     func body(content: Content) -> some View {
@@ -191,9 +203,7 @@ struct VirtualMachineAlerts: ViewModifier {
             }
             .alert(
                 String(localized: "Close and reopen Andarium"),
-                isPresented: Binding(
-                    get: { model.machines?.choiceAlert != nil },
-                    set: { if !$0 { model.machines?.choiceAlert = nil } }),
+                isPresented: present(\.choiceAlert),
                 presenting: switcher?.choiceAlert
             ) { _ in
                 Button("OK", role: .cancel) {}
@@ -202,9 +212,7 @@ struct VirtualMachineAlerts: ViewModifier {
             }
             .alert(
                 switcher?.pendingDelete.map { String(localized: "Delete “\($0.name)”?") } ?? "",
-                isPresented: Binding(
-                    get: { model.machines?.pendingDelete != nil },
-                    set: { if !$0 { model.machines?.pendingDelete = nil } })
+                isPresented: present(\.pendingDelete)
             ) {
                 Button("Delete", role: .destructive) { switcher?.confirmDelete() }
                 Button("Cancel", role: .cancel) {}
@@ -213,9 +221,7 @@ struct VirtualMachineAlerts: ViewModifier {
             }
             .alert(
                 switcher?.failure?.title ?? "",
-                isPresented: Binding(
-                    get: { model.machines?.failure != nil },
-                    set: { if !$0 { model.machines?.failure = nil } })
+                isPresented: present(\.failure)
             ) {
                 Button("OK", role: .cancel) {}
             } message: {

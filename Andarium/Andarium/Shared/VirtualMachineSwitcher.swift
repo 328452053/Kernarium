@@ -119,6 +119,8 @@ final class VirtualMachineSwitcher {
             if stripped != draft { draft = stripped }
         }
     }
+    /// The one last made, which the Profiles sheet scrolls to.
+    private(set) var lastMade: VirtualMachineID?
     var pendingDelete: VirtualMachine?
     var choiceAlert: Choice?
     var failure: Failure?
@@ -201,15 +203,24 @@ final class VirtualMachineSwitcher {
         guard canCreate else { return }
         creating = false
         do {
-            _ = try store.create(name: draft, reserved: reservedNames)
+            let machine = try store.create(name: draft, reserved: reservedNames)
             draft = ""
+            refresh()
+            didCreate(machine)
         } catch {
             // The name stays in the field for the next try.
             failure = Failure(
                 title: String(localized: "The profile could not be created"),
                 message: VirtualMachineWords.message(for: error))
+            refresh()
         }
-        refresh()
+    }
+
+    /// The step after Create: the new one is chosen for the next start, as a
+    /// person's choice is. Nothing starts or changes in this process.
+    private func didCreate(_ machine: VirtualMachine) {
+        choose(machine.id)
+        lastMade = machine.id
     }
 
     // MARK: Choosing
