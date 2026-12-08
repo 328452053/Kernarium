@@ -31,6 +31,7 @@
 #include "gpu_budget_plan.hpp"
 #include "guest_memory_argument.hpp"
 #include "options.hpp"
+#include "start_descriptors.hpp"
 #include "platform/guest_timer_mask.hpp"
 #include "platform/microphone_authorization.hpp"
 #include "restart_loop_guard.hpp"
@@ -1025,6 +1026,7 @@ bool has_virtio_device_argument(const std::vector<std::string> &arguments,
 template<typename Make>
 [[nodiscard]] bool start_virtio_device(
 	std::vector<std::string> &kernel,
+	uml::emulator::StartDescriptors &descriptors,
 	std::unique_ptr<uml::gpu::InProcessVhostUserService> &service,
 	std::uint32_t device_id, Make make, const char *subject,
 	const char *device, const char *transport = nullptr)
@@ -1038,8 +1040,9 @@ template<typename Make>
 	}
 	try {
 		service = make();
-		kernel.emplace_back(uml::gpu::virtioDeviceArgument(
-			service->takeConnectionName(), device_id));
+		descriptors.append_virtio(kernel,
+			service->takeConnectionDescriptor(),
+			device_id);
 	} catch (const std::exception &error) {
 		std::fprintf(stderr, "Unable to start in-process %s: %s\n",
 			device, error.what());
@@ -1247,6 +1250,7 @@ private:
 /* The Virtio services that belong to one boot. The guest they serve is gone
  * once its kernel returns, so a restarted guest is given fresh ones. */
 struct BootServices final {
+	uml::emulator::StartDescriptors descriptors;
 	VirtioService battery;
 	VirtioService video;
 	VirtioService video_encoder;
@@ -1585,33 +1589,39 @@ public:
 		std::vector<std::string> base_kernel = prepared_.kernel;
 		unsigned restarts = 0;
 		for (;;) {
-			std::vector<std::string> kernel = base_kernel;
-			if (!start_boot(kernel, restarts != 0))
-				return 1;
-			std::vector<const char *> arguments;
-			arguments.reserve(kernel.size());
-			for (const auto &argument : kernel)
-				arguments.push_back(argument.c_str());
-			guard.boot_started(uml::emulator::RestartLoopGuard::Clock::now());
-			/* A stop that came between two boots was dropped by the handle. */
-			if (stop_requested_.load(std::memory_order_acquire))
-				return 0;
-			int status = enter(arguments);
-			/* The library refuses to take a restarted guest back while a
-			 * kernel thread of the old one is still ending, and changes
-			 * nothing when it does. */
-			for (unsigned attempt = 1;
-			     restarts != 0 && status == -UML_EMULATOR_RUNTIME_ERROR &&
-			     attempt <= uml::emulator::restart_run_retries &&
-			     !stop_requested_.load(std::memory_order_acquire);
-			     ++attempt) {
+			int status;
+			for (unsigned attempt = 0;; ++attempt) {
+				if (stop_requested_.load(std::memory_order_acquire))
+					return 0;
+				std::vector<std::string> kernel = base_kernel;
+				if (!start_boot(kernel, restarts != 0)) {
+					stop_boot();
+					return 1;
+				}
+				if (stop_requested_.load(std::memory_order_acquire)) {
+					stop_boot();
+					return 0;
+				}
+				std::vector<const char *> arguments;
+				arguments.reserve(kernel.size());
+				for (const auto &argument : kernel)
+					arguments.push_back(argument.c_str());
+				if (attempt == 0)
+					guard.boot_started(
+						uml::emulator::RestartLoopGuard::Clock::now());
+				status = enter(arguments);
+				if (restarts == 0 || status != -UML_EMULATOR_RUNTIME_ERROR ||
+				    attempt == uml::emulator::restart_run_retries)
+					break;
+				stop_boot();
+				if (stop_requested_.load(std::memory_order_acquire))
+					return 0;
 				std::fprintf(stderr,
 					"The restarted guest is not handed back yet; trying "
-					"again (%u of %u)\n", attempt,
+					"again (%u of %u)\n", attempt + 1,
 					uml::emulator::restart_run_retries);
 				std::this_thread::sleep_for(
 					uml::emulator::restart_run_retry_delay);
-				status = enter(arguments);
 			}
 			uml_emulator_run_end end{.struct_size = sizeof(end)};
 			const bool known =
@@ -1632,9 +1642,7 @@ public:
 			 * its RAM back to the process, and its connections end with its
 			 * network link. The vsock forward lets go of the guest first and
 			 * keeps its ports for the next one. */
-			if (vsock_forwarder_)
-				vsock_forwarder_->detach();
-			services_.stop();
+			stop_boot();
 			if (network_)
 				network_->reset_link();
 			const auto completion = uml::emulator::boot_completion(
@@ -1679,6 +1687,16 @@ public:
 	}
 
 private:
+	void stop_boot() noexcept
+	{
+		if (vsock_forwarder_)
+			vsock_forwarder_->detach();
+		services_.stop();
+		services_ = {};
+		if (gpu_service_)
+			gpu_service_->stopConnection();
+	}
+
 	[[nodiscard]] int enter(const std::vector<const char *> &arguments)
 	{
 		std::jthread apply_forwards;
@@ -1711,9 +1729,11 @@ private:
 				});
 			}
 		}
-		const int result = uml_emulator_run(
-			emulator_.get(), static_cast<int>(arguments.size()),
-			arguments.data(), environment_.data());
+		const int result = stop_requested_.load(std::memory_order_acquire) ? 0 :
+			uml::emulator::run_with_descriptors(
+				emulator_.get(), static_cast<int>(arguments.size()),
+				arguments.data(), environment_.data(),
+				std::move(services_.descriptors));
 		if (apply_forwards.joinable())
 			apply_forwards.request_stop();
 		if (forwards_eligible)
@@ -1761,16 +1781,16 @@ private:
 			try {
 				if (restart)
 					gpu_service_->startNextConnection();
-				kernel.emplace_back(uml::gpu::virtioDeviceArgument(
-					gpu_service_->takeConnectionName(),
-					uml::gpu::protocol::virtioGpuDeviceId));
+				services_.descriptors.append_virtio(kernel,
+					gpu_service_->takeConnectionDescriptor(),
+					uml::gpu::protocol::virtioGpuDeviceId);
 				/* With hardware input the display's input goes to the
 				 * hardware devices, and a VNC input device in the guest
 				 * would be a dead keyboard Android takes for a built-in
 				 * one. */
 				if (!prepared_.hardware_input) {
-					kernel.emplace_back("uml_vnc_input." +
-						gpu_service_->takeInputConnectionName());
+					services_.descriptors.append(kernel, "uml_vnc_input.fd=",
+						gpu_service_->takeInputConnectionDescriptor());
 				}
 			} catch (const std::exception &error) {
 				std::fprintf(stderr,
@@ -1787,7 +1807,7 @@ private:
 		 * optional devices follow. */
 		if (prepared_.battery && !information_only_ &&
 		    !start_virtio_device(
-			    kernel, services_.battery,
+			    kernel, services_.descriptors, services_.battery,
 			    uml::battery::protocol::deviceId,
 			    [] { return uml::battery::makeInProcessService(); },
 			    "--battery", "Virtio battery"))
@@ -1801,7 +1821,8 @@ private:
 		 * there. */
 		if (prepared_.video && !information_only_ &&
 		    !start_virtio_device(
-			    kernel, services_.video, uml::video::deviceId,
+			    kernel, services_.descriptors, services_.video,
+			    uml::video::deviceId,
 			    [&] {
 				    return uml::video::makeInProcessService(
 					    gpu_service_ ? shared_memory_regions_ : nullptr);
@@ -1810,7 +1831,7 @@ private:
 			return false;
 		if (prepared_.video_encoder && !information_only_ &&
 		    !start_virtio_device(
-			    kernel, services_.video_encoder,
+			    kernel, services_.descriptors, services_.video_encoder,
 			    uml::video::encoderDeviceId,
 			    [&] {
 				    return uml::video::makeInProcessEncoderService(
@@ -1826,7 +1847,7 @@ private:
 					uml::platform::makeAppleMicrophoneAuthorization());
 		if (prepared_.audio && !information_only_ &&
 		    !start_virtio_device(
-			    kernel, services_.audio,
+			    kernel, services_.descriptors, services_.audio,
 			    uml::audio::protocol::deviceId,
 			    [&] {
 				    return uml::audio::makeInProcessService(
@@ -1847,7 +1868,7 @@ private:
 		if ((named_serial || !prepared_.console_socket.empty()) &&
 		    !information_only_ &&
 		    !start_virtio_device(
-			    kernel, services_.console,
+			    kernel, services_.descriptors, services_.console,
 			    uml::console::protocol::deviceId,
 			    [&] {
 				    return named_serial ?
@@ -1895,9 +1916,9 @@ private:
 			services_.stylus = std::make_unique<
 				uml::input::virtio::InProcessInputService>(
 				uml::input::virtio::DeviceKind::stylus);
-			kernel.emplace_back(uml::gpu::virtioDeviceArgument(
-				services_.stylus->takeConnectionName(),
-				uml::input::virtio::protocol::deviceId));
+			services_.descriptors.append_virtio(kernel,
+				services_.stylus->takeConnectionDescriptor(),
+				uml::input::virtio::protocol::deviceId);
 			input_script_targets_->attach(
 				services_.stylus->events(),
 				services_.touchscreen->events());
@@ -1924,9 +1945,9 @@ private:
 			const auto start = [&](Kind kind, auto &service) {
 				service = std::make_unique<
 					uml::input::virtio::InProcessInputService>(kind);
-				kernel.emplace_back(uml::gpu::virtioDeviceArgument(
-					service->takeConnectionName(),
-					uml::input::virtio::protocol::deviceId));
+				services_.descriptors.append_virtio(kernel,
+					service->takeConnectionDescriptor(),
+					uml::input::virtio::protocol::deviceId);
 			};
 			start(Kind::touchscreen, services_.touchscreen);
 			start(Kind::keyboard, services_.side_keys);
@@ -1950,9 +1971,9 @@ private:
 			const auto start = [&](Kind kind, auto &service) {
 				service = std::make_unique<
 					uml::input::virtio::InProcessInputService>(kind);
-				kernel.emplace_back(uml::gpu::virtioDeviceArgument(
-					service->takeConnectionName(),
-					uml::input::virtio::protocol::deviceId));
+				services_.descriptors.append_virtio(kernel,
+					service->takeConnectionDescriptor(),
+					uml::input::virtio::protocol::deviceId);
 			};
 			start(Kind::hardwareKeyboard, services_.hardware_keyboard);
 			start(Kind::mouse, services_.hardware_mouse);
@@ -1983,7 +2004,8 @@ private:
 	{
 		std::shared_ptr<uml::gnss::Endpoint> endpoint;
 		if (!start_virtio_device(
-			    kernel, services_.gnss, uml::gnss::protocol::deviceId,
+			    kernel, services_.descriptors, services_.gnss,
+			    uml::gnss::protocol::deviceId,
 			    [&] {
 				    std::unique_ptr<uml::gnss::FixSource> source;
 				    if (!prepared_.location.empty()) {
@@ -2197,7 +2219,8 @@ private:
 				 uml::camera::lensCoverAdvertised(options.mode, layout)});
 		}
 		return start_virtio_device(
-			kernel, services_.camera, uml::camera::cameraDeviceId,
+			kernel, services_.descriptors, services_.camera,
+			uml::camera::cameraDeviceId,
 			[&] {
 				return uml::camera::makeInProcessCameraService(
 					std::move(source), std::move(options),
@@ -2234,7 +2257,8 @@ private:
 	{
 		std::shared_ptr<uml::vsock::Endpoint> endpoint;
 		if (!start_virtio_device(
-			    kernel, services_.vsock, uml::vsock::protocol::deviceId,
+			    kernel, services_.descriptors, services_.vsock,
+			    uml::vsock::protocol::deviceId,
 			    [&] {
 				    auto started = uml::vsock::makeInProcessService();
 				    endpoint = std::move(started.endpoint);

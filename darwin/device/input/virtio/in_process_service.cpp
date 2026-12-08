@@ -49,6 +49,11 @@ InProcessInputService::InProcessInputService(DeviceKind kind)
 
 InProcessInputService::~InProcessInputService() = default;
 
+uml::platform::UniqueDescriptor InProcessInputService::takeConnectionDescriptor()
+{
+    return service_->takeConnectionDescriptor();
+}
+
 std::string InProcessInputService::takeConnectionName()
 {
     return service_->takeConnectionName();

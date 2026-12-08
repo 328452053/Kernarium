@@ -115,7 +115,7 @@ public:
 
     [[nodiscard]] unsigned polls() const { return polls_.load(); }
 
-    bool startBoot(unsigned restarts) override
+    bool startBoot(unsigned restarts, bool) override
     {
         record("start " + std::to_string(restarts));
         restarts_ = restarts;
@@ -361,21 +361,29 @@ void aHandBackRetryReassertsForwardEligibility()
             (void)gate.setBootEligible(active && !recovery, publish);
         };
         std::vector<bool> listeningOnEntry;
-        machine.onCall = [&](FakeMachine&, const std::string& call) {
+        machine.onCall = [&](FakeMachine& self, const std::string& call) {
             if (call == "start 1")
                 recovery = restarted == Restart::recovery;
             if (call == "pause 500") {
                 require(!listening, "forwards stayed open between run attempts");
-                if (restarted == Restart::paused)
+                if (restarted == Restart::paused) {
                     (void)gate.pause(publish);
+                    self.held.store(true);
+                }
             }
-            if (call == "enter")
+            if (call == "wait-held")
+                self.held.store(false);
+            if (call == "enter") {
+                require(!self.held.load(), "the retry entered during a hold");
                 listeningOnEntry.push_back(listening);
+            }
         };
         require(kernarium::restart::run(machine, quickly) == 0,
                 "a hand-back refusal followed by a successful retry failed");
-        require(machine.count("start 1") == 1U && machine.count("pause 500") == 1U,
-                "the retry must reuse the prepared boot");
+        require(machine.count("start 1") == 2U && machine.count("pause 500") == 1U,
+                "the retry did not prepare a fresh boot");
+        require(machine.called("wait-held") == (restarted == Restart::paused),
+                "the retry did not recheck the lifecycle hold");
         require((listeningOnEntry == std::vector<bool>{
                     true, restarted != Restart::recovery, restarted == Restart::normal}),
                 "the hand-back retry did not restore the correct forward gate");

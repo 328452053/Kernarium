@@ -3,12 +3,12 @@
 
 #include "platform/descriptor.hpp"
 #include "require.hpp"
-#include "uml/emulator.h"
+#include "start_descriptors.hpp"
 
 #include <array>
 #include <cerrno>
 #include <cstdio>
-#include <fcntl.h>
+#include <poll.h>
 #include <libproc.h>
 #include <span>
 #include <string>
@@ -29,52 +29,42 @@ inline int open_descriptor_count()
 	return bytes / static_cast<int>(sizeof(proc_fdinfo));
 }
 
-/* Supply the same argv form as the in-process vhost-user service. Keep the
- * peers open while counting, so its endpoint closures cannot mask a leak. */
+inline bool peer_closed(int peer)
+{
+	pollfd event{.fd = peer, .events = POLLIN, .revents = 0};
+	char byte{};
+	return poll(&event, 1, 1000) == 1 &&
+		recv(peer, &byte, 1, MSG_PEEK | MSG_DONTWAIT) == 0;
+}
+
+/* Verify the socket itself: the transferred number may have been reused
+ * independently by a different thread by the time the run returns. */
 inline int refused_device_run(uml_emulator *emulator,
 	std::span<const char *const> arguments,
 	const char *const environment[] = nullptr,
 	void (*before_run)() = nullptr)
 {
-	const int before = open_descriptor_count();
 	std::array<platform::UniqueDescriptor, 2> peers;
-	std::array<platform::UniqueDescriptor, 2> guest_ends;
-	std::array<std::string, 2> device_arguments;
-	std::vector<const char *> argv(arguments.begin(), arguments.end());
+	emulator::StartDescriptors descriptors;
+	std::vector<std::string> device_arguments;
 	for (std::size_t index = 0; index < peers.size(); ++index) {
 		int sockets[2]{};
 		require(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0,
 			"could not open the device socketpair");
 		peers[index].reset(sockets[0]);
-		guest_ends[index].reset(sockets[1]);
-		device_arguments[index] = "virtio_uml.device=fd=" +
-			std::to_string(sockets[1]) + ":" + std::to_string(index + 1);
-		argv.push_back(device_arguments[index].c_str());
+		descriptors.append_virtio(device_arguments,
+			platform::UniqueDescriptor{sockets[1]}, index + 1);
 	}
-	std::array<int, 2> transferred{};
-	for (std::size_t index = 0; index < guest_ends.size(); ++index)
-		transferred[index] = guest_ends[index].release();
+	std::vector<const char *> argv(arguments.begin(), arguments.end());
+	for (const auto &argument : device_arguments)
+		argv.push_back(argument.c_str());
 	if (before_run != nullptr)
 		before_run();
-	const int status = uml_emulator_run(emulator, static_cast<int>(argv.size()),
-		argv.data(), environment);
-	for (auto &peer : peers)
-		peer.reset();
-	const int after = open_descriptor_count();
-	bool all_closed = true;
-	for (const int fd : transferred) {
-		if (fcntl(fd, F_GETFD) >= 0) {
-			all_closed = false;
-			(void)close(fd);
-		} else {
-			require(errno == EBADF, "could not inspect the device descriptor");
-		}
-	}
-	std::printf("%s: run status %d, descriptor delta %+d\n",
-		arguments.front(), status, after - before);
-	std::fflush(stdout);
-	require(all_closed && after == before,
-		"a refused run retained a device descriptor");
+	const int status = emulator::run_with_descriptors(emulator,
+		static_cast<int>(argv.size()), argv.data(), environment,
+		std::move(descriptors));
+	for (const auto &peer : peers)
+		require(peer_closed(peer.get()), "a refused run retained a device socket");
 	return status;
 }
 

@@ -71,8 +71,9 @@ public:
     InProcessVhostUserService& operator=(
         const InProcessVhostUserService&) = delete;
 
-    /* Releases the guest's end once. The caller owns it until passing it to
-     * uml_emulator_run as a virtio_uml.device=fd= argument. */
+    /* Transfers the guest end once, retaining the server end. */
+    [[nodiscard]] UniqueDescriptor takeConnectionDescriptor();
+    /* For callers managing the named descriptor themselves. */
     [[nodiscard]] std::string takeConnectionName();
     /* Stops serving and joins the thread; later calls do nothing. It wakes the
      * thread by shutting the connection down, which the idle thread waits on. */

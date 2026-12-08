@@ -217,9 +217,6 @@ int uml_emulator_get_capabilities(const struct uml_emulator *emulator,
  * most one run may be active on a handle; concurrent runs fail. An embedded
  * kernel run is admitted only while no other run is active. Native mappings
  * belong to the run and are flushed and unmapped before that run returns.
- * A standalone virtio_uml.device=fd=FD:ID argument transfers its Unix
- * socket to this call. The run closes it on refusal before kernel entry,
- * and the kernel takes it at entry. A retry uses a fresh endpoint.
  *
  * A process runs one guest, and that guest may restart itself. A kernel
  * claims guest RAM early in its boot. After a run has claimed it, every later

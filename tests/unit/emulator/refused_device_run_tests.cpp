@@ -44,18 +44,20 @@ void service_endpoints_close_on_refusal(uml_emulator *emulator, int channel)
 	{
 		std::array<std::unique_ptr<uml::gpu::InProcessVhostUserService>,
 			device_count> services;
-		std::array<std::string, device_count> device_arguments;
-		std::array<const char *, device_count + 2> arguments{
+		uml::emulator::StartDescriptors descriptors;
+		std::vector<std::string> device_arguments{
 			"uml-test", "--execution-engine=invalid"};
 		for (std::size_t index = 0; index < device_count; ++index) {
 			services[index] = uml::console::makeInProcessService(
 				channel, "test");
-			device_arguments[index] = uml::gpu::virtioDeviceArgument(
-				services[index]->takeConnectionName(), 3);
-			arguments[index + 2] = device_arguments[index].c_str();
+			descriptors.append_virtio(device_arguments,
+				services[index]->takeConnectionDescriptor(), 3);
 		}
-		status = uml_emulator_run(emulator, arguments.size(),
-			arguments.data(), nullptr);
+		std::vector<const char *> arguments;
+		for (const auto &argument : device_arguments)
+			arguments.push_back(argument.c_str());
+		status = uml::emulator::run_with_descriptors(emulator,
+			arguments.size(), arguments.data(), nullptr, std::move(descriptors));
 	}
 	const int after = open_descriptor_count();
 	std::printf("refused service start: status %d, descriptor delta %+d\n",
@@ -78,12 +80,30 @@ void kernel_owns_endpoints_from_entry(uml_emulator *emulator)
 		"fd=" + std::to_string(guest_descriptor), 3);
 	const char *arguments[]{"uml-test", expected_argument.c_str(),
 		"--execution-engine=gadgets"};
-	require(uml_emulator_run(emulator, 3, arguments, nullptr) == 126 &&
+	uml::emulator::StartDescriptors descriptors;
+	descriptors.add(UniqueDescriptor{guest_descriptor});
+	require(uml::emulator::run_with_descriptors(emulator, 3, arguments,
+			nullptr, std::move(descriptors)) == 126 &&
 			entries == 1,
 		"the kernel's return status was changed or entry was skipped");
 	UniqueDescriptor replacement{guest_descriptor};
 	require(fcntl(replacement.get(), F_GETFD) >= 0,
 		"run cleanup closed a descriptor reused after kernel entry");
+}
+
+void argument_text_does_not_transfer_a_socket(uml_emulator *emulator)
+{
+	int sockets[2]{};
+	require(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
+	const UniqueDescriptor peer{sockets[0]};
+	const UniqueDescriptor borrowed{sockets[1]};
+	const auto text = "virtio_uml.device=fd=" + std::to_string(borrowed.get()) + ":3";
+	const char *arguments[]{"uml-test", "--execution-engine", text.c_str()};
+	require(uml_emulator_run(emulator, 3, arguments, nullptr) ==
+		-UML_EMULATOR_INVALID_ARGUMENT);
+	const char byte = 'x';
+	require(send(borrowed.get(), &byte, sizeof(byte), MSG_NOSIGNAL) == sizeof(byte),
+		"argument text closed a socket still owned by its caller");
 }
 
 void an_image_that_cannot_enter_leaves_no_endpoints()
@@ -118,6 +138,7 @@ int main()
 	const UniqueDescriptor peer{sockets[1]};
 	for (int attempt = 0; attempt < 3; ++attempt)
 		service_endpoints_close_on_refusal(emulator.get(), channel.get());
+	argument_text_does_not_transfer_a_socket(emulator.get());
 	an_image_that_cannot_enter_leaves_no_endpoints();
 	kernel_owns_endpoints_from_entry(emulator.get());
 }

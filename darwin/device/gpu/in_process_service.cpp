@@ -201,6 +201,32 @@ public:
         return heldWaiterProcesses(*requestGate_, display_->graphicsLedger(), out);
     }
 
+    UniqueDescriptor takeConnectionDescriptor()
+    {
+        std::lock_guard lock(connectionMutex_);
+        if (!service_)
+            throw std::logic_error("GPU has no connection");
+        return service_->takeConnectionDescriptor();
+    }
+
+    UniqueDescriptor takeInputConnectionDescriptor()
+    {
+        std::lock_guard lock(inputMutex_);
+        if (input_.descriptors[0].get() < 0)
+            throw std::logic_error("GPU has no connection");
+        if (input_.descriptors[1].get() < 0)
+            throw std::logic_error("GPU input endpoint already transferred");
+        return std::move(input_.descriptors[1]);
+    }
+
+    void stopConnection() noexcept
+    {
+        std::lock_guard connectionLock(connectionMutex_);
+        service_.reset();
+        std::lock_guard inputLock(inputMutex_);
+        input_ = {};
+    }
+
     std::string takeConnectionName()
     {
         std::lock_guard lock(connectionMutex_);
@@ -444,6 +470,21 @@ InProcessGpuService::InProcessGpuService(InProcessGpuOptions options)
 }
 
 InProcessGpuService::~InProcessGpuService() = default;
+
+uml::platform::UniqueDescriptor InProcessGpuService::takeConnectionDescriptor()
+{
+    return implementation_->takeConnectionDescriptor();
+}
+
+uml::platform::UniqueDescriptor InProcessGpuService::takeInputConnectionDescriptor()
+{
+    return implementation_->takeInputConnectionDescriptor();
+}
+
+void InProcessGpuService::stopConnection() noexcept
+{
+    implementation_->stopConnection();
+}
 
 std::string InProcessGpuService::takeConnectionName()
 {

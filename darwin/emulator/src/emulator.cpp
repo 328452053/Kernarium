@@ -16,6 +16,7 @@
 #include "session_record.hpp"
 #include "stall_watch.hpp"
 #include "start_refusal.hpp"
+#include "start_descriptors.hpp"
 #include "thread_fence.hpp"
 #include "virtual_jetsam.hpp"
 #include "x86_runtime_support.hpp"
@@ -23,7 +24,6 @@
 #include "uml_darwin_abi.h"
 
 #include <atomic>
-#include <charconv>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -47,7 +47,6 @@ extern "C" {
 
 #include <cerrno>
 #include <cstdio>
-#include <sys/socket.h>
 #include <unistd.h>
 
 #if UML_EMULATOR_TESTING
@@ -472,72 +471,14 @@ private:
 	bool kept_{};
 };
 
-/* In-process services name a transferred Unix socket as a standalone kernel
- * argument. Path-based devices have no endpoint to reclaim here. */
-[[nodiscard]] int vhost_user_descriptor(const char *argument) noexcept
-{
-	constexpr std::string_view prefix{"virtio_uml.device=fd="};
-	if (argument == nullptr || !std::string_view{argument}.starts_with(prefix))
-		return -1;
-	const auto value = std::string_view{argument}.substr(prefix.size());
-	const auto end = value.data() + value.size();
-	int descriptor = -1;
-	const auto fd = std::from_chars(value.data(), end, descriptor);
-	if (fd.ec != std::errc{} || descriptor < 0 || fd.ptr == end || *fd.ptr != ':')
-		return -1;
-	std::uint32_t device_id;
-	const auto id = std::from_chars(fd.ptr + 1, end, device_id);
-	return id.ec == std::errc{} && id.ptr == end ? descriptor : -1;
-}
-
-class VhostUserStartScope final {
-public:
-	VhostUserStartScope(int argc, const char *const argv[]) noexcept
-		: argc_{argc}, argv_{argv} {}
-
-	~VhostUserStartScope()
-	{
-		if (entered_ || argv_ == nullptr || !argument_count_fits(argc_))
-			return;
-		/* Walk the original argv without allocating: even failure to copy
-		 * it leaves us owning these endpoints. Close each number once. */
-		for (int index = 1; index < argc_; ++index) {
-			const int fd = vhost_user_descriptor(argv_[index]);
-			if (fd < 0)
-				continue;
-			int previous = 1;
-			while (previous < index &&
-			       vhost_user_descriptor(argv_[previous]) != fd)
-				++previous;
-			if (previous != index)
-				continue;
-			sockaddr address{};
-			socklen_t size = sizeof(address);
-			if (getsockname(fd, &address, &size) == 0 &&
-			    address.sa_family == AF_UNIX)
-				(void)::close(fd);
-		}
-	}
-
-	void release_to_kernel() noexcept { entered_ = true; }
-
-	VhostUserStartScope(const VhostUserStartScope &) = delete;
-	VhostUserStartScope &operator=(const VhostUserStartScope &) = delete;
-
-private:
-	int argc_;
-	const char *const *argv_;
-	bool entered_{};
-};
-
 struct KernelEntryState final {
 	AotChoiceScope &choice;
-	VhostUserStartScope &vhost_user;
+	StartDescriptors &descriptors;
 
 	void enter() noexcept
 	{
 		choice.keep();
-		vhost_user.release_to_kernel();
+		descriptors.release_to_kernel();
 	}
 };
 
@@ -715,7 +656,7 @@ public:
 
 	[[nodiscard]] int run(int argc, const char *const argv[],
 			      const char *const envp[],
-			      VhostUserStartScope &vhost_user)
+			      StartDescriptors &descriptors)
 	{
 		/* The mark of the last run of this handle is gone before anything of
 		 * this one can fail, so that a result this run returns for another
@@ -791,7 +732,7 @@ public:
 		 * A start that fails after it and before its guest runs puts the
 		 * session's choice back (AotChoiceScope). */
 		AotChoiceScope choice_scope;
-		[[maybe_unused]] KernelEntryState kernel_entry{choice_scope, vhost_user};
+		[[maybe_unused]] KernelEntryState kernel_entry{choice_scope, descriptors};
 		if (!prepared.informational) {
 			::uml::runtime::AotRelease release{
 				.id = prepared.aot_release_id,
@@ -2094,19 +2035,25 @@ extern "C" int uml_emulator_get_capabilities(
 	return UML_EMULATOR_OK;
 }
 
-extern "C" int uml_emulator_run(uml_emulator *emulator, int argc,
-			       const char *const argv[], const char *const envp[])
+int uml::emulator::run_with_descriptors(uml_emulator *emulator, int argc,
+	const char *const argv[], const char *const envp[],
+	StartDescriptors descriptors) noexcept
 {
-	uml::emulator::VhostUserStartScope vhost_user{argc, argv};
 	if (emulator == nullptr)
 		return -UML_EMULATOR_INVALID_ARGUMENT;
 	try {
-		return emulator->implementation.run(argc, argv, envp, vhost_user);
+		return emulator->implementation.run(argc, argv, envp, descriptors);
 	} catch (const std::bad_alloc &) {
 		return -UML_EMULATOR_OUT_OF_MEMORY;
 	} catch (...) {
 		return -UML_EMULATOR_RUNTIME_ERROR;
 	}
+}
+
+extern "C" int uml_emulator_run(uml_emulator *emulator, int argc,
+			       const char *const argv[], const char *const envp[])
+{
+	return uml::emulator::run_with_descriptors(emulator, argc, argv, envp, {});
 }
 
 extern "C" int uml_emulator_get_run_end(const uml_emulator *emulator,

@@ -78,6 +78,7 @@
 #include "block/ubd_path.hpp"
 #include "gpu_budget_plan.hpp"
 #include "options.hpp"
+#include "start_descriptors.hpp"
 #include "start_refusal.hpp"
 #include "runtime/execution_engine.hpp"
 #if DARWIN_UML_X86_64_USERSPACE_ONLY
@@ -1861,7 +1862,7 @@ public:
     }
 #endif
 
-    bool startBoot(unsigned restarts) override
+    bool startBoot(unsigned restarts, [[maybe_unused]] bool retry) override
     {
         boot_.reset();
         bootIndex.store(restarts, std::memory_order_release);
@@ -1881,7 +1882,8 @@ public:
         try {
             ignoreBrokenPipes();
 #if KERNARIUM_RUNTIME_ANDROID_GUEST
-            chooseAndroidBoot(restarts);
+            if (!retry)
+                chooseAndroidBoot(restarts);
             /* The record says which ramdisk this boot starts with, so that an
              * application reads from it, and not from what it asked for,
              * whether a boot that did not finish was the root ramdisk's: a
@@ -1922,11 +1924,14 @@ public:
 
     int enter() override
     {
-        return uml_emulator_run(
+        if (stopRequested())
+            return 0;
+        return uml::emulator::run_with_descriptors(
             emulator_,
             static_cast<int>(boot_->pointers.size()),
             boot_->pointers.data(),
-            nullptr);
+            nullptr,
+            std::move(boot_->descriptors));
     }
 
     bool startRefusedForMemory() noexcept override
@@ -1974,6 +1979,11 @@ public:
     void stopBoot() noexcept override
     {
         boot_.reset();
+        gpu_.stopConnection();
+#if KERNARIUM_AUTOMATION_HARNESS && !KERNARIUM_RUNTIME_ANDROID_GUEST
+        if (request_.automation != nullptr)
+            request_.automation->stopRelay();
+#endif
         /* The old guest's carriers are gone with it, and the new guest's have
          * neither the raise nor the throttle until the application asks again;
          * the raise was closed before they went, and this ends what stands. */
@@ -2045,6 +2055,7 @@ public:
 
 private:
     struct Boot final {
+        uml::emulator::StartDescriptors descriptors;
 #if KERNARIUM_RUNTIME_HARDWARE_INPUT
         /* Before the devices whose threads call it, so it outlives them. */
         std::shared_ptr<uml::input::virtio::HardwareInput> hardwareInput;
@@ -2171,58 +2182,60 @@ private:
             arguments.emplace_back("ubd1=" + request_.overlayPath);
         }
 #endif
-        arguments.emplace_back(uml::gpu::virtioDeviceArgument(
-            gpu_.takeConnectionName(),
-            uml::gpu::protocol::virtioGpuDeviceId));
+        boot->descriptors.append_virtio(arguments,
+            gpu_.takeConnectionDescriptor(),
+            uml::gpu::protocol::virtioGpuDeviceId);
 #if KERNARIUM_RUNTIME_ANDROID_GUEST
         /* Android's vendor policy labels the battery's sysfs path by its
          * position among the Virtio devices
          * (android/lineage-24/overlay/sepolicy/vendor/genfs_contexts). Straight
          * after the GPU it is always virtio-uml.1/virtio1, whatever optional
          * devices follow. */
-        arguments.emplace_back(uml::gpu::virtioDeviceArgument(
-            boot->battery->takeConnectionName(),
-            uml::battery::protocol::deviceId));
+        boot->descriptors.append_virtio(arguments,
+            boot->battery->takeConnectionDescriptor(),
+            uml::battery::protocol::deviceId);
 #endif
-        arguments.emplace_back(uml::gpu::virtioDeviceArgument(
-            boot->touchscreen->takeConnectionName(),
-            uml::input::virtio::protocol::deviceId));
-        arguments.emplace_back(uml::gpu::virtioDeviceArgument(
-            boot->keyboard->takeConnectionName(),
-            uml::input::virtio::protocol::deviceId));
-        arguments.emplace_back(uml::gpu::virtioDeviceArgument(
-            boot->audio->takeConnectionName(),
-            uml::audio::protocol::deviceId));
+        boot->descriptors.append_virtio(arguments,
+            boot->touchscreen->takeConnectionDescriptor(),
+            uml::input::virtio::protocol::deviceId);
+        boot->descriptors.append_virtio(arguments,
+            boot->keyboard->takeConnectionDescriptor(),
+            uml::input::virtio::protocol::deviceId);
+        boot->descriptors.append_virtio(arguments,
+            boot->audio->takeConnectionDescriptor(),
+            uml::audio::protocol::deviceId);
         if (boot->video) {
-            arguments.emplace_back(uml::gpu::virtioDeviceArgument(
-                boot->video->takeConnectionName(), uml::video::deviceId));
+            boot->descriptors.append_virtio(arguments,
+                boot->video->takeConnectionDescriptor(),
+                uml::video::deviceId);
         }
         if (boot->videoEncoder) {
-            arguments.emplace_back(uml::gpu::virtioDeviceArgument(
-                boot->videoEncoder->takeConnectionName(),
-                uml::video::encoderDeviceId));
+            boot->descriptors.append_virtio(arguments,
+                boot->videoEncoder->takeConnectionDescriptor(),
+                uml::video::encoderDeviceId);
         }
 #if KERNARIUM_AUTOMATION_HARNESS && !KERNARIUM_RUNTIME_ANDROID_GUEST
         if (request_.automation != nullptr) {
-            if (auto relay = request_.automation->relayDeviceArgument();
-                !relay.empty())
-                arguments.emplace_back(std::move(relay));
+            if (auto relay = request_.automation->takeRelayDescriptor();
+                relay.get() >= 0)
+                boot->descriptors.append_virtio(arguments, std::move(relay),
+                    uml::console::protocol::deviceId);
         }
 #endif
         /* Appended after the devices that existed before it, so that no other
          * device's index moves. */
         boot->vsock.emplace(uml::vsock::makeInProcessService());
-        arguments.emplace_back(uml::gpu::virtioDeviceArgument(
-            boot->vsock->service->takeConnectionName(),
-            uml::vsock::protocol::deviceId));
+        boot->descriptors.append_virtio(arguments,
+            boot->vsock->service->takeConnectionDescriptor(),
+            uml::vsock::protocol::deviceId);
 #if KERNARIUM_RUNTIME_ANDROID_GUEST
         /* Present in every Android launch, with or without a position, so the
          * guest's /dev/gnss0 always exists; it is found by class, never by the
          * device's index. */
         boot->gnss.emplace(uml::gnss::makeInProcessService());
-        arguments.emplace_back(uml::gpu::virtioDeviceArgument(
-            boot->gnss->service->takeConnectionName(),
-            uml::gnss::protocol::deviceId));
+        boot->descriptors.append_virtio(arguments,
+            boot->gnss->service->takeConnectionDescriptor(),
+            uml::gnss::protocol::deviceId);
         /* The cameras, after the GNSS receiver. A session that is blocked
          * lists the same cameras and delivers black frames, and its side keys
          * report Android's camera lens cover; a host with no camera gets no
@@ -2267,9 +2280,9 @@ private:
             boot->camera = uml::camera::makeInProcessCameraService(
                 cameras_.source, std::move(cameraOptions),
                 sharedMemoryRegions_);
-            arguments.emplace_back(uml::gpu::virtioDeviceArgument(
-                boot->camera->takeConnectionName(),
-                uml::camera::cameraDeviceId));
+            boot->descriptors.append_virtio(arguments,
+                boot->camera->takeConnectionDescriptor(),
+                uml::camera::cameraDeviceId);
         }
         if (uml::camera::lensCoverAdvertised(
                 request_.camera.mode, cameras_.layout))
@@ -2297,9 +2310,9 @@ private:
             for (auto* device :
                  {boot->hardwareKeyboard.get(), boot->hardwareMouse.get(),
                   boot->hardwarePointer.get()}) {
-                arguments.emplace_back(uml::gpu::virtioDeviceArgument(
-                    device->takeConnectionName(),
-                    uml::input::virtio::protocol::deviceId));
+                boot->descriptors.append_virtio(arguments,
+                    device->takeConnectionDescriptor(),
+                    uml::input::virtio::protocol::deviceId);
             }
         }
 #endif
@@ -2309,9 +2322,9 @@ private:
             boot->stylus =
                 std::make_unique<uml::input::virtio::InProcessInputService>(
                     uml::input::virtio::DeviceKind::stylus);
-            arguments.emplace_back(uml::gpu::virtioDeviceArgument(
-                boot->stylus->takeConnectionName(),
-                uml::input::virtio::protocol::deviceId));
+            boot->descriptors.append_virtio(arguments,
+                boot->stylus->takeConnectionDescriptor(),
+                uml::input::virtio::protocol::deviceId);
         }
 #if KERNARIUM_RUNTIME_ANDROID_GUEST
         /* The release's read-only system disk and the instance's data disk are
