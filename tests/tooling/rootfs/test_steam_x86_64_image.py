@@ -2381,6 +2381,31 @@ class Licences(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, error):
                     licences.installer_licence(self.installer, self.lock)
 
+    def test_candidate_manifest_records_pending_or_approved_installer_notice(self) -> None:
+        licences.add_graphics_notices(self.receipt, self.sources)
+        output = self.root / "licences.tsv"
+        archive = self.root / "copyrights.tar.gz"
+        manifest = self.root / "candidate-manifest.json"
+        for state, expected in ((["--pending-installer-notice"], [licences.INSTALLER_ROW]),
+                                (["--installer-notice", str(self.installer)], [])):
+            with self.subTest(state=state):
+                subprocess.run([
+                    sys.executable, "-B", str(ROOT / PRODUCER / "licences.py"),
+                    "--root", str(self.root), "--packages", str(self.packages),
+                    "--output", str(output), "--copyrights", str(archive), "--candidate-manifest", str(manifest),
+                    *state,
+                ], check=True, capture_output=True, timeout=15)
+                self.assertEqual(json.loads(manifest.read_text()), {"pending_licences": expected})
+                self.assertEqual(licences.verify_inventory(
+                    self.packages, output, archive, self.installer_version, allow_pending=True), expected)
+                row = licences.read_tsv(output, licences.LICENCE_HEADER, 5)[-1]
+                if expected:
+                    self.assertEqual(row, (licences.INSTALLER_ROW, self.installer_version, "-", "", ""))
+                    with self.assertRaisesRegex(ValueError, "pending licence: steam-client-installer"):
+                        licences.verify_inventory(self.packages, output, archive, self.installer_version)
+                else:
+                    self.assertEqual(row[-1], licences.digest(self.installer_data))
+
     def test_notice_and_version_cannot_be_forged_in_the_receipt(self) -> None:
         for _, pin, _, directory, notice, _ in licences.GRAPHICS:
             repository = self.sources / directory

@@ -8,6 +8,9 @@
     "schema_version", "release_id", "directory_name", "product_family", "acceptance",
     "published_at_utc", "kernel", "image", "installer", "source", "outer", "producer", "inventory"
   ],
+  "if": { "properties": { "schema_version": { "const": 4 } } },
+  "then": { "required": ["pending_licences"] },
+  "else": { "not": { "required": ["pending_licences"] } },
   "$defs": {
     "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
     "gitObject": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
@@ -24,6 +27,12 @@
   },
   "properties": {
     "schema_version": { "enum": [3, 4] },
+    "pending_licences": {
+      "description": "Directly installed components with licences pending review.",
+      "type": "array",
+      "maxItems": 1,
+      "items": { "const": "steam-client-installer" }
+    },
     "release_id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$" },
     "directory_name": { "type": "string", "pattern": "^deckarium-debian13-x86_64-4k-[a-z0-9][a-z0-9._-]{0,63}$" },
     "product_family": { "const": "deckarium-debian13-x86_64-4k" },

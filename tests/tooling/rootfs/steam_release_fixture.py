@@ -200,7 +200,7 @@ class Fixture:
         receipt.update(changes)
         return json.dumps(receipt, indent=2, sort_keys=True) + "\n"
 
-    def make_candidate(self, **overrides: object) -> Path:
+    def make_candidate(self, *, pending_installer: bool = False, **overrides: object) -> Path:
         """The producer's output directory for all three variants."""
         candidate = self.root / "candidate"
         shutil.rmtree(candidate, ignore_errors=True)
@@ -228,9 +228,13 @@ class Fixture:
                   for name, (_, _, identifier) in notices.LOCAL_COMPONENTS.items()),
                 *((name, "fixture", "-", identifier, checksum)
                   for _, _, name, _, _, identifier in notices.GRAPHICS),
-                ("steam-client-installer", json.loads((self.repo / image_release.LOCK).read_text())[
-                    "steam_installer_manifest_version"], "-", "LicenseRef-Fixture-Distribution", checksum)]
+                (notices.INSTALLER_ROW, json.loads((self.repo / image_release.LOCK).read_text())[
+                    "steam_installer_manifest_version"], "-",
+                 "" if pending_installer else "LicenseRef-Fixture-Distribution",
+                 "" if pending_installer else checksum)]
         notices.write_inventory(common / "licences.tsv", common / "copyrights.tar.gz", rows, {checksum: data})
+        (candidate / notices.CANDIDATE_MANIFEST).write_text(json.dumps(
+            {"pending_licences": [notices.INSTALLER_ROW] if pending_installer else []}) + "\n")
         self.sum(candidate)
         return candidate
 

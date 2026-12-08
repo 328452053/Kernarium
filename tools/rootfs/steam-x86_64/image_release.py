@@ -85,10 +85,11 @@ IMAGES = ("guest/system.erofs",)
 # policy the host reads, and the licence inventory its acknowledgements list.
 STAGED_FILES = (MANIFEST, *IMAGES, "guest/disk-policy.json", "inventory/licences.tsv")
 
-TOP_LEVEL_KEYS = {
+LEGACY_TOP_LEVEL_KEYS = {
     "schema_version", "release_id", "directory_name", "product_family", "acceptance",
     "published_at_utc", "kernel", "image", "installer", "source", "outer", "producer", "inventory",
 }
+TOP_LEVEL_KEYS = LEGACY_TOP_LEVEL_KEYS | {"pending_licences"}
 KERNEL_KEYS = {"slice", "family", "release_id", "release", "page_size", "abi_version",
                "abi_fingerprint", "final_tree"}
 IMAGE_KEYS = {"compression", "data_layout", "system"}
@@ -161,11 +162,26 @@ def file_record(value: object, label: str) -> None:
     require_integer(record["size"], f"{label} size", minimum=1)
 
 
+def pending_licences(value: object) -> list[str]:
+    if value not in ([], [licences.INSTALLER_ROW]):
+        fail("invalid pending_licences in manifest")
+    return value
+
+
+def require_no_pending_licences(manifest: dict) -> None:
+    pending = pending_licences(manifest.get("pending_licences", []))
+    if pending:
+        fail(f"pending licence: {', '.join(pending)}")
+
+
 def validate_manifest(value: object) -> dict:
-    manifest = require_exact_keys(value, TOP_LEVEL_KEYS, "release manifest")
-    if type(manifest["schema_version"]) is not int or manifest["schema_version"] not in (
-            LEGACY_SCHEMA_VERSION, SCHEMA_VERSION):
+    schema = value.get("schema_version") if isinstance(value, dict) else None
+    if type(schema) is not int or schema not in (LEGACY_SCHEMA_VERSION, SCHEMA_VERSION):
         fail("release manifest schema version is unsupported")
+    keys = TOP_LEVEL_KEYS if schema == SCHEMA_VERSION else LEGACY_TOP_LEVEL_KEYS
+    manifest = require_exact_keys(value, keys, "release manifest")
+    if schema == SCHEMA_VERSION:
+        pending_licences(manifest["pending_licences"])
     release_id = require_string(manifest["release_id"], "release ID")
     if RELEASE_ID_RE.fullmatch(release_id) is None:
         fail("release ID has an unsafe format")
@@ -331,6 +347,7 @@ def verify_tracked_identity(manifest: dict, repository: Path, release_root: Path
 
 def acceptance_values(manifest: dict, manifest_sha256: str) -> dict[str, str]:
     """The descriptor's values: `manifest_sha256` is the digest of the manifest file, which binds every field."""
+    require_no_pending_licences(manifest)
     return {PREFIX + key: value for key, value in {
         "SCHEMA": str(manifest["schema_version"]),
         "RELEASE_ID": manifest["release_id"],
@@ -529,6 +546,7 @@ def verify_release(release_root: Path, repository: Path, *, descriptor: Path | N
     if not release_root.is_dir() or release_root.is_symlink():
         fail("release source must be a regular local directory")
     manifest = load_manifest(release_root)
+    require_no_pending_licences(manifest)
     if release_root.name != manifest["directory_name"]:
         fail("release directory basename differs from its manifest")
     digests = verify_inventory(release_root, manifest)
@@ -561,6 +579,7 @@ def verify_staged(staged: Path, release_root: Path | None = None) -> dict:
         if not (staged / relative).is_file() or (staged / relative).is_symlink():
             fail(f"the staged {relative} is not a regular file")
     manifest = load_manifest(staged)
+    require_no_pending_licences(manifest)
     entries = {entry["path"]: entry for entry in manifest["inventory"]}
     digests = {}
     for relative in STAGED_FILES[1:]:

@@ -38,6 +38,8 @@ LOCAL_COMPONENTS = {
 PACKAGE_HEADER = "package\tversion\tarchitecture"
 LICENCE_HEADER = PACKAGE_HEADER + "\tlicences\tnotice_sha256"
 COPYRIGHTS = "inventory/copyrights.tar.gz"
+CANDIDATE_MANIFEST = "common/candidate-manifest.json"
+INSTALLER_ROW = "steam-client-installer"
 DEP5 = re.compile(r"https?://(?:www\.)?debian\.org/doc/packaging-manuals/copyright-format/1\.0/?")
 LICENCE_REF = re.compile(r"LicenseRef-[A-Za-z0-9][A-Za-z0-9.-]*")
 # Keep the names emitted by the producer to reviewed, current SPDX identifiers.
@@ -231,7 +233,8 @@ def package_notice(root: Path, package: str) -> bytes:
     return data
 
 
-def inventory(root: Path, packages_path: Path, installer_record: Path) -> tuple[list[tuple[str, ...]], dict[str, bytes]]:
+def inventory(root: Path, packages_path: Path,
+              installer_record: Path | None) -> tuple[list[tuple[str, ...]], dict[str, bytes]]:
     packages = read_tsv(packages_path, PACKAGE_HEADER, 3)
     if len(set(packages)) != len(packages) or set(packages) != installed_packages(root):
         raise ValueError("package inventory differs from the installed dpkg status")
@@ -255,7 +258,11 @@ def inventory(root: Path, packages_path: Path, installer_record: Path) -> tuple[
         if path.is_symlink() or not path.is_file() or not (data := path.read_bytes()).strip():
             raise ValueError(f"{name}: missing installed notice")
         append(name, "-", "-", identifier, data)
-    append(*installer_licence(installer_record, steam_inputs.read_lock()))
+    lock = steam_inputs.read_lock()
+    if installer_record is None:
+        rows.append((INSTALLER_ROW, lock["steam_installer_manifest_version"], "-", "", ""))
+    else:
+        append(*installer_licence(installer_record, lock))
     return rows, notices
 
 
@@ -269,21 +276,28 @@ def write_inventory(output: Path, archive: Path, rows: list[tuple[str, ...]], no
             tar.addfile(member, io.BytesIO(data))
 
 
-def verify_inventory(packages: Path, licences: Path, archive: Path, installer_version: str) -> None:
+def verify_inventory(packages: Path, licences: Path, archive: Path, installer_version: str,
+                     *, allow_pending: bool = False) -> list[str]:
     expected = read_tsv(packages, PACKAGE_HEADER, 3)
     rows = read_tsv(licences, LICENCE_HEADER, 5)
     installed = [row[:3] for row in rows if row[2] != "-"]
     if expected != installed or len(set(expected)) != len(expected):
         raise ValueError("licence rows differ from the package inventory")
     direct = {name for name, _, arch, _, _ in rows if arch == "-"}
-    expected_direct = {*LOCAL_COMPONENTS, *(name for _, _, name, *_ in GRAPHICS), "steam-client-installer"}
+    expected_direct = {*LOCAL_COMPONENTS, *(name for _, _, name, *_ in GRAPHICS), INSTALLER_ROW}
     if direct != expected_direct or len(rows) != len(installed) + len(direct):
         raise ValueError("licence inventory has missing or duplicate directly installed components")
     needed = {}
+    pending = []
     for name, version, arch, terms, checksum in rows:
-        if name == "steam-client-installer" and arch == "-":
+        if name == INSTALLER_ROW and arch == "-":
             if version != installer_version:
                 raise ValueError("Steam installer notice version differs from the pinned manifest")
+            if not terms and not checksum:
+                if not allow_pending:
+                    raise ValueError(f"pending licence: {name}")
+                pending.append(name)
+                continue
             if not LICENCE_REF.fullmatch(terms) and not canonical_expression(terms):
                 raise ValueError("Steam installer distribution notice needs a reviewed licence identifier")
         if not re.fullmatch(r"[0-9a-f]{64}", checksum):
@@ -305,6 +319,7 @@ def verify_inventory(packages: Path, licences: Path, archive: Path, installer_ve
                 raise ValueError("package licence terms differ from the notice")
     if needed:
         raise ValueError("copyright archive is missing a notice")
+    return pending
 
 
 def main() -> None:
@@ -315,9 +330,12 @@ def main() -> None:
     parser.add_argument("--root", type=Path)
     parser.add_argument("--packages", type=Path)
     stages.add_argument("--verify-installer", type=Path, metavar="RECORD")
-    parser.add_argument("--installer-notice", type=Path)
+    installer = parser.add_mutually_exclusive_group()
+    installer.add_argument("--installer-notice", type=Path)
+    installer.add_argument("--pending-installer-notice", action="store_true")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--copyrights", type=Path)
+    parser.add_argument("--candidate-manifest", type=Path)
     options = parser.parse_args()
     try:
         if options.measure_graphics:
@@ -329,12 +347,18 @@ def main() -> None:
             installer_licence(options.verify_installer, steam_inputs.read_lock())
             print("Steam installer distribution notice matches the pinned member and recorded digest")
         else:
-            if None in (options.root, options.packages, options.installer_notice, options.output, options.copyrights):
-                parser.error("--root, --packages, --installer-notice, --output and --copyrights are required")
+            if (None in (options.root, options.packages, options.output, options.copyrights, options.candidate_manifest)
+                    or (options.installer_notice is None and not options.pending_installer_notice)):
+                parser.error("--root, --packages, --output, --copyrights, --candidate-manifest and an installer notice state are required")
             rows, notices = inventory(options.root, options.packages, options.installer_notice)
             write_inventory(options.output, options.copyrights, rows, notices)
-            verify_inventory(options.packages, options.output, options.copyrights,
-                             steam_inputs.read_lock()["steam_installer_manifest_version"])
+            pending = verify_inventory(options.packages, options.output, options.copyrights,
+                                       steam_inputs.read_lock()["steam_installer_manifest_version"],
+                                       allow_pending=options.pending_installer_notice)
+            options.candidate_manifest.write_text(json.dumps({"pending_licences": pending}, indent=2) + "\n",
+                                                  encoding="utf-8")
+            if pending:
+                print(f"Test candidate has pending licences: {', '.join(pending)}")
             package_rows = [row for row in rows if row[2] != "-"]
             print(f"Package licence names: {sum(bool(row[3]) for row in package_rows)}/{len(package_rows)}")
             print(f"Copyright archive: {options.copyrights.stat().st_size} bytes ({len(notices)} notices)")

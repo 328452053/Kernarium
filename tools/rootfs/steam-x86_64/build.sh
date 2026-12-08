@@ -13,17 +13,19 @@ fail()
 }
 usage()
 {
-	printf '%s\n' 'Usage: build.sh --inputs PATH --graphics PATH --installer-notice FILE --work ABSENT_PATH --output-dir ABSENT_PATH' \
+	printf '%s\n' 'Usage: build.sh --inputs PATH --graphics PATH --work ABSENT_PATH --output-dir ABSENT_PATH' \
+		'                (--installer-notice FILE | --pending-installer-notice)' \
 		'                [--variants "NAME ..."]'
 	printf '%s\n' 'Variants: zstd3-1m zstd15-64k zstd15-16k (default: zstd15-64k)'
 }
 . "$here/../producer.sh"
-inputs= graphics= installer_notice= work_dir= output_dir= variants=zstd15-64k
+inputs= graphics= installer_notice= pending_installer= work_dir= output_dir= variants=zstd15-64k
 while [ "$#" -gt 0 ]; do
 	case "$1" in
 	--inputs) inputs=$2; shift 2 ;;
 	--graphics) graphics=$2; shift 2 ;;
 	--installer-notice) installer_notice=$2; shift 2 ;;
+	--pending-installer-notice) pending_installer=yes; shift ;;
 	--work) work_dir=$2; shift 2 ;;
 	--output-dir) output_dir=$2; shift 2 ;;
 	--variants) variants=$2; shift 2 ;;
@@ -31,7 +33,13 @@ while [ "$#" -gt 0 ]; do
 	*) usage >&2; exit 2 ;;
 	esac
 done
-case "$inputs:$graphics:$installer_notice:$work_dir:$output_dir" in /*:/*:/*:/*:/*) ;; *) usage >&2; exit 2 ;; esac
+case "$inputs:$graphics:$work_dir:$output_dir" in /*:/*:/*:/*) ;; *) usage >&2; exit 2 ;; esac
+case "$pending_installer:$installer_notice" in
+yes:) notice_args=(--pending-installer-notice) ;;
+:/*) notice_args=(--installer-notice "$installer_notice")
+	python3 -B "$here/licences.py" --verify-installer "$installer_notice" ;;
+*) usage >&2; exit 2 ;;
+esac
 # One mkfs.erofs option string per variant: the compressor and its level, and the
 # size of a physical cluster, which a guest page fault decompresses whole.
 variant_options()
@@ -44,7 +52,6 @@ variant_options()
 	esac
 }
 for variant in $variants; do variant_options "$variant" >/dev/null; done
-python3 -B "$here/licences.py" --verify-installer "$installer_notice"
 producer_require_host x86_64 mkfs.erofs fsck.erofs unshare zstd
 [ -d "$graphics/runtime" ] && [ -f "$graphics/runtime.receipt.json" ] || fail "no guest graphics runtime in $graphics"
 producer_require_absent "work path" "$work_dir"
@@ -206,7 +213,7 @@ sudo -n python3 -B "$here/verify-image.py" --root "$root" --output "$stage/commo
 } > "$stage/common/packages.tsv"
 python3 -B "$here/licences.py" --root "$root" --packages "$stage/common/packages.tsv" \
 	--output "$stage/common/licences.tsv" --copyrights "$stage/common/copyrights.tar.gz" \
-	--installer-notice "$installer_notice"
+	--candidate-manifest "$stage/common/candidate-manifest.json" "${notice_args[@]}"
 python3 -B - "$stage/common/builder.json" <<'BUILDER'
 import json, platform, re, subprocess, sys
 first = lambda command: (lambda r: (r.stdout + r.stderr).strip().splitlines()[0])(

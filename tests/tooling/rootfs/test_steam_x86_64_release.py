@@ -112,7 +112,8 @@ class Schema(unittest.TestCase):
         self.schema = json.loads((PRODUCER / "metadata/release-manifest.schema.json").read_text())
 
     def test_top_level_keys_are_the_verifiers(self) -> None:
-        self.assertEqual(set(self.schema["required"]), image_release.TOP_LEVEL_KEYS)
+        self.assertEqual(set(self.schema["required"]), image_release.LEGACY_TOP_LEVEL_KEYS)
+        self.assertEqual(set(self.schema["required"] + self.schema["then"]["required"]), image_release.TOP_LEVEL_KEYS)
         self.assertEqual(set(self.schema["properties"]), image_release.TOP_LEVEL_KEYS)
         self.assertFalse(self.schema["additionalProperties"])
 
@@ -166,6 +167,7 @@ class Publish(ReleaseCase):
         self.assertEqual(release.name, fx.DIRECTORY)
         manifest = image_release.verify_release(release, self.repo)
         self.assertEqual(manifest["acceptance"], "candidate", "only the committed descriptor accepts")
+        self.assertEqual(manifest["pending_licences"], [])
         self.assertEqual(manifest["product_family"], image_release.PRODUCT_FAMILY)
         self.assertEqual(manifest["image"]["compression"],
                          {"algorithm": "zstd", "level": 15, "cluster_bytes": 65536, "variant": "zstd15-64k"})
@@ -338,6 +340,27 @@ class Publish(ReleaseCase):
         self.fixture.sum(self.fixture.candidate)
         with failure(self, "licence rows differ from the package inventory"):
             self.fixture.publish()
+
+    def test_publish_refuses_the_named_pending_installer_even_without_the_pending_manifest_flag(self) -> None:
+        fixture = self.fixture
+        fixture.candidate = fixture.make_candidate(pending_installer=True)
+        for pending in (["steam-client-installer"], []):
+            with self.subTest(pending=pending):
+                path = fixture.candidate / image_release.licences.CANDIDATE_MANIFEST
+                path.write_text(json.dumps({"pending_licences": pending}))
+                fixture.sum(fixture.candidate)
+                with failure(self, "pending licence: steam-client-installer"):
+                    fixture.publish()
+                self.assertFalse((fixture.release_root / fx.DIRECTORY).exists())
+
+    def test_publish_refuses_a_pending_manifest_even_with_a_named_installer_row(self) -> None:
+        fixture = self.fixture
+        path = fixture.candidate / image_release.licences.CANDIDATE_MANIFEST
+        path.write_text(json.dumps({"pending_licences": ["steam-client-installer"]}))
+        fixture.sum(fixture.candidate)
+        with failure(self, "pending licence: steam-client-installer"):
+            fixture.publish()
+        self.assertFalse(fixture.release_root.exists())
 
     def test_a_candidate_with_a_file_its_checksums_omit_is_refused(self) -> None:
         (self.fixture.candidate / "common/extra.txt").write_text("x\n")
@@ -847,6 +870,36 @@ class Acceptance(ReleaseCase):
         self.assertEqual(release_inputs.parse_trees(values["DECKARIUM_IMAGE_ACCEPTED_INPUT_TREES"]),
                          manifest["outer"]["input_trees"])
         image_release.verify_release(self.release, self.repo, descriptor=path)
+
+    def test_pending_manifest_is_neither_verified_nor_accepted(self) -> None:
+        resolved = image_release.load_manifest(self.release)
+        self.rewrite(self.release, lambda manifest: manifest.update(pending_licences=["steam-client-installer"]))
+        pending = image_release.load_manifest(self.release)
+        path = self.repo / image_release.DESCRIPTOR
+        path.write_text(image_release.render_acceptance(resolved, pending.sha256))
+        for operation in (
+            lambda: image_release.verify_release(self.release, self.repo, semantic=False),
+            lambda: image_release.render_acceptance(pending, pending.sha256),
+            lambda: self.fixture.accepter.print_acceptance(self.release, self.repo),
+            lambda: self.fixture.install(self.release),
+        ):
+            with failure(self, "pending licence: steam-client-installer"):
+                operation()
+        self.assertFalse((self.repo / ".build/deckarium/releases").exists())
+
+    def test_a_legacy_release_installs_its_declared_files(self) -> None:
+        archive = image_release.licences.COPYRIGHTS
+
+        def legacy(manifest):
+            manifest["schema_version"] = image_release.LEGACY_SCHEMA_VERSION
+            manifest.pop("pending_licences")
+            manifest["inventory"] = [entry for entry in manifest["inventory"] if entry["path"] != archive]
+
+        self.rewrite(self.release, legacy)
+        (self.release / archive).unlink()
+        self.fixture.accept(self.release)
+        installed = self.fixture.install(self.release)
+        self.assertEqual(image_release.load_manifest(installed)["schema_version"], image_release.LEGACY_SCHEMA_VERSION)
 
     def test_a_descriptor_that_names_nothing_accepts_nothing(self) -> None:
         path = self.root / "none.env"

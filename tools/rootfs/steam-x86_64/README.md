@@ -122,13 +122,26 @@ application bundles as `deckarium-system`.
 The licence inventory identifies Debian packages and directly installed
 components. The graphics receipt carries the notices measured from the Mesa
 Venus and Vulkan Loader source trees. Assembly verifies these against the
-prepared pinned Git objects. Schema 4 releases reconcile the licence rows
-with the installed package tuples in the package inventory and carry the
-original copyright files, by digest, beside them. Package licence names
-come from canonical identifiers explicitly declared by those files. Blank
-names retain the original notice for catalogue review. An installed
-package requires a notice. Building a candidate requires the release-approved
-distribution notice and licence identifier for the pinned Valve installer member.
+prepared pinned Git objects. Schema 4 releases reconcile licence rows against
+the package inventory and bind these three files through the release manifest.
+
+| File | Contract |
+| --- | --- |
+| `inventory/packages.tsv` | Tab-separated header and columns `package`, `version`, `architecture`. One row per installed dpkg tuple. |
+| `inventory/licences.tsv` | Tab-separated header and columns `package`, `version`, `architecture`, `licences`, `notice_sha256`. The dpkg tuples match the package inventory. Direct components use architecture `-`. |
+| `inventory/copyrights.tar.gz` | Gzip-compressed tar with one regular file per distinct notice, named by its lowercase SHA-256. File contents are the exact notice bytes. |
+
+Canonical licence identifiers or expressions appear in `licences`, with
+multiple declarations separated by semicolons. A blank dpkg licence name
+means catalogue review is pending and the row still names its original notice
+digest. In build output the three inventories are in `common/` with the same
+basenames. The test-only build option `--pending-installer-notice` leaves both
+licence fields empty for `steam-client-installer` and lists that row in
+`pending_licences` in `common/candidate-manifest.json`. The schema 4 release
+manifest carries the same field. Publication and acceptance require an empty
+`pending_licences` list. The normal build uses the
+release-approved distribution notice and licence identifier for the pinned
+Valve installer member.
 `scripts/check-embedded-artifacts.py --deckarium-image` compares the installed,
 staged and packaged copies with the descriptor and the work tree. A change to an
 input that the accepted release does not carry is pending until a release
