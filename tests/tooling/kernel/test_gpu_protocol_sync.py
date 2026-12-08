@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Check the Virtio-GPU memory-report synchronizer against fixture kernel trees.
+"""Check the Virtio-GPU extensions synchronizer against fixture kernel trees.
 
 The tool copies the wire header into a kernel tree and refuses a tree whose own
-virtio_gpu.h already uses one of the header's feature, event, command or
-response codes. The fixtures cover the forms that header uses (defines, an
+virtio_gpu.h already uses one of the header's feature, event, command,
+response or format codes. The fixtures cover the forms that header uses (defines, an
 enum with explicit and implicit values, shifts) and each way the tool must
 refuse: a collision of every class, a stale copy, a missing upstream header and
 a directory that is not a kernel tree.
@@ -100,8 +100,13 @@ def main() -> int:
         # Each class of code the header owns, taken by the tree.
         for name, line, code in (
             ("feature bit", "#define VIRTIO_GPU_F_OTHER 23\n", "VIRTIO_GPU_F_UML_MEMORY_REPORT"),
+            ("colour feature bit", "#define VIRTIO_GPU_F_OTHER 22\n", "VIRTIO_GPU_F_UML_COLOR"),
+            ("10-bit feature bit", "#define VIRTIO_GPU_F_OTHER 21\n", "VIRTIO_GPU_F_UML_SCANOUT_10BIT"),
             ("event bit", "#define VIRTIO_GPU_EVENT_OTHER (1 << 1)\n", "VIRTIO_GPU_EVENT_UML_MEMORY"),
             ("command", "#define VIRTIO_GPU_CMD_OTHER 0x0f00\n", "VIRTIO_GPU_CMD_UML_GET_MEMORY"),
+            ("description command", "#define VIRTIO_GPU_CMD_OTHER 0x0f01\n",
+             "VIRTIO_GPU_CMD_UML_SET_SCANOUT_DESCRIPTION"),
+            ("format", "#define VIRTIO_GPU_FORMAT_OTHER 0x0f01\n", "VIRTIO_GPU_UML_FORMAT_R10G10B10X2_UNORM"),
             ("response", "#define VIRTIO_GPU_RESP_OK_OTHER 0x11f0\n", "VIRTIO_GPU_RESP_OK_UML_MEMORY"),
         ):
             result = run(tree(f"collides-{name.replace(' ', '-')}", UPSTREAM + line))
@@ -113,9 +118,17 @@ def main() -> int:
         result = run(tree("collides-counting", counting))
         check("enumerator that counts up to a code", result.returncode != 0
               and "VIRTIO_GPU_RESP_OK_UML_MEMORY" in result.stderr, result.stderr)
-        # A code of another class with the same number is not a collision.
+        # A code of another class with the same number is not a collision: the
+        # header's own format 0x0f01 and command 0x0f01 coexist.
         result = run(tree("same-number-elsewhere", UPSTREAM + "#define VIRTIO_GPU_SHM_ID_OTHER 23\n"))
         check("a number in another class", result.returncode == 0, result.stderr)
+        # A header that uses one number twice in a class is refused.
+        twice = header.read_text().replace("VIRTIO_GPU_F_UML_COLOR 22", "VIRTIO_GPU_F_UML_COLOR 21")
+        header.write_text(twice)
+        result = run(tree("duplicate-in-header"))
+        check("a code used twice by the header", result.returncode != 0 and "also" in result.stderr
+              and "VIRTIO_GPU_F_UML_" in result.stderr, result.stderr)
+        shutil.copy(arguments.header, header)
 
         result = run(tree("no-upstream", upstream=None))
         check("missing upstream header", result.returncode != 0 and "virtio_gpu.h" in result.stderr, result.stderr)

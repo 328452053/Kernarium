@@ -221,6 +221,17 @@ named `guest-*` / `kernel-darwin-*` tests enforce them.
     latest report without blocking, accepts `arm <min_bytes> <min_idle_ms>`,
     `refresh`, and `disarm`, and signals updates via `sysfs_notify()`
     (`guest-virtgpu-memory-report`).
+  - With `VIRTIO_GPU_F_UML_COLOR` and `CONFIG_DRM_VIRTIO_GPU_UML_COLOR`
+    (default n, enabled for Android), each connector has the `Colorspace` and
+    `HDR_OUTPUT_METADATA` properties, and an atomic commit that changes either
+    queues `VIRTIO_GPU_CMD_UML_SET_SCANOUT_DESCRIPTION` before its own scanout
+    update and flush, so the host applies the description to the flushes that
+    follow it in control-queue order; a commit that changes nothing sends
+    nothing, and a suspend returns the host to sRGB SDR until the next commit
+    sends one. With `VIRTIO_GPU_F_UML_SCANOUT_10BIT` the primary plane also
+    lists `XBGR2101010` and `ABGR2101010`. The connector refuses HDR metadata
+    other than static type 1 with an EOTF of 0 to 3
+    ([`gpu/README.md`](gpu/README.md#colour-description-virtio_gpu_f_uml_color)).
   - Pre-context handles attach on context creation; the primary plane accepts
     XRGB8888 and ARGB8888 (plus additional 32-bit RGB orders on
     [Android](../mainline-6.18/README.md#android-product)).
