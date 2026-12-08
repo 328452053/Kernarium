@@ -21,6 +21,7 @@
 #include "runtime/x86_jit_runtime.hpp"
 
 #include "jit_flat_memory.hpp"
+#include "jit_region_wiring.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -297,7 +298,8 @@ void an_engine_ends_through_the_seams_deleter()
 	const auto retired_before = owner::testing::retirement_attempts();
 	engine.reset();
 	expect(!engine, "the engine was not deleted");
-	expect(owner::testing::retirement_attempts() > retired_before,
+	expect(uml::testing::retirement_follows_the_wire(retired_before,
+			owner::testing::retirement_attempts()),
 		"the written pages were not given back as the engine ended");
 	/* Its place is free again. */
 	runtime::X86JitEngine next;

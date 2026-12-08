@@ -43,6 +43,16 @@ fixtures to package and hosted tests. In a hosted run the test-support
 framework uses the application's `GuestHostCore` framework. Shared xcconfigs
 live in `Config/` (`Signing.xcconfig`, `Update.xcconfig`).
 
+## Home and start
+
+GuestHostCore owns display choices, capacity stops, ruler thinning, console
+line framing, slow-start timing, run report layout, memory entitlement
+notices and the acknowledgements resource model. Each app provides its boot
+markers, storage policy, report reasons and localized words.
+`Sources/GuestHostDeviceProbe.swift` reads the loader's memory entitlements
+and checks the graphics requirement. `UI/` provides the ruler, storage
+panel, usage bar and acknowledgement pages.
+
 ## Session readings
 
 GuestHostCore owns the guest statistics and HUD placement rules, the graphics
@@ -59,7 +69,8 @@ Sideloaded Release builds check a maker-hosted AltStore-format JSON source
 release pages). Shared logic lives in `Core/Sources/GuestHostCore/Update/` and
 shared views in `UI/UpdateNoticeViews.swift`; each application supplies
 its original `UpdateAppIdentifier` (`Info.plist`, preserved across re-signing
-by sideloading tools), name, check timing and Home card.
+by sideloading tools), name, check timing and Home card. The words follow
+the application bundle's selected localization.
 
 - **Untrusted input and link policy.** Plain UTF-8 JSON only (`UpdateFile`);
   invalid entries are skipped individually, and only a higher build matching
