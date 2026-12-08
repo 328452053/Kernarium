@@ -3359,6 +3359,22 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                                      "(allow base_typeattr_901 radio_service (service_manager (find)))\n",
                     "negated-set": "(typeattributeset base_typeattr_902 (and (appdomain) (not (isolated_app))))\n"
                                    "(allow base_typeattr_902 system_data_file (file (read)))\n",
+                    # Membership as it takes effect: a versioned set is not its current name where a
+                    # statement defines it, in a difference or as a rule's source.
+                    "versioned-difference":
+                        "(typeattribute appdomain_202604)\n"
+                        "(typeattributeset appdomain_202604 (platform_app isolated_app))\n"
+                        "(typeattributeset base_typeattr_904 (and (appdomain) (not (appdomain_202604))))\n"
+                        "(allow base_typeattr_904 gpu_service (service_manager (find)))\n",
+                    "versioned-shared-name": "(typeattribute appdomain_202604)\n"
+                                             "(typeattributeset appdomain_202604 (kernarium_speech))\n"
+                                             "(allow appdomain_202604 role_service (service_manager (find)))\n",
+                    # One that no statement defines stands for its current name.
+                    "versioned-domain": "(allow kernarium_speech_202604 app_data_file (file (read)))\n",
+                    # Fills the platform's sets of "platform-narrowed" below: the speech domain joins
+                    # one and the platform's only other member leaves with the excluded.
+                    "platform-narrowed": "(typeattributeset speech_peers (kernarium_speech))\n"
+                                         "(typeattributeset speech_excluded (platform_app))\n",
                     # Layout does not hide a rule or a statement.
                     "indented-rule": "  (allow  kernarium_speech\n      app_data_file (file (read)))\n",
                     "indented-permissive": "  (typepermissive  kernarium_speech)\n",
@@ -3406,6 +3422,16 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                                  "(allowx base_typeattr_903 system_data_file (ioctl file (0x5401)))\n",
                     "platform-silence": "(dontaudit kernarium_speech app_api_service (service_manager (find)))\n",
                     "platform-allow": "(allow kernarium_speech app_data_file (file (read)))\n",
+                    "platform-narrowed":
+                        "(typeattribute speech_peers)\n(typeattributeset speech_peers (platform_app))\n"
+                        "(typeattribute speech_excluded)\n(typeattributeset speech_excluded (isolated_app))\n"
+                        "(typeattributeset base_typeattr_905 (and (speech_peers) (not (speech_excluded))))\n"
+                        "(allow base_typeattr_905 radio_service (service_manager (find)))\n",
+                    # An attribute that nothing fills is no member of a set.
+                    "platform-empty-peer":
+                        "(typeattribute speech_nobody)\n"
+                        "(typeattributeset base_typeattr_906 (kernarium_speech speech_nobody))\n"
+                        "(allow base_typeattr_906 radio_service (service_manager (find)))\n",
                 }.get(speech_policy_variant, "")
                 if speech_policy_variant == "inherited":
                     speech_policy += ("(allow appdomain app_data_file (file (read)))\n"
@@ -8486,13 +8512,22 @@ def verify_target_files_fixtures(verifier: Path) -> None:
              "unreviewed allow memfd_file rule for kernarium_speech on appdomain"),
             *((f"speech-{variant}", {"speech_policy_variant": variant},
                "unreviewed allow file rule for kernarium_speech on app_data_file")
-              for variant in ("own-attribute", "own-attribute-indented", "indented-rule", "platform-allow")),
+              for variant in ("own-attribute", "own-attribute-indented", "indented-rule", "platform-allow",
+                              "versioned-domain")),
             ("speech-own-attribute-dontaudit", {"speech_policy_variant": "own-attribute-dontaudit"},
              "unreviewed service_manager dontaudit for kernarium_speech on radio_service"),
             ("speech-generated-set", {"speech_policy_variant": "generated-set"},
              "unreviewed service_manager find on radio_service"),
             ("speech-negated-set", {"speech_policy_variant": "negated-set"},
              "unreviewed allow file rule for kernarium_speech on system_data_file"),
+            ("speech-versioned-difference", {"speech_policy_variant": "versioned-difference"},
+             r"optional service_manager find: \(allow base_typeattr_904 gpu_service "),
+            ("speech-versioned-shared-name", {"speech_policy_variant": "versioned-shared-name"},
+             r"unreviewed service_manager find on role_service: \(allow appdomain_202604 role_service "),
+            *((f"speech-{variant}", {"speech_policy_variant": variant},
+               rf"unreviewed service_manager find on radio_service: \(allow {source} radio_service ")
+              for variant, source in (("platform-narrowed", "base_typeattr_905"),
+                                      ("platform-empty-peer", "base_typeattr_906"))),
             ("speech-platform-silence", {"speech_policy_variant": "platform-silence"},
              "unreviewed service_manager dontaudit for kernarium_speech on app_api_service"),
             ("speech-indented-permissive", {"speech_policy_variant": "indented-permissive"},
