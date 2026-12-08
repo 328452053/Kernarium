@@ -94,7 +94,9 @@ class OutputTests(unittest.TestCase):
                                             "vulkan-rgba1010102-read", "vulkan-rgba16f-read",
                                             "egl-rgba8888-read", "yuv420-read"))
         self.assertEqual(runner.required_rows()[-6:], list(runner.READ_ROWS))
-        self.assertEqual(report.probes, [4242] * len(runner.READ_ROWS))
+        # One extra unlock a read row, each from the tool's one process.
+        self.assertEqual(len(report.probes), len(runner.READ_ROWS))
+        self.assertEqual(len(set(report.probes)), 1)
         self.assertEqual(runner.evaluate(report, good_screens(report)), [])
 
     def test_a_guest_that_offers_neither_fails_every_row_of_the_formats(self) -> None:
@@ -222,7 +224,7 @@ class OutputTests(unittest.TestCase):
 
     def test_every_reader_must_have_released_its_locks(self) -> None:
         report = runner.parse(fixture("with-formats.txt"))
-        said = "12-08 10:00:00.000  4242  4242 E minigbm : [x] Buffer was not locked.\n"
+        said = "12-08 10:00:00.000  4242  4242 E kernarium_wide_render_targets: Buffer was not locked.\n"
         self.assertEqual(runner.lock_problems(report, said * 6), [])
         # A reader that locked twice and unlocked once: its probe releases the second lock, and nothing is logged.
         for lines in (5, 7, 0):
@@ -230,7 +232,7 @@ class OutputTests(unittest.TestCase):
                 found = runner.lock_problems(report, said * lines)
                 self.assertEqual(len(found), 1)
                 self.assertIn(f"{lines} times for 6 probes", found[0])
-        fewer = runner.parse(fixture("with-formats.txt").replace("UNLOCKPROBE 4242\n", "", 1))
+        fewer = runner.parse(fixture("with-formats.txt").replace(f"UNLOCKPROBE {report.probes[0]}\n", "", 1))
         self.assertEqual(runner.lock_problems(fewer, said * 5), ["6 read rows passed but 5 probed their buffer's locks"])
 
     def test_a_tool_that_left_for_a_stalled_listener_failed_that_row(self) -> None:
@@ -521,7 +523,7 @@ class JavaTests(unittest.TestCase):
 class CheckTests(unittest.TestCase):
     """The whole check against a guest made here: the tool, the log of its process and the Java check."""
 
-    NOT_LOCKED = "E minigbm : Buffer was not locked."
+    NOT_LOCKED = "E kernarium_wide_render_targets: Buffer was not locked."
 
     def run_check(self, log_lines: int = 6, java: str | None = None, withheld: bool = False) -> list[str]:
         report = runner.parse(fixture("without-formats.txt" if withheld else "with-formats.txt"))
@@ -534,7 +536,7 @@ class CheckTests(unittest.TestCase):
 
             def shell(self, command: str, timeout: int = 30) -> str:
                 commands.append(command)
-                if command.startswith("logcat -d --pid=4242"):
+                if command.startswith(f"logcat -d --pid={report.probes[0]}"):
                     return "\n".join([test.NOT_LOCKED] * log_lines)
                 if command.startswith("kernarium_image_reader"):
                     return java_output.strip()
@@ -553,7 +555,8 @@ class CheckTests(unittest.TestCase):
 
     def test_a_good_guest(self) -> None:
         commands = self.run_check()
-        self.assertIn("logcat -d --pid=4242", commands)
+        probed = runner.parse(fixture("with-formats.txt")).probes[0]
+        self.assertIn(f"logcat -d --pid={probed}", commands)
         self.assertEqual(commands[-1], "kernarium_image_reader; echo kernarium-exit=$?")
         commands = self.run_check(log_lines=2, withheld=True)
         self.assertEqual(commands[-1], "kernarium_image_reader --without-wide; echo kernarium-exit=$?")
