@@ -93,7 +93,8 @@ public:
         std::uint32_t destinationX,
         std::uint32_t destinationY,
         std::uint32_t rectangleWidth,
-        std::uint32_t rectangleHeight) override
+        std::uint32_t rectangleHeight,
+        const FrameDescription&) override
     {
         for (std::uint32_t row = 0; row < rectangleHeight; ++row) {
             const auto from =

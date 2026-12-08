@@ -263,6 +263,10 @@ CONFIG_HVC_DRIVER=y
 # orders. The desktop product keeps the two-format plane its compositors
 # choose from.
 CONFIG_DRM_VIRTIO_GPU_STANDARD_FORMATS=y
+# The Android product describes each committed frame's colour to the Darwin
+# host (Colorspace and HDR_OUTPUT_METADATA), which can then offer wide-colour
+# and HDR displays. The desktop product keeps the sRGB-only display.
+CONFIG_DRM_VIRTIO_GPU_UML_COLOR=y
 # Android and its recovery enter pointer mode for an input device that also
 # reports mouse buttons, so the Darwin display is presented as a pure direct
 # touchscreen. The desktop product keeps the tablet's buttons and wheel.

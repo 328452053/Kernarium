@@ -129,3 +129,4 @@ patch	virt_wifi-keep-the-station-joined-through-a-system-suspend.patch
 patch	um-tell-the-host-of-the-pages-a-Darwin-UBD-read-wrote.patch
 patch	iov_iter-tell-the-host-of-the-page-a-bvec-copy-out-wrote.patch
 patch	um-tell-the-Darwin-host-which-code-pages-cannot-change.patch
+patch	drm-virtio-describe-each-committed-frame-s-colour-to-a-Darwin-host.patch
