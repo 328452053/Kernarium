@@ -604,10 +604,10 @@ if(TARGET uml_x86_64_jit)
             LABELS cpu;x86-64)
         # The end of an engine through the seam's deleter under Guard Malloc,
         # run directly because a protected launcher drops the variable. A
-        # sanitized binary is killed at launch under it (both replace malloc),
-        # so a sanitizer's tree has no such test.
+        # binary with AddressSanitizer or ThreadSanitizer is killed at launch
+        # under it (both replace malloc), so such a tree has no such test.
         if(EXISTS /usr/lib/libgmalloc.dylib AND
-           NOT CMAKE_CXX_FLAGS MATCHES "-fsanitize=")
+           NOT CMAKE_CXX_FLAGS MATCHES "-fsanitize=[^ ]*(address|thread)")
             uml_add_unit_test(
                 NAME x86-64-jit-seam-guard-malloc
                 COMMAND uml_x86_64_jit_seam_tests
@@ -634,10 +634,10 @@ if(TARGET uml_x86_64_jit)
     # The same binary under Guard Malloc, which a region engine's end must
     # survive: the pages it wrote are given back as its blocks go, and nothing
     # of it is read after it is freed. The binary runs directly, since a
-    # protected launcher such as nice drops DYLD_INSERT_LIBRARIES. A
-    # sanitizer's tree has no such test, as above.
+    # protected launcher such as nice drops DYLD_INSERT_LIBRARIES. An
+    # AddressSanitizer or ThreadSanitizer tree has no such test, as above.
     if(_n STREQUAL "-region" AND EXISTS /usr/lib/libgmalloc.dylib AND
-       NOT CMAKE_CXX_FLAGS MATCHES "-fsanitize=")
+       NOT CMAKE_CXX_FLAGS MATCHES "-fsanitize=[^ ]*(address|thread)")
         uml_add_unit_test(
             NAME x86-64-jit-code-memory-region-guard-malloc
             COMMAND uml_x86_64_jit_code_memory_tests${_t}
