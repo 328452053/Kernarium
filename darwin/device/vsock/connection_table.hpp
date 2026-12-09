@@ -100,6 +100,7 @@ struct Connection final {
      * or reached end of stream. */
     bool readable {};
     bool hostEof {};
+    bool resetAfterDrain {};
 
     /* Which of the stream's filters the event queue has enabled. */
     bool readEnabled {};

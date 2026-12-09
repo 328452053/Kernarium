@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <numeric>
 #include <set>
+#include <stdexcept>
 #include <thread>
 
 #include <poll.h>
@@ -472,6 +473,91 @@ void theApplicationClosingEndsTheStreamAndAnotherWriteResets()
     require(guest.device().connectionCount() == 0);
 }
 
+void expectDataBeforeReset(
+    Guest& guest, std::uint32_t hostPort,
+    std::span<const std::uint8_t> expected, std::uint32_t forwarded,
+    std::uint32_t received = 0)
+{
+    while (received < expected.size()) {
+        const auto packet = guest.expectNotCredit();
+        if (packet.header.op != protocol::opReadWrite)
+            throw std::runtime_error("stream ended before all host bytes arrived");
+        require(packet.header.forwardCount == forwarded);
+        require(!packet.payload.empty() && packet.payload.size() <= expected.size() - received);
+        require(std::ranges::equal(packet.payload, expected.subspan(received, packet.payload.size())));
+        received += static_cast<std::uint32_t>(packet.payload.size());
+        if (received == expected.size())
+            break;
+        // Every write after the failure leaves the remaining input intact.
+        guest.transmit(guestHeader(
+            protocol::opReadWrite, port, hostPort, 1, 0,
+            std::min<std::uint32_t>(4096, expected.size() - received), received),
+            std::array<std::uint8_t, 1> {1});
+    }
+    const auto reset = guest.expectNotCredit();
+    require(reset.header.op == protocol::opReset);
+    require(reset.header.forwardCount == forwarded);
+    require(guest.device().connectionCount() == 0);
+    guest.transmit(guestHeader(protocol::opReadWrite, port, hostPort, 1),
+                   std::array<std::uint8_t, 1> {1});
+    require(guest.expectNotCredit().header.op == protocol::opReset);
+}
+
+void aFailedWriteDeliversTheClosedHostsDataBeforeReset()
+{
+    Guest guest;
+    auto connection = establish(guest, port, 4096);
+    const auto bytes = pattern(12422);
+    require(::send(connection.app, bytes.data(), bytes.size(), MSG_DONTWAIT) ==
+            static_cast<ssize_t>(bytes.size()));
+    connection.closeApp();
+
+    guest.transmit(guestHeader(
+        protocol::opReadWrite, port, connection.hostPort, 10, 0, 4096), pattern(10));
+    const auto first = guest.expectNotCredit(sizeof(protocol::Header) + 4096);
+    if (first.header.op != protocol::opReadWrite)
+        throw std::runtime_error("stream ended before all host bytes arrived");
+    require(first.header.forwardCount == 0);
+    require(std::ranges::equal(first.payload, std::span(bytes).first(4096)));
+    require(guest.quiet());
+    guest.transmit(guestHeader(
+        protocol::opCreditUpdate, port, connection.hostPort, 0, 0, 4096, 4096));
+    expectDataBeforeReset(guest, connection.hostPort, bytes, 0, 4096);
+}
+
+void aFailedQueuedWriteDeliversTheClosedHostsDataBeforeReset()
+{
+    Guest guest;
+    std::array<int, 2> pair {};
+    require(::socketpair(AF_UNIX, SOCK_STREAM, 0, pair.data()) == 0);
+    uml::gpu::UniqueDescriptor app {pair[0]};
+    std::shared_ptr<Opening> opening;
+    require(guest.endpoint().beginAttach(
+                uml::gpu::UniqueDescriptor {pair[1]}, port, opening) == 0);
+    // Constrain the send buffer after beginAttach has sized it.
+    const int sendBuffer = 4096;
+    require(::setsockopt(pair[1], SOL_SOCKET, SO_SNDBUF, &sendBuffer, sizeof(sendBuffer)) == 0);
+    const auto request = guest.expect();
+    require(request.header.op == protocol::opRequest);
+    const auto hostPort = request.header.sourcePort;
+    const auto bytes = pattern(3000);
+    const auto credit = static_cast<std::uint32_t>(bytes.size());
+    guest.transmit(guestHeader(protocol::opResponse, port, hostPort, 0, 0, credit));
+    require(opening->wait(milliseconds(0)) == 0);
+
+    const auto queued = pattern(protocol::bufferAllocation);
+    guest.transmit(guestHeader(protocol::opReadWrite, port, hostPort, queued.size(), 0, credit), queued);
+    guest.transmit(guestHeader(protocol::opCreditRequest, port, hostPort, 0, 0, credit));
+    const auto update = guest.expect();
+    require(update.header.op == protocol::opCreditUpdate);
+    require(update.header.forwardCount < queued.size(), "the write must have a pending tail");
+    require(::send(app.get(), bytes.data(), bytes.size(), MSG_DONTWAIT) ==
+            static_cast<ssize_t>(bytes.size()));
+    app.reset();
+
+    expectDataBeforeReset(guest, hostPort, bytes, update.header.forwardCount);
+}
+
 void aGuestResetEndsTheApplicationsStream()
 {
     Guest guest;
@@ -913,6 +999,10 @@ int main()
         {"a-guest-close-is-answered-with-a-reset", aGuestCloseIsAnsweredWithAnReset},
         {"the-application-closing-ends-the-stream-and-another-write-resets",
          theApplicationClosingEndsTheStreamAndAnotherWriteResets},
+        {"a-failed-write-delivers-the-closed-hosts-data-before-reset",
+         aFailedWriteDeliversTheClosedHostsDataBeforeReset},
+        {"a-failed-queued-write-delivers-the-closed-hosts-data-before-reset",
+         aFailedQueuedWriteDeliversTheClosedHostsDataBeforeReset},
         {"a-guest-reset-ends-the-applications-stream",
          aGuestResetEndsTheApplicationsStream},
         {"every-guest-request-is-reset", everyGuestRequestIsReset},

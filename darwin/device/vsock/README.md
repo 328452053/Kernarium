@@ -28,6 +28,8 @@ Flow control follows Virtio 1.2 section 5.10.6.3, with a bounded number of
 concurrent connections (`Gateway::maximumConnections`). A device reset, guest
 restart or service stop closes every host end (EOF to the application) and
 fails opens in flight with `ECONNRESET`.
+If a write to the host fails because the peer closed, the device delivers
+readable host data under the guest's receive credit before sending the reset.
 
 ```cpp
 uml::vsock::InProcessService started = uml::vsock::makeInProcessService();
