@@ -120,7 +120,8 @@ team IDs.
 
 ## Rules
 
-- **Touch and accessibility.** The display forwards up to ten simultaneous
+- **Touch and accessibility.** The display follows its window's scene for
+  interactive resizing. It forwards up to ten simultaneous
   contacts (`GuestInput.swift`). Cancelled contacts (`touchesCancelled`, mode
   change, view leaving window) call `cancel_touch` rather than lifting so no
   tap or click fires
@@ -139,10 +140,11 @@ team IDs.
 - **Hardware input.** `GuestHardwareInputRuntime.swift` connects the system's
   keyboard and mouse to the runtime. Keyboard (HID Keyboard/Keypad usages) and
   system pointer routing (`GuestHardwareInput.swift`) are active only when an
-  application supplies `hardwareInput` (Andarium); Kernarium keeps UIKit's default behavior
-  and on-screen text path. Pointer touches remain mouse or finger for their
-  lifetime, the system pointer hides only over the display, and focus/scene
-  loss releases all held keys and buttons.
+  application supplies `hardwareInput`. The on-screen text path can be used
+  alongside hardware input without giving up hardware focus when the keyboard
+  hides. Pointer touches remain mouse or finger for their lifetime, the system
+  pointer hides only over the display, and focus/scene loss releases all held
+  keys and buttons.
 - **Apple Pencil.** An application that supplies a `GuestStylusState`
   (`GuestStylusRuntime.swift`; both applications, on an iPad only and not on
   the iPad app running on a Mac or a Vision Pro: `GuestApplicationHost`) routes
