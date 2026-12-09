@@ -54,7 +54,7 @@ class RepoCase(unittest.TestCase):
         configs.remove(".gersemirc")
         for path in configs:
             shutil.copyfile(ROOT / path, self.repo / path)
-        self.put(".gersemirc", "line_length: 120\ndefinitions: [fixture-commands.cmake]\n")
+        self.put(".gersemirc", "line_length: 100\ndefinitions: [fixture-commands.cmake]\n")
         self.put("fixture-commands.cmake",
                  "function(fixture_target)\n"
                  '    cmake_parse_arguments(FIXTURE "" "NAME" "SOURCES" ${ARGN})\n'

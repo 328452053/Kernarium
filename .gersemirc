@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
-line_length: 120
+line_length: 100
 # Read keyword signatures where they are declared directly. Gersemi
 # treats forwarding wrappers as positional commands.
 definitions:
