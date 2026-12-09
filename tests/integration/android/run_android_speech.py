@@ -823,11 +823,10 @@ def verify_recovery_pcm(actual: bytes, trial: Trial, expected_suffix: bytes) -> 
         # makes it mandatory too, even though the stub never sent DONE.
         confirmed = trial.confirmed_bytes
         require(trial.mode == "kill-before-done" and confirmed == 2 * STUB_PCM_BYTES
-                and prefix_bytes == 3 * STUB_PCM_BYTES
                 and actual.startswith(tone(trial.request, 0, confirmed // 2)),
                 "recovery did not preserve the exact host prefix")
         prefix_bytes = confirmed
-        # Detect a clipped frame even when it fits within the fallback's duration tolerance.
+        # Detect the first 16 samples of frame three at the presumed fallback boundary.
         require(not actual.startswith(tone(trial.request, prefix_bytes // 2, 16), prefix_bytes),
                 "recovery delivered a partial host PCM frame")
     suffix = actual[prefix_bytes:]

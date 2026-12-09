@@ -27,12 +27,16 @@ namespace uml::vsock {
  *     SHUTDOWN SEND to the guest;
  *   - a broken host end (EPIPE, ECONNRESET) is an RST after readable data
  *     has been delivered, as is a guest that is done sending and (done
- *     receiving or the host's end at end of stream);
+ *     receiving or the host's end at end of stream), which also frees the
+ *     entry;
  *   - a device reset, guest restart or service stop closes every host end and
  *     fails opens in flight with ECONNRESET. */
 class VirtioVsockDevice final : public uml::virtio::VhostUserDevice {
 public:
-    explicit VirtioVsockDevice(std::shared_ptr<Gateway> gateway);
+    using Clock = std::chrono::steady_clock;
+    explicit VirtioVsockDevice(
+        std::shared_ptr<Gateway> gateway,
+        Clock::time_point (*now)() = Clock::now);
     ~VirtioVsockDevice() override;
 
     [[nodiscard]] const char* name() const noexcept override;
@@ -88,6 +92,7 @@ private:
     void flushPending(Connection& connection);
     void failWrite(Connection& connection, int error);
     void resetIfDrained(Connection& connection);
+    void expireDrain(Connection& connection);
     void afterWrite(Connection& connection);
     void finishIfDone(Connection& connection);
     /* Ends the connection toward the guest: the host's end closes at once
@@ -110,6 +115,7 @@ private:
     void wakeIfReceiveWork();
 
     std::shared_ptr<Gateway> gateway_;
+    Clock::time_point (*now_)();
     ConnectionTable table_;
     std::deque<ConnectionId> controlQueue_;
     std::deque<protocol::Header> refusals_;

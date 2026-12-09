@@ -30,6 +30,8 @@ restart or service stop closes every host end (EOF to the application) and
 fails opens in flight with `ECONNRESET`.
 If a write to the host fails because the peer closed, the device delivers
 readable host data under the guest's receive credit before sending the reset.
+It discards further guest writes during this drain and resets the stream
+at 250 ms, or sooner if the guest writes without room to receive.
 
 ```cpp
 uml::vsock::InProcessService started = uml::vsock::makeInProcessService();

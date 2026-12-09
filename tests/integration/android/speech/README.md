@@ -25,7 +25,9 @@ MediaProjection permission in the disposable guest. The
 
 The host-loss rows abort the TCP connection before speech completion. The
 post-PCM rows wait for guest consumption credit so they can check that
-acknowledged PCM plays before fallback.
+acknowledged PCM plays before fallback. The uncredited tail check detects
+the third frame's opening tone when at least its first 16 samples appear
+at the fallback boundary.
 
 The capture check uses the probe's `record-start` and `record-stop`
 commands after granting the probe microphone access. It records up to
