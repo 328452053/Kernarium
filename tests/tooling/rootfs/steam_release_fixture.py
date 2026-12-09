@@ -34,6 +34,7 @@ from erofs_fixture import synthetic_erofs_image  # noqa: E402
 
 RELATIVE = "tools/rootfs/steam-x86_64"
 RELEASE_ID = "20261201-x1"
+LEGACY_INSTALLER_VERSION = "1"
 DIRECTORY = f"deckarium-debian13-x86_64-4k-{RELEASE_ID}"
 INPUT_LIST = """# list
 input	tools/rootfs/producer.sh	shared helpers
@@ -285,7 +286,7 @@ class Fixture:
         receipt.pop("direct_licences")
         audit.write_text(json.dumps(receipt))
         installer = {
-            "manifest": "steam_client_steamrt64", "manifest_version": "1",
+            "manifest": "steam_client_steamrt64", "manifest_version": LEGACY_INSTALLER_VERSION,
             "package": "fixture.zip", "package_sha256": "11" * 32,
             "member": "steamrt64/steam", "member_size": 7, "member_sha256": "22" * 32,
         }
