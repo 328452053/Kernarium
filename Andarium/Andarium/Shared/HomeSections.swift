@@ -457,44 +457,6 @@ struct ProfilesRow: View {
     }
 }
 
-/// Whether the next start of Android asks for the 120 Hz display
-/// (`AppModel.highRefreshOn`, kept for the install, off at first). It is read
-/// when Android starts and never during a run, so it is on Home, which shows
-/// only while no guest runs; the row is drawn only where the screen can show
-/// it (`AppModel.highRefreshOffered`), in Performance (`HomePerformanceSection`).
-struct HighRefreshRow: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        OptionRow(title: String(localized: "120 Hz"), symbol: "speedometer") {
-            Toggle("120 Hz", isOn: Binding(
-                get: { model.highRefreshOn },
-                set: { model.setHighRefresh($0) }
-            ))
-            .labelsHidden()
-            .accessibilityIdentifier("home-high-refresh-switch")
-        }
-        // VoiceOver says the note, which is beneath the group, and then the
-        // name, as it did when the note was in the cell.
-        .accessibilityLabel(HighRefreshWords.spoken)
-        // Voice Control matches the name alone, as it is on the screen.
-        .accessibilityInputLabels([String(localized: "120 Hz")])
-        .id("high-refresh")
-    }
-}
-
-/// The note beneath the 120 Hz group.
-enum HighRefreshWords {
-    static let note = String(localized: "Smoother motion, more battery use.")
-    /// What VoiceOver says for the row: the note and the name.
-    static let spoken: String = "\(note), \(String(localized: "120 Hz"))"
-}
-
-/// The note beneath the 120 Hz group.
-struct HighRefreshNote: View {
-    var body: some View { SpokenNote(HighRefreshWords.note) }
-}
-
 // MARK: Capabilities
 
 /// What the guest may use of this device: the location, the microphone, the
@@ -818,30 +780,48 @@ extension View {
 // MARK: Performance
 
 /// Performance: what the guest runs with, in one section under one heading,
-/// as groups top to bottom, each a panel with its note beneath: "120 Hz" where
-/// the screen can show it (`AppModel.highRefreshOffered`), then JIT's status
+/// as rows top to bottom, each a panel with its note beneath: JIT's status
 /// where a build can have it (`AppModel.jitAvailable`). The heading is drawn
-/// once, above the first group that is drawn, and a group that is not offered
-/// leaves out its note with it; none offered draws nothing. The groups are
+/// once, above the first row (`rows`), and with no row the section draws
+/// nothing, heading included, whatever the reason there is none. The rows are
 /// closer together than two sections are. JIT is a status, not a switch: it
 /// turns on by itself when a debugger the person attached prepares it
 /// (`JitStatusGroup`), and where StikDebug can be opened its panel has the
 /// control that asks StikDebug to attach (`AppModel.jitTurnOnOffered`); its note
-/// says that JIT is experimental, in every state. AOT has no group: the
-/// translated libraries are always on.
+/// says that JIT is experimental, in every state. AOT has no row: the
+/// translated libraries are always on. "120 Hz" is in the Display sheet.
 struct HomePerformanceSection: View {
     @Environment(AppModel.self) private var model
+    #if !NO_JIT
     @AccessibilityFocusState private var jitRowFocused: Bool
+    #endif
+
+    /// A row of the section, top to bottom.
+    enum Row: CaseIterable {
+        case jit
+    }
+
+    /// The rows the build and the state draw; the section is these and nothing
+    /// else, so a row that is left out here is left out of the section, and no
+    /// row leaves no section. The JIT row needs a build that has the JIT
+    /// (`AppModel.offersJit`: not the AltStore configuration's) and a runtime
+    /// that offers it.
+    static func rows(jitAvailable: Bool, offersJit: Bool) -> [Row] {
+        Row.allCases.filter { row in
+            switch row {
+            case .jit: offersJit && jitAvailable
+            }
+        }
+    }
 
     var body: some View {
-        if model.guest != nil, model.highRefreshOffered || model.jitAvailable {
+        let rows = Self.rows(jitAvailable: model.jitAvailable, offersJit: model.offersJit)
+        if model.guest != nil, !rows.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Performance").homeSectionHeading()
                 VStack(alignment: .leading, spacing: Self.groupSpacing) {
-                    if model.highRefreshOffered {
-                        HomeGroup { HighRefreshRow() } footer: { HighRefreshNote() }
-                    }
-                    if model.jitAvailable {
+                    #if !NO_JIT
+                    if rows.contains(.jit) {
                         JitStatusGroup(
                             look: model.jitLook,
                             turnOn: model.jitTurnOnOffered ? { model.turnOnJit() } : nil,
@@ -859,14 +839,15 @@ struct HomePerformanceSection: View {
                                 model.jitRowFocusPending = false
                             }
                     }
+                    #endif
                 }
             }
             .id("performance")
         }
     }
 
-    /// The space between two groups of the section: half what Home leaves
-    /// between two sections, so that the groups read as one section.
+    /// The space between two rows of the section: half what Home leaves
+    /// between two sections, so that the rows read as one section.
     static let groupSpacing: CGFloat = 14
 }
 

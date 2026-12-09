@@ -167,16 +167,12 @@ int SlirpProvider::install_forward(Listener listener, uint64_t request_id) noexc
 
 int SlirpProvider::commit_udp_forward(const Listener &listener) noexcept
 {
-#if UML_SLIRP_UDP_COMMIT_API
 	if (listener.protocol == UML_PORT_FORWARD_UDP &&
 	    slirp_commit_udp_hostfwd(slirp_.get(), listener.host, listener.host_port) != 0) {
 		const int error = errno == 0 ? EIO : errno;
 		log_bind(listener.protocol, listener.host_port, listener.guest_port, error);
 		return error;
 	}
-#else
-	(void)listener;
-#endif
 	return 0;
 }
 
@@ -471,11 +467,9 @@ void SlirpProvider::end_forward_flows(uint64_t owner) noexcept
 	const auto remembered = find_record(flow_owners_, owner);
 	if (remembered == flow_owners_.end())
 		return;
-#if UML_SLIRP_FORWARD_API
 	const auto &forward = remembered->state.forward;
 	if ((forward.protocols & UML_PORT_FORWARD_TCP) != 0)
 		(void)slirp_reset_hostfwd_tcp_flows(slirp_.get(), forward.host_port);
-#endif
 	*remembered = {};
 }
 
@@ -538,17 +532,7 @@ uml_port_forward_state SlirpProvider::bind_forward(const uml_port_forward &forwa
 			result.error = ECANCELED;
 			return result;
 		}
-#if !UML_SLIRP_FORWARD_API && !UML_SLIRP_TESTING
-		(void)provisional;
-		result.error = ENOTSUP;
-#else
 		const bool udp = protocol == UML_PORT_FORWARD_UDP;
-#if !UML_SLIRP_UDP_COMMIT_API && !UML_SLIRP_TESTING
-		if (udp) {
-			result.error = ENOTSUP;
-			return result;
-		}
-#endif
 		if (std::ranges::any_of(forwards_, [&](const HostForward &entry) {
 			    return entry.udp == udp &&
 				    (entry.host_port == forward.host_port ||
@@ -568,7 +552,6 @@ uml_port_forward_state SlirpProvider::bind_forward(const uml_port_forward &forwa
 		};
 		(void)::inet_pton(AF_INET, guest_address, &listener.guest);
 		result.error = install_forward(listener, request_id);
-#endif
 		if (result.error != 0)
 			return result;
 	}
@@ -924,7 +907,6 @@ void SlirpProvider::check_forward_sockets() noexcept
 				remove_app_listeners(listener.owner);
 			}
 		}
-#if UML_SLIRP_FORWARD_API
 		for (const auto &forward : forwards_) {
 			if (!forward.udp)
 				(void)slirp_check_hostfwd_tcp_flows(slirp_.get(), forward.host_port,
@@ -936,22 +918,12 @@ void SlirpProvider::check_forward_sockets() noexcept
 				(void)slirp_check_hostfwd_tcp_flows(slirp_.get(), forward.host_port,
 					accepted_socket_failed, this);
 		}
-#endif
 	}
 	install_environment_forwards();
 	bind_saved_forwards(true);
 }
 
 #if UML_SLIRP_TESTING
-bool SlirpProvider::staged_udp_commit_for_testing() noexcept
-{
-#if UML_SLIRP_UDP_COMMIT_API
-	return true;
-#else
-	return false;
-#endif
-}
-
 bool SlirpProvider::wait_for_forward_request_for_testing() noexcept
 {
 	std::unique_lock lock{forward_mutex_};
@@ -964,7 +936,6 @@ bool SlirpProvider::wait_for_forward_request_for_testing() noexcept
 
 bool SlirpProvider::replace_accepted_socket_for_testing(uint16_t host_port) noexcept
 {
-#if UML_SLIRP_FORWARD_API
 	std::lock_guard lock{transmit_pause_mutex_};
 	if (!transmit_pause_reached_for_testing_ || !transmit_pause_requested_for_testing_)
 		return false;
@@ -985,19 +956,6 @@ bool SlirpProvider::replace_accepted_socket_for_testing(uint16_t host_port) noex
 	/* The test has parked the only worker before replacing the socket. */
 	(void)slirp_check_hostfwd_tcp_flows(slirp_.get(), host_port, replace_one, &replacement);
 	return replacement.replaced;
-#else
-	(void)host_port;
-	return false;
-#endif
-}
-
-bool SlirpProvider::patched_forward_removal_for_testing() noexcept
-{
-#if UML_SLIRP_FORWARD_API
-	return true;
-#else
-	return false;
-#endif
 }
 
 std::optional<in_addr> SlirpProvider::app_bind_address_for_testing(uint64_t owner) noexcept

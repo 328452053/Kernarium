@@ -59,8 +59,8 @@
 # runtime links it and none for one whose runtime does not, so the framework
 # is in the application exactly when its runtime needs it. Which runtime links
 # it is the runtime tree's own configuration (UML_AOT_MODE, UML_AOT_ARTIFACT);
-# the Linux runtime never does. An archive of Andarium's Release configuration
-# embeds it only while the accepted AOT descriptor allows it
+# the Linux runtime never does. An archive of Andarium's Release or AltStore
+# configuration embeds it only while the accepted AOT descriptor allows it
 # (scripts/check-embedded-artifacts.py --aot). Each of its slices is signed ad
 # hoc after the strip, so a build that embeds without code signing carries a
 # binary whose signature is intact.

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#if !NO_JIT
+
 import GuestHostCore
 import UIKit
 
@@ -38,3 +40,5 @@ extension StikDebugLink {
             processIdentifier: processIdentifier)
     }
 }
+
+#endif

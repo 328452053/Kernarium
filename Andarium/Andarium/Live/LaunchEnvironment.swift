@@ -64,10 +64,10 @@ nonisolated enum HeatLimitLaunch {
     }
 }
 
-/// The state of Home's "120 Hz" a harness launch states for its run
-/// (`ANDARIUM_HIGH_REFRESH`): "1" asks for the 120 Hz display at the start of
-/// Android, where the screen can show it, and "0" does not, whatever the person
-/// chose; anything else is no setting. The stored choice stays as it is
+/// The state of the Display sheet's "120 Hz" a harness launch states for its
+/// run (`ANDARIUM_HIGH_REFRESH`): "1" asks for the 120 Hz display at the start
+/// of Android, where the screen can show it, and "0" does not, whatever the
+/// person chose; anything else is no setting. The stored choice stays as it is
 /// (`HighRefreshPreference.launch`).
 nonisolated enum HighRefreshLaunch {
     static let environmentName = "ANDARIUM_HIGH_REFRESH"
@@ -299,10 +299,16 @@ extension AppEntry {
     /// The settings, besides those `LaunchOverrides` reads, that a harness or a
     /// developer's launch states: the JIT, the engine, the debugger that serves
     /// it and the haptics. A person's launch states none of them.
+    #if !NO_JIT
     private static let harnessSettings = [
         JitLaunchPolicy.jitSetting, JitLaunchPolicy.engineSetting, JitDebugger.servesSetting,
         HapticsLaunch.environmentName,
     ]
+    #else
+    private static let harnessSettings = [
+        JitLaunchPolicy.jitSetting, JitLaunchPolicy.engineSetting, HapticsLaunch.environmentName,
+    ]
+    #endif
 
     /// Whether the launch removes the value earlier versions stored for the
     /// JIT switch (`RetiredJitSwitch`). Only a person's own launch does, and

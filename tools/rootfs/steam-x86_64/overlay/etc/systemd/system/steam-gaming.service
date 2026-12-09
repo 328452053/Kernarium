@@ -2,8 +2,7 @@
 [Unit]
 Description=Steam gaming session
 After=systemd-user-sessions.service network.target kernarium-splash-stop.service
-Wants=network.target
-Requires=kernarium-splash-stop.service
+Wants=network.target kernarium-splash-stop.service
 RequiresMountsFor=/home /var
 Conflicts=getty@tty1.service
 

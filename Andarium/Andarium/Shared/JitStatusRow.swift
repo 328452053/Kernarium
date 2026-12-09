@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#if !NO_JIT
+
 import SwiftUI
 
 // Home's JIT status, the last group of the Performance section, with the note
@@ -287,3 +289,5 @@ struct JitStatusGroup: View {
         } footer: { JitExperimentalNote() }
     }
 }
+
+#endif

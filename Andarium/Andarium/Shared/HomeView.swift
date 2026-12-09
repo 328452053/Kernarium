@@ -256,7 +256,7 @@ struct HomeView: View {
         .frame(maxWidth: .infinity)
     }
 
-    /// Performance (120 Hz and JIT), right below Virtual machine, and Background
+    /// Performance (JIT), right below Virtual machine, and Background
     /// (what Android does when Andarium is left) below it.
     @ViewBuilder
     private var developmentSections: some View {
@@ -454,9 +454,11 @@ struct StartButton: View {
         .opacity(blocked ? 0.4 : 1)
         .disabled(blocked)
         .accessibilityIdentifier("home-start")
+        #if !NO_JIT
         // Home's call to StikDebug is waiting for a debugger: Start comes back
         // when it ends, and the JIT row says where the wait stands.
         .accessibilityHint(model.jitCoordinator.startWaitsForStikDebug ? JitStatusLook.waitingHint : "")
+        #endif
     }
 
     private var blocked: Bool {

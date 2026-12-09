@@ -196,7 +196,8 @@ struct AppEntry {
     /// Where Home scrolls to for a screen that shows a lower section.
     private static let scrollTargets: [String: String] = [
         "home-options": "erase", "home-erase": "erase", "erase": "erase",
-        "home-display": "display",
+        "home-display": "display", "home-display-120": "display", "home-display-120-on": "display",
+        "home-no-performance": "display",
         "home-capabilities": "capabilities", "home-mic-on": "capabilities", "home-mic-denied": "capabilities",
         "home-haptics-off": "capabilities",
         "home-mic-alert": "capabilities",
@@ -218,7 +219,7 @@ struct AppEntry {
         "home-jit-off": "performance", "home-jit-preparing": "performance", "home-jit-active": "performance",
         "home-jit-reopen": "performance", "home-jit-failed": "performance",
         "home-jit-turn-on": "performance", "home-jit-waiting": "performance", "home-jit-timeout": "performance",
-        "home-performance": "performance", "home-performance-on": "performance",
+        "home-performance": "performance",
         "home-background": "background", "home-background-pause": "background",
         "home-background-picture": "background",
         "home-background-mac": "background", "home-background-mac-picture": "background",
@@ -315,7 +316,8 @@ struct AppEntry {
         MockFolderProbe.browser = browser
         model.fileBrowser = browser
         let freeze = !play
-        model.jitAvailable = true
+        // Home without JIT has no Performance section (`home-no-performance`).
+        model.jitAvailable = screen != "home-no-performance"
         // The preview's image passes Android's media through only on the
         // screens of the Background section that say so: an image without the
         // media reader tool offers no Keep media playing
@@ -444,7 +446,7 @@ struct AppEntry {
         case "home-memory-warning", "system-memory-warning":
             model.guest = PreviewData.highMemoryGuest(on: host)
         case "home-options", "home-display", "home-capabilities", "home-backup", "system-edit",
-             "home-location-ask", "home-camera-ask", "home-performance", "home-performance-on":
+             "home-location-ask", "home-camera-ask", "home-performance", "home-no-performance":
             break
         case "home-background", "home-background-no-bridge", "home-background-mac", "home-background-mac-picture":
             break
@@ -1038,7 +1040,7 @@ struct AppEntry {
             }
             await model.refreshCameraReserve().value
             model.sheet = .system
-        case "display-sheet":
+        case "display-sheet", "display-sheet-120", "display-sheet-120-on":
             model.sheet = .display
         case "home-mic-alert":
             model.setMicrophone(true)

@@ -1,10 +1,22 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Ask the running Steam client to exit and wait for it, in 40 seconds at most.
+# Ask the running Steam client to exit and wait for it. The budgets are 25
+# seconds for the request and 15 more for the client to leave; systemd ends
+# the unit at 45 seconds whatever this does.
+# The session's scope is stopped only after this runs (session-.scope.d), so a
+# client that is up is still there to be asked. Only the client that has shown
+# Big Picture is asked: kernarium-steam.py keeps client-shown while it runs.
+# Any other client is fetching, updating or starting, so it answers late or not
+# at all, and with no client running a request would start a second one; the
+# session's own stop, a signal to its processes, ends those. A client that quits
+# between the check and the request is started again, so avoiding a second
+# client is best effort.
 # It never fails: the power-off goes on whatever Steam does.
 set -u
 user=deck
 uid=$(id -u "$user" 2>/dev/null) || exit 0
+[ -e /run/kernarium-steam-progress/client-shown ] || exit 0
+pgrep -u "$user" -x steamwebhelper >/dev/null 2>&1 || exit 0
 timeout 25 runuser -u "$user" -- env HOME="/home/$user" XDG_RUNTIME_DIR="/run/user/$uid" \
 	/usr/local/bin/steam -shutdown >/dev/null 2>&1
 waited=0

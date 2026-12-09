@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Andarium/scripts/check-release-archive.py holds a Release archive to what any archive needs.
+"""Andarium/scripts/check-release-archive.py holds a Release or AltStore archive to what any archive needs.
 
 Each case builds a fixture application bundle, changes one thing and runs the
-script on it. The Release archive's build phase runs the script; Debug builds,
-the Preview and an ordinary Release build do not, so a fixture with the example
+script on it. The Release and AltStore archives' build phase runs the script;
+Debug builds, the Preview and an ordinary Release build do not, so a fixture with the example
 handle stays usable everywhere else. The rows for the executable and the
 frameworks link small libraries with the iPhone SDK's compiler: what the build
 host leaves in them (a linker debug map, a home, volume or temporary path), a
@@ -180,6 +180,12 @@ class UpdateAddress(Fixtures):
     def test_a_bundle_with_no_address_has_no_notice(self) -> None:
         self.passes(self.app())
         self.passes(self.app(UpdateSourceHost=""))
+
+    def test_an_altstore_bundle_has_no_update_key_and_no_url_scheme(self) -> None:
+        # The AltStore configuration reads no source and declares no altstore, sidestore or stikdebug scheme: none of
+        # the keys is in its Info.plist, and the scan holds it to nothing the notice would need.
+        self.passes(self.app(LSApplicationQueriesSchemes=None, AndariumFollowXHandle="a_developer"))
+        self.refuses(self.update(LSApplicationQueriesSchemes=None), "LSApplicationQueriesSchemes")
 
     def test_a_complete_address_passes(self) -> None:
         self.passes(self.update())
