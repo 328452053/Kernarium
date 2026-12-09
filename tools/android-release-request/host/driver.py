@@ -2050,20 +2050,21 @@ def inventory_command(repo, settings, seal, artifact, local_release):
         "extract_image": tracked("tools/aot/extract_image.py"),
         "signing_identities": (ROOT / "host/signing_identities.py").read_text(),
     }
-    request = inv.remote_program(modules, (ROOT / "host/inventory.py").read_text())
+    layout = inv.read_layout(Path(local_release))
+    request = inv.remote_program(modules, (ROOT / "host/inventory.py").read_text(), layout)
     release = (
         transport.work / f"rel-{pins[0]}" / "releases" / f"lineage24-mainline6.18-4k-{pins[0]}"
     )
     output = transport.ssh(
-        ["python3", "-I", "-B", "-", transport.work, release, *pins], bound=900, data=request
+        ["python3", "-I", "-B", "-", transport.work, release, *pins], bound=1200, data=request
     ).decode("ascii")
     count, sep, rows = output.partition("\n")
-    H.require(sep and count == "archives 86", "expected 86 r37 system signing archives")
+    H.require(sep and count == inv.ARCHIVES, "unexpected r37 archive count by partition")
     identities = inv.parse_inventory(rows)
     target = Path(transport.bindings["SIGNING_CERTIFICATE_INVENTORY"])
     H.D2(target, rows.encode("ascii"))
     print(
-        f"PASS L26 r37 system inventory: 86 archives, {len(identities['cert'])} certificates, "
+        f"PASS L26 r37 partition inventory: system=86 vendor=23 product=49 system_ext=22 odm=0; 180 archives, {len(identities['cert'])} certificates, "
         f"{len(identities['payload'])} payload keys"
     )
     return 0

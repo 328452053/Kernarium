@@ -2768,27 +2768,66 @@ def M4Inventory():
             f"LINEAGE24_ACCEPTED_AOT_ARTIFACT_SHA256='{inventory_api.digest(description)}'\n"
         )
         pins = inventory_api.pins(descriptor, artifact, release, ident)
-        prefix = b"x" * 512
-        disk = release / "guest/system.img"
-        disk.write_bytes(prefix + payload)
-        (release / "guest/partition-layout.json").write_text(
-            json.dumps(
-                {
-                    "schema_version": 2,
-                    "system_disk": {
-                        "size_bytes": len(prefix) + len(payload),
-                        "partitions": [
-                            {
-                                "name": "system",
-                                "start_bytes": len(prefix),
-                                "image_bytes": len(payload),
-                                "size_bytes": len(payload),
-                            },
-                        ],
-                    },
-                }
-            )
+        vendor_tree = root / "vendor-tree"
+        vendor_tree.mkdir()
+        empty_tree = root / "empty-tree"
+        empty_tree.mkdir()
+        vendor_pem, vendor_pk8, vendor_cert, vendor_digest = F.material("fixture-vendor")
+        vendor_spki = crypto.public_key(vendor_pem, "PEM")
+        vendor_der = base64.b64decode(b"".join(vendor_cert.splitlines()[1:-1]))
+        vendor_pub = crypto.avb_public(vendor_spki)
+        name = "fixture-vendor"
+        (vendor_tree / (name + ".apex")).write_bytes(
+            fixture_apk({"apex_pubkey": vendor_pub}, vendor_der, vendor_spki, 3)
         )
+
+        def pack(directory):
+            image = directory.with_suffix(".erofs")
+            subprocess.run(
+                ["mkfs.erofs", "-zlz4", image, directory],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                check=True,
+                timeout=20,
+            )
+            return image.read_bytes()
+
+        vendor, empty = pack(vendor_tree), pack(empty_tree)
+        disk = release / "guest/system.img"
+        layout_path = release / "guest/partition-layout.json"
+
+        def write_disk(*, system=payload, vendor_image=vendor):
+            data = bytearray(b"x" * 512)
+            partitions = []
+            for partition, contents in zip(
+                inventory_api.PARTITIONS, (system, vendor_image, empty, empty, empty), strict=True
+            ):
+                partitions.append(
+                    {
+                        "name": partition,
+                        "start_bytes": len(data),
+                        "image_bytes": len(contents),
+                        "size_bytes": len(contents),
+                        "sha256": inventory_api.digest(contents),
+                    }
+                )
+                data.extend(contents)
+            disk.write_bytes(data)
+            layout_path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 2,
+                        "system_disk": {
+                            "size_bytes": len(data),
+                            "partitions": partitions,
+                            "sha256": inventory_api.digest(data),
+                        },
+                    }
+                )
+            )
+            return bytes(data)
+
+        baseline_disk = write_disk()
         shim_dir = root / "fixture-bin"
         shim_dir.mkdir()
         shim = shim_dir / "fsck.erofs"
@@ -2807,9 +2846,12 @@ def M4Inventory():
             "extract_image": (frozen / "tools/aot/extract_image.py").read_text(),
             "signing_identities": (kit / "host/signing_identities.py").read_text(),
         }
-        program = inventory_api.remote_program(modules, (kit / "host/inventory.py").read_text())
 
-        def invoke():
+        def invoke(operator_layout=None):
+            layout = layout_path.read_bytes() if operator_layout is None else operator_layout
+            program = inventory_api.remote_program(
+                modules, (kit / "host/inventory.py").read_text(), layout
+            )
             result = subprocess.run(
                 [sys.executable, "-I", "-B", "-", work, release, *pins],
                 input=program,
@@ -2821,26 +2863,56 @@ def M4Inventory():
             assert not list(work.iterdir()), "inventory scratch leaked"
             return result
 
-        out = invoke()
-        assert out.returncode == 0, out.stderr or out.stdout
-        header, _, rows = out.stdout.decode().partition("\n")
-        assert header == "archives 3"
-        assert inventory_api.parse_inventory(rows) == {
-            "cert": {cert_digest},
-            "payload": {inventory_api.digest(public)},
+        def read_inventory(header):
+            out = invoke()
+            assert out.returncode == 0, out.stderr or out.stdout
+            actual, _, rows = out.stdout.decode().partition("\n")
+            assert actual == header
+            return inventory_api.parse_inventory(rows)
+
+        header = "archives system=3 vendor={} product=0 system_ext=0 odm=0"
+        approved = read_inventory(header.format(1))
+        assert approved == {
+            "cert": {cert_digest, vendor_digest},
+            "payload": {inventory_api.digest(public), inventory_api.digest(vendor_pub)},
         }
-        disk.write_bytes(prefix + payload[:-1] + bytes([payload[-1] ^ 1]))
+        vendor_members = {
+            name + ".x509.pem": (False, vendor_cert),
+            name + ".pk8": (False, vendor_pk8),
+            name + ".pem": (False, vendor_pem),
+        }
+        K.check_members(vendor_members, {name}, {name + ".pem"}, approved)
+        write_disk(vendor_image=empty)
+        without_vendor = read_inventory(header.format(0))
+        denied(lambda: K.check_members(vendor_members, {name}, {name + ".pem"}, without_vendor))
+        print("PASS VendorOnly production key check refuses without vendor and accepts with vendor")
+
+        write_disk()
+        layout = layout_path.read_bytes()
+        out = invoke(layout + b" ")
+        assert out.returncode == 69 and b"layout bytes differ" in out.stdout
+        disk.write_bytes(baseline_disk[:-1] + bytes([baseline_disk[-1] ^ 1]))
         out = invoke()
-        assert out.returncode == 69 and b"system partition SHA-256 differs" in out.stdout
-        disk.write_bytes(prefix + payload)
+        assert out.returncode == 69 and b"system.img SHA-256 differs" in out.stdout
+        bad_system = payload[:-1] + bytes([payload[-1] ^ 1])
+        write_disk(system=bad_system)
+        out = invoke()
+        assert out.returncode == 69 and b"disagrees with tracked SHA-256" in out.stdout
+        bad_vendor = vendor[:-1] + bytes([vendor[-1] ^ 1])
+        write_disk(vendor_image=bad_vendor)
+        document = json.loads(layout_path.read_bytes())
+        document["system_disk"]["partitions"][1]["sha256"] = inventory_api.digest(vendor)
+        layout_path.write_text(json.dumps(document))
+        out = invoke()
+        assert out.returncode == 69 and b"vendor partition SHA-256 differs" in out.stdout
+        write_disk()
         receipt.write_text(trusted_receipt.replace(cert_digest, "0" * 64, 1))
         out = invoke()
         assert (
-            out.returncode == 69
-            and b"receipt certificate absent from authenticated image" in out.stdout
+            out.returncode == 69 and b"receipt certificate absent from verified image" in out.stdout
         )
     print(
-        "PASS M4Inventory v1/v2/v3 and CAPEX synthetic EROFS; changed partition and receipt-only certificate refuse"
+        "PASS M4Inventory v1/v2/v3 and CAPEX; layout, disk, system, vendor and receipt controls refuse"
     )
 
 

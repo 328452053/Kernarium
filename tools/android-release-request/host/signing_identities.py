@@ -223,5 +223,4 @@ def scan_tree(root):
                             certs.add(sha256(der).hexdigest())
             except (ValueError, zipfile.BadZipFile, OSError) as error:
                 raise ValueError(f"{path.relative_to(root)}: {error}") from error
-    require(count and certs and payloads, "incomplete system signing identity inventory")
     return certs, payloads, count

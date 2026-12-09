@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Authenticate the r37 system range and export its public identity sets."""
+"""Verify the r37 disk and export public identities with partition trust labels."""
 
 import hashlib
 import json
@@ -15,6 +15,12 @@ from pathlib import Path
 
 from signing_identities import require, scan_tree
 
+PARTITIONS = ("system", "vendor", "product", "system_ext", "odm")
+ARCHIVES = "archives system=86 vendor=23 product=49 system_ext=22 odm=0"
+TRUST = (
+    "trust system=tracked vendor=layout-verified product=layout-verified system_ext=layout-verified"
+)
+MAX_LAYOUT_BYTES = 1 << 20
 SHA = re.compile(r"[0-9a-f]{64}")
 RECEIPT_ROLES = {"releasekey", "platform", "media", "shared"}
 
@@ -62,38 +68,49 @@ def pins(descriptor, artifact, release, release_id):
     return (release_id, manifest_hash, system_hash, layout_hash or "-")
 
 
-def copy_partition(release, system_hash, layout_hash, target):
-    from android_image import MAX_LAYOUT, partition_range_in
-
+def read_layout(release):
     with (release / "guest/partition-layout.json").open("rb") as stream:
-        layout = stream.read(MAX_LAYOUT + 1)
-    if layout_hash != "-":
-        require(digest(layout) == layout_hash, "partition layout SHA-256 differs")
-    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-    with (
-        os.fdopen(os.open(release / "guest/system.img", flags), "rb") as disk,
-        target.open("xb") as output,
-    ):
-        info = os.fstat(disk.fileno())
-        require(stat.S_ISREG(info.st_mode), "system.img is not regular")
-        start, capacity = partition_range_in(layout, info.st_size, "system", ValueError)
-        entries = json.loads(layout)["system_disk"]["partitions"]
-        remaining = next(
-            item.get("image_bytes") for item in entries if item.get("name") == "system"
-        )
-        require(
-            type(remaining) is int and 0 < remaining <= capacity,
-            "invalid system partition image size",
-        )
-        disk.seek(start)
-        check = hashlib.sha256()
-        while remaining:
-            block = disk.read(min(remaining, 8 << 20))
-            require(block, "short system.img read")
+        layout = stream.read(MAX_LAYOUT_BYTES + 1)
+    require(len(layout) <= MAX_LAYOUT_BYTES, "partition layout is too large")
+    return layout
+
+
+def copy_bytes(source, target, size, expected, label):
+    require(isinstance(expected, str) and SHA.fullmatch(expected), f"invalid {label} SHA-256")
+    check = hashlib.sha256()
+    with target.open("xb") as output:
+        while size:
+            block = source.read(min(size, 8 << 20))
+            require(block, f"short read of {label}")
             check.update(block)
             output.write(block)
-            remaining -= len(block)
-    require(check.hexdigest() == system_hash, "system partition SHA-256 differs")
+            size -= len(block)
+    require(check.hexdigest() == expected, f"{label} SHA-256 differs")
+
+
+def copy_disk(release, layout, target):
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(release / "guest/system.img", flags), "rb") as disk:
+        info = os.fstat(disk.fileno())
+        require(stat.S_ISREG(info.st_mode), "system.img is not regular")
+        require(info.st_size == layout["size_bytes"], "disk size differs from layout")
+        copy_bytes(disk, target, info.st_size, layout["sha256"], "system.img")
+
+
+def copy_partition(disk, disk_size, layout, entries, name, tracked_system, target):
+    from android_image import partition_range_in
+
+    start, capacity = partition_range_in(layout, disk_size, name, ValueError)
+    entry = next(item for item in entries if item["name"] == name)
+    size = entry["image_bytes"]
+    require(type(size) is int and 0 < size <= capacity, f"invalid {name} partition image size")
+    if name == "system":
+        require(
+            entry["sha256"] == tracked_system,
+            "system partition layout disagrees with tracked SHA-256",
+        )
+    disk.seek(start)
+    copy_bytes(disk, target, size, entry["sha256"], f"{name} partition")
 
 
 def cross_check(receipt, certs):
@@ -105,23 +122,29 @@ def cross_check(receipt, certs):
         field, sep, value = row.partition("\t")
         role = field.removeprefix(prefix)
         require(sep and role in RECEIPT_ROLES - seen, "invalid receipt signing identity row")
-        require(value in certs, f"receipt certificate absent from authenticated image: {role}")
+        require(value in certs, f"receipt certificate absent from verified image: {role}")
         seen.add(role)
     require(seen == RECEIPT_ROLES, "incomplete receipt signing identities")
 
 
 def format_inventory(certs, payloads):
-    return "".join(
-        f"{kind} {value}\n"
-        for kind, values in (("cert", certs), ("payload", payloads))
-        for value in sorted(values)
+    return (
+        TRUST
+        + "\n"
+        + "".join(
+            f"{kind} {value}\n"
+            for kind, values in (("cert", certs), ("payload", payloads))
+            for value in sorted(values)
+        )
     )
 
 
 def parse_inventory(raw):
     require(raw and raw.endswith("\n") and len(raw) <= 256 << 10, "invalid signing inventory")
     found = {"cert": set(), "payload": set()}
-    for row in raw.splitlines():
+    trust, *entries = raw.splitlines()
+    require(trust == TRUST, "missing partition trust labels")
+    for row in entries:
         match = re.fullmatch(r"(cert|payload) ([0-9a-f]{64})", row)
         require(match and match[2] not in found[match[1]], "invalid signing inventory row")
         found[match[1]].add(match[2])
@@ -129,7 +152,9 @@ def parse_inventory(raw):
     return found
 
 
-def remote_inventory(work, release, release_id, manifest_hash, system_hash, layout_hash):
+def remote_inventory(
+    work, release, release_id, manifest_hash, system_hash, layout_hash, local_layout
+):
     from extract_image import unpack
 
     fsck = shutil.which("fsck.erofs")
@@ -153,22 +178,52 @@ def remote_inventory(work, release, release_id, manifest_hash, system_hash, layo
         manifest["release_id"] == release_id and SHA.fullmatch(system_hash),
         "wrong baseline release",
     )
+    layout = read_layout(release)
+    require(layout == local_layout, "partition layout bytes differ from the accepted operator copy")
+    if layout_hash != "-":
+        require(digest(layout) == layout_hash, "partition layout SHA-256 differs")
+    geometry = json.loads(layout)["system_disk"]
     os.umask(0o077)
+    counts = {}
+    certs, payloads = set(), set()
     with tempfile.TemporaryDirectory(prefix="r38-inventory-", dir=work) as scratch:
         root = Path(scratch)
-        image = root / "system.erofs"
-        copy_partition(release, system_hash, layout_hash, image)
-        # The private file starts at the verified partition offset, so fsck reads it at offset zero.
-        unpack(Path(fsck), image, root / "system")
-        certs, payloads, count = scan_tree(root / "system")
+        image = root / "system.img"
+        # Verify the entire disk, then extract exclusively from this private snapshot.
+        copy_disk(release, geometry, image)
+        with image.open("rb") as disk:
+            for name in PARTITIONS:
+                source = root / f"{name}.erofs"
+                copy_partition(
+                    disk,
+                    geometry["size_bytes"],
+                    layout,
+                    geometry["partitions"],
+                    name,
+                    system_hash,
+                    source,
+                )
+                unpack(Path(fsck), source, root / name)
+                found_certs, found_payloads, counts[name] = scan_tree(root / name)
+                certs.update(found_certs)
+                payloads.update(found_payloads)
+                source.unlink()
+                shutil.rmtree(root / name)
+        require(certs and payloads, "incomplete signing identity inventory")
         cross_check((release / "provenance/build-receipt.tsv").read_text(), certs)
-    return f"archives {count}\n" + format_inventory(certs, payloads)
+    return (
+        "archives "
+        + " ".join(f"{name}={n}" for name, n in counts.items())
+        + "\n"
+        + format_inventory(certs, payloads)
+    )
 
 
-def remote_program(modules, source):
+def remote_program(modules, source, layout):
     """Keep the verified extractor, metadata reader and this command in one SSH process."""
     return (
         "import signal, sys, types\n"
+        f"OPERATOR_LAYOUT = {layout!r}\n"
         f"for name, source in {list(modules.items())!r}:\n"
         "    module = types.ModuleType(name)\n"
         "    module.__file__ = '/sealed/modules/' + name + '.py'\n"
@@ -187,7 +242,9 @@ if __name__ == "__main__":
         signal.signal(sig, interrupted)
     work, release, *pins_on_mac = sys.argv[1:]
     try:
-        sys.stdout.write(remote_inventory(Path(work), Path(release), *pins_on_mac))
+        sys.stdout.write(
+            remote_inventory(Path(work), Path(release), *pins_on_mac, globals()["OPERATOR_LAYOUT"])
+        )
     except ValueError as error:
         # The relative archive path and failing construct are useful to the operator.
         message = str(error).replace("\n", " ")

@@ -661,8 +661,8 @@ directory deleted unconditionally afterwards, rewrites release certificates to
 
 The [attended release request](../../tools/android-release-request) gates
 installation on the signing invocation's final result, checks selected signing
-keys against public identities from the authenticated prior system partition
-before transfer, and requires operator settlement after an interrupted run.
+keys against public identities from the prior release before transfer, and
+requires operator settlement after an interrupted run.
 
 ### Root files
 

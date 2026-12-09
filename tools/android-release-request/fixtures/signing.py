@@ -7,6 +7,8 @@ from contextlib import nullcontext
 from functools import cache
 from ssl import PEM_cert_to_DER_cert
 
+from inventory import format_inventory
+
 PLATFORM = ("releasekey", "platform", "media", "shared")
 
 
@@ -85,8 +87,7 @@ def key_arguments(target,keys):
     certificates = {digest}
     if apex:
         certificates.add(material("fixture-apex")[3])
-    approved = "".join(f"cert {value}\n" for value in sorted(certificates))
-    H.D2(inventory, (approved + f"payload {payload_digest}\n").encode())
+    H.D2(inventory, format_inventory(certificates, {payload_digest}).encode())
     return source, inventory, tools
 
 
