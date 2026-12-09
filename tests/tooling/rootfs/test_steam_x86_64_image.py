@@ -690,7 +690,9 @@ class ImageContract(unittest.TestCase):
         self.assertEqual((image.LOGIN_USER, image.HOME_PATHS[0]), ("deck", "home/deck"))
         passwd = self.root / "etc/passwd"
         original = passwd.read_text()
-        for bad in (original.replace("/home/deck", "/home/uml"),
+        new_home = Path("/") / image.HOME_PATHS[0]
+        old_home = new_home.with_name(image.OLD_LOGIN_USER)
+        for bad in (original.replace(str(new_home), str(old_home)),
                     original + "uml:x:1001:1001::/old:/bin/bash\n",
                     original.replace(":1000:1000:", ":1000:1001:")):
             passwd.write_text(bad)
