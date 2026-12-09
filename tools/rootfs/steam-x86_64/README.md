@@ -144,6 +144,12 @@ Gamescope, which only then moves its cursor; the launcher moves the cursor out
 of Gamescope's parking pixel so the keyboard reaches Big Picture before any
 click). A further rule keeps the runtime's absolute "Kernarium Pointer" from
 libinput, so the runtime's relative mouse is the only mouse Gamescope sees.
+The session's processes run in the login scope, not in `steam-gaming.service`,
+so a power-off orders that scope after `steam-shutdown.service`
+(`overlay/etc/systemd/system/session-.scope.d`). The unit asks a client that
+has shown Big Picture to exit, in 40 seconds at most; any other client is ended
+by the scope's own stop, and a session still running 30 seconds after that is
+killed.
 `enabled-units.txt` lists the units the build enables. `splash/` is the C++20 Kernarium boot and
 installation renderer. The audit (`verify-image.py`) requires Gamescope, the
 splash renderer, the guest graphics runtime and the VA-API backend with its

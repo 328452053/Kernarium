@@ -869,6 +869,7 @@ class ImageContract(unittest.TestCase):
             "etc/udev/rules.d/70-uml-virtio-video.rules",
             "usr/local/libexec/steam-shutdown",
             "etc/systemd/system/steam-shutdown.service",
+            "etc/systemd/system/session-.scope.d/10-steam-shutdown.conf",
             SESSION,
             LAUNCHER,
             "usr/local/bin/steam",
@@ -946,12 +947,12 @@ class ImageContract(unittest.TestCase):
         for name in ("seed", "home-mode"):
             path = self.root / "usr/share/uml-steam" / name
             for make in (
-                lambda: path.mkdir(),
-                lambda: path.write_text("overlay\n"),
-                lambda: path.symlink_to("/nowhere"),
+                lambda link: link.mkdir(),
+                lambda link: link.write_text("overlay\n"),
+                lambda link: link.symlink_to("/nowhere"),
             ):
                 with self.subTest(name=name):
-                    make()
+                    make(path)
                     self.refused("seed's mount point or home mode")
                     if path.is_dir() and not path.is_symlink():
                         path.rmdir()
@@ -1103,6 +1104,88 @@ class Overlay(unittest.TestCase):
         self.assertTrue(script.rstrip().endswith("exit 0"))
         timeout = int(unit.split("TimeoutStopSec=")[1].split()[0])
         self.assertGreater(timeout, 25 + 30 * 0.5)
+
+    def test_the_login_scope_that_holds_the_session_stops_after_the_request_and_soon_after(
+        self,
+    ) -> None:
+        # The session's processes run in the login scope, not in steam-gaming.service, so the
+        # unit order alone does not put the request before the signals: the scope is ordered too.
+        dropin = (
+            OVERLAY / "etc/systemd/system/session-.scope.d/10-steam-shutdown.conf"
+        ).read_text()
+        self.assertIn("\n[Unit]\nBefore=steam-shutdown.service\n", dropin)
+        scope = int(dropin.split("[Scope]")[1].split("TimeoutStopSec=")[1].split()[0])
+        # The request and the wait for the client to leave take 25 + 15 seconds at most; the scope
+        # then gets its own timeout before it is killed. Both end before systemd's 90 second default.
+        self.assertLess(25 + 30 * 0.5 + scope, 90)
+
+    def shutdown_script(self, *, ready: bool, helper: bool, polls: int) -> list[str]:
+        """Run steam-shutdown against stand-ins for its commands; return the commands it ran."""
+        script = (OVERLAY / "usr/local/libexec/steam-shutdown").read_text()
+        marker = kernarium_markers.STEAM_PROGRESS / "steam-ready"
+        self.assertIn(str(marker), script)
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        progress = directory / "progress"
+        progress.mkdir()
+        if ready:
+            (progress / marker.name).touch()
+        if helper:
+            (directory / "helper").touch()
+        (directory / "polls").write_text(f"{polls}\n")
+        stubs = directory / "bin"
+        stubs.mkdir()
+        bodies = {
+            "id": "echo 1000",
+            "pgrep": "\n".join(
+                [
+                    f'case "$*" in *steamwebhelper*) [ -e "{directory}/helper" ]; exit;; esac',
+                    f'n=$(cat "{directory}/polls"); [ "$n" -gt 0 ] || exit 1',
+                    f'echo $((n - 1)) > "{directory}/polls"',
+                ]
+            ),
+            "timeout": 'echo "timeout $*" >> "$LOG"; shift; exec "$@"',
+            "runuser": 'echo "runuser $*" >> "$LOG"',
+            "sleep": 'echo "sleep $*" >> "$LOG"',
+        }
+        for name, body in bodies.items():
+            (stubs / name).write_text(f"#!/bin/sh\n{body}\n")
+            (stubs / name).chmod(0o755)
+        path = directory / "steam-shutdown"
+        path.write_text(script.replace(str(marker.parent), str(progress)))
+        log = directory / "log"
+        result = subprocess.run(
+            ["sh", str(path)],
+            env={"PATH": f"{stubs}:/usr/bin:/bin", "LOG": str(log)},
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+        return log.read_text().splitlines() if log.exists() else []
+
+    def test_the_shutdown_request_goes_only_to_a_client_that_has_shown_big_picture(self) -> None:
+        # Before that the client is fetching, updating or starting, and a request would start a
+        # second client; the session's own stop ends it. Once the helper is gone nothing is left to ask.
+        for ready, helper in ((False, False), (False, True), (True, False)):
+            with self.subTest(ready=ready, helper=helper):
+                self.assertEqual(self.shutdown_script(ready=ready, helper=helper, polls=0), [])
+        user, uid = "deck", 1000
+        request = (
+            f"runuser -u {user} -- env HOME=/home/{user} XDG_RUNTIME_DIR=/run/user/{uid} "
+            "/usr/local/bin/steam -shutdown"
+        )
+        self.assertEqual(
+            self.shutdown_script(ready=True, helper=True, polls=0),
+            [f"timeout 25 {request}", request],
+        )
+
+    def test_the_shutdown_script_waits_for_the_client_to_leave_and_gives_up_after_15_seconds(
+        self,
+    ) -> None:
+        for polls, sleeps in ((3, 3), (1000, 30)):
+            with self.subTest(polls=polls):
+                ran = self.shutdown_script(ready=True, helper=True, polls=polls)
+                self.assertEqual(ran.count("sleep 0.5"), sleeps)
 
     def test_the_enabled_units_are_the_overlays_or_systemds(self) -> None:
         units = [
