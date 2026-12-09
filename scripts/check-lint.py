@@ -5,6 +5,7 @@
 
 import argparse
 from collections import Counter, defaultdict
+from contextlib import nullcontext
 import hashlib
 import json
 import os
@@ -14,6 +15,7 @@ import runpy
 import shlex
 import subprocess
 import sys
+import tempfile
 
 FORMAT = runpy.run_path(str(Path(__file__).with_name("check-formatting.py")))
 Selection = FORMAT["Selection"]
@@ -107,34 +109,133 @@ def without_location(message):
     return POSITIONS.sub(r"\1 <position>", message)
 
 
-def collect(selection, tools, language):
-    jobs = list(selection.select([language]))
+def scratch_parent(root):
+    build = root / ".build"
+    if build.is_dir():
+        return build
+    if os.access(root.parent, os.W_OK):
+        return root.parent
+    return None
+
+
+def git_blobs(root, rev, paths):
+    if not paths:
+        return {}
+    query = "".join(f"{rev}:{path}\n" for path in paths).encode()
+    raw = subprocess.run(
+        ["/usr/bin/git", "cat-file", "--batch"],
+        cwd=root, input=query, capture_output=True, timeout=30, check=True,
+    ).stdout
+    blobs = {}
+    offset = 0
+    for path in paths:
+        newline = raw.find(b"\n", offset)
+        if newline < 0:
+            raise ValueError(f"truncated git cat-file response for {rev}:{path}")
+        header = raw[offset:newline].decode()
+        offset = newline + 1
+        parts = header.split()
+        if len(parts) != 3 or parts[1] != "blob":
+            raise ValueError(f"expected blob at {rev}:{path}, got: {header}")
+        size = int(parts[2])
+        blobs[path] = raw[offset:offset + size]
+        offset += size + 1
+    return blobs
+
+
+def collect_for(root, tools, language, jobs, *, rev=None, config_bytes=None, config_path=None):
+    if not jobs:
+        return 0, Counter(), {}, {}
     selected = {path for path, _, _ in jobs}
     sources = {}
     counts = Counter()
     locations = defaultdict(list)
-    for finding in diagnostics(selection, tools, language, jobs):
-        filename, rule, message, line = finding_fields(finding, language)
-        path = Path(filename)
-        if path.is_absolute():
-            path = path.relative_to(selection.root)
-        path = POLICY["normalized"](path.as_posix())
-        if path not in selected:
-            raise ValueError(f"diagnostic from outside selected files: {path}")
-        if not rule:
-            raise ValueError(f"{path}:{line}: linter could not parse source: {message}")
-        if path not in sources:
-            sources[path] = selection.read(path).splitlines()
-        lines = sources[path]
-        # Count identical findings separately. The key follows the finding
-        # through a rename, while the real path and position stay in reports.
-        snippet = lines[line - 1].strip() if line and 1 <= line <= len(lines) else b""
-        description = without_location(message)
-        fingerprint = hashlib.sha256(description.encode() + b"\0" + snippet).hexdigest()
-        key = (rule, fingerprint)
-        counts[key] += 1
-        locations[key].append((path, line, message))
-    return len(jobs), counts, locations
+    grouped = defaultdict(Counter)
+    config_name = CONFIG[language]
+
+    if rev is not None:
+        all_paths = [config_name, *(path for path, _, _ in jobs)]
+        blobs = git_blobs(root, rev, all_paths)
+        config_data = blobs.pop(config_name)
+    else:
+        blobs = None
+        config_data = config_bytes
+
+    with (tempfile.TemporaryDirectory(dir=scratch_parent(root), prefix="check-lint-")
+          if rev is not None else nullcontext()) as temp_dir:
+        if rev is not None:
+            work_root = Path(temp_dir)
+            (work_root / config_name).write_bytes(config_data)
+            for path, data in blobs.items():
+                destination = work_root / path
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes(data)
+            selection_or_cfg = work_root / config_name
+            rel_prefix = (
+                work_root.relative_to(root).as_posix() + "/"
+                if work_root.is_relative_to(root) else ""
+            )
+            abs_work = work_root.resolve()
+        else:
+            work_root = root
+            selection_or_cfg = Path(config_path) if config_path else POLICY["regular_path"](root, config_name)
+            rel_prefix = ""
+            abs_work = root.resolve()
+
+        class SnapshotSelection:
+            def __init__(self, root_dir, config_file):
+                self.root = root_dir
+                self._config = str(config_file)
+
+            def config(self, _path):
+                return self._config
+
+            def read(self, path):
+                if blobs is not None:
+                    return blobs[path]
+                return POLICY["regular_path"](self.root, path).read_bytes()
+
+        active_selection = SnapshotSelection(work_root, selection_or_cfg)
+        for finding in diagnostics(active_selection, tools, language, jobs):
+            filename, rule, message, line = finding_fields(finding, language)
+            path = Path(filename)
+            if path.is_absolute():
+                if path.is_relative_to(abs_work):
+                    path = path.relative_to(abs_work)
+                elif path.is_relative_to(work_root):
+                    path = path.relative_to(work_root)
+                elif path.is_relative_to(root):
+                    path = path.relative_to(root)
+            posix_path = path.as_posix()
+            if rel_prefix and posix_path.startswith(rel_prefix):
+                posix_path = posix_path[len(rel_prefix):]
+            path = POLICY["normalized"](posix_path)
+            if path not in selected:
+                raise ValueError(f"diagnostic from outside selected files: {path}")
+            if not rule:
+                raise ValueError(f"{path}:{line}: linter could not parse source: {message}")
+            if path not in sources:
+                sources[path] = active_selection.read(path).splitlines()
+            lines = sources[path]
+            # Count identical findings separately. The key follows the finding
+            # through a rename, while the real path and position stay in reports.
+            snippet = lines[line - 1].strip() if line and 1 <= line <= len(lines) else b""
+            description = without_location(message)
+            fingerprint = hashlib.sha256(description.encode() + b"\0" + snippet).hexdigest()
+            key = (rule, fingerprint)
+            counts[key] += 1
+            locations[key].append((path, line, message))
+            grouped[path, rule, description][fingerprint] += 1
+    return len(jobs), counts, locations, grouped
+
+
+def collect(selection, tools, language):
+    jobs = list(selection.select([language]))
+    size, counts, locations, _ = collect_for(
+        selection.root, tools, language, jobs,
+        config_path=selection.config(CONFIG[language]),
+    )
+    return size, counts, locations
 
 
 def baseline(text, *, legacy=False):
@@ -177,21 +278,136 @@ def grew(current, previous):
     return bool(current - previous)
 
 
-def baseline_history(root, filename):
-    # Full path history and per-parent merge diffs retain the cap from a
-    # merged branch even if the resolution matches the first parent's file.
-    entries = git(root, "log", "--full-history", "-m", "--format=", "--raw",
-                  "--no-abbrev", "--no-renames", "-z", "--", filename)
-    objects = set()
-    for metadata in entries.rstrip(b"\0").split(b"\0")[::2]:
-        for oid in metadata.split()[2:4]:
-            if oid.strip(b"0"):
-                objects.add(oid.decode())
-    return objects
+def ignore_revs(root, rev="HEAD"):
+    if not git(root, "ls-tree", "-z", rev, "--", ".git-blame-ignore-revs"):
+        return set()
+    revs = set()
+    for raw in git(root, "show", f"{rev}:.git-blame-ignore-revs").decode().splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if line and re.fullmatch(r"[0-9a-fA-F]{40,64}", line):
+            revs.add(line.lower())
+    return revs
 
 
-def verify_shrinkage(root, filename, allowances):
-    history = baseline_history(root, filename)
+def committed_baseline(root, rev, filename, cache):
+    key = (rev, filename)
+    if key in cache:
+        return cache[key]
+    entry = git(root, "ls-tree", "-z", rev, "--", filename)
+    if not entry:
+        cache[key] = None
+        return None
+    oid = entry.split(b"\t", 1)[0].split()[2].decode()
+    result = baseline_blob(root, oid)
+    cache[key] = result
+    return result
+
+
+def select_changed(root, language, changed, *, rev=None):
+    if not changed:
+        return []
+    ordered = sorted(changed)
+    selection = Selection(
+        root, scope="all",
+        rev_range=(f"{rev}..{rev}" if rev is not None else None),
+        paths=ordered,
+    )
+    return [job for job in selection.select([language]) if job[0] in changed]
+
+
+def rekey_transitions(root, tools, language, before_rev, after_rev):
+    if after_rev is None:
+        changed = FORMAT["diff_paths"](root, before_rev)
+        label = "working tree"
+    else:
+        changed = FORMAT["diff_paths"](root, before_rev, after_rev)
+        label = after_rev
+    if not changed:
+        return []
+    for guarded in (CONFIG[language], POLICY["MANIFEST"], POLICY["DIALECTS"]):
+        if guarded in changed:
+            raise ValueError(f"{label}: re-key cannot modify {guarded}")
+    before_jobs = select_changed(root, language, changed, rev=before_rev)
+    after_jobs = select_changed(root, language, changed, rev=after_rev)
+    if not before_jobs and not after_jobs:
+        return []
+    if {path for path, _, _ in before_jobs} != {path for path, _, _ in after_jobs}:
+        raise ValueError(f"{label}: re-key changed the set of {language} files")
+    _, _, _, before_groups = collect_for(root, tools, language, before_jobs, rev=before_rev)
+    _, _, _, after_groups = collect_for(root, tools, language, after_jobs, rev=after_rev)
+    transitions = []
+    for key in sorted(before_groups.keys() | after_groups.keys()):
+        path, rule, _ = key
+        before_fps = before_groups.get(key, Counter())
+        after_fps = after_groups.get(key, Counter())
+        if sum(before_fps.values()) != sum(after_fps.values()):
+            raise ValueError(
+                f"{label}: {path}: {rule} findings changed "
+                f"({sum(before_fps.values())} -> {sum(after_fps.values())})"
+            )
+        common = before_fps & after_fps
+        old_fps = before_fps - common
+        new_fps = after_fps - common
+        if old_fps or new_fps:
+            transitions.append((
+                Counter({(rule, fp): count for fp, count in old_fps.items()}),
+                Counter({(rule, fp): count for fp, count in new_fps.items()}),
+            ))
+    return transitions
+
+
+def baseline_commits(root, filename):
+    raw = git(
+        root, "log", "--full-history", "-m", "--format=__COMMIT__%n%H %P%n",
+        "--raw", "--no-abbrev", "--no-renames", "-z", "HEAD", "--", filename,
+    )
+    commits = {}
+    for chunk in raw.split(b"__COMMIT__\n")[1:]:
+        header, _, rest = chunk.partition(b"\n")
+        if not rest.strip(b"\0\n"):
+            continue
+        fields = header.decode().split()
+        commit = fields[0]
+        if commit not in commits:
+            commits[commit] = tuple(fields[1:])
+    return list(commits.items())
+
+
+def commit_parents(root, rev):
+    fields = git(root, "rev-list", "--parents", "-n", "1", rev).decode().split()
+    return tuple(fields[1:])
+
+
+def topo_sweeps_between(root, parent, commit, ignored):
+    if not ignored:
+        return []
+    revs = git(root, "rev-list", "--reverse", "--topo-order", f"{parent}..{commit}").decode().splitlines()
+    return [rev for rev in revs if rev in ignored]
+
+
+def apply_transitions(base, transitions, target):
+    allowed = base.copy()
+    for old_fps, new_fps in transitions:
+        if old_fps <= allowed:
+            allowed -= old_fps
+            allowed += new_fps
+        else:
+            available = 0
+            for key, count in old_fps.items():
+                take = min(allowed[key], count)
+                if take:
+                    allowed[key] -= take
+                    available += take
+            for key, count in new_fps.items():
+                give = min(available, target[key], count)
+                if give:
+                    allowed[key] += give
+                    available -= give
+    return +allowed
+
+
+def verify_shrinkage(root, tools, language, filename, allowances, merge_cap=None):
+    history = baseline_commits(root, filename)
     entry = git(root, "ls-tree", "-z", "HEAD", "--", filename)
     if not entry:
         if history:
@@ -199,21 +415,72 @@ def verify_shrinkage(root, filename, allowances):
         return
     tracked_oid = entry.split(b"\t", 1)[0].split()[2].decode()
     tracked = baseline_blob(root, tracked_oid)
-    if grew(allowances, tracked):
+    cap = tracked if merge_cap is None else merge_cap
+    if grew(allowances, cap):
         raise ValueError(f"{filename}: working baseline grew relative to HEAD")
-    for oid in history - {tracked_oid}:
-        if grew(tracked, baseline_blob(root, oid)):
-            raise ValueError(f"{filename}: committed baseline grew relative to an earlier version")
+    ignored = ignore_revs(root)
+    blob_cache = {}
+    rekey_cache = {}
+    for commit, parents in history:
+        current = committed_baseline(root, commit, filename, blob_cache)
+        for parent in parents:
+            previous = committed_baseline(root, parent, filename, blob_cache)
+            if previous is None:
+                continue
+            if current is None:
+                raise ValueError(f"{filename}: committed baseline was deleted")
+            if current == previous or not grew(current, previous):
+                continue
+            sweeps = topo_sweeps_between(root, parent, commit, ignored)
+            if not sweeps or any(len(key) == 3 for key in previous):
+                raise ValueError(f"{filename}: committed baseline grew relative to an earlier version")
+            allowed = previous.copy()
+            for sweep in sweeps:
+                if sweep not in rekey_cache:
+                    sweep_parents = commit_parents(root, sweep)
+                    if len(sweep_parents) != 1:
+                        raise ValueError(f"{sweep}: re-key sweep must have one parent")
+                    rekey_cache[sweep] = rekey_transitions(
+                        root, tools, language, sweep_parents[0], sweep,
+                    )
+                allowed = apply_transitions(allowed, rekey_cache[sweep], current)
+            if grew(current, allowed):
+                raise ValueError(f"{filename}: committed baseline grew relative to an earlier version")
 
 
-def merge_allowances(root, filename):
+def merge_allowances(root, tools, language, filename):
     if not git(root, "ls-files", "--unmerged", "-z", "--", filename):
-        return None
-    # Both sides must still allow a finding. The conflicted working file is
-    # only used as the expected bytes for the atomic replacement.
+        return None, None
+    # Both sides must still allow a finding. Project across any listed sweeps
+    # since the merge base so a formatting sweep can merge with a lint fix.
     ours = baseline(git(root, "show", f":2:{filename}").decode())
     theirs = baseline(git(root, "show", f":3:{filename}").decode())
-    return ours & theirs
+    merge_head = subprocess.run(
+        ["/usr/bin/git", "rev-parse", "--verify", "--quiet", "MERGE_HEAD^{commit}"],
+        cwd=root, capture_output=True, text=True, timeout=10,
+    )
+    if merge_head.returncode == 0:
+        other = merge_head.stdout.strip()
+        head = git(root, "rev-parse", "HEAD").decode().strip()
+        base = git(root, "merge-base", head, other).decode().strip()
+        for source_rev, target_map, peer_map in (
+            (head, theirs, ours),
+            (other, ours, theirs),
+        ):
+            ignored = ignore_revs(root, source_rev)
+            for sweep in topo_sweeps_between(root, base, source_rev, ignored):
+                sweep_parents = commit_parents(root, sweep)
+                if len(sweep_parents) != 1:
+                    raise ValueError(f"{sweep}: re-key sweep must have one parent")
+                transitions = rekey_transitions(
+                    root, tools, language, sweep_parents[0], sweep,
+                )
+                projected = apply_transitions(target_map, transitions, peer_map)
+                if target_map is theirs:
+                    theirs = projected
+                else:
+                    ours = projected
+    return ours & theirs, ours
 
 
 def render(entries):
@@ -230,6 +497,8 @@ def main():
                         help="print initial baseline to stdout when the baseline is absent")
     output.add_argument("--refresh", action="store_true",
                         help="atomically remove stale allowances in place")
+    output.add_argument("--rekey", action="store_true",
+                        help="atomically re-key allowances changed only by formatting")
     args = parser.parse_args()
     root = Path(os.fsdecode(git(Path.cwd(), "rev-parse", "--show-toplevel").rstrip(b"\n")))
     filename = BASELINES[args.language]
@@ -241,25 +510,42 @@ def main():
     refresh = shlex.join(refresh_args)
     original = None
     merging = False
+    rekey_count = 0
     if args.initialize:
         if ((root / filename).exists() or (root / filename).is_symlink()
-                or baseline_history(root, filename)):
+                or baseline_commits(root, filename)):
             raise ValueError(f"{filename}: baseline already exists")
         allowances = Counter()
     else:
         original = POLICY["regular_path"](root, filename).read_bytes()
-        allowances = merge_allowances(root, filename)
+        allowances, merge_cap = merge_allowances(root, tools, args.language, filename)
         merging = allowances is not None
         if merging and not args.refresh:
             raise ValueError(f"{filename}: baseline merge conflict. Refresh with: {refresh}")
         if not merging:
             allowances = baseline(original.decode())
-        verify_shrinkage(root, filename, allowances)
+        verify_shrinkage(root, tools, args.language, filename, allowances, merge_cap)
+        if args.rekey:
+            head_entry = git(root, "ls-tree", "-z", "HEAD", "--", filename)
+            if not head_entry:
+                raise ValueError(f"{filename}: re-key requires a committed baseline")
+            tracked = baseline_blob(root, head_entry.split(b"\t", 1)[0].split()[2].decode())
+            if allowances != tracked:
+                raise ValueError(f"{filename}: working baseline differs from HEAD")
+            transitions = rekey_transitions(root, tools, args.language, "HEAD", None)
+            allowances = apply_transitions(tracked, transitions, Counter())
+            rekey_count = sum(sum(new_fps.values()) for _, new_fps in transitions)
     size, current, locations = collect(selection, tools, args.language)
     new = current - allowances
     stale = allowances - current
     if args.initialize:
         print(render(current), end="")
+        return 0
+    if args.rekey and not new and not stale:
+        updated = render(allowances).encode()
+        if updated != original:
+            FORMAT["replace_source"](root, filename, original, updated)
+        print(f"{filename}: re-keyed {rekey_count} allowances")
         return 0
     if args.refresh and not new:
         updated = render(current).encode()
