@@ -37,6 +37,7 @@ COMMON_FILES = {
     "inventory/packages.tsv": "common/packages.tsv",
     "inventory/binaries.tsv": "common/binaries.tsv",
     "inventory/licences.tsv": "common/licences.tsv",
+    release.licences.COPYRIGHTS: "common/copyrights.tar.gz",
     "inventory/provenance.json": "common/provenance.json",
 }
 # The two files the build host never runs: a change to either needs no new build,
@@ -218,6 +219,7 @@ def compose(system: dict, variant: str, release_id: str, repository: Path, outer
     ]
     return {
         "schema_version": release.SCHEMA_VERSION,
+        "pending_licences": [],
         "release_id": release_id,
         "directory_name": release.DIRECTORY_PREFIX + release_id,
         "product_family": release.PRODUCT_FAMILY,
@@ -279,6 +281,10 @@ def publish(candidate: Path, variant: str, release_id: str, release_root: Path,
 
     image_name = f"variants/{variant}/system.erofs"
     sums = check_candidate_sums(candidate, image_name)
+    candidate_manifest = release.require_exact_keys(
+        read_json(candidate / release.licences.CANDIDATE_MANIFEST, "the candidate manifest"),
+        {"pending_licences"}, "candidate manifest")
+    release.require_no_pending_licences(candidate_manifest)
     provenance = read_json(candidate / "common/provenance.json", "the candidate's provenance")
     builder = read_json(candidate / "common/builder.json", "the candidate's builder record")
     check_provenance(provenance, repository)

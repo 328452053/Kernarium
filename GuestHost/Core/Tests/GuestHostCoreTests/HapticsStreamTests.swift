@@ -2,9 +2,10 @@
 
 import Darwin
 import Foundation
+import GuestHostCoreTestSupport
 import Testing
 
-@testable import AndariumCore
+@testable import GuestHostCore
 
 /// The haptics stream against a guest on the other end of a real socket that
 /// reads nothing: what it does with acknowledgements the connection cannot take.

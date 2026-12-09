@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-import AndariumCore
+import GuestHostCore
 import Foundation
 
 /// A timed run of controllers for something that is not a person: connects,
 /// states, battery levels and disconnects, played against a `GamepadSession`.
 /// It is simulated input: the unit tests and the test-only probe tool use it,
 /// and the application does not link this target.
-package struct GamepadScript: Sendable {
+public struct GamepadScript: Sendable {
     package enum Step: Sendable {
         case connect(GamepadController, GamepadState)
         case submit(id: Int, GamepadState)
@@ -21,7 +21,7 @@ package struct GamepadScript: Sendable {
     package init(_ steps: [Step]) { self.steps = steps }
 
     /// Plays the steps in order against `session`; `sleep` is asked for each wait.
-    package func play(
+    public func play(
         on session: GamepadSession, sleep: (Int) -> Void = { usleep(UInt32(max(0, $0)) * 1000) }
     ) {
         for step in steps {
@@ -46,9 +46,9 @@ package struct GamepadScript: Sendable {
     ]
 
     /// The names a probe tool can ask for.
-    package static let names = ["identity", "buttons", "hotplug"]
+    public static let names = ["identity", "buttons", "hotplug"]
 
-    package static func named(_ name: String) -> GamepadScript? {
+    public static func named(_ name: String) -> GamepadScript? {
         switch name {
         case "identity": identity
         case "buttons": buttons

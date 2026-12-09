@@ -14,15 +14,18 @@ fail()
 usage()
 {
 	printf '%s\n' 'Usage: build.sh --inputs PATH --graphics PATH --work ABSENT_PATH --output-dir ABSENT_PATH' \
+		'                (--installer-notice FILE | --pending-installer-notice)' \
 		'                [--variants "NAME ..."]'
 	printf '%s\n' 'Variants: zstd3-1m zstd15-64k zstd15-16k (default: zstd15-64k)'
 }
 . "$here/../producer.sh"
-inputs= graphics= work_dir= output_dir= variants=zstd15-64k
+inputs= graphics= installer_notice= pending_installer= work_dir= output_dir= variants=zstd15-64k
 while [ "$#" -gt 0 ]; do
 	case "$1" in
 	--inputs) inputs=$2; shift 2 ;;
 	--graphics) graphics=$2; shift 2 ;;
+	--installer-notice) installer_notice=$2; shift 2 ;;
+	--pending-installer-notice) pending_installer=yes; shift ;;
 	--work) work_dir=$2; shift 2 ;;
 	--output-dir) output_dir=$2; shift 2 ;;
 	--variants) variants=$2; shift 2 ;;
@@ -31,6 +34,12 @@ while [ "$#" -gt 0 ]; do
 	esac
 done
 case "$inputs:$graphics:$work_dir:$output_dir" in /*:/*:/*:/*) ;; *) usage >&2; exit 2 ;; esac
+case "$pending_installer:$installer_notice" in
+yes:) notice_args=(--pending-installer-notice) ;;
+:/*) notice_args=(--installer-notice "$installer_notice")
+	python3 -B "$here/licences.py" --verify-installer "$installer_notice" ;;
+*) usage >&2; exit 2 ;;
+esac
 # One mkfs.erofs option string per variant: the compressor and its level, and the
 # size of a physical cluster, which a guest page fault decompresses whole.
 variant_options()
@@ -59,7 +68,11 @@ mkdir -p "$root"
 sudo -n tar --zstd -xf "$inputs/base.tar.zst" -C "$root"
 # The overlay belongs to root in the image whoever owns the checkout.
 sudo -n cp -a --no-preserve=ownership "$here/overlay/." "$root/"
+sudo -n install -D -m 0644 "$repository/LICENSE" "$root/usr/share/doc/deckarium-image/copyright"
 sudo -n chroot "$root" useradd -m -s /bin/bash -u 1000 -U uml
+sudo -n chroot "$root" groupadd --system uhid
+sudo -n chroot "$root" useradd --system --gid uhid --no-create-home --home-dir /nonexistent \
+	--shell /usr/sbin/nologin kernarium-gamepad
 sudo -n chroot "$root" passwd -d uml
 for group in sudo video audio input render; do
 	if sudo -n chroot "$root" getent group "$group" >/dev/null; then
@@ -131,12 +144,13 @@ sudo -n rm -f "$root/etc/machine-id" "$root/var/lib/dbus/machine-id"
 sudo -n ln -s /var/lib/dbus/machine-id "$root/etc/machine-id"
 sudo -n systemctl --root="$root" mask getty@tty1.service
 
-# The splash renderer and the VA-API backend are compiled offline in the
+# First-party guest programs are compiled offline in the
 # prepared builder root, whose libraries are exactly the ones this image ships.
 builder=$work_dir/builder
 mkdir -p "$builder"
 sudo -n tar --zstd -xf "$inputs/builder.tar.zst" -C "$builder"
 sudo -n cp -a "$here/splash" "$builder/splash"
+sudo -n cp -a "$here/relay" "$builder/relay"
 sudo -n cp -a "$repository/tools/video/va-v4l2" "$builder/va-v4l2"
 sudo -n rm -rf "$builder/va-v4l2/build"
 "$here/run-in-root.sh" "$builder" env CCACHE_DISABLE=1 sh -eu -c \
@@ -155,9 +169,24 @@ sudo -n chroot "$root" ldd /usr/lib/x86_64-linux-gnu/dri/uml_drv_video.so > "$wo
 if grep -q 'not found' "$work_dir/uml_drv_video.ldd"; then
 	fail "the VA-API backend needs libraries the image lacks: $(grep 'not found' "$work_dir/uml_drv_video.ldd" | tr -d '\t' | tr '\n' ' ')"
 fi
+# Bind the shared source read-only in the builder's private mount namespace.
+"$here/relay/run-in-builder.sh" "$builder" "$repository/android/lineage-24/overlay/gamepad" \
+	env CCACHE_DISABLE=1 sh -eu -c '
+		cd /relay
+		cmake --preset steam-sdk -B /relay-build
+		cmake --build /relay-build
+	'
+sudo -n install -m 0755 "$builder/relay-build/kernarium-gamepad" "$root/usr/local/libexec/kernarium-gamepad"
+sudo -n install -D -m 0644 "$repository/LICENSES/Apache-2.0.txt" \
+	"$root/usr/share/doc/kernarium-gamepad/copyright"
+sudo -n chroot "$root" ldd /usr/local/libexec/kernarium-gamepad > "$work_dir/kernarium-gamepad.ldd"
+if grep -q 'not found' "$work_dir/kernarium-gamepad.ldd"; then
+	fail "the controller relay needs libraries the image lacks: $(grep 'not found' "$work_dir/kernarium-gamepad.ldd" | tr -d '\t' | tr -d '\n')"
+fi
 sudo -n rm -rf "$builder"
 
 # The maintained Vulkan guest owns its own architecture-aware importer.
+python3 -B "$here/licences.py" --verify-graphics "$graphics/runtime.receipt.json" "$inputs/graphics-sources"
 sudo -n python3 -B "$repository/tools/rootfs/vulkan/install-runtime.py" \
 	--architecture amd64 --source "$graphics/runtime" \
 	--receipt "$graphics/runtime.receipt.json" --root "$root"
@@ -177,9 +206,14 @@ mkdir -p "$stage/common" "$stage/variants"
 # The tree is audited before it is sealed (a failure costs no sealing) and again,
 # below, as extracted from each sealed file.
 sudo -n python3 -B "$here/verify-image.py" --root "$root" --output "$stage/common/binaries.tsv"
-sudo -n chroot "$root" dpkg-query -W -f='${binary:Package}\t${Version}\n' | sort > "$stage/common/packages.tsv"
-python3 -B "$here/licences.py" --root "$root" --output "$stage/common/licences.tsv" \
-	--installer-version "$(python3 -B -c 'import json,sys; print(json.load(open(sys.argv[1]))["steam_installer_manifest_version"])' "$here/sources.json")"
+{
+	printf 'package\tversion\tarchitecture\n'
+	sudo -n chroot "$root" dpkg-query -W -f='${Package}\t${Version}\t${Architecture}\t${db:Status-Status}\n' |
+		awk -F '\t' '$4 == "installed" {print $1 "\t" $2 "\t" $3}' | LC_ALL=C sort
+} > "$stage/common/packages.tsv"
+python3 -B "$here/licences.py" --root "$root" --packages "$stage/common/packages.tsv" \
+	--output "$stage/common/licences.tsv" --copyrights "$stage/common/copyrights.tar.gz" \
+	--candidate-manifest "$stage/common/candidate-manifest.json" "${notice_args[@]}"
 python3 -B - "$stage/common/builder.json" <<'BUILDER'
 import json, platform, re, subprocess, sys
 first = lambda command: (lambda r: (r.stdout + r.stderr).strip().splitlines()[0])(

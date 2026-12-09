@@ -17,21 +17,29 @@ from __future__ import annotations
 __import__("sys").dont_write_bytecode = True
 
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path, PurePosixPath
 import re
 import stat
+import subprocess
 import sys
+import tarfile
 
 HERE = Path(__file__).resolve().parent
 REPOSITORY = HERE.parents[2] if len(HERE.parents) > 2 else HERE
-for _tools in ("kernel/common/artifacts", "android/lineage-24/tools"):
-    if str(REPOSITORY / _tools) not in sys.path:
-        sys.path.insert(0, str(REPOSITORY / _tools))
+for _tools in (HERE, REPOSITORY / "kernel/common/artifacts", REPOSITORY / "android/lineage-24/tools"):
+    if str(_tools) not in sys.path:
+        sys.path.insert(0, str(_tools))
 import android_image  # noqa: E402
 import contract_checks  # noqa: E402
 import release_inputs  # noqa: E402
+
+_licence_spec = importlib.util.spec_from_file_location("deckarium_licences", HERE / "licences.py")
+assert _licence_spec and _licence_spec.loader
+licences = importlib.util.module_from_spec(_licence_spec)
+_licence_spec.loader.exec_module(licences)
 
 _CHECKS = contract_checks.ContractChecks("Deckarium image release")
 error = _CHECKS.error
@@ -50,7 +58,8 @@ INPUT_LIST = f"{METADATA}/input-paths.tsv"
 DISK_POLICY = f"{METADATA}/disk-policy.json"
 LOCK = f"{PRODUCER}/sources.json"
 KERNEL_DESCRIPTOR = "kernel/mainline-6.18/slices/x86_64/artifacts/accepted-4k.env"
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
+LEGACY_SCHEMA_VERSION = 3
 PRODUCT_FAMILY = "deckarium-debian13-x86_64-4k"
 DIRECTORY_PREFIX = "deckarium-debian13-x86_64-4k-"
 MANIFEST = "release-manifest.json"
@@ -62,7 +71,7 @@ VARIANTS = {
     "zstd15-16k": (15, 1 << 14),
 }
 LABELS = {"guest/system.erofs": "uml-steam-x86"}
-PAYLOADS = {
+LEGACY_PAYLOADS = {
     "guest/system.erofs": ("system-image", "erofs"),
     "guest/disk-policy.json": ("disk-policy", "json"),
     "inventory/packages.tsv": ("package-inventory", "tsv"),
@@ -71,15 +80,17 @@ PAYLOADS = {
     "inventory/provenance.json": ("provenance", "json"),
     "inventory/image-audit.json": ("image-audit", "json"),
 }
+PAYLOADS = {**LEGACY_PAYLOADS, licences.COPYRIGHTS: ("copyright-notices", "tar.gz")}
 IMAGES = ("guest/system.erofs",)
 # What an application carries of a release: the manifest, the image, the disk
 # policy the host reads, and the licence inventory its acknowledgements list.
 STAGED_FILES = (MANIFEST, *IMAGES, "guest/disk-policy.json", "inventory/licences.tsv")
 
-TOP_LEVEL_KEYS = {
+LEGACY_TOP_LEVEL_KEYS = {
     "schema_version", "release_id", "directory_name", "product_family", "acceptance",
     "published_at_utc", "kernel", "image", "installer", "source", "outer", "producer", "inventory",
 }
+TOP_LEVEL_KEYS = LEGACY_TOP_LEVEL_KEYS | {"pending_licences"}
 KERNEL_KEYS = {"slice", "family", "release_id", "release", "page_size", "abi_version",
                "abi_fingerprint", "final_tree"}
 IMAGE_KEYS = {"compression", "data_layout", "system"}
@@ -97,7 +108,8 @@ AUDIT_KEYS = {"schema", "image", "audit", "inventory", "extractor"}
 AUDIT_IMAGE_KEYS = {"sha256", "size"}
 AUDIT_SCRIPT_KEYS = {"script_sha256", "lock_sha256"}
 AUDIT_INVENTORY_KEYS = {"sha256", "binaries"}
-AUDIT_SCHEMA = 1
+LEGACY_AUDIT_SCHEMA = 1
+AUDIT_SCHEMA = 2
 MINIMUM_INODES = 1000
 # The image's own superblock must account for the whole file: a header alone is no image.
 EROFS_BLOCKS_OFFSET = 1024 + 36
@@ -152,10 +164,26 @@ def file_record(value: object, label: str) -> None:
     require_integer(record["size"], f"{label} size", minimum=1)
 
 
+def pending_licences(value: object) -> list[str]:
+    if value not in ([], [licences.INSTALLER_ROW]):
+        fail("invalid pending_licences in manifest")
+    return value
+
+
+def require_no_pending_licences(manifest: dict) -> None:
+    pending = pending_licences(manifest.get("pending_licences", []))
+    if pending:
+        fail(f"pending licence: {', '.join(pending)}")
+
+
 def validate_manifest(value: object) -> dict:
-    manifest = require_exact_keys(value, TOP_LEVEL_KEYS, "release manifest")
-    if manifest["schema_version"] != SCHEMA_VERSION or isinstance(manifest["schema_version"], bool):
+    schema = value.get("schema_version") if isinstance(value, dict) else None
+    if type(schema) is not int or schema not in (LEGACY_SCHEMA_VERSION, SCHEMA_VERSION):
         fail("release manifest schema version is unsupported")
+    keys = TOP_LEVEL_KEYS if schema == SCHEMA_VERSION else LEGACY_TOP_LEVEL_KEYS
+    manifest = require_exact_keys(value, keys, "release manifest")
+    if schema == SCHEMA_VERSION:
+        pending_licences(manifest["pending_licences"])
     release_id = require_string(manifest["release_id"], "release ID")
     if RELEASE_ID_RE.fullmatch(release_id) is None:
         fail("release ID has an unsafe format")
@@ -233,17 +261,18 @@ def validate_manifest(value: object) -> dict:
     if not isinstance(inventory, list):
         fail("release inventory must be an array")
     seen: list[str] = []
+    payloads = PAYLOADS if manifest["schema_version"] == SCHEMA_VERSION else LEGACY_PAYLOADS
     for index, raw in enumerate(inventory):
         entry = require_exact_keys(raw, INVENTORY_KEYS, f"inventory entry {index}")
         path = safe_relative(entry["path"], f"inventory entry {index} path")
-        if path not in PAYLOADS:
+        if path not in payloads:
             fail(f"undeclared release payload: {path}")
-        if (entry["role"], entry["format"]) != PAYLOADS[path]:
+        if (entry["role"], entry["format"]) != payloads[path]:
             fail(f"inventory role or format differs for {path}")
         require_integer(entry["size"], f"inventory size for {path}", minimum=1)
         require_hex(entry["sha256"], 64, f"inventory SHA-256 for {path}")
         seen.append(path)
-    if seen != sorted(PAYLOADS):
+    if seen != sorted(payloads):
         fail("release inventory differs from its fixed contract")
     return manifest
 
@@ -320,6 +349,7 @@ def verify_tracked_identity(manifest: dict, repository: Path, release_root: Path
 
 def acceptance_values(manifest: dict, manifest_sha256: str) -> dict[str, str]:
     """The descriptor's values: `manifest_sha256` is the digest of the manifest file, which binds every field."""
+    require_no_pending_licences(manifest)
     return {PREFIX + key: value for key, value in {
         "SCHEMA": str(manifest["schema_version"]),
         "RELEASE_ID": manifest["release_id"],
@@ -339,6 +369,7 @@ def acceptance_values(manifest: dict, manifest_sha256: str) -> dict[str, str]:
 
 def render_acceptance(manifest: dict, manifest_sha256: str) -> str:
     """The accepted-release.env text that selects a release."""
+    require_current_schema(manifest)
     values = acceptance_values(manifest, manifest_sha256)
     lines = ["# SPDX-License-Identifier: GPL-2.0-or-later",
              "# Reviewed static Deckarium Debian 13 x86-64 4 KiB image release identity."]
@@ -360,7 +391,7 @@ def render_no_release() -> str:
 def read_acceptance(path: Path) -> dict[str, str] | None:
     """The descriptor's values, or None when it records that nothing is accepted."""
     values = parse_assignments(path, error)
-    if values.get(PREFIX + "SCHEMA") != str(SCHEMA_VERSION):
+    if values.get(PREFIX + "SCHEMA") not in (str(LEGACY_SCHEMA_VERSION), str(SCHEMA_VERSION)):
         fail("accepted descriptor has an unsupported schema")
     if values.get(PREFIX + "RELEASE_ID") == "":
         if set(values) != {PREFIX + "SCHEMA", PREFIX + "RELEASE_ID"}:
@@ -382,7 +413,7 @@ def verify_acceptance(manifest: dict, descriptor: dict[str, str], manifest_sha25
 
 def verify_inventory(release_root: Path, manifest: dict) -> dict[str, str]:
     """Check the files against the manifest's sizes and digests; return each payload's digest."""
-    expected_files = set(PAYLOADS) | {MANIFEST}
+    expected_files = {entry["path"] for entry in manifest["inventory"]} | {MANIFEST}
     expected_dirs = {"."} | {str(parent) for relative in expected_files
                              for parent in PurePosixPath(relative).parents if str(parent) != "."}
     actual_files: set[str] = set()
@@ -448,9 +479,11 @@ def read_audit(release_root: Path) -> dict:
 
 def parse_audit(receipt: dict) -> dict:
     """The receipt of an audit of a sealed image, checked for its shape."""
-    require_exact_keys(receipt, AUDIT_KEYS, "image audit receipt")
-    if receipt["schema"] != AUDIT_SCHEMA or isinstance(receipt["schema"], bool):
+    schema = receipt.get("schema")
+    if type(schema) is not int or schema not in (LEGACY_AUDIT_SCHEMA, AUDIT_SCHEMA):
         fail("the image audit receipt has an unsupported schema")
+    require_exact_keys(receipt, AUDIT_KEYS | ({"direct_licences"} if schema == AUDIT_SCHEMA else set()),
+                       "image audit receipt")
     file_record(require_exact_keys(receipt["image"], AUDIT_IMAGE_KEYS, "audit.image"), "audit.image")
     script = require_exact_keys(receipt["audit"], AUDIT_SCRIPT_KEYS, "audit.audit")
     for key in AUDIT_SCRIPT_KEYS:
@@ -459,11 +492,19 @@ def parse_audit(receipt: dict) -> dict:
     require_hex(inventory["sha256"], 64, "audit.inventory.sha256")
     require_integer(inventory["binaries"], "audit binaries", minimum=1)
     require_string(receipt["extractor"], "audit extractor")
+    if schema == AUDIT_SCHEMA:
+        components = require_exact_keys(receipt["direct_licences"], licences.DIRECT_COMPONENTS,
+                                        "audit direct licences")
+        for name, component in components.items():
+            require_exact_keys(component, {"version", "licences", "notice_sha256"}, f"audit licence for {name}")
+            require_string(component["version"], f"audit licence version for {name}")
+            require_string(component["licences"], f"audit licence identifier for {name}")
+            require_hex(component["notice_sha256"], 64, f"audit notice digest for {name}")
     return receipt
 
 
 def verify_audit(release_root: Path, manifest: dict, digests: dict[str, str],
-                 repository: Path | None) -> None:
+                 repository: Path | None) -> dict:
     """The audit that vouches for the image saw exactly these bytes and produced this inventory.
 
     Against the tracked tree (`repository`), it also ran this commit's audit script on this commit's lock.
@@ -479,13 +520,46 @@ def verify_audit(release_root: Path, manifest: dict, digests: dict[str, str],
             fail("the image was audited by another audit script than this commit's")
         if receipt["audit"]["lock_sha256"] != sha256_file(repository / LOCK):
             fail("the image was audited against another lock than this commit's")
+    return receipt
+
+
+def verify_licence_inventory(release_root: Path, manifest: dict, receipt: dict, provenance: dict,
+                             repository: Path | None) -> None:
+    if receipt["schema"] != AUDIT_SCHEMA:
+        fail("the sealed image audit does not record direct licences")
+    components = receipt["direct_licences"]
+    try:
+        if repository is not None:
+            runtime = provenance.get("vulkan_runtime")
+            if not isinstance(runtime, dict):
+                raise ValueError("the provenance records no guest graphics runtime")
+            vulkan = repository / "tools/rootfs/vulkan"
+            inputs = licences.steam_inputs
+            pins = inputs.graphics_rows(vulkan / "sources.tsv")
+            if errors := inputs.graphics_identity_errors(runtime, rows=pins, vulkan=vulkan):
+                raise ValueError(errors[0])
+            graphics = manifest["source"]["guest_graphics"]
+            if (graphics["mesa_release"] != pins["mesa"]["release_ref"]
+                    or graphics["receipt_sha256"] != runtime.get("source_receipt_sha256")):
+                raise ValueError("the graphics provenance differs from the manifest")
+            expected = licences.direct_records(licences.graphics_rows(runtime, pins)
+                                               + licences.local_rows(repository, tracked=True))
+            for name, record in expected.items():
+                if components[name] != record:
+                    raise ValueError(f"{name}: audited licence differs from the producer record")
+        licences.verify_inventory(release_root / "inventory/packages.tsv",
+                                  release_root / "inventory/licences.tsv",
+                                  release_root / licences.COPYRIGHTS,
+                                  manifest["installer"]["manifest_version"], components)
+    except (ValueError, OSError, tarfile.TarError) as exc:
+        fail(f"invalid release licence inventory: {exc}")
 
 
 def verify_semantics(release_root: Path, manifest: dict, digests: dict[str, str] | None = None,
                      repository: Path | None = None) -> None:
     digests = digests or {entry["path"]: sha256_file(release_root / entry["path"]) for entry in manifest["inventory"]}
     check_image(release_root, manifest, "guest/system.erofs", "the system image", digests["guest/system.erofs"])
-    verify_audit(release_root, manifest, digests, repository)
+    receipt = verify_audit(release_root, manifest, digests, repository)
     policy = json.loads((release_root / "guest/disk-policy.json").read_text(encoding="utf-8"))
     if policy.get("data_layout") != manifest["image"]["data_layout"]:
         fail("the disk policy's data layout differs from the manifest's")
@@ -495,6 +569,25 @@ def verify_semantics(release_root: Path, manifest: dict, digests: dict[str, str]
         fail("the provenance records another installer than the manifest")
     if provenance.get("steam_installer_manifest_version") != manifest["installer"]["manifest_version"]:
         fail("the provenance names another installer manifest version than the manifest")
+    if manifest["schema_version"] == SCHEMA_VERSION:
+        verify_licence_inventory(release_root, manifest, receipt, provenance, repository)
+
+
+def require_current_schema(manifest: dict) -> None:
+    if manifest["schema_version"] != SCHEMA_VERSION:
+        fail(f"new releases require schema {SCHEMA_VERSION} licence inventories")
+
+
+def require_committed_descriptor(descriptor: Path, repository: Path) -> None:
+    try:
+        committed = subprocess.check_output(
+            ["git", "--no-replace-objects", "-C", str(repository), "show", f"HEAD:{DESCRIPTOR}"],
+            stderr=subprocess.DEVNULL, timeout=10)
+        if descriptor.is_file() and not descriptor.is_symlink() and descriptor.read_bytes() == committed:
+            return
+    except (OSError, subprocess.SubprocessError):
+        pass
+    fail("legacy releases require the committed acceptance descriptor")
 
 
 def verify_release(release_root: Path, repository: Path, *, descriptor: Path | None = None,
@@ -510,6 +603,11 @@ def verify_release(release_root: Path, repository: Path, *, descriptor: Path | N
     if not release_root.is_dir() or release_root.is_symlink():
         fail("release source must be a regular local directory")
     manifest = load_manifest(release_root)
+    require_no_pending_licences(manifest)
+    if descriptor is None:
+        require_current_schema(manifest)
+    elif manifest["schema_version"] == LEGACY_SCHEMA_VERSION:
+        require_committed_descriptor(descriptor, repository)
     if release_root.name != manifest["directory_name"]:
         fail("release directory basename differs from its manifest")
     digests = verify_inventory(release_root, manifest)
@@ -542,6 +640,7 @@ def verify_staged(staged: Path, release_root: Path | None = None) -> dict:
         if not (staged / relative).is_file() or (staged / relative).is_symlink():
             fail(f"the staged {relative} is not a regular file")
     manifest = load_manifest(staged)
+    require_no_pending_licences(manifest)
     entries = {entry["path"]: entry for entry in manifest["inventory"]}
     digests = {}
     for relative in STAGED_FILES[1:]:

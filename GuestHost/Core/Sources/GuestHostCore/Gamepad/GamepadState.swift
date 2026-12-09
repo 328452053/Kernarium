@@ -104,7 +104,7 @@ public struct GamepadBattery: Equatable, Hashable, Sendable {
     public static let none = GamepadBattery(level: 1, state: .full)
 }
 
-/// Everything about a controller's inputs that Android can see, at one moment.
+/// Everything about a controller's inputs that the guest can see, at one moment.
 public struct GamepadState: Equatable, Hashable, Sendable {
     public var buttons: GamepadButtons
     public var directions: GamepadDirections
