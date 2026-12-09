@@ -2,27 +2,26 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Drive the guest installer fetcher with local HTTP response fixtures."""
 
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import redirect_stderr, redirect_stdout
-from email.message import Message
 import errno
 import hashlib
 import importlib.util
 import io
 import json
 import os
-from pathlib import Path
 import socket
 import ssl
 import stat
 import tempfile
 import unittest
+import warnings
+import zipfile
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stderr, redirect_stdout
+from email.message import Message
+from pathlib import Path
 from unittest import mock
 from urllib.error import URLError
 from urllib.request import HTTPSHandler, build_opener
-import warnings
-import zipfile
-
 
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = ROOT / "tools/rootfs/steam-x86_64/overlay/usr/local/libexec/kernarium-steam-fetch.py"

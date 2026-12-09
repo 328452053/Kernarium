@@ -1316,10 +1316,10 @@ class SessionLauncher(unittest.TestCase):
                 self.sleeps.clear()
                 self.clock = 0
 
-                def sleep(seconds):
+                def sleep(seconds, expected_message=message):
                     self.clock += seconds
                     status = (self.runtime / "kernarium-install.status").read_text()
-                    self.assertIn(message, status)
+                    self.assertIn(expected_message, status)
                     raise SystemExit
 
                 with mock.patch.object(session_launcher, "fetch_attempt", return_value=(code, 900, 0)), \
@@ -1329,6 +1329,40 @@ class SessionLauncher(unittest.TestCase):
 
     def test_fetch_retry_policy(self) -> None:
         self.client.unlink()
+
+        def check_retry(code, retries, caption):
+            attempts = terminal_waits = 0
+            self.clock = 0
+            display = mock.Mock()
+
+            def attempt(show, deadline, high_water):
+                nonlocal attempts
+                attempts += 1
+                self.assertLessEqual(attempts, retries, "terminal refusal started another fetch")
+                if attempts == retries and code in (
+                    session_launcher.FETCH_SERVER,
+                    session_launcher.FETCH_TLS,
+                ):
+                    self.clock = deadline
+                return code, deadline, high_water
+
+            def sleep(seconds):
+                nonlocal terminal_waits
+                self.clock += seconds
+                if attempts == retries:
+                    self.assertEqual(display.call_args, mock.call(caption))
+                    terminal_waits += 1
+                    if terminal_waits == 2:
+                        raise SystemExit
+
+            with (
+                mock.patch.object(session_launcher, "fetch_attempt", attempt),
+                mock.patch.object(session_launcher.time, "sleep", sleep),
+                self.assertRaises(SystemExit),
+            ):
+                session_launcher.await_client(self.client, display)
+            self.assertEqual(attempts, retries)
+
         for code, retries, caption in (
             (session_launcher.FETCH_SERVER, 2, "Could not reach Steam. Try again later."),
             (session_launcher.FETCH_TLS, 2, "Could not connect safely to Steam. Check your network and try again."),
@@ -1337,31 +1371,7 @@ class SessionLauncher(unittest.TestCase):
             (session_launcher.FETCH_OFFER_CHANGED, 1, "The Steam installer changed. Check for a Deckarium update."),
         ):
             with self.subTest(code=code):
-                attempts = terminal_waits = 0
-                self.clock = 0
-                display = mock.Mock()
-
-                def attempt(show, deadline, high_water):
-                    nonlocal attempts
-                    attempts += 1
-                    self.assertLessEqual(attempts, retries, "terminal refusal started another fetch")
-                    if attempts == retries and code in (session_launcher.FETCH_SERVER, session_launcher.FETCH_TLS):
-                        self.clock = deadline
-                    return code, deadline, high_water
-
-                def sleep(seconds):
-                    nonlocal terminal_waits
-                    self.clock += seconds
-                    if attempts == retries:
-                        self.assertEqual(display.call_args, mock.call(caption))
-                        terminal_waits += 1
-                        if terminal_waits == 2:
-                            raise SystemExit
-
-                with mock.patch.object(session_launcher, "fetch_attempt", attempt), \
-                        mock.patch.object(session_launcher.time, "sleep", sleep), self.assertRaises(SystemExit):
-                    session_launcher.await_client(self.client, display)
-                self.assertEqual(attempts, retries)
+                check_retry(code, retries, caption)
 
     def test_manifest_failure_captions_distinguish_bad_response_and_changed_offer(self) -> None:
         fetcher = load_tool("steam_caption_fetcher", f"{PRODUCER}/overlay/usr/local/libexec/kernarium-steam-fetch.py")
