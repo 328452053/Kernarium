@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#if !NO_JIT
+
 import GuestHostCore
 import SwiftUI
 
@@ -147,3 +149,5 @@ struct JitQuestionPanel: View {
             .frame(maxWidth: .infinity, minHeight: Self.buttonLabelHeight)
     }
 }
+
+#endif

@@ -831,7 +831,9 @@ extension View {
 /// translated libraries are always on.
 struct HomePerformanceSection: View {
     @Environment(AppModel.self) private var model
+    #if !NO_JIT
     @AccessibilityFocusState private var jitRowFocused: Bool
+    #endif
 
     var body: some View {
         if model.guest != nil, model.highRefreshOffered || model.jitAvailable {
@@ -841,6 +843,7 @@ struct HomePerformanceSection: View {
                     if model.highRefreshOffered {
                         HomeGroup { HighRefreshRow() } footer: { HighRefreshNote() }
                     }
+                    #if !NO_JIT
                     if model.jitAvailable {
                         JitStatusGroup(
                             look: model.jitLook,
@@ -859,6 +862,7 @@ struct HomePerformanceSection: View {
                                 model.jitRowFocusPending = false
                             }
                     }
+                    #endif
                 }
             }
             .id("performance")

@@ -72,7 +72,9 @@ extension AppModel {
     }
 
     private static var buildConfiguration: String {
-        #if DEBUG
+        #if ALTSTORE
+        "AltStore"
+        #elseif DEBUG
         "Debug"
         #else
         "Release"

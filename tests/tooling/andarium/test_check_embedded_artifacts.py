@@ -10,7 +10,8 @@ script on it. The staged and the packaged system disk are tied to the accepted
 release as installed below .build/android/releases, not to a digest their own
 layout names, and a repeated JSON key is refused. An unsigned proof image, which a developer build may embed, is
 refused in the staged and the packaged system, and the Xcode build phase that
-runs the check does so for an archive of the Release configuration only.
+runs the check does so for an archive of the Release or AltStore configuration
+only.
 """
 
 from __future__ import annotations
@@ -1568,11 +1569,12 @@ def build_phase(name: str, project_file: Path = PROJECT) -> dict:
 
 
 class BuildPhaseTests(unittest.TestCase):
-    """An archive of Release runs the check; no other build does."""
+    """An archive of Release or AltStore runs the check; no other build does."""
 
     # Each configuration and action (an archive is the install action).
-    BUILDS = (("Debug", "build"), ("Debug", "install"), ("Release", "build"), ("Release", "install"))
-    CHECKED = ("Release", "install")
+    BUILDS = (("Debug", "build"), ("Debug", "install"), ("Release", "build"), ("Release", "install"),
+              ("AltStore", "build"), ("AltStore", "install"))
+    CHECKED = (("Release", "install"), ("AltStore", "install"))
 
     def setUp(self) -> None:
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -1631,7 +1633,7 @@ class BuildPhaseTests(unittest.TestCase):
         for build in self.BUILDS:
             with self.subTest(build):
                 result = self.run_phase(*build, fixture)
-                if build == self.CHECKED:
+                if build in self.CHECKED:
                     self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertIn("an unsigned proof image", result.stderr)
                 else:
@@ -1648,7 +1650,7 @@ class BuildPhaseTests(unittest.TestCase):
         for build in self.BUILDS:
             with self.subTest(build):
                 result = self.run_phase(*build, fixture)
-                if build == self.CHECKED:
+                if build in self.CHECKED:
                     self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertIn("no AOT artifact is accepted", result.stderr)
                 else:
@@ -1673,7 +1675,7 @@ class BuildPhaseTests(unittest.TestCase):
         for build in self.BUILDS:
             with self.subTest(build):
                 result = self.run_phase(*build, fixture)
-                if build == self.CHECKED:
+                if build in self.CHECKED:
                     self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertIn("example handle", result.stderr)
                 else:
@@ -1688,30 +1690,33 @@ class BuildPhaseTests(unittest.TestCase):
         for build in self.BUILDS:
             with self.subTest(build):
                 result = self.run_phase(*build, fixture)
-                if build == self.CHECKED:
+                if build in self.CHECKED:
                     self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertIn("names a path under a home directory", result.stderr)
                 else:
                     self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_an_explicit_release_install_is_checked_like_an_archive(self) -> None:
-        # Xcode gives an archive and an explicit `xcodebuild install` of Release the
+        # Xcode gives an archive and an explicit `xcodebuild install` of Release or AltStore the
         # same action, and both produce what is handed out: the phase checks both,
         # so an explicit install refuses the example handle too (no archive
         # variable is set here, as for an explicit install).
         fixture = Fixture(self.root)
         fixture.write_info(fixture.app, AndariumFollowXHandle="example_handle")
-        result = self.run_phase("Release", "install", fixture)
-        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("example handle", result.stderr)
+        for configuration in ("Release", "AltStore"):
+            with self.subTest(configuration):
+                result = self.run_phase(configuration, "install", fixture)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("example handle", result.stderr)
 
     def test_an_archive_with_no_follow_handle_or_the_developers_own_passes(self) -> None:
         fixture = Fixture(self.root)
         for info in ({}, {"AndariumFollowXHandle": ""}, {"AndariumFollowXHandle": "a_developer"}):
             fixture.write_info(fixture.app, **info)
-            with self.subTest(info):
-                result = self.run_phase(*self.CHECKED, fixture)
-                self.assertEqual(result.returncode, 0, result.stderr)
+            for build in self.CHECKED:
+                with self.subTest(info=info, build=build):
+                    result = self.run_phase(*build, fixture)
+                    self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_the_accepted_release_passes_the_phase_in_every_build(self) -> None:
         fixture = Fixture(self.root)

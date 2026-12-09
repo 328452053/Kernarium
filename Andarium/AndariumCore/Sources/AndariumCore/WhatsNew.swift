@@ -253,6 +253,12 @@ public struct WhatsNewRequirement: Hashable, Decodable, Sendable {
     public func isShown(by shows: (WhatsNewFeature) -> Bool) -> Bool {
         feature.map(shows) ?? true
     }
+
+    /// Whether Info's history lists the entry: it lists every entry as
+    /// written but one about a feature the build lacks (`decidedByBuild`).
+    public func isListed(by shows: (WhatsNewFeature) -> Bool) -> Bool {
+        feature.map { !$0.decidedByBuild || shows($0) } ?? true
+    }
 }
 
 /// The kind of device an entry is for, written in the notes as `"pad"` or
@@ -276,7 +282,8 @@ public enum WhatsNewDevice: String, Hashable, Decodable, Sendable {
 /// A feature that the application shows only where its own rule says so,
 /// written in the notes as `"addToHomeScreen"`. An entry about one is left out
 /// of the ribbon and its notes on a device or in a build that does not show the
-/// feature, and stays in Info's history as written.
+/// feature, and stays in Info's history as written, unless the build decides
+/// the feature (`decidedByBuild`): then the history leaves it out as well.
 public enum WhatsNewFeature: String, Hashable, Decodable, Sendable, CaseIterable {
     /// Add to Home Screen, in Settings.
     case addToHomeScreen
@@ -288,6 +295,22 @@ public enum WhatsNewFeature: String, Hashable, Decodable, Sendable, CaseIterable
     /// scene's first reading of the screen, so the notes ask it each time
     /// they are drawn.
     case screenArea
+    /// The JIT, whose status and Turn on JIT are on Home: a build without it
+    /// (the AltStore configuration) has no entry about it.
+    case jit
+    /// The update notice, on Home and in Info: only a build that names an
+    /// update source has it.
+    case updateNotice
+
+    /// Whether the build decides the feature for good, not the device or the
+    /// person's settings: a build without it has no reader for an entry about
+    /// it, in Info as well as in the ribbon.
+    public var decidedByBuild: Bool {
+        switch self {
+        case .jit, .updateNotice: true
+        case .addToHomeScreen, .sendFeedback, .screenArea: false
+        }
+    }
 }
 
 private struct AnyKey: CodingKey {
@@ -311,21 +334,71 @@ extension Decoder {
     }
 }
 
-/// The bundled notes: a JSON array of releases, one file for every build.
+/// Entries that a file of their own adds to a release of the notes, for a
+/// feature that only some builds carry: a build that has the feature bundles
+/// the file, and one that does not leaves it out, so the notes it carries hold
+/// no word of the feature.
+public struct WhatsNewAddition: Decodable, Sendable {
+    /// The build of the release the entries join.
+    public let build: Int
+    /// The id of the entry of that release that they follow, in the order
+    /// the notes give; nil for entries that come first.
+    public let after: String?
+    public let entries: [WhatsNewEntry]
+
+    private enum CodingKeys: String, CodingKey, CaseIterable { case build, after, entries }
+
+    public init(from decoder: any Decoder) throws {
+        try decoder.requireOnly(CodingKeys.self)
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        build = try values.decode(Int.self, forKey: .build)
+        after = try values.decodeIfPresent(String.self, forKey: .after)
+        entries = try values.decode([WhatsNewEntry].self, forKey: .entries)
+        guard !entries.isEmpty else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .entries, in: values, debugDescription: "an addition with no entry is not written")
+        }
+    }
+}
+
+/// The bundled notes: a JSON array of releases, one file for every build,
+/// and the files of entries that only some builds carry (`WhatsNewAddition`).
 public enum WhatsNewCatalog {
     public enum Problem: Error, Equatable, Sendable {
         case releaseBeforeNotes(build: Int)
         case duplicateBuild(Int)
         case emptyRelease(build: Int)
         case duplicateEntry(String)
+        case additionToNoRelease(build: Int)
+        case additionAfterNoEntry(String)
     }
 
-    /// The releases in `data`. A release at or before the last build without
+    /// The releases in `data`, with the entries of each file of `additions`
+    /// set where it says. A release at or before the last build without
     /// a record (`WhatsNewRules.buildBeforeRecords`) has no notes, a release
     /// with no entry is not written, and a build or an entry's id appears
     /// once, so a mistake fails the test that reads the bundled file.
-    public static func decode(_ data: Data) throws -> [WhatsNewRelease] {
-        let releases = try JSONDecoder().decode([WhatsNewRelease].self, from: data)
+    public static func decode(_ data: Data, additions: [Data] = []) throws -> [WhatsNewRelease] {
+        var releases = try JSONDecoder().decode([WhatsNewRelease].self, from: data)
+        for file in additions {
+            for addition in try JSONDecoder().decode([WhatsNewAddition].self, from: file) {
+                guard let index = releases.firstIndex(where: { $0.build == addition.build }) else {
+                    throw Problem.additionToNoRelease(build: addition.build)
+                }
+                var entries = releases[index].entries
+                var position = 0
+                if let after = addition.after {
+                    guard let found = entries.firstIndex(where: { $0.id == after }) else {
+                        throw Problem.additionAfterNoEntry(after)
+                    }
+                    position = found + 1
+                }
+                entries.insert(contentsOf: addition.entries, at: position)
+                let release = releases[index]
+                releases[index] = WhatsNewRelease(
+                    build: release.build, version: release.version, date: release.date, entries: entries)
+            }
+        }
         var builds = Set<Int>()
         var ids = Set<String>()
         for release in releases {

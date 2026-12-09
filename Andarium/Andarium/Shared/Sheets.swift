@@ -149,7 +149,7 @@ struct InfoSheet: View {
                     }
                     .padding(.vertical, 6)
                     .accessibilityElement(children: .combine)
-                    if !model.whatsNew.releases.isEmpty {
+                    if !model.whatsNew.history.isEmpty {
                         NavigationLink(value: InfoPage.whatsNew) {
                             HStack(spacing: 12) {
                                 IconTile(symbol: "sparkles")

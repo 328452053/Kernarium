@@ -222,6 +222,16 @@ struct LocalizationTests {
     /// shipped now.
     private static let notesJapaneseKeeps: Set<String> = []
 
+    /// A note in `language`, from the table of its file: `WhatsNew`, or `WhatsNewJIT` for the notes
+    /// about the JIT (a build without the JIT leaves that table out).
+    private func noteWords(_ note: String, in language: String) -> String {
+        for table in ["WhatsNew", "WhatsNewJIT"] {
+            let words = text(String.LocalizationValue(note), table: table, in: language)
+            if words != note { return words }
+        }
+        return note
+    }
+
     @Test(arguments: LocalizationTests.languages)
     func everyNoteOfTheReleasesIsTranslated(language: String) throws {
         let releases = WhatsNewCatalog.load()
@@ -230,7 +240,7 @@ struct LocalizationTests {
         }
         try #require(!notes.isEmpty)
         for note in notes {
-            let translated = text(String.LocalizationValue(note), table: "WhatsNew", in: language)
+            let translated = noteWords(note, in: language)
             let kept = Self.notesEveryLanguageKeeps.contains(note)
                 || (language == "ja" && Self.notesJapaneseKeeps.contains(note))
             if kept {
