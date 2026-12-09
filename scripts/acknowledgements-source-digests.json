@@ -17,5 +17,8 @@
   "venus-protocol/xmls/VK_MESA_venus_protocol.xml": "d92839bc728fa9ad9a7decdc6b91df6fa1a0fb26cffae4009865f18a789e0535",
   "virglrenderer/COPYING": "3b32caf16e2402c2aff2b716858713f3e1feded85c25e71bf829816ee5009402",
   "vulkan-headers/LICENSES/Apache-2.0.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
-  "vulkan-headers/LICENSES/MIT.txt": "1ca3502222d967f3be5751c55f6b7ee735b5383909c3b501495f54b216dbf227"
+  "vulkan-headers/LICENSES/MIT.txt": "1ca3502222d967f3be5751c55f6b7ee735b5383909c3b501495f54b216dbf227",
+  "andarium": {
+    "gvdb/COPYING": "bdbcdaa7858872393e9d6b216bbdc8a23e99d98dd6cdb7cda19458025b9e19fc"
+  }
 }

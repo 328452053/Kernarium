@@ -35,8 +35,8 @@ Magisk and BusyBox: the Android release may carry Magisk's files (root) and,
 with them, BusyBox. Their projects are shown only where the release carries
 root (`requires_root`, which the application answers from the release it
 carries). Magisk's license text is the GPL-3.0 and is taken from two upstream
-projects' own copies, which must agree byte for byte after line-ending
-normalisation (GPL3_COPIES); BusyBox's is the GPL-2.0 text shared with the
+projects' own copies, which must agree byte for byte (GPL3_COPIES); BusyBox's
+is the GPL-2.0 text shared with the
 kernel. Each page says where the source of both is available: the Magisk
 project, at the tag of the version the release carries (MAGISK_VERSION).
 
@@ -47,8 +47,9 @@ components it covers; a project that covers none (the system) lists none. A
 framework that only the Simulator embeds is covered by the project that
 SIMULATOR_ONLY_FRAMEWORKS names for it, and the resource does not list it.
 
-Line breaks inside a paragraph of a license text are reflowed so the text fits
-a phone. The words are unchanged, which the generator checks.
+Notice text is copied verbatim from authenticated license files, source
+headers, or accepted artifact records. Project labels are separate from
+those texts.
 """
 
 from __future__ import annotations
@@ -94,23 +95,6 @@ GROUPS = [
     {"id": "libraries", "title": "Libraries"},
 ]
 
-# Where each license text comes from: (source, path). A source is a directory
-# under --source-root named as in dependencies/manifest.tsv, or "linux" for the
-# kernel source.
-SOURCES = {
-    "gawk": "gawk",
-    "libiconv": "libiconv",
-    "vulkan-headers": "vulkan-headers",
-    "mesa": "mesa",
-    "libepoxy": "libepoxy",
-    "virglrenderer": "virglrenderer",
-    "glib-ios": "glib-ios",
-    "libffi": "libffi",
-    "libslirp": "libslirp",
-    "pcre2": "pcre2",
-    "proxy-libintl": "proxy-libintl",
-}
-
 # The version of Magisk that the Android release's root files carry, and the
 # public place where the source of Magisk and of the BusyBox it includes is
 # available at that version's tag.
@@ -123,7 +107,7 @@ MAGISK_SOURCE_NOTICE = (
 )
 
 # Two upstream projects' own copies of the GPL-3.0 text: (source, path). They
-# must agree byte for byte after line-ending normalisation.
+# must agree byte for byte.
 GPL3_COPIES = (("gawk", "COPYING"), ("libiconv", "COPYING"))
 
 MESA_HOLDERS = (
@@ -139,11 +123,17 @@ class Problem(Exception):
 # --- text sources -----------------------------------------------------------
 
 
+def source_digests(repo: Path, *, andarium: bool = False) -> dict[str, str]:
+    pins = json.loads((repo / SOURCE_DIGESTS).read_bytes())
+    extra = pins.pop("andarium", {})
+    return pins | extra if andarium else pins
+
+
 class Texts:
     """Reads license files from the verified source checkouts."""
 
     def __init__(self, source_root: Path, kernel_source: Path | None,
-                 digests: dict[str, str] | None = None) -> None:
+                 digests: dict[str, str]) -> None:
         self.source_root = source_root
         self.kernel_source = kernel_source
         self.digests = digests
@@ -151,7 +141,7 @@ class Texts:
     def raw(self, source: str, relative: str) -> bytes:
         content = self.path(source, relative).read_bytes()
         name = f"{source}/{relative}"
-        if self.digests is not None and hashlib.sha256(content).hexdigest() != self.digests.get(name):
+        if hashlib.sha256(content).hexdigest() != self.digests.get(name):
             raise Problem(f"{name} does not match its pinned notice digest")
         return content
 
@@ -161,97 +151,43 @@ class Texts:
                 raise Problem("the kernel source is not configured (--kernel-source)")
             base = self.kernel_source
         else:
-            base = self.source_root / SOURCES.get(source, source)
+            base = self.source_root / source
         path = base / relative
         if not path.is_file():
             raise Problem(f"{path} is missing; run dependencies/prepare.sh or pass --source-root")
         return path
 
+    def read(self, source: str, relative: str) -> str:
+        return self.raw(source, relative).decode("utf-8")
+
     def agreeing(self, copies: tuple[tuple[str, str], ...]) -> str:
-        """The text of copies that must be one: every copy equal to the first
-        once line endings are normalised."""
-        found = []
-        for source, relative in copies:
-            raw = self.raw(source, relative)
-            found.append(raw.replace(b"\r\n", b"\n").replace(b"\r", b"\n"))
-        if any(copy != found[0] for copy in found[1:]):
+        first, *others = (self.raw(source, relative) for source, relative in copies)
+        if any(copy != first for copy in others):
             names = ", ".join(f"{source}/{relative}" for source, relative in copies)
             raise Problem(f"the copies of one license text differ: {names}")
-        return self.read(*copies[0])
-
-    def read(
-        self,
-        source: str,
-        relative: str,
-        *,
-        after: str | None = None,
-        drop: str | None = None,
-        uncomment: bool = False,
-    ) -> str:
-        text = self.raw(source, relative).decode("utf-8")
-        text = text.replace("\r\n", "\n").replace("\r", "\n").expandtabs(8)
-        if after is not None:
-            _, found, rest = text.partition(after)
-            if not found:
-                raise Problem(f"{source}/{relative} has no {after!r} marker")
-            text = rest
-        if drop is not None:
-            text = "\n".join(line for line in text.split("\n") if not re.match(drop, line))
-        if uncomment:
-            # A license quoted as a C comment: drop the comment delimiters.
-            kept = [line for line in text.split("\n") if not re.fullmatch(r"\s*(/\*|\*/)\s*", line)]
-            text = "\n".join(re.sub(r"^\s*\* ?", "", line) for line in kept)
-        return text
+        return first.decode("utf-8")
 
 
-LINE_WRAP_MINIMUM = 52
+def leading_comment(text: str) -> str:
+    # Copy through the closing delimiter, leaving the source code out.
+    before, end, _ = text.partition("*/")
+    if not end or not before.lstrip().startswith("/*"):
+        raise Problem("source has no leading notice comment")
+    return before + end
 
 
-def reflow(text: str) -> str:
-    """Join the hard-wrapped lines of each paragraph (those whose median line is
-    long); keep short-line blocks as they are, and
-    drop the indentation that only centred or nested them in the original."""
-    lines = [line.rstrip() for line in text.split("\n")]
-    paragraphs: list[list[str]] = []
-    current: list[str] = []
-    for line in lines:
-        if line.strip():
-            current.append(line)
-        elif current:
-            paragraphs.append(current)
-            current = []
-    if current:
-        paragraphs.append(current)
-    out: list[str] = []
-    for paragraph in paragraphs:
-        indents = [len(line) - len(line.lstrip()) for line in paragraph]
-        stripped = [line.strip() for line in paragraph]
-        lengths = sorted(len(line) for line in stripped)
-        wrapped = len(paragraph) > 1 and lengths[len(lengths) // 2] >= LINE_WRAP_MINIMUM
-        if wrapped and max(indents) - min(indents) <= 8:
-            lead = "  " if indents[0] >= 6 else ""
-            out.append(lead + " ".join(stripped))
-        else:
-            out.append("\n".join(stripped))
-    return "\n\n".join(out)
-
-
-def clean(text: str, original: str | None = None) -> str:
-    """Reflow a license text and check that no word changed."""
-    result = reflow(text)
-    if (original if original is not None else text).split() != result.split():
-        raise Problem("reflowing changed the words of a license text")
-    return result
-
-
-def mit_template(texts: Texts, holders: str) -> str:
-    """The MIT license with its copyright line filled in."""
-    body = texts.read("mesa", "licenses/MIT", after="License-Text:")
-    placeholder = "Copyright (c) <year> <copyright holders>"
-    if placeholder not in body:
-        raise Problem("mesa/licenses/MIT has no copyright placeholder")
-    filled = body.replace(placeholder, f"Copyright (c) {holders}")
-    return reflow(filled)
+def graphics_notices(texts: Texts) -> dict[str, list[dict]]:
+    mesa = texts.read("mesa", "docs/license.rst")
+    core = leading_comment(texts.read("mesa", "src/mesa/main/context.c"))
+    venus = leading_comment(texts.read("venus-protocol", "templates/common.h"))
+    xml = texts.read("venus-protocol", "xmls/VK_MESA_venus_protocol.xml")
+    # The registry stores the notice as the contents of an XML element.
+    _, start, section = xml.partition("<comment>")
+    notice, end, _ = section.partition("</comment>")
+    if not start or not end:
+        raise Problem("Venus protocol registry has no notice comment")
+    return {"mesa": [{"text": mesa}, {"text": core}],
+            "venus-protocol": [{"text": venus}, {"text": notice}]}
 
 
 # --- translated system libraries ---------------------------------------------
@@ -277,7 +213,7 @@ def aot_artifact_directory(root: Path, named: Path | None) -> Path:
 
 def notice_title(text: str) -> str:
     """The first line that says something, to head one notice among thirty."""
-    for line in text.split("\n"):
+    for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
         words = " ".join(line.split())
         if re.search(r"[A-Za-z0-9]", words):
             return words if len(words) <= TITLE_LENGTH else words[: TITLE_LENGTH - 1].rstrip() + "\u2026"
@@ -300,9 +236,8 @@ def notices_of(licences: dict) -> list[dict[str, str]]:
         raise Problem("licences.json states no notice")
     notices = []
     for identifier, variants in texts.items():
-        original = sorted(variants)[0]
-        text = original.replace("\r\n", "\n").replace("\r", "\n").expandtabs(8).strip("\n")
-        notices.append({"title": notice_title(text), "text": clean(text, text), "id": identifier})
+        text = sorted(variants)[0]
+        notices.append({"title": notice_title(text), "text": text, "id": identifier})
     notices.sort(key=lambda notice: (notice["title"].lower(), notice["id"]))
     return [{"title": notice["title"], "text": notice["text"]} for notice in notices]
 
@@ -351,11 +286,9 @@ def translated_project(notices: list[dict[str, str]]) -> dict:
 # --- the table --------------------------------------------------------------
 
 
-def runtime_licenses(texts: Texts, *, verbatim: bool = False) -> dict[str, dict[str, str]]:
+def runtime_licenses(texts: Texts) -> dict[str, dict[str, str]]:
     def notice(title: str, source: str, relative: str, *, after: str | None = None) -> dict:
-        if not verbatim:
-            return {"title": title, "text": clean(texts.read(source, relative, after=after))}
-        text = texts.raw(source, relative).decode("utf-8")
+        text = texts.read(source, relative)
         if after is not None:
             _, marker, text = text.partition(after)
             if not marker:
@@ -363,6 +296,11 @@ def runtime_licenses(texts: Texts, *, verbatim: bool = False) -> dict[str, dict[
             text = text.removeprefix("\n")
         return {"title": title, "text": text}
 
+    # Venus carries its own attributions. Copy the terms beneath the MIT
+    # template's holder line, without filling it in or publishing it.
+    _, grant, terms = texts.read("mesa", "licenses/MIT").partition("Permission is hereby granted")
+    if not grant:
+        raise Problem("the pinned MIT licence has no permission grant")
     return {
         "apache-2.0": notice(
             "Apache License, Version 2.0", "vulkan-headers", "LICENSES/Apache-2.0.txt"
@@ -379,18 +317,21 @@ def runtime_licenses(texts: Texts, *, verbatim: bool = False) -> dict[str, dict[
             "GNU Lesser General Public License, Version 2.1",
             "glib-ios", "LICENSES/LGPL-2.1-or-later.txt",
         ),
+        "mit": {"title": "MIT License", "text": grant + terms},
     }
 
 
 def shared_licenses(texts: Texts) -> dict[str, dict[str, str]]:
-    licenses = runtime_licenses(texts)
-    lgpl = licenses.pop("lgpl-2.1")
-    licenses["gpl-3.0"] = {
-        "title": "GNU General Public License, Version 3",
-        "text": clean(texts.agreeing(GPL3_COPIES)),
+    return runtime_licenses(texts) | {
+        "gpl-3.0": {
+            "title": "GNU General Public License, Version 3",
+            "text": texts.agreeing(GPL3_COPIES),
+        },
+        "gvdb-lgpl-2.1": {
+            "title": "GNU Lesser General Public License, Version 2.1",
+            "text": texts.read("gvdb", "COPYING"),
+        },
     }
-    licenses["lgpl-2.1"] = lgpl
-    return licenses
 
 
 def linux_project(framework: str) -> dict:
@@ -451,28 +392,28 @@ def projects(texts: Texts, notices: list[dict[str, str]]) -> list[dict]:
             licenses=["gpl-2.0"],
             texts=[{"title": "Source code", "text": MAGISK_SOURCE_NOTICE}],
         ),
-        *host_projects(texts),
+        *host_projects(texts, mesa_holders=MESA_HOLDERS, gvdb_license="gvdb-lgpl-2.1"),
     ]
 
 
-def host_projects(texts: Texts, *, graphics_notices: dict[str, list[dict]] | None = None) -> list[dict]:
-    def own(title: str | None, source: str, relative: str, **options) -> dict[str, str]:
-        text = (texts.raw(source, relative).decode("utf-8") if graphics_notices is not None
-                else clean(texts.read(source, relative, **options)))
+def host_projects(texts: Texts, *, mesa_holders: str = "Mesa contributors",
+                  gvdb_license: str = "lgpl-2.1") -> list[dict]:
+    def own(title: str | None, source: str, relative: str) -> dict[str, str]:
+        text = texts.read(source, relative)
         return {"title": title, "text": text} if title else {"text": text}
 
+    graphics = graphics_notices(texts)
     return [
         project_entry(
             id="mesa",
             group="graphics",
             name="Mesa",
-            copyright=MESA_HOLDERS if graphics_notices is None else "Mesa contributors",
+            copyright=mesa_holders,
             license="MIT License",
             spdx="MIT",
             frameworks=["MesaEGL", "MesaGallium", "KosmicKrisp"],
             components=["mesa"],
-            texts=([{"text": mit_template(texts, MESA_HOLDERS)}]
-                   if graphics_notices is None else graphics_notices["mesa"]),
+            texts=graphics["mesa"],
         ),
         project_entry(
             id="virglrenderer",
@@ -492,7 +433,7 @@ def host_projects(texts: Texts, *, graphics_notices: dict[str, list[dict]] | Non
             license="MIT License",
             spdx="MIT",
             components=["libepoxy"],
-            texts=[own(None, "libepoxy", "COPYING", uncomment=True)],
+            texts=[own(None, "libepoxy", "COPYING")],
         ),
         project_entry(
             id="vulkan-headers",
@@ -503,12 +444,7 @@ def host_projects(texts: Texts, *, graphics_notices: dict[str, list[dict]] | Non
             spdx="Apache-2.0 OR MIT",
             components=["vulkan-headers"],
             licenses=["apache-2.0"],
-            texts=[
-                {
-                    "title": "MIT License",
-                    "text": own(None, "vulkan-headers", "LICENSES/MIT.txt")["text"],
-                }
-            ],
+            texts=[own("MIT License", "vulkan-headers", "LICENSES/MIT.txt")],
         ),
         project_entry(
             id="venus-protocol",
@@ -518,8 +454,8 @@ def host_projects(texts: Texts, *, graphics_notices: dict[str, list[dict]] | Non
             license="MIT License",
             spdx="MIT",
             components=["venus-protocol"],
-            texts=([{"text": mit_template(texts, "2020 Google LLC")}]
-                   if graphics_notices is None else graphics_notices["venus-protocol"]),
+            licenses=["mit"],
+            texts=graphics["venus-protocol"],
         ),
         project_entry(
             id="glib",
@@ -539,7 +475,7 @@ def host_projects(texts: Texts, *, graphics_notices: dict[str, list[dict]] | Non
             license="GNU LGPL v2.1 or later",
             spdx="LGPL-2.1-or-later",
             components=["gvdb"],
-            licenses=["lgpl-2.1"],
+            licenses=[gvdb_license],
         ),
         project_entry(
             id="pcre2",
@@ -549,7 +485,7 @@ def host_projects(texts: Texts, *, graphics_notices: dict[str, list[dict]] | Non
             license="BSD 3-Clause License with PCRE2 exception",
             spdx="BSD-3-Clause WITH PCRE2-exception",
             components=["pcre2"],
-            texts=[own(None, "pcre2", "LICENCE.md", drop=r"^\|")],
+            texts=[own(None, "pcre2", "LICENCE.md")],
         ),
         project_entry(
             id="libffi",
@@ -754,7 +690,7 @@ def main(argv: list[str] | None = None) -> int:
             for problem in problems:
                 print(f"acknowledgements.py: {problem}", file=sys.stderr)
             return 1 if problems else 0
-        digests = json.loads((ROOT / SOURCE_DIGESTS).read_bytes())
+        digests = source_digests(ROOT, andarium=True)
         texts = Texts(args.source_root, args.kernel_source or kernel_source_from(ROOT), digests)
         notices, licences_sha256 = translated_notices(aot_artifact_directory(ROOT, args.aot_artifact))
         document = build(texts, notices, licences_sha256)
@@ -763,14 +699,14 @@ def main(argv: list[str] | None = None) -> int:
             for problem in problems:
                 print(f"acknowledgements.py: {problem}", file=sys.stderr)
             return 1
-        rendered = render(document)
+        rendered = render(document).encode("utf-8")
         if args.verify:
-            if not args.resource.is_file() or args.resource.read_text(encoding="utf-8") != rendered:
+            if not args.resource.is_file() or args.resource.read_bytes() != rendered:
                 print(f"acknowledgements.py: {args.resource} is out of date; run the script", file=sys.stderr)
                 return 1
             return 0
-        args.resource.write_text(rendered, encoding="utf-8")
-    except Problem as error:
+        args.resource.write_bytes(rendered)
+    except (Problem, OSError, ValueError) as error:
         print(f"acknowledgements.py: {error}", file=sys.stderr)
         return 1
     return 0

@@ -214,7 +214,9 @@ class TranslatedLibrariesTests(unittest.TestCase):
             notices, _ = ack.translated_notices(self.artifact(libraries))
         self.assertEqual([n["title"] for n in notices],
                          ["Apache License", "Permission is hereby granted, free of charge.", "Z notice"])
-        self.assertEqual(notices[0]["text"].split(), apache.split())
+        self.assertEqual(notices[0]["text"], min(apache, padded))
+        self.assertEqual(notices[1]["text"], "Permission is hereby granted, free of charge.\n")
+        self.assertEqual(notices[2]["text"], "=====\nZ notice\n")
         # The same notice under one identifier with texts that differ in white space: one entry.
         with mock.patch.object(ack.release_artifact, "verify", return_value={}):
             self.assertEqual(ack.translated_notices(self.artifact(list(reversed(libraries))))[0], notices)
@@ -303,20 +305,6 @@ class GeneratedFromTests(unittest.TestCase):
             _, digest = ack.translated_notices(directory)
         self.assertEqual(digest, hashlib.sha256((directory / "licences.json").read_bytes()).hexdigest())
 
-    def test_the_generator_writes_the_digest_it_was_given(self) -> None:
-        class Texts:
-            """Any license file, with the placeholder the MIT template fills."""
-
-            def read(self, source, relative, **options):
-                return "Permission is granted.\n\nCopyright (c) <year> <copyright holders>\n"
-
-            def agreeing(self, copies):
-                return self.read(*copies[0])
-
-        document = ack.build(Texts(), [{"title": "Notice", "text": "Notice"}], "cd" * 32)  # type: ignore[arg-type]
-        self.assertEqual(document[ack.GENERATED_FROM], {ack.AOT_LICENCES_KEY: "cd" * 32})
-        self.assertEqual(json.loads(ack.render(document))[ack.GENERATED_FROM], document[ack.GENERATED_FROM])
-
     def test_the_archive_check_reads_the_keys_the_generator_writes(self) -> None:
         spec = importlib.util.spec_from_file_location(
             "check_embedded_artifacts", REPOSITORY / "scripts/check-embedded-artifacts.py")
@@ -380,37 +368,97 @@ class RootProjectsTests(unittest.TestCase):
 
     def test_the_gpl3_text_is_taken_only_from_copies_that_agree(self) -> None:
         root = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
-        for name, data in (("one", b"GNU GENERAL PUBLIC LICENSE\r\nVersion 3\r\n"), ("two", b"GNU GENERAL PUBLIC LICENSE\nVersion 3\n"),
-                           ("three", b"GNU GENERAL PUBLIC LICENSE\nVersion 3.\n")):
+        original = b"GNU GENERAL PUBLIC LICENSE\r\nVersion 3\r\n"
+        pins = {}
+        for name, data in (("one", original), ("two", original), ("three", original.replace(b"\r\n", b"\n"))):
             (root / name).mkdir()
             (root / name / "COPYING").write_bytes(data)
-        texts = ack.Texts(root, None)
-        # Line endings are normalised away; nothing else is.
-        self.assertEqual(texts.agreeing((("one", "COPYING"), ("two", "COPYING"))).split(), ["GNU", "GENERAL", "PUBLIC", "LICENSE", "Version", "3"])
-        with self.assertRaises(ack.Problem) as raised:
+            pins[f"{name}/COPYING"] = hashlib.sha256(data).hexdigest()
+        texts = ack.Texts(root, None, pins)
+        self.assertEqual(texts.agreeing((("one", "COPYING"), ("two", "COPYING"))).encode(), original)
+        with self.assertRaisesRegex(ack.Problem, "copies of one license text differ"):
             texts.agreeing((("one", "COPYING"), ("three", "COPYING")))
-        self.assertIn("differ", str(raised.exception))
-        self.assertEqual(len(ack.GPL3_COPIES), 2)
-        self.assertEqual(len({source for source, _ in ack.GPL3_COPIES}), 2)
 
 
-class ReflowTests(unittest.TestCase):
-    def test_hard_wrapped_paragraphs_join_and_blocks_stay(self) -> None:
-        wrapped = (
-            "The licenses for most software are designed to take away your freedom to\n"
-            "share and change it.  By contrast, the GNU General Public License is\n"
-            "intended to guarantee your freedom to share and change free software."
-        )
-        block = "Juha Pirkola.\nGregory M. Christy.\nThe Regents of the University of California."
-        text = f"{wrapped}\n\n{block}"
-        result = ack.reflow(text)
-        self.assertEqual(result.split("\n\n")[0].count("\n"), 0)
-        self.assertEqual(result.split("\n\n")[1], block)
-        self.assertEqual(result.split(), text.split())
+class VerbatimNoticesTests(unittest.TestCase):
+    # Independent source files, including whitespace, metadata and code that
+    # must not be confused with the notice itself.
+    MIT_TERMS = "Permission is hereby granted\nwith conditions.\n"
+    MESA_NOTICE = "Mesa fixture\n============\n\nCopyright Example Author.\n"
+    MESA_HEADER = "/*\n * Notice for Mesa core.\n */"
+    VENUS_HEADER = "/*\n * Copyright 2020 Example Author.\n * SPDX-License-Identifier: MIT\n */"
+    VENUS_XML = "\n  Copyright protocol authors.\n  SPDX-License-Identifier: MIT\n"
+    VIRGL_NOTICE = (
+        "Copyright (c) Example Authors.\r\n\r\n"
+        "\tPermission is hereby granted, free of charge, to any person obtaining\r\n"
+        "\ta copy of this software and its associated documentation files, with\r\n"
+        "\tthe conditions given below.  \r\n"
+    )
+    EPOXY_NOTICE = "/*\n * Example libepoxy notice.\n * Copyright Example Author <author@example.org>.\n */\n"
+    PCRE_NOTICE = "PCRE2 fixture\n\n| File | SPDX identifier |\n| pcre2.c | BSD-3-Clause |\n"
+    GVDB_NOTICE = "   GVDB's own LGPL copy\n"
+    GPL3_NOTICE = "   Independent GPL-3 text\n"
+    SOURCES = {
+        "mesa/docs/license.rst": MESA_NOTICE,
+        "mesa/src/mesa/main/context.c": MESA_HEADER + "\nvoid render(void);\n",
+        "mesa/licenses/MIT": "License-Text:\nCopyright (c) <year> <copyright holders>\n\n" + MIT_TERMS,
+        "venus-protocol/templates/common.h": VENUS_HEADER + "\nint fixture;\n",
+        "venus-protocol/xmls/VK_MESA_venus_protocol.xml": f"<registry><comment>{VENUS_XML}</comment></registry>",
+        "virglrenderer/COPYING": VIRGL_NOTICE,
+        "libepoxy/COPYING": EPOXY_NOTICE,
+        "vulkan-headers/LICENSES/MIT.txt": "  Vulkan Headers MIT licence.\n",
+        "vulkan-headers/LICENSES/Apache-2.0.txt": "   Shared Apache licence.\n",
+        "linux/LICENSES/preferred/GPL-2.0": "Meta: GPL\nLicense-Text:\n\n GPL text\n",
+        "linux/LICENSES/exceptions/Linux-syscall-note": "License-Text:\nLinux syscall terms\n",
+        "glib-ios/LICENSES/LGPL-2.1-or-later.txt": "   GLib's LGPL text\n",
+        "gvdb/COPYING": GVDB_NOTICE,
+        "gawk/COPYING": GPL3_NOTICE,
+        "libiconv/COPYING": GPL3_NOTICE,
+        "libffi/LICENSE": "   libffi terms\n",
+        "libslirp/LICENSE": "libslirp conditions\n",
+        "libslirp/COPYRIGHT": "libslirp contributors\n",
+        "pcre2/LICENCE.md": PCRE_NOTICE,
+        "proxy-libintl/COPYING": "\tProxy libintl terms\n",
+    }
 
-    def test_a_changed_word_is_refused(self) -> None:
-        with self.assertRaises(ack.Problem):
-            ack.clean("one two three", original="one two four")
+    def setUp(self) -> None:
+        self.root = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        pins = {}
+        for relative, text in self.SOURCES.items():
+            path = self.root / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(text.encode())
+            pins[relative] = hashlib.sha256(text.encode()).hexdigest()
+        self.texts = ack.Texts(self.root, self.root / "linux", pins)
+
+    def generate(self) -> tuple[dict, dict]:
+        table = ack.build(self.texts, [{"title": "Notice", "text": "Notice"}], "cd" * 32)
+        document = json.loads(ack.render(table))
+        return document, {project["id"]: project for project in document["projects"]}
+
+    def test_hard_wraps_and_whitespace_survive_json(self) -> None:
+        document, projects = self.generate()
+        self.assertEqual(projects["virglrenderer"]["texts"], [{"text": self.VIRGL_NOTICE}])
+        self.assertEqual(projects["libepoxy"]["texts"], [{"text": self.EPOXY_NOTICE}])
+        self.assertEqual(projects["pcre2"]["texts"], [{"text": self.PCRE_NOTICE}])
+        gvdb_license = projects["gvdb"]["licenses"][0]
+        self.assertEqual(document["licenses"][gvdb_license]["text"], self.GVDB_NOTICE)
+        self.assertEqual(document["licenses"]["gpl-2.0"]["text"], "\n GPL text\n")
+        self.assertEqual(document[ack.GENERATED_FROM], {ack.AOT_LICENCES_KEY: "cd" * 32})
+
+    def test_graphics_use_original_notices_not_a_filled_template(self) -> None:
+        document, projects = self.generate()
+        self.assertEqual(projects["mesa"]["texts"], [{"text": self.MESA_NOTICE}, {"text": self.MESA_HEADER}])
+        venus = projects["venus-protocol"]
+        self.assertEqual(venus["texts"], [{"text": self.VENUS_HEADER}, {"text": self.VENUS_XML}])
+        self.assertEqual(venus["licenses"], ["mit"])
+        self.assertEqual(document["licenses"]["mit"]["text"], self.MIT_TERMS)
+
+    def test_changed_source_bytes_do_not_match_the_reviewed_digest(self) -> None:
+        relative = "virglrenderer/COPYING"
+        (self.root / relative).write_bytes(self.VIRGL_NOTICE.encode() + b"\n")
+        with self.assertRaisesRegex(ack.Problem, f"{relative} does not match its pinned notice digest"):
+            self.generate()
 
 
 if __name__ == "__main__":

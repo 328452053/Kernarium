@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+import CryptoKit
 import Foundation
 import GuestHostCore
 import Testing
@@ -24,6 +25,26 @@ struct AcknowledgementsTests {
             #expect(!blocks.isEmpty, "\(project.name) has no license text")
             #expect(blocks.allSatisfy { !$0.text.isEmpty })
         }
+    }
+
+    @Test func theBundledNoticeKeepsOriginalWrapsAndCommentMarkers() throws {
+        let epoxy = try #require(acknowledgements.project("libepoxy"))
+        let notice = try #require(acknowledgements.blocks(of: epoxy).first)
+        // SHA-256 of the pinned libepoxy/COPYING, not of the generated JSON.
+        #expect(digest(notice.text) == "8d5144666f9c4df9bbd69b8900086d5979259152a1060421cdcc0fb9061a1c12")
+    }
+
+    @Test func mesaShowsItsOwnNoticeAndHeaderInsteadOfAFilledTemplate() throws {
+        let mesa = try #require(acknowledgements.project("mesa"))
+        let blocks = acknowledgements.blocks(of: mesa)
+        #expect(blocks.map { digest($0.text) } == [
+            "0d1a0472ecc81830e75c20d59b0ea02841e3db21255e0ebad97ab682c54d6615", // docs/license.rst
+            "132b7367569b8fd3227d202f9dc1d6144b8915c04d4eb0dcd5a25e0e9250c0b5", // context.c leading comment
+        ])
+    }
+
+    private func digest(_ text: String) -> String {
+        SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
     @Test func everyGroupListsItsProjectsOnce() throws {
