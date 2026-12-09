@@ -646,6 +646,27 @@ void aStalledDrainExpires()
     require(establish(guest, port).hostPort != hostPort);
 }
 
+void aStalledDrainWakesAnIdleDevice()
+{
+    Guest guest;
+    const auto hostPort = startDrain(guest);
+    const auto first = guest.expect();
+    require(first.header.op == protocol::opReadWrite);
+    require(first.payload == std::vector<std::uint8_t>{drainBytes.front()});
+    /* Consume any pending wake before waiting on the silent stream's timer. */
+    require(guest.quiet());
+
+    pollfd wake {guest.device().eventDescriptor(), POLLIN, 0};
+    require(::poll(&wake, 1, 2000) == 1 && (wake.revents & POLLIN),
+            "the drain timer must wake the idle device");
+    guest.pump();
+    const auto reset = guest.receive();
+    require(reset && reset->header.op == protocol::opReset);
+    require(reset->header.sourcePort == hostPort);
+    require(guest.device().connectionCount() == 0);
+    require(guest.quiet());
+}
+
 void stalledDrainsReleaseTheFullTable()
 {
     drainTime = {};
@@ -1156,6 +1177,7 @@ int main()
         {"a-broken-drain-credits-guest-writes", aBrokenDrainCreditsGuestWrites},
         {"a-broken-drain-still-rejects-bad-writes", aBrokenDrainStillRejectsBadWrites},
         {"a-stalled-drain-expires", aStalledDrainExpires},
+        {"a-stalled-drain-wakes-an-idle-device", aStalledDrainWakesAnIdleDevice},
         {"stalled-drains-release-the-full-table", stalledDrainsReleaseTheFullTable},
         {"a-guest-shutdown-receive-ends-the-drain-at-once", aGuestShutdownReceiveEndsTheDrainAtOnce},
         {"a-guest-shutdown-send-leaves-time-to-read-the-drain", aGuestShutdownSendLeavesTimeToReadTheDrain},

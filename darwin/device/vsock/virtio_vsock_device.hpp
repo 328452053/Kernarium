@@ -25,10 +25,10 @@ namespace uml::vsock {
  *   - SHUTDOWN SEND becomes shutdown(SHUT_WR) on the host's end after the held
  *     data, SHUTDOWN RCV stops reading it, and its end of stream sends
  *     SHUTDOWN SEND to the guest;
- *   - a broken host end (EPIPE, ECONNRESET) is an RST after readable data
- *     has been delivered, as is a guest that is done sending and (done
- *     receiving or the host's end at end of stream), which also frees the
- *     entry;
+ *   - a broken host end (EPIPE, ECONNRESET) is an RST when the bounded
+ *     drain described in README.md finishes or expires, as is a guest
+ *     that is done sending and (done receiving or the host's end at end
+ *     of stream), which also frees the entry;
  *   - a device reset, guest restart or service stop closes every host end and
  *     fails opens in flight with ECONNRESET. */
 class VirtioVsockDevice final : public uml::virtio::VhostUserDevice {
