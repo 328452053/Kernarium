@@ -158,7 +158,7 @@ machine in a 32-bit class included), a setuid or setgid file outside the set
 Debian's packages ship, a file writable beyond its owner (the rule is by
 group: only a file whose group is `utmp` may be group-writable, whoever owns it,
 and none is writable by others), an entry that belongs to anyone but
-root, the system account of its package or the uml user's own home (which is
+root, the system account of its package or the login user's own home (which is
 exempt from that rule alone, never from the type, privilege and write checks),
 and a special file outside `/dev`. Every program and library (an ELF or
 executable file, wherever it is) and every file in a program directory
@@ -180,9 +180,8 @@ package contents are trusted as the pinned snapshot's packages installed them.
   image's own empty directories stay and boot continues. A
   `/var` subtree is seeded on the disk staged and renamed into place when
   whole, and a completeness record beside it (outside the subtree) is written
-  after the rename; one the disk cannot supply is a 32 MiB tmpfs seeded from
-  the image for that start, and a layout record a full disk cannot take is
-  written at a later start. A subtree that is there without the record (an
+  after the rename. A subtree the disk cannot supply is a 32 MiB tmpfs seeded
+  from the image for that start. A subtree that is there without the record (an
   earlier image's, possibly interrupted) is topped up from the image, copying
   only what is missing, each entry staged beside its place and renamed into it,
   and overwriting or removing nothing, and then recorded; if that fails it is
@@ -199,11 +198,11 @@ package contents are trusted as the pinned snapshot's packages installed them.
   client bootstrap progress and failures. The supervisor retries unavailable
   network connections and bounds starts that stall after reaching the server.
   SIGTERM and SIGHUP stop the active subprocess group and the splash.
-- **Data layout.** `metadata/disk-policy.json` carries the data layout version
-  (currently 2) and the disk capacities the host creates the data disk with.
-  The storage stage records the version in `/userdata/.layout`, refuses a disk
-  of a newer version untouched, and takes over a version 1 disk (the prototype,
-  which bound all of `/var`) without moving anything.
+- **Data layout.** `metadata/disk-policy.json` records layout 3 and the disk
+  capacities. The storage stage records the layout in `/userdata/.layout`
+  before seeding a new disk. It checks existing disks on a read-only mount
+  without journal replay and refuses other layouts before repair or writes.
+  The new disk has only the `deck` home.
 - **Data-disk safety.** The image-owned init formats only a new partition
   carrying the launcher's initialization marker, repairs existing ext4 with
   `e2fsck -p`, and stops boot with a visible recovery message rather than
@@ -214,7 +213,7 @@ package contents are trusted as the pinned snapshot's packages installed them.
   Recognized filesystems whose geometry exceeds the partition are refused
   before preen can write. Later boots never replace an existing home's files.
 - **Session.** `steam-gaming.service` starts a Gamescope session as the
-  image-owned `uml` user. The session is ready when the X window
+  image-owned `deck` user (UID and GID 1000, home `/home/deck`). The session is ready when the X window
   `Steam Big Picture Mode` becomes viewable.
 - **Controllers.** The `/dev/uhid` udev event activates
   `kernarium-gamepad.service` under a dedicated unprivileged account with

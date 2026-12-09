@@ -178,7 +178,7 @@ class Publish(ReleaseCase):
         self.assertEqual(manifest["product_family"], image_release.PRODUCT_FAMILY)
         self.assertEqual(manifest["image"]["compression"],
                          {"algorithm": "zstd", "level": 15, "cluster_bytes": 65536, "variant": "zstd15-64k"})
-        self.assertEqual(manifest["image"]["data_layout"], 2)
+        self.assertEqual(manifest["image"]["data_layout"], fx.DISK_POLICY["data_layout"])
         self.assertNotIn("installer", manifest)
         self.assertEqual(manifest["kernel"]["slice"], "x86_64")
         self.assertEqual(manifest["kernel"]["release_id"], "order3-fix-x1")

@@ -28,14 +28,11 @@ DATA = Path("/userdata")
 STATUS = Path("/run/kernarium-progress.status")
 MOUNTINFO = Path("/proc/self/mountinfo")
 NEW_DISK = b"KERNARIUM NEW USER DATA v1\n"
+OLD_DISK_MESSAGE = "This game disk is from an earlier system image. Erase it on Home to start again."
 REPAIR_MESSAGE = "Your data needs filesystem repair. The disk has been preserved; it was not erased."
-# The data disk's layout version. The host records the same number
-# (metadata/disk-policy.json) and refuses a disk of a newer layout.
-#   1: the prototype, which bound the whole of /var from the disk.
-#   2: only the user-owned subtrees below are bound; the rest of /var belongs
-#      to the image and changes with it. Steam's client is a plain directory
-#      of the home.
-DATA_LAYOUT = 2
+# Keep in sync with metadata/disk-policy.json. Layout 3 uses the deck home and
+# refuses earlier layouts before any write to the data disk.
+DATA_LAYOUT = 3
 LAYOUT_FILE = ".layout"
 USER_VAR = ("log", "cache", "tmp", "spool", "lib/systemd", "lib/private", "lib/dbus", "lib/polkit-1")
 # What a /var subtree the disk cannot supply becomes for one start: a tmpfs of this size seeded from the
@@ -43,7 +40,8 @@ USER_VAR = ("log", "cache", "tmp", "spool", "lib/systemd", "lib/private", "lib/d
 VAR_TMPFS_SIZE = "32m"
 VAR_SCRATCH = Path("/run/kernarium-var")
 USER = (1000, 1000)
-USER_NAME = "uml"
+USER_NAME = "deck"
+OLD_USER_NAME = "uml"
 # A lookup that fails for any reason but "not there" is retried this often, this far apart, and then stops the boot.
 LOOKUP_ATTEMPTS = 3
 LOOKUP_PAUSE = 0.5
@@ -145,12 +143,13 @@ def seed_tree(source: Path, destination: Path, caption: str) -> None:
     os.sync()
 
 
-def check_filesystem(device: Path) -> None:
+def check_filesystem(device: Path) -> bool:
     identified = subprocess.run(["blkid", "-p", "-s", "TYPE", "-o", "value", str(device)],
                                 capture_output=True, text=True, timeout=15)
     # blkid may identify the enclosing GPT entry successfully while returning
     # no TYPE for an unformatted partition. Only our marker permits mkfs.
-    if identified.returncode in (0, 2) and not identified.stdout.strip():
+    new = identified.returncode in (0, 2) and not identified.stdout.strip()
+    if new:
         with device.open("rb") as stream:
             stream.seek(1024)
             marker = stream.read(len(NEW_DISK))
@@ -168,10 +167,12 @@ def check_filesystem(device: Path) -> None:
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
             print(f"Kernarium: data disk geometry refused: {error}", flush=True)
             raise RuntimeError(REPAIR_MESSAGE) from error
+        probe_layout(device)
     status("Checking your data")
     checked = subprocess.run(["e2fsck", "-p", str(device)], timeout=180)
     if checked.returncode not in (0, 1):
         raise RuntimeError(REPAIR_MESSAGE)
+    return new
 
 
 def device_mounts(device: Path) -> list[list[str]]:
@@ -274,38 +275,54 @@ def write_record(directory: Path, name: str, text: str) -> None:
             stream.flush()
             os.fsync(stream.fileno())
         os.rename(staged, name, src_dir_fd=descriptor, dst_dir_fd=descriptor)
+        os.fsync(descriptor)
     finally:
         os.close(descriptor)
 
 
-def settle_layout(data: Path) -> int:
-    """Return the layout the disk had, and record DATA_LAYOUT on it.
-
-    A disk without a marker is a new one (0), or a version 1 disk that has a
-    home. A disk of a newer layout is refused untouched. Only a record that is not
-    there means "no marker": one that cannot be looked up or read stops the boot.
-    """
+def disk_layout(data: Path) -> int:
     marker = data / LAYOUT_FILE
     info = lookup(marker)
-    if info is not None:
-        if not stat.S_ISREG(info.st_mode):
-            raise RuntimeError("The data layout record is not a regular file. The disk has been preserved.")
-        try:
-            found = int(read_record(marker).strip())
-        except ValueError:
-            raise RuntimeError("The data layout record is unreadable. The disk has been preserved.") from None
-    else:
-        found = 1 if present(data / "home") else 0
+    if info is None:
+        return 1 if present(data / "home") else 0
+    if not stat.S_ISREG(info.st_mode):
+        raise RuntimeError("The data layout record is not a regular file. The disk has been preserved.")
+    try:
+        return int(read_record(marker).strip())
+    except ValueError:
+        raise RuntimeError("The data layout record is unreadable. The disk has been preserved.") from None
+
+
+def require_layout(data: Path, found: int) -> None:
     if found > DATA_LAYOUT:
         raise RuntimeError("This data disk is from a newer version. Update the app to use it.")
-    if found != DATA_LAYOUT:
-        # Version 1 to 2 moves nothing: version 2 reuses the paths it shares
-        # with version 1 and leaves the rest of the old var in place, unused. A full disk
-        # cannot take the record: that is logged and the boot goes on, and a later start writes it.
-        try:
-            write_record(data, LAYOUT_FILE, f"{DATA_LAYOUT}\n")
-        except OSError as error:
-            print(f"Kernarium: the data layout record was not written: {error}", flush=True)
+    if found < DATA_LAYOUT:
+        raise RuntimeError(OLD_DISK_MESSAGE)
+    home = data / "home"
+    if present(home):
+        real_directory(home)
+        if present(home / OLD_USER_NAME):
+            raise RuntimeError(OLD_DISK_MESSAGE)
+
+
+def probe_layout(device: Path) -> None:
+    # Linux can replay an ext4 journal even on a read-only mount. Suppress
+    # replay until the layout is known: preen must never write to an old disk.
+    run("mount", "-t", "ext4", "-o", "ro,noload,noatime,nodev,nosuid,noexec", str(device), str(DATA))
+    try:
+        require_layout(DATA, disk_layout(DATA))
+    finally:
+        run("umount", str(DATA))
+
+
+def settle_layout(data: Path, *, new: bool = False) -> int:
+    found = disk_layout(data)
+    if new and found == 0:
+        # A boot under the old image must see this version before a new home
+        # can exist. If creating the record fails, leave the home unseeded.
+        write_record(data, LAYOUT_FILE, f"{DATA_LAYOUT}\n")
+    else:
+        require_layout(data, found)
     return found
 
 
@@ -561,9 +578,9 @@ def prepare() -> None:
         if device_mounts(device):
             print("Kernarium: the data disk is already mounted", flush=True)
             raise RuntimeError(REPAIR_MESSAGE)
-        check_filesystem(device)
+        new = check_filesystem(device)
         run("mount", "-t", "ext4", "-o", "noatime", str(device), str(DATA))
-        settle_layout(DATA)
+        settle_layout(DATA, new=new)
     except Exception:
         # main logs the reason and leaves the existing recovery path in charge.
         emit("disk-growth refused")

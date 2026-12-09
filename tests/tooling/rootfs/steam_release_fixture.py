@@ -55,8 +55,7 @@ UML_KERNEL_ARTIFACT_FINAL_TREE='aafba13c2f5cbe9e0a86d28a159d690ab6defead'
 UML_KERNEL_ARTIFACT_ABI_VERSION=29
 UML_KERNEL_ARTIFACT_ABI_FINGERPRINT='0x3d09b8eeee7ea3c2'
 """
-DISK_POLICY = {"schema_version": 1, "data_layout": 2,
-               "data_disk_gib": {"minimum": 16, "default": 32, "maximum": 2048}}
+DISK_POLICY = json.loads((PRODUCER / "metadata/disk-policy.json").read_text())
 TEXT_FILES = {
     "tools/rootfs/producer.sh": "# helpers\n",
     f"{RELATIVE}/build.sh": "#!/bin/sh\n",

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "data_layout": 2,
+  "data_layout": 3,
   "grows_filesystem": true,
   "data_disk_gib": {
     "minimum": 16,

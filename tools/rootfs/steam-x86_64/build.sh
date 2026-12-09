@@ -59,28 +59,30 @@ sudo -n tar --zstd -xf "$inputs/base.tar.zst" -C "$root"
 # The overlay belongs to root in the image whoever owns the checkout.
 sudo -n cp -a --no-preserve=ownership "$here/overlay/." "$root/"
 sudo -n install -D -m 0644 "$repository/LICENSE" "$root/usr/share/doc/deckarium-image/copyright"
-sudo -n chroot "$root" useradd -m -s /bin/bash -u 1000 -U uml
+login_user=deck
+login_home="/home/$login_user"
+sudo -n chroot "$root" useradd -m -d "$login_home" -s /bin/bash -u 1000 -U "$login_user"
 sudo -n chroot "$root" groupadd --system uhid
 sudo -n chroot "$root" useradd --system --gid uhid --no-create-home --home-dir /nonexistent \
 	--shell /usr/sbin/nologin kernarium-gamepad
-sudo -n chroot "$root" passwd -d uml
+sudo -n chroot "$root" passwd -d "$login_user"
 for group in sudo video audio input render; do
 	if sudo -n chroot "$root" getent group "$group" >/dev/null; then
-		sudo -n chroot "$root" usermod -a -G "$group" uml
+		sudo -n chroot "$root" usermod -a -G "$group" "$login_user"
 	fi
 done
 # What a new home holds besides Steam: the links Valve's client publishes its
 # redistributable SDK through. The init copies this skeleton once.
-sudo -n mkdir -p "$root/home/uml/.steam" "$root/home/uml/.local/share"
+sudo -n mkdir -p "$root$login_home/.steam" "$root$login_home/.local/share"
 for name in steam root; do
-	sudo -n ln -s ../.local/share/Steam "$root/home/uml/.steam/$name"
+	sudo -n ln -s ../.local/share/Steam "$root$login_home/.steam/$name"
 done
-sudo -n ln -s ../.local/share/Steam/linux32 "$root/home/uml/.steam/sdk32"
-sudo -n ln -s ../.local/share/Steam/linux64 "$root/home/uml/.steam/sdk64"
-sudo -n chown -R 1000:1000 "$root/home/uml"
+sudo -n ln -s ../.local/share/Steam/linux32 "$root$login_home/.steam/sdk32"
+sudo -n ln -s ../.local/share/Steam/linux64 "$root$login_home/.steam/sdk64"
+sudo -n chown -R 1000:1000 "$root$login_home"
 sudo -n install -d "$root/usr/share/uml-steam/home-skel" "$root/userdata"
-sudo -n mv "$root/home/uml" "$root/usr/share/uml-steam/home-skel/uml"
-sudo -n install -d -m 0755 -o 1000 -g 1000 "$root/home/uml"
+sudo -n mv "$root$login_home" "$root/usr/share/uml-steam/home-skel/$login_user"
+sudo -n install -d -m 0755 -o 1000 -g 1000 "$root$login_home"
 python3 -B -c 'import json,sys; print(json.load(open(sys.argv[1]))["data_layout"])' \
 	"$here/metadata/disk-policy.json" | write_root_file "$root/usr/share/uml-steam/data-layout" 0644
 # The directories the init binds from the data disk exist in the image.
@@ -103,9 +105,8 @@ write_root_file "$root/etc/fstab" 0644 <<'FSTAB'
 /dev/ubda / erofs ro 0 0
 none /tmp tmpfs mode=1777,nosuid,nodev 0 0
 FSTAB
-write_root_file "$root/etc/sudoers.d/uml" 0440 <<'SUDOERS'
-uml ALL=(ALL:ALL) NOPASSWD: ALL
-SUDOERS
+printf '%s ALL=(ALL:ALL) NOPASSWD: ALL\n' "$login_user" |
+	write_root_file "$root/etc/sudoers.d/$login_user" 0440
 write_root_file "$root/etc/systemd/network/20-wired.network" 0644 <<'NETWORK'
 [Match]
 Name=eth* en*
@@ -113,10 +114,10 @@ Name=eth* en*
 DHCP=yes
 IPv6AcceptRA=yes
 NETWORK
-write_root_file "$root/etc/systemd/system/serial-getty@ttyS0.service.d/autologin.conf" 0644 <<'GETTY'
+write_root_file "$root/etc/systemd/system/serial-getty@ttyS0.service.d/autologin.conf" 0644 <<GETTY
 [Service]
 ExecStart=
-ExecStart=-/sbin/agetty --autologin uml --noclear %I $TERM
+ExecStart=-/sbin/agetty --autologin $login_user --noclear %I \$TERM
 GETTY
 write_root_file "$root/etc/locale.gen" 0644 <<'LOCALE'
 en_US.UTF-8 UTF-8

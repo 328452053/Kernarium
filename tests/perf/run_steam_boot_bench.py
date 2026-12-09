@@ -72,7 +72,7 @@ prepare_disk = _load_disk_preparation()
 IMAGE_INIT = "/usr/local/libexec/kernarium-init"
 STORAGE_STATUS = "/run/kernarium-progress.status"
 INSTALL_STATUS = "/run/user/*/kernarium-install.status"
-BOOTSTRAP_LOG = "/home/uml/.local/share/Steam/logs/bootstrap_log.txt"
+BOOTSTRAP_LOG = '"$(getent passwd "$SUDO_USER" | cut -d: -f6)/.local/share/Steam/logs/bootstrap_log.txt"'
 READY_WINDOW = "Steam Big Picture Mode"
 
 # "Steam needs to be online" is the client's own refusal to start without its
@@ -266,7 +266,7 @@ class SteamGuest(ConsoleProcess):
     def login(self, timeout_seconds: float) -> float:
         """Reach a root shell and return the host monotonic time it answered."""
         login = self._read_until(
-            re.compile(rb" login:\s*uml \(automatic login\)", re.MULTILINE),
+            re.compile(rb" login:\s*[a-z_][a-z0-9_-]* \(automatic login\)", re.MULTILINE),
             timeout_seconds)
         self._read_until(re.compile(LINE_START + rb"[^\r\n]*\$ $"),
                          timeout_seconds, login.end())

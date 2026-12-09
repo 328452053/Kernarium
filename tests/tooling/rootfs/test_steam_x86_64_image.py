@@ -149,7 +149,10 @@ def build_image(root: Path) -> None:
     write(root / "var/lib/dpkg/info/fixture.list",
           "/.\n" + "".join(f"/{relative}\n" for relative in packaged) + "/usr/bin/pkexec\n/bin/sh\n")
     write(root / "etc/group", "root:x:0:\nshadow:x:42:\nutmp:x:43:\nmessagebus:x:997:\numl:x:1000:\nuhid:x:996:\n")
-    write(root / "etc/passwd", "kernarium-gamepad:x:995:996::/nonexistent:/usr/sbin/nologin\n")
+    write(root / "etc/passwd",
+          "kernarium-gamepad:x:995:996::/nonexistent:/usr/sbin/nologin\n"
+          f"{image.LOGIN_USER}:x:{image.HOME_UID}:{image.HOME_GID}::/{image.HOME_PATHS[0]}:/bin/bash\n")
+    (root / image.HOME_PATHS[0]).mkdir(parents=True)
     (root / "bin").symlink_to("usr/bin")
     write_elf(root / "usr/bin/sh", AMD64)
     write_elf(root / "usr/bin/pkexec", AMD64)
@@ -164,7 +167,7 @@ def build_image(root: Path) -> None:
     write(root / "usr/share/uml-steam/data-layout", f"{policy['data_layout']}\n")
     for name in image.USER_VAR:
         (root / "var" / name).mkdir(parents=True, exist_ok=True)
-    skeleton = root / "usr/share/uml-steam/home-skel/uml/.steam"
+    skeleton = root / image.HOME_PATHS[1] / ".steam"
     skeleton.mkdir(parents=True, exist_ok=True)
     (skeleton / "steam").symlink_to("../.local/share/Steam")
     library = root / "usr/lib/x86_64-linux-gnu/libvulkan.so.1.4.0"
@@ -401,7 +404,7 @@ class ImageAudit(unittest.TestCase):
             self.audit()
 
     def test_the_home_is_exempt_from_the_ownership_rule_and_from_nothing_else(self) -> None:
-        for home in ("home/uml", "usr/share/uml-steam/home-skel/uml"):
+        for home in image.HOME_PATHS:
             with self.subTest(home=home):
                 directory = self.root / home
                 directory.mkdir(parents=True, exist_ok=True)
@@ -434,10 +437,11 @@ class ImageAudit(unittest.TestCase):
                     self.audit()
                 self.owners.pop(relative)
                 self.owners.pop(f"{home}/link")
-                shutil.rmtree(directory)
+                entry.unlink()
+                (directory / "link").unlink()
                 self.owners.pop(home)
 
-    def test_ownership_is_root_a_named_package_group_or_the_uml_users_home(self) -> None:
+    def test_ownership_is_root_a_named_package_group_or_the_login_users_home(self) -> None:
         data = self.root / "usr/share/stray/data"
         write(data, "x")
         for ids in ((1000, 1000), (1000, 0), (0, 1000), (501, 0), (0, 5)):
@@ -450,7 +454,7 @@ class ImageAudit(unittest.TestCase):
                 self.owners["usr/share/stray/data"] = ids
                 self.audit()
         self.owners["usr/share/stray/data"] = (0, 0)
-        skeleton = self.root / "usr/share/uml-steam/home-skel/uml/.bashrc"
+        skeleton = self.root / image.HOME_PATHS[1] / ".bashrc"
         write(skeleton, "x")
         self.owners[skeleton.relative_to(self.root).as_posix()] = (1000, 1000)
         self.audit()
@@ -682,6 +686,20 @@ class ImageContract(unittest.TestCase):
     def test_the_contract_holds_for_the_real_overlay(self) -> None:
         image.check_contract(self.root)
 
+    def test_only_the_current_login_and_home_are_allowed(self) -> None:
+        self.assertEqual((image.LOGIN_USER, image.HOME_PATHS[0]), ("deck", "home/deck"))
+        passwd = self.root / "etc/passwd"
+        original = passwd.read_text()
+        for bad in (original.replace("/home/deck", "/home/uml"),
+                    original + "uml:x:1001:1001::/old:/bin/bash\n",
+                    original.replace(":1000:1000:", ":1000:1001:")):
+            passwd.write_text(bad)
+            self.refused("unexpected login user or home")
+        passwd.write_text(original)
+        previous = self.root / "home/uml"
+        previous.symlink_to(image.LOGIN_USER)
+        self.refused("unexpected login home")
+
     def test_the_udev_rules_the_shutdown_unit_and_the_scripts_are_the_tracked_overlay(self) -> None:
         for relative in ("etc/udev/rules.d/70-uml-steam-input.rules", "etc/udev/rules.d/70-uml-vnc-tablet.rules",
                          "etc/udev/rules.d/70-uml-kernarium-pointer.rules", "etc/udev/rules.d/70-uml-virtio-video.rules",
@@ -740,11 +758,11 @@ class ImageContract(unittest.TestCase):
     def test_the_data_layout_is_the_disk_policys_and_the_storage_stages(self) -> None:
         (self.root / "usr/share/uml-steam/data-layout").write_text("1\n")
         self.refused("disk policy")
-        (self.root / "usr/share/uml-steam/data-layout").write_text("2\n")
+        (self.root / "usr/share/uml-steam/data-layout").write_text(f"{storage.DATA_LAYOUT}\n")
         # The tracked overlay itself names another layout than the disk policy.
         tracked = self.directory / "overlay"
         shutil.copytree(OVERLAY, tracked)
-        text = (tracked / STORAGE).read_text().replace("DATA_LAYOUT = 2\n", "DATA_LAYOUT = 3\n")
+        text = (tracked / STORAGE).read_text().replace(f"DATA_LAYOUT = {storage.DATA_LAYOUT}\n", "DATA_LAYOUT = 99\n")
         (tracked / STORAGE).write_text(text)
         (self.root / STORAGE).write_text(text)
         with mock.patch.object(image, "OVERLAY", tracked):
@@ -773,7 +791,7 @@ class ImageContract(unittest.TestCase):
         self.refused("package database")
 
     def test_the_home_skeleton_links_steam(self) -> None:
-        (self.root / "usr/share/uml-steam/home-skel/uml/.steam/steam").unlink()
+        (self.root / image.HOME_PATHS[1] / ".steam/steam").unlink()
         self.refused("home skeleton")
 
 
@@ -2378,6 +2396,9 @@ class DiskGrowth(unittest.TestCase):
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.device = Path("/dev/ubdb1")
         self.data = directory / "userdata"
+        self.data.mkdir()
+        self.layout = self.data / storage.LAYOUT_FILE
+        self.layout.write_text(f"{storage.DATA_LAYOUT}\n")
         self.mountinfo = directory / "mountinfo"
         self.mountinfo.touch()
         self.console = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
@@ -2394,9 +2415,8 @@ class DiskGrowth(unittest.TestCase):
         self.enterContext(mock.patch.object(storage, "MOUNTINFO", self.mountinfo))
         self.enterContext(mock.patch.object(storage, "DATA", self.data))
         self.enterContext(mock.patch.object(storage, "STATUS", directory / "progress"))
-        self.enterContext(mock.patch.object(storage, "settle_layout"))
-        self.enterContext(mock.patch.object(storage, "bind_user_var"))
-        self.enterContext(mock.patch.object(storage, "bind_persistent"))
+        self.bind_var = self.enterContext(mock.patch.object(storage, "bind_user_var"))
+        self.bind_homes = self.enterContext(mock.patch.object(storage, "bind_persistent"))
         self.enterContext(mock.patch.object(storage.subprocess, "run", self.run_tool))
 
         original = Path.stat
@@ -2429,7 +2449,10 @@ class DiskGrowth(unittest.TestCase):
         elif name == "mkfs.ext4":
             pass
         elif name == "mount":
-            self.mountinfo.write_text(self.mounted(self.data))
+            mode = "ro" if "ro" in args[4].split(",") else "rw"
+            self.mountinfo.write_text(self.mounted(self.data, mode, mode))
+        elif name == "umount":
+            self.mountinfo.write_text("")
         elif name == "dumpe2fs":
             if not self.bad_header:
                 answer = f"Block count:   {self.count}\nBlock size:   {self.block_size}\n"
@@ -2457,6 +2480,8 @@ class DiskGrowth(unittest.TestCase):
             ("blkid", "-p", "-s", "TYPE", "-o", "value", str(self.device)),
             ("dumpe2fs", "-h", str(self.device)),
             ("blockdev", "--getsize64", str(self.device)),
+            ("mount", "-t", "ext4", "-o", "ro,noload,noatime,nodev,nosuid,noexec", str(self.device), str(self.data)),
+            ("umount", str(self.data)),
             ("e2fsck", "-p", str(self.device)),
             ("mount", "-t", "ext4", "-o", "noatime", str(self.device), str(self.data)),
             ("dumpe2fs", "-h", str(self.device)),
@@ -2473,6 +2498,7 @@ class DiskGrowth(unittest.TestCase):
 
     def test_fresh_disk_marker_is_required_to_format_at_prepare(self) -> None:
         self.probe_type = ""
+        self.layout.unlink()
         original = Path.open
 
         def open_device(path, *args, **kwargs):
@@ -2490,12 +2516,54 @@ class DiskGrowth(unittest.TestCase):
             storage.prepare()
         self.assertEqual([command[0] for command in self.commands[:4]], ["blkid", "mkfs.ext4", "e2fsck", "mount"])
 
-    def test_preen_timeout_does_not_mount_the_filesystem(self) -> None:
+    def test_preen_timeout_does_not_mount_the_filesystem_writable(self) -> None:
         self.check_result = None
         with self.assertRaises(subprocess.TimeoutExpired):
             storage.prepare()
-        self.assertEqual([command[0] for command in self.commands], ["blkid", "dumpe2fs", "blockdev", "e2fsck"])
+        self.assertEqual([command[0] for command in self.commands], ["blkid", "dumpe2fs", "blockdev", "mount", "umount", "e2fsck"])
         self.assertEqual(self.marks(), ["DECKARIUM disk-growth refused"])
+
+    def test_earlier_unrecognised_or_newer_layout_never_reaches_a_writable_stage(self) -> None:
+        for marker in (None, "1\n", "2\n", "4\n"):
+            with self.subTest(marker=marker):
+                if marker is None:
+                    self.layout.unlink()
+                else:
+                    self.layout.write_text(marker)
+                before = self.layout.read_bytes() if self.layout.exists() else None
+                self.commands.clear()
+                self.frames.reset_mock()
+                with self.assertRaisesRegex(RuntimeError, "from an earlier system image|from a newer version"):
+                    storage.prepare()
+                self.assertEqual([command[0] for command in self.commands],
+                                 ["blkid", "dumpe2fs", "blockdev", "mount", "umount"])
+                self.assertEqual(self.commands[3][4].split(",")[:2], ["ro", "noload"])
+                self.assertEqual(self.mountinfo.read_text(), "")
+                self.assertEqual(self.layout.read_bytes() if self.layout.exists() else None, before)
+                self.assertEqual(self.marks(), ["DECKARIUM disk-growth refused"])
+                self.bind_var.assert_not_called()
+                self.bind_homes.assert_not_called()
+
+    def test_refusal_preserves_an_existing_client_and_game_tree(self) -> None:
+        old = self.data / "home/uml"
+        write(old / ".local/share/Steam/steamrt64/steam", "retained executable")
+        write(old / ".local/share/Steam/steamapps/common/game/probe", "retained game")
+        for marker in (None, "1\n", "2\n", f"{storage.DATA_LAYOUT}\n"):
+            with self.subTest(marker=marker):
+                if marker is None:
+                    self.layout.unlink()
+                else:
+                    self.layout.write_text(marker)
+                before = {path.relative_to(self.data): path.read_bytes()
+                          for path in self.data.rglob("*") if path.is_file()}
+                paths = list(self.data.rglob("*"))
+                with self.assertRaisesRegex(RuntimeError, "Erase it on Home"):
+                    storage.prepare()
+                self.assertEqual(paths, list(self.data.rglob("*")))
+                self.assertEqual(before, {path.relative_to(self.data): path.read_bytes()
+                                          for path in self.data.rglob("*") if path.is_file()})
+                self.bind_var.assert_not_called()
+                self.bind_homes.assert_not_called()
 
     def test_a_smaller_partition_or_unknown_filesystem_size_cannot_trigger_resize(self) -> None:
         self.capacity -= self.block_size
@@ -2528,14 +2596,14 @@ class DiskGrowth(unittest.TestCase):
                     storage.grow_filesystem(self.device)
         self.assertEqual(self.commands, [])
 
-    def test_failed_check_never_mounts_or_resizes(self) -> None:
+    def test_failed_check_never_mounts_writable_or_resizes(self) -> None:
         for result in (2, 3, 4, 5):
             self.check_result = result
             self.commands.clear()
             self.frames.reset_mock()
             with self.assertRaisesRegex(RuntimeError, "needs filesystem repair"):
                 storage.prepare()
-            self.assertEqual([command[0] for command in self.commands], ["blkid", "dumpe2fs", "blockdev", "e2fsck"])
+            self.assertEqual([command[0] for command in self.commands], ["blkid", "dumpe2fs", "blockdev", "mount", "umount", "e2fsck"])
             self.assertEqual(self.marks(), ["DECKARIUM disk-growth refused"])
 
     def test_failed_or_ineffective_resize_logs_refusal_and_boot_continues(self) -> None:
@@ -2610,17 +2678,9 @@ class StorageStage(unittest.TestCase):
         self.assertEqual(storage.DATA_LAYOUT, policy["data_layout"])
 
     def test_a_new_disk_records_the_layout(self) -> None:
-        self.assertEqual(storage.settle_layout(self.data), 0)
+        self.assertEqual(storage.settle_layout(self.data, new=True), 0)
         self.assertEqual((self.data / ".layout").read_text(), f"{storage.DATA_LAYOUT}\n")
         self.assertEqual(storage.settle_layout(self.data), storage.DATA_LAYOUT)
-
-    def test_a_prototype_disk_is_taken_over_without_moving_anything(self) -> None:
-        (self.data / "home/uml").mkdir(parents=True)
-        (self.data / "var/lib").mkdir(parents=True)
-        self.assertEqual(storage.settle_layout(self.data), 1)
-        self.assertEqual((self.data / ".layout").read_text(), f"{storage.DATA_LAYOUT}\n")
-        self.assertTrue((self.data / "home/uml").is_dir())
-        self.assertTrue((self.data / "var/lib").is_dir())
 
     def test_a_disk_of_a_newer_layout_is_refused_untouched(self) -> None:
         (self.data / ".layout").write_text(f"{storage.DATA_LAYOUT + 1}\n")
@@ -2919,11 +2979,11 @@ class StorageStage(unittest.TestCase):
         # The sequence of the review: a healthy disk with the user's library, then one that answers EIO.
         self.persistent_stage()
         self.bind()
-        library = self.data / "home/uml/.local/share/Steam/steamapps/common/game"
+        library = self.data / "home/deck/.local/share/Steam/steamapps/common/game"
         write(library, "a game of the user")
         before = self.tree(self.data)
         for name, path, bound_before in (("the home's parent", self.data / "home", []),
-                                         ("the home", self.data / "home/uml", []),
+                                         ("the home", self.data / "home/deck", []),
                                          ("the root home", self.data / "root", ["home"])):
             with self.subTest(name), self.unreadable(path):
                 self.binds.clear()
@@ -2942,7 +3002,7 @@ class StorageStage(unittest.TestCase):
         self.bind()
         before = self.tree(self.data)
         self.binds.clear()
-        with self.unreadable(self.data / "home/uml", after=1), \
+        with self.unreadable(self.data / "home/deck", after=1), \
                 self.assertRaisesRegex(storage.DiskUnreadable, "could not be read"):
             self.bind()
         self.assertEqual(self.binds, [], "the image's empty home is not bound over it")
@@ -2980,12 +3040,12 @@ class StorageStage(unittest.TestCase):
         self.persistent_stage()
         self.bind()
         for failures in range(storage.LOOKUP_ATTEMPTS):
-            with self.subTest(failures=failures), self.unreadable(self.data / "home/uml", self.data / "root", times=failures):
+            with self.subTest(failures=failures), self.unreadable(self.data / "home/deck", self.data / "root", times=failures):
                 self.binds.clear()
                 self.bind()
                 self.assertEqual([bound for bound, _ in self.binds], ["home", "root"])
                 self.assertEqual(len(self.slept), 2 * failures)
-        with self.unreadable(self.data / "home/uml", times=storage.LOOKUP_ATTEMPTS), \
+        with self.unreadable(self.data / "home/deck", times=storage.LOOKUP_ATTEMPTS), \
                 self.assertRaises(storage.DiskUnreadable):
             self.bind()
 
@@ -2993,7 +3053,7 @@ class StorageStage(unittest.TestCase):
         self.persistent_stage()
         with self.unreadable():  # nothing is denied: only the sleeps are recorded
             self.bind()
-        self.assertTrue((self.data / "home/uml").is_dir() and (self.data / "root").is_dir())
+        self.assertTrue((self.data / "home/deck").is_dir() and (self.data / "root").is_dir())
         self.assertEqual([bound for bound, _ in self.binds], ["home", "root"])
         self.assertEqual(self.slept, [], "a not-found answer is final and is not retried")
 
@@ -3042,7 +3102,7 @@ class StorageStage(unittest.TestCase):
         with self.unreadable(self.data / "home"), self.assertRaises(storage.DiskUnreadable):
             storage.settle_layout(self.data)
         self.assertFalse(marker.exists(), "no record is written for a layout that was not found out")
-        self.assertEqual(storage.settle_layout(self.data), 0, "a lookup that answers not found is a new disk")
+        self.assertEqual(storage.settle_layout(self.data, new=True), 0, "a lookup that answers not found is a new disk")
 
     def test_a_var_subtree_a_staging_entry_or_a_record_that_cannot_be_looked_up_stops_the_boot(self) -> None:
         self.var_stage()
@@ -3283,21 +3343,12 @@ class StorageStage(unittest.TestCase):
         with mock.patch.object(storage.os, "open", deny):
             yield
 
-    def test_a_layout_record_a_full_disk_cannot_take_does_not_stop_the_boot(self) -> None:
+    def test_new_home_waits_for_a_layout_record(self) -> None:
         self.stage()
-        for name, older in {"a new disk": 0, "a version 1 disk": 1}.items():
-            with self.subTest(name):
-                shutil.rmtree(self.data)
-                self.data.mkdir()
-                if older:
-                    (self.data / "home/uml").mkdir(parents=True)
-                self.log.reset_mock()
-                with self.layout_record_full():
-                    self.assertEqual(storage.settle_layout(self.data), older)
-                self.assertFalse((self.data / ".layout").exists())
-                self.assertIn("layout record was not written", self.logged())
-                self.assertEqual(storage.settle_layout(self.data), older, "the next start is of the same disk")
-                self.assertEqual((self.data / ".layout").read_text(), f"{storage.DATA_LAYOUT}\n", "and writes it")
+        with self.layout_record_full(), self.assertRaises(OSError):
+            storage.settle_layout(self.data, new=True)
+        self.assertFalse((self.data / ".layout").exists())
+        self.assertFalse((self.data / "home").exists())
 
     def test_the_layout_refusals_still_stop_the_boot_on_a_full_disk(self) -> None:
         self.stage()
@@ -3343,7 +3394,7 @@ class StorageStage(unittest.TestCase):
         secret = self.directory / "secret"
         secret.write_text("keep")
         staged.symlink_to(secret)
-        self.assertEqual(storage.settle_layout(self.data), 0)
+        self.assertEqual(storage.settle_layout(self.data, new=True), 0)
         self.assertEqual(secret.read_text(), "keep", "a staging link is removed, never written through")
         self.assertEqual((self.data / ".layout").read_text(), f"{storage.DATA_LAYOUT}\n")
         self.assertFalse(os.path.lexists(staged))
@@ -3385,7 +3436,7 @@ class StorageStage(unittest.TestCase):
 
     def home_stage(self) -> Path:
         client = self.stage()
-        write(self.directory / "image/home-skel/uml/.profile", "skeleton")
+        write(self.directory / "image/home-skel/deck/.profile", "skeleton")
         return client
 
     def test_the_home_must_be_a_real_directory_before_anything_is_seeded_or_bound(self) -> None:
@@ -3402,7 +3453,7 @@ class StorageStage(unittest.TestCase):
                 self.assertEqual(list(elsewhere.iterdir()), [], "nothing is written through the link")
                 (self.data / "home").unlink()
         storage.prepare_home(self.data)
-        self.assertEqual((self.data / "home/uml/.profile").read_text(), "skeleton")
+        self.assertEqual((self.data / "home/deck/.profile").read_text(), "skeleton")
         self.assertFalse(client.exists())
 
     def test_the_root_home_must_be_a_real_directory_too(self) -> None:
@@ -3420,11 +3471,11 @@ class StorageStage(unittest.TestCase):
             self.assertFalse(storage.prepare_home(self.data), "a home that was not seeded is not to be bound")
         self.assertIn("home skeleton was not placed", self.logged())
         self.assertFalse(client.exists())
-        self.assertFalse((self.data / "home/uml").exists())
+        self.assertFalse((self.data / "home/deck").exists())
         self.assertTrue(storage.prepare_home(self.data))
-        self.assertEqual((self.data / "home/uml/.profile").read_text(), "skeleton", "the next boot finishes it")
+        self.assertEqual((self.data / "home/deck/.profile").read_text(), "skeleton", "the next boot finishes it")
         self.assertFalse(client.exists())
-        self.assertEqual([path.name for path in (self.data / "home").iterdir()], ["uml"])
+        self.assertEqual([path.name for path in (self.data / "home").iterdir()], ["deck"])
 
     def test_the_stage_prepares_the_home_before_it_is_bound(self) -> None:
         source = (OVERLAY / STORAGE).read_text()
@@ -3480,7 +3531,7 @@ class StorageStage(unittest.TestCase):
         with mock.patch.object(storage.shutil, "copytree", side_effect=full), self.full_at("root", "machine-id"):
             self.bind()  # no exception reaches the recovery shell
         self.assertEqual(self.binds, [], "nothing is bound over the image's mount points")
-        self.assertFalse((self.data / "home/uml").exists())
+        self.assertFalse((self.data / "home/deck").exists())
         self.assertFalse(client.exists())
         self.assertIn("no home is bound", self.logged())
         self.assertIn("root home was not made", self.logged())
@@ -3500,7 +3551,7 @@ class StorageStage(unittest.TestCase):
         with self.full_at("root"):
             self.bind()
         self.assertEqual(self.binds, [("home", True)], "the skeleton is in place when the home is bound")
-        self.assertEqual((self.data / "home/uml/.profile").read_text(), "skeleton")
+        self.assertEqual((self.data / "home/deck/.profile").read_text(), "skeleton")
         self.assertFalse(client.exists())
 
     def test_the_fallbacks_own_writes_failing_too_still_boots(self) -> None:
@@ -3526,9 +3577,9 @@ class StorageStage(unittest.TestCase):
 
     def test_a_home_whose_user_directory_is_not_a_directory_is_not_bound(self) -> None:
         client = self.persistent_stage()
-        for name, make in {"a file": lambda: (self.data / "home/uml").write_text("x"),
-                           "a link": lambda: (self.data / "home/uml").symlink_to(self.directory),
-                           "a dangling link": lambda: (self.data / "home/uml").symlink_to(self.directory / "absent")}.items():
+        for name, make in {"a file": lambda: (self.data / "home/deck").write_text("x"),
+                           "a link": lambda: (self.data / "home/deck").symlink_to(self.directory),
+                           "a dangling link": lambda: (self.data / "home/deck").symlink_to(self.directory / "absent")}.items():
             with self.subTest(name):
                 shutil.rmtree(self.data / "home", ignore_errors=True)
                 (self.data / "home").mkdir()

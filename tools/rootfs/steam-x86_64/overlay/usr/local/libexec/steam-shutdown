@@ -3,7 +3,7 @@
 # Ask the running Steam client to exit and wait for it, in 40 seconds at most.
 # It never fails: the power-off goes on whatever Steam does.
 set -u
-user=uml
+user=deck
 uid=$(id -u "$user" 2>/dev/null) || exit 0
 timeout 25 runuser -u "$user" -- env HOME="/home/$user" XDG_RUNTIME_DIR="/run/user/$uid" \
 	/usr/local/bin/steam -shutdown >/dev/null 2>&1

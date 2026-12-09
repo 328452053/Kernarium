@@ -70,11 +70,13 @@ PRIVILEGED = {
     "usr/bin/sudo": 0o4755, "usr/bin/umount": 0o4755, "usr/lib/polkit-1/polkit-agent-helper-1": 0o4755,
 }
 # Regular files belong to root, and to one of these groups where a package says so (the shadow
-# database, the login records, the system bus's helper). The uml user owns only its own home.
+# database, the login records, the system bus's helper). The login user owns only its own home.
 FILE_GROUPS = ("shadow", "utmp", "messagebus")
 # The one group a file may be writable by besides its owner: the login records.
 WRITABLE_GROUP = "utmp"
-HOME_PATHS = ("home/uml", "usr/share/uml-steam/home-skel/uml")
+LOGIN_USER = "deck"
+OLD_LOGIN_USER = "uml"
+HOME_PATHS = (f"home/{LOGIN_USER}", f"usr/share/uml-steam/home-skel/{LOGIN_USER}")
 HOME_UID = HOME_GID = 1000
 # Directories may also belong to the system account of the package that owns them (below this id).
 SYSTEM_IDS = 1000
@@ -85,9 +87,7 @@ PROGRAM_DIRECTORIES = ("usr/bin", "usr/sbin", "usr/games", "usr/libexec", "usr/l
 BUILD_OUTPUTS = (
     *(path for path, _, _ in licences.LOCAL_COMPONENTS.values() if path is not None),
     "usr/share/uml-steam/data-layout",
-    "usr/share/uml-steam/home-skel/uml/.bash_logout",
-    "usr/share/uml-steam/home-skel/uml/.bashrc",
-    "usr/share/uml-steam/home-skel/uml/.profile",
+    *(f"{HOME_PATHS[1]}/{file}" for file in (".bash_logout", ".bashrc", ".profile")),
     "usr/share/uml-vulkan/guest-runtime.json",
 )
 PACKAGE_SCRIPT = re.compile(r"^var/lib/dpkg/info/[^/]+\.(preinst|postinst|prerm|postrm|config)$")
@@ -188,6 +188,7 @@ def check_contract(root: Path) -> None:
         source = licences.LOCAL_NOTICE_SOURCES[relative]
         if notice.is_symlink() or not notice.is_file() or notice.read_bytes() != (repository / source).read_bytes():
             raise RuntimeError(f"the image lacks the {label} notice")
+    check_login(root)
     check_relay(root)
     progress = "kernarium-steam-progress.path"
     unit_dir = "/etc/systemd/system"
@@ -214,10 +215,22 @@ def check_contract(root: Path) -> None:
     for name in USER_VAR:
         if not (root / "var" / name).is_dir():
             raise RuntimeError(f"the data disk's /var/{name} has no mount point in the image")
-    if not (root / "usr/share/uml-steam/home-skel/uml/.steam/steam").is_symlink():
+    if not (root / HOME_PATHS[1] / ".steam/steam").is_symlink():
         raise RuntimeError("the home skeleton lacks Steam's links")
     if (root / "var/lib/dpkg").is_symlink():
         raise RuntimeError("the package database must stay in the image's own /var")
+
+
+def check_login(root: Path) -> None:
+    users = [line.split(":") for line in (root / "etc/passwd").read_text().splitlines()]
+    accounts = [fields for fields in users if len(fields) == 7 and fields[2] == str(HOME_UID)]
+    if (len(accounts) != 1 or accounts[0][0] != LOGIN_USER or accounts[0][3] != str(HOME_GID)
+            or accounts[0][5] != f"/{HOME_PATHS[0]}" or any(fields[0] == OLD_LOGIN_USER for fields in users)):
+        raise RuntimeError("the image has an unexpected login user or home")
+    for relative in HOME_PATHS:
+        home = root / relative
+        if home.is_symlink() or not home.is_dir() or os.path.lexists(home.with_name(OLD_LOGIN_USER)):
+            raise RuntimeError("the image has an unexpected login home")
 
 
 def check_relay(root: Path) -> None:
