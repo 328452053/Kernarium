@@ -59,11 +59,11 @@ under [`platforms/`](platforms).
 - `lint-tools`: offline arm64 macOS formatting and linting prefix containing
   LLVM `clang-format` (built from `llvm/archives.tsv`), `ruff`, `gersemi`,
   `shfmt`, `shellcheck`, `swiftlint`, and `rumdl` (from
-  `lint-tools/archives.tsv`). Prepare both archive manifests with `prepare.sh
-  --archive-manifest dependencies/lint-tools/archives.tsv` and `prepare.sh
-  --archive-manifest dependencies/llvm/archives.tsv`, build with
-  `build-lint-tools.sh`, and share an existing prefix across worktrees via
-  `UML_LINT_TOOLS_PREFIX`.
+  `lint-tools/archives.tsv`). Both verifiers authenticate the exact
+  executable inventory from the tracked pins without executing it. Share an
+  existing prefix across worktrees via `UML_LINT_TOOLS_PREFIX`. A new LLVM
+  build whose digest is absent from the pins is retained for enrollment.
+  After its digest is enrolled, supply that build with `--clang-format`.
 
 Kernarium's serial console uses libghostty-spm's `GhosttyTerminal` pinned in
 its Xcode project, outside these prefixes.
