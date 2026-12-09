@@ -75,7 +75,7 @@ def parse_manifest(data: bytes) -> tuple[str, str, int, str]:
             if key == "}":
                 return fields
             value = next(tokens)
-            if not key.startswith('"') or key[1:-1] in fields:
+            if not key.startswith('"') or len(key) < 2 or key[1:-1] in fields:
                 raise ValueError
             if value == "{":
                 fields[key[1:-1]] = object_fields(tokens, depth + 1)
@@ -87,22 +87,40 @@ def parse_manifest(data: bytes) -> tuple[str, str, int, str]:
 
     try:
         tokens = (match[0] for match in TOKEN.finditer(data.decode("utf-8-sig")))
-        if next(tokens) != '"steamrt64"' or next(tokens) != "{":
+        platform = next(tokens)
+        if not platform.startswith('"') or len(platform) < 2 or next(tokens) != "{":
             raise ValueError
         fields = object_fields(tokens)
-        if next(tokens, None) is not None:
-            raise ValueError
+        # The vendor appends signature objects to the package table. Check
+        # their syntax and keep the package identity tied to the first object.
+        seen = {platform}
+        for name in tokens:
+            if not name.startswith('"') or len(name) < 2 or name in seen or next(tokens) != "{":
+                raise ValueError
+            seen.add(name)
+            object_fields(tokens)
+
         version = fields["version"]
+        if not re.fullmatch(r"[0-9]{1,20}", version):
+            raise ValueError
+        if platform != '"steamrt64"' or PACKAGE_KEY not in fields:
+            raise FetchError(State.OFFER_CHANGED, "manifest does not offer the installer entry")
         package = fields[PACKAGE_KEY]
         name, size, digest = (package[key] for key in ("file", "size", "sha2"))
-        if (not re.fullmatch(r"[0-9]{1,20}", version) or not PACKAGE_NAME.fullmatch(name)
-                or not re.fullmatch(r"[0-9]{1,20}", size) or not re.fullmatch(r"[0-9a-f]{64}", digest)):
+        if (not re.fullmatch(r"[A-Za-z0-9_.-]+", name)
+                or not re.fullmatch(r"[0-9]{1,20}", size)
+                or not re.fullmatch(r"[0-9a-f]{64}", digest)):
+            raise ValueError
+        expected_size = int(size)
+        if expected_size == 0:
             raise ValueError
     except (ValueError, KeyError, TypeError, StopIteration):
-        raise FetchError(State.OFFER_CHANGED, "unrecognized manifest or package entry") from None
-    if not 0 < int(size) <= MAX_PACKAGE:
+        raise FetchError(State.SERVER, "unreadable manifest or package entry") from None
+    if not PACKAGE_NAME.fullmatch(name):
+        raise FetchError(State.OFFER_CHANGED, "manifest names a different kind of installer package")
+    if expected_size > MAX_PACKAGE:
         raise FetchError(State.OFFER_CHANGED, "manifest package size outside limit")
-    return version, name, int(size), digest
+    return version, name, expected_size, digest
 
 
 def check_url(url: str) -> None:

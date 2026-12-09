@@ -1363,6 +1363,18 @@ class SessionLauncher(unittest.TestCase):
                     session_launcher.await_client(self.client, display)
                 self.assertEqual(attempts, retries)
 
+    def test_manifest_failure_captions_distinguish_bad_response_and_changed_offer(self) -> None:
+        fetcher = load_tool("steam_caption_fetcher", f"{PRODUCER}/overlay/usr/local/libexec/kernarium-steam-fetch.py")
+        for body, caption in (
+            (b"<html>", "Could not reach Steam. Try again later."),
+            (b'"steamrt64" { "version" "1" "other" {} }',
+             "The Steam installer changed. Check for a Deckarium update."),
+        ):
+            with self.subTest(body=body):
+                with self.assertRaises(fetcher.FetchError) as failure:
+                    fetcher.parse_manifest(body)
+                self.assertEqual(session_launcher.FETCH_MESSAGES[failure.exception.state], caption)
+
     def test_offline_caption_stays_until_download_progress_resumes(self) -> None:
         self.client.unlink()
         display = mock.Mock()

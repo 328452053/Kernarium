@@ -290,13 +290,50 @@ class Fetch(unittest.TestCase):
                 self.fails(state)
 
     def test_invalid_manifest_states(self):
-        for body in (b"<html>", manifest(self.payload, key="changed"),
-                     manifest(self.payload, name="../" + PACKAGE),
-                     manifest(self.payload).replace(b'"version"', b'"wrong"')):
+        for body in (b"<html>", b"\xff", manifest(self.payload, name="../" + PACKAGE),
+                     manifest(self.payload).replace(b'"version"', b'"wrong"'),
+                     manifest(self.payload, sha="short"),
+                     manifest(self.payload, size=0),
+                     manifest(self.payload).replace(b'"sha2"', b'"size"')):
             with self.subTest(body=body):
+                self.opener.open.reset_mock()
+                self.answers[fetcher.MANIFEST] = Response(body)
+                self.fails(fetcher.State.SERVER)
+                self.assertEqual(self.opener.open.call_count, 1)
+        self.assertFalse(self.binary.exists())
+
+    def test_well_formed_manifest_that_offers_a_different_entry(self):
+        for body in (manifest(self.payload, key="changed"),
+                     manifest(self.payload, name="different.zip"),
+                     manifest(self.payload).replace(b'"steamrt64"', b'"other-platform"', 1)):
+            with self.subTest(body=body):
+                self.opener.open.reset_mock()
                 self.answers[fetcher.MANIFEST] = Response(body)
                 self.fails(fetcher.State.OFFER_CHANGED)
-        self.assertFalse(self.binary.exists())
+                self.assertEqual(self.opener.open.call_count, 1)
+
+    def test_manifest_with_signature_objects_uses_only_the_primary_entry(self):
+        body = manifest(self.payload)
+        body = body.replace(b' } }', b' "zipvz" "unused" "sha2vz" "unused" } }')
+        self.answers[fetcher.MANIFEST] = Response(
+            body + b'\n"kvsign2" { "sample" "synthetic-one" }'
+                   b'\n"kvsignatures" { "sample" "synthetic-two" }\n')
+        self.assertEqual(fetcher.fetch(self.home), fetcher.State.READY)
+        self.assertEqual(self.binary.read_bytes(), CLIENT)
+        self.assertEqual(json.loads(self.receipt.read_bytes())["package_sha256"], digest(self.payload))
+
+    def test_malformed_or_ambiguous_manifest_trailers_are_refused(self):
+        for trailer in (b' garbage', b' "kvsign2" "not-an-object"',
+                        b' "kvsign2" { "key" "value"',
+                        b' "kvsign2" { "key" "one" "key" "two" }',
+                        b' "kvsign2" {} "kvsign2" {}',
+                        b' "steamrt64" {}',
+                        b' "kvsign2" {} "'):
+            with self.subTest(trailer=trailer):
+                self.opener.open.reset_mock()
+                self.answers[fetcher.MANIFEST] = Response(manifest(self.payload) + trailer)
+                self.fails(fetcher.State.SERVER)
+                self.assertEqual(self.opener.open.call_count, 1)
 
     def test_initial_url_requires_https(self):
         with mock.patch.object(fetcher, "CDN", "http://example.invalid"):
