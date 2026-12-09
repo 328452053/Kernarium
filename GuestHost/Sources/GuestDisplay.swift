@@ -33,10 +33,10 @@ struct GuestDisplayAccessibility: Equatable {
 }
 
 struct GuestDisplayView: UIViewControllerRepresentable {
-    /// Kernarium's on-screen text: the guest's view then takes characters
-    /// (`TextGuestMetalView`) and this says whether the system keyboard shows.
-    /// Without it the view takes no text, so becoming first responder shows
-    /// no keyboard and no shortcut bar, whatever has the focus.
+    /// Opts the display into on-screen text input when it is created. Keep
+    /// the binding in place and change its value to show or hide the system
+    /// keyboard independently of hardware focus. Set it to false while a
+    /// sheet or alert has the keys. A system dismissal writes false back.
     var keyboardVisible: Binding<Bool>?
     /// How many guest pixels the display draws to a point of the view, or the
     /// screen's own pixels (`GuestDisplayScale`). The density the guest is told
@@ -70,6 +70,35 @@ struct GuestDisplayView: UIViewControllerRepresentable {
         GuestDisplayGeometry
     ) -> Void
 
+    @MainActor
+    final class Coordinator {
+        var keyboardVisible: Binding<Bool>?
+        private var dismissalPending = false
+
+        var softwareKeyboardWanted: Bool {
+            !dismissalPending && keyboardVisible?.wrappedValue == true
+        }
+
+        func softwareKeyboardDidResign(_ view: GuestMetalView) {
+            dismissalPending = true
+            // Let UIKit finish changing responders before asking for focus
+            // again, and don't write SwiftUI state from a responder callback.
+            Task { @MainActor [weak self, weak view] in
+                guard let self, let view, dismissalPending else { return }
+                keyboardVisible?.wrappedValue = false
+                dismissalPending = false
+                view.finishSoftwareKeyboardDismissal()
+            }
+        }
+
+        func dismantle() {
+            keyboardVisible = nil
+            dismissalPending = false
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
     func makeUIViewController(context: Context) -> GuestDisplayViewController {
         let device = MTLCreateSystemDefaultDevice()
         let view: GuestMetalView = keyboardVisible == nil
@@ -86,6 +115,9 @@ struct GuestDisplayView: UIViewControllerRepresentable {
         view.hardwareInput = hardwareInput
         view.stylus = stylus
         view.applyAccessibility(accessibility)
+        let coordinator = context.coordinator
+        coordinator.keyboardVisible = keyboardVisible
+        view.softwareKeyboardDidResign = { [weak coordinator] in coordinator?.softwareKeyboardDidResign($0) }
         return GuestDisplayViewController(metalView: view)
     }
 
@@ -100,38 +132,59 @@ struct GuestDisplayView: UIViewControllerRepresentable {
         view.hardwareInput = hardwareInput
         view.stylus = stylus
         view.applyAccessibility(accessibility)
-        if let keyboardVisible {
-            view.setKeyboardVisible(keyboardVisible.wrappedValue)
-        } else {
-            view.setHardwareFocus(hardwareFocus)
-        }
+        context.coordinator.keyboardVisible = keyboardVisible
+        view.setKeyboardFocus(softwareVisible: context.coordinator.softwareKeyboardWanted, hardwareFocus: hardwareFocus)
         view.reportLayout()
     }
 
     static func dismantleUIViewController(
         _ controller: GuestDisplayViewController,
-        coordinator: ()
+        coordinator: Coordinator
     ) {
+        coordinator.dismantle()
+        controller.metalView.softwareKeyboardDidResign = nil
         controller.metalView.cancelTrackedTouches()
+        controller.stopObservingSceneGeometry()
         controller.metalView.finishHostResize()
         controller.metalView.hardwareInput = nil
         // The stylus is let go of last: a view that is replaced attached its
         // replacement first, so this reaches a state that is no longer its own.
         controller.metalView.stylus = nil
-        controller.metalView.resignFirstResponder()
+        controller.metalView.setKeyboardFocus(softwareVisible: false, hardwareFocus: false)
     }
 }
 
 
 
+/// A window scene supplies the resize-gesture state independently of the
+/// view controller's size transitions.
+protocol GuestDisplaySceneGeometry: AnyObject {
+    func observeInteractiveResize(_ changed: @escaping @MainActor (Bool) -> Void) -> NSKeyValueObservation
+}
+
+extension UIWindowScene: GuestDisplaySceneGeometry {
+    func observeInteractiveResize(_ changed: @escaping @MainActor (Bool) -> Void) -> NSKeyValueObservation {
+        observe(\.effectiveGeometry, options: [.initial, .new]) { scene, _ in
+            MainActor.assumeIsolated { changed(scene.effectiveGeometry.isInteractivelyResizing) }
+        }
+    }
+}
+
 final class GuestDisplayViewController: UIViewController {
     let metalView: GuestMetalView
     private var resizeHold = GuestResizeHold()
+    private(set) weak var observedScene: (any GuestDisplaySceneGeometry)?
+    private weak var disconnectedScene: UIWindowScene?
     private var sceneGeometryObservation: NSKeyValueObservation?
+    private var followsScene = true
 
     init(metalView: GuestMetalView) {
         self.metalView = metalView
         super.init(nibName: nil, bundle: nil)
+        metalView.windowDidChange = { [weak self] in self?.updateSceneGeometryObservation() }
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(sceneDidDisconnect(_:)), name: UIScene.didDisconnectNotification, object: nil)
+        center.addObserver(self, selector: #selector(sceneDidActivate(_:)), name: UIScene.didActivateNotification, object: nil)
     }
 
     @available(*, unavailable)
@@ -159,20 +212,55 @@ final class GuestDisplayViewController: UIViewController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        guard sceneGeometryObservation == nil,
-              let scene = view.window?.windowScene else { return }
-        // An interactive window resize reports no transition of its own to
-        // hold across, so the scene's geometry says when the gesture runs.
-        sceneGeometryObservation = scene.observe(
-            \.effectiveGeometry, options: [.initial, .new]
-        ) { [weak self] scene, _ in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                self.perform(self.resizeHold.interactiveResizeChanged(
-                    scene.effectiveGeometry.isInteractivelyResizing
-                ))
-            }
+        updateSceneGeometryObservation()
+    }
+
+    override func viewWillLayoutSubviews() {
+        super.viewWillLayoutSubviews()
+        // A retained window can change scenes without the view changing windows.
+        updateSceneGeometryObservation()
+    }
+
+    private func updateSceneGeometryObservation() {
+        guard followsScene else { return }
+        let scene = metalView.window?.windowScene
+        bindSceneGeometry(scene === disconnectedScene ? nil : scene)
+    }
+
+    @objc private func sceneDidDisconnect(_ notification: Notification) {
+        guard followsScene, let scene = notification.object as? UIWindowScene, observedScene === scene else { return }
+        // A hidden retained window may have no layout or window movement.
+        // Do not follow the disconnected scene even if UIKit still reports it.
+        disconnectedScene = scene
+        bindSceneGeometry(nil)
+    }
+
+    @objc private func sceneDidActivate(_ notification: Notification) {
+        if let scene = notification.object as? UIWindowScene, disconnectedScene === scene { disconnectedScene = nil }
+        updateSceneGeometryObservation()
+    }
+
+    fileprivate func stopObservingSceneGeometry() {
+        followsScene = false
+        bindSceneGeometry(nil)
+    }
+
+    func bindSceneGeometry(_ scene: (any GuestDisplaySceneGeometry)?) {
+        if let scene, observedScene === scene { return }
+        guard scene != nil || sceneGeometryObservation != nil else { return }
+        sceneGeometryObservation?.invalidate()
+        sceneGeometryObservation = nil
+        observedScene = scene
+        // Let go of the old scene's gesture, not an ongoing view transition.
+        sceneInteractiveResizeChanged(false)
+        sceneGeometryObservation = scene?.observeInteractiveResize { [weak self, weak scene] resizing in
+            guard let self, let scene, self.observedScene === scene else { return }
+            self.sceneInteractiveResizeChanged(resizing)
         }
+    }
+
+    func sceneInteractiveResizeChanged(_ resizing: Bool) {
+        perform(resizeHold.interactiveResizeChanged(resizing))
     }
 
     private func perform(_ action: GuestResizeHold.Action) {
@@ -212,9 +300,12 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
     @objc private(set) var umlGuestResizeInProgress = false
     /// A host resize has ended: the final layout was reported while it ran, and the flag is clear.
     var resizeDidEnd: (@MainActor () -> Void)?
+    fileprivate var windowDidChange: (@MainActor () -> Void)?
+    fileprivate var softwareKeyboardDidResign: (@MainActor (GuestMetalView) -> Void)?
     private var touchContacts = GuestTouchContacts<ObjectIdentifier>()
     private var guestContentSize: CGSize?
     private var hardwareFocusWanted = false
+    fileprivate private(set) var softwareKeyboardWanted = false
     private var hoverRecognizer: UIHoverGestureRecognizer?
     private var scrollRecognizers: [UIPanGestureRecognizer] = []
     private var pointerInteraction: UIPointerInteraction?
@@ -426,14 +517,6 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
         isAccessibilityElement ? true : super.accessibilityActivate()
     }
 
-    func setKeyboardVisible(_ visible: Bool) {
-        if visible {
-            becomeFirstResponder()
-        } else {
-            resignFirstResponder()
-        }
-    }
-
     // MARK: Touches
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -616,31 +699,41 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
             cancelTrackedTouches()
             hardwareInput?.releaseAll()
             releaseStylus()
-        } else if hardwareFocusWanted {
-            claimHardwareFocus()
+        } else if hardwareFocusWanted || softwareKeyboardWanted {
+            claimKeyboardFocus()
         }
         if window != nil, appliedAccessibility?.takesFocus == true, !focusWasAllowed {
             applyAccessibility(appliedAccessibility)
         }
+        windowDidChange?()
     }
 
-    // MARK: Hardware keyboard
+    // MARK: Keyboard focus
 
-    /// Whether the display holds the keyboard focus for the hardware keys.
-    /// Becoming first responder of a view that takes no text shows no
-    /// keyboard, so the display holds it whenever the guest is on screen and
-    /// nothing else (a sheet, an alert) needs the keys.
+    func setKeyboardFocus(softwareVisible: Bool, hardwareFocus: Bool) {
+        let softwareWanted = softwareVisible && self is TextGuestMetalView
+        let reload = isFirstResponder && softwareKeyboardWanted != softwareWanted
+        updateSoftwareKeyboardWanted(softwareWanted)
+        setHardwareFocus(hardwareFocus)
+        if reload, isFirstResponder { reloadInputViews() }
+    }
+
+    private func updateSoftwareKeyboardWanted(_ wanted: Bool) {
+        guard wanted != softwareKeyboardWanted else { return }
+        softwareKeyboardWanted = wanted
+        (self as? TextGuestMetalView)?.updateAssistantBar()
+    }
+
     func setHardwareFocus(_ wanted: Bool) {
-        guard hardwareInput != nil || !wanted else { return }
-        hardwareFocusWanted = wanted
-        if wanted {
-            claimHardwareFocus()
+        hardwareFocusWanted = wanted && hardwareInput != nil
+        if hardwareFocusWanted || softwareKeyboardWanted {
+            claimKeyboardFocus()
         } else if isFirstResponder {
             resignFirstResponder()
         }
     }
 
-    private func claimHardwareFocus() {
+    private func claimKeyboardFocus() {
         guard window != nil, !isFirstResponder else { return }
         becomeFirstResponder()
     }
@@ -648,7 +741,7 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
     /// A touch on the display is the person turning to the guest: it takes
     /// the keys back from anything that had them.
     private func reclaimHardwareFocus() {
-        if hardwareFocusWanted { claimHardwareFocus() }
+        if hardwareFocusWanted { claimKeyboardFocus() }
     }
 
     @discardableResult
@@ -660,11 +753,26 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
 
     @discardableResult
     override func resignFirstResponder() -> Bool {
+        // When the display asks to resign, it has already cleared software intent.
+        if isFirstResponder, softwareKeyboardWanted, let softwareKeyboardDidResign {
+            guard super.resignFirstResponder() else { return false }
+            updateSoftwareKeyboardWanted(false)
+            softwareKeyboardDidResign(self)
+            return true
+        }
         // Keys held when the keys go elsewhere are not released by anyone else.
         hardwareInput?.releaseKeys()
         let resigned = super.resignFirstResponder()
         if resigned { hardwareInput?.gate?.gateResponderChanged(false) }
         return resigned
+    }
+
+    fileprivate func finishSoftwareKeyboardDismissal() {
+        if hardwareFocusWanted, window?.isKeyWindow == true { claimKeyboardFocus() }
+        if !isFirstResponder {
+            hardwareInput?.releaseKeys()
+            hardwareInput?.gate?.gateResponderChanged(false)
+        }
     }
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
@@ -861,7 +969,43 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
 /// keyboard map, by character. Andarium's view takes no text, and its keys
 /// are positions (`GuestHardwareInput`).
 final class TextGuestMetalView: GuestMetalView, UIKeyInput {
-    var hasText: Bool { true }
+    private lazy var emptyInputView = UIView(frame: .zero)
+    private let sendKey: @MainActor (UInt16, Bool) -> Void
+    private var savedAssistantGroups: (leading: [UIBarButtonItemGroup], trailing: [UIBarButtonItemGroup])?
+
+    init(
+        frame: CGRect, device: MTLDevice?,
+        sendKey: @escaping @MainActor (UInt16, Bool) -> Void = { code, pressed in
+            kernarium_runtime_loader_send_key(code, pressed ? 1 : 0)
+        }
+    ) {
+        self.sendKey = sendKey
+        super.init(frame: frame, device: device)
+        updateAssistantBar()
+    }
+
+    required init(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    fileprivate func updateAssistantBar() {
+        let item = inputAssistantItem
+        if softwareKeyboardWanted {
+            guard let savedAssistantGroups else { return }
+            item.leadingBarButtonGroups = savedAssistantGroups.leading
+            item.trailingBarButtonGroups = savedAssistantGroups.trailing
+            self.savedAssistantGroups = nil
+        } else {
+            savedAssistantGroups = (item.leadingBarButtonGroups, item.trailingBarButtonGroups)
+            item.leadingBarButtonGroups = []
+            item.trailingBarButtonGroups = []
+        }
+    }
+
+    // Replace the system keyboard, not the first responder, while only
+    // hardware keys are wanted.
+    override var inputView: UIView? { softwareKeyboardWanted ? nil : emptyInputView }
+    var hasText: Bool { softwareKeyboardWanted }
     var keyboardType: UIKeyboardType = .asciiCapable
     var autocorrectionType: UITextAutocorrectionType = .no
     var autocapitalizationType: UITextAutocapitalizationType = .none
@@ -870,29 +1014,27 @@ final class TextGuestMetalView: GuestMetalView, UIKeyInput {
     var smartInsertDeleteType: UITextSmartInsertDeleteType = .no
 
     func insertText(_ text: String) {
+        guard softwareKeyboardWanted else { return }
         for character in text {
             guard let stroke = LinuxKeyboard.stroke(for: character) else {
                 print("Kernarium: unsupported keyboard character \(character)")
                 continue
             }
             if stroke.shifted {
-                sendKey(code: LinuxKeyboard.leftShift, pressed: true)
+                sendKey(LinuxKeyboard.leftShift, true)
             }
-            sendKey(code: stroke.code, pressed: true)
-            sendKey(code: stroke.code, pressed: false)
+            sendKey(stroke.code, true)
+            sendKey(stroke.code, false)
             if stroke.shifted {
-                sendKey(code: LinuxKeyboard.leftShift, pressed: false)
+                sendKey(LinuxKeyboard.leftShift, false)
             }
         }
     }
 
     func deleteBackward() {
-        sendKey(code: LinuxKeyboard.backspace, pressed: true)
-        sendKey(code: LinuxKeyboard.backspace, pressed: false)
-    }
-
-    private func sendKey(code: UInt16, pressed: Bool) {
-        kernarium_runtime_loader_send_key(code, pressed ? 1 : 0)
+        guard softwareKeyboardWanted else { return }
+        sendKey(LinuxKeyboard.backspace, true)
+        sendKey(LinuxKeyboard.backspace, false)
     }
 }
 
