@@ -129,23 +129,11 @@ struct Readout {
     }
 }
 
-/// The colours of the stats' bars.
-enum StatsTint {
-    /// A share at or above this, of the guest's memory or of the graphics
-    /// budget, is drawn in `warning`.
-    static let warningShare = 0.9
-    static let warning = Color.orange
-
-    static func fill(_ share: Double) -> Color {
-        share >= warningShare ? warning : .accentColor
-    }
-}
-
 /// Where the statistics capsule sits over a running session, and the notices
 /// that make room for it. Distances are in points from the top safe-area edge,
 /// raised by `lift` where the guest has the whole display and the capsule hangs
 /// below the sensor housing (`AppModel.hudLift`); the numbers and the rule are
-/// `AndariumCore`'s (`HudPlacement`).
+/// `HudPlacement`'s.
 enum StatsPlacement {
     /// The capsule's distance below the top safe-area edge.
     static let top = HudPlacement.capsuleTop
@@ -168,11 +156,7 @@ enum StatsPlacement {
     }
 }
 
-/// Live guest CPU, memory, graphics memory and frame rate in one glass
-/// capsule. Memory and graphics memory show the figure in use over a bar
-/// that fills with its share of the guest's memory and of the graphics
-/// budget. Where the run's engine is known (`AppModel.runOnJit`), the CPU
-/// title carries the engine's bolt (`JitBolt`) in its own row.
+/// Andarium's capsule words and JIT mark.
 struct StatsPill: View {
     let readout: Readout
     let memoryMiB: Int
@@ -180,54 +164,15 @@ struct StatsPill: View {
     var jit: Bool?
 
     var body: some View {
-        // The titles and figures line up; the bars hang below them.
-        HStack(alignment: .top, spacing: 12) {
-            HStack(spacing: 6) {
-                Sparkline(values: readout.history)
-                    .frame(width: 30, height: 16)
-                metric("CPU", readout.cpuText, jit: jit)
-            }
-            meter("RAM", readout.memoryUsedText, share: readout.memoryFraction(of: memoryMiB))
-            meter("VRAM", readout.vramUsedText, share: readout.vramFraction)
-            if !recovery {
-                metric("FPS", readout.fpsNumber)
-            }
+        GuestStatsPill(
+            cpuTitle: "CPU", cpuValue: readout.cpuText, history: readout.history,
+            memory: .init(title: "RAM", value: readout.memoryUsedText, share: readout.memoryFraction(of: memoryMiB)),
+            graphics: .init(title: "VRAM", value: readout.vramUsedText, share: readout.vramFraction),
+            fpsTitle: "FPS", fpsValue: recovery ? nil : readout.fpsNumber,
+            spoken: readout.spoken(memoryMiB: memoryMiB, recovery: recovery, jit: jit)
+        ) {
+            if let jit { JitBolt(jit: jit) }
         }
-        .fixedSize()
-        .padding(.horizontal, 14)
-        .frame(height: StatsPlacement.height)
-        .glassEffect(.regular, in: .capsule)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(readout.spoken(memoryMiB: memoryMiB, recovery: recovery, jit: jit))
-    }
-
-    /// The titles are plain strings: the capsule says CPU, RAM, VRAM and FPS
-    /// in every language. `jit` puts the engine's bolt after the title.
-    private func metric(_ title: String, _ value: String, jit: Bool? = nil) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 3) {
-                Text(title)
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .textCase(.uppercase)
-                if let jit { JitBolt(jit: jit) }
-            }
-            Text(value)
-                .font(.system(size: 13, weight: .semibold, design: .rounded))
-                .monospacedDigit()
-                .lineLimit(1)
-        }
-    }
-
-    /// A figure over a bar as wide as the figure's column.
-    private func meter(_ title: String, _ value: String, share: Double?) -> some View {
-        metric(title, value)
-            .frame(minWidth: 40, alignment: .leading)
-            .padding(.bottom, 5)
-            .overlay(alignment: .bottom) {
-                ShareBar(share: share)
-                    .frame(height: 3)
-            }
     }
 }
 
@@ -242,55 +187,5 @@ struct StatsOverlay: View {
         StatsPill(readout: model.session.readout, memoryMiB: memoryMiB, recovery: recovery, jit: model.runOnJit)
             .onAppear { model.statistics(.pill, visible: true) }
             .onDisappear { model.statistics(.pill, visible: false) }
-    }
-}
-
-/// The last CPU values as bars, 100% filling the frame. It always draws one
-/// bar per history slot, newest on the right; a slot with no reading yet is
-/// a dimmed bar at the floor, so the bars keep their width as values arrive.
-struct Sparkline: View {
-    let values: [Int]
-    var slots = StatsMeter.historyLength
-
-    /// One entry per slot, oldest first; `nil` where no reading exists yet.
-    static func slotValues(_ values: [Int], slots: Int) -> [Int?] {
-        let recent = values.suffix(slots).map { Optional($0) }
-        return Array(repeating: nil, count: max(0, slots - recent.count)) + recent
-    }
-
-    var body: some View {
-        GeometryReader { geo in
-            HStack(alignment: .bottom, spacing: 1.5) {
-                ForEach(Array(Self.slotValues(values, slots: slots).enumerated()), id: \.offset) { _, v in
-                    Capsule()
-                        .fill(v == nil ? Color.accentColor.opacity(0.25) : Color.accentColor)
-                        .frame(height: max(2, geo.size.height * CGFloat(v ?? 0) / 100))
-                }
-            }
-            .frame(maxHeight: .infinity, alignment: .bottom)
-        }
-        // The figure beside it says the reading.
-        .accessibilityHidden(true)
-    }
-}
-
-/// A share as a bar on a dimmed track, as the sparkline dims its empty
-/// slots; from `StatsTint.warningShare` it is orange. Unknown is the track
-/// alone.
-struct ShareBar: View {
-    let share: Double?
-
-    var body: some View {
-        GeometryReader { geo in
-            ZStack(alignment: .leading) {
-                Capsule().fill(Color.accentColor.opacity(0.25))
-                if let share {
-                    Capsule()
-                        .fill(StatsTint.fill(share))
-                        .frame(width: max(geo.size.height, geo.size.width * share))
-                }
-            }
-        }
-        .accessibilityHidden(true)
     }
 }

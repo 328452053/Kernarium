@@ -12,7 +12,9 @@ let package = Package(
     platforms: [.macOS("27.0"), .iOS("26.0")],
     products: [
         .library(name: "GuestHostCore", targets: ["GuestHostCore"]),
-        .library(name: "GuestHostCoreTestSupport", targets: ["GuestHostCoreTestSupport"]),
+        // Hosted tests share the application's GuestHostCore framework.
+        // A static support product pulls a second copy into the test bundle.
+        .library(name: "GuestHostCoreTestSupport", type: .dynamic, targets: ["GuestHostCoreTestSupport"]),
     ],
     targets: [
         .target(

@@ -41,8 +41,8 @@ def print_acceptance(source: Path, repository: Path, *, kernel_descriptor: Path 
     return text
 
 
-def copy_declared(source: Path, staging: Path) -> None:
-    for relative in (release.MANIFEST, *sorted(release.PAYLOADS)):
+def copy_declared(source: Path, staging: Path, manifest: dict) -> None:
+    for relative in (release.MANIFEST, *(entry["path"] for entry in manifest["inventory"])):
         destination = staging / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source / relative, destination, follow_symlinks=False)
@@ -61,7 +61,7 @@ def install(source: Path, repository: Path, destination_root: Path, acceptance: 
     staging = parent / manifest["directory_name"]
     staging.mkdir()
     try:
-        copy_declared(source, staging)
+        copy_declared(source, staging, manifest)
         release.verify_release(staging, repository, descriptor=acceptance)
         os.replace(staging, destination)
         parent.rmdir()

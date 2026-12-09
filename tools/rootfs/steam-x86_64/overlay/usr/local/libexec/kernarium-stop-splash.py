@@ -18,7 +18,8 @@ if pid_file.exists():
     while command.exists():
         try:
             arguments = command.read_bytes().split(b"\0")
-        except FileNotFoundError:
+        # Gone before the open, or between the open and the read.
+        except (FileNotFoundError, ProcessLookupError):
             break
         if b"/usr/local/libexec/kernarium-screen" not in arguments or b"--framebuffer" not in arguments:
             break

@@ -193,6 +193,10 @@ uml_add_unit_test(NAME emulator-address-space-ram-trial
     COMMAND uml_emulator_address_space_tests --ram-trial)
 uml_add_unit_test(NAME emulator-address-space-no-layout
     COMMAND uml_emulator_address_space_tests --no-layout)
+uml_add_unit_test(NAME emulator-address-space-no-engine
+    COMMAND uml_emulator_address_space_tests --no-engine)
+uml_add_unit_test(NAME emulator-address-space-no-window-publication
+    COMMAND uml_emulator_address_space_tests --no-window-publication)
 uml_add_unit_test(NAME emulator-address-space-heap-and-window
     COMMAND uml_emulator_address_space_tests --heap-and-window-addresses)
 uml_add_unit_test(NAME emulator-address-space-two-handles
@@ -219,3 +223,18 @@ uml_add_unit_test(
     NAME emulator-native-4k-admission
     COMMAND uml_native_4k_admission_tests
     LABELS tsan)
+
+# Real in-process service endpoints are reclaimed on refusal and ownership
+# passes to the kernel at entry, even when the kernel later returns an error.
+add_executable(uml_emulator_refused_device_run_tests
+    refused_device_run_tests.cpp)
+target_include_directories(uml_emulator_refused_device_run_tests PRIVATE
+    ${PROJECT_SOURCE_DIR}/darwin)
+target_compile_definitions(uml_emulator_refused_device_run_tests PRIVATE
+    UML_TEST_KERNEL_RUNNER=$<BOOL:${UML_BUILD_KERNEL_RUNNER}>)
+target_link_libraries(uml_emulator_refused_device_run_tests PRIVATE
+    UML::ConsoleDevice
+    UML::MemorySharedBacking
+    uml_emulator_test_variant)
+uml_add_unit_test(NAME emulator-refused-device-run
+    COMMAND uml_emulator_refused_device_run_tests)

@@ -36,9 +36,31 @@ Applications configure Mesa's disk shader cache at launch, before loading a
 runtime or creating views. The cache lives below the application's cache
 directory and Mesa bounds it. Metal's cache has a separate index limit.
 
-The core package also owns the shared Linux key codes.
-`GuestHostCoreTestSupport` supplies JIT fakes to GuestHostCoreTests and
-DeckariumTests. Shared xcconfigs live in `Config/` (`Signing.xcconfig`, `Update.xcconfig`).
+The core package also owns the shared Linux key codes, pointer capture and
+session gesture policy, and the gamepad relay and haptics model.
+`GuestHostCoreTestSupport` supplies JIT fakes and gamepad relay and haptics
+fixtures to package and hosted tests. In a hosted run the test-support
+framework uses the application's `GuestHostCore` framework. Shared xcconfigs
+live in `Config/` (`Signing.xcconfig`, `Update.xcconfig`).
+
+## Home and start
+
+GuestHostCore owns display choices, capacity stops, ruler thinning, console
+line framing, slow-start timing, run report layout, memory entitlement
+notices and the acknowledgements resource model. Each app provides its boot
+markers, storage policy, report reasons and localized words.
+`Sources/GuestHostDeviceProbe.swift` reads the loader's memory entitlements
+and checks the graphics requirement. `UI/` provides the ruler, storage
+panel, usage bar and acknowledgement pages.
+
+## Session readings
+
+GuestHostCore owns the guest statistics and HUD placement rules, the graphics
+refusal notice policy, and the edge controls' idle fade and preference.
+`Sources/GuestReadings.swift` reads statistics, guest memory and graphics
+memory on one serial queue and provides the refusal polling loop. Each app
+decides when it wants readings and supplies its own preference keys and
+display text. The capsule, sparkline and bars live in `UI/`.
 
 ## Update notice
 
@@ -47,7 +69,8 @@ Sideloaded Release builds check a maker-hosted AltStore-format JSON source
 release pages). Shared logic lives in `Core/Sources/GuestHostCore/Update/` and
 shared views in `UI/UpdateNoticeViews.swift`; each application supplies
 its original `UpdateAppIdentifier` (`Info.plist`, preserved across re-signing
-by sideloading tools), name, check timing and Home card.
+by sideloading tools), name, check timing and Home card. The words follow
+the application bundle's selected localization.
 
 - **Untrusted input and link policy.** Plain UTF-8 JSON only (`UpdateFile`);
   invalid entries are skipped individually, and only a higher build matching
@@ -93,9 +116,17 @@ team IDs.
   (single VoiceOver element, or a direct-touch child element with
   `allowsDirectInteraction` and `silentOnTouch` so gestures reach a guest
   screen reader); Kernarium passes neither.
-- **Hardware input.** Keyboard (HID Keyboard/Keypad usages) and system pointer
-  routing (`GuestHardwareInput.swift`) are active only when an application
-  supplies `hardwareInput` (Andarium); Kernarium keeps UIKit's default behavior
+- **Game controllers.** `GuestGameControllers` connects iOS controllers to the
+  guest HID relay. `GuestHapticsPlayer.swift` turns the core's haptic shapes
+  into Core Haptics patterns for playback. The application supplies the run
+  and foreground state and chooses whether to take system gestures.
+- **Hosting controller.** `GuestHostingController` backs the guest display in
+  black and applies the application's pointer lock and edge deferral to its
+  scene. The application owns orientation and when those preferences apply.
+- **Hardware input.** `GuestHardwareInputRuntime.swift` connects the system's
+  keyboard and mouse to the runtime. Keyboard (HID Keyboard/Keypad usages) and
+  system pointer routing (`GuestHardwareInput.swift`) are active only when an
+  application supplies `hardwareInput` (Andarium); Kernarium keeps UIKit's default behavior
   and on-screen text path. Pointer touches remain mouse or finger for their
   lifetime, the system pointer hides only over the display, and focus/scene
   loss releases all held keys and buttons.

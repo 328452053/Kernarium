@@ -1,0 +1,21 @@
+{
+  "gawk/COPYING": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903",
+  "glib-ios/LICENSES/LGPL-2.1-or-later.txt": "fa6f36630bb1e0c571d34b2bbdf188d08495c9dbf58f28cac112f303fc1f58fb",
+  "libepoxy/COPYING": "8d5144666f9c4df9bbd69b8900086d5979259152a1060421cdcc0fb9061a1c12",
+  "libffi/LICENSE": "17b64dc60f3b6897a60f971e288b973f655c2edcdf08b25f3c3dd5549857881c",
+  "libiconv/COPYING": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903",
+  "libslirp/COPYRIGHT": "5e81ad3841c9073bee91f65c8c74fdc4b67d1f6742cd35fbd22039bb1e920818",
+  "libslirp/LICENSE": "51f17bd7051622101fd3ce477ba3eca5e8f0705a523f3426dfbbddf9973a80bd",
+  "linux/LICENSES/exceptions/Linux-syscall-note": "8e378ab93586eb55135d3bc119cce787f7324f48394777d00c34fa3d0be3303f",
+  "linux/LICENSES/preferred/GPL-2.0": "8780e78a1a737e127f25a65f6d95269bffd36158dc261114de7859b490bfc5aa",
+  "mesa/docs/license.rst": "0d1a0472ecc81830e75c20d59b0ea02841e3db21255e0ebad97ab682c54d6615",
+  "mesa/licenses/MIT": "323c587d0ccf10e376f8bf9a7f31fb4ca6078105194b42e0b1e0ee2bc9bde71f",
+  "mesa/src/mesa/main/context.c": "883fe3885575fa4d657df4fb8e170766238e6d43716394ded573a50ee0459b43",
+  "pcre2/LICENCE.md": "197d8a73ffee0d6b09adba2f9c677b5f5aede24edf89258a68e48248d010d811",
+  "proxy-libintl/COPYING": "d245807f90032872d1438d741ed21e2490e1175dc8aa3afa5ddb6c8e529b58e5",
+  "venus-protocol/templates/common.h": "b8d764b99bcfed8c239d69c39251015949744bb74a2b463617e956553afad865",
+  "venus-protocol/xmls/VK_MESA_venus_protocol.xml": "d92839bc728fa9ad9a7decdc6b91df6fa1a0fb26cffae4009865f18a789e0535",
+  "virglrenderer/COPYING": "3b32caf16e2402c2aff2b716858713f3e1feded85c25e71bf829816ee5009402",
+  "vulkan-headers/LICENSES/Apache-2.0.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+  "vulkan-headers/LICENSES/MIT.txt": "1ca3502222d967f3be5751c55f6b7ee735b5383909c3b501495f54b216dbf227"
+}

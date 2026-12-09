@@ -3309,6 +3309,13 @@ InProcessVhostUserService::~InProcessVhostUserService()
     stop();
 }
 
+UniqueDescriptor InProcessVhostUserService::takeConnectionDescriptor()
+{
+    if (descriptors_[1].get() < 0)
+        throw std::logic_error(label_ + " endpoint already transferred");
+    return std::move(descriptors_[1]);
+}
+
 std::string InProcessVhostUserService::takeConnectionName()
 {
     if (descriptors_[1].get() < 0)

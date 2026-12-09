@@ -56,6 +56,7 @@ from __future__ import annotations
 __import__("sys").dont_write_bytecode = True
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -63,6 +64,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+SOURCE_DIGESTS = "scripts/acknowledgements-source-digests.json"
 sys.path.insert(0, str(ROOT / "tools/aot"))
 import release_artifact  # noqa: E402
 
@@ -140,9 +142,18 @@ class Problem(Exception):
 class Texts:
     """Reads license files from the verified source checkouts."""
 
-    def __init__(self, source_root: Path, kernel_source: Path | None) -> None:
+    def __init__(self, source_root: Path, kernel_source: Path | None,
+                 digests: dict[str, str] | None = None) -> None:
         self.source_root = source_root
         self.kernel_source = kernel_source
+        self.digests = digests
+
+    def raw(self, source: str, relative: str) -> bytes:
+        content = self.path(source, relative).read_bytes()
+        name = f"{source}/{relative}"
+        if self.digests is not None and hashlib.sha256(content).hexdigest() != self.digests.get(name):
+            raise Problem(f"{name} does not match its pinned notice digest")
+        return content
 
     def path(self, source: str, relative: str) -> Path:
         if source == "linux":
@@ -161,7 +172,7 @@ class Texts:
         once line endings are normalised."""
         found = []
         for source, relative in copies:
-            raw = self.path(source, relative).read_bytes()
+            raw = self.raw(source, relative)
             found.append(raw.replace(b"\r\n", b"\n").replace(b"\r", b"\n"))
         if any(copy != found[0] for copy in found[1:]):
             names = ", ".join(f"{source}/{relative}" for source, relative in copies)
@@ -177,7 +188,7 @@ class Texts:
         drop: str | None = None,
         uncomment: bool = False,
     ) -> str:
-        text = self.path(source, relative).read_text(encoding="utf-8", errors="strict")
+        text = self.raw(source, relative).decode("utf-8")
         text = text.replace("\r\n", "\n").replace("\r", "\n").expandtabs(8)
         if after is not None:
             _, found, rest = text.partition(after)
@@ -340,43 +351,62 @@ def translated_project(notices: list[dict[str, str]]) -> dict:
 # --- the table --------------------------------------------------------------
 
 
-def shared_licenses(texts: Texts) -> dict[str, dict[str, str]]:
-    def license(title: str, source: str, relative: str, *, after: str | None = None) -> dict[str, str]:
-        return {"title": title, "text": clean(texts.read(source, relative, after=after))}
+def runtime_licenses(texts: Texts, *, verbatim: bool = False) -> dict[str, dict[str, str]]:
+    def notice(title: str, source: str, relative: str, *, after: str | None = None) -> dict:
+        if not verbatim:
+            return {"title": title, "text": clean(texts.read(source, relative, after=after))}
+        text = texts.raw(source, relative).decode("utf-8")
+        if after is not None:
+            _, marker, text = text.partition(after)
+            if not marker:
+                raise Problem(f"{source}/{relative} has no {after!r} marker")
+            text = text.removeprefix("\n")
+        return {"title": title, "text": text}
 
     return {
-        "apache-2.0": license(
+        "apache-2.0": notice(
             "Apache License, Version 2.0", "vulkan-headers", "LICENSES/Apache-2.0.txt"
         ),
-        "gpl-2.0": license(
+        "gpl-2.0": notice(
             "GNU General Public License, Version 2",
-            "linux",
-            "LICENSES/preferred/GPL-2.0",
-            after="License-Text:",
+            "linux", "LICENSES/preferred/GPL-2.0", after="License-Text:",
         ),
-        "linux-syscall-note": license(
+        "linux-syscall-note": notice(
             "Linux Kernel Syscall Exception",
-            "linux",
-            "LICENSES/exceptions/Linux-syscall-note",
-            after="License-Text:",
+            "linux", "LICENSES/exceptions/Linux-syscall-note", after="License-Text:",
         ),
-        "gpl-3.0": {
-            "title": "GNU General Public License, Version 3",
-            "text": clean(texts.agreeing(GPL3_COPIES)),
-        },
-        "lgpl-2.1": license(
+        "lgpl-2.1": notice(
             "GNU Lesser General Public License, Version 2.1",
-            "glib-ios",
-            "LICENSES/LGPL-2.1-or-later.txt",
+            "glib-ios", "LICENSES/LGPL-2.1-or-later.txt",
         ),
     }
 
 
-def projects(texts: Texts, notices: list[dict[str, str]]) -> list[dict]:
-    def own(title: str | None, source: str, relative: str, **options) -> dict[str, str]:
-        text = clean(texts.read(source, relative, **options))
-        return {"title": title, "text": text} if title else {"text": text}
+def shared_licenses(texts: Texts) -> dict[str, dict[str, str]]:
+    licenses = runtime_licenses(texts)
+    lgpl = licenses.pop("lgpl-2.1")
+    licenses["gpl-3.0"] = {
+        "title": "GNU General Public License, Version 3",
+        "text": clean(texts.agreeing(GPL3_COPIES)),
+    }
+    licenses["lgpl-2.1"] = lgpl
+    return licenses
 
+
+def linux_project(framework: str) -> dict:
+    return project_entry(
+        id="linux",
+        group="system",
+        name="Linux",
+        copyright="Linus Torvalds and the Linux kernel contributors",
+        license="GPL v2 with Linux syscall exception",
+        spdx="GPL-2.0-only WITH Linux-syscall-note",
+        frameworks=[framework],
+        licenses=["linux-syscall-note", "gpl-2.0"],
+    )
+
+
+def projects(texts: Texts, notices: list[dict[str, str]]) -> list[dict]:
     return [
         project_entry(
             id="android",
@@ -398,16 +428,7 @@ def projects(texts: Texts, notices: list[dict[str, str]]) -> list[dict]:
             spdx="Apache-2.0",
             licenses=["apache-2.0"],
         ),
-        project_entry(
-            id="linux",
-            group="system",
-            name="Linux",
-            copyright="Linus Torvalds and the Linux kernel contributors",
-            license="GPL v2 with Linux syscall exception",
-            spdx="GPL-2.0-only WITH Linux-syscall-note",
-            frameworks=["KRuntime_Android_6_18_4K"],
-            licenses=["linux-syscall-note", "gpl-2.0"],
-        ),
+        linux_project("KRuntime_Android_6_18_4K"),
         project_entry(
             id="magisk",
             group="system",
@@ -430,16 +451,28 @@ def projects(texts: Texts, notices: list[dict[str, str]]) -> list[dict]:
             licenses=["gpl-2.0"],
             texts=[{"title": "Source code", "text": MAGISK_SOURCE_NOTICE}],
         ),
+        *host_projects(texts),
+    ]
+
+
+def host_projects(texts: Texts, *, graphics_notices: dict[str, list[dict]] | None = None) -> list[dict]:
+    def own(title: str | None, source: str, relative: str, **options) -> dict[str, str]:
+        text = (texts.raw(source, relative).decode("utf-8") if graphics_notices is not None
+                else clean(texts.read(source, relative, **options)))
+        return {"title": title, "text": text} if title else {"text": text}
+
+    return [
         project_entry(
             id="mesa",
             group="graphics",
             name="Mesa",
-            copyright=MESA_HOLDERS,
+            copyright=MESA_HOLDERS if graphics_notices is None else "Mesa contributors",
             license="MIT License",
             spdx="MIT",
             frameworks=["MesaEGL", "MesaGallium", "KosmicKrisp"],
             components=["mesa"],
-            texts=[{"text": mit_template(texts, MESA_HOLDERS)}],
+            texts=([{"text": mit_template(texts, MESA_HOLDERS)}]
+                   if graphics_notices is None else graphics_notices["mesa"]),
         ),
         project_entry(
             id="virglrenderer",
@@ -473,7 +506,7 @@ def projects(texts: Texts, notices: list[dict[str, str]]) -> list[dict]:
             texts=[
                 {
                     "title": "MIT License",
-                    "text": clean(texts.read("vulkan-headers", "LICENSES/MIT.txt")),
+                    "text": own(None, "vulkan-headers", "LICENSES/MIT.txt")["text"],
                 }
             ],
         ),
@@ -485,7 +518,8 @@ def projects(texts: Texts, notices: list[dict[str, str]]) -> list[dict]:
             license="MIT License",
             spdx="MIT",
             components=["venus-protocol"],
-            texts=[{"text": mit_template(texts, "2020 Google LLC")}],
+            texts=([{"text": mit_template(texts, "2020 Google LLC")}]
+                   if graphics_notices is None else graphics_notices["venus-protocol"]),
         ),
         project_entry(
             id="glib",
@@ -556,12 +590,16 @@ def projects(texts: Texts, notices: list[dict[str, str]]) -> list[dict]:
 def build(texts: Texts, notices: list[dict[str, str]], licences_sha256: str) -> dict:
     shared = shared_licenses(texts)
     table = projects(texts, notices)
+    return build_document(table, shared, {AOT_LICENCES_KEY: licences_sha256})
+
+
+def build_document(table: list[dict], shared: dict, generated_from: dict) -> dict:
     used = {name for project in table for name in project["licenses"]}
     if used != set(shared):
         raise Problem(f"shared licenses {sorted(set(shared) ^ used)} are unused or missing")
     return {
         "schema": SCHEMA,
-        GENERATED_FROM: {AOT_LICENCES_KEY: licences_sha256},
+        GENERATED_FROM: generated_from,
         "groups": GROUPS,
         "licenses": shared,
         "projects": table,
@@ -581,10 +619,12 @@ def embedded_frameworks(project_file: Path = PROJECT_FILE) -> set[str]:
     return found
 
 
-def device_components(platforms: Path = PLATFORMS) -> set[str]:
+def device_components(
+    platforms: Path = PLATFORMS, contracts: tuple[str, ...] = DEVICE_CONTRACTS
+) -> set[str]:
     """The components the iOS device prefixes' contracts declare."""
     components: set[str] = set()
-    for name in DEVICE_CONTRACTS:
+    for name in contracts:
         for line in (platforms / name).read_text(encoding="utf-8").splitlines():
             if line.startswith("components\t"):
                 components.update(part for part in line.split("\t", 1)[1].split(",") if part)
@@ -601,15 +641,19 @@ def check_document(
     frameworks: set[str],
     components: set[str],
     simulator_only: dict[str, str] = SIMULATOR_ONLY_FRAMEWORKS,
+    *,
+    digest_key: str = AOT_LICENCES_KEY,
+    digest_source: str = "an AOT artifact's licences.json",
+    inventory_project: str | None = None,
 ) -> list[str]:
     """Return what is wrong with `document` as the acknowledgements of the app."""
     problems: list[str] = []
     if document.get("schema") != SCHEMA:
         problems.append(f"schema is {document.get('schema')!r}, expected {SCHEMA}")
     generated = document.get(GENERATED_FROM)
-    digest = generated.get(AOT_LICENCES_KEY) if isinstance(generated, dict) else None
+    digest = generated.get(digest_key) if isinstance(generated, dict) else None
     if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
-        problems.append(f"{GENERATED_FROM}.{AOT_LICENCES_KEY} is not the SHA-256 of an AOT artifact's licences.json")
+        problems.append(f"{GENERATED_FROM}.{digest_key} is not the SHA-256 of {digest_source}")
     groups = {group["id"] for group in document.get("groups", [])}
     licenses = document.get("licenses", {})
     seen: set[str] = set()
@@ -622,7 +666,9 @@ def check_document(
             problems.append(f"{name}: duplicate id")
         seen.add(name)
         for field in ("name", "copyright", "license", "spdx", "group"):
-            if not str(project.get(field) or "").strip():
+            value = project.get(field)
+            if not isinstance(value, str) or (not value.strip() and not (
+                    name == inventory_project and field == "copyright")):
                 problems.append(f"{name}: no {field}")
         if "requires_root" in project and project["requires_root"] is not True:
             problems.append(f"{name}: requires_root is {project['requires_root']!r}, expected true")
@@ -708,7 +754,8 @@ def main(argv: list[str] | None = None) -> int:
             for problem in problems:
                 print(f"acknowledgements.py: {problem}", file=sys.stderr)
             return 1 if problems else 0
-        texts = Texts(args.source_root, args.kernel_source or kernel_source_from(ROOT))
+        digests = json.loads((ROOT / SOURCE_DIGESTS).read_bytes())
+        texts = Texts(args.source_root, args.kernel_source or kernel_source_from(ROOT), digests)
         notices, licences_sha256 = translated_notices(aot_artifact_directory(ROOT, args.aot_artifact))
         document = build(texts, notices, licences_sha256)
         problems = check_document(document, embedded_frameworks(), device_components())
