@@ -29,7 +29,7 @@ FIXTURES = {
     "cpp": ("native/fresh.cpp", "int f(){return 1;}\n"),
     "swift": ("apple/fresh.swift", "func f()->Int{return 1}\n"),
     "python": ("python/new/fresh.py", "value=1\n"),
-    "cmake": ("build/nested/CMakeLists.txt", "set(  value  1 )\n"),
+    "cmake": ("build/nested/CMakeLists.txt", "fixture_target(  NAME  sample SOURCES sample.cpp )\n"),
     "shell": ("scripts/fresh.sh", "#!/bin/sh\nif true;then\n  echo hi\nfi\n"),
 }
 
@@ -51,9 +51,16 @@ class RepoCase(unittest.TestCase):
                  "overlay\tgenerated/\theld tree\n")
         self.put(DIALECTS, "# path\tdialect\n")
         configs = set(FORMAT["CONFIG"].values()) | set(LINT["CONFIG"].values())
+        configs.remove(".gersemirc")
         for path in configs:
             shutil.copyfile(ROOT / path, self.repo / path)
-        self.commit("Fixture configuration", MANIFEST, DIALECTS, *sorted(configs))
+        self.put(".gersemirc", "line_length: 120\ndefinitions: [fixture-commands.cmake]\n")
+        self.put("fixture-commands.cmake",
+                 "function(fixture_target)\n"
+                 '    cmake_parse_arguments(FIXTURE "" "NAME" "SOURCES" ${ARGN})\n'
+                 "endfunction()\n")
+        self.commit("Fixture configuration", MANIFEST, DIALECTS, ".gersemirc",
+                    "fixture-commands.cmake", *sorted(configs))
 
     def run_command(self, *args, expected=0, text=None, **kwargs):
         result = subprocess.run(
