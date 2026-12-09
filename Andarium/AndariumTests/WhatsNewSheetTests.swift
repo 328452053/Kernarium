@@ -115,7 +115,7 @@ struct WhatsNewSheetTests {
         #expect(!without.contains("jit") && !without.contains("update-notice"), "\(without)")
         #expect(without == full.filter { $0 != "jit" && $0 != "update-notice" }, "\(without)")
         for id in ["send-feedback", "keep-media-playing", "add-to-home-screen", "build-16-fixes"] {
-            #expect(without.contains(id), id)
+            #expect(without.contains(id), Comment(rawValue: id))
         }
     }
 

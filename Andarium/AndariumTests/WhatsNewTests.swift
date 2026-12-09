@@ -385,7 +385,7 @@ struct WhatsNewTests {
         // What a device decides stays in the history, as written, in a build that lacks both.
         let altstore = lists(lacking: [.jit, .updateNotice])
         for id in ["screen-area", "send-feedback", "add-to-home-screen", "ipad-rotation", "haptics"] {
-            #expect(altstore.history.contains(id), id)
+            #expect(altstore.history.contains(id), Comment(rawValue: id))
         }
         #expect(!altstore.history.contains { aboutTheBuild.contains($0) })
         #expect(!altstore.ribbon.contains { aboutTheBuild.contains($0) })
