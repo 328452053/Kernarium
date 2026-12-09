@@ -99,6 +99,10 @@ class Fetch(unittest.TestCase):
         self.assertFalse(self.receipt.exists())
         self.assertFalse(list(self.parent.glob(".steam.*")))
 
+    def test_exit_states_are_distinct_and_match_the_supervisor_protocol(self):
+        codes = {name: int(state) for name, state in fetcher.State.__members__.items()}
+        self.assertEqual(list(codes.values()), [0, 10, 11, 12, 13, 14, 15])
+
     def test_publishes_executable_and_record_once(self):
         self.assertEqual(fetcher.fetch(self.home), fetcher.State.READY)
         self.assertEqual(self.binary.read_bytes(), CLIENT)
@@ -130,6 +134,20 @@ class Fetch(unittest.TestCase):
 
         self.opener.open.side_effect = add_client
         self.assertEqual(fetcher.fetch(self.home), fetcher.State.READY)
+        self.assertEqual(self.binary.read_bytes(), b"retained")
+        self.assertFalse(self.receipt.exists())
+
+    def test_client_appearing_while_the_receipt_is_staged_is_kept(self):
+        finish = fetcher.finish
+
+        def finish_receipt(output, mode):
+            finish(output, mode)
+            if mode == 0o644:
+                self.binary.write_bytes(b"retained")
+                self.binary.chmod(0o700)
+
+        with mock.patch.object(fetcher, "finish", finish_receipt):
+            self.assertEqual(fetcher.fetch(self.home), fetcher.State.READY)
         self.assertEqual(self.binary.read_bytes(), b"retained")
         self.assertFalse(self.receipt.exists())
 
@@ -170,6 +188,16 @@ class Fetch(unittest.TestCase):
         with mock.patch.object(fetcher.os, "fsync", side_effect=OSError(errno.ENOSPC, "full")):
             self.fails(fetcher.State.DISK)
         self.assertEqual(self.binary.read_bytes(), b"")
+
+    def test_staging_name_cannot_replace_an_existing_file(self):
+        self.parent.mkdir(parents=True)
+        occupied = self.parent / ".steam.unchanged"
+        occupied.write_bytes(b"another file")
+        with mock.patch.object(fetcher.secrets, "token_hex", return_value="unchanged"):
+            self.assertEqual(fetcher.fetch(self.home), fetcher.State.DISK)
+        self.assertEqual(occupied.read_bytes(), b"another file")
+        self.assertFalse(self.binary.exists())
+        self.assertFalse(self.receipt.exists())
 
     def test_publish_failure_leaves_old_leaf_and_no_record(self):
         self.parent.mkdir(parents=True)
@@ -253,10 +281,13 @@ class Fetch(unittest.TestCase):
         self.assertEqual(self.opener.open.call_count, 1)
 
     def test_declared_package_size_checked_before_reading(self):
-        response = Response(self.payload, len(self.payload) + 1)
-        self.answers[PACKAGE] = response
-        self.fails(fetcher.State.CHECK_FAILED)
-        self.assertEqual(response.read_sizes, [])
+        for length in (len(self.payload) - 1, len(self.payload) + 1):
+            with self.subTest(length=length):
+                self.answers[fetcher.MANIFEST] = Response(manifest(self.payload))
+                response = Response(self.payload, length)
+                self.answers[PACKAGE] = response
+                self.fails(fetcher.State.CHECK_FAILED)
+                self.assertEqual(response.read_sizes, [])
 
     def test_actual_package_size_checked_before_zip(self):
         for data in (self.payload[:-1], self.payload + b"x"):
@@ -287,7 +318,7 @@ class Fetch(unittest.TestCase):
     def test_member_size_checked_before_opening(self):
         data = archive((fetcher.MEMBER, CLIENT))
         with mock.patch.object(fetcher, "MAX_MEMBER", len(CLIENT) - 1), \
-                mock.patch.object(zipfile.ZipFile, "open", wraps=zipfile.ZipFile.open) as opening:
+                mock.patch.object(zipfile.ZipFile, "open", side_effect=AssertionError("ZIP member opened")) as opening:
             self.bad_zip(data)
             opening.assert_not_called()
 
