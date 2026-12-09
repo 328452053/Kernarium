@@ -579,6 +579,20 @@ def forced_idle(guest: Guest):
         shell(guest, "dumpsys deviceidle unforce")
 
 
+def check_voices(probe: Probe) -> dict[str, str]:
+    catalog = probe.run("voices")
+    selections = int(catalog["selections"])
+    require(selections > 0, "no voice selections to check")
+    # TextToSpeech.getVoice() fetches and unmarshals the full catalogue.
+    # Keep the exhaustive comparisons within the ordinary per-reply deadline.
+    batch_size = 16
+    for start in range(0, selections, batch_size):
+        count = min(batch_size, selections - start)
+        batch = probe.run(f"voice-selections:{start}:{count}")
+        require(batch.get("selections") == str(count), f"incomplete voice selections at offset {start}")
+    return catalog
+
+
 def rows(guest: Guest, probe: Probe, log: GuestLog) -> str:
     require(shell(guest, "getenforce").strip() == "Enforcing", "the proof image must enforce SELinux")
     probe.run("fresh")
@@ -653,7 +667,7 @@ def rows(guest: Guest, probe: Probe, log: GuestLog) -> str:
         talkback_cycle(guest, log)
     print("PASS 7 twenty TalkBack init and speak cycles", flush=True)
 
-    voices = probe.run("voices")
+    voices = check_voices(probe)
     print(f"PASS 8 eSpeak NG voice locales ({voices['voices']}) and selections ({voices['selections']})", flush=True)
     return espeak_context
 

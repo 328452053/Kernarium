@@ -13,7 +13,7 @@ import sys
 import tempfile
 import types
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 from xml.sax.saxutils import quoteattr
 import zipfile
 
@@ -230,6 +230,28 @@ def once(description: str, seconds: float, poll):
 
 
 class SpeechRunnerTest(unittest.TestCase):
+    def test_voice_catalog_checks_all_selections_in_bounded_replies(self):
+        catalog = {"voices": "139", "selections": "126"}
+        probe = Mock(spec=runner.Probe)
+        def reply(mode):
+            return catalog if mode == "voices" else {"selections": mode.rsplit(":", 1)[-1]}
+        probe.run.side_effect = reply
+
+        self.assertEqual(runner.check_voices(probe), catalog)
+        self.assertEqual(probe.run.call_args_list, [
+            call("voices"), call("voice-selections:0:16"), call("voice-selections:16:16"),
+            call("voice-selections:32:16"), call("voice-selections:48:16"),
+            call("voice-selections:64:16"), call("voice-selections:80:16"),
+            call("voice-selections:96:16"), call("voice-selections:112:14"),
+        ])
+
+    def test_voice_catalog_rejects_an_incomplete_selection_batch(self):
+        probe = Mock(spec=runner.Probe)
+        probe.run.side_effect = [{"voices": "139", "selections": "17"}, {"selections": "16"}, {"selections": "0"}]
+
+        with self.assertRaisesRegex(runner.Failure, "incomplete voice selections at offset 16"):
+            runner.check_voices(probe)
+
     def test_engine_page_is_the_title_and_one_paragraph(self):
         runner.check_engine_page(page(scroll(paragraph())), PARAGRAPH)
 
@@ -816,6 +838,10 @@ def mutants() -> None:
     canonical = runner
     source = Path(canonical.__file__).read_text()
     cases = (
+        ("check voice selections in one reply", "batch_size = 16", "batch_size = selections",
+         "test_voice_catalog_checks_all_selections_in_bounded_replies"),
+        ("accept incomplete voice selections", 'require(batch.get("selections") == str(count),',
+         "require(True,", "test_voice_catalog_rejects_an_incomplete_selection_batch"),
         ("accept a control on the engine page", "require(not controls,", "require(True,",
          "test_engine_page_rejects_controls_and_other_windows"),
         ("accept another window over the engine page", 'require({node.get("package") for node in nodes} == {ENGINE},',

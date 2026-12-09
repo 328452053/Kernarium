@@ -97,6 +97,7 @@ public final class SpeechProbe extends Instrumentation {
     private Client hostCaller;
     private Client hostOther;
     private Result hostResult;
+    private List<Locale> voiceRequests = List.of();
 
     @Override
     public void onCreate(Bundle args) {
@@ -165,6 +166,12 @@ public final class SpeechProbe extends Instrumentation {
     }
 
     private void run(String mode, Bundle output) throws Exception {
+        if (mode.startsWith("voice-selections:")) {
+            String[] range = mode.split(":", -1);
+            require(range.length == 3, "missing voice selection range");
+            voiceSelections(Integer.parseInt(range[1]), Integer.parseInt(range[2]), output);
+            return;
+        }
         switch (mode) {
             case "fresh": defaults(ESPEAK); break;
             case "selected": defaults(ENGINE); break;
@@ -784,14 +791,24 @@ public final class SpeechProbe extends Instrumentation {
             for (String tag : new String[] {"en-AU", "en-CA", "en-IN", "fr-CA", "pt-AO"}) {
                 requests.add(Locale.forLanguageTag(tag));
             }
-            for (Locale locale : requests) {
+            voiceRequests = List.copyOf(requests);
+            output.putInt("voices", got.size());
+            output.putInt("selections", voiceRequests.size());
+        }
+    }
+
+    private void voiceSelections(int start, int count, Bundle output) throws Exception {
+        require(start >= 0 && count > 0 && start <= voiceRequests.size() - count,
+                "invalid voice selection range");
+        try (Client direct = new Client(getTargetContext(), ESPEAK);
+             Client delegated = new Client(getTargetContext(), ENGINE)) {
+            for (Locale locale : voiceRequests.subList(start, start + count)) {
                 direct.configure(1f, locale);
                 delegated.configure(1f, locale);
                 require(direct.tts.getVoice().getLocale().equals(delegated.tts.getVoice().getLocale()),
                         "different default voice locale for " + locale.toLanguageTag());
             }
-            output.putInt("voices", got.size());
-            output.putInt("selections", requests.size());
+            output.putInt("selections", count);
         }
     }
 
