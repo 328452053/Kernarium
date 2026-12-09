@@ -570,12 +570,16 @@ struct SessionSettingsSheet: View {
     private func stats(_ session: SessionState) -> some View {
         @Bindable var session = session
         let memoryMiB = model.guest?.memoryMiB ?? Limits.defaultMemoryRangeMiB.lowerBound
+        #if !NO_JIT
         let jit = model.runOnJit
+        #endif
         return Section("Stats") {
             LabeledContent {
                 HStack(spacing: 10) {
                     // The engine this run is on, where there is one to say.
+                    #if !NO_JIT
                     if let jit { JitTag(jit: jit) }
+                    #endif
                     Sparkline(values: session.readout.history)
                         .frame(width: 44, height: 18)
                     value(session.readout.cpuText)

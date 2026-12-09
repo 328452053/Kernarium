@@ -9,6 +9,7 @@ English is the development language and its text is the key. The strings live in
   Andarium/Localization/Localizable.xcstrings   the application's screens
   Andarium/Localization/InfoPlist.xcstrings     the permission explanations
   Andarium/Localization/WhatsNew.xcstrings      the release notes, Shared/WhatsNew.json
+  Andarium/Localization/WhatsNewJIT.xcstrings   the release notes about the JIT, Shared/WhatsNewJIT.json (table "WhatsNewJIT")
   Andarium/Localization/JIT.xcstrings           the JIT texts (table "JIT")
   Andarium/Localization/Feedback.xcstrings      the texts of Send feedback (table "Feedback"), carried by the builds that name a receiver only
   Andarium/Localization/FollowX.xcstrings       the text of Follow developer on X (table "FollowX"), carried by the builds that name a handle only
@@ -125,6 +126,7 @@ CATALOGS = {
     "Localizable": "Andarium/Localization/Localizable.xcstrings",
     "InfoPlist": "Andarium/Localization/InfoPlist.xcstrings",
     "WhatsNew": "Andarium/Localization/WhatsNew.xcstrings",
+    "WhatsNewJIT": "Andarium/Localization/WhatsNewJIT.xcstrings",
     "JIT": "Andarium/Localization/JIT.xcstrings",
     "Feedback": "Andarium/Localization/Feedback.xcstrings",
     "FollowX": "Andarium/Localization/FollowX.xcstrings",
@@ -133,8 +135,12 @@ CATALOGS = {
     "GuestHostCore": GUEST_HOST_CATALOG,
 }
 ENGLISH_ONLY = "Andarium/Localization/english-only.json"
-# The release notes the What's New table holds.
-WHATS_NEW = "Andarium/Andarium/Shared/WhatsNew.json"
+# The release notes each What's New table holds. The JIT's are a file and a table of their own, which the
+# AltStore configuration leaves out with the rest of the JIT.
+NOTE_FILES = {
+    "WhatsNew": "Andarium/Andarium/Shared/WhatsNew.json",
+    "WhatsNewJIT": "Andarium/Andarium/Shared/WhatsNewJIT.json",
+}
 PROJECT = "Andarium/Andarium.xcodeproj/project.xcproj"
 # Where Andarium's catalogs are: every `.xcstrings` file under these is in CATALOGS. The shared catalog of the
 # GuestHost core is Andarium's too, as it ships in it.
@@ -143,7 +149,7 @@ CATALOG_ROOTS = ("Andarium", "GuestHost/Core")
 BUILD_DIRECTORIES = {"build", "DerivedData", "node_modules"}
 # The tables whose texts are looked up by their text and shown as written, never formatted: a `%` in
 # them is a percent sign, `%%` would be shown as two, and nothing in them is a format specifier.
-UNFORMATTED_TABLES = ("WhatsNew",)
+UNFORMATTED_TABLES = tuple(NOTE_FILES)
 # The target of the application: its settings name the permission texts.
 APPLICATION_TARGET = "Andarium"
 # The name no language translates: a localized bundle name is this text, or none.
@@ -754,7 +760,7 @@ def check_english_only(root: pathlib.Path, problems: Problems) -> dict:
 def check_english_texts(root: pathlib.Path, english_only: dict, all_keys: dict[str, set[str]], problems: Problems) -> None:
     """The user-visible strings decided to stay English: each is still in its file, and none is translated.
     The notes' table holds the release notes' texts, which no code looks up, so it translates none of them."""
-    translated = set().union(*(keys for name, keys in all_keys.items() if name != "WhatsNew")) if all_keys else set()
+    translated = set().union(*(keys for name, keys in all_keys.items() if name not in NOTE_FILES)) if all_keys else set()
     for entry in english_only.get("english", []):
         text = entry.get("text", "")
         source = root / entry.get("file", "")
@@ -822,15 +828,16 @@ def whats_new_texts(root: pathlib.Path, relative: str) -> set[str]:
     return texts
 
 
-def check_whats_new(root: pathlib.Path, keys: set[str], problems: Problems) -> None:
-    """The table holds the notes: each has an entry, and every entry is a note."""
-    if not (root / WHATS_NEW).is_file():
-        problems.add(WHATS_NEW, "is missing")
-    texts = whats_new_texts(root, WHATS_NEW)
+def check_whats_new(root: pathlib.Path, table: str, keys: set[str], problems: Problems) -> None:
+    """The table holds the notes of its file: each has an entry, and every entry is a note."""
+    relative = NOTE_FILES[table]
+    if not (root / relative).is_file():
+        problems.add(relative, "is missing")
+    texts = whats_new_texts(root, relative)
     for text in sorted(texts - keys):
-        problems.add("WhatsNew.xcstrings", f"has no entry for the note {text!r} of {WHATS_NEW}")
+        problems.add(f"{table}.xcstrings", f"has no entry for the note {text!r} of {relative}")
     for key in sorted(keys - texts):
-        problems.add("WhatsNew.xcstrings", f"{key!r} is no note of {WHATS_NEW}")
+        problems.add(f"{table}.xcstrings", f"{key!r} is no note of {relative}")
 
 
 def check(root: pathlib.Path) -> list[str]:
@@ -846,7 +853,8 @@ def check(root: pathlib.Path) -> list[str]:
     check_project_languages(root, problems)
     check_catalog_inventory(root, problems)
     check_info_plist(root, all_keys.get("InfoPlist", set()), problems)
-    check_whats_new(root, all_keys.get("WhatsNew", set()), problems)
+    for table in NOTE_FILES:
+        check_whats_new(root, table, all_keys.get(table, set()), problems)
     check_english_texts(root, english_only, all_keys, problems)
     return problems.items
 

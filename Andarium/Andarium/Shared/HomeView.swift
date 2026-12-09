@@ -454,9 +454,11 @@ struct StartButton: View {
         .opacity(blocked ? 0.4 : 1)
         .disabled(blocked)
         .accessibilityIdentifier("home-start")
+        #if !NO_JIT
         // Home's call to StikDebug is waiting for a debugger: Start comes back
         // when it ends, and the JIT row says where the wait stands.
         .accessibilityHint(model.jitCoordinator.startWaitsForStikDebug ? JitStatusLook.waitingHint : "")
+        #endif
     }
 
     private var blocked: Bool {

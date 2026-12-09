@@ -117,7 +117,9 @@ struct Readout {
             String(localized: "memory \(memoryUsedBytes.map { MeterWords.spoken(Formats.size(bytes: $0), of: Formats.size(mib: memoryMiB)) } ?? none)"),
             String(localized: "graphics memory \(vram.map { MeterWords.spoken(Formats.size(bytes: $0.used), of: Formats.size(bytes: $0.budget)) } ?? none)"),
         ]
+        #if !NO_JIT
         if let jit { parts.insert(JitRunMark.spoken(jit), at: 1) }
+        #endif
         if !recovery { parts.append(String(localized: "frame rate \(fps.map { "\($0) fps" } ?? none)")) }
         return ListWords.join(parts)
     }
@@ -171,7 +173,11 @@ struct StatsPill: View {
             fpsTitle: "FPS", fpsValue: recovery ? nil : readout.fpsNumber,
             spoken: readout.spoken(memoryMiB: memoryMiB, recovery: recovery, jit: jit)
         ) {
+            #if !NO_JIT
             if let jit { JitBolt(jit: jit) }
+            #else
+            EmptyView()
+            #endif
         }
     }
 }

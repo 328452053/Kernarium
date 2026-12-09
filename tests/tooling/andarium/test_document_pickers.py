@@ -225,7 +225,7 @@ class BuildPhase(Tree):
 
     def test_the_phase_passes_a_tree_that_holds_to_it_in_every_configuration(self) -> None:
         srcroot = self.srcroot()
-        for configuration in ("Debug", "Release"):
+        for configuration in ("Debug", "Release", "AltStore"):
             with self.subTest(configuration):
                 result = self.run_phase(srcroot, configuration)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -233,7 +233,7 @@ class BuildPhase(Tree):
     def test_the_phase_stops_a_build_whose_sources_open_files_in_place_in_every_configuration(self) -> None:
         self.add("Shared/Third.swift", "let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item])\n")
         srcroot = self.srcroot()
-        for configuration in ("Debug", "Release"):
+        for configuration in ("Debug", "Release", "AltStore"):
             with self.subTest(configuration):
                 result = self.run_phase(srcroot, configuration)
                 self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)

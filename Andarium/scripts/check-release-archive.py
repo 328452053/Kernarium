@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Check a built Andarium application that is about to be archived.
 
-An archive of the Release configuration (Andarium/README.md#configurations) is
-the build that is handed out. The build phase "Check embedded artifacts" runs
+An archive of the Release or AltStore configuration
+(Andarium/README.md#configurations) is the build that is handed out. The build phase "Check embedded artifacts" runs
 this script beside scripts/check-embedded-artifacts.py when the action is an
 archive, and no other build is checked. The application must:
 
@@ -80,9 +80,11 @@ header, and one whose load commands do not fit in it (a command smaller than
 its own header or past the end of its commands, or more commands than their
 size holds).
 
-An archive and an explicit install of Release both run the build phase (Xcode
-gives both the action install), and both produce what is handed out, so both
-are checked.
+An archive and an explicit install of Release or AltStore both run the build
+phase (Xcode gives both the action install), and both produce what is handed
+out, so both are checked. AltStore has no update notice and no JIT of its own,
+so it carries no UpdateSourceHost (no notice is no key) and no stikdebug scheme;
+the rules above hold for it unchanged.
 """
 
 from __future__ import annotations
