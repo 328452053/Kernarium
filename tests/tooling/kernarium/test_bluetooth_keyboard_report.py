@@ -6,7 +6,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "Kernarium" / "scripts"))
-from bluetooth_keyboard_report import ALL_UP, KeyboardReport  # noqa: E402
+from bluetooth_keyboard_report import ALL_UP, KeyboardReport, NotificationTrace  # noqa: E402
 
 
 class KeyboardReportTests(unittest.TestCase):
@@ -44,6 +44,38 @@ class KeyboardReportTests(unittest.TestCase):
             with self.subTest(usage=invalid), self.assertRaises(ValueError):
                 report.update(invalid, True)
         self.assertEqual(report.update(4, False), ALL_UP)
+
+
+class NotificationTraceTests(unittest.TestCase):
+    def test_completion_must_cover_the_matching_acl_packet(self):
+        trace = NotificationTrace()
+        trace.expect(bytes.fromhex("02 00 00 00 00 00 00 00"))
+        for line in (
+            "< ACL Data TX: Handle 64 flags 0x00 dlen 7",
+            "< ACL Data TX: Handle 64 flags 0x00 dlen 15",
+            "      ATT: Handle Value Notification (0x1b) len 10",
+            "          Data: 0200000000000000",
+            "> HCI Event: Number of Completed Packets (0x13) plen 5",
+            "        Handle: 64",
+            "        Count: 1",
+        ):
+            trace.feed(line)
+        self.assertTrue(trace.tx)
+        self.assertFalse(trace.completed)
+        for line in (
+            "> HCI Event: Number of Completed Packets (0x13) plen 5",
+            "        Handle: 65",
+            "        Count: 1",
+        ):
+            trace.feed(line)
+        self.assertFalse(trace.completed)
+        for line in (
+            "> HCI Event: Number of Completed Packets (0x13) plen 5",
+            "        Handle: 64",
+            "        Count: 1",
+        ):
+            trace.feed(line)
+        self.assertTrue(trace.completed)
 
 
 if __name__ == "__main__":

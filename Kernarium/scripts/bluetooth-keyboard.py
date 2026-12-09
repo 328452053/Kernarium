@@ -3,19 +3,22 @@
 """Stream a Bluetooth test keyboard to a BlueZ peer over an existing SSH connection.
 
 --proof runs a non-connectable check. Otherwise feed one command per line:
-  start pair                     Open a short first-pairing window for one new peer
+  start pair [trace]             Open a pairing window, optionally checking HCI traffic
   start reconnect PEER_ADDRESS   Advertise for an existing test bond
-  wait SECONDS                   Wait for the bonded peer to subscribe (1–45)
+  reconnect                      Advertise again for this session's new test bond
+  wait SECONDS                   Wait for the bonded peer to subscribe (1–180)
   down USAGE / up USAGE          Change a Keyboard/Keypad usage (decimal or 0x...)
   all-up                         Clear all keys and modifiers
   disconnect                     Stop advertising and disconnect the test peer
+  outputs                        Read the observed lock-key LED writes
   forget                         Disconnect and remove only the test bond
   stop                           Unregister, read back state and end the session
 
 Send modifier usages 0xe0–0xe7 independently to keep them held across other
-keystrokes. Commands receive one ok/error line. A session ends within two
-minutes on the peer, and EOF triggers cleanup. Pairing mode is for an approved
-device row with the controller reserved for this keyboard.
+keystrokes. Commands receive one ok/error line. The session has a hard
+deadline, and EOF triggers cleanup. Pairing mode is for an approved device
+row with the controller reserved for this keyboard. Trace mode uses
+non-interactive sudo for the Pi's HCI monitor.
 """
 
 import argparse
@@ -38,7 +41,7 @@ exec(compile(ast.literal_eval(stream.readline().decode()), reports.__name__, "ex
      reports.__dict__)
 exec(compile(ast.literal_eval(stream.readline().decode()), "bluetooth_keyboard_peer", "exec"))
 """
-SESSION_TIMEOUT = 120
+SESSION_TIMEOUT = 900
 
 
 class Lines:
@@ -115,7 +118,10 @@ class Keyboard:
         if not line or len(line) > 128 or not line.isascii() or "\n" in line or "\r" in line:
             raise ValueError("expected one ASCII command")
         self.write((line + "\n").encode("ascii"), 5)
-        return self.response(55 if line.startswith("wait ") else 25)
+        words = line.split()
+        if len(words) == 2 and words[0] == "wait" and words[1].isdigit():
+            return self.response(min(int(words[1]), 180) + 10)
+        return self.response(25)
 
     def close(self):
         self.process.stdin.close()

@@ -302,7 +302,9 @@ connection. The driver sends complete HID key state independently of the
 automation host's UI actions. Its `--proof` mode registers GATT services and
 a short non-connectable advertisement without a device. The
 `kernarium-bluetooth-keyboard-report` tooling test checks the report encoder
-without BlueZ.
+without BlueZ. An approved pairing row can request a Pi-side HCI trace to
+distinguish local report publication from controller completion. The driver
+reports only the test report's outcome and keyboard LED state.
 
 ### Edge gestures (device only)
 
