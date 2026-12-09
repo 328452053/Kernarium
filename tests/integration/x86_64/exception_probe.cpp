@@ -2242,26 +2242,36 @@ bool page_fault_protection()
  * first is writable, at the operand's own first byte when it is not, with U
  * and W set, and P as well for a page that is there. Nothing is stored. Each
  * case names the instruction, how many of its operand bytes lie on the first
- * page, and RAX, which a compare-exchange compares with the operand's low
- * bytes (1). RCX holds 2, a value or a bit offset. */
+ * page, RAX, which a compare-exchange compares with the operand's low bytes
+ * (1), RCX, a value or a bit offset, and how far the base in RDI lies beyond
+ * the operand: a bit operation with a register offset works on the unit its
+ * offset selects, which need not be where its base is. */
 #define LOCKED_SPLIT_CASES(X)                                                  \
-	X(add, "lock addq %rcx, (%rdi)", "LOCK ADD", 4, 0)                     \
-	X(add32, "lock addl %ecx, (%rdi)", "LOCK ADD (32-bit)", 2, 0)          \
-	X(add16, "lock addw %cx, (%rdi)", "LOCK ADD (16-bit)", 1, 0)           \
-	X(xadd, "lock xaddq %rcx, (%rdi)", "LOCK XADD", 4, 0)                  \
-	X(xchg, "xchgq %rcx, (%rdi)", "XCHG", 4, 0)                            \
+	X(add, "lock addq %rcx, (%rdi)", "LOCK ADD", 4, 0, 2, 0)               \
+	X(add32, "lock addl %ecx, (%rdi)", "LOCK ADD (32-bit)", 2, 0, 2, 0)    \
+	X(add16, "lock addw %cx, (%rdi)", "LOCK ADD (16-bit)", 1, 0, 2, 0)     \
+	X(xadd, "lock xaddq %rcx, (%rdi)", "LOCK XADD", 4, 0, 2, 0)            \
+	X(xchg, "xchgq %rcx, (%rdi)", "XCHG", 4, 0, 2, 0)                      \
 	X(cmpxchg_equal, "lock cmpxchgq %rcx, (%rdi)",                         \
-	  "LOCK CMPXCHG (equal)", 4, 1)                                        \
+	  "LOCK CMPXCHG (equal)", 4, 1, 2, 0)                                  \
 	X(cmpxchg_unequal, "lock cmpxchgq %rcx, (%rdi)",                       \
-	  "LOCK CMPXCHG (unequal)", 4, 0)                                      \
-	X(cmpxchg8b, "lock cmpxchg8b (%rdi)", "LOCK CMPXCHG8B (unequal)", 4, 0) \
-	X(bts, "lock btsq %rcx, (%rdi)", "LOCK BTS", 4, 0)                     \
-	X(btr, "lock btrq %rcx, (%rdi)", "LOCK BTR", 4, 0)                     \
-	X(btc, "lock btcq %rcx, (%rdi)", "LOCK BTC", 4, 0)                     \
-	X(bts_imm, "lock btsl $2, (%rdi)", "LOCK BTS (32-bit, immediate)", 2, 0)
+	  "LOCK CMPXCHG (unequal)", 4, 0, 2, 0)                                \
+	X(cmpxchg8b, "lock cmpxchg8b (%rdi)", "LOCK CMPXCHG8B (unequal)", 4, 0, 2, 0) \
+	X(bts, "lock btsq %rcx, (%rdi)", "LOCK BTS", 4, 0, 2, 0)               \
+	X(btr, "lock btrq %rcx, (%rdi)", "LOCK BTR", 4, 0, 2, 0)               \
+	X(btc, "lock btcq %rcx, (%rdi)", "LOCK BTC", 4, 0, 2, 0)               \
+	X(bts_imm, "lock btsl $2, (%rdi)", "LOCK BTS (32-bit, immediate)", 2, 0, 2, 0) \
+	X(bts_back, "lock btsq %rcx, (%rdi)", "LOCK BTS (negative offset)",    \
+	  4, 0, -62, 8)                                                        \
+	X(btr_far, "lock btrq %rcx, (%rdi)", "LOCK BTR (far offset)",          \
+	  4, 0, 32706, -4088)                                                  \
+	X(btc_back32, "lock btcl %ecx, (%rdi)", "LOCK BTC (32-bit, negative offset)", \
+	  2, 0, -30, 4)                                                        \
+	X(bts_far16, "lock btsw %cx, (%rdi)", "LOCK BTS (16-bit, far offset)", \
+	  1, 0, 32754, -4094)
 
 /* RBX, which CMPXCHG8B takes, is the caller's: it is saved around the case. */
-#define EMIT_LOCKED_SPLIT(name, instruction, description, reach, rax)        \
+#define EMIT_LOCKED_SPLIT(name, instruction, description, reach, rax, rcx, shift) \
 	extern "C" void locked_split_##name(word);                             \
 	extern "C" char locked_split_##name##_insn[], locked_split_##name##_end[]; \
 	__asm__(".text\n"                                                      \
@@ -2270,7 +2280,7 @@ bool page_fault_protection()
 		".global locked_split_" #name "_end\n"                         \
 		"locked_split_" #name ":\n"                                    \
 		"	push %rbx\n"                                           \
-		"	mov $2, %ecx\n"                                        \
+		"	mov $" #rcx ", %rcx\n"                                 \
 		"	mov $" #rax ", %eax\n"                                 \
 		"	xor %edx, %edx\n"                                      \
 		"locked_split_" #name "_insn:\n"                               \
@@ -2306,6 +2316,7 @@ struct LockedSplitCase {
 	const char *end;
 	const char *description;
 	word reach;
+	long shift;
 };
 
 /* Runs every case with the two pages across `pages`' boundary as given. The
@@ -2325,7 +2336,7 @@ bool locked_split_state(const LockedSplitCase *cases, unsigned count,
 	for (unsigned index = 0; index < count; ++index) {
 		const LockedSplitCase &one = cases[index];
 		locked_split_work = one.work;
-		locked_split_operand = boundary - one.reach;
+		locked_split_operand = boundary - one.reach + one.shift;
 		if (lower == LockedSplitPage::writable)
 			pages[locked_split_page_size - 4] = 1;
 		const bool lower_refused = lower != LockedSplitPage::writable;
@@ -2358,9 +2369,9 @@ bool locked_split_state(const LockedSplitCase *cases, unsigned count,
 
 bool locked_split_page_faults()
 {
-#define LOCKED_SPLIT_ENTRY(name, instruction, description, reach, rax)        \
+#define LOCKED_SPLIT_ENTRY(name, instruction, description, reach, rax, rcx, shift) \
 	{locked_split_##name, locked_split_##name##_insn,                       \
-	 locked_split_##name##_end, description, reach},
+	 locked_split_##name##_end, description, reach, shift},
 	const LockedSplitCase cases[] = {LOCKED_SPLIT_CASES(LOCKED_SPLIT_ENTRY)};
 #undef LOCKED_SPLIT_ENTRY
 #undef LOCKED_SPLIT_CASES
