@@ -262,6 +262,16 @@ uml_add_tooling_test(
     LABELS audit
     TIMEOUT 180)
 
+uml_add_tooling_test(
+    NAME repository-style-excludes-sync
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/cmake/test_style_excludes_sync.py
+        --sync ${PROJECT_SOURCE_DIR}/tools/style/sync-excludes.py
+        --source-root ${PROJECT_SOURCE_DIR}
+        --scratch ${CMAKE_CURRENT_BINARY_DIR}/style-excludes-fixtures
+    LABELS audit
+    TIMEOUT 90)
+
 # The licensing rule is by location (LICENSES/README.md): every source file
 # carries an SPDX header with an identifier allowed where it lives, none uses a
 # deprecated identifier, and LICENSE and LICENSES/ hold the text of every
