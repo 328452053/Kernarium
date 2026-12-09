@@ -381,9 +381,9 @@ show the end screen and require reopening the app.
 - **Heat and 120 Hz.** Reports only iOS `critical` thermal state over vsock
   5559 (`ThermalProtocol`, hysteresis in `ThermalPolicy`) to cap guest frame
   rate unless Settings' "When hot" is set to Full frame rate
-  (`HeatLimitPreference`, `ANDARIUM_HEAT_LIMIT`). Home offers "120 Hz"
-  (`HighRefreshPreference`, `ANDARIUM_HIGH_REFRESH`) on `>= 100 Hz` screens
-  whose boot size fits EDID
+  (`HeatLimitPreference`, `ANDARIUM_HEAT_LIMIT`). The Display sheet offers
+  "120 Hz" (`HighRefreshPreference`, `ANDARIUM_HIGH_REFRESH`) on `>= 100 Hz`
+  screens whose boot size fits EDID
   ([Display refresh rate](../Kernarium/README.md#display-refresh-rate)),
   throttling to 60 Hz (`MODERATE`) in Low Power Mode or on `< 100 Hz` displays.
 - **Game controllers.** Foreground-only HID relay over vsock 5558

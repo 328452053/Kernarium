@@ -338,9 +338,9 @@ struct AppEntry {
             stated: HeatLimitLaunch.stated(in: environment))
         model.heatLimitOn = heat.isOn
         model.heatLimitDecidedByLaunch = !heat.keepsChanges
-        // Home's "120 Hz" is the person's last choice, off at first, unless the
-        // launch is a harness's and decides for its run alone
-        // (`HighRefreshPreference`).
+        // The Display sheet's "120 Hz" is the person's last choice, off at
+        // first, unless the launch is a harness's and decides for its run
+        // alone (`HighRefreshPreference`).
         let refresh = HighRefreshPreference().launch(
             automated: !launch.isEmpty || ThermalOverride.stated(in: environment) != nil,
             stated: HighRefreshLaunch.stated(in: environment))

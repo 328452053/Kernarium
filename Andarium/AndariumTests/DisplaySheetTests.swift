@@ -8,8 +8,9 @@ import UIKit
 @testable import Andarium
 
 /// Home's Display row and the sheet its Change opens, as the application draws them and VoiceOver reads them: the
-/// row states the pixels and, where the device offers the choice, the screen area; the sheet lists the display's
-/// areas and every resolution, and one Save keeps what was changed (`FoldSessionHostingTests` has the layout in
+/// row states the pixels and, where the device offers the choice, the screen area, and "120 Hz" while the next
+/// start asks for it; the sheet lists the display's areas and every resolution, and "120 Hz" where the screen is
+/// offered it, and one Save keeps what was changed (`FoldSessionHostingTests` has the layout in
 /// every pose and the row following the choice, `SheetPresentationTests` the heights, `EdgesRuntimeTests` what
 /// Android is told, `ScreenAreaPreferenceTests` the rules of what is ticked and what saving stores). SwiftUI
 /// publishes its accessibility elements only while application accessibility is on (the Simulator preference
@@ -59,6 +60,20 @@ struct DisplaySheetTests {
         model.chosenScale = chosen
         model.memoryLimitBytes = limit
         return model
+    }
+
+    /// A model whose screen shows `rate` frames a second, on a display of 804 by 1556 pixels (a phone's default):
+    /// at 120 the next start can be asked for 120 Hz.
+    private func showing(_ rate: Int, native: Double = 3) -> AppModel {
+        let model = stated(native: native, limit: UInt64(8) << 30)
+        model.screenDidChange(nativeScale: native, maximumFramesPerSecond: rate)
+        return model
+    }
+
+    /// The sheet's "120 Hz" row: the note first and the name last, as VoiceOver reads it.
+    private static let refreshNote = "Smoother motion, more battery use."
+    private static func refresh(_ elements: [Element]) -> Element? {
+        elements.first { $0.label.hasPrefix(refreshNote) && $0.label.hasSuffix("120 Hz") }
     }
 
     /// Gives the model the size Home's probe reads: the size stated for the area in force, `window` where
@@ -240,13 +255,42 @@ struct DisplaySheetTests {
 
     // MARK: The row
 
-    @Test func theRowsLineIsThePixelsAndTheScreenArea() throws {
+    @Test func theRowsLineIsThePixelsTheScreenAreaAndTheRate() throws {
         let layout = try #require(GuestDisplayLayout(scale: .factor(2), points: CGSize(width: 402, height: 874), nativeScale: 3))
-        #expect(DisplayWords.summary(layout: layout, area: .whole) == "804\u{00A0}\u{00D7}\u{00A0}1748\u{00A0}\u{00B7} Whole\u{00A0}screen")
-        #expect(DisplayWords.summary(layout: layout, area: nil) == "804\u{00A0}\u{00D7}\u{00A0}1748")
-        #expect(DisplayWords.summary(layout: nil, area: .bottom) == "Extend\u{00A0}to\u{00A0}bottom")
-        #expect(DisplayWords.summary(layout: nil, area: nil) == "\u{00A0}", "a blank holds the line's height")
-        #expect(DisplayWords.spokenSummary(layout: layout, area: .safeArea) == "Display, 804 by 1748, Safe area")
+        let nbsp = "\u{00A0}"
+        func summary(_ layout: GuestDisplayLayout?, _ area: ScreenArea?, _ rate: Bool = false) -> String {
+            DisplayWords.summary(layout: layout, area: area, highRefresh: rate)
+        }
+        #expect(summary(layout, .whole) == "804\(nbsp)\u{00D7}\(nbsp)1748\(nbsp)\u{00B7} Whole\(nbsp)screen")
+        #expect(summary(layout, nil) == "804\(nbsp)\u{00D7}\(nbsp)1748")
+        #expect(summary(nil, .bottom) == "Extend\(nbsp)to\(nbsp)bottom")
+        #expect(summary(nil, nil) == "\(nbsp)", "a blank holds the line's height")
+        // The rate comes last, joined as the others are and held together as one word.
+        #expect(summary(layout, .whole, true) == "804\(nbsp)\u{00D7}\(nbsp)1748\(nbsp)\u{00B7} Whole\(nbsp)screen\(nbsp)\u{00B7} 120\(nbsp)Hz")
+        #expect(summary(layout, nil, true) == "804\(nbsp)\u{00D7}\(nbsp)1748\(nbsp)\u{00B7} 120\(nbsp)Hz")
+        #expect(summary(nil, nil, true) == "120\(nbsp)Hz")
+        #expect(DisplayWords.spokenSummary(layout: layout, area: .safeArea, highRefresh: false) == "Display, 804 by 1748, Safe area")
+        #expect(DisplayWords.spokenSummary(layout: layout, area: .safeArea, highRefresh: true) == "Display, 804 by 1748, Safe area, 120 Hz")
+        #expect(DisplayWords.spokenSummary(layout: layout, area: nil, highRefresh: true) == "Display, 804 by 1748, 120 Hz")
+    }
+
+    /// The row adds "120 Hz" only while the next start asks for it: the setting is on and the screen is offered it.
+    @Test func theRowSaysHundredAndTwentyHertzOnlyWhileTheNextStartAsksForIt() async throws {
+        func said(_ model: AppModel) async throws -> String? {
+            let home = try await HomeHost(model)
+            defer { home.end() }
+            return row(try await home.home())
+        }
+        let offered = showing(120)
+        #expect(try await said(offered) == "Display, 804 by 1556", "offered, off")
+        offered.setHighRefresh(true)
+        #expect(try await said(offered) == "Display, 804 by 1556, 120 Hz", "offered, on")
+        // The setting is kept, and the screen no longer shows the rate: the start asks for nothing.
+        let moved = showing(120)
+        moved.setHighRefresh(true)
+        moved.screenDidChange(nativeScale: 3, maximumFramesPerSecond: 60)
+        #expect(moved.highRefreshOn && !moved.asksForHighRefresh)
+        #expect(try await said(moved) == "Display, 804 by 1556", "on, not offered")
     }
 
     @Test func theRowStatesThePixelsTheGuestWillGet() async throws {
@@ -401,8 +445,13 @@ struct DisplaySheetTests {
         let oneResolution = model(screen: ScreenFixtures.island(), displayEdges: 1)
         oneResolution.statedNativeScale = 1
         oneResolution.screenDidChange(nativeScale: 1)
+        // "120 Hz" is a choice of its own: where the screen is offered it, Change has something to open.
+        let onlyTheRate = stated(native: 1)
+        onlyTheRate.screenDidChange(nativeScale: 1, maximumFramesPerSecond: 120)
+        #expect(onlyTheRate.highRefreshOffered)
         for (name, model, enabled) in [
             ("one resolution, no area", stated(native: 1), false),
+            ("one resolution, no area, 120 Hz offered", onlyTheRate, true),
             ("many resolutions, no area", stated(native: 3), true),
             ("one resolution, an area", oneResolution, true),
             ("both", model(screen: ScreenFixtures.island(), displayEdges: 1), true),
@@ -450,6 +499,112 @@ struct DisplaySheetTests {
             #expect(element.traits.contains(.header), "\(heading)")
         }
         #expect(Self.button("Save", in: elements) != nil && Self.button("Cancel", in: elements) != nil, "\(labels)")
+    }
+
+    /// Where the screen is offered "120 Hz" its row follows the resolutions and ends the choices, above the footer,
+    /// off to begin with; where it is not, the sheet has no such row and says nothing of it.
+    @Test func theHundredAndTwentyHertzRowIsBelowTheResolutionsAndOnlyWhereOffered() async throws {
+        for rate in [120, 60] {
+            let model = showing(rate)
+            let sheet = try await SheetHost(model)
+            let elements = try await sheet.settled()
+            sheet.end()
+            let labels = elements.map(\.label)
+            guard rate == 120 else {
+                #expect(model.highRefreshOffered == false)
+                #expect(!labels.contains { $0.contains("120 Hz") || $0.hasPrefix(Self.refreshNote) }, "\(labels)")
+                continue
+            }
+            let row = try #require(Self.refresh(elements), "\(labels)")
+            let at = try #require(labels.firstIndex(of: row.label))
+            let lastResolution = try #require(labels.lastIndex { $0.contains(" dpi") }, "\(labels)")
+            let footer = try #require(labels.firstIndex(of: Self.footer), "\(labels)")
+            #expect(lastResolution < at && at < footer, "\(labels)")
+            #expect(labels.filter { $0.hasSuffix("120 Hz") }.count == 1, "one row: \(labels)")
+            #expect(row.node.accessibilityValue == "0", "off to begin with")
+            // Voice Control matches the name as it is on the screen.
+            #expect(Self.inputLabels(row) == ["120 Hz"], "\(Self.inputLabels(row))")
+        }
+    }
+
+    /// The switch is a pick like the others: touching it keeps nothing, Save puts it on the preference, Cancel and a
+    /// swipe down drop it, and a switch put back where it was leaves Save dimmed.
+    @Test func theHundredAndTwentyHertzSwitchIsADraftThatSaveKeepsAndCancelDrops() async throws {
+        let model = showing(120)
+        let sheet = try await SheetHost(model)
+        defer { sheet.end() }
+        var elements = try await sheet.settled()
+        let presented = try #require(sheet.home.presented)
+        #expect(try Self.save(in: elements).traits.contains(.notEnabled), "nothing is picked")
+        #expect(!presented.isModalInPresentation)
+
+        try await sheet.tap(Self.refreshNote)
+        elements = try await sheet.settled()
+        #expect(Self.refresh(elements)?.node.accessibilityValue == "1", "the switch did not turn on")
+        #expect(!model.highRefreshOn, "touching keeps nothing")
+        #expect(!(try Self.save(in: elements).traits.contains(.notEnabled)), "Save is dimmed after the switch")
+        #expect(await eventually { presented.isModalInPresentation }, "a swipe would drop the switch")
+
+        try await sheet.tap(Self.refreshNote)
+        elements = try await sheet.settled()
+        #expect(Self.refresh(elements)?.node.accessibilityValue == "0")
+        #expect(try Self.save(in: elements).traits.contains(.notEnabled), "the switch is back")
+        #expect(await eventually { !presented.isModalInPresentation })
+
+        // Cancel keeps nothing.
+        try await sheet.tap(Self.refreshNote)
+        try await sheet.tap("Cancel")
+        #expect(await eventually { model.sheet == nil })
+        #expect(!model.highRefreshOn)
+
+        // Save keeps it, and the sheet opened again shows it on with nothing to save.
+        #expect(await eventually { sheet.home.presented == nil })
+        model.sheet = .display
+        try await sheet.tap(Self.refreshNote)
+        try await sheet.tap("Save")
+        #expect(await eventually { model.sheet == nil })
+        #expect(model.highRefreshOn)
+        #expect(model.asksForHighRefresh)
+        #expect(await eventually { sheet.home.presented == nil })
+        model.sheet = .display
+        elements = try await sheet.settled()
+        #expect(Self.refresh(elements)?.node.accessibilityValue == "1", "the sheet does not show what is stored")
+        #expect(try Self.save(in: elements).traits.contains(.notEnabled), "nothing to save")
+    }
+
+    /// One Save keeps the resolution and the switch together, and a Save of the resolution alone leaves the
+    /// switch as it was, whichever way it stood.
+    @Test func oneSaveKeepsTheResolutionAndTheSwitchAndEitherAloneLeavesTheOther() async throws {
+        let model = showing(120)
+        let sheet = try await SheetHost(model)
+        defer { sheet.end() }
+        var elements = try await sheet.settled()
+        let other = try #require(Self.resolutions(elements).first { !$0.traits.contains(.selected) })
+        try await sheet.tap(other.label)
+        try await sheet.tap("Save")
+        #expect(await eventually { model.sheet == nil })
+        #expect(model.chosenScale != nil, "the resolution was not kept")
+        #expect(!model.highRefreshOn, "a Save of the resolution alone put the switch on")
+
+        #expect(await eventually { sheet.home.presented == nil })
+        model.sheet = .display
+        elements = try await sheet.settled()
+        let another = try #require(Self.resolutions(elements).first { !$0.traits.contains(.selected) })
+        try await sheet.tap(another.label)
+        try await sheet.tap(Self.refreshNote)
+        try await sheet.tap("Save")
+        #expect(await eventually { model.sheet == nil })
+        #expect(model.highRefreshOn, "the switch was not kept")
+
+        // On, and a Save of the resolution alone: still on.
+        #expect(await eventually { sheet.home.presented == nil })
+        model.sheet = .display
+        elements = try await sheet.settled()
+        let last = try #require(Self.resolutions(elements).first { !$0.traits.contains(.selected) })
+        try await sheet.tap(last.label)
+        try await sheet.tap("Save")
+        #expect(await eventually { model.sheet == nil })
+        #expect(model.highRefreshOn, "a Save of the resolution alone put the switch off")
     }
 
     /// A display with a housing lists three choices, each with its line; the one in force is ticked (a never-stored

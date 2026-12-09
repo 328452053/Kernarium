@@ -64,10 +64,10 @@ nonisolated enum HeatLimitLaunch {
     }
 }
 
-/// The state of Home's "120 Hz" a harness launch states for its run
-/// (`ANDARIUM_HIGH_REFRESH`): "1" asks for the 120 Hz display at the start of
-/// Android, where the screen can show it, and "0" does not, whatever the person
-/// chose; anything else is no setting. The stored choice stays as it is
+/// The state of the Display sheet's "120 Hz" a harness launch states for its
+/// run (`ANDARIUM_HIGH_REFRESH`): "1" asks for the 120 Hz display at the start
+/// of Android, where the screen can show it, and "0" does not, whatever the
+/// person chose; anything else is no setting. The stored choice stays as it is
 /// (`HighRefreshPreference.launch`).
 nonisolated enum HighRefreshLaunch {
     static let environmentName = "ANDARIUM_HIGH_REFRESH"

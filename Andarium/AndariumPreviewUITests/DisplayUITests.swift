@@ -5,7 +5,8 @@ import XCTest
 /// for a screen area is checked against what Home states once the area is saved (the application's own target
 /// checks the accessibility tree too, in `DisplaySheetTests`). The screen area is on every device that has a
 /// housing, a strip or corners to gain from, whether or not the mock system carries the display edges helper
-/// (`-displayEdges 1`); only an iPhone with a home button has none.
+/// (`-displayEdges 1`); only an iPhone with a home button has none. "120 Hz" is a row of the sheet where the
+/// screen offers it, below the resolution and above the footer, and it joins the row's words when it is on.
 final class DisplayUITests: XCTestCase {
     private static let homeButtonPhone = "iPhone14,6"
 
@@ -30,6 +31,17 @@ final class DisplayUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 20), "Home did not open")
         XCTAssertTrue(app.buttons["home-display-change"].waitForExistence(timeout: 20), "Home has no Display row")
+        return app
+    }
+
+    /// The sheet as a screen of the preview opens it, over Home.
+    @MainActor
+    private func launchSheet(_ screen: String, _ extra: [String] = []) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = previewTestLanguage + ["-screen", screen] + extra
+        app.launch()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 20), "\(screen) did not open")
+        XCTAssertTrue(app.buttons["display-save"].waitForExistence(timeout: 20), "\(screen) has no sheet")
         return app
     }
 
@@ -128,5 +140,74 @@ final class DisplayUITests: XCTestCase {
         openSheet(withHelper)
         XCTAssertTrue(withHelper.buttons["screen-area-choice-whole"].waitForExistence(timeout: 10))
         XCTAssertTrue(withHelper.buttons["screen-area-choice-whole"].isEnabled)
+    }
+
+    private static let refreshNote = "Smoother motion, more battery use."
+
+    /// The row is one element that reads its note and then its name; a touch turns the switch only at its end of
+    /// the row.
+    @MainActor
+    private func flip(_ row: XCUIElement) {
+        row.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+    }
+
+    /// A screen that shows 120 frames a second is offered the row below the resolution and above the footer,
+    /// off, with Save waiting for a change; the switch turns it on and Save puts "120 Hz" in Home's row.
+    @MainActor
+    func testTheHundredAndTwentyHertzRowIsInTheSheetAndSaveStatesItInTheRow() {
+        let app = launchSheet("display-sheet-120", ["-displayEdges", "1", "-displayScale", "1.5"])
+        let refresh = app.switches["display-high-refresh-switch"].firstMatch
+        XCTAssertTrue(refresh.waitForExistence(timeout: 10), "the sheet has no 120 Hz row")
+        XCTAssertEqual(refresh.label, "\(Self.refreshNote), 120 Hz", "the row reads its note and then its name")
+        XCTAssertEqual(refresh.value as? String, "0", "120 Hz starts on")
+        let lastResolution = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "resolution-choice-"))
+            .allElementsBoundByIndex.last
+        if let lastResolution {
+            XCTAssertLessThan(lastResolution.frame.maxY, refresh.frame.minY, "the row is not below the resolution")
+        }
+        let save = app.buttons["display-save"]
+        XCTAssertFalse(save.isEnabled, "Save is on before a change")
+        flip(refresh)
+        XCTAssertEqual(refresh.value as? String, "1", "the switch did not turn on")
+        XCTAssertTrue(save.isEnabled, "Save is off after the switch")
+        save.tap()
+        let said = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label BEGINSWITH %@ AND label ENDSWITH %@", "Display, ", ", 120 Hz"))
+        XCTAssertTrue(said.firstMatch.waitForExistence(timeout: 10), "Home's row does not say 120 Hz")
+    }
+
+    /// Cancel drops the switch, like the sheet's other choices: the row stays as it was.
+    @MainActor
+    func testCancelDropsTheSwitch() {
+        let app = launchSheet("display-sheet-120", ["-displayEdges", "1", "-displayScale", "1.5"])
+        let refresh = app.switches["display-high-refresh-switch"].firstMatch
+        XCTAssertTrue(refresh.waitForExistence(timeout: 10), "the sheet has no 120 Hz row")
+        flip(refresh)
+        XCTAssertEqual(refresh.value as? String, "1")
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(app.buttons["home-display-change"].waitForExistence(timeout: 10), "Cancel did not close the sheet")
+        let said = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label BEGINSWITH %@ AND label ENDSWITH %@", "Display, ", ", 120 Hz"))
+        XCTAssertFalse(said.firstMatch.exists, "Cancel kept 120 Hz")
+    }
+
+    /// With the preference already on, the sheet opens with the switch on and Home's row says so.
+    @MainActor
+    func testWithItOnTheSheetOpensOnAndTheRowSaysIt() {
+        let app = launchSheet("display-sheet-120-on", ["-displayEdges", "1", "-displayScale", "1.5"])
+        let refresh = app.switches["display-high-refresh-switch"].firstMatch
+        XCTAssertTrue(refresh.waitForExistence(timeout: 10), "the sheet has no 120 Hz row")
+        XCTAssertEqual(refresh.value as? String, "1", "120 Hz is not on")
+        XCTAssertFalse(app.buttons["display-save"].isEnabled, "Save is on before a change")
+    }
+
+    /// A screen that shows 60 frames a second is not offered the row, and the sheet says nothing of it.
+    @MainActor
+    func testAScreenThatShowsSixtyHasNoRowInTheSheet() {
+        let app = launchSheet("display-sheet", ["-displayEdges", "1"])
+        XCTAssertFalse(app.switches["display-high-refresh-switch"].exists, "the sheet has the 120 Hz row")
+        XCTAssertFalse(
+            app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", Self.refreshNote)).firstMatch.exists,
+            "the sheet has the 120 Hz note")
     }
 }
