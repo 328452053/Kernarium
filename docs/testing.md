@@ -296,6 +296,14 @@ automation code in test targets, disable screen video and attachments, store
 result bundles under the state directory (not DerivedData), and place launchd
 job files and logs on a volume with ownership enabled.
 
+Hardware keyboard rows use [the Bluetooth keyboard driver](../Kernarium/scripts/bluetooth-keyboard.py)
+with a reserved Linux BlueZ controller reached over an existing SSH control
+connection. The driver sends complete HID key state independently of the
+automation host's UI actions. Its `--proof` mode registers GATT services and
+a short non-connectable advertisement without a device. The
+`kernarium-bluetooth-keyboard-report` tooling test checks the report encoder
+without BlueZ.
+
 ### Edge gestures (device only)
 
 The Simulator shows which edges a run defers (`AndariumPreview -screen
