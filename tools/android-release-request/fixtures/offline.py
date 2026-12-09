@@ -1,0 +1,1623 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Design r4 offline checks and explicit negative controls. No transport."""
+from contextlib import contextmanager, redirect_stdout
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+import concurrent.futures
+import io
+import json
+import os
+import signal
+import time
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+
+kit=Path(sys.argv[1])
+sys.path.insert(0,str(kit/"host"))
+import driver as D
+H=D.H
+L=D.import_file("lock",kit/"host/local-lock.py")
+R=D.import_file("reserve",kit/"host/reserve-number.py")
+K=D.import_file("archive",kit/"host/key-archive.py")
+T="a"*32
+I="b"*32
+A="c"*64
+ID="20261209-los24-r38"
+OWNER=f"release {ID} {T}"
+
+
+def denied(action):
+    try:
+        action()
+    except (H.Refusal,OSError,ValueError,SystemExit,KeyError):
+        return
+    raise AssertionError("action accepted")
+
+
+def passed(action):
+    try:
+        action()
+    except (H.Refusal,OSError,ValueError,SystemExit):
+        raise AssertionError("healthy action refused") from None
+
+
+def compare(name,readout,good,mutation,note):
+    assert readout()==good
+    with mutation:
+        assert readout()!=good, "negative control passed"
+    print(f"PASS {name} scoped check; negative control FAIL ({note})",flush=True)
+
+
+@contextmanager
+def fixture():
+    with tempfile.TemporaryDirectory(dir=kit.parent,prefix="r4-fixture.") as temporary:
+        yield Path(temporary).resolve()
+
+
+def state(path):
+    return {"token":path.name,"state":"PROBE","sub":"admitted","mode":"release","since":"fixture","boot":"-"}
+
+
+def X1():
+    with fixture() as root:
+        run=root/T
+        H.D1(run)
+        D.state_write(run,state(run))
+        H.D2(run/"run.lock",b"")
+        H.D2(run/"advance.lock",b"")
+        def snapshot():
+            return {p.name:p.read_bytes() for p in run.iterdir() if p.name!="abort-request"}
+        before=snapshot()
+        def observe_abort():
+            with patch.object(D,"RUNS",root),patch.object(D,"restore_job",return_value=None), \
+                 patch.object(D,"status",return_value=5), \
+                 patch.object(D.time,"monotonic",side_effect=lambda:10**12),patch.object(D.time,"sleep",side_effect=OSError("stop fixture wait")):
+                try:
+                    D.operate("abort",None,T,[])
+                except OSError as error:
+                    assert str(error)=="stop fixture wait"
+            assert H.read(run/"abort-request")=="seen=PROBE\n"
+            return snapshot()
+        with H.flock(run/"run.lock"):
+            assert D.busy(run)
+            with redirect_stdout(io.StringIO()):
+                assert D.status(run)==5
+            assert snapshot()==before
+            assert observe_abort()==before
+        (run/"abort-request").unlink()
+        original=H.D2
+        def mutate(path,data,**kwargs):
+            original(path,data,**kwargs)
+            if path.name=="abort-request":
+                D.state_write(run,{**state(run),"state":"HELD"})
+        with H.flock(run/"run.lock"),patch.object(H,"D2",side_effect=mutate):
+            assert observe_abort()!=before
+    print("PASS X1 live run lock and read-only status; negative control FAIL (live abort writes state)",flush=True)
+
+def X2():
+    publisher="d"*32
+    class Trace:
+        def __init__(self,target):
+            self.target=target
+            self.index=0
+            self.points=[]
+
+        def call(self,name,func,*args,**kwargs):
+            self.points.append(name)
+            number=self.index
+            self.index+=1
+            if (number,"before")==self.target:
+                os.kill(os.getpid(),signal.SIGKILL)
+            ret=func(*args,**kwargs)
+            if (number,"after")==self.target:
+                os.kill(os.getpid(),signal.SIGKILL)
+            return ret
+
+    class FixtureTransport:
+        binding=seal=hash=A
+        env={}
+        bind_remote={}
+
+        def __init__(self,root,trace):
+            self.A=root/"authority"
+            self.work=root/"remote"
+            self.repo=root
+            self.remote_helper=self.work/"unit.py"
+            self.run=root/"runs"/T
+            self.effects=root/"effects"
+            self.number=self.A/"numbers"
+            self.lock=self.A/"local"
+            self.bindings={
+                "LOCAL_JOB_LOCK":str(self.lock),"GLOBAL_BUILD_LEDGER":str(self.number),
+                "COORDINATOR_KEY_PARENT":str(root/"dummy"),"REMOTE_TREE":str(self.work/"tree"),
+                "REMOTE_PRODUCER":str(self.work/"producer"),"REMOTE_SYNC":str(self.work/"sync"),
+                "REMOTE_SDK":str(self.work/"sdk"),
+            }
+            self.trace=trace
+            self.submitted={}
+            self.login={"boot":"f"*16,"uid":1000,"limits":{},"env":{}}
+            self.mode="release"
+
+        def record(self,name):
+            def effect():
+                with self.effects.open("a") as stream:
+                    stream.write(name+"\n")
+            self.trace.call("mutation:"+name,effect)
+
+        def read_login(self,_token):
+            return self.login
+
+        def path(self,token):
+            return self.work/token
+
+        def install_H(self):
+            pass
+
+        def local(self,argv,bound,data=None,run=None,env=None):
+            words=list(map(str,argv))
+            if len(words)>3 and Path(words[3]).name=="local-lock.py":
+                action,path,owner=words[4:]
+                if action!="close":
+                    self.record("local-"+action)
+                L.mutate(action,Path(path),owner)
+            elif len(words)>3 and Path(words[3]).name=="reserve-number.py":
+                if words[4]=="--observe":
+                    return (R.ledger(self.number.read_bytes(),T)[1]+"\n").encode()
+                self.record("reserve-number")
+                R.reserve(self.A,self.number,ID[:8],T)
+            elif any(path.endswith("u6-fetch.sh") for path in words):
+                assert env["RUN_TOKEN"]==(T if self.mode=="release" else publisher)
+                self.record("fetch")
+            elif any(path.endswith("comparison-archive.py") for path in words):
+                self.record("comparison-archive")
+                Path(words[-1]).write_bytes(b"fixture")
+            elif words[-1]=="comparison-fetch":
+                self.record("comparison-fetch")
+                return ("capture-seal="+A+"\n").encode()
+            return b""
+
+        def ssh(self,argv,*_args,**_kwargs):
+            words=list(map(str,argv))
+            if words[0]=="systemd-run":
+                unit=next(word for word in words if word.startswith("--unit="))
+                if "shape-keys-" in unit and any("-"+case+"-" in unit for case in ("file","link","inode")):
+                    raise H.Refusal("fixture malformed FIFO")
+                self.record(unit)
+                return b""
+            if words[:3]==["systemctl","--user","kill"] or words[:3]==["systemctl","--user","stop"]:
+                self.record("probe-"+words[2])
+                return b""
+            if words[0]=="sha256sum":
+                return (A+"  fixture\n").encode()
+            if words[0]=="cat":
+                return b"rc=0\n" if words[-1].endswith(".done") else f"producer={D.PIN['PRODUCER']}\n".encode()
+            if words[0]=="grep":
+                return ("PASS frozen publisher reached signing boundary without accessing keys\n"+A+"\n").encode()
+            return b"fixture metadata\n"
+
+        def fenced(self,token,label,verb,*words,**_kwargs):
+            self.record(label)
+            if token!=T:
+                raise H.Closed("closed")
+            if verb=="submit":
+                self.submitted[words[0]]=json.loads(words[1])["words"]
+            return {"p9":b"ext4\n","build-receipt-write":(A+"\n").encode(),"install":b"installed\n"}.get(verb,b"")
+
+        def remote(self,token,verb,*words,**_kwargs):
+            if verb=="boot":
+                return (self.login["boot"]+"\n").encode()
+            if verb=="lock-check":
+                return b"held by T\n"
+            if verb=="checks":
+                return b'{"core":"limit=0 suid_dumpable=0","swap":"active=0 kinds=- total-kib=0"}\n'
+            if verb=="watch":
+                step=words[0]
+                want=self.submitted[step]
+                cgroup=H.Host(self.work,T).cgroup_name(step)
+                claim=f"started {I} {cgroup} args={H.digest(H.canonical(want))}\n"
+                outcome={"probe-containment":"signal main=killed/9 rc=1","probe-stop":"success main=killed/15 rc=0",
+                         "probe2":"timeout main=killed/15 rc=1"}.get(step,"success main=exited/0 rc=0")
+                info={"boot":self.login["boot"],"idle":True,"active":"active","live":{"InvocationID":I,"Result":outcome.split()[0]},
+                      "probe_live":json.dumps({"InvocationID":I,"Result":"success"}),
+                      "result":f"inv={I} result={outcome} end\n","payload":False,"claim":claim,"fp":"shared=equal step=valid\n"}
+                info["ready"]="inv="+I+" fifo=1:2 manifest="+(want[-1] if want else A)+" fingerprint=equal preflight=pass\n"
+                if step=="probe3":
+                    info.update(claim=f"closed inv={I}\n",fp=None)
+                return H.canonical(info)
+            if verb=="close":
+                return b"closed drained\n"
+            if verb=="lock-release":
+                self.record("remote-release")
+                return b"absent\n"
+            if verb in ("observe","protect-keys"):
+                effects=self.effects.read_text().splitlines() if self.effects.exists() else []
+                return H.canonical({"lock":"held by T" if "lock-acquire" in effects and "remote-release" not in effects else "absent",
+                                    "publication":"published by T" if "install" in effects else "unknown","key pathname":"absent",
+                                    "writer ended":"yes","signer ended":"yes","units":{},"idle":True})
+            if verb=="report-records":
+                return b"{}"
+            return b"PASS fixture\n"
+
+    def setup(root,trace,mode="release"):
+        transport=FixtureTransport(root,trace)
+        transport.mode=mode
+        run=transport.run
+        for folder in (transport.A,transport.work,run.parent,run,run/"logs"):
+            H.D1(folder)
+        H.D2(transport.number,b"70\n")
+        record=D.new_record(transport,T,mode,"-" if mode=="release" else publisher)
+        H.D2(run/"token",D.encode(record))
+        D.state_write(run,{**state(run),"mode":mode})
+        if mode=="verify":
+            prior=run.parent/publisher
+            H.D1(prior)
+            baseline=b"fixture metadata\n"
+            H.D2(prior/"baseline-before",baseline)
+            H.D2(prior/"journal",(
+                f"fact producer {D.PIN['PRODUCER']}\n"
+                f"fact stamp-prepared sha256={A}\n"
+                f"fact baseline-before sha256={H.digest(baseline)}\n"
+                f"fact build-receipt {A}\n").encode())
+        kit_root=root/"kit"
+        for folder in (kit_root,kit_root/"requests",kit_root/"proof70",kit_root/"host",
+                       kit_root/"requests/build-stage",kit_root/"requests/cmp-stage",root/"dummy",root/"dummy/lineage-24"):
+            H.D1(folder)
+        for name in ("SHA256SUMS","artifact"):
+            for folder in (kit_root/"requests/build-stage",kit_root/"proof70"):
+                (folder/name).write_text(f"{A}  ./artifact\n")
+        (kit_root/"host/key-archive.py").write_bytes((kit/"host/key-archive.py").read_bytes())
+        (kit_root/"host/signing-metadata.py").write_text("dummy\n")
+        (kit_root/"host/preflight.sh").write_text("fixture\n")
+        (kit_root/"requests/cmp-stage/inventory-r37.py").write_text("dummy\n")
+        for name,(link,value) in K.dummy(T).items():
+            path=root/"dummy/lineage-24"/name
+            path.symlink_to(value) if link else H.D2(path,value)
+        return transport,kit_root
+
+    def run_writer(transport,trace):
+        run=transport.run
+        real_state=D.state_write
+        real_write=H.D2
+        real_journal=D.journal
+        def trace_state(path,value):
+            return trace.call("state:"+value["state"]+"."+value["sub"],real_state,path,value)
+        def trace_record(path,data,**kwargs):
+            return trace.call("record:"+path.name,real_write,path,data,**kwargs)
+        def trace_journal(path,line):
+            if line.startswith("intent "):
+                return trace.call(line,real_journal,path,line)
+            return real_journal(path,line)
+        with H.flock(run/"run.lock") as fd,patch.object(D,"state_write",trace_state), \
+             patch.object(H,"D2",trace_record),patch.object(D,"journal",trace_journal), \
+             patch.object(D.time,"sleep"),redirect_stdout(io.StringIO()):
+            return D.Job(transport,run,D.token_read(run)).run(fd)
+
+    def crash_cuts(mode,steps):
+        with fixture() as root:
+            trace=Trace(None)
+            transport,kit_root=setup(root,trace,mode)
+            with patch.object(D,"ROOT",kit_root),patch.object(D,"RUNS",transport.run.parent):
+                assert run_writer(transport,trace)==0
+            points=trace.points[:]
+            assert set(steps)<={point.split(":")[1].split(".")[0] for point in points if point.startswith("state:")}
+        for index,point in enumerate(points):
+            check_cut(index,point,mode)
+        return 2*len(points)
+
+    def check_cut(index,point,mode):
+        for boundary in ("before","after"):
+            with fixture() as root:
+                trace=Trace((index,boundary))
+                transport,kit_root=setup(root,trace,mode)
+                child=os.fork()
+                if not child:
+                    with patch.object(D,"ROOT",kit_root),patch.object(D,"RUNS",transport.run.parent):
+                        os._exit(run_writer(transport,trace))
+                deadline=time.monotonic()+8
+                while time.monotonic()<deadline:
+                    pid,code=os.waitpid(child,os.WNOHANG)
+                    if pid:
+                        break
+                    time.sleep(.01)
+                else:
+                    os.kill(child,signal.SIGKILL)
+                    os.waitpid(child,0)
+                    raise AssertionError(f"driver cut bound: {point} {boundary}")
+                assert os.WIFSIGNALED(code) and os.WTERMSIG(code)==signal.SIGKILL,(point,boundary,code)
+                run=transport.run
+                prior=D.state_read(run)
+                before=transport.effects.read_bytes() if transport.effects.exists() else b""
+                with patch.object(D,"RUNS",run.parent),patch.object(D,"ROOT",kit_root),redirect_stdout(io.StringIO()):
+                    rc=D.operate("abort",transport,T,[])
+                afterwards=D.state_read(run)
+                if prior["state"]=="COMPLETE":
+                    assert rc==0 and afterwards==prior
+                else:
+                    assert rc==4 and afterwards["at"]==prior["state"] and afterwards["at-sub"]==prior["sub"]
+                    assert afterwards["kp"]==("done" if (run/"keys-intent").exists() else "not-needed")
+                    report=H.read(run/"held.txt")
+                    assert ("published by T" in report)==(b"install\n" in before),(point,boundary)
+                after=transport.effects.read_bytes() if transport.effects.exists() else b""
+                assert before==after,(point,boundary)
+
+    cuts={mode:crash_cuts(mode,steps) for mode,steps in (("release",D.RELEASE),("verify",D.VERIFY))}
+    with fixture() as root:
+        trace=Trace(None)
+        transport,kit_root=setup(root,trace)
+        run=transport.run
+        D.journal(run,"intent submit-prep")
+        transport.record("submit-prep")
+        before=transport.effects.read_bytes()
+        with patch.object(D,"RUNS",run.parent),patch.object(D,"ROOT",kit_root),redirect_stdout(io.StringIO()):
+            D.operate("abort",transport,T,[])
+        assert transport.effects.read_bytes()==before
+        original_close=D.Job.close_mac
+        def replay_issued(job):
+            transport.record("submit-prep")
+            original_close(job)
+        with H.flock(run/"run.lock"),patch.object(D.Job,"close_mac",replay_issued),redirect_stdout(io.StringIO()):
+            D.Job(transport,run,D.token_read(run)).HELD("interrupted")
+        assert transport.effects.read_bytes()!=before
+    print(f"PASS X2 {cuts['release']} release and {cuts['verify']} verify-only driver SIGKILL cuts; "
+          "negative control FAIL (resubmit an issued step)",flush=True)
+
+
+def X3():
+    def ordering(point,without_claim_fence=False):
+        with fixture() as root:
+            host=H.Host(root,T)
+            host.cgroups=lambda mutation=False:[]
+            host.parents()
+            H.D1(host.run)
+            here=threading.local()
+            waiting=threading.Event()
+            resume=threading.Event()
+            closed=threading.Event()
+            actual_fence=host.fence
+            actual_path=H.path_state
+            actual_write=H.D2
+            tape=[]
+
+            def pause():
+                waiting.set()
+                assert resume.wait(4),"claim pause bound"
+
+            @contextmanager
+            def fence():
+                claim_thread=getattr(here,"claim",False)
+                if claim_thread and point=="before-fence":
+                    pause()
+                if claim_thread and without_claim_fence:
+                    yield
+                else:
+                    with actual_fence():
+                        yield
+
+            def lookup(path):
+                is_claim=getattr(here,"claim",False) and path==host.closed
+                if is_claim and point=="before-check":
+                    pause()
+                value=actual_path(path)
+                if is_claim and point=="after-check":
+                    pause()
+                return value
+
+            def write(path,data,**kwargs):
+                if path.name=="claim.prep":
+                    tape.append("start" if data.startswith(b"started ") else "closed claim")
+                return actual_write(path,data,**kwargs)
+
+            def claim():
+                here.claim=True
+                return H.unit_claim(host,"prep",["prep"],I,host.cgroup_name("prep"))
+
+            def close():
+                assert host.close()=="closed drained"
+                tape.append("mark")
+                closed.set()
+
+            with patch.object(host,"fence",fence),patch.object(H,"path_state",lookup),patch.object(H,"D2",write), \
+                 concurrent.futures.ThreadPoolExecutor(max_workers=2) as workers:
+                work=workers.submit(claim)
+                try:
+                    assert waiting.wait(4)
+                    shutdown=workers.submit(close)
+                    if point=="before-fence" or without_claim_fence:
+                        assert closed.wait(4)
+                    else:
+                        assert not closed.wait(.1)
+                finally:
+                    resume.set()
+                may_run=work.result(4)
+                shutdown.result(4)
+            if may_run:
+                with H.flock(host.state/"fence"):
+                    denied(lambda:H.D2(host.run/"claim.prep",b"a second claim\n"))
+                return tape==["start","mark"]
+            return tape==["mark","closed claim"]
+    for moment in ("before-fence","before-check","after-check"):
+        assert ordering(moment)
+    assert not ordering("after-check",without_claim_fence=True)
+    print("PASS X3 close and claim interleavings; negative control FAIL (claim checks without holding the fence)",flush=True)
+
+
+def X4():
+    with fixture() as root:
+        host=H.Host(root,T)
+        stage=good_stage(host)
+        H.D1(host.run/"logs")
+        H.D1(root/"runtime")
+        host.runtime=root/"runtime"
+        release=stage/"releases"/f"lineage24-mainline6.18-4k-{ID}"
+        H.D1(release.parent)
+        H.D1(release)
+        payload=b'{"android":{"build_number":"71"},"root":{}}\n'
+        H.D2(release/"release-manifest.json",payload)
+        H.D2(stage/"release.sha256",f"{H.digest(payload)}  ./release-manifest.json\n".encode())
+        host.units=lambda:{}
+        host.idle=lambda _:True
+        signed=f"target-files unsigned sha256 {A}\ntarget-files signed sha256 {A}\nkeys deleted after signing\n"
+        ack=f"keys received size=10 sha256={A} members=134+2 manifest={A}\npublisher rc=0\n"
+        originals={"claim.sign":H.read(host.run/"claim.sign"),"final.sign":H.read(host.run/"final.sign"),
+                   "claim.keys":f"started {I} {host.cgroup_name('keys')} for={I}\n","keys.out":"wrote 10\n",
+                   "outcome.sign":ack,"logs/sign.out":signed}
+        for name,data in originals.items():
+            (host.run/name).write_text(data)
+        def gate():
+            H.invoke(host,"gate",[ID,I,A,"10",A,A,A])
+        with redirect_stdout(io.StringIO()):
+            gate()
+        def rejected(label,expected=None):
+            out=io.StringIO()
+            with redirect_stdout(out):
+                denied(gate)
+            expected=expected or "(fail|unknown)"
+            assert __import__("re").fullmatch(f"gate={label} result={expected}\n",out.getvalue()),out.getvalue()
+            assert not (root/f"rel-{ID}").exists()
+        for label,name in (("G1","claim.sign"),("G2","final.sign"),("G5","keys.out"),
+                           ("G6","logs/sign.out"),("G7","stage/rel-"+ID+"/release.sha256")):
+            path=host.run/name
+            content=path.read_bytes()
+            for mutation in ("torn","missing","conflict","unreadable"):
+                if mutation=="torn":
+                    path.write_bytes(content[:5])
+                elif mutation=="missing":
+                    path.unlink()
+                elif mutation=="conflict":
+                    path.write_bytes(b"conflicting fixture\n")
+                if mutation=="unreadable":
+                    read=H.file_bytes
+                    def blocked(candidate,*args):
+                        if candidate==path:
+                            raise PermissionError("fixture")
+                        return read(candidate,*args)
+                    with patch.object(H,"file_bytes",blocked):
+                        rejected(label,"unknown")
+                else:
+                    rejected(label,"unknown" if mutation=="missing" else None)
+                path.write_bytes(content)
+        with patch.object(host,"idle",return_value=False):
+            rejected("G3","fail")
+        with patch.object(host,"idle",side_effect=PermissionError("fixture")):
+            rejected("G3","unknown")
+        hold=host.runtime/f"r38-sign-{T}"
+        hold.mkdir()
+        rejected("G4","fail")
+        hold.rmdir()
+        actual_path=H.path_state
+        with patch.object(H,"path_state",side_effect=lambda path:"unknown" if path==hold else actual_path(path)):
+            rejected("G4","unknown")
+        (host.run/"final.sign").write_text(originals["final.sign"].replace("success","timeout"))
+        rejected("G2","fail")
+        with patch.object(H,"U2"),redirect_stdout(io.StringIO()):
+            gate()
+        job=D.Job.__new__(D.Job)
+        job.helper=host
+        unit={"claim":originals["claim.sign"],"result":originals["final.sign"],
+              "live":{"InvocationID":I,"Result":"success"},"idle":True,"fp":"shared=equal step=valid\n"}
+        job.validate_unit(unit,"sign",A)
+        faults=(
+            ("U1","claim",originals["claim.sign"].replace(A,"a"*63+"b"),"U1"),
+            ("U2","result",originals["final.sign"].replace(I,"d"*32),"U2"),
+            ("U3","idle",False,"require"),
+            ("U4","fp","shared=different step=valid\n","U4"),
+        )
+        for label,field,conflicting,reader in faults:
+            for value in (None,conflicting):
+                try:
+                    job.validate_unit({**unit,field:value},"sign",A)
+                except H.Refusal as error:
+                    assert str(error)==label
+                    assert isinstance(error,H.Unknown)==(value is None)
+                else:
+                    raise AssertionError(f"{label} accepted")
+            if reader!="require":
+                with patch.object(H,reader,side_effect=PermissionError("fixture")):
+                    try:
+                        job.validate_unit(unit,"sign",A)
+                    except H.Unknown as error:
+                        assert str(error)==label
+                    else:
+                        raise AssertionError(f"{label} ignored unreadable evidence")
+        H.D2(host.run/"abort-request",b"seen=KEYS\n")
+        denied(lambda:H.G8(host.run))
+        with patch.object(H,"path_state",return_value="unknown"):
+            try:
+                H.G8(host.run)
+            except H.Unknown as error:
+                assert str(error)=="G8"
+            else:
+                raise AssertionError("G8 unreadable accepted")
+    print("PASS X4 signing and unit gate faults with row attribution; negative control FAIL (G2 ignores timeout)",flush=True)
+
+def good_stage(host):
+    for p in (host.runs,host.run,host.run/"stage"):
+        H.D1(p)
+    stage=host.run/"stage"/f"rel-{ID}"
+    H.D1(stage)
+    H.D2(stage/"test",b"fixture\n")
+    H.D2(host.run/"claim.sign",f"started {I} {host.cgroup_name('sign')} args={A}\n".encode())
+    H.D2(host.run/"final.sign",f"inv={I} result=success main=exited/0 rc=0 end\n".encode())
+    return stage
+
+
+def X5():
+    import ast
+    check_sources=(D.HELPER,kit/"host/local-lock.py",kit/"requests/build-stage/publish-witness.py")
+    sources=[path.read_text() for path in check_sources]+[D.INSTALLER]
+    for source in sources:
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node,ast.Call) and isinstance(node.func,ast.Attribute) and node.func.attr in ("unlink","rmdir","rmtree"):
+                assert any(keyword.arg=="dir_fd" for keyword in node.keywords),ast.unparse(node)
+    for name in ("work","r38-runs","run","stage","K_T","keys-INV"):
+        with fixture() as root:
+            foreign=root/"outside"
+            H.D1(foreign)
+            H.D2(foreign/"releasekey.pk8",b"outside bytes")
+            work=root/"work"
+            host=H.Host(work,T)
+            host.cgroups=lambda mutation=False:[]
+            host.idle=lambda *_:True
+            if name=="work":
+                work.symlink_to(foreign,target_is_directory=True)
+                denied(host.close)
+            else:
+                H.D1(work)
+                if name=="r38-runs":
+                    host.runs.symlink_to(foreign,target_is_directory=True)
+                    denied(host.close)
+                elif name=="run":
+                    H.D1(host.runs)
+                    host.run.symlink_to(foreign,target_is_directory=True)
+                    denied(lambda:H.invoke(host,"remove-run",[]))
+                elif name=="stage":
+                    H.D1(host.runs)
+                    H.D1(host.run)
+                    H.D2(host.run/"claim.sign",f"started {I} {host.cgroup_name('sign')} args={A}\n".encode())
+                    H.D2(host.run/"final.sign",f"inv={I} result=success main=exited/0 rc=0 end\n".encode())
+                    (host.run/"stage").symlink_to(foreign,target_is_directory=True)
+                    denied(lambda:H.install(host,ID,I,A))
+                else:
+                    runtime=work/f"r38-sign-{T}"
+                    if name=="K_T":
+                        runtime.symlink_to(foreign,target_is_directory=True)
+                        def leaf():
+                            with H.directory(runtime) as fd:
+                                H.unlink_key_members(fd,I,{"releasekey.pk8":"f"})
+                        denied(leaf)
+                    else:
+                        H.D1(runtime)
+                        keys=runtime/f"keys-{I}"
+                        keys.symlink_to(foreign,target_is_directory=True)
+                        with H.directory(runtime) as fd:
+                            count=H.unlink_key_members(fd,I,{"releasekey.pk8":"f"})
+                        assert count=={"link":1} and keys.is_symlink()
+                        # Negative control is the old walk through the directory link.
+                        (keys/"releasekey.pk8").unlink()
+                        assert not (foreign/"releasekey.pk8").exists()
+                        H.D2(foreign/"releasekey.pk8",b"outside bytes")
+            assert H.file_bytes(foreign/"releasekey.pk8")==b"outside bytes"
+
+    with fixture() as root:
+        host=H.Host(root,T)
+        good_stage(host)
+        publication=root/f"rel-{ID}"
+        H.D1(publication)
+        H.D2(publication/"existing",b"existing publication\n")
+        old=H.digest(H.file_bytes(publication/"existing"))
+        denied(lambda:H.install(host,ID,I,A))
+        assert old==H.digest(H.file_bytes(publication/"existing")) and len(list(publication.iterdir()))==1
+        runtime=root/"known-runtime"
+        H.D1(runtime)
+        keys=runtime/f"keys-{I}"
+        H.D1(keys)
+        H.D2(keys/"releasekey.pk8",b"fixture")
+        H.D2(keys/"foreign",b"outside manifest")
+        (runtime/"foreign-link").symlink_to(publication/"existing")
+        with H.directory(runtime) as fd:
+            assert H.unlink_key_members(fd,I,{"releasekey.pk8":"f"})=={"file":1,"link":1}
+        assert H.file_bytes(keys/"foreign")==b"outside manifest" and (runtime/"foreign-link").is_symlink()
+        assert not (keys/"releasekey.pk8").exists()
+
+    with fixture() as root:
+        project=root/"outside"
+        H.D1(project)
+        H.D2(project/"sentinel",b"safe")
+        work=root/"work"
+        H.D1(work)
+        host=H.Host(work,T)
+        stage=good_stage(host)
+        (stage/"linked").symlink_to(project)
+        denied(lambda:H.install(host,ID,I,A))
+        assert H.read(project/"sentinel")=="safe"
+        def bad(fd,device):
+            with directory_wrong:
+                (project/"sentinel").unlink()
+        directory_wrong=patch.object(H,"mount_id",return_value=1)
+        with patch.object(H,"sync_tree",side_effect=bad):
+            H.install(host,ID,I,A)
+        assert not (project/"sentinel").exists()
+        bad_run=subprocess.run([sys.executable,"-I","-B","-c",H.LOADER,str(D.HELPER),A,"check-only"],
+                               stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=10)
+        assert bad_run.returncode==65
+        data=b"raise AssertionError('installer must never execute H')\n"
+        digest=H.digest(data)
+        command=[sys.executable,"-I","-S","-B","-c",D.INSTALLER,str(work),digest,str(len(data))]
+        def install_worker(payload=data):
+            return subprocess.run(command,input=payload,capture_output=True,timeout=10)
+        assert install_worker(data[:-1]).returncode==65
+        assert install_worker().stdout==f"H {digest} present\n".encode()
+        assert install_worker().returncode==0
+        folder=work/"r38-bin"
+        installed=folder/f"unit-{digest}.py"
+        assert H.file_bytes(installed)==data
+        assert installed.stat().st_mode & 0o777==0o400
+        assert list(folder.iterdir())==[installed]
+        installed.unlink()
+        installed.symlink_to(D.HELPER)
+        assert install_worker().returncode!=0 and installed.is_symlink()
+        installed.unlink()
+        H.D2(installed,b"foreign existing bytes\n",mode=0o400)
+        assert install_worker().returncode!=0
+        assert H.read(installed)=="foreign existing bytes\n"
+    print("PASS X5 descriptor-rooted deletions, six symlink boundaries and foreign inventory; negative control FAIL (follows linked keys-INV)",flush=True)
+
+
+def X6():
+    import stat
+    with fixture() as root:
+        run=root/T
+        H.D1(run)
+        t=SimpleNamespace(binding=A,seal=A,hash=A)
+        record=D.new_record(t,T,"release","-")
+        H.D2(run/"token",D.encode(record))
+        assert D.token_read(run)["token"]==T
+        H.D2(run/"token",D.encode({k:v for k,v in record.items() if k!="self"}),replace=True)
+        denied(lambda:D.token_read(run))
+        with patch.object(H,"require",lambda *_:None):
+            assert D.token_read(run)["token"]==T
+        failed=run/"incomplete"
+        with patch.object(H,"D4",side_effect=OSError("fault")):
+            denied(lambda:H.D2(failed,b"fixture\n"))
+        assert not failed.exists()
+        _,manifest=K.archive(K.dummy("offline-X6"))
+        H.D2(run/"keys-manifest",manifest)
+        H.D2(run/"keys-intent",f"token={T} manifest={H.digest(manifest)}\n".encode())
+        job=D.Job.__new__(D.Job)
+        job.r=run
+        assert job.protection_manifest()==manifest
+        real_read=H.read
+        def unreadable(path):
+            if path.name=="keys-intent":
+                raise PermissionError("fault injection")
+            return real_read(path)
+        with patch.object(H,"read",unreadable):
+            assert job.protection_manifest()==manifest
+        H.D2(run/"keys-intent",f"token={T} manifest={A}\n".encode(),replace=True)
+        assert job.protection_manifest()==b""
+    for filename in ("claim.sign","final.sign","outcome.sign","keys.out","publish-receipt","state","token","keys-intent"):
+        for point in ("write-sync","name-publish","parent-sync"):
+            with fixture() as root:
+                run=root/T
+                H.D1(run)
+                transport=SimpleNamespace(binding=A,seal=A,hash=A)
+                records={
+                    "claim.sign":f"started {I} /fixture args={A}\n".encode(),
+                    "final.sign":f"inv={I} result=success main=exited/0 rc=0 end\n".encode(),
+                    "outcome.sign":b"publisher rc=0\n",
+                    "keys.out":b"wrote 317440\n",
+                    "publish-receipt":H.publication(T,ID),
+                    "state":D.encode({**state(run),"state":"COMPLETE","request-seal":A,"capture-seal":A,
+                                      "swap":"active=0 kinds=- total-kib=0"}),
+                    "token":D.encode(D.new_record(transport,T,"release","-")),
+                    "keys-intent":f"token={T} inv={I} fifo=1:2 size=317440 sha256={A} manifest={A}\n".encode(),
+                }
+                sync=H.D4
+                link=H.os.link
+                replace=H.os.replace
+                f=run/filename
+                def broken_sync(fd):
+                    folder=stat.S_ISDIR(os.fstat(fd).st_mode)
+                    if point==("parent-sync" if folder else "write-sync"):
+                        raise OSError("fixture sync fault")
+                    return sync(fd)
+                def broken_publish(original):
+                    def write(*args,**kwargs):
+                        if point=="name-publish":
+                            raise OSError("fixture name publication fault")
+                        return original(*args,**kwargs)
+                    return write
+                with patch.object(H,"D4",broken_sync),patch.object(H.os,"link",broken_publish(link)), \
+                     patch.object(H.os,"replace",broken_publish(replace)):
+                    denied(lambda:H.D2(f,records[filename],replace=filename=="state"))
+                if point=="parent-sync":
+                    assert H.file_bytes(f)==records[filename]
+                    if filename=="final.sign":
+                        H.U2(H.read(f),I)
+                    elif filename=="claim.sign":
+                        assert H.U1(H.read(f),A)==I
+                    elif filename=="token":
+                        assert D.token_read(run)["token"]==T
+                    elif filename=="state":
+                        with patch.object(D,"RUNS",root),redirect_stdout(io.StringIO()) as output:
+                            assert D.status(run)==0
+                            assert D.main(["completed",T,A])==0
+                        assert output.getvalue().splitlines()==[f"T {T} COMPLETE",A]
+                else:
+                    assert H.path_state(f)=="absent"
+                    if filename=="state":
+                        with patch.object(D,"RUNS",root),redirect_stdout(io.StringIO()):
+                            assert D.status(run)==7
+                            denied(lambda:D.main(["completed",T,A]))
+                assert all(not item.name.startswith(".") for item in run.iterdir())
+                if point=="parent-sync":
+                    f.write_bytes(records[filename][:-1])
+                    if filename=="state":
+                        with patch.object(D,"RUNS",root),redirect_stdout(io.StringIO()):
+                            assert D.status(run)==7
+                            denied(lambda:D.main(["completed",T,A]))
+                    if filename=="token":
+                        denied(lambda:D.token_read(run))
+                    if filename=="final.sign":
+                        denied(lambda:H.U2(H.read(f),I))
+    with fixture() as root:
+        release=root/f"rel-{ID}"
+        candidate=root/"candidate"
+        tools=root/"bin"
+        for folder in (release,candidate,tools):
+            H.D1(folder)
+        H.D2(release/"release.sha256",b"fixture digests\n")
+        ssh=tools/"ssh"
+        H.D2(ssh,b'''#!/bin/bash
+if [ "$1" = -O ]; then echo "Master running" >&2; exit 0; fi
+[ "$5" = fixture ] || exit 65
+case "$6" in
+  *publish-receipt*) exec /bin/bash -c "$6" ;;
+  tar*) touch "$R38_FIXTURE_TRANSFER"; exit 41 ;;
+  *) exit 65 ;;
+esac
+''',mode=0o700)
+        marker=root/"transfer-latch"
+        status=root/"fetch.status"
+        env={"PATH":str(tools)+":"+os.environ["PATH"],"LANG":"C","TMPDIR":str(root),"REPO":str(root),
+             "R38_BOUND":"1","REMOTE_ALIAS":"fixture","REMOTE_WORK":str(root),"REMOTE_TREE":str(root),
+             "REMOTE_PRODUCER":str(root),"REMOTE_SYNC":str(root),"REMOTE_CONVERTER":str(root),"REMOTE_SDK":str(root),
+             "R38_RUN_DIR":str(root),"ST":str(status),"RUN_TOKEN":T,"RELEASE_ID":ID,"N":"71",
+             "R38_FIXTURE_TRANSFER":str(marker)}
+        receipt=release/"publish-receipt"
+        for mode in ("absent","torn","valid"):
+            if mode!="absent":
+                body=H.publication(T,ID)
+                H.D2(receipt,body if mode=="valid" else body[:-1],replace=True)
+            subprocess.run(["bash",kit/"requests/u6-fetch.sh"],stdin=subprocess.DEVNULL,env=env,
+                           stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=18,check=False)
+            assert marker.exists()==(mode=="valid"),mode
+    print("PASS X6 record write failures, torn records and the fetch/COMPLETE consumers; negative control FAIL (token self digest ignored)",flush=True)
+
+
+def crash_install(host,point):
+    stage=host.run/"stage"/f"rel-{ID}"
+    target=host.work/f"rel-{ID}"
+    real_move=H.noreplace
+    real_sync=H.D4
+    real_append=H.D3
+    real_tree=H.sync_tree
+    def crash():
+        os.kill(os.getpid(),signal.SIGKILL)
+    if (pid:=os.fork())==0:
+        completed={"installed":False,"syncs":0}
+        def move(*args):
+            real_move(*args)
+            if args[-1]=="publish-receipt" and point=="receipt-renamed":
+                crash()
+            if args[-1]==target.name:
+                completed["installed"]=True
+                if point=="install-renamed":
+                    crash()
+        def sync(fd):
+            real_sync(fd)
+            if completed["installed"]:
+                completed["syncs"]+=1
+                if completed["syncs"]==1 and point=="destination-synced":
+                    crash()
+                if completed["syncs"]==2 and point=="both-directories-synced":
+                    crash()
+        def append(fd,line):
+            real_append(fd,line)
+            if point=="receipt-temporary":
+                crash()
+        def tree(*args):
+            if point=="before-receipt":
+                crash()
+            real_tree(*args)
+        with patch.object(H,"noreplace",move),patch.object(H,"D4",sync),patch.object(H,"D3",append),patch.object(H,"sync_tree",tree):
+            H.install(host,ID,I,A)
+        if point=="after-install":
+            crash()
+        os._exit(99)
+    deadline=time.monotonic()+8
+    while time.monotonic()<deadline:
+        seen,status=os.waitpid(pid,os.WNOHANG)
+        if seen:
+            break
+        time.sleep(.02)
+    else:
+        os.kill(pid,signal.SIGKILL)
+        os.waitpid(pid,0)
+        raise AssertionError("install fault bound")
+    assert os.WIFSIGNALED(status) and os.WTERMSIG(status)==signal.SIGKILL, point
+    assert stage.exists()!=target.exists()
+    if point=="before-receipt":
+        assert stage.is_dir() and not (stage/"publish-receipt").exists() and not (stage/".publish-receipt.tmp").exists()
+    elif point=="receipt-temporary":
+        assert (stage/".publish-receipt.tmp").read_bytes()==H.publication(T,ID)
+    elif point=="receipt-renamed":
+        assert (stage/"publish-receipt").read_bytes()==H.publication(T,ID)
+    else:
+        assert (target/"publish-receipt").read_bytes()==H.publication(T,ID)
+    with patch.object(H,"boot",return_value="f"*16),patch.object(host,"units",return_value={}), \
+         patch.object(host,"jobs",return_value={}),patch.object(host,"cgroups",return_value=[]):
+        observed=host.observe(ID)["publication"]
+    assert observed==("not published" if stage.exists() else "published by T"),(point,observed)
+
+
+def X7():
+    points=("before-receipt","receipt-temporary","receipt-renamed","install-renamed",
+            "destination-synced","both-directories-synced","after-install")
+    for point in points:
+        with fixture() as root:
+            host=H.Host(root,T)
+            stage=good_stage(host)
+            release=stage/"releases"/f"lineage24-mainline6.18-4k-{ID}"
+            H.D1(release.parent)
+            H.D1(release)
+            H.D2(release/"manifest",b"fixture")
+            H.D2(stage/"release.sha256",f"{H.digest(b'fixture')}  ./manifest\n".encode())
+            crash_install(host,point)
+    for kind in ("dir","file","link"):
+        with fixture() as root:
+            host=H.Host(root,T)
+            good_stage(host)
+            final=root/f"rel-{ID}"
+            if kind=="dir":
+                H.D1(final)
+            elif kind=="file":
+                final.write_text("foreign")
+            else:
+                final.symlink_to(root/"missing")
+            denied(lambda:H.install(host,ID,I,A))
+            assert os.path.lexists(final)
+    with fixture() as root:
+        host=H.Host(root,T)
+        good_stage(host)
+        (host.run/"final.sign").write_text(f"inv={I} result=timeout main=killed/15 rc=124 end\n")
+        denied(lambda:H.install(host,ID,I,A))
+        assert not (root/f"rel-{ID}").exists()
+        with patch.object(H,"G2"):
+            H.install(host,ID,I,A)
+        assert (root/f"rel-{ID}").exists()
+    with fixture() as root:
+        host=H.Host(root,T)
+        good_stage(host)
+        denied(lambda:H.install(host,ID,I,"d"*64))
+        assert not (root/f"rel-{ID}").exists()
+        with patch.object(H,"G1"):
+            H.install(host,ID,I,"d"*64)
+        assert (root/f"rel-{ID}").exists()
+    print("PASS X7 seven install process deaths and three destination types; negative control FAIL (install bypasses G1/G2)",flush=True)
+
+
+def X8():
+    hostile=("LD_PRELOAD","BASH_ENV","ENV","MAGISK_BOOT_LOG_DIR","U6B_TEST_WORK","KG_STATE","PYTHONPATH","JAVA_TOOL_OPTIONS")
+    H.manager_environment("PATH=/fixture\nLC_ALL=C")
+    with fixture() as root:
+        host=H.Host(root,T)
+        H.D1(host.runs)
+        H.D1(host.run)
+        H.D1(host.run/"probe")
+        H.D2(host.run/"probe/login",b'{"env":{}}\n')
+        for name in hostile:
+            bad=f"PATH=/fixture\n{name}=/fixture"
+            binds={key:"/fixture" for key in H.BIND}
+            with patch.object(H,"systemctl",return_value=bad),patch.dict(os.environ,binds),patch.object(H,"command") as submit:
+                denied(lambda:H.submit(host,"probe1","{}"))
+                submit.assert_not_called()
+                with patch.object(H,"manager_environment"):
+                    H.submit(host,"probe1","{}")
+                    submit.assert_called_once()
+    print("PASS X8 all eight manager pollution cases; negative control FAIL (manager environment allowlist disabled)",flush=True)
+
+
+def X9():
+    data,manifest=K.archive(K.dummy("r4"))
+    expected=H.manifest_rows(manifest)
+    assert len(data)==317440
+    approved=H.verified_delivery(data,len(data),H.digest(data),expected,True)
+    assert sum(islink for islink,_ in approved.values())==2
+    assert sum(not islink for islink,_ in approved.values())==134
+    denied(lambda:H.verified_delivery(data[:-1],len(data),H.digest(data[:-1]),expected,True))
+    denied(lambda:H.verified_delivery(data,len(data),"0"*64,expected,True))
+    denied(lambda:H.verified_delivery(data,len(data),H.digest(data),expected,False))
+    for name in ("extra","../unsafe","/absolute"):
+        altered=io.BytesIO()
+        with tarfile.open(fileobj=altered,mode="w") as out:
+            item=tarfile.TarInfo(name)
+            item.mode=0o600
+            out.addfile(item,io.BytesIO(b""))
+        denied(lambda:H.archive_rows(altered.getvalue(),expected))
+    altered=io.BytesIO()
+    with tarfile.open(fileobj=io.BytesIO(data),mode="r:") as source,tarfile.open(fileobj=altered,mode="w") as out:
+        for member in source:
+            payload=source.extractfile(member) if member.isfile() else None
+            if member.name=="testkey.pk8":
+                member.linkname="subdir/releasekey.pk8"
+            out.addfile(member,payload)
+    denied(lambda:H.verified_delivery(altered.getvalue(),len(altered.getvalue()),
+                                     H.digest(altered.getvalue()),expected,True))
+    with fixture() as root,H.directory(root) as fd:
+        other=root/"other"
+        H.D1(other)
+        (root/"intermediate").symlink_to(other,target_is_directory=True)
+        def open_linked_directory():
+            with H.directory(root/"intermediate") as parent:
+                return H.fifo_open(parent,"missing","0:0")
+        denied(open_linked_directory)
+        assert not list(other.iterdir())
+        denied(lambda:H.fifo_open(fd,"missing","0:0"))
+        assert not (root/"missing").exists()
+        new=os.open("missing",os.O_WRONLY|os.O_CREAT,0o600,dir_fd=fd)
+        os.close(new)
+        assert (root/"missing").exists()
+        denied(lambda:H.fifo_open(fd,"missing","0:0"))
+        (root/"linked").symlink_to(root/"missing")
+        denied(lambda:H.fifo_open(fd,"linked","0:0"))
+        os.mkfifo("fifo",0o600,dir_fd=fd)
+        denied(lambda:H.fifo_open(fd,"fifo","0:0"))
+        reader=os.open("fifo",os.O_RDONLY|os.O_NONBLOCK,dir_fd=fd)
+        try:
+            info=os.fstat(reader)
+            denied(lambda:H.fifo_open(fd,"fifo","0:0"))
+            writer=H.fifo_open(fd,"fifo",f"{info.st_dev}:{info.st_ino}")
+            os.close(writer)
+        finally:
+            os.close(reader)
+    print("PASS X9 FIFO identities and refusal shapes, archive paths, digest and EOF; negative control FAIL (writer adds O_CREAT)",flush=True)
+
+
+def X10():
+    def exercise(phase,mutant=False):
+        with fixture() as root:
+            run=root/T
+            H.D1(run)
+            job=D.Job.__new__(D.Job)
+            job.r,job.T,job.mode,job.boot,job.swap=run,T,"release","",""
+            job.state={**state(run),"state":"KEYS"}
+            job.close_mac=lambda:None
+            job.local_owner=lambda:"absent"
+            job.ledger=lambda:"no-71"
+            D.state_write(run,job.state)
+            driver_pause=threading.Event()
+            go=threading.Event()
+            abort_waiting=threading.Event()
+            real_write=D.state_write
+            real_guard=H.G8
+            real_flock=H.flock
+            actor=threading.local()
+            def pause():
+                driver_pause.set()
+                assert go.wait(4)
+            def stop_after_check(path):
+                real_guard(path)
+                if phase=="checked":
+                    pause()
+            def stop_at_write(path,value):
+                paused=value["state"]=="INSTALL"
+                if paused and phase=="before-write":
+                    pause()
+                result=real_write(path,value)
+                if paused and phase=="after-write":
+                    pause()
+                return result
+            @contextmanager
+            def fence(path,seconds=60):
+                if mutant and getattr(actor,"driver",False) and path.name=="advance.lock":
+                    yield None
+                else:
+                    with real_flock(path,seconds) as fd:
+                        yield fd
+            def advance():
+                actor.driver=True
+                try:
+                    job.advance("INSTALL","entry")
+                except H.Refusal:
+                    pass
+            def request_abort():
+                abort_waiting.set()
+                with H.flock(run/"advance.lock",4):
+                    seen=D.state_read(run)["state"]
+                    H.D2(run/"abort-request",f"seen={seen}\n".encode())
+                    return seen
+            if phase=="before-check":
+                seen=request_abort()
+                assert seen=="KEYS"
+                advance()
+            else:
+                with patch.object(D,"state_write",stop_at_write),patch.object(H,"G8",stop_after_check), \
+                     patch.object(H,"flock",fence),concurrent.futures.ThreadPoolExecutor(max_workers=2) as workers:
+                    advancing=workers.submit(advance)
+                    try:
+                        assert driver_pause.wait(4)
+                        aborting=workers.submit(request_abort)
+                        assert abort_waiting.wait(4)
+                        if mutant:
+                            assert aborting.result(4)=="KEYS"
+                        else:
+                            assert not (run/"abort-request").exists()
+                    finally:
+                        go.set()
+                    advancing.result(4)
+                    seen=aborting.result(4)
+            # The same writer reaches HELD after noticing the request.
+            seen_state=D.state_read(run)["state"]
+            denied(job.check_abort)
+            assert job.HELD("abort",early=True)==4
+            held=D.state_read(run)
+            return seen==seen_state==held["at"] and held["state"]=="HELD"
+    for phase in ("before-check","checked","before-write","after-write"):
+        assert exercise(phase)
+    assert not exercise("checked",mutant=True)
+    print("PASS X10 abort at every advance-lock boundary; negative control FAIL (state advance outside the fence)",flush=True)
+
+
+def X11():
+    with fixture() as root:
+        run=root/T
+        H.D1(run)
+        job=D.Job.__new__(D.Job)
+        job.r,job.T,job.mode,job.boot,job.swap=run,T,"release","",""
+        job.state=state(run)
+        job.id=ID
+        job.close_mac=lambda:None
+        job.local_owner=lambda:"absent"
+        job.ledger=lambda:"no-71"
+        planted={
+            "host":"fixture-private-building-host",
+            "device":"/fixture/private-swap-device",
+            "foreign":"foreign-synthetic-hidden-entry",
+        }
+        fake=(f"Filename Type Size Used Priority\n{planted['device']} fixture-unrecognized-type 4 0 -2\n")
+        H.D2(run/"keys-intent",b"fixture\n")
+        def remote(verb,*args,**kwargs):
+            if verb=="close":
+                return b"closed drained\n"
+            return H.canonical({"key pathname":"present","signer ended":"yes","writer ended":"yes",
+                                "lock":"held by another","owner":planted["host"],"foreign":{"file":1}})
+        job.remote=remote
+        job.protection_manifest=lambda:b""
+        def report():
+            D.journal(run,"fact swap "+H.swap(fake))
+            with redirect_stdout(io.StringIO()) as status:
+                job.HELD("fail")
+                assert D.status(run)==4
+            return status.getvalue()+H.read(run/"journal")+H.read(run/"state")
+        assert not any(value in report() for value in planted.values())
+        with patch.object(H,"swap",return_value="active=1 kinds=other total-kib=4 device="+planted["device"]):
+            assert planted["device"] in report()
+    print("PASS X11 HELD, status, state and journal redaction; negative control FAIL (swap fact includes Filename)",flush=True)
+
+def X12():
+    for phase in ("before","holding"):
+        with fixture() as root:
+            host=H.Host(root,T)
+            host.cgroups=lambda mutation=False:[]
+            host.parents()
+            arrived=threading.Event()
+            go=threading.Event()
+            done=threading.Event()
+            real_fence=host.fence
+            local=threading.local()
+            @contextmanager
+            def fence():
+                command_thread=getattr(local,"command",False)
+                if command_thread and phase=="before":
+                    arrived.set()
+                    assert go.wait(4)
+                with real_fence():
+                    yield
+            def touched(*_words):
+                if phase=="holding":
+                    arrived.set()
+                    assert go.wait(4)
+                H.D2(root/"effect",b"fixture\n")
+            def command():
+                local.command=True
+                try:
+                    H.invoke(host,"fenced",["install","--","install",ID,I,A])
+                except H.Closed:
+                    return False
+                return True
+            def close():
+                result=host.close()
+                done.set()
+                return result
+            with patch.object(host,"fence",fence),patch.object(H,"install",touched),concurrent.futures.ThreadPoolExecutor(max_workers=2) as workers:
+                work=workers.submit(command)
+                try:
+                    assert arrived.wait(4)
+                    closing=workers.submit(close)
+                    if phase=="before":
+                        assert done.wait(4)
+                    else:
+                        assert not done.wait(.1)
+                        assert H.path_state(host.closed)=="absent"
+                finally:
+                    go.set()
+                assert work.result(4)==(phase=="holding")
+                assert closing.result(4)=="closed drained"
+                assert (root/"effect").exists()==(phase=="holding")
+    with fixture() as root:
+        host=H.Host(root,T)
+        with patch.object(host,"cgroups",return_value=["r38-m-upload-"+T+".service"]),patch.object(host,"empty",return_value=False):
+            ticks=iter((0,0,91))
+            with patch.object(H.time,"monotonic",side_effect=lambda:next(ticks)):
+                assert host.close().startswith("closed not-drained")
+            with patch.object(host,"cgroups",return_value=[]):
+                assert host.close()=="closed drained"
+        run=root/T
+        H.D1(run)
+        transport=SimpleNamespace(install_H=lambda:None)
+        job=SimpleNamespace(close_mac=lambda:None,id=ID,local_owner=lambda:"absent",ledger=lambda:"no-71")
+        def mocked_read(verb,*args,**kwargs):
+            if verb=="observe":
+                return b'{"lock":"absent","idle":true,"key pathname":"absent"}\n'
+            assert verb=="close"
+            return (host.close()+"\n").encode()
+        job.remote=mocked_read
+        with patch.object(D,"RUNS",root),patch.object(D,"restore_job",return_value=job), \
+             patch.object(host,"empty",return_value=False),patch.object(host,"cgroups",return_value=["r38-m-upload-"+T+".service"]):
+            ticks=iter(range(0,10000,100))
+            with patch.object(H.time,"monotonic",side_effect=lambda:next(ticks)):
+                denied(lambda:D.operate("hand",transport,T,["settled","fixture"]))
+            assert not (run/"settled").exists()
+            with patch.object(host,"cgroups",return_value=[]):
+                assert D.operate("hand",transport,T,["settled","fixture"])==0
+    print("PASS X12 command before/inside fence and occupied mutation drain; negative control FAIL (skip mutation-cgroup drain)",flush=True)
+
+
+def admissions(root,serialized):
+    release_build=SimpleNamespace(binding=A,seal=A,hash=A,A=root,repo=root,env={},bindings={})
+    (root/"runs").mkdir(mode=0o700)
+    barrier=threading.Barrier(2)
+    if serialized:
+        release_build.install_H=lambda: barrier.wait(2) if False else None
+    else:
+        release_build.install_H=lambda:barrier.wait(timeout=4)
+    def spawn(argv,**kwargs):
+        run=root/"runs"/argv[-2]
+        D.state_write(run,{**D.state_read(run),"sub":"driver"})
+    plain=H.flock
+    @contextmanager
+    def selected(path,seconds=60):
+        if not serialized and path.name==".r38-admission":
+            yield None
+        else:
+            with plain(path,seconds) as fd:
+                yield fd
+    with patch.object(D,"RUNS",root/"runs"),patch.object(H,"flock",selected),patch.object(D.subprocess,"Popen",spawn), \
+         patch.object(D.datetime,"date",type("Date",(),{"today":staticmethod(lambda:SimpleNamespace(strftime=lambda _:"20261209"))})):
+        def attempt(_):
+            try:
+                return D.admit(release_build,"-")
+            except (H.Refusal,OSError):
+                return 1
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            result=list(pool.map(attempt,range(2),timeout=8))
+    return sum(code==0 for code in result)
+
+
+def X13():
+    with fixture() as root:
+        assert admissions(root,True)==1
+    with fixture() as root:
+        assert admissions(root,False)==2
+    points=("installer","run-dir","token","run-lock","state","last","detach","handshake")
+    for separate in (False,True):
+        for point in points:
+            with fixture() as root:
+                run_dirs=(root/"runs",root/("clone-runs" if separate else "runs"))
+                H.D1(run_dirs[0])
+                if separate:
+                    H.D1(run_dirs[1])
+                clone=D.import_file("second_admission_fixture",kit/"host/driver.py") if separate else D
+                original_flock=H.flock
+                original_d1=H.D1
+                original_d2=H.D2
+                original_state=D.state_read
+                ready=threading.Event()
+                go=threading.Event()
+                actor=threading.local()
+                calls=[]
+                def pause(name):
+                    if name==point and actor.index==0:
+                        ready.set()
+                        assert go.wait(5),"first admission pause bound"
+                def installer():
+                    calls.append(actor.index)
+                    pause("installer")
+                def directory(path,*args,**kwargs):
+                    if path.parent==run_dirs[actor.index]:
+                        pause("run-dir")
+                    return original_d1(path,*args,**kwargs)
+                def write(path,data,**kwargs):
+                    if path.name in ("token","state",".r38-last"):
+                        pause("last" if path.name==".r38-last" else path.name)
+                    return original_d2(path,data,**kwargs)
+                @contextmanager
+                def flock(path,seconds=60):
+                    if path.name=="run.lock":
+                        pause("run-lock")
+                    with original_flock(path,seconds) as fd:
+                        yield fd
+                def spawn(argv,**kwargs):
+                    pause("detach")
+                    run=run_dirs[actor.index]/argv[-2]
+                    original_d2(run/"state",D.encode({**original_state(run),"sub":"driver"}),replace=True)
+                def handshake(path):
+                    if actor.index==0:
+                        pause("handshake")
+                    return original_state(path)
+                trans=SimpleNamespace(A=root,repo=root,bindings={},binding=A,seal=A,hash=A,env={},install_H=installer)
+                def attempt(driver,index):
+                    actor.index=index
+                    try:
+                        return driver.admit(trans,"-")
+                    except H.Refusal:
+                        return 1
+                fake_date=type("Date",(),{"today":staticmethod(lambda:SimpleNamespace(strftime=lambda _:ID[:8]))})
+                with patch.object(D,"RUNS",run_dirs[0]),patch.object(clone,"RUNS",run_dirs[1]), \
+                     patch.object(D.datetime,"date",fake_date),patch.object(H,"flock",flock), \
+                     patch.object(H,"D1",directory),patch.object(H,"D2",write),patch.object(D,"state_read",handshake), \
+                     patch.object(D.subprocess,"Popen",spawn),concurrent.futures.ThreadPoolExecutor(max_workers=2) as threads, \
+                     redirect_stdout(io.StringIO()) as stdout:
+                    accepted=threads.submit(attempt,D,0)
+                    try:
+                        assert ready.wait(5),(separate,point)
+                        refused=threads.submit(attempt,clone,1)
+                        assert refused.result(5) in (1,75),(separate,point)
+                    finally:
+                        go.set()
+                    assert accepted.result(5)==0
+                lines=stdout.getvalue().splitlines()
+                assert sum(line.endswith(" admitted") for line in lines)==1 and calls==[0],(separate,point)
+    with fixture() as root:
+        run=root/"runs"/T
+        H.D1(run.parent)
+        H.D1(run)
+        H.D2(root/".r38-last",f"runs={run.parent} token={T}\n".encode())
+        calls=[]
+        t=SimpleNamespace(A=root,install_H=lambda:calls.append("host contacted"))
+        fake_date=type("Date",(),{"today":staticmethod(lambda:SimpleNamespace(strftime=lambda _:ID[:8]))})
+        with patch.object(D.datetime,"date",fake_date):
+            denied(lambda:D.admit(t,"-"))
+            D.state_write(run,{**state(run),"state":"HELD","at":"PREP","at-sub":"entry","reason":"fail","kp":"not-needed"})
+            denied(lambda:D.admit(t,"-"))
+        assert not calls
+    print("PASS X13 both kit layouts at every admission boundary; negative control FAIL (no shared admission flock)",flush=True)
+
+
+def X14():
+    with fixture() as root:
+        target=root/"lock"
+        capture=[]
+        active=False
+        def audit(event,args):
+            if active and event in ("os.mkdir","os.link","os.rename","os.remove","os.rmdir","fcntl.fcntl"):
+                capture.append((event,args[0]))
+        sys.addaudithook(audit)
+        real_sync,real_rename,real_write=H.D4,H.noreplace,os.write
+        def observed_sync(fd):
+            value=real_sync(fd)
+            capture.append(("sync",os.fstat(fd).st_ino))
+            return value
+        def observed_rename(source,destination,left,right):
+            answer=real_rename(source,destination,left,right)
+            capture.append(("noreplace",right))
+            return answer
+        def observed_write(fd,data):
+            answer=real_write(fd,data)
+            capture.append(("write",data))
+            return answer
+        def trace(action,mutant=False):
+            nonlocal active
+            capture.clear()
+            sync=(lambda _fd:None) if mutant else observed_sync
+            active=True
+            try:
+                with patch.object(H,"D4",sync),patch.object(L,"D4",sync),patch.object(L,"noreplace",observed_rename), \
+                     patch.object(os,"write",observed_write):
+                    action()
+            finally:
+                active=False
+            return list(capture)
+        def marker(entries,kind,after=-1,matching=None):
+            return next(index for index,(name,value) in enumerate(entries)
+                        if index>after and name==kind and (matching is None or value==matching))
+        def ordered(entries,*sequence):
+            at=-1
+            try:
+                for kind,value in sequence:
+                    at=marker(entries,kind,at,value)
+            except StopIteration:
+                return False
+            return True
+        root_inode=root.stat().st_ino
+        acquired=trace(lambda:L.mutate("acquire",target,OWNER))
+        lock_inode=target.stat().st_ino
+        owner_inode=(target/"owner").stat().st_ino
+        assert ordered(acquired,("os.mkdir",None),("sync",lock_inode),("sync",root_inode),
+                       ("sync",owner_inode),("os.link",None),("sync",lock_inode),
+                       ("noreplace","lock"),("sync",root_inode))
+        released=trace(lambda:L.mutate("release",target,OWNER))
+        assert ordered(released,("noreplace",".r38-retired-"+T),("sync",root_inode),
+                       ("os.remove","owner"),("sync",lock_inode),("os.rmdir",".r38-retired-"+T),("sync",root_inode))
+        ledger=root/"ledger"
+        H.D2(ledger,b"70\n")
+        reservation=trace(lambda:R.reserve(root,ledger,ID[:8],"1"*32))
+        expected=f"71 # reserved {ID[:8]} {'1'*32}\n".encode()
+        assert [value for name,value in reservation if name=="write"]==[expected]
+        assert ordered(reservation,("write",expected),("sync",ledger.stat().st_ino))
+        run=root/"run"
+        created=trace(lambda:H.D1(run))
+        assert ordered(created,("os.mkdir","run"),("sync",run.stat().st_ino),("sync",root_inode))
+        for record in ("token","state","keys-intent"):
+            path=run/record
+            written=trace(lambda:H.D2(path,b"value=fixture\n",replace=record=="state"))
+            assert ordered(written,("sync",path.stat().st_ino),("os.rename" if record=="state" else "os.link",None),
+                           ("sync",run.stat().st_ino))
+        unsafe=root/"unsafe-lock"
+        bad=trace(lambda:L.mutate("acquire",unsafe,f"release {ID} {'2'*32}"),mutant=True)
+        assert not ordered(bad,("noreplace","unsafe-lock"),("sync",root_inode))
+        for malformed in (b"70\n7",b"70\n\0\n"):
+            ledger.write_bytes(malformed)
+            denied(lambda:R.reserve(root,ledger,ID[:8],"3"*32))
+            assert ledger.read_bytes()==malformed
+            result=subprocess.run([sys.executable,"-I","-B",kit/"host/reserve-number.py","--observe",ledger,T],
+                                  stdin=subprocess.DEVNULL,capture_output=True,timeout=8,check=True)
+            assert result.stdout==b"invalid\n"
+    print("PASS X14 sync order around locks, ledger, run and records; negative control FAIL (old undurable rename)",flush=True)
+
+
+def X15():
+    states=("PROBE","LOCK","PREFLIGHT","RESERVE","PREP","BUILD","SIGN","KEYS","INSTALL","VERIFY","UNLOCK","COMPLETE")
+    verifies=("PROBE","LOCK","PREFLIGHT","VERIFY","UNLOCK","COMPLETE")
+    watched=("PROBE","PREP","BUILD","SIGN","KEYS","VERIFY")
+    for mode,sequence in (("release",states),("verify",verifies)):
+        for row in states[:-1]:
+            possible=row in sequence
+            for event in ("ok",*D.EVENTS):
+                if not possible or event in ("poll failed","bound") and row not in watched:
+                    expected=(None,False)
+                elif event=="ok":
+                    expected=(sequence[sequence.index(row)+1],False)
+                elif event=="driver loss":
+                    expected=("interrupted",row=="KEYS")
+                elif event=="poll failed":
+                    expected=(row,False)
+                else:
+                    expected=("HELD",row=="KEYS")
+                assert D.transition(row,mode,event)==expected,(row,mode,event)
+        for term in ("COMPLETE","HELD"):
+            assert all(D.transition(term,mode,e)==(term,False) for e in (*D.EVENTS,"ok","unrecognized"))
+    with patch.object(D,"VERIFY",states):
+        assert D.transition("PREFLIGHT","verify","ok")!=("VERIFY",False)
+    job=D.Job.__new__(D.Job)
+    job.t=SimpleNamespace(bindings={"GLOBAL_BUILD_LEDGER":"fixture"},A=Path("/fixture"))
+    job.id,job.boot,job.T=ID,"old",T
+    order=[]
+    job.intent=lambda verb:order.append(verb)
+    job.mac=lambda *_:order.append("append")
+    job.ledger=lambda:order.append("ledger") or "71-by-token "+T
+    job.remote=lambda verb:order.append(verb) or b"new\n"
+    denied(job.RESERVE)
+    assert order==["reserve","append","ledger","boot"]
+    from itertools import combinations
+    priority=("reboot","unknown","bound","fail","abort")
+    for width in range(1,len(priority)+1):
+        for events in combinations(priority,width):
+            assert tuple(D.prioritized_events(reversed(events)))==events
+    with fixture() as root:
+        run=root/T
+        H.D1(run)
+        D.state_write(run,{**state(run),"state":"HELD","at":"PROBE","at-sub":"entry","reason":"fail","kp":"not-needed"})
+        job=D.Job.__new__(D.Job)
+        job.r=run
+        with H.flock(run/"run.lock") as fd,patch.object(H,"path_state",side_effect=AssertionError("terminal consumed abort")):
+            assert job.run(fd)==0
+    print("PASS X15 all matrix cells and RESERVE boot read; negative control FAIL (verify follows release reservation)",flush=True)
+
+
+def X16():
+    prefix="Filename Type Size Used Priority\n"
+    for name,kind in (("partition","partition"),("file","file"),("virtual","other"),("type with spaces","other"),("kind\x1bother","other")):
+        body=prefix+f"/fixture/path {name} 4 0 -2\n"
+        assert H.swap(body)==f"active=1 kinds={kind} total-kib=4"
+    assert H.swap(prefix)=="active=0 kinds=- total-kib=0"
+    mixed=prefix+"/dev/zram0 partition 128 0 5\n/fixture/swapfile file 256 0 -2\n"
+    assert H.swap(mixed)=="active=2 kinds=file,partition total-kib=384"
+    denied(lambda:H.swap(prefix+"/fixture/path partition word 0 -2\n"))
+    denied(lambda:H.swap(prefix+"/fixture/path partition 4 0\n"))
+    denied(lambda:H.swap("unreadable"))
+    with fixture() as root:
+        def proc_read(path,*_,**__):
+            if str(path)=="/proc/swaps":
+                raise PermissionError("fixture")
+            return "core" if path.name=="core_pattern" else "0"
+        host=H.Host(root,T)
+        with patch.object(Path,"read_text",proc_read),patch.object(H,"output",return_value="yes\n"),patch.object(H,"systemctl",return_value=""):
+            denied(lambda:H.invoke(host,"checks",[]))
+        def mutant_read(path,*_,**__):
+            return prefix if str(path)=="/proc/swaps" else proc_read(path)
+        with patch.object(Path,"read_text",mutant_read),patch.object(H,"output",return_value="yes\n"),patch.object(H,"systemctl",return_value=""):
+            H.invoke(host,"checks",[])
+    print("PASS X16 swap counts, kinds and malformed/unreadable input; negative control FAIL (unreadable input mapped to empty swaps)",flush=True)
+
+def stop_fixture(root,phase,operation):
+    inv=root/"ledger"
+    lock=root/"lock"
+    inv.write_text("70\n")
+    run=root/T
+    H.D1(run)
+    journal=run/"journal"
+    journal.write_text("fixture journal unreadable\n")
+    journal.chmod(0)
+    real_flock=H.flock
+    target=L if operation=="acquire" else R
+    ready=root/"paused"
+    D.state_write(run,{**state(run),"state":"LOCK" if operation=="acquire" else "RESERVE"})
+    transport=SimpleNamespace(install_H=lambda:None,bindings={"LOCAL_JOB_LOCK":str(lock)})
+    recovery=D.Job.__new__(D.Job)
+    recovery.owner,recovery.t=OWNER,transport
+    recovery.close_mac=lambda:L.mutate("close",lock,OWNER)
+    recovery.ledger=lambda:R.ledger(inv.read_bytes(),T)[1]
+    def remote(verb,*rest,**kwargs):
+        if verb=="close":
+            return b"closed drained\n"
+        assert verb=="observe"
+        return b'{"lock":"absent","idle":true,"key pathname":"absent"}\n'
+    recovery.remote=remote
+    recovery.id=ID
+    def settled():
+        with patch.object(D,"RUNS",root),patch.object(D,"restore_job",return_value=recovery):
+            return D.operate("hand",transport,T,["settled","fixture"])
+    def pause():
+        ready.touch()
+        os.kill(os.getpid(),signal.SIGSTOP)
+    if (pid:=os.fork())==0:
+        @contextmanager
+        def fence(path,seconds=60):
+            if phase=="before":
+                pause()
+            with real_flock(path,seconds) as fd:
+                yield fd
+        def pause_before(action):
+            def wrapped(*args):
+                pause()
+                return action(*args)
+            return wrapped
+        def sync_after(action):
+            def wrapped(*args):
+                result=action(*args)
+                pause()
+                return result
+            return wrapped
+        try:
+            with patch.object(target,"flock",fence):
+                if operation=="acquire":
+                    with patch.object(L,"D1",pause_before(L.D1) if phase=="holding" else L.D1), \
+                         patch.object(L,"noreplace",sync_after(L.noreplace) if phase=="mutated" else L.noreplace):
+                        L.mutate("acquire",lock,OWNER)
+                else:
+                    with patch.object(R,"ledger",pause_before(R.ledger) if phase=="holding" else R.ledger), \
+                         patch.object(R,"D3",sync_after(R.D3) if phase=="mutated" else R.D3):
+                        R.reserve(root,inv,"20261209",T)
+        except (H.Refusal,SystemExit):
+            os._exit(73)
+        os._exit(0)
+    stop=time.monotonic()+6
+    result=False
+    try:
+        while time.monotonic()<stop:
+            found,child_status=os.waitpid(pid,os.WUNTRACED|os.WNOHANG)
+            if found:
+                assert os.WIFSTOPPED(child_status), (phase,operation,child_status)
+                break
+            time.sleep(.01)
+        else:
+            raise AssertionError("pause deadline")
+        assert ready.is_file()
+        if phase=="before":
+            assert settled()==0 and (run/"settled").is_file()
+        else:
+            with patch.object(L,"flock",side_effect=lambda path:real_flock(path,0)):
+                denied(settled)
+            assert H.path_state(root/"r38-closed")=="absent"
+            assert not (run/"settled").exists()
+            if phase=="holding":
+                with patch.object(recovery,"close_mac"):
+                    assert settled()==0
+                (run/"settled").unlink()
+        os.kill(pid,signal.SIGCONT)
+        until=time.monotonic()+6
+        while time.monotonic()<until:
+            completed,child_status=os.waitpid(pid,os.WNOHANG)
+            if completed:
+                result=True
+                break
+            time.sleep(.01)
+        assert result,"resume deadline"
+        assert os.WEXITSTATUS(child_status)==(73 if phase=="before" else 0)
+        if phase=="before":
+            assert not lock.exists() and inv.read_text()=="70\n"
+        else:
+            if operation=="acquire":
+                L.mutate("release",lock,OWNER)
+            assert settled()==0 and (run/"settled").is_file()
+            L.mutate("close",lock,OWNER)
+        assert (root/"r38-closed"/T).is_file()
+    finally:
+        if not result:
+            try:
+                os.kill(pid,signal.SIGKILL)
+                os.waitpid(pid,0)
+            except (ProcessLookupError,ChildProcessError):
+                pass
+        journal.chmod(0o600)
+
+
+def X17():
+    for phase in ("before","holding","mutated"):
+        for operation in ("acquire","reserve"):
+            with fixture() as root:
+                stop_fixture(root,phase,operation)
+    with fixture() as root:
+        target=root/"lock"
+        inventory=root/"ledger"
+        inventory.write_text("70\n")
+        L.mutate("close",target,OWNER)
+        denied(lambda:L.mutate("acquire",target,OWNER))
+        denied(lambda:R.reserve(root,inventory,"20261209",T))
+        before=inventory.read_text()
+        with patch.object(R,"path_state",return_value="absent"):
+            R.reserve(root,inventory,"20261209",T)
+        assert before!=inventory.read_text()
+    print("PASS X17 six owned paused children; negative control FAIL (late reserve ignores Mac tombstone)",flush=True)
+
+selected=sys.argv[2:] or [f"X{n}" for n in range(1,18)]
+for name in selected:
+    if name not in {f"X{n}" for n in range(1,18)}:
+        raise SystemExit("unknown fixture: "+name)
+    globals()[name]()
