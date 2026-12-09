@@ -474,9 +474,13 @@ private:
 struct KernelEntryState final {
 	AotChoiceScope &choice;
 	StartDescriptors &descriptors;
+	std::optional<::uml::runtime::ActiveRunRouteScope> &route;
+	::uml::runtime::Context &runtime;
+	void *network;
 
 	void enter() noexcept
 	{
+		route.emplace(runtime, network);
 		choice.keep();
 		descriptors.release_to_kernel();
 	}
@@ -732,7 +736,6 @@ public:
 		 * A start that fails after it and before its guest runs puts the
 		 * session's choice back (AotChoiceScope). */
 		AotChoiceScope choice_scope;
-		[[maybe_unused]] KernelEntryState kernel_entry{choice_scope, descriptors};
 		if (!prepared.informational) {
 			::uml::runtime::AotRelease release{
 				.id = prepared.aot_release_id,
@@ -863,10 +866,12 @@ public:
 		if (!prepared.informational)
 			virtual_jetsam = ::uml::runtime::start_virtual_jetsam_watch(
 				gadget_cache_budget);
-		/* One opaque route publishes CPU and network endpoints under one lock.
-		 * Its intrusive storage and publication are allocation-free. */
-		const ::uml::runtime::ActiveRunRouteScope route_scope{
-			runtime_, &network_context_};
+		/* One opaque route publishes CPU and network endpoints under one lock,
+		 * emplaced at kernel entry after every fallible preparation step. Its
+		 * inline storage, publication and retirement are allocation-free. */
+		std::optional<::uml::runtime::ActiveRunRouteScope> route_scope;
+		[[maybe_unused]] KernelEntryState kernel_entry{choice_scope,
+			descriptors, route_scope, runtime_, &network_context_};
 
 		/* An informational run prints and returns: it ran no guest, so it
 		 * has no end to record. */
