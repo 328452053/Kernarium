@@ -31,7 +31,7 @@ struct TranslatedLibrariesStartTests {
         model.jitAvailable = jit
         model.translatedLibrariesAvailable = carried
         if highRefresh {
-            // A screen that shows 120 frames a second is offered "120 Hz".
+            // A screen that shows 120 frames a second is offered "120 Hz" (in the Display sheet).
             model.statedNativeScale = 3
             model.statedDisplayPoints = CGSize(width: 402, height: 778)
             model.screenDidChange(nativeScale: 3, maximumFramesPerSecond: 120)
@@ -108,11 +108,11 @@ struct TranslatedLibrariesStartTests {
         defer { lease.give() }
         // JIT's status alone has no switch, and the framework adds none.
         _ = try await hosted(fixture(carried: true).model, switches: 0, in: lease)
-        // With "120 Hz" offered its switch is the only one, and nothing is
-        // labelled as the libraries.
-        let controller = try await hosted(fixture(carried: true, highRefresh: true).model, switches: 1, in: lease)
-        #expect(await eventually { labels(in: controller.view).contains { $0.hasSuffix(", 120 Hz") } })
+        // "120 Hz", offered, is in the Display sheet and not here: still no
+        // switch, and nothing is labelled as the libraries.
+        let controller = try await hosted(fixture(carried: true, highRefresh: true).model, switches: 0, in: lease)
         let all = labels(in: controller.view)
+        #expect(!all.contains { $0.contains("120 Hz") }, "\(all)")
         #expect(!all.contains { $0.hasPrefix("AOT") || $0.contains("Translated system libraries") }, "\(all)")
         // A build that carries them and has neither of the other groups has
         // no section.

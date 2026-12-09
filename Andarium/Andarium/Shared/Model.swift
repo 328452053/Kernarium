@@ -1488,14 +1488,17 @@ final class AppModel {
     var hostOffersHighRefresh: Bool {
         host.idiom != .mac && padAppHost.hasHomeScreen
     }
-    /// Whether Home offers "120 Hz": the screen shows at least 100 frames a
-    /// second, the host is an iPhone or an iPad, and the display the next
-    /// start gives the guest is a size whose 120 Hz mode the EDID can state (a
-    /// 12.9- or 13-inch iPad Pro at its native size is not, and is offered the
-    /// setting again at a smaller resolution).
-    var highRefreshOffered: Bool {
+    /// Whether "120 Hz" is on offer: the screen shows at least 100 frames a
+    /// second, the host is an iPhone or an iPad, and the display the next start
+    /// gives the guest is a size whose 120 Hz mode the EDID can state (a 12.9-
+    /// or 13-inch iPad Pro at its native size is not). Home's Display row and
+    /// its Change button read it for the size that is saved; the Display sheet
+    /// asks for the size its ticked choices give.
+    var highRefreshOffered: Bool { highRefreshOffered(displaySize: nextDisplaySize) }
+    /// The same for a display of a known size: the size a start boots at.
+    func highRefreshOffered(displaySize: (width: Int, height: Int)?) -> Bool {
         HighRefresh.isOffered(
-            maximumFramesPerSecond: screenMaximumFramesPerSecond, displaySize: nextDisplaySize,
+            maximumFramesPerSecond: screenMaximumFramesPerSecond, displaySize: displaySize,
             hostIsMacOrVision: !hostOffersHighRefresh)
     }
     /// The size in pixels of the display the next start lays out, once Home has
@@ -1503,7 +1506,7 @@ final class AppModel {
     private var nextDisplaySize: (width: Int, height: Int)? {
         resolutionLayout.map { ($0.width, $0.height) }
     }
-    /// Home's "120 Hz" in Performance: whether the next Android start asks
+    /// The Display sheet's "120 Hz": whether the next Android start asks
     /// for a 120 Hz display. Off is the default. Kept for the install
     /// (`HighRefreshPreference`).
     var highRefreshOn = false
@@ -1528,8 +1531,8 @@ final class AppModel {
     /// granted it, which no change of the setting alters until Android next
     /// starts. False until the runtime has said.
     private(set) var runHasHighRefresh = false
-    /// Home's "120 Hz". It applies at the next start (Home shows only while no
-    /// guest runs).
+    /// The Display sheet's "120 Hz". It applies at the next start (the sheet
+    /// opens from Home, which shows only while no guest runs).
     func setHighRefresh(_ on: Bool) {
         guard on != highRefreshOn else { return }
         highRefreshOn = on
