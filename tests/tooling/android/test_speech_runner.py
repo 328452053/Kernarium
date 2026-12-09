@@ -1022,8 +1022,8 @@ def mutants() -> None:
         ),
         (
             "accept incomplete voice selections",
-            'require(batch.get("selections") == str(count),',
-            "require(True,",
+            'batch.get("selections") == str(count)',
+            "True",
             "test_voice_catalog_rejects_an_incomplete_selection_batch",
         ),
         (
@@ -1034,26 +1034,26 @@ def mutants() -> None:
         ),
         (
             "accept another window over the engine page",
-            'require({node.get("package") for node in nodes} == {ENGINE},',
-            "require(True,",
+            '{node.get("package") for node in nodes} == {ENGINE}',
+            "True",
             "test_engine_page_rejects_controls_and_other_windows",
         ),
         (
             "accept more than the paragraph",
-            'require(below == [("android.widget.ScrollView", ""), ("android.widget.TextView", description)],',
-            "require(True,",
+            'below == [("android.widget.ScrollView", ""), ("android.widget.TextView", description)]',
+            "True",
             "test_engine_page_rejects_a_second_widget",
         ),
         (
             "accept a third string",
-            "require(sorted(shown) == sorted([ENGINE_LABEL, description]),",
-            "require(True,",
+            "sorted(shown) == sorted([ENGINE_LABEL, description])",
+            "True",
             "test_engine_page_rejects_a_different_string",
         ),
         (
             "accept a paragraph behind the title",
-            "require(title is not None and body is not None and int(title[2]) <= int(body[1]),",
-            "require(True,",
+            "title is not None and body is not None and int(title[2]) <= int(body[1])",
+            "True",
             "test_engine_page_rejects_a_paragraph_behind_the_title",
         ),
         (
@@ -1064,8 +1064,8 @@ def mutants() -> None:
         ),
         (
             "accept any status bar appearance",
-            'shell(guest, "dumpsys window windows")) is light else None)',
-            'shell(guest, "dumpsys window windows")) is not None else None)',
+            'shell(guest, "dumpsys window windows")) is light else None',
+            'shell(guest, "dumpsys window windows")) is not None else None',
             "test_engine_page_row_requires_status_bars_that_follow_night_mode",
         ),
         (
@@ -1088,8 +1088,8 @@ def mutants() -> None:
         ),
         (
             "require all PCM written before abort",
-            'require(trial.mode == "kill-before-done" and',
-            "require(False and",
+            'trial.mode == "kill-before-done"',
+            "False",
             "test_recovery_requires_credited_pcm_before_fallback",
         ),
         (
@@ -1166,8 +1166,9 @@ def mutants() -> None:
         ),
         (
             "accept permissive test root",
-            'shell(guest, "getenforce").strip() == "Enforcing", "test root must preserve SELinux enforcing"',
-            'True, "test root must preserve SELinux enforcing"',
+            'shell(guest, "getenforce").strip() == "Enforcing",\n'
+            '                    "test root must preserve SELinux enforcing"',
+            'True,\n                    "test root must preserve SELinux enforcing"',
             "test_absence_uses_root_only_in_disposable_enforcing_guest",
         ),
         (
