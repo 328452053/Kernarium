@@ -11,25 +11,23 @@ function(_uml_import_static_dependency name archive)
     set(options)
     set(one_value ALIAS)
     set(multi_value INCLUDES DEFINITIONS LINKS)
-    cmake_parse_arguments(ARG "${options}" "${one_value}" "${multi_value}"
-        ${ARGN})
+    cmake_parse_arguments(ARG "${options}" "${one_value}" "${multi_value}" ${ARGN})
 
     set(_target "uml_third_party_${name}")
     add_library(${_target} STATIC IMPORTED GLOBAL)
     add_library(${ARG_ALIAS} ALIAS ${_target})
-    set_target_properties(${_target} PROPERTIES
-        IMPORTED_LOCATION "${archive}")
+    set_target_properties(${_target} PROPERTIES IMPORTED_LOCATION "${archive}")
     if(ARG_INCLUDES)
-        set_target_properties(${_target} PROPERTIES
-            INTERFACE_INCLUDE_DIRECTORIES "${ARG_INCLUDES}")
+        set_target_properties(${_target} PROPERTIES INTERFACE_INCLUDE_DIRECTORIES "${ARG_INCLUDES}")
     endif()
     if(ARG_DEFINITIONS)
-        set_target_properties(${_target} PROPERTIES
-            INTERFACE_COMPILE_DEFINITIONS "${ARG_DEFINITIONS}")
+        set_target_properties(
+            ${_target}
+            PROPERTIES INTERFACE_COMPILE_DEFINITIONS "${ARG_DEFINITIONS}"
+        )
     endif()
     if(ARG_LINKS)
-        set_target_properties(${_target} PROPERTIES
-            INTERFACE_LINK_LIBRARIES "${ARG_LINKS}")
+        set_target_properties(${_target} PROPERTIES INTERFACE_LINK_LIBRARIES "${ARG_LINKS}")
     endif()
 endfunction()
 
@@ -43,11 +41,13 @@ endfunction()
 function(_uml_import_fexcore_targets lib include)
     _uml_import_static_dependency(fmt "${lib}/libfmt.a"
         ALIAS UML::ThirdPartyFmt
-        INCLUDES "${include}")
+        INCLUDES "${include}"
+    )
 
     _uml_import_static_dependency(xxhash "${lib}/libxxhash.a"
         ALIAS UML::ThirdPartyXxHash
-        INCLUDES "${include}")
+        INCLUDES "${include}"
+    )
 
     _uml_import_static_dependency(fexcore "${lib}/libFEXCore.a"
         ALIAS UML::ThirdPartyFEXCore
@@ -60,7 +60,8 @@ function(_uml_import_fexcore_targets lib include)
             "${lib}/libJemallocDummy.a"
             UML::ThirdPartyFmt
             UML::ThirdPartyXxHash
-            UML::ThirdPartyCephes128)
+            UML::ThirdPartyCephes128
+    )
 endfunction()
 
 function(uml_define_third_party_targets prefix)
@@ -75,27 +76,32 @@ function(uml_define_third_party_targets prefix)
 
     _uml_import_static_dependency(zlib "${_lib}/libz.a"
         ALIAS UML::ThirdPartyZlib
-        INCLUDES "${_include}")
+        INCLUDES "${_include}"
+    )
 
     _uml_import_static_dependency(pcre2 "${_lib}/libpcre2-8.a"
         ALIAS UML::ThirdPartyPcre2
         INCLUDES "${_include}"
         DEFINITIONS PCRE2_STATIC
-        LINKS Threads::Threads)
+        LINKS Threads::Threads
+    )
 
     _uml_import_static_dependency(charset "${_lib}/libcharset.a"
         ALIAS UML::ThirdPartyCharset
-        INCLUDES "${_include}")
+        INCLUDES "${_include}"
+    )
 
     _uml_import_static_dependency(iconv "${_lib}/libiconv.a"
         ALIAS UML::ThirdPartyIconv
         INCLUDES "${_include}"
-        LINKS UML::ThirdPartyCharset)
+        LINKS UML::ThirdPartyCharset
+    )
 
     _uml_import_static_dependency(intl "${_lib}/libintl.a"
         ALIAS UML::ThirdPartyIntl
         INCLUDES "${_include}"
-        DEFINITIONS G_INTL_STATIC_COMPILATION)
+        DEFINITIONS G_INTL_STATIC_COMPILATION
+    )
 
     _uml_import_static_dependency(glib "${_lib}/libglib-2.0.a"
         ALIAS UML::ThirdPartyGlib
@@ -111,22 +117,26 @@ function(uml_define_third_party_targets prefix)
             "${_uml_sdk_Foundation}"
             "${_uml_sdk_CoreFoundation}"
             "${_uml_sdk_AppKit}"
-            "${_uml_sdk_Carbon}")
+            "${_uml_sdk_Carbon}"
+    )
 
     _uml_import_static_dependency(slirp "${_lib}/libslirp.a"
         ALIAS UML::ThirdPartySlirp
         INCLUDES "${_include}/slirp"
-        LINKS UML::ThirdPartyGlib "${_uml_sdk_resolver}")
+        LINKS UML::ThirdPartyGlib "${_uml_sdk_resolver}"
+    )
 
     _uml_import_static_dependency(vnc_server "${_lib}/libvncserver.a"
         ALIAS UML::ThirdPartyVncServer
         INCLUDES "${_include}"
-        LINKS UML::ThirdPartyZlib Threads::Threads)
+        LINKS UML::ThirdPartyZlib Threads::Threads
+    )
 
     _uml_import_static_dependency(vnc_client "${_lib}/libvncclient.a"
         ALIAS UML::ThirdPartyVncClient
         INCLUDES "${_include}"
-        LINKS UML::ThirdPartyZlib Threads::Threads)
+        LINKS UML::ThirdPartyZlib Threads::Threads
+    )
 
     _uml_import_static_dependency(softfloat "${_lib}/libsoftfloat_3e.a"
         ALIAS UML::ThirdPartySoftFloat
@@ -134,13 +144,15 @@ function(uml_define_third_party_targets prefix)
         DEFINITIONS
             FEXCORE_PRESERVE_ALL_ATTR=
             FEXCORE_HAS_PRESERVE_ALL_ATTR=0
-            SOFTFLOAT_FAST_INT64=1)
+            SOFTFLOAT_FAST_INT64=1
+    )
 
     _uml_import_static_dependency(cephes_128bit
         "${_lib}/libcephes_128bit.a"
         ALIAS UML::ThirdPartyCephes128
         INCLUDES "${_include}"
-        LINKS UML::ThirdPartySoftFloat)
+        LINKS UML::ThirdPartySoftFloat
+    )
 
     _uml_import_fexcore_targets("${_lib}" "${_include}")
 endfunction()

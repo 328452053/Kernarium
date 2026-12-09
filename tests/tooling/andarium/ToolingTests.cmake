@@ -8,7 +8,8 @@ uml_add_tooling_test(
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_stage_system_image.py
     LABELS andarium
-    TIMEOUT 120)
+    TIMEOUT 120
+)
 
 # The tools' reading of a release's identity (staging, the archive check) agrees
 # with the launcher's on every manifest of the shared table.
@@ -17,14 +18,16 @@ uml_add_tooling_test(
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_release_identity_readers.py
     LABELS andarium;android
-    TIMEOUT 60)
+    TIMEOUT 60
+)
 
 uml_add_tooling_test(
     NAME andarium-device-support
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_andarium_support.py
     LABELS andarium;android
-    TIMEOUT 30)
+    TIMEOUT 30
+)
 
 # Every device run starts with free diagnostic-report slots: the counting, the
 # move off the device, the refusals and, by source structure, that each device
@@ -34,14 +37,16 @@ uml_add_tooling_test(
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_device_report_slots.py
     LABELS andarium;kernarium
-    TIMEOUT 60)
+    TIMEOUT 60
+)
 
 uml_add_tooling_test(
     NAME andarium-android-runner
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_android_runner.py
     LABELS andarium;android
-    TIMEOUT 300)
+    TIMEOUT 300
+)
 
 # The stand-in debugger that serves the JIT's request for executable memory on
 # an iOS device: its decisions on a fake memory, and the host side's parts that
@@ -51,7 +56,8 @@ uml_add_tooling_test(
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_ios_jit_debugger.py
     LABELS andarium;android
-    TIMEOUT 30)
+    TIMEOUT 30
+)
 
 # The application's own touch feedback (the side keys, the rulers) plays through
 # one modifier that a launch silencing haptics reaches: no view calls SwiftUI's
@@ -62,7 +68,8 @@ uml_add_tooling_test(
         ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_interface_feedback.py
         --root ${PROJECT_SOURCE_DIR}
     LABELS andarium
-    TIMEOUT 60)
+    TIMEOUT 60
+)
 
 # The developer-owned local settings of Andarium stay ignored whatever their
 # name, and the tracked examples stay visible to Git.
@@ -72,7 +79,8 @@ uml_add_tooling_test(
         ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_local_config_ignore.py
         --root ${PROJECT_SOURCE_DIR}
     LABELS andarium
-    TIMEOUT 60)
+    TIMEOUT 60
+)
 
 # Send feedback is compiled in exactly when the build names a receiver, in Debug,
 # Release and AltStore alike, and the preview never takes it: the resolved build settings
@@ -83,7 +91,8 @@ uml_add_tooling_test(
         ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_feedback_receiver_setting.py
         --root ${PROJECT_SOURCE_DIR}
     LABELS andarium
-    TIMEOUT 240)
+    TIMEOUT 240
+)
 
 # The AltStore configuration is Release with the differences it names and no
 # others (bundle identifier suffix, icon, the ALTSTORE and NO_JIT conditions, no
@@ -106,7 +115,8 @@ uml_add_tooling_test(
         ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_bluetooth_setting.py
         --root ${PROJECT_SOURCE_DIR}
     LABELS andarium
-    TIMEOUT 240)
+    TIMEOUT 240
+)
 
 # The release build refuses an embedded artifact that is behind the commit it
 # archives; the fixtures build a repository, a staged system and an application
@@ -119,7 +129,8 @@ uml_add_tooling_test(
         ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_check_embedded_artifacts.py
         CheckTests ConfigParityTests BuildPhaseTests
     LABELS andarium;android;package
-    TIMEOUT 240)
+    TIMEOUT 240
+)
 
 # The Acknowledgements list must come from the notices of the accepted AOT artifact.
 uml_add_tooling_test(
@@ -128,7 +139,8 @@ uml_add_tooling_test(
         ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_check_embedded_artifacts.py
         AotTests
     LABELS andarium;android;package
-    TIMEOUT 240)
+    TIMEOUT 240
+)
 
 # The document pickers open the files a person picks as copies: no fileImporter
 # in the application, no document picker without `asCopy: true` outside
@@ -141,7 +153,8 @@ uml_add_tooling_test(
         ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_document_pickers.py
         --root ${PROJECT_SOURCE_DIR}
     LABELS andarium
-    TIMEOUT 60)
+    TIMEOUT 60
+)
 
 # What any archive of Release must satisfy beyond its embedded artifacts
 # (scripts/check-release-archive.py, run by the same build phase): a profile
@@ -158,7 +171,8 @@ uml_add_tooling_test(
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_check_release_archive.py
     LABELS andarium;package
-    TIMEOUT 120)
+    TIMEOUT 120
+)
 
 # The Acknowledgements resource names a project and its license text for each
 # framework the application embeds and each library of its iOS device prefixes.
@@ -167,7 +181,8 @@ uml_add_tooling_test(
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_acknowledgements.py
     LABELS andarium
-    TIMEOUT 60)
+    TIMEOUT 60
+)
 
 # The screenshot script takes one run at a time into a directory, refuses a
 # second run at once and releases the directory however a run ends.
@@ -176,7 +191,8 @@ uml_add_tooling_test(
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_capture_screens.py
     LABELS andarium
-    TIMEOUT 60)
+    TIMEOUT 60
+)
 
 # The String Catalogs of the application: every string translated into each
 # language in the state the editor writes, specifiers and plural categories
@@ -188,7 +204,8 @@ uml_add_tooling_test(
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_localization.py
     LABELS andarium
-    TIMEOUT 180)
+    TIMEOUT 180
+)
 
 # AndariumCore's String Catalog against what its own code extracts: the check
 # of the application's catalogs that needs no Xcode build of the application.
@@ -199,7 +216,8 @@ uml_add_tooling_test(
         ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_core_localization_sync.py
         --scratch ${CMAKE_BINARY_DIR}/andarium-core-localization
     LABELS andarium
-    TIMEOUT 900)
+    TIMEOUT 900
+)
 
 # Shortcuts offers "Open Android App", and its automatic shortcut, from iOS 27
 # only: before it the apps are no entities, so the action has nothing to ask
@@ -212,7 +230,8 @@ uml_add_tooling_test(
         ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_open_intent_availability.py
         --root ${PROJECT_SOURCE_DIR}
     LABELS andarium
-    TIMEOUT 60)
+    TIMEOUT 60
+)
 
 # The Simulator Vulkan runner passes only on a result bundle that holds its
 # case as passed: xcodebuild succeeds on a skipped case, so a skipped, missing
@@ -224,4 +243,5 @@ uml_add_tooling_test(
         ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_simulator_vulkan_runner.py
         --runner ${PROJECT_SOURCE_DIR}/tests/integration/android/run_andarium_simulator_vulkan.py
     LABELS andarium;gpu
-    TIMEOUT 120)
+    TIMEOUT 120
+)

@@ -10,4 +10,5 @@ uml_add_tooling_test(
         ${PROJECT_SOURCE_DIR}/tests/tooling/guesthost/test_ui_folder.py
         --repository ${PROJECT_SOURCE_DIR}
     LABELS guesthost;andarium;deckarium;kernarium
-    TIMEOUT 60)
+    TIMEOUT 60
+)

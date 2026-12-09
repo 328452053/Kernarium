@@ -8,8 +8,10 @@ function(uml_add_unit_dispatcher TARGET)
     set(_source "${CMAKE_CURRENT_BINARY_DIR}/${TARGET}_main.cpp")
     add_executable(${TARGET} "${_source}")
     set_property(TARGET ${TARGET} PROPERTY UML_UNIT_DISPATCHER TRUE)
-    file(GENERATE OUTPUT "${_source}" CONTENT
-"#include <cstdio>
+    file(
+        GENERATE OUTPUT "${_source}"
+        CONTENT
+            "#include <cstdio>
 #include <cstdlib>
 #include <string_view>
 
@@ -27,7 +29,8 @@ $<TARGET_PROPERTY:${TARGET},UML_DISPATCH_CASES>
     std::fprintf(stderr, \"${TARGET}: unknown selector '%s'\\n\", argv[1]);
     return EXIT_FAILURE;
 }
-")
+"
+    )
 endfunction()
 
 function(uml_add_unit_dispatch_case TARGET TEST SOURCE)
@@ -60,13 +63,18 @@ function(uml_add_unit_dispatch_case TARGET TEST SOURCE)
 
     # Define a source-local main macro for the entire translation unit,
     # including its headers. It also replaces non-entry-point main tokens.
-    set_property(SOURCE "${SOURCE}" APPEND PROPERTY COMPILE_DEFINITIONS
-        "main=${_entry}")
+    set_property(SOURCE "${SOURCE}" APPEND PROPERTY COMPILE_DEFINITIONS "main=${_entry}")
     target_sources(${TARGET} PRIVATE "${SOURCE}")
     set_property(GLOBAL APPEND PROPERTY UML_UNIT_DISPATCH_TESTS "${TEST}")
     set_property(TARGET ${TARGET} APPEND PROPERTY UML_DISPATCH_ENTRIES "${_entry}")
-    set_property(TARGET ${TARGET} APPEND_STRING PROPERTY
-        UML_DISPATCH_DECLARATIONS "int ${_entry}();\n")
-    set_property(TARGET ${TARGET} APPEND_STRING PROPERTY
-        UML_DISPATCH_CASES "    if (test == \"${TEST}\") return ${_entry}();\n")
+    set_property(
+        TARGET ${TARGET}
+        APPEND_STRING
+        PROPERTY UML_DISPATCH_DECLARATIONS "int ${_entry}();\n"
+    )
+    set_property(
+        TARGET ${TARGET}
+        APPEND_STRING
+        PROPERTY UML_DISPATCH_CASES "    if (test == \"${TEST}\") return ${_entry}();\n"
+    )
 endfunction()

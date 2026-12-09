@@ -5,7 +5,8 @@ uml_add_tooling_test(
     COMMAND ${Python3_EXECUTABLE}
         ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_provision.py
     LABELS rootfs;provisioning
-    TIMEOUT 120)
+    TIMEOUT 120
+)
 
 uml_add_tooling_test(
     NAME rootfs-overlay-launcher-options
@@ -13,7 +14,8 @@ uml_add_tooling_test(
         ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_boot_overlay_systemd.py
         --launcher ${PROJECT_SOURCE_DIR}/tools/boot-overlay-systemd.sh
     LABELS rootfs;audit
-    TIMEOUT 30)
+    TIMEOUT 30
+)
 
 # tools/rootfs/vulkan/build-runtime.py issues the sealer's own configure
 # options in order and stages the result, on recorded commands.
@@ -22,7 +24,8 @@ uml_add_tooling_test(
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_vulkan_build_runtime.py
     LABELS rootfs;vulkan;audit
-    TIMEOUT 60)
+    TIMEOUT 60
+)
 
 # The Deckarium image producer: its lock, audit, storage stage, launcher and
 # provenance, on synthetic trees.
@@ -31,14 +34,16 @@ uml_add_tooling_test(
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_image.py
     LABELS rootfs;steam;x86_64;audit
-    TIMEOUT 120)
+    TIMEOUT 120
+)
 
 uml_add_tooling_test(
     NAME rootfs-steam-x86-64-installer-fetch
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_fetch.py
     LABELS rootfs;steam;x86_64;audit
-    TIMEOUT 30)
+    TIMEOUT 30
+)
 
 # prepare-base.sh against stub tools: the builder root's resolver, the reuse of
 # the base root and the base's required commands.
@@ -47,14 +52,16 @@ uml_add_tooling_test(
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_prepare_base.py
     LABELS rootfs;steam;x86_64;audit
-    TIMEOUT 240)
+    TIMEOUT 240
+)
 
 uml_add_tooling_test(
     NAME rootfs-steam-x86-64-resolver
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_resolver.py
     LABELS rootfs;steam;x86_64;audit
-    TIMEOUT 60)
+    TIMEOUT 60
+)
 
 # The image release: manifest and schema, the input list, publish, verify,
 # accept and stage, on a synthetic repository and build output.
@@ -63,7 +70,8 @@ uml_add_tooling_test(
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_release.py
     LABELS rootfs;steam;x86_64;audit
-    TIMEOUT 240)
+    TIMEOUT 240
+)
 
 # scripts/check-embedded-artifacts.py --deckarium-image.
 uml_add_tooling_test(
@@ -71,7 +79,8 @@ uml_add_tooling_test(
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_embedded.py
     LABELS rootfs;steam;x86_64;audit
-    TIMEOUT 240)
+    TIMEOUT 240
+)
 
 # The golden data disks of the runtime's image data disk unit test, against
 # boot.py's own writer (sgdisk, which the test skips without).
@@ -80,15 +89,16 @@ uml_add_tooling_test(
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_data_disk_golden.py
     LABELS rootfs;steam;x86_64;block
-    TIMEOUT 60)
-set_tests_properties(rootfs-steam-data-disk-golden PROPERTIES
-    SKIP_RETURN_CODE 77)
+    TIMEOUT 60
+)
+set_tests_properties(rootfs-steam-data-disk-golden PROPERTIES SKIP_RETURN_CODE 77)
 
 uml_add_tooling_test(
     NAME rootfs-producer-helpers
     COMMAND ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_producer.sh
     LABELS rootfs;audit
-    TIMEOUT 240)
+    TIMEOUT 240
+)
 
 uml_add_tooling_test(
     NAME rootfs-starter-image-contract
@@ -96,28 +106,32 @@ uml_add_tooling_test(
         ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_starter_images.py
         --starter-root ${PROJECT_SOURCE_DIR}/tools/rootfs/starter
     LABELS rootfs;audit
-    TIMEOUT 30)
+    TIMEOUT 30
+)
 
 uml_add_tooling_test(
     NAME rootfs-starter-release-contract
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_starter_release.py
     LABELS rootfs;audit
-    TIMEOUT 60)
+    TIMEOUT 60
+)
 
 uml_add_tooling_test(
     NAME rootfs-video-driver-images
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_video_driver_images.py
     LABELS rootfs;audit
-    TIMEOUT 30)
+    TIMEOUT 30
+)
 
 uml_add_tooling_test(
     NAME rootfs-elf-audit
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_elf_audit.py
     LABELS rootfs;audit
-    TIMEOUT 60)
+    TIMEOUT 60
+)
 
 uml_add_tooling_test(
     NAME rootfs-boot-base-contract
@@ -125,7 +139,8 @@ uml_add_tooling_test(
         ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_boot_base.py
         --boot-ramdisk ${PROJECT_SOURCE_DIR}/tools/rootfs/boot-ramdisk
     LABELS rootfs;boot;audit
-    TIMEOUT 60)
+    TIMEOUT 60
+)
 
 if(TARGET uml-initramfs)
     uml_add_tooling_test(
@@ -135,7 +150,8 @@ if(TARGET uml-initramfs)
             --tool $<TARGET_FILE:uml-initramfs>
             --boot-ramdisk ${PROJECT_SOURCE_DIR}/tools/rootfs/boot-ramdisk
         LABELS rootfs;boot
-        TIMEOUT 60)
+        TIMEOUT 60
+    )
 endif()
 
 uml_add_tooling_test(
@@ -143,4 +159,5 @@ uml_add_tooling_test(
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_desktop_images.py
     LABELS rootfs;audit
-    TIMEOUT 30)
+    TIMEOUT 30
+)

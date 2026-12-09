@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
 add_library(uml_test_allocation_failure STATIC allocation_failure.cpp)
-target_include_directories(uml_test_allocation_failure PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(uml_test_allocation_failure PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
 # CPU conformance and engine/runtime tests have their own directory scope.
 # This keeps the suite entry point small while preserving one explicit source
