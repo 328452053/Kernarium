@@ -1276,18 +1276,13 @@ int main(void)
 	tcp_probe_ignores_non_listening_socket(false);
 	tcp_probe_ignores_non_listening_socket(true);
 	gate_closes_before_pause_confirmation();
-	if (Provider::patched_forward_removal_for_testing()) {
-		stopped_listener_is_retired_or_rebuilt(UML_PORT_FORWARD_TCP, false);
-		stopped_listener_is_retired_or_rebuilt(UML_PORT_FORWARD_UDP, false);
-		stopped_listener_is_retired_or_rebuilt(UML_PORT_FORWARD_TCP, true);
-		revocation_ends_tcp_kept_across_pause();
-		check_ends_only_a_replaced_accepted_socket();
-		check_healthy_connection_through_refusal_and_pause();
-	} else {
-		std::puts("SKIP: forward descriptor replacement requires saved bind identity");
-	}
-	if (Provider::staged_udp_commit_for_testing())
-		refused_tcp_rebind_keeps_ordinary_udp();
+	stopped_listener_is_retired_or_rebuilt(UML_PORT_FORWARD_TCP, false);
+	stopped_listener_is_retired_or_rebuilt(UML_PORT_FORWARD_UDP, false);
+	stopped_listener_is_retired_or_rebuilt(UML_PORT_FORWARD_TCP, true);
+	revocation_ends_tcp_kept_across_pause();
+	check_ends_only_a_replaced_accepted_socket();
+	check_healthy_connection_through_refusal_and_pause();
+	refused_tcp_rebind_keeps_ordinary_udp();
 
 	if (failures != 0) {
 		fprintf(stderr, "%d host-forward expectations failed\n",
