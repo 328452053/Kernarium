@@ -157,8 +157,8 @@ class ExclusionTests(unittest.TestCase):
             }),
             "corpora/subtree/provenance.json": "{}",
             "corpora/subtree/source/index.json": "{}",
-            "dependencies/patches/example/subtree/file.patch": "",
-            "dependencies/patches/example/series.tsv": "",
+            "mixed/fixture.patch": "",
+            "mixed/series.tsv": "",
             "kernel/common/abi/darwin_uml_abi.h": "",
             "kernel/common/video/virtio_video_v4l2_ids.h": "",
             "tests/unit/x86_64/masked_flags/data.jsonl": "",
@@ -196,6 +196,33 @@ class ExclusionTests(unittest.TestCase):
         self.command("--verify")
         self.command("--write")
         self.assertEqual(editor.read_bytes(), before)
+
+    def test_new_carried_patches_need_no_refresh(self):
+        trees = (
+            "dependencies/patches/fex",
+            "kernel/common/patches",
+            "kernel/example/slices/x86_64/patches/series",
+            "android/lineage-24/patches/projects/example/series",
+            "android/lineage-24/third_party/mesa-venus/series",
+            "android/lineage-24/third_party/meson2hermetic/series",
+            "tools/rootfs/vulkan/patches/mesa",
+        )
+        for tree in trees:
+            self.track(f"{tree}/existing.patch")
+            self.track(f"{tree}/series.tsv")
+        self.command("--write")
+        manifest = self.root / MANIFEST
+        before = manifest.read_bytes()
+        rows = excluded_paths(self.root)
+        for tree in trees:
+            with self.subTest(tree=tree):
+                self.assertTrue(any(prefix.endswith("/") and tree.startswith(prefix.rstrip("/"))
+                                    and "carried patch or generated series" in reason
+                                    for prefix, reason in rows.items()))
+                self.assertNotIn(f"{tree}/existing.patch", rows)
+                self.track(f"{tree}/new-topic.patch")
+        self.command("--verify")
+        self.assertEqual(manifest.read_bytes(), before)
 
     def test_new_android_overlay_sources_require_no_refresh(self):
         self.command("--write")
@@ -286,6 +313,15 @@ class ExclusionTests(unittest.TestCase):
         self.put(STEAM, "misspelled\tsteam/inputs\treason\n")
         self.command("--write", error=f"{STEAM}:1:")
 
+    def test_untracked_release_input_cannot_become_a_tree_row(self):
+        self.command("--write")
+        before = (self.root / MANIFEST).read_bytes()
+        missing = "steam/misspelled"
+        self.put(STEAM, FIXTURE[STEAM] + f"input\t{missing}\tMissing input\n")
+        for mode in ("--write", "--verify"):
+            self.command(mode, error=f"expected a tracked release input: {missing}")
+        self.assertEqual((self.root / MANIFEST).read_bytes(), before)
+
     def test_malformed_aot_input(self):
         self.put(AOT, 'GENERATOR_INPUTS = compute_paths()\n')
         self.command("--write", error=AOT)
@@ -361,6 +397,10 @@ class ExclusionTests(unittest.TestCase):
         self.assertEqual(rewriting, set())
         for name in ("source.S", "source.s", "macro.inc"):
             self.assertEqual(editor_properties(sections, name), {})
+        for tree in ("linux", "external/sources", ".build"):
+            for name in ("example.c", "example.swift", "example.py", "example.sh", "CMakeLists.txt"):
+                with self.subTest(tree=tree, name=name):
+                    self.assertEqual(editor_properties(sections, f"{tree}/nested/{name}"), {})
         print(f"EditorConfig rewriting properties: {len(rewriting)}.", flush=True)
 
     def record_acknowledgements(self):
@@ -507,6 +547,25 @@ class ExclusionTests(unittest.TestCase):
         self.commit("steam/inputs-extra/check.txt")
         self.put(ANDROID, "broken working metadata\n")
         self.assertIn("0 hashed release inputs touched.", self.command("--verify-commit", "HEAD"))
+
+    def test_root_commit_includes_hashed_files(self):
+        self.commit(*FIXTURE)
+        self.command("--verify-commit", "HEAD",
+                     error="hashed release input touched: aot/generator.py")
+
+    def test_merge_checks_the_second_parent(self):
+        self.commit(*FIXTURE)
+        self.git("branch", "other")
+        path = "steam/inputs/data.txt"
+        self.put(path, "changed on first parent\n")
+        self.commit(path)
+        first = self.git("branch", "--show-current").strip()
+        self.git("switch", "other")
+        self.put("unrelated.txt", "changed on second parent\n")
+        self.commit("unrelated.txt")
+        self.git("switch", first)
+        self.git("-c", "commit.gpgsign=false", "merge", "--no-ff", "--no-edit", "other")
+        self.command("--verify-commit", "HEAD", error=f"hashed release input touched: {path}")
 
     def test_commit_new_files_and_all_three_sources(self):
         self.commit(*FIXTURE)

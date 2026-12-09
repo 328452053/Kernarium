@@ -19,3 +19,12 @@ projections. The static root EditorConfig supplies editing hints.
 [AOT artifact](../../docs/architecture.md#ahead-of-time-code), and other
 byte-pinned inputs. `shell-dialects.tsv` gives the dialect of sourced scripts.
 The [lint tools prefix](../../dependencies/README.md) owns the tool versions.
+
+Lint baselines count findings by rule, normalized diagnostic and source
+line. Moving an unchanged finding or renaming its file preserves its
+allowance. A fixed or deleted finding leaves a stale allowance. The lint
+check prints the in-place refresh command for that family. During a merge,
+the refresh can resolve baseline contents once the source files are merged
+and only keeps allowances present on both sides of a baseline conflict.
+Replacing a finding with an identical occurrence in another file in the same
+change passes because counts are path-independent.
