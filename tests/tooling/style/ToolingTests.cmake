@@ -13,14 +13,17 @@ foreach(
 )
     set(_scope "${_style_scope_${_family}}")
     set(_delta_args)
+    # A whole-tree check reads every file of its family.
+    set(_timeout 300)
     if(_scope STREQUAL "changed")
         set(_delta_args --base HEAD --allow-empty-diff)
+        set(_timeout 30)
     endif()
     uml_add_tooling_test(NAME style-format-${_family}
         COMMAND "${Python3_EXECUTABLE}"
             "${PROJECT_SOURCE_DIR}/scripts/check-formatting.py"
             --language "${_family}" --scope "${_scope}" ${_delta_args}
-        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" TIMEOUT 30
+        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" TIMEOUT ${_timeout}
     )
 endforeach()
 
