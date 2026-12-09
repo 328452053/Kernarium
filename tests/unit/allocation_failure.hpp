@@ -41,4 +41,8 @@ void fail_every_allocation_after(std::size_t successful_allocations) noexcept;
 void begin_allocation_count() noexcept;
 [[nodiscard]] std::size_t end_allocation_count() noexcept;
 
+/* Called on the allocating thread before each allocation attempt (null clears).
+ * The observer must not allocate. */
+void set_allocation_observer(void (*observer)() noexcept) noexcept;
+
 } // namespace uml::testing
