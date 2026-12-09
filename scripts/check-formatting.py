@@ -7,6 +7,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import difflib
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -39,6 +40,14 @@ def invoke(command, root, data=None, *, accepted=(0,), timeout=25):
 
 def git(root, *args):
     return invoke(["/usr/bin/git", *args], root)
+
+
+def index_entries(root):
+    for entry in git(root, "ls-files", "--stage", "-z").split(b"\0"):
+        if entry:
+            metadata, path = entry.split(b"\t", 1)
+            mode, oid, stage = metadata.split()
+            yield os.fsdecode(path), mode, oid, stage
 
 
 def paths_out(data):
@@ -96,7 +105,8 @@ def shell_of(data, mapped=None):
 
 
 class Selection:
-    def __init__(self, root, *, scope="all", base=None, rev_range=None, paths=()):
+    def __init__(self, root, *, scope="all", base=None, rev_range=None, paths=(),
+                 ignore_unmerged=()):
         self.root = root
         self.tree = None
         self.staged = scope == "staged"
@@ -105,7 +115,15 @@ class Selection:
             if not sep or not left or not right or right.startswith("."):
                 raise ValueError("--rev-range requires two revisions as LEFT..RIGHT")
             base, self.tree = revision(root, left), revision(root, right)
-        self.tracked = POLICY["tracked_paths"](root, self.tree)
+        if self.tree:
+            self.tracked = POLICY["tracked_paths"](root, self.tree)
+        else:
+            self.tracked = {}
+            for path, mode, _, stage in index_entries(root):
+                if stage == b"0":
+                    self.tracked[path] = mode.decode()
+                elif path not in ignore_unmerged:
+                    raise ValueError(f"unmerged path: {path}")
         self.excludes = POLICY["read_manifest"](self.read(POLICY["MANIFEST"]).decode())
         self.excluded_trees = tuple(p for p in self.excludes if p.endswith("/"))
         self.dialects = {}
@@ -226,8 +244,27 @@ def format_one(selection, tools, job, ranges, config):
     return path, original, formatted
 
 
-def dirty_paths(root):
-    return diff_paths(root, "--cached", "HEAD") | diff_paths(root)
+def dirty_paths(root, changes):
+    object_format = git(root, "rev-parse", "--show-object-format").decode().strip()
+    head = {}
+    for entry in git(root, "ls-tree", "-rz", "HEAD").split(b"\0"):
+        if entry:
+            metadata, path = entry.split(b"\t", 1)
+            mode, _, oid = metadata.split()
+            head[os.fsdecode(path)] = (mode, oid)
+    index = {path: (mode, oid) for path, mode, oid, stage in index_entries(root)
+             if stage == b"0"}
+
+    # Diff can omit assume-unchanged or skip-worktree files. Hash exactly the
+    # bytes sent to the formatter, without attributes or clean filters.
+    dirty = diff_paths(root, "--cached", "HEAD") | diff_paths(root)
+    for path, original, _ in changes:
+        digest = hashlib.new(object_format, f"blob {len(original)}\0".encode())
+        digest.update(original)
+        entry = index.get(path)
+        if entry is None or entry != head.get(path) or entry[1] != digest.hexdigest().encode():
+            dirty.add(path)
+    return dirty
 
 
 def replace_source(root, path, original, formatted):
@@ -329,7 +366,7 @@ def main():
         ) if result[1] != result[2]]
     if args.mode == "fix":
         if changes and not args.allow_dirty:
-            dirty = sorted(dirty_paths(root) & {path for path, _, _ in changes})
+            dirty = sorted(dirty_paths(root, changes) & {path for path, _, _ in changes})
             if dirty:
                 raise ValueError("refusing to format dirty paths: " + ", ".join(dirty))
         for path, original, formatted in changes:

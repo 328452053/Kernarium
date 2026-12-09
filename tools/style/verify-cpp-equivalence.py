@@ -53,11 +53,35 @@ def signature(data, language):
     return tokens
 
 
+def stringifies(tokens):
+    return any(
+        len(directive) > 3 and directive[0][0] == b"hash"
+        and directive[1] == (b"raw_identifier", b"define")
+        and any(kind == b"hash" for kind, _ in directive[3:])
+        for directive in tokens
+        if directive and isinstance(directive[0], tuple)
+    )
+
+
+def verify(before, after, args):
+    tokens = signature(before, args.language)
+    if tokens != signature(after, args.language):
+        return False
+    if not stringifies(tokens):
+        return True
+    # Whitespace between tokens is observable after macro stringification.
+    # Ask Clang to expand macros, then compare the resulting token spellings.
+    command = ["/usr/bin/xcrun", "clang", "-E", "-P", "-x", args.language, "-"]
+    root = COMMON["SOURCE"]
+    expand = COMMON["invoke"]
+    return signature(expand(command, root, before), args.language) == signature(
+        expand(command, root, after), args.language)
+
+
 def options(parser):
     parser.add_argument("--language", choices=("c", "c++", "objective-c", "objective-c++"),
                         default="c++")
 
 
 if __name__ == "__main__":
-    COMMON["main"](lambda before, after, args:
-                   signature(before, args.language) == signature(after, args.language), options)
+    COMMON["main"](verify, options)

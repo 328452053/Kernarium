@@ -34,7 +34,7 @@ def signature(data):
             following = [(node.lineno, index) for index, node in statements
                          if node.lineno > line]
             owner = min(following, default=(None, None))[1]
-        directives.append((owner, token.string))
+        directives.append((owner, bool(token.line[:col].strip()), token.string))
     shebang = data.split(b"\n", 1)[0] if data.startswith(b"#!") else None
     return ast.dump(tree, include_attributes=False), directives, shebang
 

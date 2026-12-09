@@ -4,6 +4,7 @@
 """Exercise style policy against temporary repositories and pinned tools."""
 
 from contextlib import redirect_stderr, redirect_stdout
+from functools import cache
 import io
 import json
 import os
@@ -33,6 +34,11 @@ FIXTURES = {
 }
 
 
+@cache
+def fixture_tools():
+    return FORMAT["verify_tools"](ROOT)
+
+
 class RepoCase(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory(dir=BUILD, prefix="style-fixture-")
@@ -51,7 +57,10 @@ class RepoCase(unittest.TestCase):
 
     def run_command(self, *args, expected=0, text=None, **kwargs):
         result = subprocess.run(
-            args, cwd=self.repo, capture_output=True, text=True, timeout=25, **kwargs,
+            args, cwd=self.repo, capture_output=True, text=True, timeout=25,
+            env=(None if args[0] == "/usr/bin/git" else
+                 {**os.environ, "UML_LINT_TOOLS_PREFIX": str(fixture_tools().parent)}),
+            **kwargs,
         )
         output = result.stdout + result.stderr
         self.assertEqual(result.returncode, expected, output)
@@ -76,28 +85,25 @@ class RepoCase(unittest.TestCase):
     def formatter(self, *args, **kwargs):
         return self.run_command(sys.executable, FORMATTER, *args, **kwargs)
 
-    def linter(self, language, *args, **kwargs):
-        return self.run_command(sys.executable, LINTER, "--language", language, *args, **kwargs)
+    def linter(self, language, *args, expected=0, text=None, subprocess_cli=False):
+        args = ("--language", language, *args)
+        if subprocess_cli:
+            return self.run_command(sys.executable, LINTER, *args, expected=expected, text=text)
+        return self.run_cli(LINT["main"], LINTER, args, expected, text)
 
-
-class FormattingCases(RepoCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.tools = FORMAT["verify_tools"](ROOT)
-
-    def formatter(self, *args, expected=0, text=None):
-        if "--tools-prefix" in args or "diff" in args:
-            return super().formatter(*args, expected=expected, text=text)
-        # Exercise the CLI with the real tools. Reuse verification within
-        # this fixture process so the individual cases need no repeated scan.
+    def run_cli(self, main, entrypoint, args, expected, text):
+        # Use real, authenticated tools without rescanning the prefix for
+        # each CLI call within this fixture process.
         out = io.StringIO()
         error = io.StringIO()
         cwd = Path.cwd()
-        main = FORMAT["main"]
+        tools = fixture_tools()
+        verify_tools = {"verify_tools": lambda *args: tools}
         try:
             os.chdir(self.repo)
-            with (patch.object(sys, "argv", [str(FORMATTER), *args]),
-                  patch.dict(main.__globals__, verify_tools=lambda *args: self.tools),
+            with (patch.object(sys, "argv", [str(entrypoint), *args]),
+                  patch.dict(FORMAT["main"].__globals__, verify_tools),
+                  patch.dict(LINT["FORMAT"], verify_tools),
                   redirect_stdout(out), redirect_stderr(error)):
                 result = main()
         except SystemExit as failure:
@@ -111,6 +117,13 @@ class FormattingCases(RepoCase):
         if text:
             self.assertIn(text, out.getvalue() + error.getvalue())
         return out.getvalue()
+
+
+class FormattingCases(RepoCase):
+    def formatter(self, *args, expected=0, text=None):
+        if "--tools-prefix" in args or "diff" in args:
+            return super().formatter(*args, expected=expected, text=text)
+        return self.run_cli(FORMAT["main"], FORMATTER, args, expected, text)
 
     def test_all_five_new_source_families_discovered_without_policy_edits(self):
         initial_configs = self.git("ls-tree", "-r", "HEAD")
@@ -188,6 +201,27 @@ class FormattingCases(RepoCase):
         self.assertEqual((self.repo / "z-dirty.py").read_text(), "value = 2\n")
         self.assertEqual(self.git("show", ":z-dirty.py"), "value=2")
 
+    def test_index_flags_cannot_hide_changes_from_fix(self):
+        self.put("case.py", "value=1\n")
+        self.commit("Add unformatted source", "case.py")
+        for flag in ("assume-unchanged", "skip-worktree", "intent-to-add"):
+            with self.subTest(flag=flag):
+                path = "case.py" if flag != "intent-to-add" else "added.py"
+                self.put(path, "value=2\n")
+                if flag == "intent-to-add":
+                    self.git("add", "--intent-to-add", "--", path)
+                else:
+                    self.git("update-index", f"--{flag}", "--", path)
+                self.formatter("--language", "python", "--mode", "fix", "--scope", "paths",
+                               "--paths", path, expected=1, text=f"refusing to format dirty paths: {path}")
+                self.assertEqual((self.repo / path).read_text(), "value=2\n")
+                self.formatter("--language", "python", "--mode", "fix", "--scope", "paths",
+                               "--paths", path, "--allow-dirty")
+                self.assertEqual((self.repo / path).read_text(), "value = 2\n")
+                if flag != "intent-to-add":
+                    self.assertEqual(self.git("show", f":{path}"), "value=1")
+                    self.git("update-index", f"--no-{flag}", "--", path)
+
     def test_exclusions_and_symlink_targets_never_written(self):
         held = (MOPS, "generated/nested/new.py")
         for file in (*held, "directory/member.py", "substituted.py", "safe.py"):
@@ -261,6 +295,9 @@ class EquivalenceCases(RepoCase):
             ("cpp", '#define A(x) x\nint f(){return A(1);}\n',
              '#define A(x) x\nint f() { return A(1); }\n',
              '#define A (x) x\nint f() { return A(1); }\n'),
+            ("cpp", '#define S(x) #x\nconst char* a = S(a+b);\n',
+             '#define S(x) #x\nconst char *a = S( a+b );\n',
+             '#define S(x) #x\nconst char *a = S(a + b);\n'),
             ("cpp", 'const char* a = "a b";\n', 'const char *a="a b";\n',
              'const char *a="ab";\n'),
             ("cmake", 'SeT(  a [=[x y]=] )\n', 'set(a [=[x y]=])\n',
@@ -269,6 +306,8 @@ class EquivalenceCases(RepoCase):
              'set(a -DNAME= "a b")\n'),
             ("python", "a=1  # noqa: F841\nb=2\n", "a = 1  # noqa: F841\n\nb = 2\n",
              "a = 1\nb = 2  # noqa: F841\n"),
+            ("python", "import math  # noqa: F401\n", "\nimport math  # noqa: F401\n",
+             "# noqa: F401\nimport math\n"),
             ("shell", "#!/bin/sh\ncat <<EOF\na b\nEOF\n",
              "#!/bin/sh\ncat  <<EOF\na b\nEOF\n", "#!/bin/sh\ncat <<EOF\nab\nEOF\n"),
             ("swift", "let action = handler(value)\n", "let action = handler( value )\n",
@@ -304,35 +343,115 @@ class LintCases(RepoCase):
                 self.commit("Add lint source", path, name)
                 self.linter(family, expected=1, text=f"{path}:")
 
-    def test_baseline_moves_shrinks_rejects_replacement_and_growth(self):
-        path = "case.py"
-        name = "tools/style/baselines/python.tsv"
-        self.put(path, "import math\n")
-        self.commit("Add finding", path)
-        content = self.linter("python", "--initialize")
-        self.put(name, content)
-        self.commit("Enroll allowance", name)
-        self.put(path, "\nimport math\n")
+    BASELINE = "tools/style/baselines/python.tsv"
+
+    def enroll(self):
+        contents = self.linter("python", "--initialize", subprocess_cli=True)
+        self.put(self.BASELINE, contents)
+        self.commit("Enroll baseline", self.BASELINE)
+        return contents
+
+    def test_ruff_shadowing_survives_embedded_line_number_changes(self):
+        path = "shadowed.py"
+        code = "import math\n\nprint(math.pi)\nfor math in range(2):\n    print(math)\n"
+        self.put(path, code)
+        self.commit("Add shadowed import", path)
+        contents = self.enroll()
+        self.assertIn("\nF402\t", contents)
+        self.put(path, "# A comment above the import.\n" + code)
         self.linter("python", text="0 new, 0 stale")
-        self.put(path, "import os\n")
-        self.linter("python", expected=1, text="1 new, 1 stale")
-        self.put(path, "value = 1\n")
-        self.linter("python", expected=1, text="0 new, 1 stale")
-        reduced = self.linter("python", "--prune")
-        self.put(name, reduced)
-        self.commit("Remove stale allowance", name)
+        self.assertEqual((self.repo / self.BASELINE).read_text(), contents)
+
+    def test_normalize_diagnostic_path_and_coordinates(self):
+        normalize = LINT["without_location"]
+        before = "Problem in /work/old/thing.py:18:3, imported from line 100"
+        after = "Problem in nested/new.py:20:3, imported from line 102"
+        self.assertEqual(normalize(before), normalize(after))
+        self.assertNotIn("thing.py", normalize(before))
+        self.assertNotIn("100", normalize(before))
+        self.assertEqual(normalize("Cannot open '/old path/file.py'"),
+                         normalize("Cannot open 'new folder/other.py'"))
+
+    def test_identical_rename_preserves_allowance_and_new_copy_fails(self):
+        self.put("before.py", "import math\n")
+        self.commit("Add undiscovered import", "before.py")
+        contents = self.enroll()
+        (self.repo / "nested").mkdir()
+        self.git("mv", "--", "before.py", "nested/after.py")
         self.linter("python", text="0 new, 0 stale")
-        self.put(path, "import math\n")
-        self.put(name, content)
+        self.assertEqual((self.repo / self.BASELINE).read_text(), contents)
+        self.put("nested/a-copy.py", "import math\n")
+        self.git("add", "--", "nested/a-copy.py")
+        self.linter("python", expected=1, text="nested/a-copy.py:1: F401:")
+
+    def test_fixed_or_deleted_finding_requires_atomic_refresh(self):
+        for name, module in (("fixed.py", "math"), ("deleted.py", "os")):
+            self.put(name, f"import {module}\n")
+        self.commit("Add two unused imports", "fixed.py", "deleted.py")
+        contents = self.enroll()
+        self.put("fixed.py", "value = 1\n")
+        self.linter("python", expected=1, text="python3 scripts/check-lint.py --language python --refresh")
+        self.linter("python", "--refresh", text="refreshed 1 stale allowances")
+        self.commit("Remove first allowance", self.BASELINE, "fixed.py")
+        self.git("rm", "--", "deleted.py")
+        self.linter("python", expected=1, text="python3 scripts/check-lint.py --language python --refresh")
+        self.linter("python", "--refresh", text="refreshed 1 stale allowances")
+        self.commit("Remove remaining allowance", self.BASELINE)
+        self.linter("python", text="0 new, 0 stale")
+        self.put(self.BASELINE, contents)
         self.linter("python", expected=1, text="working baseline grew")
-        self.commit("Restore old allowance", path, name)
+        self.commit("Restore old allowances", self.BASELINE)
         self.linter("python", expected=1, text="committed baseline grew")
 
-    def test_baseline_rejects_absolute_and_parent_paths(self):
+    def test_refresh_rejects_new_findings_and_keeps_allowances(self):
+        path = "case.py"
+        self.put(path, "import math\n")
+        self.commit("Add unused import", path)
+        contents = self.enroll()
+        self.put(path, "import os\n")
+        self.linter("python", "--refresh", expected=1, text="case.py:1: F401:")
+        self.assertEqual((self.repo / self.BASELINE).read_text(), contents)
+
+    def test_baseline_rejects_path_columns(self):
         for path in ("/outside.py", "../outside.py"):
-            self.put("tools/style/baselines/python.tsv",
-                     f"{path}\tF401\t{'0' * 64}\t1\n")
-            self.linter("python", expected=1, text="invalid repository path")
+            self.put(self.BASELINE, f"{path}\tF401\t{'0' * 64}\t1\n")
+            self.linter("python", expected=1, text="invalid number of fields")
+
+    def test_two_branch_shrinks_merge_with_or_without_a_conflict(self):
+        modules = ("math", "os", "sys", "time", "json", "re")
+        for module in modules:
+            self.put(f"{module}_test.py", f"import {module}\n")
+        self.commit("Add independently fixable warnings", *(f"{m}_test.py" for m in modules))
+        enrolled = self.enroll()
+        enrollment = self.git("rev-parse", "HEAD")
+
+        digest_order = []
+        selection = LINT["Selection"](self.repo)
+        _, _, locations = LINT["collect"](selection, fixture_tools(), "python")
+        for key in sorted(locations):
+            digest_order.append(locations[key][0][0])
+
+        for conflict in (False, True):
+            with self.subTest(conflict=conflict):
+                ours = digest_order[0]
+                theirs = digest_order[1 if conflict else -1]
+                for branch, fixed in ((f"topic-{conflict}", ours), (f"upstream-{conflict}", theirs)):
+                    self.git("switch", "-c", branch, enrollment)
+                    self.put(fixed, "value = 1\n")
+                    self.linter("python", "--refresh", text="refreshed 1 stale allowances")
+                    self.commit("Remove one unused import", fixed, self.BASELINE)
+
+                self.git("switch", f"topic-{conflict}")
+                self.run_command("/usr/bin/git", "-c", "commit.gpgsign=false", "merge",
+                                 "--no-edit", f"upstream-{conflict}", expected=int(conflict),
+                                 text="CONFLICT" if conflict else None)
+                if conflict:
+                    self.linter("python", expected=1, text="baseline merge conflict")
+                    self.linter("python", "--refresh", text="resolved baseline contents")
+                    self.commit("Merge both lint reductions", self.BASELINE)
+                self.linter("python", text="0 new, 0 stale")
+                self.assertEqual(len((self.repo / self.BASELINE).read_text().splitlines()),
+                                 len(enrolled.splitlines()) - 2)
 
     def test_lint_excludes_corpus_script_and_tree(self):
         for path in (MOPS, "generated/new.py", "fresh.py"):

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
 
-"""Check pinned lint diagnostics against shrink-only, repository-relative allowances."""
+"""Check pinned lint diagnostics against shrink-only, path-independent allowances."""
 
 import argparse
 from collections import Counter, defaultdict
@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import runpy
+import shlex
 import subprocess
 import sys
 
@@ -21,8 +22,18 @@ git = FORMAT["git"]
 POLICY = FORMAT["POLICY"]
 CONFIG = {"python": "ruff.toml", "swift": ".swiftlint.yml",
           "shell": ".shellcheckrc", "markdown": ".rumdl.toml"}
+BASELINES = {language: f"tools/style/baselines/{language}.tsv" for language in CONFIG}
 HEADER = ("# SPDX-License-Identifier: GPL-2.0-or-later\n"
-          "# path\trule\tsource fingerprint\tcount\n")
+          "# rule\tsource fingerprint\tcount\n")
+LEGACY_COLUMNS = "# path\trule\tsource fingerprint\tcount"
+POSITIONS = re.compile(r"\b(lines?|columns?)\s+\d+(?:[:-]\d+)?", re.IGNORECASE)
+COORDINATES = re.compile(r"(?<=<path>):\d+(?::\d+)?\b|:\d+:\d+\b")
+FILE_REFERENCES = re.compile(
+    r"""(?<![\w./-])(?:(?:\.{1,2}|[\w.-]+)?/[^\s`'":]+"""
+    r"""|[\w.-]+\.(?:pyi?|swift|sh|md|cmake|json|toml|ya?ml)\b)"""
+)
+QUOTED_PATHS = re.compile(r"""([`'"])(?:[^\n`'"]*/[^\n`'"]+)\1""")
+SOURCED_PATH = re.compile(r"(?<=Not following: ).*?(?= was not specified as input)")
 
 
 def batches(paths):
@@ -86,6 +97,16 @@ def finding_fields(diagnostic, language):
             diagnostic["line"])
 
 
+def without_location(message):
+    # A tool can include coordinates in the diagnostic prose as well as in
+    # its structured location fields. ShellCheck can also name sourced files.
+    message = SOURCED_PATH.sub("<path>", message)
+    message = QUOTED_PATHS.sub("<path>", message)
+    message = FILE_REFERENCES.sub("<path>", message)
+    message = COORDINATES.sub("", message)
+    return POSITIONS.sub(r"\1 <position>", message)
+
+
 def collect(selection, tools, language):
     jobs = list(selection.select([language]))
     selected = {path for path, _, _ in jobs}
@@ -105,25 +126,27 @@ def collect(selection, tools, language):
         if path not in sources:
             sources[path] = selection.read(path).splitlines()
         lines = sources[path]
-        # Omit positions so moving an unchanged finding does not renew its
-        # allowance. Include its source and message so a different finding
-        # with the same rule and path cannot take over the old allowance.
+        # Count identical findings separately. The key follows the finding
+        # through a rename, while the real path and position stay in reports.
         snippet = lines[line - 1].strip() if line and 1 <= line <= len(lines) else b""
-        fingerprint = hashlib.sha256(message.encode() + b"\0" + snippet).hexdigest()
-        key = (path, rule, fingerprint)
+        description = without_location(message)
+        fingerprint = hashlib.sha256(description.encode() + b"\0" + snippet).hexdigest()
+        key = (rule, fingerprint)
         counts[key] += 1
-        locations[key].append((line, message))
+        locations[key].append((path, line, message))
     return len(jobs), counts, locations
 
 
-def baseline(text):
+def baseline(text, *, legacy=False):
     entries = Counter()
     for number, fields in POLICY["table"](text):
-        if len(fields) != 4:
-            raise ValueError(f"baseline line {number}: expected path, rule, fingerprint and count")
-        path, rule, fingerprint, count = fields
-        POLICY["normalized"](path)
-        key = (path, rule, fingerprint)
+        if len(fields) != (4 if legacy else 3):
+            raise ValueError(f"baseline line {number}: invalid number of fields")
+        if legacy:
+            path, *fields = fields
+            POLICY["normalized"](path)
+        rule, fingerprint, count = fields
+        key = (path, rule, fingerprint) if legacy else (rule, fingerprint)
         if (key in entries or not re.fullmatch(r"[A-Za-z0-9_-]+", rule)
                 or not re.fullmatch(r"[a-f0-9]{64}", fingerprint)
                 or not re.fullmatch(r"[1-9][0-9]*", count)):
@@ -133,10 +156,27 @@ def baseline(text):
 
 
 def committed_baseline(root, ref, filename):
-    # A revision lacking the file is the initial enrollment point.
     if not git(root, "ls-tree", "-z", ref, "--", filename):
         return None
-    return baseline(git(root, "show", f"{ref}:{filename}").decode())
+    text = git(root, "show", f"{ref}:{filename}").decode()
+    return baseline(text, legacy=LEGACY_COLUMNS in text.splitlines())
+
+
+def by_rule(entries):
+    counts = Counter()
+    for key, count in entries.items():
+        counts[key[-2]] += count
+    return counts
+
+
+def grew(current, previous):
+    if previous is None:
+        return False
+    if not any(len(key) == 3 for key in current) and any(len(key) == 3 for key in previous):
+        # One schema migration changes every digest. Cap enrollment at the
+        # old committed per-rule totals until the new identities take over.
+        return bool(by_rule(current) - by_rule(previous))
+    return bool(current - previous)
 
 
 def previously_committed(root, ref, filename):
@@ -151,13 +191,31 @@ def verify_shrinkage(root, filename, allowances):
         if previously_committed(root, "HEAD", filename) is not None:
             raise ValueError(f"{filename}: committed baseline was deleted")
         return
-    if allowances - tracked:
+    if grew(allowances, tracked):
         raise ValueError(f"{filename}: working baseline grew relative to HEAD")
-    parent = git(root, "log", "--first-parent", "-1", "--format=%P", "--", filename).split()
-    if parent:
-        previous = previously_committed(root, parent[0].decode(), filename)
-        if previous is not None and tracked - previous:
+    parents = git(root, "log", "--first-parent", "-1", "--format=%P", "--", filename).split()
+    tip_parents = git(root, "show", "-s", "--format=%P", "HEAD").split()
+    if len(tip_parents) > 1:
+        parents.extend(tip_parents)
+    for parent in dict.fromkeys(parents):
+        previous = previously_committed(root, parent.decode(), filename)
+        if grew(tracked, previous):
             raise ValueError(f"{filename}: committed baseline grew relative to its previous version")
+
+
+def merge_allowances(root, filename):
+    if not git(root, "ls-files", "--unmerged", "-z", "--", filename):
+        return None
+    # Both sides must still allow a finding. The conflicted working file is
+    # only used as the expected bytes for the atomic replacement.
+    ours = baseline(git(root, "show", f":2:{filename}").decode())
+    theirs = baseline(git(root, "show", f":3:{filename}").decode())
+    return ours & theirs
+
+
+def render(entries):
+    return HEADER + "".join("\t".join((*key, str(count))) + "\n"
+                            for key, count in sorted(entries.items()))
 
 
 def main():
@@ -167,33 +225,56 @@ def main():
     output = parser.add_mutually_exclusive_group()
     output.add_argument("--initialize", action="store_true",
                         help="print initial baseline to stdout when the baseline is absent")
-    output.add_argument("--prune", action="store_true",
-                        help="print a smaller baseline to stdout if there are no new findings")
+    output.add_argument("--refresh", action="store_true",
+                        help="atomically remove stale allowances in place")
     args = parser.parse_args()
     root = Path(os.fsdecode(git(Path.cwd(), "rev-parse", "--show-toplevel").rstrip(b"\n")))
-    filename = f"tools/style/baselines/{args.language}.tsv"
+    filename = BASELINES[args.language]
     tools = FORMAT["verify_tools"](root, args.tools_prefix)
-    selection = Selection(root)
+    selection = Selection(root, ignore_unmerged=BASELINES.values())
+    refresh_args = ["python3", "scripts/check-lint.py", "--language", args.language, "--refresh"]
+    if args.tools_prefix:
+        refresh_args.extend(("--tools-prefix", args.tools_prefix))
+    refresh = shlex.join(refresh_args)
+    original = None
+    merging = False
     if args.initialize:
         if ((root / filename).exists() or (root / filename).is_symlink()
                 or previously_committed(root, "HEAD", filename) is not None):
             raise ValueError(f"{filename}: baseline already exists")
         allowances = Counter()
     else:
-        allowances = baseline(POLICY["read_text"](root, filename))
+        original = POLICY["regular_path"](root, filename).read_bytes()
+        allowances = merge_allowances(root, filename)
+        merging = allowances is not None
+        if merging and not args.refresh:
+            raise ValueError(f"{filename}: baseline merge conflict. Refresh with: {refresh}")
+        if not merging:
+            allowances = baseline(original.decode())
         verify_shrinkage(root, filename, allowances)
     size, current, locations = collect(selection, tools, args.language)
     new = current - allowances
     stale = allowances - current
-    if args.initialize or (args.prune and not new):
-        print(HEADER + "".join("\t".join((*key, str(count))) + "\n"
-                               for key, count in sorted(current.items())), end="")
+    if args.initialize:
+        print(render(current), end="")
         return 0
-    for (path, rule, fingerprint), count in sorted(new.items()):
-        for line, message in locations[path, rule, fingerprint][-count:]:
+    if args.refresh and not new:
+        updated = render(current).encode()
+        if updated != original:
+            FORMAT["replace_source"](root, filename, original, updated)
+        print(f"{filename}: refreshed {sum(stale.values())} stale allowances"
+              + (" and resolved baseline contents" if merging else ""))
+        return 0
+    for (rule, fingerprint), count in sorted(new.items()):
+        occurrences = sorted(locations[rule, fingerprint])
+        if count < len(occurrences):
+            print(f"{rule}: {count} additional findings among these identical occurrences")
+        for path, line, message in occurrences:
             print(f"{path}:{line}: {rule}: {message}")
-    for (path, rule, fingerprint), count in sorted(stale.items()):
-        print(f"{path}: stale baseline for {rule} ({fingerprint}, {count})")
+    for (rule, fingerprint), count in sorted(stale.items()):
+        print(f"{filename}: stale baseline for {rule} ({fingerprint}, {count})")
+    if stale and not new:
+        print(f"Refresh with: {refresh}")
     print(f"{args.language}: checked {size} files, {sum(current.values())} findings, "
           f"{sum(new.values())} new, {sum(stale.values())} stale")
     return int(bool(new or stale))
