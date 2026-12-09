@@ -114,6 +114,7 @@ echo "PASS eleven private bindings including the approved certificate inventory,
 (CDPATH= cd -- requests/unit-kit && shasum -a 256 -c --quiet SHA256SUMS)
 bash host/chain-io.sh sign-request-check
 python3 -I -B host/key-archive.py --check-only
+python3 -I -B fixtures/preflight.py
 python3 -I -B requests/unit-kit/unit.py check-only
 token=00000000000000000000000000000000
 N=71 RELEASE_ID=$RELEASE_PIN RUN_TOKEN=$token bash requests/u6-fetch.sh

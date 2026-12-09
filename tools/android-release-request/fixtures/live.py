@@ -9,6 +9,8 @@ import datetime
 import io
 import json
 import os
+import pwd
+import re
 import secrets
 import shlex
 import shutil
@@ -58,6 +60,63 @@ ID = D.PIN["RELEASE_ID"]
 FIXTURE_DAY = datetime.datetime.strptime(ID[:8], "%Y%m%d").date()
 
 
+PREFLIGHT = D.import_file("fixture_preflight", Path(__file__).with_name("preflight.py"))
+LOGIN_ENV = (
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "LANG",
+    "TERM",
+    "TZ",
+    "XDG_RUNTIME_DIR",
+    "DBUS_SESSION_BUS_ADDRESS",
+)
+LOGIN_QUERY = (
+    "import json,os,sys; from pathlib import Path; "
+    "print(json.dumps(dict(challenge=Path(sys.argv[1]).read_text(), uid=os.getuid(), "
+    "cwd=os.getcwd(), mask=os.umask(0), env={k:os.environ[k] for k in sys.argv[2:] if k in os.environ})))"
+)
+
+
+@contextmanager
+def login_context(sample, scratch):
+    account = pwd.getpwuid(os.getuid())
+    H.require(
+        sample["uid"] == os.getuid()
+        and Path(sample["cwd"]).resolve() == Path(account.pw_dir).resolve(),
+        "fixture SSH must log in as the same account in its home",
+    )
+    env = {key: sample["env"][key] for key in LOGIN_ENV if key in sample["env"]}
+    H.require(
+        env.get("PATH") and env.get("HOME") == account.pw_dir,
+        "fixture SSH login PATH or HOME missing",
+    )
+    runtime = f"/run/user/{os.getuid()}"
+    H.require(
+        env.get("XDG_RUNTIME_DIR", runtime) == runtime, "fixture SSH runtime directory mismatch"
+    )
+    env.update(XDG_RUNTIME_DIR=runtime, TMPDIR=str(scratch))
+    cwd, original = Path.cwd(), dict(os.environ)
+    mask = os.umask(sample["mask"])
+    try:
+        os.chdir(account.pw_dir)
+        os.environ.clear()
+        os.environ.update(env)
+        yield
+    finally:
+        os.umask(mask)
+        os.chdir(cwd)
+        os.environ.clear()
+        os.environ.update(original)
+
+
+def failure_text(argv, status, stderr):
+    raw = stderr.encode() if isinstance(stderr, str) else stderr or b""
+    return f"{Path(argv[0]).name} exit={status} stderr={raw[-300:].decode(errors='replace')!r}"
+
+
 class FixtureDate(datetime.date):
     @classmethod
     def today(cls):
@@ -69,6 +128,20 @@ class FixtureTransport(D.Transport):
 
     unavailable = False
 
+    def __init__(self, repo, bindings, seal, failures=None):
+        super().__init__(repo, bindings, seal)
+        self.env.update(
+            {key: os.environ[key] for key in (*LOGIN_ENV, "TMPDIR") if key in os.environ}
+        )
+        self.failures = failures
+        self.command = threading.local()
+
+    def command_failed(self, argv, status, stderr):
+        detail = failure_text(argv, status, stderr)
+        self.command.failure = detail
+        if self.failures is not None:
+            self.failures.append(detail)
+
     def check_producer(self):
         # Real Git admission and immutable source loading are covered offline.
         pass
@@ -78,7 +151,13 @@ class FixtureTransport(D.Transport):
             if self.unavailable:
                 raise H.Unknown("fixture connection unavailable")
             return b""
-        return super().local(argv, bound, data, run, stream, remote, env)
+        self.command.failure = None
+        try:
+            return super().local(argv, bound, data, run, stream, remote, env)
+        except H.Refusal as error:
+            if self.command.failure:
+                error.add_note(self.command.failure)
+            raise
 
     def ssh(self, argv, bound=50, data=None, run=None, stream=None, mac_bound=None):
         if self.unavailable:
@@ -94,17 +173,35 @@ class Live:
         self.units = []
         self.leaves = []
         self.runtime_dirs = []
+        self.tokens = set()
+        self.failures = []
+        self.children = []
 
     def R(self, argv, bound=30):
-        return subprocess.run(
-            argv,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            timeout=bound,
-            check=False,
-        )
+        try:
+            result = subprocess.run(
+                argv,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=bound,
+                check=False,
+            )
+
+        except subprocess.TimeoutExpired as error:
+            error.add_note(failure_text(argv, 124, error.stderr))
+            raise
+        if result.returncode:
+            self.failures.append(failure_text(argv, result.returncode, result.stderr))
+        result.stdout = result.stdout.decode("utf-8", errors="replace")
+        result.stderr = result.stderr.decode("utf-8", errors="replace")
+        return result
+
+    def spawn(self, argv, **kwargs):
+        log = self.root / ("client-stderr-" + secrets.token_hex(8))
+        with log.open("xb") as stderr:
+            child = subprocess.Popen(argv, stderr=stderr, **kwargs)
+        self.children.append((child, argv, log))
+        return child
 
     def unit(self, label, argv, properties=None, wait=False):
         name = f"r38-fixture-{label}-{secrets.token_hex(16)}"
@@ -227,7 +324,7 @@ class Live:
         if not mutant:
             properties["RuntimeMaxSec"] = "2s"
         _, out = self.unit("l3", ["/bin/sleep", "4"], properties, wait=True)
-        final = H.final_record(out.stdout, out.returncode)
+        final = H.final_record(out.stdout + out.stderr, out.returncode)
         return (
             out.returncode != 0 and "result=timeout" in final and not self.runtime_dirs[-1].exists()
         )
@@ -258,6 +355,7 @@ class Live:
         path = self.root / (label + "-" + secrets.token_hex(8))
         H.D1(path)
         token = secrets.token_hex(16)
+        self.tokens.add(token)
         host = H.Host(path, token)
         host.parents()
         H.D1(host.run)
@@ -289,9 +387,13 @@ class Live:
             "".join(f"{name}='{value}'\n" for name, value in bindings.items()).encode(),
         )
         transport = FixtureTransport(
-            root, D.bind(str(bindings_path)), H.digest((KIT / "SHA256SUMS").read_bytes())
+            root,
+            D.bind(str(bindings_path)),
+            H.digest((KIT / "SHA256SUMS").read_bytes()),
+            self.failures,
         )
         token = secrets.token_hex(16)
+        self.tokens.add(token)
         run = root / "runs" / token
         H.D1(run)
         H.D1(run / "logs")
@@ -453,9 +555,7 @@ class Live:
                     self.fixture_ssh,
                     shlex.join(["timeout", "-k", "3", "45", *args]),
                 ]
-            writer = subprocess.Popen(
-                args, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-            )
+            writer = self.spawn(args, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
             try:
                 if cut == "before-open":
                     assert self.until(
@@ -508,11 +608,10 @@ class Live:
     def L15(self, mutant=False):
         fixture = self.stream_fixture("l15", "after-open")
         self.fixture_locks(fixture)
-        writer = subprocess.Popen(
+        writer = self.spawn(
             ["timeout", "-k", "2", "3", *fixture.command],
             stdin=subprocess.PIPE,
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
         )
         try:
             assert self.until(lambda: (fixture.host.run / "writer-paused").exists())
@@ -733,6 +832,7 @@ class Live:
             self.operator(fixture, "hand", "release-local-lock")
             self.operator(fixture, "hand", "settled", "fixture publication")
             token = secrets.token_hex(16)
+            self.tokens.add(token)
             run = fixture.run.parent / token
             H.D1(run)
             H.D1(run / "logs")
@@ -992,7 +1092,7 @@ class Live:
             self.fixture_locks(fixture)
             service, runtime = self.dummy_signer(fixture)
             # The fixture process owns the driver's lock until SIGKILL.
-            child = subprocess.Popen(
+            child = self.spawn(
                 [
                     sys.executable,
                     "-I",
@@ -1003,7 +1103,6 @@ class Live:
                 ],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
             )
             try:
                 assert self.until(lambda fixture=fixture: D.busy(fixture.run), 6)
@@ -1315,9 +1414,7 @@ class Live:
         launch = H.systemd(
             unit, props, ["/usr/bin/python3", "-I", "-B", "-c", delayed, *args], "--wait"
         )
-        wrapper = subprocess.Popen(
-            launch, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-        )
+        wrapper = self.spawn(launch, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
         try:
             if not self.until(lambda: unit in host.units(), 3):
                 raise RuntimeError("L7 submission not observed")
@@ -1363,7 +1460,9 @@ class Live:
         _, timeout_result = self.unit(
             "l13", ["/bin/sleep", "4"], {"RuntimeMaxSec": "1s"}, wait=True
         )
-        if "result=timeout" not in H.final_record(timeout_result.stdout, timeout_result.returncode):
+        if "result=timeout" not in H.final_record(
+            timeout_result.stdout + timeout_result.stderr, timeout_result.returncode
+        ):
             raise RuntimeError("L13 deadline not observed")
         wrong_loader = [*H.loader(KIT / "requests/unit-kit/unit.py", "0" * 64, "check-only")]
         _, loader_failure = self.unit("l13", wrong_loader, {"RuntimeMaxSec": "2s"}, wait=True)
@@ -1373,7 +1472,9 @@ class Live:
         for result in (
             f"inv={invocation} result=timeout main=killed/15 rc=124 end\n",
             None,
-            H.final_record(loader_failure.stdout, loader_failure.returncode),
+            H.final_record(
+                loader_failure.stdout + loader_failure.stderr, loader_failure.returncode
+            ),
             f"inv={other} result=success main=exited/0 rc=0 end\n",
         ):
             host = self.fresh("l13")
@@ -2334,7 +2435,7 @@ class Live:
                 local_lock = Path(fixture.transport.bindings["LOCAL_JOB_LOCK"])
                 journal = fixture.run / "journal"
                 H.D2(journal, b"intent fixture\n")
-                parent = subprocess.Popen(
+                parent = self.spawn(
                     [
                         sys.executable,
                         "-I",
@@ -2345,7 +2446,6 @@ class Live:
                     ],
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
                 )
                 child = None
                 try:
@@ -2526,118 +2626,259 @@ class Live:
                     pass
 
     def cleanup(self):
-        owned = set(self.units)
-        listing = H.systemctl(
-            "list-units", "--all", "--no-pager", "--plain", "--no-legend", "r38-*.service"
-        )
-        loaded = sorted(owned & {line.split()[0] for line in listing.splitlines() if line.split()})
-        if loaded:
-            self.R(["systemctl", "--user", "stop", *loaded], 25)
+        for child, argv, log in self.children:
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=8)
+            if child.returncode and child.returncode != -signal.SIGKILL:
+                with log.open("rb") as stderr:
+                    stderr.seek(max(0, log.stat().st_size - 300))
+                    self.failures.append(failure_text(argv, child.returncode, stderr.read(300)))
+        tokens = self.tokens | {
+            H.digest((token + "/probe3").encode())[:32] for token in self.tokens
+        }
+        groups = {name for token in tokens for name in H.Host(self.root, token).cgroups()}
+        owned = set(self.units) | groups
+
+        def belongs(name):
+            return name in owned or any(H.unit_matches(name, token) for token in tokens)
+
+        def manager_state():
+            units = self.R(
+                [
+                    "systemctl",
+                    "--user",
+                    "list-units",
+                    "--all",
+                    "--no-pager",
+                    "--plain",
+                    "--no-legend",
+                    "r38-*.service",
+                ]
+            )
+            jobs = self.R(["systemctl", "--user", "list-jobs", "--no-pager", "--no-legend"])
+            H.require(
+                units.returncode == jobs.returncode == 0, "cannot enumerate fixture units and jobs"
+            )
+            states = {
+                parts[0]: parts[2]
+                for row in units.stdout.splitlines()
+                if len(parts := row.split()) >= 3 and belongs(parts[0])
+            }
+            queued = {
+                parts[0]: parts[1]
+                for row in jobs.stdout.splitlines()
+                if len(parts := row.split()) >= 2 and parts[0].isdigit() and belongs(parts[1])
+            }
+            return states, queued
+
+        states, queued = manager_state()
+        owned.update(states)
+        owned.update(queued.values())
+        if queued:
+            self.R(["systemctl", "--user", "cancel", *queued], 10)
+        if targets := sorted(groups | states.keys() | set(queued.values())):
+            self.R(["systemctl", "--user", "stop", *targets], 25)
         self.clean_leaves()
-        if loaded:
-            self.R(["systemctl", "--user", "reset-failed", *loaded], 10)
         kernel = H.Host(self.root, "0" * 32)
-        for name in owned:
-            H.require(kernel.empty(name), "fixture cgroup still populated")
+
+        def idle():
+            states, queued = manager_state()
+            return (
+                not queued
+                and all(state in ("inactive", "failed") for state in states.values())
+                and all(kernel.empty(name) for name in owned)
+            )
+
+        H.require(self.until(idle), "fixture units or jobs still active")
+        remaining, _ = manager_state()
+        if failed := sorted(name for name, state in remaining.items() if state == "failed"):
+            self.R(["systemctl", "--user", "reset-failed", *failed], 10)
         for path in self.runtime_dirs:
             if path.is_dir() and not path.is_symlink():
                 path.rmdir()
-        self.units.clear()
-        self.leaves.clear()
-        self.runtime_dirs.clear()
+
+
+EXTRA_CONTROLS = {
+    "L16_ab": ("early-unlock",),
+    "L16_c": ("skip-drain",),
+    "L17_host": ("old-receipt", "old-ledger"),
+    "L19": ("skip-abort-write",),
+    "L20": ("skip-step",),
+    "L24_bootstrap": ("helper-in-run",),
+    "L25": ("skip-settlement-close",),
+}
+
+
+class CleanupFailed(RuntimeError):
+    pass
+
+
+def run_attempt(live, case, mutant):
+    original = H.command
+
+    def observed(argv, bound=50, check=True, **kwargs):
+        if "input" not in kwargs:
+            kwargs.setdefault("stdin", subprocess.DEVNULL)
+        try:
+            result = original(argv, bound, check, **kwargs)
+        except subprocess.TimeoutExpired as error:
+            error.add_note(failure_text(argv, 124, error.stderr))
+            raise
+        except subprocess.CalledProcessError as error:
+            error.add_note(failure_text(argv, error.returncode, error.stderr))
+            raise
+        if result.returncode:
+            live.failures.append(failure_text(argv, result.returncode, result.stderr))
+        return result
+
+    failure = None
+    try:
+        with patch.object(H, "command", observed):
+            result = case(mutant)
+        H.require(
+            result != bool(mutant), "negative control passed" if mutant else "acceptance failed"
+        )
+    except Exception as error:  # noqa: BLE001 - account for failed rows and continue
+        failure = error
+    finally:
+        pending = sys.exception()
+        try:
+            live.cleanup()
+        except Exception as error:  # noqa: BLE001 - retain scratch when teardown is unverified
+            if isinstance(pending, (SystemExit, KeyboardInterrupt)):
+                raise pending from error
+            notes = getattr(failure, "__notes__", ())
+            detail = " ".join(dict.fromkeys([*notes, *live.failures[-1:]]))
+            prior = f"; row failure: {failure}" if failure is not None else ""
+            raise CleanupFailed(
+                f"{case.__name__}: cleanup failed: {error}{prior} {detail}".rstrip()
+            ) from error
+    if failure is not None:
+        notes = getattr(failure, "__notes__", ())
+        detail = notes[-1] if notes else live.failures[-1] if live.failures else ""
+        raise RuntimeError(
+            f"{case.__name__}: {failure or type(failure).__name__} {detail}".rstrip()
+        ) from failure
+
+
+def run_rows(root, alias, rows, make_live=Live):
+    failed = []
+    for label, *cases in rows:
+        row_root = root / label
+        failure = None
+        retain = False
+        created = False
+        try:
+            row_root.mkdir(mode=0o700)
+            created = True
+            for name in cases:
+                for number, mutant in enumerate((True, *EXTRA_CONTROLS.get(name, ()), False)):
+                    case_root = row_root / f"{name}-{number}"
+                    case_root.mkdir(mode=0o700)
+                    live = make_live(case_root)
+                    live.fixture_ssh = alias
+                    with (
+                        patch.dict(os.environ, TMPDIR=str(case_root)),
+                        patch.object(tempfile, "tempdir", str(case_root)),
+                    ):
+                        run_attempt(live, getattr(live, name), mutant)
+                    if mutant:
+                        print(f"{label} {name}: negative control FAIL", flush=True)
+        except (SystemExit, KeyboardInterrupt):
+            raise
+        except (RuntimeError, OSError) as error:
+            failure = str(error)
+            retain = isinstance(error, CleanupFailed)
+        finally:
+            if sys.exception() is None and created and not retain:
+                try:
+                    shutil.rmtree(row_root)
+                except OSError as error:
+                    retain = True
+                    failure = f"{failure or 'cleanup failed'}; {error}"
+        if failure is None:
+            print(f"{label} PASS", flush=True)
+        else:
+            failed.append(label)
+            reason = " ".join(failure.splitlines())
+            if retain:
+                reason += f"; retained row {row_root}"
+            print(f"{label} FAIL {reason}", flush=True)
+    passed = f"{len(rows) - len(failed)}/{len(rows)}"
+    if failed:
+        print(f"R38 r4 LIVE INCOMPLETE {passed}: {', '.join(failed)}", flush=True)
+        return 1
+    print(f"R38 r4 LIVE COMPLETE {passed}", flush=True)
+    return 0
 
 
 def main(parent, ssh_alias):
     if sys.platform != "linux" or os.getuid() == 0:
         raise SystemExit("fixtures require the unprivileged build host user manager")
-    if not __import__("re").fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", ssh_alias):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", ssh_alias):
         raise SystemExit("invalid fixture SSH alias")
     parent = Path(parent).resolve(strict=True)
     prefix = "design-r4-fixture-"
     root = Path(tempfile.mkdtemp(dir=parent, prefix=prefix))
-    live = Live(root)
-    live.fixture_ssh = ssh_alias
 
     def interrupted(signum, _frame):
         raise SystemExit(128 + signum)
 
     for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(signum, interrupted)
+    challenge = root / "challenge"
     try:
-        challenge = secrets.token_hex(32)
-        H.D2(root / "challenge", (challenge + "\n").encode())
-        echo = live.R(
-            [
-                *SSH_CLIENT,
-                ssh_alias,
-                shlex.join(["timeout", "-k", "2", "5", "cat", str(root / "challenge")]),
-            ],
-            14,
+        value = secrets.token_hex(32) + "\n"
+        H.D2(challenge, value.encode())
+        query = ["/usr/bin/python3", "-I", "-B", "-c", LOGIN_QUERY, str(challenge), *LOGIN_ENV]
+        echo = Live(root).R(
+            [*SSH_CLIENT, ssh_alias, shlex.join(["timeout", "-k", "2", "5", *query])], 14
         )
-        H.require(
-            echo.returncode == 0 and echo.stdout == challenge + "\n",
-            "fixture SSH did not return the local challenge",
-        )
+        if echo.returncode:
+            raise H.Refusal(failure_text(["ssh"], echo.returncode, echo.stderr))
+        sample = json.loads(echo.stdout)
+        H.require(sample["challenge"] == value, "fixture SSH did not return the local challenge")
         rows = (
-            ("L1", live.L1),
-            ("L2", live.L2),
-            ("L3", live.L3),
-            ("L4", live.L4_witness),
-            ("L5", live.L5),
-            ("L6", live.L6_refused_start),
-            ("L7", live.L7_closed_claim),
-            ("L8", live.L8),
-            ("L9", live.L9),
-            ("L10", live.L10),
-            ("L11", live.L11_noexec),
-            ("L12", live.L12),
-            ("L13", live.L13, live.L13_holder),
-            ("L14", live.L14),
-            ("L15", live.L15),
-            ("L16", live.L16_ab, live.L16_c),
-            ("L17", live.L17_host),
-            ("L18", live.L18),
-            ("L19", live.L19),
-            ("L20", live.L20),
-            ("L21", live.L21),
-            ("L22", live.L22_closed, live.L22_records),
-            ("L23", live.L23),
-            ("L24", live.L24_bootstrap),
-            ("L25", live.L25),
+            ("L1", "L1"),
+            ("L2", "L2"),
+            ("L3", "L3"),
+            ("L4", "L4_witness"),
+            ("L5", "L5"),
+            ("L6", "L6_refused_start"),
+            ("L7", "L7_closed_claim"),
+            ("L8", "L8"),
+            ("L9", "L9"),
+            ("L10", "L10"),
+            ("L11", "L11_noexec"),
+            ("L12", "L12"),
+            ("L13", "L13", "L13_holder"),
+            ("L14", "L14"),
+            ("L15", "L15"),
+            ("L16", "L16_ab", "L16_c"),
+            ("L17", "L17_host"),
+            ("L18", "L18"),
+            ("L19", "L19"),
+            ("L20", "L20"),
+            ("L21", "L21"),
+            ("L22", "L22_closed", "L22_records"),
+            ("L23", "L23"),
+            ("L24", "L24_bootstrap"),
+            ("L25", "L25"),
         )
-        for label, *cases in rows:
-            for case in cases:
-                if case(True):
-                    raise SystemExit(f"{label} {case.__name__}: negative control passed")
-                live.cleanup()
-                print(f"{label} {case.__name__}: negative control FAIL", flush=True)
-                extras = {
-                    "L16_ab": ("early-unlock",),
-                    "L16_c": ("skip-drain",),
-                    "L17_host": ("old-receipt", "old-ledger"),
-                    "L19": ("skip-abort-write",),
-                    "L20": ("skip-step",),
-                    "L24_bootstrap": ("helper-in-run",),
-                    "L25": ("skip-settlement-close",),
-                }.get(case.__name__, ())
-                for extra in extras:
-                    if case(extra):
-                        raise SystemExit(f"{label} {extra}: negative control passed")
-                    live.cleanup()
-                    print(f"{label} {extra}: negative control FAIL", flush=True)
-                if not case():
-                    raise SystemExit(f"{label} {case.__name__}: acceptance case failed")
-                live.cleanup()
-            print(f"{label} PASS", flush=True)
+
+        with login_context(sample, root):
+            return run_rows(root, ssh_alias, rows)
+    except (H.Refusal, ValueError, KeyError, OSError, subprocess.SubprocessError) as error:
+        raise SystemExit(f"fixture login preflight: {error}") from None
     finally:
-        live.cleanup()
-        if root.parent == parent and root.name.startswith(prefix) and not root.is_symlink():
-            shutil.rmtree(root)
-    print("R38 r4 LIVE COMPLETE 25/25", flush=True)
-    return 0
+        challenge.unlink(missing_ok=True)
+        if not any(root.iterdir()):
+            root.rmdir()
 
 
 if __name__ == "__main__":
+    PREFLIGHT.check()
     if len(sys.argv) != 4:
-        raise SystemExit("usage: r4-live-fixtures.py KIT FIXTURE_PARENT FIXTURE_SSH_ALIAS")
+        raise SystemExit("usage: live.py KIT FIXTURE_PARENT FIXTURE_SSH_ALIAS")
     sys.exit(main(sys.argv[2], sys.argv[3]))

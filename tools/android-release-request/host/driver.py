@@ -399,6 +399,10 @@ class Transport:
             remote=True,
         )
 
+    def command_failed(self, argv, status, stderr):
+        # Fixtures can retain subprocess evidence without changing release refusals.
+        pass
+
     def local(self, argv, bound, data=None, run=None, stream=None, remote=False, env=None):
         arguments = ["timeout", "-k", "10", str(bound), *map(str, argv)]
         command_id = None
@@ -448,6 +452,7 @@ class Transport:
             if command_id is not None and child.poll() is not None:
                 journal(run, f"child ended {command_id}")
         if child.returncode != 0:
+            self.command_failed(argv, child.returncode, err)
             if remote and child.returncode == 69 and out.startswith(b"inventory-refused "):
                 message = (
                     out.removeprefix(b"inventory-refused ")
