@@ -286,6 +286,12 @@
         }, {
           "product-name": "GuestHostCore",
           "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "product-name": "GuestHostCoreTestSupport",
+          "build-phase": { "build-phase": "copy/Embed Test Support", "code-sign-on-copy": true },
+        }, {
+          "product-name": "GuestHostCoreTestSupport",
+          "build-phase": { "build-phase": "frameworks" },
         },
       ],
       "build-settings": {
