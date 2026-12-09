@@ -8,6 +8,8 @@ repository or a recorded command list.
 
 from __future__ import annotations
 
+import select
+
 __import__("sys").dont_write_bytecode = True
 
 import calendar
@@ -22,7 +24,6 @@ import json
 import os
 from pathlib import Path
 import runpy
-import select
 import shutil
 import signal
 import stat
