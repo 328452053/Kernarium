@@ -33,7 +33,7 @@ STATUS = RUNTIME / "kernarium-progress.status"
 MOUNTINFO = Path("/proc/self/mountinfo")
 DISK_LABEL = "kernarium-data"
 NEW_DISK = b"KERNARIUM NEW USER DATA v1\n"
-OLD_DISK_MESSAGE = "This game disk is from an earlier system image. Erase it on Home to start again."
+OLD_DISK_MESSAGE = "Game disk is from an earlier system image. Use Erase Game Disk on Home."
 REPAIR_MESSAGE = "Your data needs filesystem repair. The disk has been preserved; it was not erased."
 # Keep in sync with metadata/disk-policy.json. Layout 3 uses the deck home and
 # refuses earlier layouts before any write to the data disk.

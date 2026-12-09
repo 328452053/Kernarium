@@ -1330,11 +1330,11 @@ class SessionLauncher(unittest.TestCase):
     def test_fetch_retry_policy(self) -> None:
         self.client.unlink()
         for code, retries, caption in (
-            (session_launcher.FETCH_SERVER, 2, "The Steam download server is unavailable. Please try again later."),
-            (session_launcher.FETCH_TLS, 2, "A secure connection to the Steam download server could not be established."),
-            (session_launcher.FETCH_CHECK_FAILED, 3, "The Steam installer download failed verification."),
-            (session_launcher.FETCH_DISK, 1, "The Steam installer could not be saved. Check your game disk and free up space."),
-            (session_launcher.FETCH_OFFER_CHANGED, 1, "The Steam installer has changed. Update the app and try again."),
+            (session_launcher.FETCH_SERVER, 2, "Could not reach Steam. Try again later."),
+            (session_launcher.FETCH_TLS, 2, "Could not connect safely to Steam. Check your network and try again."),
+            (session_launcher.FETCH_CHECK_FAILED, 3, "The Steam installer download was damaged. Try again."),
+            (session_launcher.FETCH_DISK, 1, "Could not save the Steam installer. Free up space, then try again."),
+            (session_launcher.FETCH_OFFER_CHANGED, 1, "The Steam installer changed. Check for a Deckarium update."),
         ):
             with self.subTest(code=code):
                 attempts = terminal_waits = 0
@@ -2670,7 +2670,8 @@ class DiskGrowth(unittest.TestCase):
                 before = {path.relative_to(self.data): path.read_bytes()
                           for path in self.data.rglob("*") if path.is_file()}
                 paths = list(self.data.rglob("*"))
-                with self.assertRaisesRegex(RuntimeError, "Erase it on Home"):
+                with self.assertRaisesRegex(
+                        RuntimeError, r"^Game disk is from an earlier system image\. Use Erase Game Disk on Home\.$"):
                     storage.prepare()
                 self.assertEqual(paths, list(self.data.rglob("*")))
                 self.assertEqual(before, {path.relative_to(self.data): path.read_bytes()

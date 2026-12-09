@@ -22,14 +22,14 @@ from kernarium_markers import STEAM_PROGRESS
 STEAM_COMMAND = "/usr/local/bin/steam"
 FETCH_COMMAND = "/usr/local/libexec/kernarium-steam-fetch.py"
 FETCH_OFFLINE, FETCH_SERVER, FETCH_CHECK_FAILED, FETCH_TLS, FETCH_OFFER_CHANGED, FETCH_DISK = range(10, 16)
-FETCH_DOWNLOAD = "Downloading the Steam installer."
+FETCH_DOWNLOAD = "Downloading the Steam installer"
 FETCH_MESSAGES = {
     FETCH_OFFLINE: "Connect to the internet to download the Steam installer.",
-    FETCH_SERVER: "The Steam download server is unavailable. Please try again later.",
-    FETCH_CHECK_FAILED: "The Steam installer download failed verification.",
-    FETCH_TLS: "A secure connection to the Steam download server could not be established.",
-    FETCH_OFFER_CHANGED: "The Steam installer has changed. Update the app and try again.",
-    FETCH_DISK: "The Steam installer could not be saved. Check your game disk and free up space.",
+    FETCH_SERVER: "Could not reach Steam. Try again later.",
+    FETCH_CHECK_FAILED: "The Steam installer download was damaged. Try again.",
+    FETCH_TLS: "Could not connect safely to Steam. Check your network and try again.",
+    FETCH_OFFER_CHANGED: "The Steam installer changed. Check for a Deckarium update.",
+    FETCH_DISK: "Could not save the Steam installer. Free up space, then try again.",
 }
 SCREEN_COMMAND = "/usr/local/libexec/kernarium-screen"
 # How long after Big Picture appears its pointer is kept out of Gamescope's parking pixel.
