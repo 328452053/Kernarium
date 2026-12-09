@@ -26,3 +26,5 @@ R2	tests/tooling/network/slirp_dns_probe.cpp	uml-dns-probe-alias\.local	fixture 
 R7	dependencies/patches/talkback/*.patch	^From:	outside contributor's own patch
 R7	dependencies/patches/espeak-ng/*.patch	^From:	outside contributor's own patch
 R7	android/lineage-24/patches/projects/p0034/series/*.patch	^From:	outside contributor's own patch
+R4	Deckarium/Deckarium/Shared/Acknowledgements.json	^(?=.{27654}$) +"text": "This package was debianized by (?=.*\bLibgcrypt\b)	external upstream content
+R4	Deckarium/Deckarium/Shared/Acknowledgements.json	^(?=.{13354}$) +"text": "Format: https://www\.debian\.org/doc/packaging-manuals/copyright-format/1\.0/\\nUpstream-Name: libssh\\n	external upstream content
