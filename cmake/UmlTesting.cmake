@@ -245,6 +245,18 @@ function(_uml_add_suite_test SUITE)
         # source directories. Keep validation from recreating source-adjacent
         # __pycache__ debris.
         set(_environment "PYTHONDONTWRITEBYTECODE=1")
+        # A commit in a fixture repository starts a detached `git maintenance
+        # run --auto`, which can write into the repository while the test
+        # removes its directory. A test that sets Git's configuration through
+        # these variables itself replaces them.
+        if(SUITE STREQUAL "tooling")
+            list(
+                APPEND _environment
+                "GIT_CONFIG_COUNT=1"
+                "GIT_CONFIG_KEY_0=maintenance.auto"
+                "GIT_CONFIG_VALUE_0=false"
+            )
+        endif()
         # A shell runs its traps only once the command it waits for has
         # finished, so a shell test that times out inside a child cannot
         # remove its temporary files. They go to a per-test build-tree
