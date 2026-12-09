@@ -1032,6 +1032,29 @@ class LintCases(RepoCase):
         self.commit("List both Python sweeps", ".git-blame-ignore-revs")
         self.linter("python", text="0 new, 0 stale")
 
+    def test_rekey_preserves_top_level_namespace_detection(self):
+        self.put("mypkg/README.txt", "marker\n")
+        self.put(
+            "tests/support.py",
+            "import os\nimport sys\n\n"
+            "sys.path.insert(0, os.getcwd())\n"
+            "import aaa  # noqa: E402\n"
+            "import mypkg  # noqa: E402\n\n\n"
+            "def f():\n    return aaa,mypkg\n",
+        )
+        self.commit("Add namespace-sensitive fixture", "mypkg/README.txt", "tests/support.py")
+        baseline_path, _ = self.enroll_language("python")
+        self.run_cli(
+            FORMAT["main"], FORMATTER,
+            ("--language", "python", "--mode", "fix", "--scope", "paths", "--paths", "tests"),
+            0, None,
+        )
+        self.linter("python", "--rekey", text="re-keyed 0 allowances")
+        sweep = self.commit("Format tests", "tests/support.py", baseline_path)
+        self.put(".git-blame-ignore-revs", f"{sweep}\n")
+        self.commit("List namespace-sensitive sweep", ".git-blame-ignore-revs")
+        self.linter("python", text="0 new, 0 stale")
+
 
 class BranchCases(RepoCase):
     def test_diverged_overlapping_history_keeps_both_refs_and_scope(self):

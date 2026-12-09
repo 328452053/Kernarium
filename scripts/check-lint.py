@@ -201,9 +201,18 @@ def collect_for(root, tools, language, jobs, *, rev=None, config_bytes=None, con
         all_paths = [config_name, *(path for path, _, _ in jobs)]
         blobs = git_blobs(root, rev, all_paths)
         config_data = blobs.pop(config_name)
+        # Ruff resolves top-level first-party packages against directories in
+        # the project root; mirror tracked directories so snapshot runs match
+        # whole-tree runs (including case-insensitive matches on macOS).
+        tracked_dirs = [
+            os.fsdecode(directory)
+            for directory in git(root, "ls-tree", "-d", "-r", "--name-only", "-z", rev).split(b"\0")
+            if directory
+        ]
     else:
         blobs = None
         config_data = config_bytes
+        tracked_dirs = []
 
     with (
         tempfile.TemporaryDirectory(dir=scratch_parent(root), prefix="check-lint-")
@@ -213,6 +222,8 @@ def collect_for(root, tools, language, jobs, *, rev=None, config_bytes=None, con
         if rev is not None:
             work_root = Path(temp_dir)
             (work_root / config_name).write_bytes(config_data)
+            for directory in tracked_dirs:
+                (work_root / POLICY["normalized"](directory)).mkdir(parents=True, exist_ok=True)
             for path, data in blobs.items():
                 destination = work_root / path
                 destination.parent.mkdir(parents=True, exist_ok=True)
