@@ -40,6 +40,64 @@ GENERATED_DATA = {
     "tests/integration/gpu/vk_gl_cts_derivative_rootfs.json",
     "dependencies/kosmickrisp-spirv/record.tsv",
 }
+# Generated files without a stable generated-file marker.
+GENERATED_FAMILIES = (
+    (r"tests/unit/x86_64/corpus/(?:manifest|coverage|excluded)\.tsv",
+     "tools/x86-tests/build-unit-corpus.py"),
+    (r"tests/unit/arm64/corpus/(?:manifest|coverage)\.tsv",
+     "tools/arm64-tests/build-unit-corpus.py"),
+    (r"tests/unit/arm64/corpus/absent-feature-failing\.tsv",
+     "tools/arm64-tests/absent-feature-corpus.py"),
+    (r"tests/unit/arm64/aarch32_corpus/(?:manifest|coverage|excluded)\.tsv",
+     "tools/arm64-tests/a32-corpus.py"),
+    (r"tests/unit/block/data-disk-golden/steam-[0-9]+gib\.bin",
+     "tests/tooling/rootfs/steam_data_disk_golden.py"),
+    (r"tests/unit/arm64/a64_instruction_allocations\.tsv",
+     "tests/tooling/arm64/generate_a64_instruction_allocations.py"),
+    (r"tests/unit/arm64/a64_instruction_decode_partitions\.tsv",
+     "tests/tooling/arm64/generate_a64_instruction_decode_partitions.py"),
+    (r"Andarium/scripts/acknowledgements-rendered-digests\.json",
+     "Andarium/scripts/acknowledgements.py"),
+    (r"scripts/deckarium-acknowledgements-host\.sha256",
+     "scripts/deckarium_acknowledgements.py"),
+)
+ACK_GENERATOR = "Andarium/scripts/acknowledgements.py"
+ACK_SOURCES = "scripts/acknowledgements-source-digests.json"
+GPU = "tests/integration/gpu/"
+CTS_FIELDS = (
+    (("mustpass", "mandatory", "sha256"), GPU + "vulkan_cts_mandatory_1_4_6_2.txt"),
+    (("runner_oracle", "file", "sha256"), "tools/rootfs/vulkan/status-oracle.json"),
+)
+# These producer and verifier contracts encode the digest under a field name
+# and keep the source path in code. Match the field, even after byte drift.
+JSON_DIGEST_FIELDS = {
+    "Andarium/scripts/acknowledgements-rendered-digests.json": (
+        (("shared generator",), ACK_GENERATOR),
+        (("sources",), ACK_SOURCES),
+    ),
+    "Deckarium/Deckarium/Shared/Acknowledgements.json": (
+        (("generated_from", "shared_generator_sha256"), ACK_GENERATOR),
+        (("generated_from", "source_digests_sha256"), ACK_SOURCES),
+        (("generated_from", "boot_base_descriptor_sha256"), "tools/rootfs/boot-ramdisk/accepted-x86_64.env"),
+    ),
+    GPU + "vulkan_cts_receipt.json": CTS_FIELDS,
+    GPU + "vk_gl_cts_derivative_rootfs.json": CTS_FIELDS,
+    GPU + "vk_gl_cts_identity.json": (
+        (("mustpass", "gles_xml", "sha256"), GPU + "vk_gl_cts_gles_mustpass.xml"),
+    ),
+    GPU + "vk_gl_cts_runner_oracle.json": (
+        (("mustpass_xml_sha256",), GPU + "vk_gl_cts_gles_mustpass.xml"),
+    ),
+    "tools/rootfs/steam-x86_64/sources.json": (
+        (("guest_graphics_sources_sha256",), "tools/rootfs/vulkan/sources.tsv"),
+    ),
+}
+ANDROID_BASE_DIGESTS = {
+    "android/lineage-24/metadata/accepted-release.env": "LINEAGE24_ACCEPTED_SOURCE_BASE_MANIFEST_SHA256",
+    "android/lineage-24/metadata/lineage.env": "LINEAGE24_BASE_MANIFEST_SHA256",
+}
+DESKTOP_IMAGES = "tools/rootfs/desktop/images.json"
+SHA256 = re.compile(r"[0-9a-fA-F]{64}")
 C_EXTENSIONS = {"c", "cc", "cpp", "cxx", "h", "hh", "hpp", "hxx", "ipp", "m", "mm"}
 XCODE_EXTENSIONS = {
     ".xcstrings", ".pbxproj", ".xcscheme", ".xcworkspacedata", ".xcproj",
@@ -88,16 +146,26 @@ def safe_path(root, path):
     return current
 
 
-def read_text(root, path):
+def regular_path(root, path):
     source = safe_path(root, path)
     if not source.is_file():
         raise ValueError(f"expected a regular file: {path}")
-    return source.read_bytes().decode("utf-8")
+    return source
+
+
+def read_text(root, path):
+    return regular_path(root, path).read_bytes().decode("utf-8")
+
+
+def require_regular(paths, path, root=None):
+    if paths.get(path) not in REGULAR_MODES:
+        raise ValueError(f"expected a tracked regular file: {path}")
+    if root is not None:
+        regular_path(root, path)
 
 
 def read_tracked(root, paths, path, commit=None):
-    if paths.get(path) not in REGULAR_MODES:
-        raise ValueError(f"expected a tracked regular file: {path}")
+    require_regular(paths, path)
     if commit:
         return git(root, "show", f"{commit}:{path}")
     return read_text(root, path)
@@ -113,7 +181,7 @@ def table(text):
             yield number, line.split("\t")
 
 
-def release_inputs(read):
+def release_inputs(paths, read, working_root=None):
     inputs = {}
     for source, label in RELEASE_LISTS:
         rows = {}
@@ -147,14 +215,29 @@ def release_inputs(read):
     if len(assignments) != 1 or len(writes) != 1:
         raise ValueError(f"{AOT_SOURCE}: expected one GENERATOR_INPUTS assignment")
     try:
-        paths = ast.literal_eval(assignments[0])
+        aot_inputs = ast.literal_eval(assignments[0])
     except ValueError as error:
         raise ValueError(f"{AOT_SOURCE}: GENERATOR_INPUTS must be literal") from error
-    if not isinstance(paths, tuple) or not paths or not all(isinstance(p, str) for p in paths):
+    if (not isinstance(aot_inputs, tuple) or not aot_inputs
+            or not all(isinstance(path, str) for path in aot_inputs)):
         raise ValueError(f"{AOT_SOURCE}: expected a nonempty tuple of GENERATOR_INPUTS paths")
+    for path in aot_inputs:
+        path = normalized(path)
+        require_regular(paths, path, working_root)
+        inputs.setdefault(path, set()).add("AOT artifact")
+
+    directories = set()
+    for prefix in inputs:
+        if prefix in paths:
+            require_regular(paths, prefix, working_root)
+        elif any(covered(path, prefix) for path in paths):
+            directories.add(prefix)
+        else:
+            raise ValueError(f"expected a tracked release input: {prefix}")
     for path in paths:
-        inputs.setdefault(normalized(path), set()).add("AOT artifact")
-    return inputs
+        if any(covered(path, prefix) for prefix in directories):
+            require_regular(paths, path, working_root)
+    return inputs, directories
 
 
 def corpus_metadata(path):
@@ -165,29 +248,79 @@ def corpus_metadata(path):
     )
 
 
-def python_references(node):
-    if isinstance(node, str) and node.endswith(".py"):
-        yield normalized(node)
-    elif isinstance(node, dict):
+def is_digest(value):
+    return isinstance(value, str) and SHA256.fullmatch(value) is not None
+
+
+def json_references(node, paths, corpus):
+    if isinstance(node, dict):
         for key, value in node.items():
-            yield from python_references(key)
-            yield from python_references(value)
+            if is_digest(value) and key in paths:
+                yield key
+            if isinstance(value, str) and (
+                is_digest(node.get("sha256")) or is_digest(node.get(key + "_sha256"))
+            ):
+                if key == "repository_path" or (
+                    key in {"file", "path", "script"}
+                    and (value in paths or (corpus and value.startswith(("darwin/", "tests/", "tools/"))))
+                ):
+                    yield value
+            yield from json_references(value, paths, corpus)
     elif isinstance(node, list):
         for value in node:
-            yield from python_references(value)
+            yield from json_references(value, paths, corpus)
+    elif corpus and isinstance(node, str) and node.endswith(".py"):
+        yield node
 
 
-def corpus_pins(paths, read):
-    pins = set()
-    for path in sorted(paths):
-        if corpus_metadata(path):
-            try:
-                for script in python_references(json.loads(read(path))):
-                    if script not in paths:
-                        raise ValueError(f"untracked Python input: {script}")
-                    pins.add(script)
-            except ValueError as error:
-                raise ValueError(f"{path}: {error}") from error
+def metadata_pins(paths, read, working_root=None):
+    pins = {}
+
+    def add(owner, path):
+        path = normalized(path)
+        require_regular(paths, path, working_root)
+        pins.setdefault(path, set()).add(owner)
+
+    for owner in sorted(paths):
+        if owner in ANDROID_BASE_DIGESTS:
+            field = ANDROID_BASE_DIGESTS[owner]
+            if not re.search(rf"^{field}='[0-9a-f]{{64}}'$", read(owner), re.MULTILINE):
+                raise ValueError(f"{owner}: missing {field} digest")
+            add(owner, "android/lineage-24/metadata/base-manifest.xml")
+
+        if owner.endswith(".sha256"):
+            for line in read(owner).splitlines():
+                # sha256sum's digest and root-relative name. A bare digest
+                # does not declare which repository object it describes.
+                match = re.fullmatch(r"[0-9a-fA-F]{64} [ *](.+)", line)
+                if match and match[1] in paths:
+                    add(owner, match[1])
+
+        if not owner.endswith(".json"):
+            continue
+        text = read(owner)
+        corpus = corpus_metadata(owner)
+        mapped = owner in JSON_DIGEST_FIELDS or owner == DESKTOP_IMAGES
+        if not (corpus or mapped or SHA256.search(text)):
+            continue
+        try:
+            document = json.loads(text)
+            for path in json_references(document, paths, corpus):
+                add(owner, path)
+            for fields, path in JSON_DIGEST_FIELDS.get(owner, ()):
+                value = document
+                for field in fields:
+                    value = value[field]
+                if not is_digest(value):
+                    raise ValueError(f"expected SHA-256 in {'.'.join(fields)}")
+                add(owner, path)
+            if owner == DESKTOP_IMAGES:
+                for image in document["images"].values():
+                    if not is_digest(image["accepted"]["setup_sha256"]):
+                        raise ValueError("expected setup_sha256")
+                    add(owner, f"{PurePosixPath(owner).parent}/{image['setup']}")
+        except (KeyError, TypeError, ValueError) as error:
+            raise ValueError(f"{owner}: {error}") from error
     return pins
 
 
@@ -198,6 +331,9 @@ def permanent_reason(path, mode):
         return "tracked symlink"
     if mode == "160000":
         return "tracked submodule"
+    for pattern, generator in GENERATED_FAMILIES:
+        if re.fullmatch(pattern, path):
+            return f"generated by {generator}"
     if re.fullmatch(GENERATED_HEADER, path):
         return "generated or ABI-synced source"
     if path.endswith(("_spirv.h", "_spirv.hpp")):
@@ -233,18 +369,23 @@ def permanent_reason(path, mode):
 def exclusion_rows(paths, inputs, pins):
     rows = {}
     for path, mode in sorted(paths.items()):
+        owners = {label for prefix, labels in inputs.items() if covered(path, prefix)
+                  for label in labels}
+        pinned = pins.get(path, set())
+        owners.update(f"byte-pinned by {source}" for source in pinned)
         permanent = permanent_reason(path, mode)
         if permanent:
-            rows[path] = ("permanent", permanent)
+            kind = "permanent"
+            owners.add(permanent)
         elif covered(path, OVERLAY):
-            rows[path] = ("overlay", "Android system-image overlay")
-        elif path in pins:
-            rows[path] = ("corpus", "byte-pinned corpus script")
+            kind = "overlay"
+            owners.add("Android system-image overlay")
+        elif path.endswith(".py") and any(corpus_metadata(owner) for owner in pinned):
+            kind = "corpus"
         else:
-            labels = {label for prefix, owners in inputs.items() if covered(path, prefix)
-                      for label in owners}
-            if labels:
-                rows[path] = ("deferred", ", ".join(sorted(labels)))
+            kind = "deferred"
+        if owners:
+            rows[path] = (kind, ", ".join(sorted(owners)))
     return rows
 
 
@@ -273,27 +414,38 @@ def suffix_is(path, extensions):
     return PurePosixPath(path).suffix.removeprefix(".") in extensions
 
 
-def editorconfig(prefixes, excluded):
+def editorconfig(paths, exclusions):
+    # Use only eligible tracked files. In particular, a language pattern must
+    # never reach an ignored checkout or a new file under an excluded tree.
     spaces = (("indent_style", "space"), ("indent_size", "4"))
-    sections = {
-        "*.{" + ",".join(sorted(C_EXTENSIONS)) + "}": (*spaces, ("max_line_length", "100")),
-        "*.swift": (*spaces, ("max_line_length", "120")),
-        "*.py": (*spaces, ("max_line_length", "100")),
-        "*.sh": (("indent_style", "tab"), ("block_next_line", "false")),
-        "*.{S,s,inc}": (
-            ("indent_style", "tab"), ("trim_trailing_whitespace", "true"),
-            ("end_of_line", "lf"), ("insert_final_newline", "true"),
-        ),
-    }
-    text = GENERATED + "root = true\n"
-    for pattern, properties in sections.items():
-        text += f"\n[{pattern}]\n"
-        text += "".join(f"{key} = {value}\n" for key, value in properties)
-    properties = sorted({key for section in sections.values() for key, _ in section})
-    unset = "".join(f"{key} = unset\n" for key in properties)
-    for pattern in sorted(prefixes | excluded):
-        text += f"\n[/{pattern}]\n" + unset
-    return text
+    sections = (
+        (C_EXTENSIONS, (*spaces, ("max_line_length", "100"))),
+        ({"swift"}, (*spaces, ("max_line_length", "120"))),
+        ({"py"}, (*spaces, ("max_line_length", "100"))),
+        ({"sh"}, (("indent_style", "tab"), ("block_next_line", "false"))),
+    )
+    text = [GENERATED, "root = true\n"]
+    for extensions, properties in sections:
+        group = []
+        length = 0
+
+        def section(names):
+            pattern = names[0] if len(names) == 1 else "{" + ",".join(names) + "}"
+            text.append(f"\n[/{pattern}]\n")
+            text.extend(f"{key} = {value}\n" for key, value in properties)
+
+        for path, mode in sorted(paths.items()):
+            if mode not in REGULAR_MODES or path in exclusions or not suffix_is(path, extensions):
+                continue
+            literal_projection(path)
+            if group and length + len(path) > 1000:
+                section(group)
+                group, length = [], 0
+            group.append(path)
+            length += len(path) + 1
+        if group:
+            section(group)
+    return "".join(text)
 
 
 def managed_config(root, path, block):
@@ -305,22 +457,23 @@ def managed_config(root, path, block):
     return prefix + MANAGED + block + END_MANAGED + suffix
 
 
-def render(root, paths, inputs, rows):
-    # Directory guards also keep editor settings away from untracked additions.
-    directories = {OVERLAY}
-    directories.update(prefix for prefix in inputs if prefix not in paths)
+def literal_projection(path):
+    if normalized(path).strip() != path or any(char in path for char in "[],{}*?!#"):
+        raise ValueError(f"cannot project a literal path: {path!r}")
+
+
+def render(root, paths, release_directories, rows):
+    directories = release_directories | {OVERLAY}
     links = {path for path in rows if paths[path] in {"120000", "160000"}}
     uncovered = {path for path in rows if not any(covered(path, p) for p in directories)}
     for path in directories | uncovered:
-        if normalized(path).strip() != path or any(char in path for char in "[]{}*?!#"):
-            raise ValueError(f"cannot project a literal exclusion: {path!r}")
+        literal_projection(path)
 
     glob_dirs = {p + "/**" for p in directories | links}
     cpp = sorted(glob_dirs | {p for p in uncovered if suffix_is(p, C_EXTENSIONS)})
     swift = sorted(glob_dirs | {p for p in uncovered if p.endswith(".swift")})
     python = sorted(glob_dirs | {p for p in uncovered if p.endswith(".py")})
     markdown = sorted(glob_dirs | {p for p in uncovered if p.endswith(".md")})
-    editor = {p for p in uncovered if suffix_is(p, C_EXTENSIONS | {"swift", "py", "sh", "S", "s", "inc"})}
     lint_swift = sorted(directories | links | {p for p in uncovered if p.endswith(".swift")})
 
     def toml_list(key, paths):
@@ -332,11 +485,11 @@ def render(root, paths, inputs, rows):
         ),
         ".clang-format-ignore": GENERATED + "".join(p + "\n" for p in cpp),
         ".swift-format-ignore": GENERATED + "".join(p + "\n" for p in swift),
-        ".editorconfig": editorconfig(glob_dirs, editor),
+        ".editorconfig": editorconfig(paths, rows),
         ".swiftlint.yml": managed_config(
             root, ".swiftlint.yml", "excluded:\n" + "".join(f"  - {json.dumps(p)}\n" for p in lint_swift),
         ),
-        "pyproject.toml": managed_config(root, "pyproject.toml", toml_list("extend-exclude", python)),
+        "ruff.toml": managed_config(root, "ruff.toml", toml_list("extend-exclude", python)),
         ".rumdl.toml": managed_config(root, ".rumdl.toml", toml_list("exclude", markdown)),
     }
 
@@ -373,15 +526,16 @@ def sync(root, write):
     def read(path):
         return read_tracked(root, paths, path)
 
-    inputs = release_inputs(read)
-    rows = exclusion_rows(paths, inputs, corpus_pins(paths, read))
+    inputs, directories = release_inputs(paths, read, root)
+    pins = metadata_pins(paths, read, root)
+    rows = exclusion_rows(paths, inputs, pins)
     verify_dialects(root, paths)
-    expected = render(root, paths, inputs, rows)
+    expected = render(root, paths, directories, rows)
     if write:
         outputs = {path: safe_path(root, path) for path in expected}
         for path, output in outputs.items():
-            if any(covered(path, prefix) for prefix in inputs):
-                raise ValueError(f"refusing to write a hashed release input: {path}")
+            if path in pins or any(covered(path, prefix) for prefix in inputs):
+                raise ValueError(f"refusing to write a hashed or byte-pinned input: {path}")
             if output.exists() and not output.is_file():
                 raise ValueError(f"expected a regular output file: {path}")
         for path, output in outputs.items():
@@ -404,23 +558,35 @@ def verify_commit(root, revision):
 
     def inputs_at(tree):
         paths = tracked_paths(root, tree)
-        return release_inputs(lambda path: read_tracked(root, paths, path, tree))
 
-    current = inputs_at(commit)
-    touched = set()
+        def read(path):
+            return read_tracked(root, paths, path, tree)
+
+        inputs, _ = release_inputs(paths, read)
+        return inputs.keys(), metadata_pins(paths, read).keys()
+
+    current, current_pins = inputs_at(commit)
+    touched, pinned_touched = set(), set()
     for parent in parents or [None]:
-        inputs = current.keys() | inputs_at(parent).keys() if parent else current
+        old, old_pins = inputs_at(parent) if parent else (set(), set())
+        inputs = current | old
         base = [parent] if parent else ["--root"]
-        changed = git(
+        changed = set(git(
             root, "diff-tree", "-r", "--no-renames", "--no-commit-id",
             "--name-only", "-z", *base, commit, "--",
-        ).split("\0")
+        ).split("\0"))
         touched.update(path for path in changed if any(covered(path, prefix) for prefix in inputs))
-    if touched:
-        for path in sorted(touched):
-            print(f"hashed release input touched: {path}", file=sys.stderr)
-        raise ValueError(f"{commit}: {len(touched)} hashed release inputs touched")
-    print(f"{commit}: 0 hashed release inputs touched.")
+        pinned_touched.update(changed & (current_pins | old_pins))
+    for path in sorted(touched):
+        print(f"hashed release input touched: {path}", file=sys.stderr)
+    for path in sorted(pinned_touched):
+        print(f"byte-pinned input touched: {path}", file=sys.stderr)
+    if touched or pinned_touched:
+        raise ValueError(
+            f"{commit}: {len(touched)} hashed release inputs touched, "
+            f"{len(pinned_touched)} byte-pinned inputs touched"
+        )
+    print(f"{commit}: 0 hashed release inputs touched. 0 byte-pinned inputs touched.")
 
 
 def main():
