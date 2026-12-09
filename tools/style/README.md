@@ -27,4 +27,10 @@ check prints the in-place refresh command for that family. During a merge,
 the refresh can resolve baseline contents once the source files are merged
 and only keeps allowances present on both sides of a baseline conflict.
 Replacing a finding with an identical occurrence in another file in the same
-change passes because counts are path-independent.
+change passes because counts are path-independent. Formatting sweeps listed
+in `.git-blame-ignore-revs` may re-key affected rows for changed files whose
+blobs match the pinned formatter's output from the parent commit when every
+changed file preserves its per-rule finding counts and normalized
+diagnostics, while remaining shrink-only otherwise and failing on shallow or
+grafted history. A sweep commit fails lint until a follow-up commit records
+its ID in `.git-blame-ignore-revs`.

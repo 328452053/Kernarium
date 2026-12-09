@@ -61,15 +61,13 @@ export GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 \
 
 # Git reads the committed objects below without replacement refs: the
 # committed bytes are the ones the object IDs name.
-committed()
-{
+committed() {
 	git --no-replace-objects -C "$REPOSITORY" "$@"
 }
 
 # expect_staged DIRECTORY: every committed entry is staged as committed, with
 # its blob's bytes, its mode and its link target.
-expect_staged()
-{
+expect_staged() {
 	committed ls-tree -r "$TREE" | while read -r mode type object path; do
 		case $mode in
 		120000) [ "$(readlink "$1/$path")" = \
@@ -90,8 +88,7 @@ expect_staged()
 }
 
 # staging ARGUMENTS: stage_source_tree, whose failures end only a subshell.
-staging()
-{
+staging() {
 	(stage_source_tree "$@")
 }
 
@@ -138,12 +135,10 @@ git -C "$REPOSITORY" replace -d "$BLOB" "$SUBTREE" "$COMMIT" >/dev/null
 # An object whose stored content is not what its ID names, of the length the
 # object header gives, is what a damaged store, an alternate or a graft of
 # another object returns to a reader that does not hash: a blob and a tree.
-loose()
-{
+loose() {
 	printf '%s\n' "$REPOSITORY/.git/objects/$(printf '%s' "$1" | cut -c 1-2)/$(printf '%s' "$1" | cut -c 3-)"
 }
-swap_loose()
-{
+swap_loose() {
 	loose_original=$(loose "$1")
 	[ -f "$loose_original" ] || fail "the fixture object $1 is not loose"
 	rm -f -- "$TEST_ROOT/original-object"
@@ -151,8 +146,7 @@ swap_loose()
 	rm -f -- "$loose_original"
 	cp "$(loose "$2")" "$loose_original"
 }
-restore_loose()
-{
+restore_loose() {
 	rm -f -- "$(loose "$1")"
 	cp -p "$TEST_ROOT/original-object" "$(loose "$1")"
 }

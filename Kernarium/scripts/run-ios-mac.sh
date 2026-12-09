@@ -34,14 +34,12 @@ ANDROID_AUTOMATION=0
 ONLY_TESTING=KernariumTests
 TEST_ENVIRONMENT=
 
-fail()
-{
+fail() {
 	printf '%s\n' "Kernarium/scripts/run-ios-mac.sh: $*" >&2
 	exit 1
 }
 
-usage()
-{
+usage() {
 	printf '%s\n' \
 		"Usage: Kernarium/scripts/run-ios-mac.sh [options]" \
 		"" \
@@ -123,7 +121,7 @@ $2"
 		INITRAMFS_TOOL=$2
 		shift 2
 		;;
-	-h|--help)
+	-h | --help)
 		usage
 		exit 0
 		;;
@@ -142,7 +140,7 @@ with open(sys.argv[1], encoding="utf-8") as handle:
     accepted = json.load(handle)["images"]["kde"]["accepted"]
 print(f"{accepted['release']}/{accepted['file']}")
 PYTHON
-) || fail "cannot read the accepted KDE image from images.json"
+	) || fail "cannot read the accepted KDE image from images.json"
 	ROOTFS="$ROOT_DIR/.build/rootfs/$ROOTFS"
 fi
 [ -f "$ROOTFS" ] || fail "rootfs image is unavailable: $ROOTFS"
@@ -151,7 +149,7 @@ fi
 ROOTFS_FILENAME=$(basename -- "$ROOTFS")
 case "$ROOTFS_FILENAME" in
 *[[:space:],:\"]*) fail "the image name cannot be a kernel argument: $ROOTFS_FILENAME" ;;
-*.erofs|*.ext4) ;;
+*.erofs | *.ext4) ;;
 *) fail "rootfs must have an .erofs or .ext4 suffix: $ROOTFS" ;;
 esac
 [ -d "$ARTIFACT" ] ||
@@ -207,8 +205,7 @@ fi
 # An iOS application on macOS is sandboxed into a per-bundle data container and
 # cannot read a path outside it, so the rootfs is copied in rather than
 # referenced in place.
-resolve_container()
-{
+resolve_container() {
 	python3 -B - "$BUNDLE_ID" <<'PYTHON'
 import pathlib
 import plistlib
@@ -268,7 +265,7 @@ LAUNCH_ROOTFS=$ROOTFS_FILENAME
 printf '%s\n' "copied rootfs to $DATA_CONTAINER/Documents/$ROOTFS_FILENAME"
 if [ -n "$GUEST_BUNDLE" ]; then
 	case "$GUEST_BUNDLE" in
-	*/*|"") fail "--guest-bundle takes a plain name, not a path" ;;
+	*/* | "") fail "--guest-bundle takes a plain name, not a path" ;;
 	esac
 	BUNDLE_PATH="$DATA_CONTAINER/Documents/${GUEST_BUNDLE%.kern}.kern"
 	# Assembling again would discard the writable disk the guest has been

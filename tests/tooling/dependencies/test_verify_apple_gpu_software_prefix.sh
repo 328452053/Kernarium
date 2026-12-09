@@ -14,26 +14,22 @@ CONTRACT=ios-simulator-gpu-software-arm64.tsv
 TEST_NAME=test-verify-apple-gpu-software-prefix.sh
 . "$(dirname -- "$0")/../support/expect.sh"
 
-verify()
-{
+verify() {
 	cmake -DPREFIX="$1" -DSOURCE_ROOT="$ROOT_DIR" \
 		-DPLATFORM=ios-simulator -P "$VERIFIER"
 }
 
-copy_fixture()
-{
+copy_fixture() {
 	cp -R "$BASE_PREFIX" "$1"
 }
 
-simulator_clang()
-{
+simulator_clang() {
 	xcrun --sdk iphonesimulator clang -arch arm64 \
 		-target arm64-apple-ios26.0-simulator "$@"
 }
 
 # make_framework PREFIX FRAMEWORK SOURCE [CLANG-ARGUMENT...]
-make_framework()
-{
+make_framework() {
 	prefix=$1
 	framework=$2
 	source=$3
@@ -146,8 +142,7 @@ cp "$ROOT_DIR/dependencies/platforms/$CONTRACT" \
 	"$BASE_PREFIX/share/uml-dependencies/$CONTRACT"
 cp "$ROOT_DIR/dependencies/llvm/archives.tsv" \
 	"$BASE_PREFIX/share/uml-dependencies/llvm-archives.tsv"
-series_tree()
-{
+series_tree() {
 	awk -F '\t' '$1 == "tree" { print $2 }' "$1/series.tsv"
 }
 {
