@@ -436,49 +436,88 @@ void test_unaligned_unmap_covers_the_complete_range()
 void test_ranges_cannot_cross_generation_boundary_or_wrap()
 {
 	constexpr unsigned long generation = 205;
+	constexpr unsigned long page = DARWIN_UML_GUEST_PAGE_SIZE;
 	constexpr unsigned long address_limit = DARWIN_UML_GUEST_ADDRESS_LIMIT;
-	constexpr unsigned long low_page =
-		address_limit - DARWIN_UML_GUEST_PAGE_SIZE;
-	ScratchBacking backing{backing_name, 2 * DARWIN_UML_GUEST_PAGE_SIZE};
+	constexpr unsigned long low_page = address_limit - page;
+	constexpr unsigned long high_page = address_limit + page;
+	constexpr unsigned long top_page = ~0UL - (page - 1);
+	ScratchBacking backing{backing_name, 2 * page};
 
 	require(darwin_uml_static_vm_map_generation(generation,
 		reinterpret_cast<void *>(low_page), backing.descriptor(), 0,
-		2 * DARWIN_UML_GUEST_PAGE_SIZE, PROT_READ | PROT_WRITE, 0, 1) == -1);
+		2 * page, PROT_READ | PROT_WRITE, 0, 1) == -1);
 	require_unmapped(generation, low_page);
 	require_unmapped(generation, address_limit);
 
 	require(darwin_uml_static_vm_map_generation(generation,
 		reinterpret_cast<void *>(low_page), backing.descriptor(), 0,
-		DARWIN_UML_GUEST_PAGE_SIZE, PROT_READ | PROT_WRITE, 0, 1) == 0);
+		page, PROT_READ | PROT_WRITE, 0, 1) == 0);
+	/* Direct static maps at or above the guest limit are refused; lookups
+	 * across every high boundary still miss safely. */
+	for (const unsigned long unsupported :
+	     {address_limit, high_page, top_page}) {
+		require(darwin_uml_static_vm_map_generation(generation,
+			reinterpret_cast<void *>(unsupported), backing.descriptor(),
+			page, page, PROT_READ | PROT_WRITE, 0, 1) == -1);
+		require_unmapped(generation, unsupported);
+	}
 	require(darwin_uml_static_vm_map_generation(generation,
-		reinterpret_cast<void *>(address_limit), backing.descriptor(),
-		DARWIN_UML_GUEST_PAGE_SIZE, DARWIN_UML_GUEST_PAGE_SIZE,
-		PROT_READ | PROT_WRITE, 0, 1) == 0);
+		reinterpret_cast<void *>(top_page), backing.descriptor(), 0,
+		2 * page, PROT_READ | PROT_WRITE, 0, 1) == -1);
+	require(darwin_uml_static_vm_batch_begin(generation) == 0);
+	for (const unsigned long unsupported :
+	     {address_limit, high_page, top_page}) {
+		require(darwin_uml_static_vm_map_generation(generation,
+			reinterpret_cast<void *>(unsupported), backing.descriptor(),
+			page, page, PROT_READ | PROT_WRITE, 0, 1) == -1);
+	}
+	require(darwin_uml_static_vm_batch_end() == 0);
+	require_unmapped(generation, address_limit);
+	require_unmapped(generation, high_page);
+	require_unmapped(generation, top_page);
+
 	require(darwin_uml_static_vm_protect(
-		reinterpret_cast<void *>(low_page),
-		2 * DARWIN_UML_GUEST_PAGE_SIZE, PROT_READ) == -1);
+		reinterpret_cast<void *>(low_page), 2 * page, PROT_READ) == -1);
 	require(darwin_uml_static_vm_unmap_generation(generation,
 		reinterpret_cast<void *>(address_limit - 1), 2) == -1);
 
 	void *low = nullptr;
-	void *high = nullptr;
 	require(darwin_uml_static_vm_translate(generation, low_page,
 		DARWIN_UML_STATIC_WRITE, &low) == DARWIN_UML_STATIC_TRANSLATED);
-	require(darwin_uml_static_vm_translate(generation, address_limit,
-		DARWIN_UML_STATIC_WRITE, &high) == DARWIN_UML_STATIC_TRANSLATED);
-	require(low != nullptr && high != nullptr);
+	require(low != nullptr);
+
+	void *context = darwin_uml_static_vm_execution_context_create(generation);
+	require(context != nullptr);
+	require(darwin_uml_static_vm_execution_context_begin(
+		context, low_page) == 0);
+	for (const unsigned long probe :
+	     {address_limit, high_page, top_page, ~0UL}) {
+		void *found = &backing;
+		require(darwin_uml_static_vm_translate(generation, probe,
+			DARWIN_UML_STATIC_READ, &found) == DARWIN_UML_STATIC_UNMAPPED);
+		require(found == nullptr);
+		found = &backing;
+		require(darwin_uml_static_vm_execution_context_translate(context,
+			generation, probe, DARWIN_UML_STATIC_READ, &found) ==
+			DARWIN_UML_STATIC_UNMAPPED);
+		require(found == nullptr);
+	}
+	darwin_uml_static_vm_execution_context_end(context);
+	darwin_uml_static_vm_execution_context_destroy(context);
 
 	constexpr unsigned long ordinary_page = 0xc'0000;
 	const unsigned long overflowing_length = 0UL - ordinary_page;
+	require(darwin_uml_static_vm_map_generation(generation,
+		reinterpret_cast<void *>(ordinary_page), backing.descriptor(), 0,
+		overflowing_length, PROT_READ | PROT_WRITE, 0, 1) == -1);
 	require(darwin_uml_static_vm_protect(
 		reinterpret_cast<void *>(ordinary_page), overflowing_length,
 		PROT_READ) == -1);
 
 	require(darwin_uml_static_vm_unmap_generation(generation,
-		reinterpret_cast<void *>(low_page), DARWIN_UML_GUEST_PAGE_SIZE) == 0);
+		reinterpret_cast<void *>(low_page), page) == 0);
 	require(darwin_uml_static_vm_unmap_generation(generation,
-		reinterpret_cast<void *>(address_limit),
-		DARWIN_UML_GUEST_PAGE_SIZE) == 0);
+		reinterpret_cast<void *>(address_limit), page) == 0);
 	require(darwin_uml_static_vm_destroy(generation) == 0);
 }
 
