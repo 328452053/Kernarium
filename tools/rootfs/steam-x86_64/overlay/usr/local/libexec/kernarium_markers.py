@@ -6,6 +6,10 @@ from pathlib import Path
 import sys
 
 STEAM_PROGRESS = Path("/run/kernarium-steam-progress")
+# Unlike the notifications above, which the path unit consumes when it reports them, this
+# file is state: it exists while the client that has shown Big Picture is running
+# (kernarium-steam.py), and steam-shutdown reads it.
+CLIENT_SHOWN = "client-shown"
 
 
 def emit(record: str, fd: int = 1) -> None:
