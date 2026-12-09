@@ -53,8 +53,10 @@ image boot (`image_data_disk.hpp`, `UML::ImageBoot`) is the other.
 An image data disk is one `kernarium-data` partition with the marker that tells
 the guest's init to format it. The host never formats or rewrites such a disk:
 one that is not exactly this layout is an error, a larger request grows the
-disk and its partition, and a smaller one keeps the disk as it is. It is
-byte-compatible with the disks `tools/rootfs/steam-x86_64/boot.py` makes
+disk and its partition on a volume that supports file cloning, and a smaller
+one keeps the disk as it is. A volume without cloning refuses growth with the
+disk unchanged. The layout is byte-compatible with the disks
+`tools/rootfs/steam-x86_64/boot.py` makes
 (`tests/unit/block/data-disk-golden`).
 
 ## Installation identity

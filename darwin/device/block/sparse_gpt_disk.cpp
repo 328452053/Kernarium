@@ -260,10 +260,8 @@ void growDisk(const SparseGptDisk &kind, const std::filesystem::path &path,
 {
 	const auto plan = planGrow(kind, path, gib);
 
-	/* The grow is built on a clone of the disk, which is the disk until it is
-	 * renamed over it. A name taken is drawn again; a volume that cannot clone
-	 * grows the disk in place; any other failure (no room, no permission) is the
-	 * grow's, and leaves the disk as it was. A link is never followed. */
+	/* Build the grow on a clone and publish it by rename. Only kinds that
+	 * permit in-place growth can fall back when the volume cannot clone. */
 	std::filesystem::path staged;
 	bool cloned = false;
 	for (int attempt = 0; attempt < stagingAttempts && !cloned; ++attempt) {
@@ -271,6 +269,9 @@ void growDisk(const SparseGptDisk &kind, const std::filesystem::path &path,
 		if (clonefile(path.c_str(), staged.c_str(), CLONE_NOFOLLOW) == 0) {
 			cloned = true;
 		} else if (errno == ENOTSUP) {
+			if (kind.requireCloneForGrowth)
+				failWith(ENOTSUP, "cannot grow the " + kind.label +
+					" on a volume without file cloning");
 			writeGrown(kind, path, plan);
 			flushDirectory(path);
 			return;

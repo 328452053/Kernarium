@@ -37,6 +37,8 @@ struct SparseGptDisk {
 	 * file being created, before its tables are written; empty for nothing.
 	 * Never called for an existing disk. */
 	std::function<void(int descriptor)> initialPayload;
+	/* Refuse growth on a volume that cannot clone the disk. */
+	bool requireCloneForGrowth = false;
 };
 
 enum class DiskChange { none, created, grown };
@@ -71,10 +73,10 @@ void createDisk(const SparseGptDisk &kind, const std::filesystem::path &path,
  * current capacity; its last partition then fills the larger disk. The disk
  * must not be open by a guest (std::runtime_error otherwise). The grow is
  * built on an APFS clone and renamed over the disk, so a failure leaves the
- * old disk. Only a volume that reports it cannot clone (ENOTSUP) grows the disk
- * in place, which a crash can leave invalid; any other failure to clone is
- * thrown as a std::system_error with the disk untouched. The guest's own
- * filesystem grows at its next boot. */
+ * old disk. A volume that reports ENOTSUP grows the disk in place only if
+ * the kind permits it. Otherwise a clone failure is thrown as
+ * std::system_error with the disk untouched. The guest's own filesystem
+ * grows at its next boot. */
 void growDisk(const SparseGptDisk &kind, const std::filesystem::path &path,
 	      std::uint32_t gib);
 

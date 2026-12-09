@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <iterator>
 #include <limits>
+#include <memory>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -21,6 +22,7 @@
 #include <utility>
 #include <vector>
 
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <sys/clonefile.h>
 #include <sys/stat.h>
@@ -45,6 +47,8 @@ constexpr std::size_t goldenBytes = headBytes + sectorSize + 27;
 /* Where the partition's payload starts, and a place past the marker. */
 constexpr std::uint64_t payloadStart = 2048U * sectorSize;
 constexpr std::uint64_t sentinelOffset = payloadStart + 8192U;
+
+int cloneError = 0;
 
 std::vector<std::byte> readFile(const fs::path &path, std::uint64_t offset,
 				std::size_t count)
@@ -76,6 +80,30 @@ std::uint64_t allocatedBytes(const fs::path &path)
 	struct stat details {};
 	require(stat(path.c_str(), &details) == 0);
 	return static_cast<std::uint64_t>(details.st_blocks) * 512U;
+}
+
+/* A sparse disk's length, extent offsets and every byte outside its holes. */
+auto diskBytes(const fs::path &path)
+{
+	const std::unique_ptr<std::FILE, decltype(&std::fclose)> stream{
+		std::fopen(path.c_str(), "rb"), std::fclose};
+	require(stream != nullptr);
+	const int descriptor = fileno(stream.get());
+	const auto size = static_cast<off_t>(fs::file_size(path));
+	std::vector<std::pair<off_t, std::vector<std::byte>>> extents;
+	for (off_t offset = 0; offset < size;) {
+		const off_t data = lseek(descriptor, offset, SEEK_DATA);
+		if (data == -1) {
+			require(errno == ENXIO);
+			break;
+		}
+		const off_t hole = lseek(descriptor, data, SEEK_HOLE);
+		require(data >= offset && hole > data && hole <= size);
+		require(hole - data <= static_cast<off_t>(8U * mebibyte));
+		extents.emplace_back(data, readFile(path, data, hole - data));
+		offset = hole;
+	}
+	return std::pair{size, std::move(extents)};
 }
 
 std::size_t entryCount(const fs::path &directory)
@@ -619,6 +647,24 @@ void testGrowThatCannotCloneLeavesTheDisk(const fs::path &directory)
 	fs::remove(path);
 }
 
+void testVolumeWithoutCloningRefusesGrowth(const fs::path &directory)
+{
+	const auto path = directory / "data.img";
+	cloneError = ENOTSUP;
+	require(block::prepareImageDataDisk(path, 4).change == block::DiskChange::created);
+	writeBytes(path, sentinelOffset, bytesOf("saved guest data"));
+	const auto before = diskBytes(path);
+	try {
+		(void)block::prepareImageDataDisk(path, 8);
+		require(false, "growth was accepted on a volume without cloning");
+	} catch (const std::system_error &error) {
+		require(error.code() == std::error_code(ENOTSUP, std::generic_category()));
+	}
+	cloneError = 0;
+	require(diskBytes(path) == before);
+	require(entryCount(directory) == 1);
+}
+
 /* The capacity a size states is compared before it is narrowed to 32 bits: a
  * size of 2^32 GiB and more once wrapped into the range. An APFS volume refuses
  * to make a file that large, so the size is tested as the number it is. */
@@ -771,6 +817,17 @@ void testStagingNames(const fs::path &directory)
 
 } // namespace
 
+extern "C" int clonefile(const char *source, const char *target, uint32_t flags)
+{
+	if (cloneError != 0) {
+		errno = cloneError;
+		return -1;
+	}
+	static const auto real = reinterpret_cast<decltype(&clonefile)>(
+		dlsym(RTLD_NEXT, "clonefile"));
+	return real(source, target, flags);
+}
+
 int main(int argc, char *argv[])
 {
 	if (argc != 2) {
@@ -795,6 +852,7 @@ int main(int argc, char *argv[])
 	testGrowToTheLargest(fresh("grow-largest"));
 	testGrowInPlace(fresh("in-place"));
 	testGrowThatCannotCloneLeavesTheDisk(fresh("cannot-clone"));
+	testVolumeWithoutCloningRefusesGrowth(fresh("unsupported-clone"));
 	testCapacityOfSize();
 	testStagingNames(fresh("staging"));
 	testCollidingStagingNames(fresh("colliding"));

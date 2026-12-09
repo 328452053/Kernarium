@@ -118,6 +118,7 @@ SparseGptDisk imageDataDiskKind()
 				std::as_bytes(std::span{imageDataMarker.data(),
 							imageDataMarker.size()}));
 		},
+		.requireCloneForGrowth = true,
 	};
 }
 
