@@ -420,6 +420,74 @@ class EquivalenceCases(RepoCase):
                 self.run_command(sys.executable, tool, before, after, expected=1,
                                  text="differ beyond formatting")
 
+    def test_python_revision_comparison_and_zero_file_refusal(self):
+        tool = ROOT / "tools/style/verify-python-equivalence.py"
+        before_code = "x=1  # type: ignore[assignment]\ny=2  # noqa: F841\n"
+        after_code = "x = 1  # type: ignore[assignment]\n\ny = 2  # noqa: F841\n"
+        self.put("pkg/sample.py", before_code)
+        self.put("pkg/other.py", "z=3\n")
+        self.put(MOPS, "a=1\n")
+        self.put("generated/g.py", "b=1\n")
+        self.put("notes.txt", "v1\n")
+        base = self.commit("Add Python fixtures", "pkg/sample.py", "pkg/other.py",
+                           MOPS, "generated/g.py", "notes.txt")
+
+        # Zero files changed fails loudly.
+        self.run_command(sys.executable, tool, "--rev-range", f"{base}..{base}",
+                         expected=1, text="checked zero files")
+
+        # Excluded and non-Python edits alone also count as zero checked files.
+        self.put(MOPS, "a = 1\n")
+        self.put("generated/g.py", "b = 1\n")
+        self.put("notes.txt", "v2\n")
+        only_excluded = self.commit("Edit excluded and text files", MOPS, "generated/g.py", "notes.txt")
+        self.run_command(sys.executable, tool, "--rev-range", f"{base}..{only_excluded}",
+                         expected=1, text="checked zero files")
+
+        # Reformatting commits pass even when staged and working trees contain broken edits.
+        self.put("pkg/sample.py", after_code)
+        self.put("pkg/other.py", "z = 3\n")
+        self.put("notes.txt", "v3\n")
+        reformatted = self.commit("Format pkg", "pkg/sample.py", "pkg/other.py", "notes.txt")
+        self.put("pkg/sample.py", "def broken(:\n")
+        self.git("add", "--", "pkg/sample.py")
+        self.put("pkg/sample.py", "x = 999\n")
+        self.run_command(sys.executable, tool, "--rev-range", f"{only_excluded}..{reformatted}",
+                         text="equivalent (2 files)")
+        self.run_command(sys.executable, tool, "--rev-range", f"{only_excluded}..{reformatted}",
+                         "--paths", "pkg/other.py", text="equivalent (1 files)")
+        self.run_command(sys.executable, tool, "--rev-range", f"{only_excluded}..{reformatted}",
+                         "--paths", "missing", expected=1, text="checked zero files")
+
+        # Restore working tree and index before committing a directive shift.
+        self.git("reset", "--hard", reformatted)
+        self.put("pkg/sample.py", "x = 1  # noqa: F841\n\ny = 2  # type: ignore[assignment]\n")
+        mutant = self.commit("Shift directives", "pkg/sample.py")
+        self.put("pkg/sample.py", after_code)
+        self.run_command(sys.executable, tool, "--rev-range", f"{reformatted}..{mutant}",
+                         expected=1, text="differ beyond formatting")
+        self.git("reset", "--hard", mutant)
+
+        # File mode changes, added files, and deleted files are rejected.
+        self.git("switch", "-c", "mode-check", reformatted)
+        (self.repo / "pkg/sample.py").chmod(0o755)
+        chmod_rev = self.commit("Change mode", "pkg/sample.py")
+        self.run_command(sys.executable, tool, "--rev-range", f"{reformatted}..{chmod_rev}",
+                         expected=1, text="file mode changed")
+
+        self.git("switch", "-c", "add-check", reformatted)
+        self.put("pkg/added.py", "w = 4\n")
+        add_rev = self.commit("Add Python file", "pkg/added.py")
+        self.run_command(sys.executable, tool, "--rev-range", f"{reformatted}..{add_rev}",
+                         expected=1, text="missing or non-regular")
+
+        self.git("switch", "-c", "del-check", reformatted)
+        self.git("rm", "-q", "pkg/other.py")
+        self.git("-c", "commit.gpgsign=false", "commit", "-q", "-F", "-", input="Delete Python file\n")
+        del_rev = self.git("rev-parse", "HEAD")
+        self.run_command(sys.executable, tool, "--rev-range", f"{reformatted}..{del_rev}",
+                         expected=1, text="missing or non-regular")
+
     def test_cpp_self_comparison_and_missing_compile_context(self):
         tool = ROOT / "tools/style/verify-cpp-equivalence.py"
         header = ROOT / "tests/unit/arm64/arm64_jit_v2_rows.hpp"
