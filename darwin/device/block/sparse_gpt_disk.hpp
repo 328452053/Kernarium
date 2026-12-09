@@ -62,8 +62,8 @@ std::uint32_t validateDisk(const SparseGptDisk &kind,
 			   const std::filesystem::path &path);
 
 /* Creates a sparse disk of `gib` GiB at a path that does not exist, never
- * replacing a file: the disk is built beside it, as a new file under a name no
- * file has, and linked into place; no other file is removed. Throws
+ * replacing a file. The completed disk is synced in its private stage before
+ * publication. Throws
  * std::system_error with EEXIST when the path exists, and
  * std::invalid_argument for a capacity outside the kind's range. */
 void createDisk(const SparseGptDisk &kind, const std::filesystem::path &path,
@@ -71,9 +71,8 @@ void createDisk(const SparseGptDisk &kind, const std::filesystem::path &path,
 
 /* Raises the capacity of a valid disk to `gib` GiB, which must exceed its
  * current capacity; its last partition then fills the larger disk. The disk
- * must not be open by a guest (std::runtime_error otherwise). The grow is
- * built on an APFS clone and renamed over the disk, so a failure leaves the
- * old disk. A volume that reports ENOTSUP grows the disk in place only if
+ * is exclusively locked while its APFS clone is built, synced and renamed
+ * over it. Failure before publication leaves the old disk. A volume that reports ENOTSUP grows the disk in place only if
  * the kind permits it. Otherwise a clone failure is thrown as
  * std::system_error with the disk untouched. The guest's own filesystem
  * grows at its next boot. */

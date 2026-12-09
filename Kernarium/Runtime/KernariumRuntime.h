@@ -18,8 +18,8 @@
  * 60 adds the x86-64 guest flavour; 61 adds the image boot request's
  * fields to the boot request; 62 adds set_memory_planning_limit at the
  * end of the table; 63 adds port forwarding; 64 adds the image data layout
- * to the boot request. */
-#define KERNARIUM_RUNTIME_API_VERSION 64U
+ * to the boot request; 65 adds the image data layout mismatch result. */
+#define KERNARIUM_RUNTIME_API_VERSION 65U
 
 #if defined(__OBJC__)
 @class MTKView;
@@ -168,7 +168,7 @@ enum {
  * the seeding of it are the image's own init's. data_layout is the image's
  * data layout number. Zero or a request that ends before the field means 2.
  * The runtime refuses a disk of another data layout with
- * KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_UNUSABLE before changing it.
+ * KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_LAYOUT_MISMATCH before changing it.
  *
  * Android guests supply the release directory (guest/system.img, the read-only system
  * disk; guest/partition-layout.json; boot/kernel-command-line.txt), the path of
@@ -410,6 +410,8 @@ enum {
      * This includes growth on a volume without file cloning. No guest
      * was started. */
     KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_UNUSABLE = -104,
+    /* The disk's data layout differs from the image's. No guest was started. */
+    KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_LAYOUT_MISMATCH = -105,
     /* An x86-64 image run left the process's guest claimed. Reopen the app
      * before starting again. The runtime logs the run's original status. */
     KERNARIUM_RUNTIME_RESULT_IMAGE_GUEST_SPENT = -102,

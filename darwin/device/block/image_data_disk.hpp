@@ -58,11 +58,11 @@ inline constexpr std::uint32_t imageDataDefaultGiB = 32;
 std::uint32_t validateImageDataDisk(const std::filesystem::path &path,
 				   std::uint32_t layout = imageDataLegacyLayout);
 
-enum class ImageDataDiskFailure { noSpace, unusable };
+enum class ImageDataDiskFailure { noSpace, unusable, layoutMismatch };
 
 class ImageDataDiskError final : public std::runtime_error {
 public:
-	ImageDataDiskError(ImageDataDiskFailure reason, const char *message)
+	ImageDataDiskError(ImageDataDiskFailure reason, const std::string &message)
 		: std::runtime_error(message), failure(reason) {}
 
 	const ImageDataDiskFailure failure;

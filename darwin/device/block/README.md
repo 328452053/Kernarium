@@ -34,12 +34,11 @@ otherwise (a smaller request keeps the disk and reports its capacity).
 
 - A data disk is a sparse file containing only partition tables; the guest
   formats `metadata` and `userdata` and grows its filesystem on boot.
-- Creation builds beside the path under a name of its own and links into place
-  without overwriting; no file the call did not make is removed. Growth uses an
-  APFS clone renamed over the disk and is refused while locked by a running
-  guest. Only a volume that reports it cannot clone grows in place; any other
-  failure to clone fails the grow with the disk untouched. A link is never
-  followed.
+- Creation and clone growth fully sync their stage before publishing. They
+  serialize recovery and publication in the disk's private staging directory.
+  Growth locks and clones the existing file by descriptor, then renames the
+  completed clone over it. Android retains in-place growth on volumes that
+  cannot clone.
 - While running, a full host volume holds guest disk I/O until space returns
   ([kernel contract](../../../kernel/common/README.md#block-devices-and-filesystems)).
 

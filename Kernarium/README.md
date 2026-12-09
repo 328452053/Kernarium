@@ -126,8 +126,9 @@ and never shrinks or formats one. The application passes the image's
 `data_layout` from its release policy (runtime API 64, default 2). The runtime
 checks the disk's GPT layout number before any writes. An image boot reports
 `KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_NO_SPACE` when the host lacks
-space to prepare the disk and `KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_UNUSABLE`
-when it cannot use the disk or cannot grow it on that volume
+space to prepare the disk, `KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_LAYOUT_MISMATCH`
+when its layout differs from the image's, and
+`KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_UNUSABLE` for other preparation refusals
 ([block devices](../darwin/device/block/README.md#sparse-gpt-disks-and-the-image-data-disk)
 own the layout). Growing the filesystem, formatting and seeding it are the
 image's own init's. The application owns where the files are, which capacity to

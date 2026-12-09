@@ -150,7 +150,7 @@ SparseGptDisk imageDataDiskKind(std::uint32_t layout)
 			if (existing != nullptr) {
 				const auto found = readLayout(*existing);
 				if (found != layout)
-					throw std::invalid_argument(
+					throw ImageDataDiskError(ImageDataDiskFailure::layoutMismatch,
 						"data disk layout " + std::to_string(found) +
 						" does not match image layout " + std::to_string(layout));
 				readIdentifiers(*existing, diskGuid, partitionGuid);
@@ -186,10 +186,9 @@ PreparedDisk prepareImageDataDisk(const std::filesystem::path &path,
 
 	const auto kind = imageDataDiskKind(layout);
 	try {
-		const auto prepared = prepareDisk(kind, path, gib, imageDataDefaultGiB);
-		if (prepared.change == DiskChange::none && lockedByAnotherProcess(path))
-			throw std::runtime_error("the data disk is in use");
-		return prepared;
+		return prepareDisk(kind, path, gib, imageDataDefaultGiB);
+	} catch (const ImageDataDiskError &) {
+		throw;
 	} catch (const std::system_error &error) {
 		const auto code = error.code();
 		const bool noSpace = code == std::errc::no_space_on_device ||

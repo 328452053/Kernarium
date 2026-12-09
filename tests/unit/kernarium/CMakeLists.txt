@@ -313,7 +313,7 @@ target_include_directories(uml_kernarium_image_boot_tests PRIVATE
     ${PROJECT_SOURCE_DIR}/Kernarium/Runtime
     ${PROJECT_SOURCE_DIR}/darwin/device)
 target_link_libraries(uml_kernarium_image_boot_tests PRIVATE
-    UML::ApiContract UML::ImageBoot)
+    UML::ApiContract UML::ImageBoot "-framework CoreFoundation")
 uml_add_unit_test(NAME kernarium-image-boot
     COMMAND uml_kernarium_image_boot_tests
     LABELS kernarium)

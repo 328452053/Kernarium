@@ -16,7 +16,9 @@
 #include <system_error>
 #include <vector>
 
+#include <CoreFoundation/CoreFoundation.h>
 #include <limits.h>
+#include <unistd.h>
 
 namespace kernarium::imageboot {
 
@@ -302,8 +304,8 @@ inline constexpr int mostResolvedLinks = 40;
 /* Whether two paths are one file: the same text, the same file as the file
  * system sees it (links, hard links, a name that differs in case where the
  * volume ignores it) when both exist, or the same name once each is resolved
- * (resolvedName). Two names that differ in a way the file system ignores are
- * seen to be one file only when both exist (see sessionRecordNamesADisk). */
+ * (resolvedName). For absent leaves in one directory, compare their names
+ * using the volume's case rule. */
 [[nodiscard]] inline bool sameFile(
     const std::string& left, const std::string& right)
 {
@@ -316,7 +318,27 @@ inline constexpr int mostResolvedLinks = 40;
     const std::filesystem::path second {right};
     if (std::filesystem::equivalent(first, second, failure) && !failure)
         return true;
-    return resolvedName(first) == resolvedName(second);
+    const auto resolvedFirst = resolvedName(first);
+    const auto resolvedSecond = resolvedName(second);
+    if (resolvedFirst == resolvedSecond)
+        return true;
+    if (!std::filesystem::equivalent(resolvedFirst.parent_path(),
+                                     resolvedSecond.parent_path(), failure) || failure)
+        return false;
+    const auto firstName = resolvedFirst.filename();
+    const auto secondName = resolvedSecond.filename();
+    const auto firstString = CFStringCreateWithFileSystemRepresentation(nullptr, firstName.c_str());
+    const auto secondString = CFStringCreateWithFileSystemRepresentation(nullptr, secondName.c_str());
+    CFStringCompareFlags options = kCFCompareNonliteral;
+    if (pathconf(resolvedFirst.parent_path().c_str(), _PC_CASE_SENSITIVE) != 1)
+        options = static_cast<CFStringCompareFlags>(options | kCFCompareCaseInsensitive);
+    const bool equal = firstString && secondString &&
+        CFStringCompare(firstString, secondString, options) == kCFCompareEqualTo;
+    if (firstString)
+        CFRelease(firstString);
+    if (secondString)
+        CFRelease(secondString);
+    return equal;
 }
 
 } // namespace detail
@@ -327,12 +349,8 @@ inline constexpr const char* sessionRecordRefusal =
     "image";
 
 /* Whether the session record of `request` is its image, its data disk or its
- * seed. The runtime opens the record for writing and cuts it to nothing before
- * the guest starts, so a disk of the guest must never be it. Asked twice: when
- * the request is read, where a data disk that is not there yet is compared by
- * its resolved name, and again once the data disk is made, because a name that
- * differs from the record's only in a way the file system ignores (case, on a
- * volume that ignores it) is one file only when both exist. */
+ * seed. The runtime truncates the record before the guest starts. It checks
+ * aliases both before disk preparation and before opening the recorder. */
 [[nodiscard]] inline bool sessionRecordNamesADisk(const ImageRequest& request)
 {
     if (request.sessionRecord.empty())
@@ -479,12 +497,16 @@ inline constexpr const char* sessionRecordRefusal =
     } catch (const uml::block::ImageDataDiskError& error) {
         std::fprintf(stderr, "Kernarium: cannot prepare the data disk: %s\n",
                      error.what());
-        return error.failure == uml::block::ImageDataDiskFailure::noSpace
-            ? KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_NO_SPACE
-            : KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_UNUSABLE;
+        switch (error.failure) {
+        case uml::block::ImageDataDiskFailure::noSpace:
+            return KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_NO_SPACE;
+        case uml::block::ImageDataDiskFailure::layoutMismatch:
+            return KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_LAYOUT_MISMATCH;
+        case uml::block::ImageDataDiskFailure::unusable:
+            return KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_UNUSABLE;
+        }
     }
-    /* Once the disk exists, a record path that differs only in case may
-     * resolve to the same file. The recorder has not opened anything yet. */
+    /* Recheck file identity before opening the recorder. */
     if (sessionRecordNamesADisk(*image)) {
         std::fprintf(stderr, "Kernarium: %s\n", sessionRecordRefusal);
         return -UML_EMULATOR_INVALID_ARGUMENT;

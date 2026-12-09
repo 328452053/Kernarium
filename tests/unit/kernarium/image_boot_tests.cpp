@@ -852,37 +852,21 @@ void resolvingAPathIsBounded()
     require(resolves(linked / "a" / ".." / "x"));
 }
 
-/* Case on a volume that ignores it: two names of a file that is not there yet
- * differ, and are one file only once it is, which the second question sees. */
+/* Refuse a case alias while both destination names are still absent. */
 void aSessionRecordThatDiffersInCaseIsADiskOnceTheDiskIsMade()
 {
     const uml::testing::ScratchSubdirectory scratch {"uml-image-boot-tests.XXXXXX"};
-    if (pathconf(scratch.path().c_str(), _PC_CASE_SENSITIVE) != 0) {
-        std::fputs("skipped: the volume of the scratch directory is case "
-                   "sensitive, so a name that differs in case is another file\n",
-                   stderr);
+    if (pathconf(scratch.path().c_str(), _PC_CASE_SENSITIVE) == 1)
         return;
-    }
     const auto image = scratch.path() / "image.erofs";
-    {
-        std::ofstream stream {image};
-        stream << "x";
-    }
+    require(static_cast<bool>(std::ofstream {image}));
     const auto disk = scratch.path() / "data.img";
     const auto record = scratch.path() / "DATA.IMG";
     auto boot = imageRequest(image.c_str(), disk.c_str());
-    const auto recordName = record.string();
-    boot.session_record_path = recordName.c_str();
-    std::string error;
-    /* Neither is there: the first question cannot know. */
-    auto request = readImageRequest(boot, error);
-    require(request.has_value());
-    require(!sessionRecordNamesADisk(*request));
-    uml::block::prepareImageDataDisk(disk, 16);
-    require(sessionRecordNamesADisk(*request));
-    /* And the next start is refused when the request is read. */
-    require(!readImageRequest(boot, error));
-    require(contains(error, "session_record_path"));
+    boot.session_record_path = record.c_str();
+    std::optional<ImageRequest> request;
+    require(prepareRequest(&boot, request) == -UML_EMULATOR_INVALID_ARGUMENT);
+    require(!fs::exists(disk) && !fs::exists(record));
 }
 
 void theKernelArgumentsNameTheThreeDisksInOrder()
@@ -950,7 +934,7 @@ void imagePreflightRefusesADifferentDataLayout()
         for (const unsigned gib : {16U, 32U}) {
             boot.data_gib = gib;
             require(prepareRequest(&boot, image) ==
-                    KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_UNUSABLE,
+                    KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_LAYOUT_MISMATCH,
                     "data layout mismatch status");
             require(fs::file_size(diskPath) == 16U * uml::android::gibibyte);
         }
@@ -960,7 +944,7 @@ void imagePreflightRefusesADifferentDataLayout()
 } // namespace
 
 /* The preflight creates the disk normally. Only the requested growth fails. */
-extern "C" int clonefile(const char*, const char*, uint32_t)
+extern "C" int fclonefileat(int, int, const char*, uint32_t)
 {
     require(cloneError != 0, "unexpected clone in the image boot test");
     errno = cloneError;
