@@ -68,12 +68,20 @@ with fewer than ten vCPUs); launcher defaults follow the
 ```sh
 cmake --workflow --preset check-unit        # the ordinary host check
 cmake --workflow --preset check-tooling     # tooling tests alone
+cmake --workflow --preset check-style       # pinned formatters and lint baselines
 cmake --workflow --preset check-integration # see below
 cmake --workflow --preset check-gpu
 cmake --workflow --preset check-gpu-asan-ubsan
 cmake --workflow --preset check-loader-asan-ubsan
 cmake --workflow --preset check-unit-census # after a gadget cache or census change
 ```
+
+The style workflow registers tooling tests only with `UML_BUILD_STYLE_TESTS`.
+The five formatter checks compare the working tree to HEAD during rollout.
+Each family switches to a full tracked-tree check after its sweep. The lint
+checks compare all eligible files against committed, shrink-only baselines.
+See the [style policy](../tools/style/README.md) and the
+[verified lint tools prefix](../dependencies/README.md#prepare-build-and-verify).
 
 Full sanitizer suites run separately (`macos-unit-asan-ubsan`/`unit-asan-ubsan`
 and `macos-unit-tsan`/`unit-tsan`, instrumenting Objective-C++ too). Sanitized
@@ -295,6 +303,26 @@ commands, `watch` semantics, failure statuses, and `launchd` setup. Keep all
 automation code in test targets, disable screen video and attachments, store
 result bundles under the state directory (not DerivedData), and place launchd
 job files and logs on a volume with ownership enabled.
+
+Hardware keyboard rows use [the Bluetooth keyboard driver](../Kernarium/scripts/bluetooth-keyboard.py)
+with a reserved Linux BlueZ controller reached over an existing SSH control
+connection. The driver sends complete HID key state independently of the
+automation host's UI actions. Its `--proof` mode registers GATT services and
+a short non-connectable advertisement without a device. Provision the helper
+with root-owned copies of `bluetooth_keyboard_guard.py` (executable) and
+`bluetooth_keyboard_trace.py` from `Kernarium/scripts/` under the root-owned
+`/usr/local/libexec/kernarium-bluetooth-keyboard/` directory. The driver needs
+non-interactive sudo for the installed guard's `serve` and `recover` commands.
+The guard restores the controller and removes the row's bond, including after
+transport loss. Its recovery record lives beside BlueZ state and is replayed
+before a new row. An approved pairing row admits one inbound candidate and
+can reconnect to its own saved bond while the row is open. An optional HCI
+trace distinguishes local publication, HCI transmission to the controller, and
+controller completion. Trace evidence ends at the controller.
+The protocol returns controller and registration status, report outcomes,
+and LED state without exposing Bluetooth names or addresses. The
+`kernarium-bluetooth-keyboard-report` tooling test exercises the encoder,
+cleanup, and trace attribution without BlueZ.
 
 ### Edge gestures (device only)
 

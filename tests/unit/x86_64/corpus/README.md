@@ -45,6 +45,17 @@ A repository case is accepted only when a native Intel run matches its declared
 values. Run one case with
 `uml_x86_64_fex_asm_runner --repository BINARY CONFIG`.
 
+## Cases that need a signal handler
+
+A case that needs what Linux reports for a fault, such as a page fault's
+address and error code, cannot end at `HLT`. The
+[x86-64 exception probe](../../../integration/x86_64/run_guest_x86_64_exceptions.py)
+runs those as guest programs with their own handler. A locked read-modify-write
+whose operand runs off its page reports a write at the first page it cannot
+write: the next page's first byte when the first page is writable, the
+operand's own first byte when it is not, whether the page is absent or
+read-only; the `x86-64-retirement` rows hold each engine to the same report.
+
 ## Regeneration
 
 Prepare the pinned `x86-conformance` inputs on a case-sensitive root

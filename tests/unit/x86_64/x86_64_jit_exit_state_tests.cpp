@@ -587,7 +587,7 @@ void far(std::uint32_t buffer_bytes)
 		probe.gpr(Register::rsi) = unmapped;
 		result = machine.run(probe, far_block_instructions);
 		expect(result.reason == ExitReason::memory_fault, label, "locked fault");
-		expect_fault(result, unmapped + 0x7c, MemoryAccess::read, label);
+		expect_fault(result, unmapped + 0x7c, MemoryAccess::write, label);
 		expect(probe.rip == block_at(block) + 5, label, "locked fault rip");
 		expect(result.retired_instructions == 1, label, "locked fault retired");
 		if (block % (20 * far_step) == 0)
@@ -626,9 +626,10 @@ int main(int argc, char **argv)
 		crossing_pages();
 		locked("locked in a page", data_base + 0x10c);
 		locked("locked across pages", data_base + 0xffc);
-		/* A split operand is read into the host's copy first. */
-		locked("locked across the end", data_end - 4, MemoryAccess::read);
-		locked("locked split in a hole", unmapped + 12, MemoryAccess::read);
+		/* A split operand is read into the host's copy first, but x86
+		 * reports a locked operand as a write wherever it faults. */
+		locked("locked across the end", data_end - 4, MemoryAccess::write);
+		locked("locked split in a hole", unmapped + 12, MemoryAccess::write);
 		locked("locked in a hole", unmapped, MemoryAccess::write);
 		budgets();
 		flags_across_a_budget();

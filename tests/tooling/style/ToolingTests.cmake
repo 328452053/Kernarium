@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
+# Each family switches from changed to all after its formatting sweep.
+set(_style_scope_cpp changed)
+set(_style_scope_swift changed)
+set(_style_scope_python changed)
+set(_style_scope_cmake changed)
+set(_style_scope_shell changed)
+foreach(_family IN ITEMS cpp swift python cmake shell)
+    set(_scope "${_style_scope_${_family}}")
+    set(_delta_args)
+    if(_scope STREQUAL "changed")
+        set(_delta_args --base HEAD --allow-empty-diff)
+    endif()
+    uml_add_tooling_test(NAME style-format-${_family}
+        COMMAND "${Python3_EXECUTABLE}"
+            "${PROJECT_SOURCE_DIR}/scripts/check-formatting.py"
+            --language "${_family}" --scope "${_scope}" ${_delta_args}
+        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" TIMEOUT 30)
+endforeach()
+
+foreach(_family IN ITEMS swift python shell markdown)
+    uml_add_tooling_test(NAME style-lint-${_family}
+        COMMAND "${Python3_EXECUTABLE}"
+            "${PROJECT_SOURCE_DIR}/scripts/check-lint.py" --language "${_family}"
+        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" TIMEOUT 30)
+endforeach()
+
+set(_apple_metadata_check "${CMAKE_CURRENT_LIST_DIR}/test_apple_metadata_checks.py")
+uml_add_tooling_test(NAME style-format-apple-metadata
+    COMMAND "${Python3_EXECUTABLE}" "${_apple_metadata_check}" check
+        "${PROJECT_SOURCE_DIR}"
+    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" TIMEOUT 30)
+uml_add_tooling_test(NAME style-apple-metadata-fixtures
+    COMMAND "${Python3_EXECUTABLE}" "${_apple_metadata_check}" fixtures
+        "${CMAKE_BINARY_DIR}"
+    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" TIMEOUT 30)
+
+foreach(_fixture IN ITEMS runner-formatting-fixtures runner-lint-fixtures
+        reformat-branch-fixture workflow-isolation)
+    uml_add_tooling_test(NAME style-${_fixture}
+        COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_LIST_DIR}/test_style.py" "${_fixture}"
+            "${CMAKE_BINARY_DIR}"
+        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" TIMEOUT 55)
+endforeach()

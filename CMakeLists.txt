@@ -72,6 +72,8 @@ endif()
 option(UML_BUILD_TOOLING_TESTS
     "Build and register host-only repository/tooling validation tests"
     ${_uml_build_tooling_tests_default})
+option(UML_BUILD_STYLE_TESTS
+    "Register pinned formatter and linter checks" OFF)
 set(UML_INTEGRATION_ROOTFS "" CACHE FILEPATH
     "Unified EROFS rootfs image used by integration tests")
 option(UML_ENABLE_EXTERNAL_NETWORK_TESTS
@@ -282,7 +284,7 @@ target_compile_definitions(uml_guest_page_configuration INTERFACE
     DARWIN_UML_SIGNED_KERNEL_CARRIER=${UML_SIGNED_KERNEL_CARRIER})
 
 if(UML_BUILD_UNIT_TESTS OR UML_BUILD_INTEGRATION_TESTS OR
-   UML_BUILD_TOOLING_TESTS)
+   UML_BUILD_TOOLING_TESTS OR UML_BUILD_STYLE_TESTS)
     enable_testing()
 endif()
 
@@ -329,6 +331,10 @@ endif()
 if(UML_BUILD_UNIT_TESTS OR UML_BUILD_INTEGRATION_TESTS OR
    UML_BUILD_TOOLING_TESTS)
     add_subdirectory(tests)
+endif()
+
+if(UML_BUILD_STYLE_TESTS)
+    add_subdirectory(tests/tooling/style)
 endif()
 
 uml_write_architecture_manifest()
