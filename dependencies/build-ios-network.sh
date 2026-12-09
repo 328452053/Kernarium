@@ -16,14 +16,12 @@ DEPLOYMENT_TARGET=26.0
 PLATFORM=ios-simulator
 VERIFY_ONLY=0
 
-fail()
-{
+fail() {
 	printf '%s\n' "dependencies/build-ios-network.sh: $*" >&2
 	exit 1
 }
 
-usage()
-{
+usage() {
 	printf '%s\n' \
 		"Usage: dependencies/build-ios-network.sh [options]" \
 		"" \
@@ -68,7 +66,7 @@ while [ "$#" -gt 0 ]; do
 		VERIFY_ONLY=1
 		shift
 		;;
-	-h|--help)
+	-h | --help)
 		usage
 		exit 0
 		;;
@@ -77,12 +75,12 @@ while [ "$#" -gt 0 ]; do
 done
 
 case "$JOBS" in
-''|*[!0-9]*) fail "jobs must be a positive integer" ;;
+'' | *[!0-9]*) fail "jobs must be a positive integer" ;;
 esac
 [ "$JOBS" -gt 0 ] || fail "jobs must be a positive integer"
 [ "$(uname -s)" = Darwin ] || fail "the network build requires macOS"
 case "$(uname -m)" in
-arm64|aarch64) ;;
+arm64 | aarch64) ;;
 *) fail "the iOS network build requires an arm64 host" ;;
 esac
 case "$PLATFORM" in
@@ -92,7 +90,7 @@ ios-simulator)
 	SUBSYSTEM=ios-simulator
 	CMAKE_SYSROOT=iphonesimulator
 	RECEIPT_NAME=ios-simulator-network-arm64.tsv
-		DEFAULT_PREFIX="$ROOT_DIR/.build/dependencies/ios-simulator-arm64/network"
+	DEFAULT_PREFIX="$ROOT_DIR/.build/dependencies/ios-simulator-arm64/network"
 	;;
 ios)
 	SDK_NAME=iphoneos
@@ -100,7 +98,7 @@ ios)
 	SUBSYSTEM=ios
 	CMAKE_SYSROOT=iphoneos
 	RECEIPT_NAME=ios-device-network-arm64.tsv
-		DEFAULT_PREFIX="$ROOT_DIR/.build/dependencies/ios-device-arm64/network"
+	DEFAULT_PREFIX="$ROOT_DIR/.build/dependencies/ios-device-arm64/network"
 	;;
 *) fail "platform must be ios or ios-simulator" ;;
 esac
@@ -120,8 +118,7 @@ elif [ "$VERIFY_ONLY" -eq 1 ]; then
 	fail "prefix to verify does not exist: $PREFIX"
 fi
 
-verify_prefix()
-{
+verify_prefix() {
 	cmake -DPREFIX="$1" -DSOURCE_ROOT="$ROOT_DIR" \
 		-DPLATFORM="$PLATFORM" -P "$VERIFY_SCRIPT"
 }
@@ -175,8 +172,7 @@ PREFIX_PARENT=$(CDPATH= cd -- "$PREFIX_PARENT" && pwd -P)
 PREFIX="$PREFIX_PARENT/$(basename -- "$PREFIX")"
 TEMP_ROOT=$(mktemp -d "$WORK_ROOT/source-build.XXXXXX")
 STAGE=$(mktemp -d "$PREFIX_PARENT/.ios-network-prefix.XXXXXX")
-cleanup()
-{
+cleanup() {
 	if [ -n "${TEMP_ROOT:-}" ] && [ -d "$TEMP_ROOT" ]; then
 		rm -rf -- "$TEMP_ROOT"
 	fi
@@ -241,7 +237,7 @@ mkdir -p -- "$BUILDS/libffi"
 	"$MAKE" install
 )
 
-cat > "$CROSS_FILE" <<EOF
+cat >"$CROSS_FILE" <<EOF
 [properties]
 needs_exe_wrapper = true
 
@@ -275,8 +271,7 @@ cpu = 'arm64'
 endian = 'little'
 EOF
 
-meson_setup()
-{
+meson_setup() {
 	PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR="$STAGE/lib/pkgconfig" \
 		PKG_CONFIG_SYSROOT_DIR= \
 		"$MESON" setup "$@" --cross-file "$CROSS_FILE"
@@ -317,6 +312,6 @@ cp "$RECEIPT" \
 printf 'source\ttree\nglib-ios\t%s\nlibslirp\t%s\n' \
 	"$(git -C "$SOURCE_ROOT/glib-ios" rev-parse 'HEAD^{tree}')" \
 	"$(git -C "$SOURCE_ROOT/libslirp" rev-parse 'HEAD^{tree}')" \
-	> "$STAGE/share/uml-dependencies/source-trees.tsv"
+	>"$STAGE/share/uml-dependencies/source-trees.tsv"
 publish_verified "$STAGE" "$PREFIX" verify_prefix \
 	"iOS network dependency prefix"
