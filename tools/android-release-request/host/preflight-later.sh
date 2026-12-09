@@ -11,20 +11,20 @@ log() { :; } # The sealed build's process scan writes no log during observation.
 
 writable_directory() { [ -d "$1" ] && [ ! -L "$1" ] && [ -w "$1" ] && [ -x "$1" ]; }
 private_directory_or_absent() {
-    local owner
-    absent "$1" || {
-        writable_directory "$1" && owner=$(stat -c '%a:%u' -- "$1") && [ "$owner" = "700:$(id -u)" ]
-    }
+	local owner
+	absent "$1" || {
+		writable_directory "$1" && owner=$(stat -c '%a:%u' -- "$1") && [ "$owner" = "700:$(id -u)" ]
+	}
 }
 output_owner() {
-    local marker=$out/.u6-lane-output actual
-    if absent "$out"; then return 0; fi
-    [ -d "$out" ] && [ ! -L "$out" ] && [ -f "$marker" ] && [ ! -L "$marker" ] &&
-        actual=$(head -n 1 "$marker") &&
-        [ "$actual" = 'u6b-build.sh output: delete the whole directory to start clean' ]
+	local marker=$out/.u6-lane-output actual
+	if absent "$out"; then return 0; fi
+	[ -d "$out" ] && [ ! -L "$out" ] && [ -f "$marker" ] && [ ! -L "$marker" ] &&
+		actual=$(head -n 1 "$marker") &&
+		[ "$actual" = 'u6b-build.sh output: delete the whole directory to start clean' ]
 }
 upload_paths() {
-    python3 -I -B - "$work" "$stage_members" <<'PY'
+	python3 -I -B - "$work" "$stage_members" <<'PY'
 import json, os, stat, sys
 from pathlib import Path
 
@@ -48,21 +48,21 @@ for name in json.loads(sys.argv[2]):
 PY
 }
 producer_writable() {
-    local actual
-    actual=$(git -C "$producer" rev-parse --absolute-git-dir) &&
-        writable_directory "$producer" && writable_directory "$actual"
+	local actual
+	actual=$(git -C "$producer" rev-parse --absolute-git-dir) &&
+		writable_directory "$producer" && writable_directory "$actual"
 }
 stamped_base() {
-    local actual
-    actual=$(sed -n 's/^producer=//p' "$work/stamp-prepared") && [ "$actual" = "$base" ]
+	local actual
+	actual=$(sed -n 's/^producer=//p' "$work/stamp-prepared") && [ "$actual" = "$base" ]
 }
 build_free_space() {
-    local available
-    available=$(df -BG --output=avail -- "$work" | tail -n 1 | tr -dc 0-9) &&
-        [ "${available:-0}" -ge 250 ]
+	local available
+	available=$(df -BG --output=avail -- "$work" | tail -n 1 | tr -dc 0-9) &&
+		[ "${available:-0}" -ge 250 ]
 }
 routes_ready() {
-    python3 -I -B - "$tree" "$route_plan" <<'PY'
+	python3 -I -B - "$tree" "$route_plan" <<'PY'
 import json, subprocess, sys
 from pathlib import Path
 
@@ -82,32 +82,32 @@ for path, old, new in plan:
 PY
 }
 scan_projects() {
-    local project changes
-    [ -s "$tree/.repo/project.list" ] || return 1
-    while IFS= read -r project; do
-        [[ $project =~ ^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$ ]] || return 1
-        case "/$project/" in */../*|*/./*) return 1 ;; esac
-        changes=$(git -C "$tree/$project" status --porcelain) && [ -z "$changes" ] || return 1
-    done < "$tree/.repo/project.list"
+	local project changes
+	[ -s "$tree/.repo/project.list" ] || return 1
+	while IFS= read -r project; do
+		[[ $project =~ ^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$ ]] || return 1
+		case "/$project/" in */../* | */./*) return 1 ;; esac
+		changes=$(git -C "$tree/$project" status --porcelain) && [ -z "$changes" ] || return 1
+	done <"$tree/.repo/project.list"
 }
 project_status() {
-    timeout -k 5 420 bash -c "$(declare -f scan_projects); tree=\$1; scan_projects" bash "$tree"
+	timeout -k 5 420 bash -c "$(declare -f scan_projects); tree=\$1; scan_projects" bash "$tree"
 }
 tool_versions() {
-    local clang=$tree/prebuilts/clang/host/linux-x86/clang-r596125/bin actual tool
-    for tool in "$clang/clang" "$clang/ld.lld"; do
-        [ -f "$tool" ] && [ -x "$tool" ] &&
-            actual=$("$tool" --version 2>&1) && [ -n "$actual" ] || return 1
-    done
-    tool="$tree/prebuilts/jdk/jdk21/linux-x86/bin/java"
-    [ -f "$tool" ] && [ -x "$tool" ] &&
-        actual=$("$tool" -XX:-UsePerfData -version 2>&1) && [ -n "$actual" ]
+	local clang=$tree/prebuilts/clang/host/linux-x86/clang-r596125/bin actual tool
+	for tool in "$clang/clang" "$clang/ld.lld"; do
+		[ -f "$tool" ] && [ -x "$tool" ] &&
+			actual=$("$tool" --version 2>&1) && [ -n "$actual" ] || return 1
+	done
+	tool="$tree/prebuilts/jdk/jdk21/linux-x86/bin/java"
+	[ -f "$tool" ] && [ -x "$tool" ] &&
+		actual=$("$tool" -XX:-UsePerfData -version 2>&1) && [ -n "$actual" ]
 }
 remote_tools() {
-    local tool
-    for tool in bash chmod git python3 repo sha256sum tar timeout; do
-        command -v "$tool" >/dev/null || return 1
-    done
+	local tool
+	for tool in bash chmod git python3 repo sha256sum tar timeout; do
+		command -v "$tool" >/dev/null || return 1
+	done
 }
 
 check remote-tools remote_tools

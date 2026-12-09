@@ -12,61 +12,61 @@ home_dir=
 producer_head_verified=0
 producer_clean_verified=0
 check() {
-    local name=$1
-    shift
-    if "$@" >/dev/null 2>&1; then
-        if [ "$mode" = observe ]; then printf 'PASS %s%s\n' "$prefix" "$name"; fi
-    elif [ "$mode" = observe ]; then
-        printf 'REFUSE %s%s\n' "$prefix" "$name"
-    else
-        printf 'preflight-refused check=%s\n' "$name"
-        exit 1
-    fi
+	local name=$1
+	shift
+	if "$@" >/dev/null 2>&1; then
+		if [ "$mode" = observe ]; then printf 'PASS %s%s\n' "$prefix" "$name"; fi
+	elif [ "$mode" = observe ]; then
+		printf 'REFUSE %s%s\n' "$prefix" "$name"
+	else
+		printf 'preflight-refused check=%s\n' "$name"
+		exit 1
+	fi
 }
 absent() { [ ! -e "$1" ] && [ ! -L "$1" ]; }
 value() {
-    local actual
-    actual=$(cat -- "$1") && [ "$actual" = "$2" ]
+	local actual
+	actual=$(cat -- "$1") && [ "$actual" = "$2" ]
 }
 head_is() {
-    local actual
-    if actual=$(git -C "$producer" rev-parse HEAD) && [ "$actual" = "$base" ]; then
-        producer_head_verified=1
-    else
-        return 1
-    fi
+	local actual
+	if actual=$(git -C "$producer" rev-parse HEAD) && [ "$actual" = "$base" ]; then
+		producer_head_verified=1
+	else
+		return 1
+	fi
 }
 clean_producer() {
-    local changes
-    if changes=$(git -C "$producer" status --porcelain --untracked-files=all) && [ -z "$changes" ]; then
-        producer_clean_verified=1
-    else
-        return 1
-    fi
+	local changes
+	if changes=$(git -C "$producer" status --porcelain --untracked-files=all) && [ -z "$changes" ]; then
+		producer_clean_verified=1
+	else
+		return 1
+	fi
 }
 prepared_digest() {
-    local actual
-    actual=$(sha256sum -- "$work/stamp-prepared") && [ "${actual%% *}" = "$stamp" ]
+	local actual
+	actual=$(sha256sum -- "$work/stamp-prepared") && [ "${actual%% *}" = "$stamp" ]
 }
 free_disk() {
-    local available
-    available=$(df -Pk -- "$1" | awk 'NR==2 {print $4}') && [ "$available" -ge "$2" ]
+	local available
+	available=$(df -Pk -- "$1" | awk 'NR==2 {print $4}') && [ "$available" -ge "$2" ]
 }
 home_path() {
-    local actual
-    if actual=$(getent passwd "$(id -u)" | cut -d: -f6) &&
-        [[ $actual =~ ^(/[A-Za-z0-9._-]+)+$ ]] && [ -d "$actual" ]; then
-        home_dir=$actual
-    else
-        return 1
-    fi
+	local actual
+	if actual=$(getent passwd "$(id -u)" | cut -d: -f6) &&
+		[[ $actual =~ ^(/[A-Za-z0-9._-]+)+$ ]] && [ -d "$actual" ]; then
+		home_dir=$actual
+	else
+		return 1
+	fi
 }
 publish_receipt() {
-    printf 'run=%s id=%s n=71 rc=0\n' "$publisher" "$id" | cmp -s "$work/rel-$id/publish-receipt" -
+	printf 'run=%s id=%s n=71 rc=0\n' "$publisher" "$id" | cmp -s "$work/rel-$id/publish-receipt" -
 }
 publication_floor() {
-    [ -n "${home_dir:-}" ] || return 1
-    python3 -I -B - "$producer" "$base" "$work" "$home_dir/u6-build-work" <<'PY'
+	[ -n "${home_dir:-}" ] || return 1
+	python3 -I -B - "$producer" "$base" "$work" "$home_dir/u6-build-work" <<'PY'
 import json
 import os
 import stat
@@ -120,26 +120,26 @@ for root in dict.fromkeys((work, legacy)):
 PY
 }
 old_requests_absent() {
-    local request
-    for request in "${work%/*}"/{r36-proof-work/request-*,u6-build-work/accsoong-requests/request-tts2*}; do
-        absent "$request" || return 1
-    done
+	local request
+	for request in "${work%/*}"/{r36-proof-work/request-*,u6-build-work/accsoong-requests/request-tts2*}; do
+		absent "$request" || return 1
+	done
 }
 android=$producer/android/lineage-24
 verify_source() {
-    [ "$producer_head_verified" = 1 ] && [ "$producer_clean_verified" = 1 ] || return 1
-    python3 -B "$android/tools/$1.py" --android-root "$android" --aosp-source "$tree" "${@:2}"
+	[ "$producer_head_verified" = 1 ] && [ "$producer_clean_verified" = 1 ] || return 1
+	python3 -B "$android/tools/$1.py" --android-root "$android" --aosp-source "$tree" "${@:2}"
 }
 
 if [ "$mode" = verify ]; then
-    check published-directory test -d "$work/rel-$id"
-    check published-directory-unlinked test ! -L "$work/rel-$id"
-    check published-receipt test -f "$work/rel-$id/publish-receipt"
-    check published-receipt-unlinked test ! -L "$work/rel-$id/publish-receipt"
-    check published-receipt-identity publish_receipt
-    check published-digests test -s "$work/rel-$id/release.sha256"
+	check published-directory test -d "$work/rel-$id"
+	check published-directory-unlinked test ! -L "$work/rel-$id"
+	check published-receipt test -f "$work/rel-$id/publish-receipt"
+	check published-receipt-unlinked test ! -L "$work/rel-$id/publish-receipt"
+	check published-receipt-identity publish_receipt
+	check published-digests test -s "$work/rel-$id/release.sha256"
 else
-    check release-destination absent "$work/rel-$id"
+	check release-destination absent "$work/rel-$id"
 fi
 check work-directory test -d "$work"
 check tree-directory test -d "$tree"
@@ -153,22 +153,22 @@ check prior-producer-head head_is
 check prior-producer-clean clean_producer
 check prepared-digest prepared_digest
 for stage in check pin mesa access preflight apply port; do
-    check "stamp-$stage" test -f "$work/stamp-$stage"
+	check "stamp-$stage" test -f "$work/stamp-$stage"
 done
 check prepared-heads test -s "$work/prep-out/heads.txt"
 check work-free-space free_disk "$work" 262144000
 check tree-free-space free_disk "$tree" 262144000
 check login-home home_path
 if [ "$mode" != verify ]; then
-    check publication-floor publication_floor
+	check publication-floor publication_floor
 fi
 check old-requests old_requests_absent
 check prepared-aosp verify_source verify-aosp-patches --expect final
 check prepared-mesa verify_source verify-mesa-venus-source
 if [ "$mode" = launch ]; then
-    echo "PASS live build-64 baseline, prepared stamp, source, free disk and publication floor"
+	echo "PASS live build-64 baseline, prepared stamp, source, free disk and publication floor"
 elif [ "$mode" = verify ]; then
-    echo "PASS published build-71 baseline and prepared sources"
+	echo "PASS published build-71 baseline and prepared sources"
 else
-    printf 'OBSERVE builder complete\n'
+	printf 'OBSERVE builder complete\n'
 fi
