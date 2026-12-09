@@ -392,8 +392,6 @@ class Transport:
             options += [
                 "-T",
                 "-o",
-                "ControlMaster=no",
-                "-o",
                 "StrictHostKeyChecking=yes",
                 "-o",
                 "UpdateHostKeys=no",

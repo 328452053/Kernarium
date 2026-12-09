@@ -7,6 +7,7 @@ stage_members=${12}
 route_plan=${13}
 out=$tree/out-andarium-user
 W=$tree
+LOG=/dev/null
 log() { :; } # The sealed build's process scan writes no log during observation.
 
 writable_directory() { [ -d "$1" ] && [ ! -L "$1" ] && [ -w "$1" ] && [ -x "$1" ]; }

@@ -58,7 +58,7 @@ esac
 """,
     )
     executable(tools / "repo", "exit 0\n")
-    executable(tools / "ps", "exit 0\n")
+    executable(tools / "ps", 'printf "%s" "${FIXTURE_BUILD:-}"\n')
     for tool in ("verify-aosp-patches", "verify-mesa-venus-source", "verify-accessibility-source"):
         put(producer / f"android/lineage-24/tools/{tool}.py", "raise SystemExit(0)\n")
     put(sync / "sync.done", "rc=0\n")
@@ -297,12 +297,14 @@ def observe(root, model):
     (root / "r36-proof-work").mkdir()
     (root / "r36-proof-work/request-abandoned").symlink_to("absent")
     (Path(model.bindings["REMOTE_SDK"]) / "SDKSettings.json").unlink()
+    model.env["FIXTURE_BUILD"] = "another soong_ui process\n"
     rc, lines = run()
     assert rc == 1, lines
     for name in (
         "preflight-prior-build-number",
         "preflight-old-requests",
         "later-number-inventory",
+        "later-other-build",
         "later-sdk-settings",
     ):
         assert f"REFUSE {name}" in lines, lines
