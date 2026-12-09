@@ -218,13 +218,13 @@ bool TranslatedCodeStore::lookup(const StoreRequest &request, Page page, StoreCo
 }
 
 void TranslatedCodeStore::compiled(const StoreRequest &request, Page page,
-	const StoreReadRecord &reads, const StoreEmission &emission) noexcept
+	const StoreReadRecord &reads, const StoreEmission &emission,
+	StoreRecordedBytes &recorded) noexcept
 {
 	if (impl_ == nullptr || !reads.Valid || reads.End <= reads.First ||
 	    emission.Code.empty() || emission.Code.size() > segment_bytes ||
 	    emission.Sites.size_bytes() > segment_bytes)
 		return;
-	std::array<StoreByte, StorePageSize> recorded;
 	std::size_t count{};
 	for (auto offset = reads.First; offset < reads.End; ++offset) {
 		if (!reads.Read[offset])

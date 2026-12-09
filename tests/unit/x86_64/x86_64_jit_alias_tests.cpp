@@ -46,8 +46,10 @@
 #include <initializer_list>
 #include <memory>
 #include <new>
+#include <string_view>
 #include <sys/mman.h>
 #include <thread>
+#include <utility>
 #include <vector>
 
 /* The next allocation of exactly this many bytes fails: the registry's page
@@ -1084,7 +1086,7 @@ void test_translated_code_store()
 	reader.map(destination, original, 0, rx, 1);
 	run(reader, destination, 32);
 
-	failing_scalar_size = sizeof(jit::StoreCopy);
+	failing_scalar_size = sizeof(jit::StoreScratch);
 	Space no_copy{9504, true, &store};
 	require(failing_scalar_size == 0, "copy-out allocation refusal was not exercised");
 	no_copy.map(source, original, 0, rx, 1);
@@ -1112,7 +1114,7 @@ void test_translated_code_store()
 	std::puts("translated code shift, remap, execute refusal, writer and allocation failure passed");
 }
 
-void test_translated_store_guest_write_handover()
+void test_translated_store_guest_write_handover(std::string_view only = {})
 {
 	const Clean clean;
 	using uml::cpu::ExitReason;
@@ -1129,7 +1131,12 @@ void test_translated_store_guest_write_handover()
 			0xb8, 1, 0, 0, 0, 0x0f, 0x05});
 	};
 	unsigned long generation = 9600;
-	for (const auto route : {Route::guest, Route::alias, Route::kernel_copy}) {
+	const std::array routes{std::pair{Route::guest, "guest-store"},
+		std::pair{Route::alias, "alias"}, std::pair{Route::kernel_copy, "kernel-copy"}};
+	unsigned passed = 0;
+	for (const auto &[route, name] : routes) {
+		if (!only.empty() && only != name)
+			continue;
 		jit::TranslatedCodeStore store;
 		ScratchBacking source_frame{"uml-store-source-XXXXXX", page};
 		ScratchBacking frame{"uml-store-destination-XXXXXX", page};
@@ -1210,8 +1217,12 @@ void test_translated_store_guest_write_handover()
 		require(held.to_system_call(destination) == 3 &&
 				held.engine().diagnostics().replayed_code_ranges != 0,
 			"a later hand-over did not consume the writer's publication");
+		std::printf("translated-store handover passed for %s\n", name);
+		++passed;
 	}
-	std::puts("translated-store handover passed for guest store, alias and kernel copy (3/3)");
+	require(passed == (only.empty() ? routes.size() : 1), "unknown handover route");
+	if (only.empty())
+		std::puts("translated-store handover passed for guest store, alias and kernel copy (3/3)");
 }
 
 } // namespace
@@ -1327,6 +1338,11 @@ void test_helper_stores_reach_the_next_instruction()
 
 int main(int argc, char **argv)
 {
+	if (argc == 3 && std::strcmp(argv[1], "translated-code-handover") == 0) {
+		test_translated_store_guest_write_handover(argv[2]);
+		return 0;
+	}
+
 	if (argc == 2 && std::strcmp(argv[1], "translated-code") == 0) {
 		test_translated_code_store();
 		test_translated_store_guest_write_handover();

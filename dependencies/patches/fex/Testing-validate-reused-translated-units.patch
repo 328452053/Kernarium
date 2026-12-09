@@ -8,14 +8,14 @@ separate test archives. Compare against a fresh compile at the reserved
 destination using the held proof bytes.
 ---
  FEXCore/Source/Interface/Core/CPUBackend.h | 12 +++++
- FEXCore/Source/Interface/Core/Core.cpp     | 54 +++++++++++++++++++++-
+ FEXCore/Source/Interface/Core/Core.cpp     | 56 +++++++++++++++++++++-
  FEXCore/Source/Interface/Core/Frontend.cpp | 11 +++++
  FEXCore/Source/Interface/Core/Frontend.h   |  3 ++
  FEXCore/Source/Interface/Core/JIT/JIT.cpp  | 24 ++++++++++
- 5 files changed, 103 insertions(+), 1 deletion(-)
+ 5 files changed, 105 insertions(+), 1 deletion(-)
 
 diff --git a/FEXCore/Source/Interface/Core/CPUBackend.h b/FEXCore/Source/Interface/Core/CPUBackend.h
-index 32d5324a0f50b1c761d411204a068301cafc44e0..ad1e31b3e162cff123ed514197e590ff64711c33 100644
+index c5fb9dc0fae449da970424b7edf8412b8a86c4d8..e469880a1eac510e82b8e3207ae05ba9e107a9e2 100644
 --- a/FEXCore/Source/Interface/Core/CPUBackend.h
 +++ b/FEXCore/Source/Interface/Core/CPUBackend.h
 @@ -45,11 +45,23 @@ namespace CodeSerialize {
@@ -35,7 +35,7 @@ index 32d5324a0f50b1c761d411204a068301cafc44e0..ad1e31b3e162cff123ed514197e590ff
      Context::EmbedderCodeStore* Store {};
      const Context::StoreReadRecord* Reads {};
      const uint8_t* Page {};
-     std::array<Context::StoreSite, 1024> Sites {};
+     std::span<Context::StoreSite> Sites;
 +#if FEX_TRANSLATED_CODE_REFERENCE
 +    StoreReference* Reference {};
 +#endif
@@ -43,7 +43,7 @@ index 32d5324a0f50b1c761d411204a068301cafc44e0..ad1e31b3e162cff123ed514197e590ff
  
    class CPUBackend {
 diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
-index 49562acad557a9a571603ddfc219b522ab838cbb..7d11b10060af4ac93cfdbec5fffe40770a1d34ed 100644
+index b7117dd80f9ac8a38eb66b2332f52f1ee82a4ee5..81c087ebf404f08ceef85d62c1cd5dc1f68561df 100644
 --- a/FEXCore/Source/Interface/Core/Core.cpp
 +++ b/FEXCore/Source/Interface/Core/Core.cpp
 @@ -862,6 +862,14 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
@@ -61,7 +61,7 @@ index 49562acad557a9a571603ddfc219b522ab838cbb..7d11b10060af4ac93cfdbec5fffe4077
  StoreConfiguration ContextImpl::GetStoreConfiguration() const {
    const auto Features = HostFeatures.HashForCaching();
    return {{
-@@ -890,6 +898,36 @@ uintptr_t ContextImpl::TryPlaceStoredCode(Core::InternalThreadState* Thread, uin
+@@ -890,6 +898,38 @@ uintptr_t ContextImpl::TryPlaceStoredCode(Core::InternalThreadState* Thread, uin
    }
  
    const auto GuestPage = GuestRIP & FEXCore::Utils::FEX_PAGE_MASK;
@@ -74,9 +74,11 @@ index 49562acad557a9a571603ddfc219b522ab838cbb..7d11b10060af4ac93cfdbec5fffe4077
 +    for (auto Byte : Unit.Bytes) {
 +      Snapshot.Observe(Byte.Offset, Byte.Value);
 +    }
-+    StoreReadRecord Observed;
++    auto& Scratch = CodeStore->Scratch();
++    auto& Observed = Scratch.Reads;
++    Observed.Reset();
 +    CPU::StoreReference Reference {Destination, Unit};
-+    CPU::StoreCompile Compile {.Reference = &Reference};
++    CPU::StoreCompile Compile {.Sites = Scratch.Sites, .Reference = &Reference};
 +    Decoder.StoreSnapshot = &Snapshot;
 +    Decoder.StoreReads = &Observed;
 +    Decoder.StorePageBase = GuestPage;
@@ -98,7 +100,7 @@ index 49562acad557a9a571603ddfc219b522ab838cbb..7d11b10060af4ac93cfdbec5fffe4077
    if (!CodeStore->ReadyToPublish()) {
      Thread->FrontendDecoder->ResetExecutableRangeCache();
      Page = nullptr;
-@@ -904,6 +942,9 @@ uintptr_t ContextImpl::TryPlaceStoredCode(Core::InternalThreadState* Thread, uin
+@@ -904,6 +944,9 @@ uintptr_t ContextImpl::TryPlaceStoredCode(Core::InternalThreadState* Thread, uin
    auto* HostEntry = Destination.BufferAllocationOffset + Unit.EntryOffset;
    Thread->LookupCache->AddBlockMapping(Thread, GuestRIP, std::span {&GuestPage, 1}, HostEntry);
    CodeStore->Placed();
@@ -108,7 +110,7 @@ index 49562acad557a9a571603ddfc219b522ab838cbb..7d11b10060af4ac93cfdbec5fffe4077
    return reinterpret_cast<uintptr_t>(HostEntry);
  }
  
-@@ -933,7 +974,11 @@ ContextImpl::CompileCodeResult ContextImpl::CompileCode(FEXCore::Core::InternalT
+@@ -933,7 +976,11 @@ ContextImpl::CompileCodeResult ContextImpl::CompileCode(FEXCore::Core::InternalT
      // We could lock CodeBufferWriteMutex earlier to prevent this from happening,
      // but this would increase lock contention. Redundant frontend runs aren't
      // as expensive and are easily reverted.
@@ -121,7 +123,7 @@ index 49562acad557a9a571603ddfc219b522ab838cbb..7d11b10060af4ac93cfdbec5fffe4077
        if (auto Block = Thread->LookupCache->FindBlock(Thread, GuestRIP)) {
          // Raced to compile, release the OpDispatcher IR.
          Thread->OpDispatcher->DelayedDisownBuffer();
-@@ -955,6 +1000,9 @@ ContextImpl::CompileCodeResult ContextImpl::CompileCode(FEXCore::Core::InternalT
+@@ -955,6 +1002,9 @@ ContextImpl::CompileCodeResult ContextImpl::CompileCode(FEXCore::Core::InternalT
      // The store only handles the usual embedded basic block and its
      // complete, single-page source observation.
      if (Store &&
@@ -131,7 +133,7 @@ index 49562acad557a9a571603ddfc219b522ab838cbb..7d11b10060af4ac93cfdbec5fffe4077
          (!NeedsAddGuestCodeRanges || StartAddr != GuestRIP || Length == 0 ||
           Thread->FrontendDecoder->GetDecodedBlockInfo()->CodePages.size() != 1)) {
        Store = nullptr;
-@@ -1115,6 +1163,10 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
+@@ -1113,6 +1163,10 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
      return reinterpret_cast<uintptr_t>(CodePtr);
    }
  
@@ -179,7 +181,7 @@ index 2a6b2c5cb0fdc0d919ad62262cf564c4c4cc709f..cea1733c5e79ffb3475203d3ad6cc5bd
    bool StorePageDenied {};
  
 diff --git a/FEXCore/Source/Interface/Core/JIT/JIT.cpp b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
-index 5504d3ae444bb07667e08ba2d2525ab87378dddf..3c3b746eb521623281ef584d2b3304618451b5b2 100644
+index 1cfde84ad7c24fc8d16ec0350abd582706cca82a..b7416a4d3c22a52c727954310b805fac2388831d 100644
 --- a/FEXCore/Source/Interface/Core/JIT/JIT.cpp
 +++ b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
 @@ -1296,6 +1296,30 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size

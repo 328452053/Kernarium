@@ -368,6 +368,7 @@ public:
 	std::optional<FEXCore::ExecutableFileSectionInfo> LookupExecutableFileSection(
 		Core::InternalThreadState *, uint64_t address) override;
 
+	FEXCore::Context::StoreCompileScratch &Scratch() noexcept override;
 	void Begin(std::uint64_t rip, FEXCore::Context::StoreConfiguration config) noexcept override;
 	bool Lookup(TranslatedCodeStore::Page page, FEXCore::Context::StoredCode &unit) noexcept override;
 	void Compiled(TranslatedCodeStore::Page page, const FEXCore::Context::StoreReadRecord &reads,
@@ -774,7 +775,7 @@ struct FexEngine::Impl final {
 	TranslatedCodeStore *const translated_store;
 	/* The space writers keep a reference to this recorder. */
 	std::unique_ptr<CodeMapRecorder> code_map;
-	const std::unique_ptr<StoreCopy> store_copy;
+	const std::unique_ptr<StoreScratch> store_scratch;
 #if UML_X86_TRANSLATED_CODE_MEASUREMENT
 	::uml::testing::x86_64::StoreObserver store_observer;
 #endif
@@ -828,8 +829,8 @@ struct FexEngine::Impl final {
 		  code_map{CodeMapRecorder::open(options.code_map_path != nullptr ?
 			  options.code_map_path : std::getenv("DARWIN_UML_X86_JIT_CODE_MAP"),
 			  options.code_map_page_limit)},
-		  store_copy{translated_store && translated_store->available() && !code_map ?
-			  new (std::nothrow) StoreCopy : nullptr},
+		  store_scratch{translated_store && translated_store->available() && !code_map ?
+			  new (std::nothrow) StoreScratch : nullptr},
 		  code_bytes_per_node{options.code_bytes_per_node},
 		  code_buffer_bytes{options.code_buffer_bytes != 0 ? options.code_buffer_bytes :
 			  ::uml::cpu::jit_memory::debugger_route() ? region_code_buffer_bytes : 0U},
@@ -1040,6 +1041,11 @@ void observe_store_publication(void *context, std::uint64_t entry, std::uint64_t
 }
 #endif
 
+FEXCore::Context::StoreCompileScratch &EmbeddedSyscallHandler::Scratch() noexcept
+{
+	return space_.engine->store_scratch->compile;
+}
+
 void EmbeddedSyscallHandler::Begin(std::uint64_t rip, FEXCore::Context::StoreConfiguration config) noexcept
 {
 	const auto mode = (static_cast<std::uint64_t>(space_.fp_mode) << 2) |
@@ -1067,7 +1073,7 @@ bool EmbeddedSyscallHandler::Lookup(TranslatedCodeStore::Page page,
 	    !engine.memory->extended_code_page_stamp(store_request_.rip, engine.execution_context, stamp))
 		return false;
 	store_stamp_ = stamp;
-	return engine.translated_store->lookup(store_request_, page, *engine.store_copy, unit, store_placement_);
+	return engine.translated_store->lookup(store_request_, page, engine.store_scratch->copy, unit, store_placement_);
 }
 
 bool EmbeddedSyscallHandler::ReadyToPublish() noexcept
@@ -1082,8 +1088,10 @@ bool EmbeddedSyscallHandler::ReadyToPublish() noexcept
 void EmbeddedSyscallHandler::Compiled(TranslatedCodeStore::Page page,
 	const FEXCore::Context::StoreReadRecord &reads, const FEXCore::Context::StoreEmission *emission) noexcept
 {
+	auto &engine = *space_.engine;
 	if (emission && ReadyToPublish())
-		space_.engine->translated_store->compiled(store_request_, page, reads, *emission);
+		engine.translated_store->compiled(store_request_, page, reads, *emission,
+			engine.store_scratch->recorded);
 }
 
 void EmbeddedSyscallHandler::Placed() noexcept
@@ -2080,7 +2088,7 @@ Space *FexEngine::Impl::create(unsigned long generation, ExecutionMode mode, boo
 		space->context->SetEmbedderSegmented((fp_mode & space_segmented) != 0);
 		/* The map describes each destination file/page, even if another
 		 * file emitted identical code. Profile through the compiler. */
-		if (store_copy)
+		if (store_scratch)
 			space->context->SetEmbedderCodeStore(space->syscalls.get());
 		space->context->SetEmbedderCodeBufferBytes(code_buffer_bytes);
 		space->context->SetEmbedderLookupCacheL1Entries(lookup_l1_entries);

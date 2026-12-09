@@ -231,6 +231,7 @@ void fex_compile_count_bypasses_the_store()
 	namespace core = FEXCore::Core;
 	struct CompilerInputs final : FEXCore::HLE::SyscallHandler, EmbedderCodeStore {
 		const std::array<std::uint8_t, StorePageSize> page{0xb8, 0x2a, 0, 0, 0, 0x0f, 0x05};
+		StoreCompileScratch scratch;
 		unsigned queries{};
 		unsigned lookups{};
 
@@ -243,6 +244,7 @@ void fex_compile_count_bypasses_the_store()
 		}
 		std::optional<FEXCore::ExecutableFileSectionInfo> LookupExecutableFileSection(
 			core::InternalThreadState *, std::uint64_t) override { return std::nullopt; }
+		StoreCompileScratch &Scratch() noexcept override { return scratch; }
 		void Begin(std::uint64_t, StoreConfiguration) noexcept override {}
 		bool Lookup(std::span<const std::uint8_t, StorePageSize>, StoredCode &) noexcept override
 		{

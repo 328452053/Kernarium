@@ -2,15 +2,17 @@ From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
 Date: Wed, 9 Dec 2026 22:37:37 +0900
 Subject: [PATCH] Embedding: reuse proved translated units
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
 
-Capture relocatable single-page units and the bytes read by the
-decoder. Recheck a held executable destination before publishing a
-copy through the embedder's existing code buffer.
+Keep capture storage with its carrier so an ordinary compile does
+not reserve the store’s observation and relocation buffers.
 ---
  FEXCore/Source/Interface/Context/Context.cpp  |   4 +
  FEXCore/Source/Interface/Context/Context.h    |   9 +-
  FEXCore/Source/Interface/Core/CPUBackend.h    |  16 ++-
- FEXCore/Source/Interface/Core/Core.cpp        | 107 ++++++++++++++-
+ FEXCore/Source/Interface/Core/Core.cpp        | 105 ++++++++++++++-
  FEXCore/Source/Interface/Core/Frontend.cpp    |  17 ++-
  FEXCore/Source/Interface/Core/Frontend.h      |  12 ++
  FEXCore/Source/Interface/Core/JIT/ALUOps.cpp  |   2 +-
@@ -22,9 +24,9 @@ copy through the embedder's existing code buffer.
  FEXCore/Source/Interface/Core/JIT/JITClass.h  |  30 ++++-
  .../Source/Interface/Core/JIT/MemoryOps.cpp   |   2 +-
  FEXCore/include/FEXCore/Core/Context.h        |   5 +
- .../include/FEXCore/Core/EmbedderCodeStore.h  |  83 ++++++++++++
+ .../include/FEXCore/Core/EmbedderCodeStore.h  |  96 ++++++++++++++
  FEXCore/include/FEXCore/Utils/SHMStats.h      |   2 +
- 17 files changed, 427 insertions(+), 22 deletions(-)
+ 17 files changed, 438 insertions(+), 22 deletions(-)
  create mode 100644 FEXCore/include/FEXCore/Core/EmbedderCodeStore.h
 
 diff --git a/FEXCore/Source/Interface/Context/Context.cpp b/FEXCore/Source/Interface/Context/Context.cpp
@@ -77,7 +79,7 @@ index 154dd7a6e2c9ad7cad61f168ab420114bd72f152..7c447e309fdb5efdd03c5ddecaf925d7
    uintptr_t CompileSingleStep(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestRIP);
  
 diff --git a/FEXCore/Source/Interface/Core/CPUBackend.h b/FEXCore/Source/Interface/Core/CPUBackend.h
-index d946b290bdb1e5775c85eec5af9e41771a45a98c..32d5324a0f50b1c761d411204a068301cafc44e0 100644
+index d946b290bdb1e5775c85eec5af9e41771a45a98c..c5fb9dc0fae449da970424b7edf8412b8a86c4d8 100644
 --- a/FEXCore/Source/Interface/Core/CPUBackend.h
 +++ b/FEXCore/Source/Interface/Core/CPUBackend.h
 @@ -10,6 +10,7 @@ $end_info$
@@ -96,7 +98,7 @@ index d946b290bdb1e5775c85eec5af9e41771a45a98c..32d5324a0f50b1c761d411204a068301
 +    Context::EmbedderCodeStore* Store {};
 +    const Context::StoreReadRecord* Reads {};
 +    const uint8_t* Page {};
-+    std::array<Context::StoreSite, 1024> Sites {};
++    std::span<Context::StoreSite> Sites;
 +  };
 +
    class CPUBackend {
@@ -118,7 +120,7 @@ index d946b290bdb1e5775c85eec5af9e41771a45a98c..32d5324a0f50b1c761d411204a068301
      virtual CompiledCode LoadCachedCode(std::span<const uint8_t> HostBytes) {
        return {};
 diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
-index eeb11722401f20df8b5697e18d32ee01bbcb4543..49562acad557a9a571603ddfc219b522ab838cbb 100644
+index eeb11722401f20df8b5697e18d32ee01bbcb4543..b7117dd80f9ac8a38eb66b2332f52f1ee82a4ee5 100644
 --- a/FEXCore/Source/Interface/Core/Core.cpp
 +++ b/FEXCore/Source/Interface/Core/Core.cpp
 @@ -61,6 +61,7 @@ $end_info$
@@ -218,7 +220,7 @@ index eeb11722401f20df8b5697e18d32ee01bbcb4543..49562acad557a9a571603ddfc219b522
  
    static_cast<ContextImpl*>(Thread->CTX)->SyscallHandler->PreCompile();
  
-@@ -963,6 +1019,49 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
+@@ -963,6 +1019,47 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
      return HostCode;
    }
  
@@ -245,7 +247,6 @@ index eeb11722401f20df8b5697e18d32ee01bbcb4543..49562acad557a9a571603ddfc219b522
 +      }
 +    }
 +  } Scope {Store, Decoder};
-+  std::optional<StoreReadRecord> Reads;
 +  CPU::StoreCompile Capture;
 +  if (Store) {
 +    Store->Begin(GuestRIP, GetStoreConfiguration());
@@ -255,12 +256,11 @@ index eeb11722401f20df8b5697e18d32ee01bbcb4543..49562acad557a9a571603ddfc219b522
 +        return Placed;
 +      }
 +      if (Page) {
-+        Reads.emplace();
++        auto& Scratch = Store->Scratch();
++        Scratch.Reads.Reset();
 +        Decoder.StorePageBase = GuestRIP & FEXCore::Utils::FEX_PAGE_MASK;
-+        Decoder.StoreReads = &*Reads;
-+        Capture.Store = Store;
-+        Capture.Reads = &*Reads;
-+        Capture.Page = Page;
++        Decoder.StoreReads = &Scratch.Reads;
++        Capture = {Store, &Scratch.Reads, Page, Scratch.Sites};
 +      }
 +    }
 +  }
@@ -268,7 +268,7 @@ index eeb11722401f20df8b5697e18d32ee01bbcb4543..49562acad557a9a571603ddfc219b522
    Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, GuestRIP, MaxInst);
  
    std::optional<ExecutableFileSectionInfo> Region = SyscallHandler->LookupExecutableFileSection(Thread, GuestRIP);
-@@ -1007,7 +1106,7 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
+@@ -1007,7 +1104,7 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
    // Accumulate a JIT count now, as even if another thread raced us, it should count as a compile.
    FEXCORE_PROFILE_INSTANT_INCREMENT(Thread, AccumulatedJITCount, 1);
  
@@ -480,7 +480,7 @@ index 52fa85b5f1a11ff56855cf0aa95f0566eb161199..37df81ba48ce615c63ea1e3211085918
    LoadConstant(ARMEmitter::Size::i32Bit, TMP1, Core::EMBEDDER_EXIT_UNSUPPORTED);
    str(TMP1.W(), STATE, offsetof(FEXCore::Core::CpuStateFrame, Embedder.ExitReason));
 diff --git a/FEXCore/Source/Interface/Core/JIT/JIT.cpp b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
-index dfc051924ee2d36708934f48d03b2830f4638f5a..5504d3ae444bb07667e08ba2d2525ab87378dddf 100644
+index dfc051924ee2d36708934f48d03b2830f4638f5a..1cfde84ad7c24fc8d16ec0350abd582706cca82a 100644
 --- a/FEXCore/Source/Interface/Core/JIT/JIT.cpp
 +++ b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
 @@ -943,7 +943,7 @@ CodeBuffer::CodeBufferAllocation Arm64JITCore::AllocateCodeBufferInSharedCache(s
@@ -498,7 +498,7 @@ index dfc051924ee2d36708934f48d03b2830f4638f5a..5504d3ae444bb07667e08ba2d2525ab8
    EmbedderStubBranches.clear();
 +  RecordStoreSites = Store != nullptr;
 +  StoreUnsupported = false;
-+  StoreSites = Store ? std::span<Context::StoreSite>{Store->Sites} : std::span<Context::StoreSite>{};
++  StoreSites = Store ? Store->Sites : std::span<Context::StoreSite>{};
 +  StoreSiteCount = 0;
    // Every buffer this context allocates is as long as this one or grows no
    // further than a branch reaches. A unit that branches into the stubs runs
@@ -748,10 +748,10 @@ index 9697c8c9ccb936190edce8b3b99dce0cfc67272a..bd50786dcd1f52867f7b394ca8d9f195
     *
 diff --git a/FEXCore/include/FEXCore/Core/EmbedderCodeStore.h b/FEXCore/include/FEXCore/Core/EmbedderCodeStore.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..8d6d85974f1ac1bd2ff2a84748d4d004154e2c6b
+index 0000000000000000000000000000000000000000..265555456317b107c5d1753387cd7c4f4378e860
 --- /dev/null
 +++ b/FEXCore/include/FEXCore/Core/EmbedderCodeStore.h
-@@ -0,0 +1,83 @@
+@@ -0,0 +1,96 @@
 +// SPDX-License-Identifier: MIT
 +#pragma once
 +
@@ -779,6 +779,13 @@ index 0000000000000000000000000000000000000000..8d6d85974f1ac1bd2ff2a84748d4d004
 +  uint16_t First {StorePageSize};
 +  uint16_t End {};
 +
++  void Reset() {
++    Read.reset();
++    Valid = true;
++    First = StorePageSize;
++    End = 0;
++  }
++
 +  void Observe(uint16_t Offset, uint8_t Value) {
 +    if (Read[Offset]) {
 +      Valid &= Values[Offset] == Value;
@@ -800,6 +807,11 @@ index 0000000000000000000000000000000000000000..8d6d85974f1ac1bd2ff2a84748d4d004
 +  StoreSiteKind Kind;
 +  uint8_t Register {};
 +  uint16_t Reserved {};
++};
++
++struct StoreCompileScratch {
++  StoreReadRecord Reads;
++  std::array<StoreSite, 1024> Sites;
 +};
 +
 +struct StoredCode {
@@ -826,6 +838,7 @@ index 0000000000000000000000000000000000000000..8d6d85974f1ac1bd2ff2a84748d4d004
 +class EmbedderCodeStore {
 +public:
 +  virtual ~EmbedderCodeStore() = default;
++  virtual StoreCompileScratch& Scratch() noexcept = 0;
 +  virtual void Begin(uint64_t RIP, StoreConfiguration Config) noexcept = 0;
 +  virtual bool Lookup(std::span<const uint8_t, StorePageSize> Page, StoredCode& Unit) noexcept = 0;
 +  virtual void Compiled(std::span<const uint8_t, StorePageSize> Page, const StoreReadRecord& Reads,

@@ -51,11 +51,12 @@ void proof_and_mode()
 	Page page{};
 	page[4] = 7;
 	page[31] = 11; // A peek outside the candidate prefix.
+	jit::StoreRecordedBytes recorded;
 	StoreReadRecord reads;
 	reads.Observe(4, 7);
 	reads.Observe(31, 11);
 	const std::array<std::uint8_t, 64> code{};
-	store.compiled({0x1004, 0, {}}, page, reads, {4, true, {}, code});
+	store.compiled({0x1004, 0, {}}, page, reads, {4, true, {}, code}, recorded);
 
 	jit::StoreCopy copy;
 	StoredCode unit;
@@ -78,17 +79,20 @@ void proof_and_mode()
 	require(!store.lookup(request, page, copy, unit, placement), "misaligned entry reused code");
 	reads.Observe(4, 8);
 	request.rip = 0x3008;
-	store.compiled(request, page, reads, {4, true, {}, code});
+	store.compiled(request, page, reads, {4, true, {}, code}, recorded);
 	require(!store.lookup(request, page, copy, unit, placement), "torn decode entered the store");
 	// Change a byte beyond the prefix after decode, then restore it.
 	// A stale insertion would now have matching bytes in the same bucket.
 	request = {0x4008, 1, {}};
-	StoreReadRecord old;
-	old.Observe(31, page[31]);
+	reads.Reset();
+	reads.Observe(31, page[31]);
 	page[31] ^= 1;
-	store.compiled(request, page, old, {4, true, {}, code});
+	store.compiled(request, page, reads, {4, true, {}, code}, recorded);
 	page[31] ^= 1;
 	require(!store.lookup(request, page, copy, unit, placement), "changed decoder observation was inserted");
+	store.compiled(request, page, reads, {4, true, {}, code}, recorded);
+	require(store.lookup(request, page, copy, unit, placement) && unit.Bytes.size() == 1 &&
+		unit.Bytes.front().Offset == 31, "capture reuse retained the previous decode");
 	std::puts("translated store proof, mode and configuration passed");
 }
 
@@ -96,12 +100,13 @@ void copy_out_survives_eviction()
 {
 	jit::TranslatedCodeStore store;
 	Page page{};
+	jit::StoreRecordedBytes recorded;
 	StoreReadRecord reads;
 	reads.Observe(20, 0);
 	std::array<std::uint8_t, 45000> code{};
 	code[44998] = 43;
 	const jit::StoreRequest request{0x1000, 0, {}};
-	store.compiled(request, page, reads, {4, true, {}, code});
+	store.compiled(request, page, reads, {4, true, {}, code}, recorded);
 	jit::StoreCopy copy;
 	StoredCode unit;
 	jit::StorePlacement placement;
@@ -110,6 +115,7 @@ void copy_out_survives_eviction()
 	std::jthread writer([&] {
 		copied.arrive_and_wait();
 		Page replacement{};
+		jit::StoreRecordedBytes recorded;
 		code[44998] = 69;
 		for (unsigned i = 1; i <= 4096; ++i) {
 			replacement[0] = static_cast<std::uint8_t>(i);
@@ -117,7 +123,7 @@ void copy_out_survives_eviction()
 			StoreReadRecord proof;
 			proof.Observe(0, replacement[0]);
 			proof.Observe(1, replacement[1]);
-			store.compiled(request, replacement, proof, {4, true, {}, code});
+			store.compiled(request, replacement, proof, {4, true, {}, code}, recorded);
 		}
 	});
 	copied.arrive_and_wait();
@@ -136,6 +142,7 @@ void concurrent_lookup_and_insert()
 	std::barrier round{2};
 	std::jthread writer([&] {
 		Page page{};
+		jit::StoreRecordedBytes recorded;
 		StoreReadRecord reads;
 		reads.Observe(24, 7);
 		page[24] = 7;
@@ -143,7 +150,7 @@ void concurrent_lookup_and_insert()
 		for (unsigned index = 0; index < 256; ++index) {
 			start.arrive_and_wait();
 			code.back() = static_cast<std::uint8_t>(index);
-			store.compiled({request.rip, index, {}}, page, reads, {4, true, {}, code});
+			store.compiled({request.rip, index, {}}, page, reads, {4, true, {}, code}, recorded);
 			round.arrive_and_wait();
 		}
 	});
