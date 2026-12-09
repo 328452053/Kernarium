@@ -279,6 +279,22 @@ uml_add_unit_test(NAME kernarium-loader-publish
     COMMAND uml_kernarium_loader_memory_pressure_tests --publish
     TIMEOUT 60
     LABELS kernarium)
+uml_add_unit_test(NAME kernarium-loader-console
+    COMMAND uml_kernarium_loader_memory_pressure_tests --console
+    TIMEOUT 60
+    LABELS kernarium)
+
+add_executable(uml_kernarium_console_output_relay_tests console_output_relay_tests.mm)
+target_include_directories(uml_kernarium_console_output_relay_tests PRIVATE
+    ${PROJECT_SOURCE_DIR}/GuestHost/Sources
+    ${PROJECT_SOURCE_DIR}/darwin/api/include)
+target_link_libraries(uml_kernarium_console_output_relay_tests PRIVATE
+    "-framework Foundation" "-framework MetalKit")
+uml_add_unit_test(NAME kernarium-console-output-relay
+    COMMAND uml_kernarium_console_output_relay_tests
+    TIMEOUT 60
+    LABELS kernarium)
+
 uml_add_unit_test(NAME kernarium-loader-api-table
     COMMAND uml_kernarium_loader_memory_pressure_tests --table
     TIMEOUT 60

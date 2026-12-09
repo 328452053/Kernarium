@@ -23,6 +23,8 @@
  *                                         it, and the mode's forwarding
  *   loader_memory_pressure_tests --publish a handler set while a runtime is
  *                                         being selected is registered with it
+ *   loader_memory_pressure_tests --console restart boundaries and registration
+ *                                         changes through the loader's setters
  */
 #include "KernariumMemoryPressure.hpp"
 #include "KernariumSettle.hpp"
@@ -770,12 +772,132 @@ int fakeSetAudioMediaPaused(int paused)
     return 0;
 }
 
-void fakeSetConsole(kernarium_runtime_console_output_callback, void*) { }
-void fakeSetRestart(kernarium_runtime_restart_callback, void*) { }
+struct FakeConsoleRuntime final {
+    kernarium_runtime_console_output_callback console {};
+    void* consoleContext {};
+    kernarium_runtime_restart_callback restart {};
+    void* restartContext {};
+    unsigned restartRegistrations {};
+    bool publishedAtRegistration {};
+    bool restartDuringRegistration {};
+
+    void emit(char byte) const
+    {
+        if (console != nullptr)
+            console(consoleContext, &byte, 1);
+    }
+
+    void report(uint32_t event, uint32_t count) const
+    {
+        if (restart != nullptr)
+            restart(restartContext, event, count);
+    }
+
+    void emitAcrossRestart()
+    {
+        // All callbacks in the simulated restart finish before registration
+        // resumes, so the test forces the live switch window without sleeps.
+        std::thread producer([this] {
+            emit('a');
+            report(KERNARIUM_RUNTIME_RESTART_BEGAN, 1);
+            emit('b');
+        });
+        producer.join();
+    }
+
+    void interleaveRegistration()
+    {
+        if (std::exchange(restartDuringRegistration, false))
+            emitAcrossRestart();
+    }
+};
+FakeConsoleRuntime fakeConsole;
+
+void fakeSetConsole(kernarium_runtime_console_output_callback callback, void* context)
+{
+    fakeConsole.interleaveRegistration();
+    fakeConsole.console = callback;
+    fakeConsole.consoleContext = context;
+}
+
+void fakeSetRestart(kernarium_runtime_restart_callback callback, void* context)
+{
+    fakeConsole.interleaveRegistration();
+    ++fakeConsole.restartRegistrations;
+    fakeConsole.publishedAtRegistration = selectedApi.load() != nullptr;
+    fakeConsole.restart = callback;
+    fakeConsole.restartContext = context;
+}
 void fakeSetLocation(kernarium_runtime_location_receiver_callback, void*) { }
 void fakeSetCameraState(kernarium_runtime_camera_state_callback, void*) { }
 void fakeSetMemoryPressure(kernarium_runtime_memory_pressure_callback, void*) { }
 void fakeSetInputStatusQuietly(kernarium_runtime_input_status_callback, void*) { }
+
+void consoleTests()
+{
+    static kernarium_runtime_api table;
+    table = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    table.set_console_output_callback = fakeSetConsole;
+    table.set_restart_callback = fakeSetRestart;
+    table.set_location_receiver_callback = fakeSetLocation;
+    table.set_camera_state_callback = fakeSetCameraState;
+    table.set_memory_pressure_callback = fakeSetMemoryPressure;
+    table.set_input_status_callback = fakeSetInputStatusQuietly;
+    table.set_audio_activity_callback = fakeSetAudioActivity;
+
+    __block std::vector<std::pair<char, uint64_t>> tapped;
+    KernariumConsoleReadHandler tap = ^(const void* bytes, size_t size, uint64_t epoch) {
+        check(!NSThread.isMainThread && size == 1, "the tap missed its borrowed console chunk");
+        tapped.emplace_back(*static_cast<const char*>(bytes), epoch);
+    };
+    auto checkTwoEpochs = [](const auto& tapped) {
+        check(tapped.size() == 2 && tapped[0].first == 'a' && tapped[1].first == 'b',
+            "the tap missed a boot's chunk");
+        check(tapped[0].second < tapped[1].second, "BEGAN did not separate the tap's boots");
+    };
+
+    kernarium_runtime_loader_set_bounded_console_output_handler(tap, nil);
+    publishRuntime(&table);
+    fakeConsole.emitAcrossRestart();
+    checkTwoEpochs(tapped);
+    check(fakeConsole.restart != nullptr && fakeConsole.restartRegistrations == 1 &&
+          !fakeConsole.publishedAtRegistration, "the restart forwarder was not installed before publication");
+
+    // The existing console callback remains callable throughout the switch.
+    // With the former on-demand hook this interleaving lost BEGAN.
+    kernarium_runtime_loader_set_console_output_handler(^(NSData*) {});
+    tapped.clear();
+    fakeConsole.restartDuringRegistration = true;
+    kernarium_runtime_loader_set_bounded_console_output_handler(tap, nil);
+    checkTwoEpochs(tapped);
+
+    __block unsigned notices = 0;
+    kernarium_runtime_loader_set_restart_handler(^(uint32_t event, uint32_t count) {
+        check(NSThread.isMainThread && event == KERNARIUM_RUNTIME_RESTART_BOOTED && count == 1,
+            "the application did not receive its restart notice on main");
+        ++notices;
+    });
+    std::thread producer([] {
+        fakeConsole.report(KERNARIUM_RUNTIME_RESTART_BOOTED, 1);
+        fakeConsole.emit('c');
+    });
+    producer.join();
+    check(tapped.size() == 3 && tapped.back().first == 'c' && tapped[1].second == tapped[2].second,
+        "BOOTED changed the tap's epoch");
+    kernarium_runtime_loader_set_restart_handler(nil);
+    kernarium_runtime_loader_set_bounded_console_output_handler(nil, nil);
+    check(fakeConsole.console == nullptr, "clearing bounded output kept its runtime console callback");
+    check(fakeConsole.restart != nullptr && fakeConsole.restartRegistrations == 1,
+        "handler changes touched the internal restart forwarder");
+    check(notices == 0, "the restart handler ran before the main queue");
+    std::thread afterClear([] { fakeConsole.report(KERNARIUM_RUNTIME_RESTART_BEGAN, 2); });
+    afterClear.join();
+    dispatch_async(dispatch_get_main_queue(), ^{
+        check(notices == 1, "the application did not receive exactly its queued restart notice");
+        std::puts("loader console: ok");
+        std::exit(0);
+    });
+}
 
 /* The threads that report events, which no block may be released on. */
 std::mutex soundThreadsMutex;
@@ -1459,6 +1581,10 @@ int main(int argc, char** argv)
         }
         if (argc > 1 && std::strcmp(argv[1], "--audio") == 0) {
             audioTests();
+            dispatch_main();
+        }
+        if (argc > 1 && std::strcmp(argv[1], "--console") == 0) {
+            consoleTests();
             dispatch_main();
         }
         static kernarium_runtime_api api {};

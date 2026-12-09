@@ -30,10 +30,13 @@ public:
         Handlers next {[legacy copy], [read copy], [deliver copy]};
         Handlers old;
         Pending discarded;
+        Pending discardedTail;
         {
             std::lock_guard lock(mutex_);
             old = std::exchange(handlers_, std::move(next));
-            discarded = advanceEpoch();
+            ++epoch_;
+            discarded = std::exchange(pending_, {});
+            discardedTail = std::exchange(restartTail_, {});
         }
     }
 
@@ -43,19 +46,31 @@ public:
         return handlers_.legacy != nil || handlers_.bounded();
     }
 
-    [[nodiscard]] bool bounded()
+    void markBoundary()
     {
-        std::lock_guard lock(mutex_);
-        return handlers_.bounded();
+        Pending discarded;
+        Pending discardedTail;
+        {
+            std::lock_guard lock(mutex_);
+            if (!handlers_.bounded())
+                return;
+            ++epoch_;
+            discarded = std::exchange(pending_, {});
+            discardedTail = std::exchange(restartTail_, {});
+        }
     }
 
-    void markBoundary()
+    void runtimeRestarted()
     {
         Pending discarded;
         {
             std::lock_guard lock(mutex_);
-            if (handlers_.bounded())
-                discarded = advanceEpoch();
+            if (!handlers_.bounded())
+                return;
+            discarded = std::exchange(pending_, {});
+            if (restartTail_.empty())
+                restartTail_ = std::move(discarded);
+            ++epoch_;
         }
     }
 
@@ -84,6 +99,7 @@ public:
             std::lock_guard lock(mutex_);
             if (epoch != epoch_ || handlers_.deliver == nil)
                 return;
+            pending_.epoch = epoch;
             pending_.append(bytes, length);
             schedule = !std::exchange(drainQueued_, true);
         }
@@ -94,20 +110,22 @@ public:
 private:
     // A fixed allocation avoids capacity growth beyond the byte limit.
     // It is created by the producer only when there is data to retain.
-    static constexpr std::size_t pendingLimit = 128 * 1024;
     struct Pending final {
         std::unique_ptr<void, decltype(&std::free)> bytes {nullptr, std::free};
         std::size_t size {};
         uint64_t dropped {};
+        uint64_t epoch {};
+
+        [[nodiscard]] bool empty() const { return size == 0U && dropped == 0U; }
 
         void append(const void* source, std::size_t length)
         {
             std::size_t keep = 0;
             if (dropped == 0U) {
                 if (!bytes)
-                    bytes.reset(std::malloc(pendingLimit));
+                    bytes.reset(std::malloc(KERNARIUM_BOUNDED_CONSOLE_BATCH_LIMIT));
                 if (bytes) {
-                    keep = std::min(length, pendingLimit - size);
+                    keep = std::min(length, KERNARIUM_BOUNDED_CONSOLE_BATCH_LIMIT - size);
                     std::memcpy(static_cast<char*>(bytes.get()) + size, source, keep);
                     size += keep;
                 }
@@ -125,31 +143,26 @@ private:
         [[nodiscard]] bool bounded() const { return read != nil || deliver != nil; }
     };
 
-    // Called with mutex_ held. Leave the queue token alone: a block that has
-    // not started can drain the new epoch, and must never retain the old one.
-    Pending advanceEpoch()
-    {
-        ++epoch_;
-        return std::exchange(pending_, {});
-    }
-
     void drain()
     {
         Pending batch;
         KernariumBoundedConsoleOutputHandler deliver;
-        uint64_t epoch;
+        bool schedule;
         {
             std::lock_guard lock(mutex_);
-            drainQueued_ = false;
-            batch = std::exchange(pending_, {});
+            batch = std::exchange(restartTail_.empty() ? pending_ : restartTail_, {});
+            // Leave each batch in relay ownership until its own drain starts.
+            // A handler can clear or replace the registration during delivery.
+            schedule = drainQueued_ = !pending_.empty();
             deliver = handlers_.deliver;
-            epoch = epoch_;
         }
-        if (deliver != nil && (batch.size != 0U || batch.dropped != 0U)) {
+        if (schedule)
+            enqueue_(^{ drain(); });
+        if (deliver != nil && !batch.empty()) {
             NSData* data = batch.size == 0U ? [NSData data] :
-                [[NSData alloc] initWithBytesNoCopy:batch.bytes.release()
-                                            length:batch.size freeWhenDone:YES];
-            deliver(data, batch.dropped, epoch);
+                [NSData dataWithBytes:batch.bytes.get() length:batch.size];
+            batch.bytes.reset();
+            deliver(data, batch.dropped, batch.epoch);
         }
     }
 
@@ -157,6 +170,8 @@ private:
     std::mutex mutex_;
     Handlers handlers_;
     Pending pending_;
+    // Keep the oldest waiting restart tail if main misses several restarts.
+    Pending restartTail_;
     uint64_t epoch_ {};
     bool drainQueued_ {};
 };

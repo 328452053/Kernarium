@@ -59,6 +59,9 @@ The loader's legacy handler delivers each chunk on the main queue without
 loss. The opt-in relay can tap the full stream on the runtime's console
 thread and coalesce main-queue delivery with a byte limit and a loss count.
 Registration changes and explicit boundaries discard pending bounded data.
+An in-place restart keeps the previous boot's pending batch and its loss count
+ahead of the next boot's batch. If several restarts outpace delivery, the relay
+keeps the oldest waiting restart batch and discards intervening tails.
 Both opt-in callbacks carry the console epoch, which also changes at an
 in-place runtime restart, so scanners need not infer boot boundaries from
 main-queue notification order.
