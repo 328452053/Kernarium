@@ -966,7 +966,9 @@ class Overlay(unittest.TestCase):
         *,
         open_error: OSError | None = None,
         read_error: OSError | None = None,
+        signal_error: OSError | None = None,
         exit_events: tuple[list, ...] = (),
+        exit_message: str | None = None,
     ) -> mock.Mock:
         script = str(OVERLAY / "usr/local/libexec/kernarium-stop-splash.py")
         calls = mock.Mock()
@@ -975,7 +977,13 @@ class Overlay(unittest.TestCase):
         calls.read_command.return_value = command_line
         calls.read_command.side_effect = read_error
         calls.poll.side_effect = exit_events
+        calls.signal_pidfd.side_effect = signal_error
         poller = mock.Mock(register=calls.register, poll=calls.poll)
+        expected_exit = (
+            self.assertRaisesRegex(SystemExit, exit_message)
+            if exit_message is not None
+            else contextlib.nullcontext()
+        )
         with (
             mock.patch.object(Path, "touch", calls.request_stop),
             mock.patch.object(Path, "read_text", return_value="128"),
@@ -985,6 +993,7 @@ class Overlay(unittest.TestCase):
             mock.patch.object(os, "kill", side_effect=AssertionError("numeric PID signalled")),
             mock.patch.object(select, "poll", return_value=poller),
             mock.patch.object(signal, "pidfd_send_signal", calls.signal_pidfd, create=True),
+            expected_exit,
         ):
             runpy.run_path(script, run_name="__main__")
         calls.request_stop.assert_called_once()
@@ -1019,6 +1028,36 @@ class Overlay(unittest.TestCase):
         calls.read_command.assert_not_called()
         calls.signal_pidfd.assert_not_called()
         calls.close_pidfd.assert_not_called()
+
+    def test_a_splash_that_outlasts_sigkill_fails_the_hand_over(self) -> None:
+        calls = self.run_splash_handover(
+            exit_events=([], []),
+            exit_message="Kernarium splash did not release the display after SIGKILL",
+        )
+        calls.signal_pidfd.assert_called_once_with(7, signal.SIGKILL)
+        self.assertEqual(calls.poll.call_args_list, [mock.call(10_000), mock.call(5_000)])
+        calls.close_pidfd.assert_called_once_with(7)
+
+    def test_a_splash_vanishing_at_signal_time_does_not_fail_the_hand_over(self) -> None:
+        calls = self.run_splash_handover(exit_events=([],), signal_error=ProcessLookupError())
+        calls.signal_pidfd.assert_called_once_with(7, signal.SIGKILL)
+        calls.poll.assert_called_once_with(10_000)
+        calls.close_pidfd.assert_called_once_with(7)
+
+    def test_an_empty_splash_command_line_gets_a_bounded_wait_without_signalling(self) -> None:
+        calls = self.run_splash_handover(b"", exit_events=([],))
+        calls.register.assert_called_once_with(7, select.POLLIN)
+        calls.poll.assert_called_once_with(10_000)
+        calls.signal_pidfd.assert_not_called()
+        calls.close_pidfd.assert_called_once_with(7)
+
+    def test_the_steam_session_has_a_soft_ordered_splash_hand_over_dependency(self) -> None:
+        unit = (OVERLAY / "etc/systemd/system/steam-gaming.service").read_text()
+        directives = (line.split("=", 1) for line in unit.splitlines() if "=" in line)
+        splash_unit = "kernarium-splash-stop.service"
+        self.assertEqual(
+            {key for key, value in directives if splash_unit in value.split()}, {"After", "Wants"}
+        )
 
     def test_a_reused_splash_pid_is_not_signalled(self) -> None:
         calls = self.run_splash_handover(

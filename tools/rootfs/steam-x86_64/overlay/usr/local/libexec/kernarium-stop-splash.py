@@ -22,16 +22,21 @@ def main() -> None:
 
     try:
         try:
-            arguments = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+            command_line = Path(f"/proc/{pid}/cmdline").read_bytes()
         # Gone before the open, or between the open and the read.
         except (FileNotFoundError, ProcessLookupError):
             return
-        if arguments[:2] != [b"/usr/local/libexec/kernarium-screen", b"--framebuffer"]:
+        if command_line and command_line.split(b"\0")[:2] != [
+            b"/usr/local/libexec/kernarium-screen",
+            b"--framebuffer",
+        ]:
             return
 
         exited = select.poll()
         exited.register(splash, select.POLLIN)
-        if exited.poll(10_000):
+        # An exiting process can lose its command line before closing DRM.
+        # Wait for it, and reserve signalling for an identified splash.
+        if exited.poll(10_000) or not command_line:
             return
 
         try:
