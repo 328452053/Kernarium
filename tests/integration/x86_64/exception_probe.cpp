@@ -2235,13 +2235,15 @@ bool page_fault_protection()
 }
 
 #if defined(__x86_64__)
-/* A locked read-modify-write whose operand runs off the end of its page onto
- * one that is absent, or present but read-only. x86 reports the access as a
- * write, though the old value is read first: a page fault at the first byte
- * of the second page, with U and W set, and P as well when the page is there.
- * Nothing is stored. Each case names the instruction, how many of its operand
- * bytes lie on the first page, and RAX, which a compare-exchange compares
- * with the operand's low bytes (1). RCX holds 2, a value or a bit offset. */
+/* A locked read-modify-write whose operand runs off the end of its page, with
+ * either page absent, or present but read-only. x86 reports the access as a
+ * write, though the old value is read first, and the first page the operand
+ * cannot write: a page fault at the first byte of the second page when the
+ * first is writable, at the operand's own first byte when it is not, with U
+ * and W set, and P as well for a page that is there. Nothing is stored. Each
+ * case names the instruction, how many of its operand bytes lie on the first
+ * page, and RAX, which a compare-exchange compares with the operand's low
+ * bytes (1). RCX holds 2, a value or a bit offset. */
 #define LOCKED_SPLIT_CASES(X)                                                  \
 	X(add, "lock addq %rcx, (%rdi)", "LOCK ADD", 4, 0)                     \
 	X(add32, "lock addl %ecx, (%rdi)", "LOCK ADD (32-bit)", 2, 0)          \
@@ -2280,8 +2282,13 @@ LOCKED_SPLIT_CASES(EMIT_LOCKED_SPLIT)
 #undef EMIT_LOCKED_SPLIT
 
 constexpr word locked_split_page_size = 4096;
+/* Two arrays of two pages: the first serves the cases whose lower page is
+ * present, the second those whose lower page is absent, which cannot come
+ * back. */
 alignas(locked_split_page_size)
 volatile unsigned char locked_split_pages[2 * locked_split_page_size];
+alignas(locked_split_page_size)
+volatile unsigned char locked_split_lost_pages[2 * locked_split_page_size];
 void (*locked_split_work)(word);
 word locked_split_operand;
 
@@ -2290,69 +2297,138 @@ void run_locked_split_instruction()
 	locked_split_work(locked_split_operand);
 }
 
+/* What a page of the operand is. */
+enum class LockedSplitPage { writable, read_only, absent };
+
+struct LockedSplitCase {
+	void (*work)(word);
+	const char *instruction;
+	const char *end;
+	const char *description;
+	word reach;
+};
+
+/* Runs every case with the two pages across `pages`' boundary as given. The
+ * operand's first bytes are checked to be unchanged where its page is there to
+ * read. x86 checks a split operand's pages in address order, so the lower
+ * page's refusal is the one that is reported, at the operand's first byte; the
+ * upper page's is reported at its first byte. Either way the access is a
+ * write, with U and W set in the error code, and P as well for a page that is
+ * present. */
+bool locked_split_state(const LockedSplitCase *cases, unsigned count,
+			volatile unsigned char *pages, LockedSplitPage lower,
+			LockedSplitPage upper, const char *state)
+{
+	const word boundary =
+		reinterpret_cast<word>(pages) + locked_split_page_size;
+	bool ok = true;
+	for (unsigned index = 0; index < count; ++index) {
+		const LockedSplitCase &one = cases[index];
+		locked_split_work = one.work;
+		locked_split_operand = boundary - one.reach;
+		if (lower == LockedSplitPage::writable)
+			pages[locked_split_page_size - 4] = 1;
+		const bool lower_refused = lower != LockedSplitPage::writable;
+		const LockedSplitPage refused = lower_refused ? lower : upper;
+		const word address =
+			lower_refused ? boundary - one.reach : boundary;
+		const bool present = refused == LockedSplitPage::read_only;
+		const bool delivered = delivers(one.description,
+			run_locked_split_instruction, address_of(one.end),
+			{sigsegv, present ? 2 /* SEGV_ACCERR */ : segv_maperr,
+			 address, address_of(one.instruction), 14, true,
+			 present ? 7U : 6U});
+		const bool unchanged = lower == LockedSplitPage::absent ||
+			expect("operand's first bytes",
+			       *reinterpret_cast<volatile unsigned *>(
+				       pages + locked_split_page_size - 4), 1);
+		const bool passed = delivered && unchanged;
+		put(passed ? "PASS " : "FAIL ");
+		put(one.description);
+		put(state);
+		put(" addr=");
+		put_hex(observed[observed_address]);
+		put(" err=");
+		put_hex(observed[observed_error]);
+		put("\n");
+		ok &= passed;
+	}
+	return ok;
+}
+
 bool locked_split_page_faults()
 {
-	struct Case {
-		void (*work)(word);
-		const char *instruction;
-		const char *end;
-		const char *description;
-		word reach;
-	};
 #define LOCKED_SPLIT_ENTRY(name, instruction, description, reach, rax)        \
 	{locked_split_##name, locked_split_##name##_insn,                       \
 	 locked_split_##name##_end, description, reach},
-	const Case cases[] = {LOCKED_SPLIT_CASES(LOCKED_SPLIT_ENTRY)};
+	const LockedSplitCase cases[] = {LOCKED_SPLIT_CASES(LOCKED_SPLIT_ENTRY)};
 #undef LOCKED_SPLIT_ENTRY
 #undef LOCKED_SPLIT_CASES
+	constexpr unsigned count = sizeof(cases) / sizeof(cases[0]);
 
-	const word boundary = reinterpret_cast<word>(locked_split_pages) +
-			      locked_split_page_size;
-	// Populate both pages, so that only the permission or the mapping of
-	// the second can fault.
+	const word first = reinterpret_cast<word>(locked_split_pages) +
+			   locked_split_page_size;
+	const word lost = reinterpret_cast<word>(locked_split_lost_pages) +
+			  locked_split_page_size;
+	// Populate every page, so that only the permission or the mapping of
+	// one can fault.
 	locked_split_pages[locked_split_page_size - 4] = 1;
 	locked_split_pages[locked_split_page_size] = 0;
+	locked_split_lost_pages[locked_split_page_size - 4] = 1;
+	locked_split_lost_pages[locked_split_page_size] = 0;
 	if (!install_fault_handlers() ||
-	    raw_syscall(nr_mprotect_protection, boundary, locked_split_page_size,
+	    raw_syscall(nr_mprotect_protection, first, locked_split_page_size,
+			1 /* PROT_READ */) != 0 ||
+	    raw_syscall(nr_mprotect_protection, lost, locked_split_page_size,
 			1 /* PROT_READ */) != 0) {
 		put("  locked split fault setup failed\n");
 		return false;
 	}
 
+	using Page = LockedSplitPage;
 	bool ok = true;
-	constexpr bool page_present[] = {true, false};
-	for (const bool present : page_present) {
-		if (!present && raw_syscall(nr_munmap, boundary,
-					    locked_split_page_size) != 0) {
-			put("  locked split fault munmap failed\n");
-			return false;
-		}
-		for (const Case &one : cases) {
-			locked_split_work = one.work;
-			locked_split_operand = boundary - one.reach;
-			locked_split_pages[locked_split_page_size - 4] = 1;
-			// x86 #PF sets U and W for both faults, and P for the
-			// read-only page.
-			const bool delivered = delivers(one.description,
-				run_locked_split_instruction, address_of(one.end),
-				{sigsegv, present ? 2 /* SEGV_ACCERR */ : segv_maperr,
-				 boundary, address_of(one.instruction), 14, true,
-				 present ? 7U : 6U});
-			const bool unchanged = expect("operand's first bytes",
-				*reinterpret_cast<volatile unsigned *>(
-					locked_split_pages + locked_split_page_size - 4), 1);
-			const bool passed = delivered && unchanged;
-			put(passed ? "PASS " : "FAIL ");
-			put(one.description);
-			put(present ? " read-only" : " absent");
-			put(" addr=");
-			put_hex(observed[observed_address]);
-			put(" err=");
-			put_hex(observed[observed_error]);
-			put("\n");
-			ok &= passed;
-		}
+	// A writable lower page, then a read-only one, over a read-only upper
+	// page; the upper page goes, and the lower one returns to writable.
+	ok &= locked_split_state(cases, count, locked_split_pages, Page::writable,
+				 Page::read_only, " read-only");
+	if (raw_syscall(nr_mprotect_protection,
+			reinterpret_cast<word>(locked_split_pages),
+			locked_split_page_size, 1 /* PROT_READ */) != 0) {
+		put("  locked split fault mprotect failed\n");
+		return false;
 	}
+	ok &= locked_split_state(cases, count, locked_split_pages, Page::read_only,
+				 Page::read_only, " both read-only");
+	if (raw_syscall(nr_munmap, first, locked_split_page_size) != 0) {
+		put("  locked split fault munmap failed\n");
+		return false;
+	}
+	ok &= locked_split_state(cases, count, locked_split_pages, Page::read_only,
+				 Page::absent, " lower read-only, upper absent");
+	if (raw_syscall(nr_mprotect_protection,
+			reinterpret_cast<word>(locked_split_pages),
+			locked_split_page_size, 3 /* PROT_READ | PROT_WRITE */) != 0) {
+		put("  locked split fault mprotect failed\n");
+		return false;
+	}
+	ok &= locked_split_state(cases, count, locked_split_pages, Page::writable,
+				 Page::absent, " absent");
+	// The lower page goes while the upper one is still read-only, then the
+	// upper one too.
+	if (raw_syscall(nr_munmap, reinterpret_cast<word>(locked_split_lost_pages),
+			locked_split_page_size) != 0) {
+		put("  locked split fault munmap failed\n");
+		return false;
+	}
+	ok &= locked_split_state(cases, count, locked_split_lost_pages,
+				 Page::absent, Page::read_only,
+				 " lower absent, upper read-only");
+	if (raw_syscall(nr_munmap, lost, locked_split_page_size) != 0) {
+		put("  locked split fault munmap failed\n");
+		return false;
+	}
+	ok &= locked_split_state(cases, count, locked_split_lost_pages,
+				 Page::absent, Page::absent, " both absent");
 	return ok;
 }
 #endif

@@ -259,11 +259,19 @@ extern "C" unsigned __int128 uml_x86_64_gadget_cross_page_load(
 	std::uint32_t size) noexcept
 {
 	std::array<std::byte, sizeof(std::uint64_t)> bytes{};
-	if (context == nullptr || context->memory == nullptr || size == 0U ||
-		size > bytes.size() || !context->memory->read(
+	/* A locked operand faults as a write, on the first byte its pages refuse
+	 * in operand order: the write check comes before the read, so a lower
+	 * page's refusal wins over a higher page's. */
+	const bool refused = context != nullptr && context->split_lock &&
+		context->memory != nullptr && size != 0U && size <= bytes.size() &&
+		!context->memory->validate_access(address, size,
+			::uml::memory::MemoryAccess::write);
+	if (refused || context == nullptr || context->memory == nullptr ||
+		size == 0U || size > bytes.size() || !context->memory->read(
 			address, std::span{bytes}.first(size))) {
 		if (context != nullptr)
-			record_fault(*context, address,
+			record_fault(*context, address, refused ?
+				::uml::memory::MemoryAccess::write :
 				::uml::memory::MemoryAccess::read);
 		return 0;
 	}

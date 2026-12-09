@@ -1177,10 +1177,12 @@ uintptr_t split_operand(Core::CpuStateFrame &frame, Space &space, GuestAddressSp
 		return 0;
 	}
 	split_operand_lock.lock();
-	if (!memory.read(address, std::span<std::byte>{bounce, size}) ||
-	    !memory.validate_access(address, size, MemoryAccess::write)) {
+	/* A locked operand faults as a write, on the first byte its pages refuse
+	 * in operand order: the write check comes before the copy, so a lower
+	 * page's refusal wins over a higher page's. */
+	if (!memory.validate_access(address, size, MemoryAccess::write) ||
+	    !memory.read(address, std::span<std::byte>{bounce, size})) {
 		split_operand_lock.unlock();
-		/* The locked operand faults as a write even while making its copy. */
 		const auto refused = memory.has_fault() ? memory.last_fault().address : address;
 		record_fault(frame, {refused, MemoryAccess::write}, at);
 		return 0;
