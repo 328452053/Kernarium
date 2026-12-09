@@ -12,8 +12,11 @@ link_libraries(uml_runtime_test_route)
 
 # The root's warning policy covers C++; these hand-written assembly sources
 # opt in to it.
-set_source_files_properties(arm64_jit_chain_abi_probe.S arm64-neon-inventory.s
-    PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Werror")
+set_source_files_properties(
+    arm64_jit_chain_abi_probe.S
+    arm64-neon-inventory.s
+    PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Werror"
+)
 
 function(uml_configure_arm64_unit_target TARGET WITHOUT_HARNESS NO_OBJECTS)
     set(_objects ${ARGN})
@@ -24,7 +27,8 @@ function(uml_configure_arm64_unit_target TARGET WITHOUT_HARNESS NO_OBJECTS)
             $<TARGET_OBJECTS:uml_arm64_gadgets>
             $<TARGET_OBJECTS:uml_arm64_aarch32_decoder>
             $<TARGET_OBJECTS:uml_arm64_aarch32_semantics>
-            $<TARGET_OBJECTS:uml_arm64_execution_helpers>)
+            $<TARGET_OBJECTS:uml_arm64_execution_helpers>
+        )
     endif()
     target_sources(${TARGET} PRIVATE ${_objects})
     target_link_libraries(${TARGET} PRIVATE UML::BridgeAbi)
@@ -46,8 +50,13 @@ endfunction()
 # engine objects. With RUNNER, the existing dispatcher owns the link options
 # and takes the CTest name as its only argument.
 function(uml_add_arm64_unit_test STEM)
-    cmake_parse_arguments(PARSE_ARGV 1 _arm64_test "WITHOUT_HARNESS;NO_OBJECTS"
-        "NAME;TIMEOUT;RUNNER" "SOURCES;OBJECTS;LABELS;ARGS")
+    cmake_parse_arguments(
+        PARSE_ARGV 1
+        _arm64_test
+        "WITHOUT_HARNESS;NO_OBJECTS"
+        "NAME;TIMEOUT;RUNNER"
+        "SOURCES;OBJECTS;LABELS;ARGS"
+    )
     if(_arm64_test_KEYWORDS_MISSING_VALUES)
         message(FATAL_ERROR "${STEM}: missing values for ${_arm64_test_KEYWORDS_MISSING_VALUES}")
     endif()
@@ -59,12 +68,18 @@ function(uml_add_arm64_unit_test STEM)
     endif()
     set(_source "${CMAKE_CURRENT_SOURCE_DIR}/arm64_${STEM}_tests.cpp")
     if(DEFINED _arm64_test_RUNNER)
-        if(DEFINED _arm64_test_SOURCES OR DEFINED _arm64_test_OBJECTS OR
-           _arm64_test_NO_OBJECTS OR _arm64_test_WITHOUT_HARNESS OR
-           DEFINED _arm64_test_ARGS)
-            message(FATAL_ERROR
+        if(
+            DEFINED _arm64_test_SOURCES
+            OR DEFINED _arm64_test_OBJECTS
+            OR _arm64_test_NO_OBJECTS
+            OR _arm64_test_WITHOUT_HARNESS
+            OR DEFINED _arm64_test_ARGS
+        )
+            message(
+                FATAL_ERROR
                 "${STEM}: RUNNER cannot be combined with SOURCES, OBJECTS, "
-                "NO_OBJECTS, WITHOUT_HARNESS or ARGS")
+                "NO_OBJECTS, WITHOUT_HARNESS or ARGS"
+            )
         endif()
         set(_target ${_arm64_test_RUNNER})
         uml_add_unit_dispatch_case(${_target} ${_arm64_test_NAME} "${_source}")
@@ -72,9 +87,12 @@ function(uml_add_arm64_unit_test STEM)
     else()
         set(_target uml_arm64_${STEM}_tests)
         add_executable(${_target} "${_source}" ${_arm64_test_SOURCES})
-        uml_configure_arm64_unit_target(${_target}
-            ${_arm64_test_WITHOUT_HARNESS} ${_arm64_test_NO_OBJECTS}
-            ${_arm64_test_OBJECTS})
+        uml_configure_arm64_unit_target(
+            ${_target}
+            ${_arm64_test_WITHOUT_HARNESS}
+            ${_arm64_test_NO_OBJECTS}
+            ${_arm64_test_OBJECTS}
+        )
     endif()
     set(_labels)
     if(DEFINED _arm64_test_LABELS)
@@ -85,7 +103,8 @@ function(uml_add_arm64_unit_test STEM)
         set(_timeout TIMEOUT ${_arm64_test_TIMEOUT})
     endif()
     uml_add_unit_test(NAME ${_arm64_test_NAME}
-        COMMAND ${_target} ${_arm64_test_ARGS} ${_labels} ${_timeout})
+        COMMAND ${_target} ${_arm64_test_ARGS} ${_labels} ${_timeout}
+    )
 endfunction()
 
 function(uml_add_arm64_instruction_test STEM)
@@ -106,14 +125,12 @@ uml_configure_arm64_unit_target(uml_arm64_header_tests TRUE TRUE)
 # The guest-SME policy, the host prober, the SME state every SME lane
 # shares and the identification registers, through the guest selector's
 # entry points.
-uml_add_arm64_unit_test(sme_foundation WITHOUT_HARNESS
-    OBJECTS ${UML_ARM64_RUNTIME_TEST_OBJECTS})
+uml_add_arm64_unit_test(sme_foundation WITHOUT_HARNESS OBJECTS ${UML_ARM64_RUNTIME_TEST_OBJECTS})
 
 # The virtual CPU presents no non-streaming SVE: the prober, the engines,
 # the identification registers and the HWCAPs, and the reserved predicate
 # state's reset.
-uml_add_arm64_unit_test(no_sve WITHOUT_HARNESS
-    OBJECTS ${UML_ARM64_RUNTIME_TEST_OBJECTS})
+uml_add_arm64_unit_test(no_sve WITHOUT_HARNESS OBJECTS ${UML_ARM64_RUNTIME_TEST_OBJECTS})
 
 # The SM = 0 vector-length family the virtual CPU (FEAT_SME, no FEAT_SVE)
 # executes: its definition and the words both engines translate from.
@@ -127,15 +144,13 @@ uml_add_arm64_unit_test(aot_verdicts WITHOUT_HARNESS NO_OBJECTS)
 # The AArch32 foundation: the state CpuState appends, the engines' levels,
 # the AArch32 identification registers and compat HWCAPs, and the engines'
 # AArch32 entry.
-uml_add_arm64_unit_test(a32_foundation WITHOUT_HARNESS
-    OBJECTS ${UML_ARM64_RUNTIME_TEST_OBJECTS})
+uml_add_arm64_unit_test(a32_foundation WITHOUT_HARNESS OBJECTS ${UML_ARM64_RUNTIME_TEST_OBJECTS})
 
 # The host runtime side of AArch32: the formats an AArch32 task's status and
 # FPSCR travel in, the load and save around an engine's AArch32 entry, the
 # bridge event of each exit, and the entry points and compat HWCAPs against
 # what the run presents.
-uml_add_arm64_unit_test(a32_host WITHOUT_HARNESS
-    OBJECTS ${UML_ARM64_RUNTIME_TEST_OBJECTS})
+uml_add_arm64_unit_test(a32_host WITHOUT_HARNESS OBJECTS ${UML_ARM64_RUNTIME_TEST_OBJECTS})
 
 # The tagged translation key both engines' caches share across A64, A32 and
 # T32, and the key-aware validation of a translation's saved guest units.
@@ -145,17 +160,24 @@ uml_add_arm64_header_test(a32_guest_key)
 # and the operands of the Decode pseudocode, against the generator's
 # independent answers and LLVM MC on stored samples. It composes the decoder
 # alone.
-uml_add_arm64_unit_test(aarch32_decoder WITHOUT_HARNESS
+uml_add_arm64_unit_test(
+    aarch32_decoder
+    WITHOUT_HARNESS
     OBJECTS $<TARGET_OBJECTS:uml_arm64_aarch32_decoder>
-    ARGS ${CMAKE_CURRENT_SOURCE_DIR}/aarch32_decoder)
+    ARGS ${CMAKE_CURRENT_SOURCE_DIR}/aarch32_decoder
+)
 
 # The AArch32 semantic library's own contract: fault ordering, the exclusive
 # monitor, the single-instruction entry's IT handling, the events and the
 # library-exit counters, which only the library's counting variant has. The
 # corpus's model lane (below) covers its answers.
-uml_add_arm64_unit_test(aarch32_semantics WITHOUT_HARNESS
-    OBJECTS $<TARGET_OBJECTS:uml_arm64_aarch32_decoder>
-            $<TARGET_OBJECTS:uml_arm64_aarch32_semantics_exit_counting>)
+uml_add_arm64_unit_test(
+    aarch32_semantics
+    WITHOUT_HARNESS
+    OBJECTS
+        $<TARGET_OBJECTS:uml_arm64_aarch32_decoder>
+        $<TARGET_OBJECTS:uml_arm64_aarch32_semantics_exit_counting>
+)
 
 # Instruction-family tests: base, memory, then FP and SIMD.
 uml_add_arm64_instruction_test(base_arithmetic_allocation)
@@ -177,11 +199,9 @@ uml_add_arm64_instruction_test(base_store_hint_gadget)
 uml_add_arm64_unit_test(base_system_register NAME arm64-base-system-registers)
 uml_add_arm64_instruction_test(base_cache_zero)
 uml_add_arm64_instruction_test(base_dc_gadget NAME arm64-base-dc_gadget)
-uml_add_arm64_instruction_test(base_system_operation_gadget
-    NAME arm64-base-system_operation_gadget)
+uml_add_arm64_instruction_test(base_system_operation_gadget NAME arm64-base-system_operation_gadget)
 uml_add_arm64_instruction_test(base_gic_gadget NAME arm64-base-gic_gadget)
-uml_add_arm64_instruction_test(base_feature_system_gadget
-    NAME arm64-base-feature_system_gadget)
+uml_add_arm64_instruction_test(base_feature_system_gadget NAME arm64-base-feature_system_gadget)
 uml_add_arm64_instruction_test(base_chkfeat_gadget NAME arm64-base-chkfeat_gadget)
 uml_add_arm64_instruction_test(base_at_gadget NAME arm64-base-at_gadget)
 uml_add_arm64_instruction_test(base_ic_gadget NAME arm64-base-ic_gadget)
@@ -213,29 +233,41 @@ uml_add_arm64_unit_test(cross_generation_publication)
 # not published yet still reaches every process that translated the frame,
 # the target of a kernel write among them. Built on the memory domain's test
 # variant, whose checkpoint holds the first publisher.
-uml_add_arm64_unit_test(cross_generation_overlap
+uml_add_arm64_unit_test(
+    cross_generation_overlap
     OBJECTS
         $<TARGET_OBJECTS:uml_static_mmu_test_variant>
         $<TARGET_OBJECTS:uml_arm64_gadgets>
         $<TARGET_OBJECTS:uml_arm64_aarch32_decoder>
         $<TARGET_OBJECTS:uml_arm64_aarch32_semantics>
-        $<TARGET_OBJECTS:uml_arm64_execution_helpers>)
-target_compile_definitions(uml_arm64_cross_generation_overlap_tests PRIVATE
-    UML_MEMORY_ALLOCATION_TESTING=1)
-target_include_directories(uml_arm64_cross_generation_overlap_tests PRIVATE
-    ${PROJECT_SOURCE_DIR}/darwin/memory/mmu)
+        $<TARGET_OBJECTS:uml_arm64_execution_helpers>
+)
+target_compile_definitions(
+    uml_arm64_cross_generation_overlap_tests
+    PRIVATE UML_MEMORY_ALLOCATION_TESTING=1
+)
+target_include_directories(
+    uml_arm64_cross_generation_overlap_tests
+    PRIVATE ${PROJECT_SOURCE_DIR}/darwin/memory/mmu
+)
 uml_add_arm64_instruction_test(simd_ordinary_memory_gadget)
 uml_add_arm64_instruction_test(simd_structure_gadget)
-uml_add_arm64_unit_test(simd_baseline_inventory WITHOUT_HARNESS
-    SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/arm64-neon-inventory.s)
+uml_add_arm64_unit_test(
+    simd_baseline_inventory
+    WITHOUT_HARNESS
+    SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/arm64-neon-inventory.s
+)
 uml_add_arm64_header_test(sme_encoding_table)
 uml_add_arm64_unit_test(gadget_simd_destination_residency)
 uml_add_arm64_instruction_test(simd_widening_gadget)
 uml_add_arm64_instruction_test(simd_high_narrow_gadget)
 uml_add_arm64_instruction_test(simd_two_register_gadget)
 uml_add_arm64_instruction_test(simd_bitwise_gadget)
-uml_add_arm64_instruction_test(simd_rearrange_gadget_structure
-    NAME arm64-simd-rearrange-gadget_structure)
+uml_add_arm64_instruction_test(
+    simd_rearrange_gadget_structure
+    NAME
+    arm64-simd-rearrange-gadget_structure
+)
 uml_add_arm64_header_test(basic_floating_allocation)
 uml_add_arm64_instruction_test(fused_floating_gadget)
 uml_add_arm64_instruction_test(floating_horizontal_gadget)
@@ -253,29 +285,35 @@ uml_add_arm64_unit_test(simd_indexed_gadget)
 uml_add_arm64_unit_test(simd_dot_gadget)
 uml_add_arm64_unit_test(simd_matrix_gadget)
 uml_add_arm64_instruction_test(simd_fcvt_precision_gadget)
-uml_add_arm64_unit_test(simd_fixed_transform_gadget
-    NAME arm64-simd-fixed_transform_gadget)
+uml_add_arm64_unit_test(simd_fixed_transform_gadget NAME arm64-simd-fixed_transform_gadget)
 
 # The AArch32 instruction corpus: this runner proves each case consistent with
 # the decoder and with itself (the engines' lanes, in engine.cmake, run the
 # cases). tests/unit/arm64/aarch32_corpus/README.md owns the pack.
-add_executable(uml_arm64_aarch32_corpus_tests
+add_executable(
+    uml_arm64_aarch32_corpus_tests
     ${CMAKE_CURRENT_SOURCE_DIR}/aarch32_corpus_runner.cpp
-    $<TARGET_OBJECTS:uml_arm64_aarch32_decoder>)
-target_include_directories(uml_arm64_aarch32_corpus_tests PRIVATE
-    ${PROJECT_SOURCE_DIR}/darwin)
+    $<TARGET_OBJECTS:uml_arm64_aarch32_decoder>
+)
+target_include_directories(uml_arm64_aarch32_corpus_tests PRIVATE ${PROJECT_SOURCE_DIR}/darwin)
 add_dependencies(uml_arm64_aarch32_corpus_tests uml_arm64_aarch32_corpus)
 uml_add_unit_test(NAME arm64-aarch32-corpus
-    COMMAND uml_arm64_aarch32_corpus_tests ${UML_ARM64_AARCH32_CORPUS})
+    COMMAND uml_arm64_aarch32_corpus_tests ${UML_ARM64_AARCH32_CORPUS}
+)
 
 # The corpus's model lane: the same pack through the AArch32 semantic
 # library (cpu/arm64/aarch32/semantics.hpp), at the library's level.
-add_executable(uml_arm64_aarch32_semantics_corpus_tests
+add_executable(
+    uml_arm64_aarch32_semantics_corpus_tests
     ${CMAKE_CURRENT_SOURCE_DIR}/aarch32_semantics_corpus_runner.cpp
     $<TARGET_OBJECTS:uml_arm64_aarch32_decoder>
-    $<TARGET_OBJECTS:uml_arm64_aarch32_semantics>)
-target_include_directories(uml_arm64_aarch32_semantics_corpus_tests PRIVATE
-    ${PROJECT_SOURCE_DIR}/darwin)
+    $<TARGET_OBJECTS:uml_arm64_aarch32_semantics>
+)
+target_include_directories(
+    uml_arm64_aarch32_semantics_corpus_tests
+    PRIVATE ${PROJECT_SOURCE_DIR}/darwin
+)
 add_dependencies(uml_arm64_aarch32_semantics_corpus_tests uml_arm64_aarch32_corpus)
 uml_add_unit_test(NAME arm64-aarch32-semantics-corpus
-    COMMAND uml_arm64_aarch32_semantics_corpus_tests ${UML_ARM64_AARCH32_CORPUS})
+    COMMAND uml_arm64_aarch32_semantics_corpus_tests ${UML_ARM64_AARCH32_CORPUS}
+)

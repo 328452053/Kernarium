@@ -5,25 +5,26 @@
 add_library(uml_device_ubd_path INTERFACE)
 add_library(UML::DeviceUbdPath ALIAS uml_device_ubd_path)
 uml_declare_architecture_target(uml_device_ubd_path device)
-target_include_directories(uml_device_ubd_path INTERFACE
-    ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(uml_device_ubd_path INTERFACE ${CMAKE_CURRENT_SOURCE_DIR})
 
 # How soon a guest kernel writes dirty pages to its disks, as the kernel
 # arguments every launch passes.
 add_library(uml_device_guest_writeback INTERFACE)
 add_library(UML::DeviceGuestWriteback ALIAS uml_device_guest_writeback)
 uml_declare_architecture_target(uml_device_guest_writeback device)
-target_include_directories(uml_device_guest_writeback INTERFACE
-    ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(uml_device_guest_writeback INTERFACE ${CMAKE_CURRENT_SOURCE_DIR})
 
-add_library(uml_android_boot STATIC
+add_library(
+    uml_android_boot
+    STATIC
     android_boot.cpp
     android_data_disk.cpp
     android_gpt.cpp
     android_identity.cpp
     android_layout.cpp
     android_release_identity.cpp
-    sparse_gpt_disk.cpp)
+    sparse_gpt_disk.cpp
+)
 add_library(UML::AndroidBoot ALIAS uml_android_boot)
 uml_declare_architecture_target(uml_android_boot device)
 target_include_directories(uml_android_boot PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
