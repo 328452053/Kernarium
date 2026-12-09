@@ -21,6 +21,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, redirect_stdout
 from importlib import import_module
@@ -73,6 +74,7 @@ LOGIN_ENV = (
     "XDG_RUNTIME_DIR",
     "DBUS_SESSION_BUS_ADDRESS",
 )
+# The manager's permitted desktop and agent names are never sampled from SSH.
 LOGIN_QUERY = (
     "import json,os,sys; from pathlib import Path; "
     "print(json.dumps(dict(challenge=Path(sys.argv[1]).read_text(), uid=os.getuid(), "
@@ -115,6 +117,11 @@ def login_context(sample, scratch):
 def failure_text(argv, status, stderr):
     raw = stderr.encode() if isinstance(stderr, str) else stderr or b""
     return f"{Path(argv[0]).name} exit={status} stderr={raw[-300:].decode(errors='replace')!r}"
+
+
+def error_location(error):
+    frame = traceback.extract_tb(error.__traceback__, limit=-1)[0]
+    return f"{Path(frame.filename).name}:{frame.lineno}"
 
 
 class FixtureDate(datetime.date):
@@ -165,6 +172,16 @@ class FixtureTransport(D.Transport):
         return self.local(
             argv, mac_bound if mac_bound is not None else bound, data, run, stream, remote=True
         )
+
+
+def environment_units(host, transport):
+    login, helper, sha = transport.login, transport.remote_helper, transport.hash
+    for step in ("shape-prep", "probe1", "keys"):
+        expected = H.E(host, step, [], login, transport.bind_remote, helper, sha)
+        yield H.systemd(expected["unit"], expected["properties"], expected["argv"])
+    with patch.object(transport, "ssh", side_effect=lambda argv, *_args, **_kwargs: argv):
+        yield D.Transport.fenced(transport, host.token, "fixture-manager-env", "boot", bound=20)
+    yield H.F(host, "probe1", "{}", login["env"], helper, sha)
 
 
 class Live:
@@ -727,6 +744,51 @@ class Live:
                 self.stop(template["unit"])
         return all(result)
 
+    def L20_manager_environment(self, mutant=False):
+        fixture = self.driver_fixture("l20-manager-env")
+        fixture.transport.read_login(fixture.token)
+        names = ("QT_ACCESSIBILITY", "GPG_AGENT_INFO", "SSH_AUTH_SOCK")
+        observed = []
+        for index, argv in enumerate(environment_units(fixture.host, fixture.transport)):
+            first = argv.index("/usr/bin/env")
+            options = argv[:first]
+            if mutant:
+                options = [
+                    word for word in options if not word.startswith("--property=UnsetEnvironment=")
+                ]
+            evidence = fixture.host.run / f"manager-environment-{index}"
+            # Exercise the actual unit properties with a stand-in first executable.
+            # Per-unit input simulates inherited names without changing the manager.
+            probe = (
+                "import json,os,sys; from pathlib import Path; "
+                "Path(sys.argv[1]).write_text(json.dumps([k for k in sys.argv[2:] if k in os.environ]))"
+            )
+            result = self.R(
+                [
+                    *options,
+                    "--wait",
+                    *[f"--setenv={name}=fixture" for name in names],
+                    "/usr/bin/python3",
+                    "-I",
+                    "-B",
+                    "-c",
+                    probe,
+                    str(evidence),
+                    *names,
+                ],
+                30,
+            )
+            H.require(result.returncode == 0, "L20 environment probe could not run")
+            observed.append(json.loads(evidence.read_text()))
+        if mutant:
+            H.require(observed == [list(names)] * 5, "L20 injected unit environment missing")
+        elif observed == [[]] * 5:
+            print(
+                "L20 manager extras absent in shape, run, write-keys, fenced and final units",
+                flush=True,
+            )
+        return observed == [[]] * 5
+
     def L20(self, mutant=False):
         if mutant == "skip-step":
             return self.L10(mutant, ("step",))
@@ -1215,7 +1277,7 @@ class Live:
     def prep_install(self, host, invocation, outcome):
         ident = ID
         stage = host.run / "stage"
-        H.D1(stage)
+        H.D1(stage, existing=True)
         H.D1(stage / ("rel-" + ident))
         (stage / ("rel-" + ident) / "fixture").write_text("published fixture")
         args = "a" * 64
@@ -2750,15 +2812,20 @@ def run_attempt(live, case, mutant):
                 raise pending from error
             notes = getattr(failure, "__notes__", ())
             detail = " ".join(dict.fromkeys([*notes, *live.failures[-1:]]))
-            prior = f"; row failure: {failure}" if failure is not None else ""
+            prior = (
+                f"; row failure: {failure or type(failure).__name__} at {error_location(failure)}"
+                if failure is not None
+                else ""
+            )
             raise CleanupFailed(
-                f"{case.__name__}: cleanup failed: {error}{prior} {detail}".rstrip()
+                f"{case.__name__}: cleanup failed: {error} at {error_location(error)}{prior} {detail}".rstrip()
             ) from error
     if failure is not None:
         notes = getattr(failure, "__notes__", ())
         detail = notes[-1] if notes else live.failures[-1] if live.failures else ""
+        where = "" if notes else f" at {error_location(failure)}"
         raise RuntimeError(
-            f"{case.__name__}: {failure or type(failure).__name__} {detail}".rstrip()
+            f"{case.__name__}: {failure or type(failure).__name__}{where} {detail}".rstrip()
         ) from failure
 
 
@@ -2787,9 +2854,11 @@ def run_rows(root, alias, rows, make_live=Live):
                         print(f"{label} {name}: negative control FAIL", flush=True)
         except (SystemExit, KeyboardInterrupt):
             raise
-        except (RuntimeError, OSError) as error:
+        except RuntimeError as error:
             failure = str(error)
             retain = isinstance(error, CleanupFailed)
+        except OSError as error:
+            failure = f"{error} at {error_location(error)}"
         finally:
             if sys.exception() is None and created and not retain:
                 try:
@@ -2859,7 +2928,7 @@ def main(parent, ssh_alias):
             ("L17", "L17_host"),
             ("L18", "L18"),
             ("L19", "L19"),
-            ("L20", "L20"),
+            ("L20", "L20_manager_environment", "L20"),
             ("L21", "L21"),
             ("L22", "L22_closed", "L22_records"),
             ("L23", "L23"),

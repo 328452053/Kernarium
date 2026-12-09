@@ -17,4 +17,9 @@ under the operator's job lock. The loopback challenge samples the SSH login
 context for local substitutes, and each row reports its result after its own
 teardown.
 
+The manager may carry `QT_ACCESSIBILITY`, `GPG_AGENT_INFO` and
+`SSH_AUTH_SOCK`. Every unit clears these names before its first executable
+starts, and the payload fingerprint still requires the exact declared
+environment.
+
 [Android release signing](../../android/lineage-24/README.md#release-signing)

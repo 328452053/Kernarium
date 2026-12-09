@@ -33,6 +33,13 @@ def login_and_clients(root):
         "os.environ.get('DBUS_SESSION_BUS_ADDRESS'),os.umask(0),sys.stdin.read()]))\n"
     )
     executable.chmod(0o700)
+    manager = bin_dir / "systemctl"
+    manager.write_text(
+        "#!/bin/sh\n"
+        "printf '%s\\n' QT_ACCESSIBILITY=fixture GPG_AGENT_INFO=fixture SSH_AUTH_SOCK=fixture\n"
+        "if [ -f ./polluted ]; then printf '%s\\n' Z_UNKNOWN=synthetic A_UNKNOWN=synthetic; fi\n"
+    )
+    manager.chmod(0o700)
     runtime = f"/run/user/{os.getuid()}"
     bus = f"unix:path={runtime}/bus"
     bindings = {key: str(root) for key in live.H.BIND}
@@ -45,6 +52,7 @@ def login_and_clients(root):
             "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
             "HOME": str(home),
             "DBUS_SESSION_BUS_ADDRESS": bus,
+            "SSH_AUTH_SOCK": "not-part-of-the-fixture-login",
         },
     }
     account = SimpleNamespace(pw_dir=str(home))
@@ -75,9 +83,28 @@ def login_and_clients(root):
             raise AssertionError("failing command accepted")
         legacy = live.D.Transport(root, bindings, "f" * 64)
         assert json.loads(legacy.local(["systemd-run"], 10))[1:3] == [None, None]
+        assert "SSH_AUTH_SOCK" not in transport.env
+        argv = [
+            sys.executable,
+            "-I",
+            "-B",
+            str(kit / "requests/unit-kit/unit.py"),
+            "manager-env",
+            root,
+            "a" * 32,
+        ]
+        assert transport.ssh(argv, 10) == b""
+        (home / "polluted").touch()
+        try:
+            transport.ssh(argv, 10)
+        except live.H.ManagerEnvironmentRefusal as failure:
+            assert str(failure) == "manager environment refused: A_UNKNOWN Z_UNKNOWN"
+        else:
+            raise AssertionError("unknown manager names accepted")
     print(
         "PASS r4f login, cwd, umask, EOF/data/stream stdin, and fixture-only 300-byte stderr tail"
     )
+    print("PASS r4g manager refusal relays names only through the driver")
 
 
 def repeated_rows(root):
@@ -94,6 +121,8 @@ def repeated_rows(root):
                 return False
             if label == "L6":
                 return True
+            if label == "L8":
+                raise FileExistsError(17, "File exists", "stage")
             return not mutant
 
         def cleanup(self):
@@ -106,12 +135,20 @@ def repeated_rows(root):
         rc = live.run_rows(root, "fixture", rows, Row)
     assert rc == 1
     lines = out.getvalue().splitlines()
-    assert (
-        "L5 FAIL scenario: acceptance failed systemd-run exit=1 stderr='bus unavailable'" in lines
+    assert any(
+        line.startswith("L5 FAIL scenario: acceptance failed")
+        and line.endswith("systemd-run exit=1 stderr='bus unavailable'")
+        for line in lines
     )
     assert any(line.startswith("L6 FAIL scenario: negative control passed") for line in lines)
     assert any(line.startswith("L7 FAIL scenario: cleanup failed") for line in lines)
-    assert lines[-2:] == ["L25 PASS", "R38 r4 LIVE INCOMPLETE 22/25: L5, L6, L7"]
+    assert any(
+        line.startswith(
+            "L8 FAIL scenario: [Errno 17] File exists: 'stage' at test-live-harness.py:"
+        )
+        for line in lines
+    )
+    assert lines[-2:] == ["L25 PASS", "R38 r4 LIVE INCOMPLETE 21/25: L5, L6, L7, L8"]
     assert {p.name for p in root.iterdir()} == {"L7"}
     good = root / "good"
     good.mkdir()
@@ -120,6 +157,57 @@ def repeated_rows(root):
     assert out.getvalue().splitlines()[-1] == "R38 r4 LIVE COMPLETE 1/1"
     print(
         "PASS r4f failed rows continue, negative controls stay fatal to their row, and unsafe cleanup retains only its row"
+    )
+    print("PASS r4g non-command row failure includes the last traceback frame")
+
+
+def unit_environments(root):
+    fixture = live.Live(root)
+    with patch.object(live.FixtureTransport, "install_H"):
+        model = fixture.driver_fixture("unit-env")
+    model.transport.login = {"env": {}, "limits": {}, "uid": os.getuid()}
+    names = {"QT_ACCESSIBILITY", "GPG_AGENT_INFO", "SSH_AUTH_SOCK"}
+    manager = {name: "fixture" for name in names}
+    units = list(live.environment_units(model.host, model.transport))
+    assert len(units) == 5
+    for argv in units:
+        first = argv.index("/usr/bin/env")
+        (unset,) = [
+            word.split("=", 2)[2]
+            for word in argv[:first]
+            if word.startswith("--property=UnsetEnvironment=")
+        ]
+        assert names <= set(unset.split())
+        assert argv[first + 1] == "-i"
+        probe = "import os,sys; print(sorted(set(sys.argv[1:]) & os.environ.keys()))"
+        cmd = [sys.executable, "-I", "-B", "-c", probe, *sorted(names)]
+        assignment_end = argv.index("/usr/bin/python3")
+        result = subprocess.check_output(
+            [*argv[first:assignment_end], *cmd], env=manager, timeout=10
+        )
+        assert result == b"[]\n"
+    control = subprocess.check_output(cmd, env=manager, timeout=10)
+    assert all(name.encode() in control for name in names)
+    print(
+        "PASS r4g five production unit descriptions unset manager extras and clear payload environment"
+    )
+
+
+def install_stage(root):
+    fixture = live.Live(root)
+    with patch.object(live.FixtureTransport, "install_H"):
+        bootstrapped = fixture.driver_fixture("install")
+    for host in (bootstrapped.host, fixture.fresh("install")):
+        ident, _ = fixture.prep_install(host, "a" * 32, None)
+        assert (host.run / "stage" / f"rel-{ident}" / "fixture").read_text() == "published fixture"
+        try:
+            fixture.prep_install(host, "b" * 32, None)
+        except FileExistsError as error:
+            assert error.filename == f"rel-{ident}"
+        else:
+            raise AssertionError("existing staged release accepted")
+    print(
+        "PASS r4g L17/L21 install fixture accepts bootstrapped parent and refuses an occupied release child"
     )
 
 
@@ -172,6 +260,8 @@ if __name__ == "__main__":
         rows.mkdir()
         repeated_rows(rows)
         token_cleanup(root)
+        unit_environments(root)
+        install_stage(root)
     with patch.object(os, "supports_dir_fd", set()):
         try:
             live.PREFLIGHT.check()

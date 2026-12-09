@@ -1326,6 +1326,11 @@ def X8():
         "JAVA_TOOL_OPTIONS",
     )
     H.manager_environment("PATH=/fixture\nLC_ALL=C")
+    stock = "PATH=/fixture\n" + "\n".join(
+        f"{name}=private fixture value"
+        for name in ("QT_ACCESSIBILITY", "GPG_AGENT_INFO", "SSH_AUTH_SOCK")
+    )
+    H.manager_environment(stock)
     with fixture() as root:
         host = H.Host(root, T)
         H.D1(host.runs)
@@ -1333,20 +1338,25 @@ def X8():
         H.D1(host.run / "probe")
         H.D2(host.run / "probe/login", b'{"env":{}}\n')
         for name in hostile:
-            bad = f"PATH=/fixture\n{name}=/fixture"
+            bad = f"{stock}\n{name}=private fixture value"
             binds = {key: "/fixture" for key in H.BIND}
             with (
                 patch.object(H, "systemctl", return_value=bad),
                 patch.dict(os.environ, binds),
                 patch.object(H, "command") as submit,
             ):
-                denied(lambda: H.submit(host, "probe1", "{}"))
+                try:
+                    H.submit(host, "probe1", "{}")
+                except H.ManagerEnvironmentRefusal as error:
+                    assert str(error) == f"manager environment refused: {name}"
+                else:
+                    raise AssertionError("polluted manager accepted")
                 submit.assert_not_called()
                 with patch.object(H, "manager_environment"):
                     H.submit(host, "probe1", "{}")
                     submit.assert_called_once()
     print(
-        "PASS X8 all eight manager pollution cases; negative control FAIL (manager environment allowlist disabled)",
+        "PASS X8 three named manager extras accepted, eight unknown names refused; negative control FAIL (manager environment allowlist disabled)",
         flush=True,
     )
 

@@ -469,6 +469,10 @@ class Transport:
             )
             if remote and preflight:
                 raise H.Refusal("preflight-" + preflight[1].decode())
+            if remote and child.returncode == 1 and out.endswith(b"\n"):
+                message = out[:-1].decode("ascii", errors="replace")
+                if H.MANAGER_REFUSAL.fullmatch(message):
+                    raise H.ManagerEnvironmentRefusal(message)
             if child.returncode in (74, 124, 137, 255) or remote and child.returncode == 65:
                 raise H.Unknown("command reply unknown")
             fifo = re.fullmatch(rb"fifo-target=(file|link|inode) rejected-before-read\n", out)
@@ -1481,6 +1485,7 @@ class Job:
             lines.append("Binding unverified")
         if detail is not None and (
             re.fullmatch(r"[GU][1-8]|preflight-(?:line-[0-9]+|release-destination)", detail)
+            or H.MANAGER_REFUSAL.fullmatch(detail)
             or detail == "signing set or approved certificate inventory failed validation"
             or re.fullmatch(
                 r"(?:signing member missing or linked|signing identity absent from r37 image|cannot verify signing member): [A-Za-z0-9_.-]+",

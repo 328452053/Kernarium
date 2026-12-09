@@ -56,7 +56,12 @@ BIND = (
     "REMOTE_CONVERTER",
     "REMOTE_SDK",
 )
-UNSET = "LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT GLIBC_TUNABLES BASH_ENV ENV"
+MANAGER_EXTRAS = ("QT_ACCESSIBILITY", "GPG_AGENT_INFO", "SSH_AUTH_SOCK")
+ENV_NAME = r"[A-Za-z_][A-Za-z0-9_]*"
+MANAGER_REFUSAL = re.compile(rf"manager environment refused(?:: {ENV_NAME}(?: {ENV_NAME})*)?")
+UNSET = "LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT GLIBC_TUNABLES BASH_ENV ENV " + " ".join(
+    MANAGER_EXTRAS
+)
 LIMIT_ROWS = {
     "Max cpu time": "CPU",
     "Max file size": "FSIZE",
@@ -100,6 +105,10 @@ class Closed(Refusal):
 
 
 class FifoRefusal(Refusal):
+    pass
+
+
+class ManagerEnvironmentRefusal(Refusal):
     pass
 
 
@@ -706,29 +715,34 @@ def E(host, step, words, facts, bindings, helper, sha):
 
 
 def manager_environment(raw):
+    unknown = set()
     for line in raw.splitlines():
-        name = line.partition("=")[0]
-        require(
-            name
-            in (
-                "PATH",
-                "HOME",
-                "LANG",
-                "USER",
-                "LOGNAME",
-                "SHELL",
-                "XDG_RUNTIME_DIR",
-                "XDG_DATA_DIRS",
-                "XDG_CONFIG_DIRS",
-                "DBUS_SESSION_BUS_ADDRESS",
-                "MANAGERPID",
-            )
-            or re.fullmatch(r"LC_[A-Z_]+", name),
-            "manager environment refused",
-        )
+        name, sep, _ = line.partition("=")
+        if not sep or not re.fullmatch(ENV_NAME, name):
+            raise ManagerEnvironmentRefusal("manager environment refused")
+        if name not in (
+            "PATH",
+            "HOME",
+            "LANG",
+            "USER",
+            "LOGNAME",
+            "SHELL",
+            "XDG_RUNTIME_DIR",
+            "XDG_DATA_DIRS",
+            "XDG_CONFIG_DIRS",
+            "DBUS_SESSION_BUS_ADDRESS",
+            "MANAGERPID",
+            *MANAGER_EXTRAS,
+        ) and not re.fullmatch(r"LC_[A-Z_]+", name):
+            unknown.add(name)
+    if unknown:
+        raise ManagerEnvironmentRefusal("manager environment refused: " + " ".join(sorted(unknown)))
 
 
 def systemd(unit, props, argv, *flags):
+    # Also clear these before the first executable (/usr/bin/env) starts.
+    unset = dict.fromkeys([*props.get("UnsetEnvironment", UNSET).split(), *MANAGER_EXTRAS])
+    props = {**props, "UnsetEnvironment": " ".join(unset)}
     return [
         "systemd-run",
         "--user",
@@ -2232,6 +2246,9 @@ if __name__ == "__main__":
     except Closed:
         print("fence=closed result=refused")
         sys.exit(78)
+    except ManagerEnvironmentRefusal as error:
+        print(error, flush=True)
+        sys.exit(1)
     except Unknown as error:
         print(str(error), file=sys.stderr)
         sys.exit(74)
