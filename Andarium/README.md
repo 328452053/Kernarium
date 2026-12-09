@@ -160,7 +160,8 @@ actions, two gates run:
 - [`scripts/check-release-archive.py`](scripts/check-release-archive.py)
   rejects invalid or placeholder X handles, feedback receivers (including RFC
   2606/6761 domains), or update hosts; private host paths or debug maps in
-  binaries/frameworks; linked test frameworks or `AndariumCoreTestSupport`;
+  binaries/frameworks; linked test frameworks or test-support modules
+  (`AndariumCoreTestSupport`, `GuestHostCoreTestSupport`);
   Simulator-only `KERNARIUM_AUDIO_OUTPUT`; and enforces `CoreBluetooth` /
   `NSBluetoothAlwaysUsageDescription` presence while forbidding peripheral
   usage, Bluetooth background modes, or Bluetooth required-device capabilities.
@@ -388,7 +389,8 @@ show the end screen and require reopening the app.
 - **Game controllers.** Foreground-only HID relay over vsock 5558
   (`GamepadProtocol`) exposing connected controllers (DualSense, DualShock 4,
   Xbox, generic HID) with rumble/light/player LEDs; button presses wake a
-  self-suspended guest.
+  self-suspended guest. [GuestHost](../GuestHost/README.md#rules) owns the
+  host controller and rumble implementation.
 - **Key store wire.** The guest's key services reach the host over vsock 700
   (KeyMint), 702 (Weaver), 703 (fingerprint) and 704 (bootstrap) in KNKS
   frames (`GuestKeyStoreProtocol`, with its bounds in `GuestKeyStoreRules`

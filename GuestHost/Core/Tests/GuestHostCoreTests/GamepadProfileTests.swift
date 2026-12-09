@@ -2,7 +2,7 @@
 
 import Foundation
 import Testing
-@testable import AndariumCore
+@testable import GuestHostCore
 
 /// The per-family devices a guest sees: each profile's descriptor is read back
 /// by a test-only HID parser and every report the encoder writes is read the

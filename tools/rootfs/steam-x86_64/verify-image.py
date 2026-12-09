@@ -25,11 +25,16 @@ HERE = Path(__file__).resolve().parent
 OVERLAY = HERE / "overlay"
 sys.path.insert(0, str(HERE))
 import steam_inputs as lockfile  # noqa: E402
+import licences  # noqa: E402
 
 ELF_MACHINES = {3: "I386", 62: "AMD64", 183: "AArch64"}
 ELF_CLASS64, ELF_LITTLE_ENDIAN = 2, 1
 REQUIRED_ELF = (
     "usr/local/libexec/kernarium-screen",
+    "usr/local/libexec/kernarium-gamepad",
+    "usr/sbin/blockdev",
+    "usr/sbin/dumpe2fs",
+    "usr/sbin/resize2fs",
     "usr/bin/lsof",
     "usr/games/gamescope",
     "usr/games/gamescopereaper",
@@ -78,8 +83,7 @@ PROGRAM_DIRECTORIES = ("usr/bin", "usr/sbin", "usr/games", "usr/libexec", "usr/l
                        "usr/share/uml-steam", "usr/share/uml-vulkan")
 # What the build puts in the tree that no package, the overlay or the Vulkan runtime's record names.
 BUILD_OUTPUTS = (
-    "usr/local/libexec/kernarium-screen",
-    "usr/lib/x86_64-linux-gnu/dri/uml_drv_video.so",
+    *(path for path, _, _ in licences.LOCAL_COMPONENTS.values() if path is not None),
     INSTALLER,
     "usr/share/uml-steam/data-layout",
     "usr/share/uml-steam/home-skel/uml/.bash_logout",
@@ -200,6 +204,21 @@ def check_overlay(root: Path) -> None:
 def check_contract(root: Path) -> None:
     """What the image's init, session and shutdown rely on is there."""
     check_overlay(root)
+    repository = HERE.parents[2]
+    for relative, label in ((licences.RELAY_NOTICE, "controller relay's Apache-2.0"),
+                            (licences.IMAGE_NOTICE, "producer's GPL")):
+        notice = root / relative
+        source = licences.LOCAL_NOTICE_SOURCES[relative]
+        if notice.is_symlink() or not notice.is_file() or notice.read_bytes() != (repository / source).read_bytes():
+            raise RuntimeError(f"the image lacks the {label} notice")
+    check_relay(root)
+    progress = "kernarium-steam-progress.path"
+    unit_dir = "/etc/systemd/system"
+    wants = f"{unit_dir}/paths.target.wants"
+    link = root / wants.lstrip("/") / progress
+    if (link.parent.is_symlink() or not link.is_symlink()
+            or os.readlink(link) not in (f"{unit_dir}/{progress}", f"../{progress}")):
+        raise RuntimeError(f"the image must enable {progress} through paths.target with its tracked unit")
     for line in (HERE / "enabled-units.txt").read_text().splitlines():
         if line.strip() and not line.startswith("#"):
             if not list((root / "etc/systemd/system").glob(f"*.wants/{line.strip()}")):
@@ -211,6 +230,8 @@ def check_contract(root: Path) -> None:
     storage = (root / "usr/local/libexec/kernarium-storage.py").read_text()
     if f"DATA_LAYOUT = {layout}\n" not in storage:
         raise RuntimeError("the storage stage does not manage the image's data layout")
+    if policy.get("grows_filesystem") is not True:
+        raise RuntimeError("the disk policy does not advertise ext4 growth")
     if os.path.lexists(root / "usr/share/uml-steam/seed") or os.path.lexists(root / "usr/share/uml-steam/home-mode"):
         raise RuntimeError("the image still carries the seed's mount point or home mode")
     for name in USER_VAR:
@@ -220,6 +241,27 @@ def check_contract(root: Path) -> None:
         raise RuntimeError("the home skeleton lacks Steam's links")
     if (root / "var/lib/dpkg").is_symlink():
         raise RuntimeError("the package database must stay in the image's own /var")
+
+
+def check_relay(root: Path) -> None:
+    units = root / "etc/systemd/system"
+    if any(units.glob("*.wants/kernarium-gamepad.service")) or any(units.glob("*.requires/kernarium-gamepad.service")):
+        raise RuntimeError("the controller relay must be activated by udev")
+    groups = [line.split(":") for line in (root / "etc/group").read_text().splitlines()]
+    users = [line.split(":") for line in (root / "etc/passwd").read_text().splitlines()]
+    gids = [fields[2] for fields in groups if len(fields) == 4 and fields[0] == "uhid"]
+    relay = [fields for fields in users if len(fields) == 7 and fields[0] == "kernarium-gamepad"]
+    if (len(gids) != 1 or not gids[0].isdecimal() or not 0 < int(gids[0]) < SYSTEM_IDS):
+        raise RuntimeError("the controller relay needs a dedicated uhid group")
+    if (len(relay) != 1 or not relay[0][2].isdecimal() or not 0 < int(relay[0][2]) < SYSTEM_IDS
+            or relay[0][3] != gids[0] or sum(len(fields) >= 3 and fields[2] == relay[0][2]
+                                             for fields in users) != 1):
+        raise RuntimeError("the controller relay needs a dedicated unprivileged user in uhid")
+    binary = root / "usr/local/libexec/kernarium-gamepad"
+    if not binary.is_file() or not binary.stat().st_mode & stat.S_IXOTH or any(
+            not directory.stat().st_mode & stat.S_IXOTH
+            for directory in (binary.parent, binary.parent.parent, root / "usr")):
+        raise RuntimeError("the controller relay must be executable by its service user")
 
 
 def packaged_paths(root: Path) -> set[str]:
@@ -354,7 +396,7 @@ def inventory(root: Path, lock: dict) -> list[tuple[str, str, str]]:
     if observed.get(INSTALLER) != "AMD64":
         raise RuntimeError("the installer is absent or foreign")
     for relative in REQUIRED_ELF:
-        if observed.get(relative) != "AMD64":
+        if observed.get(relative) != "AMD64" or not (root / relative).stat().st_mode & 0o111:
             raise RuntimeError(f"required native Linux executable is absent or foreign: {relative}")
     for relative in REQUIRED_LIBRARIES:
         resolved = (root / relative).resolve()
@@ -389,6 +431,10 @@ def inventory(root: Path, lock: dict) -> list[tuple[str, str, str]]:
     pins = lockfile.graphics_identity_errors(recorded)
     if pins:
         raise RuntimeError(f"the installed Vulkan runtime is not built from the pinned sources: {pins[:3]}")
+    try:
+        licences.graphics_rows(recorded)
+    except ValueError as error:
+        raise RuntimeError(str(error)) from error
     strays = unaccounted_programs(root, recorded)
     if strays:
         raise RuntimeError(f"programs or libraries that no package, overlay file or build output accounts for: {strays[:5]}")
@@ -396,7 +442,8 @@ def inventory(root: Path, lock: dict) -> list[tuple[str, str, str]]:
     return sorted(entries)
 
 
-def write_receipt(path: Path, image: Path, expected_sha256: str, output: Path, binaries: int, extractor: str) -> None:
+def write_receipt(path: Path, image: Path, expected_sha256: str, output: Path, binaries: int, extractor: str,
+                  components: dict[str, dict[str, str]]) -> None:
     """Record that the audit read the tree extracted from exactly these image bytes.
 
     `expected_sha256` is the image's digest from before it was extracted; the image
@@ -406,11 +453,12 @@ def write_receipt(path: Path, image: Path, expected_sha256: str, output: Path, b
     if digest != expected_sha256:
         raise RuntimeError("the sealed image changed while it was audited")
     receipt = {
-        "schema": 1,
+        "schema": 2,
         "image": {"sha256": digest, "size": image.stat().st_size},
         "audit": {"script_sha256": lockfile.sha256_file(Path(__file__).resolve()),
                   "lock_sha256": lockfile.sha256_file(lockfile.LOCK)},
         "inventory": {"sha256": lockfile.sha256_file(output), "binaries": binaries},
+        "direct_licences": components,
         "extractor": extractor,
     }
     path.write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
@@ -430,11 +478,12 @@ def main() -> None:
     receipt_options = (args.sealed_image, args.sealed_image_sha256, args.extractor, args.receipt)
     if any(receipt_options) and not all(receipt_options):
         parser.error("--sealed-image, --sealed-image-sha256, --extractor and --receipt go together")
-    entries = inventory(args.root.resolve(strict=True), lockfile.read_lock())
+    root = args.root.resolve(strict=True)
+    entries = inventory(root, lockfile.read_lock())
     args.output.write_text("path\tformat\tarchitecture\n" + "".join("\t".join(row) + "\n" for row in entries))
     if args.receipt:
         write_receipt(args.receipt, args.sealed_image, args.sealed_image_sha256, args.output, len(entries),
-                      args.extractor)
+                      args.extractor, licences.direct_records(licences.direct_rows(root)))
     print(f"Verified {len(entries)} Steam x86-64 binaries")
 
 

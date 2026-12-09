@@ -9,7 +9,7 @@ import Foundation
 ///
 /// **When it connects.** The guest's HAL starts early in boot, so a run (a
 /// normal start, from its first moment until it ends or the guest restarts)
-/// connects at once and tries again every second. Once Android has booted, five
+/// connects at once and tries again every second. Once the guest has booted, five
 /// attempts in a row that fail end the attempts for that boot, silently: an
 /// older image has no HAL, and a person turned no switch on, so there is nothing
 /// to say. A connection that was made and is lost is tried again the same way.
@@ -21,10 +21,9 @@ import Foundation
 /// connection, stops what the guest played and drops the device's engine
 /// (`HapticPlayer.forget`), and turning it on connects again at once. The HAL
 /// sees no host then, as it does before the application connects, drops its
-/// frames and completes its callbacks on time, so the guest keeps its vibrator
-/// and nothing in Android shifts. The player is shared with the game
-/// controllers' rumble, which the switch does not govern: the device is the
-/// only target it lets go of.
+/// frames and completes its callbacks on time, so the guest keeps its vibrator.
+/// The player is shared with the game controllers' rumble, which the switch
+/// does not govern: the device is the only target it lets go of.
 ///
 /// **In front.** Only while the application is in front does anything play.
 /// A frame that arrives otherwise is dropped, and answered as such. Leaving the
@@ -38,7 +37,7 @@ import Foundation
 /// Every call returns at once. The work is in order on one queue, and the
 /// player and the stream are only touched there.
 public final class HapticsSession: @unchecked Sendable {
-    /// Attempts that fail in a row, after Android has booted, before the
+    /// Attempts that fail in a row, after the guest has booted, before the
     /// session stops trying for that boot.
     public static let attemptsAfterBoot = 5
 
@@ -77,7 +76,7 @@ public final class HapticsSession: @unchecked Sendable {
 
     /// What is wanted now. `available` is whether the device has haptics;
     /// `enabled` the person's Haptics switch; `running` a normal run of the
-    /// guest; `booted` that Android has reported boot completed in it;
+    /// guest; `booted` that the guest has finished booting;
     /// `foreground` that the application is in front and holds the guest
     /// running.
     public func update(available: Bool, enabled: Bool = true, running: Bool, booted: Bool, foreground: Bool) {

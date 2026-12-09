@@ -60,7 +60,7 @@ public enum GamepadDeviceEvent: UInt8, Sendable {
     /// The driver started the device.
     case start = 0
     case stop = 1
-    /// Something opened the device: the driver, or Android's input reader.
+    /// Something opened the device: the driver, or the guest's input reader.
     case open = 2
     case close = 3
 }
