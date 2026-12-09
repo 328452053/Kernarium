@@ -60,7 +60,6 @@ class ExclusionTests(unittest.TestCase):
     def commit(self, *paths):
         self.git("add", "--", *paths)
         self.git(
-            "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
             "-c", "commit.gpgsign=false", "commit", "-q", "-F", "-",
             input="Fixture snapshot\n",
         )
