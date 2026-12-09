@@ -203,13 +203,13 @@ package contents are trusted as the pinned snapshot's packages installed them.
   The release and the bundled `deckarium-system` carry `guest/disk-policy.json`
   and `release-manifest.json`, where `image.data_layout` repeats the value.
   The acceptance descriptor records `DECKARIUM_IMAGE_ACCEPTED_DATA_LAYOUT`.
-  The host can read the bundled policy before preparing the disk.
+  The host reads the bundled policy and refuses an older disk before growth.
   Formatting includes the layout record in `/userdata/.layout`. A clean disk
   with only the formatter's initial contents can finish initialization.
   The guest checks existing disks with the block device set read-only and
   journal replay disabled. On refusal, the guest keeps the reason on screen
-  and runs the services needed for orderly power-off. Preserving an old disk
-  with growth pending also requires the host to check its layout before writing.
+  and runs the services needed for orderly power-off. An older disk must be
+  erased on Home before it can be used with this image.
 - **Data-disk safety.** The image-owned init formats only a new partition
   carrying the launcher's initialization marker, repairs existing ext4 with
   `e2fsck -p`, and stops boot with a visible recovery message rather than
