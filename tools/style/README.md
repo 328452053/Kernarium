@@ -30,7 +30,8 @@ Replacing a finding with an identical occurrence in another file in the same
 change passes because counts are path-independent. Formatting sweeps listed
 in `.git-blame-ignore-revs` may re-key affected rows and drop rows whose
 findings formatting resolved for changed files whose blobs match the pinned
-formatter's output from the parent commit when no changed file increases its
-per-rule count for any normalized diagnostic, while remaining shrink-only
-otherwise and failing on shallow or grafted history. A sweep commit fails lint
+formatter's output from the parent commit when evaluated under the parent
+directory layout and no changed file adds or alters findings under the child
+layout, while remaining shrink-only otherwise and failing on shallow or grafted
+history. A sweep commit fails lint
 until a follow-up commit records its ID in `.git-blame-ignore-revs`.

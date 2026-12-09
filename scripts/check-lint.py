@@ -187,7 +187,17 @@ def git_blobs(root, rev, paths):
     return blobs
 
 
-def collect_for(root, tools, language, jobs, *, rev=None, config_bytes=None, config_path=None):
+def collect_for(
+    root,
+    tools,
+    language,
+    jobs,
+    *,
+    rev=None,
+    config_bytes=None,
+    config_path=None,
+    blob_overrides=None,
+):
     if not jobs:
         return 0, Counter(), {}, {}
     selected = {path for path, _, _ in jobs}
@@ -201,6 +211,10 @@ def collect_for(root, tools, language, jobs, *, rev=None, config_bytes=None, con
         all_paths = [config_name, *(path for path, _, _ in jobs)]
         blobs = git_blobs(root, rev, all_paths)
         config_data = blobs.pop(config_name)
+        if blob_overrides:
+            blobs.update(
+                {path: blob_overrides[path] for path in selected if path in blob_overrides}
+            )
         # Ruff resolves top-level first-party packages against directories in
         # the project root; mirror tracked directories so snapshot runs match
         # whole-tree runs (including case-insensitive matches on macOS).
@@ -449,21 +463,30 @@ def rekey_transitions(root, tools, language, before_rev, after_rev):
     fmt_jobs = [job for job, matched in zip(candidates, flags, strict=True) if matched]
     if not fmt_jobs:
         return []
+    formatted_blobs = {job[0]: after_selection.read(job[0]) for job in fmt_jobs}
     _, _, _, before_groups = collect_for(root, tools, language, fmt_jobs, rev=before_rev)
+    _, _, _, formatted_groups = collect_for(
+        root,
+        tools,
+        language,
+        fmt_jobs,
+        rev=before_rev,
+        blob_overrides=formatted_blobs,
+    )
     _, _, _, after_groups = collect_for(root, tools, language, fmt_jobs, rev=after_rev)
     transitions = []
-    for key in sorted(before_groups.keys() | after_groups.keys()):
+    for key in sorted(before_groups.keys() | formatted_groups.keys()):
         path, rule, _ = key
         before_fps = before_groups.get(key, Counter())
-        after_fps = after_groups.get(key, Counter())
-        if sum(after_fps.values()) > sum(before_fps.values()):
+        fmt_fps = formatted_groups.get(key, Counter())
+        if sum(fmt_fps.values()) > sum(before_fps.values()):
             raise ValueError(
                 f"{label}: {path}: {rule} findings increased "
-                f"({sum(before_fps.values())} -> {sum(after_fps.values())})"
+                f"({sum(before_fps.values())} -> {sum(fmt_fps.values())})"
             )
-        common = before_fps & after_fps
+        common = before_fps & fmt_fps
         old_fps = before_fps - common
-        new_fps = after_fps - common
+        new_fps = fmt_fps - common
         if old_fps or new_fps:
             transitions.append(
                 (
@@ -471,6 +494,17 @@ def rekey_transitions(root, tools, language, before_rev, after_rev):
                     Counter({(rule, fp): count for fp, count in new_fps.items()}),
                 )
             )
+    for key in sorted(formatted_groups.keys() | after_groups.keys()):
+        path, rule, _ = key
+        fmt_fps = formatted_groups.get(key, Counter())
+        after_fps = after_groups.get(key, Counter())
+        if sum(after_fps.values()) > sum(fmt_fps.values()):
+            raise ValueError(
+                f"{label}: {path}: {rule} findings increased "
+                f"({sum(fmt_fps.values())} -> {sum(after_fps.values())})"
+            )
+        if after_fps - fmt_fps:
+            raise ValueError(f"{label}: {path}: {rule} findings changed outside formatted source")
     return transitions
 
 

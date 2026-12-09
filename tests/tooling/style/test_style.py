@@ -1384,6 +1384,98 @@ class LintCases(RepoCase):
         self.commit("List namespace-sensitive sweep", ".git-blame-ignore-revs")
         self.linter("python", text="0 new, 0 stale")
 
+    def test_rekey_refuses_new_or_changed_findings_from_added_directory(self):
+        # Formatting fixes the top import block while a second import block (or an
+        # untouched sibling) only acquires an I001 finding when a new directory
+        # makes `mypkg` first-party; same-layout transitions must reject it.
+        source = (
+            "from os import (\n"
+            "  getcwd,\n"
+            "  sep,\n"
+            ")\n"
+            "HERE = getcwd() + sep\n\n"
+            "import aaa  # noqa: E402\n"
+            "import mypkg  # noqa: E402\n\n"
+            "print(aaa, mypkg)\n"
+        )
+        sibling = "import aaa  # noqa: E402\nimport mypkg  # noqa: E402\n\nprint(aaa, mypkg)\n"
+        fix_only = "from os import (\n  getcwd,\n  sep,\n)\nHERE = getcwd() + sep\n"
+        self.put("imports.py", source)
+        self.put("sibling.py", sibling)
+        self.put("fix_only.py", fix_only)
+        self.commit("Add imports fixtures", "imports.py", "sibling.py", "fix_only.py")
+        baseline_path, original = self.enroll_language("python")
+        base_commit = self.git("rev-parse", "HEAD")
+
+        # (a) Formatted file + new package directory in the same commit is refused.
+        self.git("switch", "-c", "pkg-transfer", base_commit)
+        self.run_cli(
+            FORMAT["main"],
+            FORMATTER,
+            ("--language", "python", "--mode", "fix", "--scope", "paths", "--paths", "imports.py"),
+            0,
+            None,
+        )
+        self.put("mypkg/README.txt", "First-party package\n")
+        self.git("add", "--", "mypkg/README.txt")
+        self.linter("python", "--rekey", expected=1, text="I001 findings increased (0 -> 1)")
+        self.assertEqual((self.repo / baseline_path).read_text(), original)
+        self.put(baseline_path, self.linter_baseline_snapshot("python"))
+        bad_sweep = self.commit(
+            "Format imports and introduce package", "imports.py", "mypkg/README.txt", baseline_path
+        )
+        self.put(".git-blame-ignore-revs", f"{bad_sweep}\n")
+        self.commit("List pkg-transfer sweep", ".git-blame-ignore-revs")
+        self.linter("python", expected=1, text="I001 findings increased (0 -> 1)")
+
+        # (b) Untouched already-formatted sibling gaining a finding from the new directory fails.
+        self.git("switch", "-c", "pkg-untouched-sibling", base_commit)
+        self.run_cli(
+            FORMAT["main"],
+            FORMATTER,
+            (
+                "--language",
+                "python",
+                "--mode",
+                "fix",
+                "--scope",
+                "paths",
+                "--paths",
+                "fix_only.py",
+            ),
+            0,
+            None,
+        )
+        self.put("mypkg/README.txt", "First-party package\n")
+        self.git("add", "--", "mypkg/README.txt")
+        self.linter("python", "--rekey", expected=1, text="sibling.py:1: I001:")
+        self.assertEqual((self.repo / baseline_path).read_text(), original)
+        self.put(baseline_path, self.linter_baseline_snapshot("python"))
+        bad_sibling = self.commit(
+            "Format fix_only and introduce package",
+            "fix_only.py",
+            "mypkg/README.txt",
+            baseline_path,
+        )
+        self.put(".git-blame-ignore-revs", f"{bad_sibling}\n")
+        self.commit("List pkg-untouched-sibling sweep", ".git-blame-ignore-revs")
+        self.linter("python", expected=1, text="committed baseline grew")
+
+        # (c) Genuine formatter-only drop without adding a package directory passes.
+        self.git("switch", "-c", "genuine-drop", base_commit)
+        self.run_cli(
+            FORMAT["main"],
+            FORMATTER,
+            ("--language", "python", "--mode", "fix", "--scope", "paths", "--paths", "imports.py"),
+            0,
+            None,
+        )
+        self.linter("python", "--rekey", text="re-keyed 0 allowances, dropped 1")
+        good_sweep = self.commit("Format imports only", "imports.py", baseline_path)
+        self.put(".git-blame-ignore-revs", f"{good_sweep}\n")
+        self.commit("List genuine drop", ".git-blame-ignore-revs")
+        self.linter("python", text="0 new, 0 stale")
+
 
 class BranchCases(RepoCase):
     def test_diverged_overlapping_history_keeps_both_refs_and_scope(self):
