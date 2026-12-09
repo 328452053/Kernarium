@@ -561,8 +561,8 @@ def differing_pixels(first: Path, second: Path) -> float:
 
 
 def empty_frame(path: Path) -> str | None:
-    """"white" for a plain white frame (an app that has not drawn yet), "black" for a plain black one (a display
-    that is off or an app that went away), None for anything with content."""
+    """Return "white" for a plain white frame (an app that has not drawn yet), "black" for a plain black one (a display
+    that is off or an app that went away), or None for anything with content."""
     try:
         result = run(["magick", str(path), "-format", "%[fx:mean] %[fx:standard_deviation]", "info:"], timeout=30)
         mean, deviation = (float(value) for value in result.stdout.split())

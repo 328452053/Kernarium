@@ -752,9 +752,9 @@ DOUBLE_MODES = ["i", "ipre", "ipost", "ra", "rs", "rapre", "rspre",
 def double_address_lines(mode: str) -> tuple[list[str], bool]:
     """As address_lines, for the doubleword layout:
 
-      imm modes   rt[0:8] rt2[8:16] rn[16:24] imm32[32:64]
-      reg modes   rt[0:8] rt2[8:16] rn[16:24] rm[32:40]
-      abs         rt[0:8] rt2[8:16] address[32:64]
+    imm modes   rt[0:8] rt2[8:16] rn[16:24] imm32[32:64]
+    reg modes   rt[0:8] rt2[8:16] rn[16:24] rm[32:40]
+    abs         rt[0:8] rt2[8:16] address[32:64]
     """
     if mode == "abs":
         return (["lsr x7, x19, #32"], False)

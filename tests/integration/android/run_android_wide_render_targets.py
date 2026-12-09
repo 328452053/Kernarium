@@ -226,7 +226,9 @@ def java_rows(withheld: bool = False) -> dict[str, str]:
                              "every sample as written"),
     }
     if withheld:
-        del rows["java-rgba16f-read"], rows["java-rgba16f-padded-read"], rows["java-rgba1010102-read"]
+        del rows["java-rgba16f-read"]
+        del rows["java-rgba16f-padded-read"]
+        del rows["java-rgba1010102-read"]
     return rows
 
 
