@@ -40,6 +40,7 @@ struct ExtNamed final {
   Ext ext;
 };
 
+// clang-format off
 constexpr ExtNamed extension_mnemonics[] = {
     {"CRC32B", Ext::crc32},   {"CRC32H", Ext::crc32},
     {"CRC32W", Ext::crc32},   {"CRC32CB", Ext::crc32},
@@ -62,6 +63,7 @@ constexpr ExtNamed extension_mnemonics[] = {
     {"VCVTM", Ext::vcvt_round}, {"VJCVT", Ext::vjcvt},
     {"SB", Ext::sb},
 };
+// clang-format on
 
 } // namespace
 
