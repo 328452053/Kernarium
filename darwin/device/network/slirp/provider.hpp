@@ -212,8 +212,6 @@ public:
 		uint64_t owner, int timeout_ms) noexcept;
 	[[nodiscard]] bool replace_app_listener_for_testing(
 		uint64_t owner, bool close_only) noexcept;
-	[[nodiscard]] static bool patched_forward_removal_for_testing() noexcept;
-	[[nodiscard]] static bool staged_udp_commit_for_testing() noexcept;
 	void allow_guest_loopback_for_testing() noexcept
 	{
 		guest_loopback_for_testing_ = true;
