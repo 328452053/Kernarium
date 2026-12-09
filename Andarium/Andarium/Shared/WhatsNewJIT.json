@@ -1,5 +1,20 @@
 [
   {
+    "build": 20,
+    "after": "apple-pencil",
+    "entries": [
+      {
+        "id": "jit-status",
+        "title": "JIT",
+        "text": "Stats now shows whether Android runs on JIT. If you turned JIT on but it is not ready, Andarium asks before it starts without JIT.",
+        "symbol": "bolt.fill",
+        "requirement": {
+          "feature": "jit"
+        }
+      }
+    ]
+  },
+  {
     "build": 19,
     "after": "screen-area",
     "entries": [

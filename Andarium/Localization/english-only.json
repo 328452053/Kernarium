@@ -15,6 +15,7 @@
     { "catalog": "WhatsNewJIT", "key": "JIT", "reason": "A term every language keeps in English." },
     { "catalog": "WhatsNew", "key": "AOT", "reason": "A term every language keeps in English, as JIT." },
     { "catalog": "WhatsNew", "key": "120 Hz", "reason": "The unit of a display's refresh rate, kept by every language." },
+    { "catalog": "WhatsNew", "key": "Apple Pencil", "reason": "The name of Apple's product, kept by every language." },
     { "catalog": "AndariumCore", "key": "TCP", "reason": "A protocol name every language keeps." },
     { "catalog": "AndariumCore", "key": "UDP", "reason": "A protocol name every language keeps." },
     { "catalog": "AndariumCore", "key": "TCP %@ → %@", "reason": "A forward's rule line: the protocol name and two port numbers, which every language keeps." },

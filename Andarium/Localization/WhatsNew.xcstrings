@@ -59,6 +59,35 @@
         }
       }
     },
+    "A start that fails for lack of the Increased Memory Limit capability now says so and tells you what to do" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Si Android no se inicia por falta de la capacidad Increased Memory Limit, ahora se indica y se explica qué hacer"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Increased Memory Limit機能がないために起動できないとき、その旨と対処方法が表示されるようになりました"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "因缺少Increased Memory Limit功能而无法启动时，现在会说明原因和解决方法"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "因缺少Increased Memory Limit功能而無法啟動時，現在會說明原因和解決方法"
+          }
+        }
+      }
+    },
     "A terminal app on this device can now connect to ADB over network" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -142,6 +171,64 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "加入主畫面"
+          }
+        }
+      }
+    },
+    "Andarium is now also in Spanish" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium ya está disponible también en español"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andariumがスペイン語にも対応しました"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium现已支持西班牙语"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium現已支援西班牙文"
+          }
+        }
+      }
+    },
+    "Andarium now follows the screen reader Android used last, not only TalkBack" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium ahora sigue el lector de pantalla que Android usó por última vez, no solo TalkBack"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TalkBackだけでなく、Androidが最後に使ったスクリーンリーダーにも対応しました"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "除TalkBack外，Andarium现在也会跟随Android上次使用的屏幕阅读器"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "除了TalkBack，Andarium現在也會跟隨Android上次使用的螢幕閱讀器"
           }
         }
       }
@@ -320,6 +407,35 @@
         }
       }
     },
+    "Apple Pencil" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple Pencil"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple Pencil"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple Pencil"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple Pencil"
+          }
+        }
+      }
+    },
     "Apps you allow in Magisk can now run as root. Turn on Root access on Home, and the next start installs the official Magisk app." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -403,6 +519,93 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "相機"
+          }
+        }
+      }
+    },
+    "Clipboard" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Portapapeles"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "クリップボード"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "剪贴板"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "剪貼板"
+          }
+        }
+      }
+    },
+    "Copy and paste text between Android and this device. It is off until you turn it on in Capabilities on Home." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copia y pega texto entre Android y este dispositivo. Esta función está desactivada hasta que la actives en Inicio › Funciones."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidとこのデバイスの間でテキストをコピー＆ペーストできます。初期状態ではオフで、“ホーム”の“デバイス機能”でオンにできます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在Android与此设备之间拷贝和粘贴文本。默认关闭，可在“主页”的“设备功能”中打开。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在Android與此裝置之間拷貝和貼上文字。預設為關閉，可在「首頁」的「裝置功能」中開啟。"
+          }
+        }
+      }
+    },
+    "Display" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pantalla"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "画面表示"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "顯示"
           }
         }
       }
@@ -668,6 +871,35 @@
         }
       }
     },
+    "Fixed apps and files added just before Andarium closed sometimes being lost" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se corrigió la pérdida ocasional de aplicaciones y archivos añadidos justo antes de cerrarse Andarium"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andariumが閉じる直前に追加したアプリやファイルが失われることがある問題を修正しました"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "修复了在Andarium关闭前不久添加的应用和文件有时会丢失的问题"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "修正在Andarium關閉前不久加入的應用程式和檔案有時會遺失的問題"
+          }
+        }
+      }
+    },
     "Fixed apps failing to reach servers for a while after the network returns" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -896,6 +1128,35 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "修正部分32位元應用程式一打開就關閉的問題"
+          }
+        }
+      }
+    },
+    "Fixed sound restarting after a short stall" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se corrigió el reinicio del sonido tras una breve interrupción"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "短い停止のあとに音声が再起動する問題を修正しました"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "修复了短暂卡顿后声音重新启动的问题"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "修正短暫停頓後聲音重新啟動的問題"
           }
         }
       }
@@ -1306,6 +1567,35 @@
         }
       }
     },
+    "Keep several Androids on one device, each profile with its own apps, accounts and files. Make and choose profiles under Profiles on Home, where your snapshots are too." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mantén varios Android en un mismo dispositivo, cada perfil con sus propias aplicaciones, cuentas y archivos. Crea y elige perfiles en Inicio › Perfiles, donde también están tus instantáneas."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1台のデバイスで複数のAndroidを使えます。プロファイルごとに、アプリ、アカウント、ファイルは別々です。プロファイルの作成と選択は“ホーム”の“プロファイル”で行え、スナップショットもそこにあります。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在同一台设备上保留多个Android，每个环境都有各自的应用、账户和文件。可在“主页”的“环境”中创建和选择环境，快照也在那里。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在同一部裝置上保留多個Android，每個環境都有各自的應用程式、帳號和檔案。可在「首頁」的「環境」中建立和選擇環境，快照也在那裡。"
+          }
+        }
+      }
+    },
     "Keyboard, mouse and controllers" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1509,31 +1799,31 @@
         }
       }
     },
-    "On a ProMotion iPhone or iPad, Android can now run at 120 Hz for smoother motion, using more battery. It is off until you turn it on in Performance on Home." : {
+    "On a ProMotion iPhone or iPad, Android can now run at 120 Hz for smoother motion, using more battery. It is off until you turn it on in Display on Home." : {
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "En un iPhone o iPad con ProMotion, Android puede funcionar a 120 Hz para ofrecer más fluidez a costa de un mayor consumo de batería. Esta función está desactivada hasta que la actives en Inicio › Rendimiento."
+            "value" : "En un iPhone o iPad con ProMotion, Android puede funcionar a 120 Hz para ofrecer más fluidez a costa de un mayor consumo de batería. Esta función está desactivada hasta que la actives en Inicio › Pantalla."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ProMotion対応のiPhoneやiPadでは、バッテリー消費は増えますが、Androidを120 Hzで動作させて動きを滑らかにできます。初期状態ではオフで、“ホーム”の“パフォーマンス”でオンにできます。"
+            "value" : "ProMotion対応のiPhoneやiPadでは、バッテリー消費は増えますが、Androidを120 Hzで動作させて動きを滑らかにできます。初期状態ではオフで、“ホーム”の“画面表示”でオンにできます。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在支持ProMotion的iPhone或iPad上，Android现在可以以120 Hz运行，画面更流畅，但更耗电。默认关闭，可在“主页”的“性能”中打开。"
+            "value" : "在支持ProMotion的iPhone或iPad上，Android现在可以以120 Hz运行，画面更流畅，但更耗电。默认关闭，可在“主页”的“显示”中打开。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在支援ProMotion的iPhone或iPad上，Android現在可以以120 Hz執行，畫面更流暢，但更耗電。預設為關閉，可在「首頁」的「效能」中開啟。"
+            "value" : "在支援ProMotion的iPhone或iPad上，Android現在可以以120 Hz執行，畫面更流暢，但更耗電。預設為關閉，可在「首頁」的「顯示」中開啟。"
           }
         }
       }
@@ -1563,6 +1853,35 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "在支援的裝置上，虛擬機器的RAM現在可以超過4 GiB。"
+          }
+        }
+      }
+    },
+    "On iPad, Apple Pencil now works in Android as a stylus, with pressure and tilt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En el iPad, el Apple Pencil funciona en Android como lápiz óptico, con presión e inclinación."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iPadでは、Apple PencilがAndroidのスタイラスとして使えます。筆圧と傾きにも対応します。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在iPad上，Apple Pencil现在可以在Android中用作触控笔，支持压感和倾斜。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在iPad上，Apple Pencil現在可以在Android中用作觸控筆，支援壓力感應和傾斜。"
           }
         }
       }
@@ -1712,6 +2031,93 @@
         }
       }
     },
+    "Port forwarding" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reenvío de puertos"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ポート転送"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "端口转发"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "連接埠轉送"
+          }
+        }
+      }
+    },
+    "Profiles" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Perfiles"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "プロファイル"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "环境"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "環境"
+          }
+        }
+      }
+    },
+    "Reach a server running in Android from this device, or from other devices if you allow it. Choose Port forwarding under Developer." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Accede a un servidor que se ejecuta en Android desde este dispositivo o, si lo permites, desde otros. Elige Reenvío de puertos en Desarrollador."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidで動作しているサーバに、このデバイスから、許可すればほかのデバイスからも接続できます。“デベロッパ”の“ポート転送”を選びます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "可从此设备访问在Android中运行的服务器；如果你允许，其他设备也可以。在“开发者”中选择“端口转发”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "可從此裝置存取在Android中執行的伺服器；如果你允許，其他裝置也可以。在「開發者」中選擇「連接埠轉送」。"
+          }
+        }
+      }
+    },
     "Reduced stutters and sound dropouts under load" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1766,6 +2172,35 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "解析度"
+          }
+        }
+      }
+    },
+    "Resolution and screen area now sit together under Display on Home, and so does 120 Hz on a ProMotion iPhone or iPad." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La resolución y el área de pantalla ahora están juntas en Inicio › Pantalla, y también los 120 Hz en un iPhone o iPad con ProMotion."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "解像度と画面の範囲が“ホーム”の“画面表示”にまとまりました。ProMotion対応のiPhoneやiPadでは、120 Hzもここで設定できます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "分辨率和屏幕区域现在都在“主页”的“显示”中；在支持ProMotion的iPhone或iPad上，120 Hz也在这里。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "解析度和螢幕範圍現在都在「首頁」的「顯示」中；在支援ProMotion的iPhone或iPad上，120 Hz也在這裡。"
           }
         }
       }
@@ -2031,6 +2466,35 @@
         }
       }
     },
+    "Text messages you write can now come from more sender names" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Los mensajes de texto que escribas ahora pueden llegar con más nombres de remitente"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "書いたSMSの送信者名として、より多くの名前を使えるようになりました"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你编写的短信现在可以使用更多发件人名称"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你撰寫的簡訊現在可以使用更多寄件者名稱"
+          }
+        }
+      }
+    },
     "The side keys now fade when idle, and Settings sets how much" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2288,6 +2752,35 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andarium有較新的版本時，會在「首頁」中提示你並說明如何更新。每天檢查一次，可在「資訊」中關閉。"
+          }
+        }
+      }
+    },
+    "With VoiceOver on, Settings now fills the screen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Con VoiceOver activado, Configuración ahora ocupa toda la pantalla"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VoiceOverがオンのとき、“設定”が画面全体に表示されるようになりました"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "开启VoiceOver时，“设置”现在会占满整个屏幕"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "開啟VoiceOver時，「設定」現在會佔滿整個螢幕"
           }
         }
       }
