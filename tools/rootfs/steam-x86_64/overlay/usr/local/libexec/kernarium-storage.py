@@ -157,7 +157,10 @@ def check_filesystem(device: Path) -> bool:
         run("blockdev", "--setro", str(device), timeout=15)
         identified = subprocess.run(["blkid", "-p", "-s", "TYPE", "-o", "value", str(device)],
                                     capture_output=True, text=True, timeout=15)
-        new = identified.returncode in (0, 2) and not identified.stdout.strip()
+        filesystem = identified.stdout.strip()
+        new = identified.returncode in (0, 2) and not filesystem
+        if not new:
+            identified.check_returncode()
         unfinished = False
         if new:
             with device.open("rb") as stream:
@@ -165,7 +168,7 @@ def check_filesystem(device: Path) -> bool:
                 marker = stream.read(len(NEW_DISK))
             if marker != NEW_DISK:
                 raise RuntimeError("User-data filesystem is unrecognized. The disk has been preserved for repair.")
-        elif identified.returncode != 0 or identified.stdout.strip() != "ext4":
+        elif filesystem != "ext4":
             raise RuntimeError("User-data partition is not ext4. The disk has been preserved.")
         else:
             # Preen can write even when it later diagnoses truncated geometry.

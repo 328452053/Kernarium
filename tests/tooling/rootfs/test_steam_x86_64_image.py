@@ -1329,9 +1329,13 @@ class SessionLauncher(unittest.TestCase):
 
     def test_fetch_retry_policy(self) -> None:
         self.client.unlink()
-        for code, retries in ((session_launcher.FETCH_SERVER, 2),
-                              (session_launcher.FETCH_TLS, 2), (session_launcher.FETCH_CHECK_FAILED, 3),
-                              (session_launcher.FETCH_DISK, 1), (session_launcher.FETCH_OFFER_CHANGED, 1)):
+        for code, retries, caption in (
+            (session_launcher.FETCH_SERVER, 2, "The Steam download server is unavailable. Please try again later."),
+            (session_launcher.FETCH_TLS, 2, "A secure connection to the Steam download server could not be established."),
+            (session_launcher.FETCH_CHECK_FAILED, 3, "The Steam installer download failed verification."),
+            (session_launcher.FETCH_DISK, 1, "The Steam installer could not be saved. Check your game disk and free up space."),
+            (session_launcher.FETCH_OFFER_CHANGED, 1, "The Steam installer has changed. Update the app and try again."),
+        ):
             with self.subTest(code=code):
                 attempts = terminal_waits = 0
                 self.clock = 0
@@ -1349,7 +1353,7 @@ class SessionLauncher(unittest.TestCase):
                     nonlocal terminal_waits
                     self.clock += seconds
                     if attempts == retries:
-                        self.assertEqual(display.call_args, mock.call(session_launcher.FETCH_MESSAGES[code]))
+                        self.assertEqual(display.call_args, mock.call(caption))
                         terminal_waits += 1
                         if terminal_waits == 2:
                             raise SystemExit
@@ -2444,6 +2448,7 @@ class DiskGrowth(unittest.TestCase):
         self.label = storage.DISK_LABEL
         self.ext4_features = "has_journal extents"
         self.probe_type = "ext4\n"
+        self.probe_result = 0
         self.resize_result = 0
         self.bad_header = False
         self.resize_effective = True
@@ -2479,6 +2484,9 @@ class DiskGrowth(unittest.TestCase):
         rc = 0
         if name == "blkid":
             self.assertTrue(self.device_readonly)
+            if self.probe_result is None:
+                raise FileNotFoundError(name)
+            rc = self.probe_result
             answer = self.probe_type
         elif name == "e2fsck":
             self.assertFalse(self.device_readonly)
@@ -2559,6 +2567,7 @@ class DiskGrowth(unittest.TestCase):
 
     def test_fresh_disk_marker_is_required_to_format_at_prepare(self) -> None:
         self.probe_type = ""
+        self.probe_result = 2
         self.layout.unlink()
         original = Path.open
 
@@ -2600,16 +2609,25 @@ class DiskGrowth(unittest.TestCase):
                 self.assertNotIn("e2fsck", [command[0] for command in self.commands])
 
     def test_probe_mount_and_unmount_failures_keep_device_readonly_and_show_repair(self) -> None:
-        for field in ("fail_readonly_mount", "fail_unmount"):
-            with self.subTest(field=field):
+        for field, value in (("probe_result", -signal.SIGKILL), ("probe_result", None),
+                             ("probe_result", 4), ("probe_result", 8),
+                             ("fail_readonly_mount", True), ("fail_unmount", True)):
+            with self.subTest(field=field, value=value):
                 self.mountinfo.write_text("")
                 self.commands.clear()
-                with mock.patch.object(self, field, True), self.assertRaisesRegex(
+                with mock.patch.object(self, field, value), self.assertRaisesRegex(
                         RuntimeError, "needs filesystem repair"):
                     storage.prepare()
                 self.assertTrue(self.device_readonly)
                 self.assertNotIn("e2fsck", [command[0] for command in self.commands])
                 self.assertNotIn(("blockdev", "--setrw", str(self.device)), self.commands)
+
+    def test_identified_non_ext4_filesystem_gets_its_own_refusal(self) -> None:
+        self.probe_type = "xfs\n"
+        with self.assertRaisesRegex(RuntimeError, "partition is not ext4"):
+            storage.prepare()
+        self.assertTrue(self.device_readonly)
+        self.assertEqual([command[0] for command in self.commands], ["blockdev", "blkid"])
 
     def test_preen_timeout_does_not_mount_the_filesystem_writable(self) -> None:
         self.check_result = None
