@@ -59,6 +59,44 @@ class AcknowledgementsTests(unittest.TestCase):
     def test_the_resource_covers_what_the_app_embeds(self) -> None:
         self.assertEqual(self.problems(self.document), [])
 
+    def test_rendered_digests_reject_edits_to_the_bundled_resource(self) -> None:
+        digests = json.loads(ack.RENDERED_DIGESTS.read_bytes())
+        self.assertEqual(ack.check_rendered(self.document, digests), [])
+        for name, edit in (
+            ("libffi", lambda texts: texts[0].update(text=texts[0]["text"].replace("granted", "denied", 1))),
+            ("pcre2", lambda texts: texts[0].update(text=texts[0]["text"][:500])),
+            ("libslirp", lambda texts: texts.pop(1)),
+        ):
+            with self.subTest(project=name):
+                document = copy.deepcopy(self.document)
+                project = next(row for row in document["projects"] if row["id"] == name)
+                edit(project["texts"])
+                self.assertEqual(self.problems(document), [])
+                self.assertEqual(ack.check_rendered(document, digests),
+                                 [f"project {name}: rendered notice differs from the verified digest"])
+
+    def test_shipped_host_notices_include_verbatim_attributions_and_terms(self) -> None:
+        # Digests of the source notice spans and the pinned LLVM archive
+        # members, independent of the generated digest file.
+        expected = (
+            ("mesa", "KosmicKrisp", "b0f7fbe70f6d8e5be4defae0f6bb857ad0d810bd6cfd6e8a90410979d2d4087c"),
+            ("mesa", None, "64ff347a61e8f111098afc7d01b15b09ec1029bbe180953e538f9f18854f145c"),
+            ("mesa", None, "6a94bedb8b707ed97f6e310d0d015ab14e0683ffa0a612b02958581b9cc9fc0e"),
+            ("virglrenderer", None, "8d91c47ba3d45ba9ae72f5b454fd0e53eb586267c96d52545d64fca72e79a3d8"),
+            ("libslirp", None, "eacc5db76b5a668e2f6614f3cc7ddfd36e1034165d20cb581ac7a87aba0f0b42"),
+            ("libslirp", None, "845e3335aaf4d5c29ee762f3be835208f2c07f1e62605046be1c2038cf729bfa"),
+            ("llvm", "Lavapipe", "8d85c1057d742e597985c7d4e6320b015a9139385cff4cbae06ffc0ebe89afee"),
+        )
+        projects = {project["id"]: project for project in self.document["projects"]}
+        for name, framework, digest in expected:
+            with self.subTest(project=name, digest=digest):
+                project = projects[name]
+                self.assertEqual(
+                    [text.get("requires_framework", project.get("requires_framework"))
+                     for text in project["texts"] if hashlib.sha256(text["text"].encode()).hexdigest() == digest],
+                    [framework],
+                )
+
     def test_the_inputs_are_not_empty(self) -> None:
         # A checker that finds nothing to check proves nothing.
         self.assertGreaterEqual(len(self.frameworks), 5)
@@ -128,26 +166,26 @@ class AcknowledgementsTests(unittest.TestCase):
         for expected in ("Android Open Source Project", "LineageOS", "Linux", "Mesa", "virglrenderer"):
             self.assertIn(expected, names)
 
-    def test_a_simulator_only_framework_is_covered_by_its_project_and_not_listed(self) -> None:
-        # The application embeds the Simulator's Vulkan driver, and the resource every product bundles
-        # does not name it.
+    def test_a_simulator_only_framework_gates_its_notices(self) -> None:
         self.assertIn("Lavapipe", self.frameworks)
         self.assertEqual(ack.SIMULATOR_ONLY_FRAMEWORKS, {"Lavapipe": "mesa"})
-        self.assertNotIn("Lavapipe", ack.RESOURCE.read_text(encoding="utf-8"))
         mesa = next(project for project in self.document["projects"] if project["id"] == "mesa")
         self.assertEqual(mesa["frameworks"], ["MesaEGL", "MesaGallium", "KosmicKrisp"])
+        llvm = next(project for project in self.document["projects"] if project["id"] == "llvm")
+        self.assertEqual(llvm["requires_framework"], "Lavapipe")
         self.assertEqual(self.problems(self.document), [])
 
     def test_a_simulator_only_framework_needs_its_entry_its_project_and_its_embedding(self) -> None:
         def problems(frameworks, table):
             return ack.check_document(self.document, frameworks, self.components, table)
 
-        self.assertEqual(problems(self.frameworks, {}), ["embedded framework Lavapipe has no acknowledgement"])
+        self.assertIn("embedded framework Lavapipe has no acknowledgement", problems(self.frameworks, {}))
         found = problems(self.frameworks, {"Lavapipe": "no-such-project"})
         self.assertIn("Simulator-only framework Lavapipe: 'no-such-project' is not a project", found)
-        self.assertEqual(problems(self.frameworks - {"Lavapipe"}, ack.SIMULATOR_ONLY_FRAMEWORKS),
-                         ["acknowledged framework Lavapipe is not embedded"])
-        self.assertEqual(problems(self.frameworks - {"Lavapipe"}, {}), [])
+        self.assertIn("acknowledged framework Lavapipe is not embedded",
+                      problems(self.frameworks - {"Lavapipe"}, ack.SIMULATOR_ONLY_FRAMEWORKS))
+        self.assertIn("llvm: requires framework Lavapipe that the application does not embed",
+                      problems(self.frameworks - {"Lavapipe"}, {}))
 
     def test_the_command_line_check_passes(self) -> None:
         result = subprocess.run(
@@ -432,7 +470,8 @@ class VerbatimNoticesTests(unittest.TestCase):
         self.texts = ack.Texts(self.root, self.root / "linux", pins)
 
     def generate(self) -> tuple[dict, dict]:
-        table = ack.build(self.texts, [{"title": "Notice", "text": "Notice"}], "cd" * 32)
+        llvm = ack.project_entry(id="llvm", texts=[{"text": "Synthetic LLVM permission.\n"}])
+        table = ack.build(self.texts, [{"title": "Notice", "text": "Notice"}], "cd" * 32, llvm, "BLAKE3 terms")
         document = json.loads(ack.render(table))
         return document, {project["id"]: project for project in document["projects"]}
 
@@ -448,7 +487,8 @@ class VerbatimNoticesTests(unittest.TestCase):
 
     def test_graphics_use_original_notices_not_a_filled_template(self) -> None:
         document, projects = self.generate()
-        self.assertEqual(projects["mesa"]["texts"], [{"text": self.MESA_NOTICE}, {"text": self.MESA_HEADER}])
+        self.assertEqual(projects["mesa"]["texts"],
+                         [{"text": self.MESA_NOTICE}, {"text": self.MESA_HEADER}, {"text": "BLAKE3 terms"}])
         venus = projects["venus-protocol"]
         self.assertEqual(venus["texts"], [{"text": self.VENUS_HEADER}, {"text": self.VENUS_XML}])
         self.assertEqual(venus["licenses"], ["mit"])

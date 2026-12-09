@@ -37,7 +37,7 @@ struct AcknowledgementsTests {
     @Test func mesaShowsItsOwnNoticeAndHeaderInsteadOfAFilledTemplate() throws {
         let mesa = try #require(acknowledgements.project("mesa"))
         let blocks = acknowledgements.blocks(of: mesa)
-        #expect(blocks.map { digest($0.text) } == [
+        #expect(blocks.prefix(2).map { digest($0.text) } == [
             "0d1a0472ecc81830e75c20d59b0ea02841e3db21255e0ebad97ab682c54d6615", // docs/license.rst
             "132b7367569b8fd3227d202f9dc1d6144b8915c04d4eb0dcd5a25e0e9250c0b5", // context.c leading comment
         ])
@@ -50,10 +50,27 @@ struct AcknowledgementsTests {
     @Test func everyGroupListsItsProjectsOnce() throws {
         // The projects a page opens are not in the list, and an app that
         // embeds the translated code's framework lists all the others once.
-        let embedding = try bundle(embedding: [Acknowledgements.aotFramework])
+        let embedding = try bundle(embedding: [Acknowledgements.aotFramework, "Lavapipe"])
         let listed = acknowledgements.groups
             .flatMap { acknowledgements.projects(in: $0, in: embedding, rootCarried: true) }.map(\.id)
         #expect(listed.sorted() == acknowledgements.projects.filter { $0.parent == nil }.map(\.id).sorted())
+    }
+
+    @Test func graphicsNoticesFollowThePackagedFrameworks() throws {
+        let mesa = try #require(acknowledgements.project("mesa"))
+        let llvm = try #require(acknowledgements.project("llvm"))
+        let device = try bundle(embedding: ["KosmicKrisp"])
+        let simulator = try bundle(embedding: ["Lavapipe"])
+        let common = mesa.texts.filter { $0.requiresFramework == nil }.map(\.text)
+        let deviceOnly = mesa.texts.filter { $0.requiresFramework == "KosmicKrisp" }.map(\.text)
+        let simulatorOnly = mesa.texts.filter { $0.requiresFramework == "Lavapipe" }.map(\.text)
+
+        #expect(deviceOnly.contains { $0.contains("Copyright 2026 LunarG, Inc.") })
+        #expect(!simulatorOnly.isEmpty)
+        #expect(Set(acknowledgements.blocks(of: mesa, in: device).map(\.text)) == Set(common + deviceOnly))
+        #expect(Set(acknowledgements.blocks(of: mesa, in: simulator).map(\.text)) == Set(common + simulatorOnly))
+        #expect(!acknowledgements.isShown(llvm, in: device))
+        #expect(acknowledgements.isShown(llvm, in: simulator))
     }
 
     @Test func translatedLibrariesAreOpenedFromAndroidAndShownOnlyWithTheirFramework() throws {

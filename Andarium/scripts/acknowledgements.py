@@ -10,13 +10,12 @@ checkout (`dependencies/prepare.sh`) or the kernel source, never from the
 network. Do not edit the resource by hand.
 
     acknowledgements.py             rewrite the resource from the sources
-    acknowledgements.py --verify    fail if the resource differs from them
+    acknowledgements.py --verify    fail if the resource or rendered digests differ
         both take the AOT artifact (--aot-artifact), whose notices fill
         "Translated system libraries"; without the option they read the
         accepted artifact installed below .build/android/aot
-    acknowledgements.py --coverage  fail if the application carries a
-                                    framework or prefix library the resource
-                                    does not acknowledge (needs no sources)
+    acknowledgements.py --coverage  check framework and prefix coverage and the
+                                    rendered digests without source checkouts
 
 Translated system libraries: the application carries machine code translated
 from the libraries of the Android image (UmlArm64Aot.framework). The notices
@@ -45,7 +44,7 @@ Andarium/Andarium.xcodeproj and the components of the iOS device prefixes'
 contracts under dependencies/platforms. A project lists the frameworks and
 components it covers; a project that covers none (the system) lists none. A
 framework that only the Simulator embeds is covered by the project that
-SIMULATOR_ONLY_FRAMEWORKS names for it, and the resource does not list it.
+SIMULATOR_ONLY_FRAMEWORKS names for it. Notices can require a framework.
 
 Notice text is copied verbatim from authenticated license files, source
 headers, or accepted artifact records. Project labels are separate from
@@ -62,6 +61,7 @@ import json
 import os
 import re
 import sys
+import tarfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -70,6 +70,9 @@ sys.path.insert(0, str(ROOT / "tools/aot"))
 import release_artifact  # noqa: E402
 
 RESOURCE = ROOT / "Andarium/Andarium/Shared/Acknowledgements.json"
+RENDERED_DIGESTS = ROOT / "Andarium/scripts/acknowledgements-rendered-digests.json"
+LLVM_ARCHIVES = "dependencies/llvm/archives.tsv"
+SIMULATOR_FRAMEWORK = "Lavapipe"
 PROJECT_FILE = ROOT / "Andarium/Andarium.xcodeproj/project.xcproj"
 PLATFORMS = ROOT / "dependencies/platforms"
 # The iOS device prefixes whose libraries the application's runtime links.
@@ -123,7 +126,7 @@ class Problem(Exception):
 # --- text sources -----------------------------------------------------------
 
 
-def source_digests(repo: Path, *, andarium: bool = False) -> dict[str, str]:
+def source_manifest(repo: Path, *, andarium: bool = False) -> dict:
     pins = json.loads((repo / SOURCE_DIGESTS).read_bytes())
     extra = pins.pop("andarium", {})
     return pins | extra if andarium else pins
@@ -133,10 +136,15 @@ class Texts:
     """Reads license files from the verified source checkouts."""
 
     def __init__(self, source_root: Path, kernel_source: Path | None,
-                 digests: dict[str, str]) -> None:
+                 manifest: dict) -> None:
         self.source_root = source_root
         self.kernel_source = kernel_source
-        self.digests = digests
+        self.host_notices = manifest.get("host_notices", {})
+        self.digests = manifest | {
+            f"{source}/{relative}": entry["sha256"]
+            for source, entries in self.host_notices.items()
+            for relative, entry in entries.items()
+        }
 
     def raw(self, source: str, relative: str) -> bytes:
         content = self.path(source, relative).read_bytes()
@@ -159,6 +167,26 @@ class Texts:
 
     def read(self, source: str, relative: str) -> str:
         return self.raw(source, relative).decode("utf-8")
+
+    def notices(self, source: str) -> list[dict[str, str]]:
+        # The catalogue gives exact byte ranges in full, authenticated files.
+        # Some source notices are comments inside code generators.
+        notices = []
+        seen = set()
+        for relative, entry in self.host_notices.get(source, {}).items():
+            content = self.raw(source, relative)
+            start, end = entry["bytes"]
+            if not 0 <= start < end <= len(content):
+                raise Problem(f"{source}/{relative}: invalid notice byte range")
+            text = content[start:end].decode("utf-8")
+            if text in seen:
+                raise Problem(f"{source}/{relative}: duplicate notice text")
+            seen.add(text)
+            notice = {"text": text}
+            if "requires_framework" in entry:
+                notice["requires_framework"] = entry["requires_framework"]
+            notices.append(notice)
+        return notices
 
     def agreeing(self, copies: tuple[tuple[str, str], ...]) -> str:
         first, *others = (self.raw(source, relative) for source, relative in copies)
@@ -265,6 +293,34 @@ def project_entry(**fields) -> dict:
     return base
 
 
+def llvm_archive(repo: Path) -> tuple[str, str]:
+    rows = (repo / LLVM_ARCHIVES).read_text(encoding="utf-8").splitlines()
+    [(name, _, digest)] = [row.split("\t") for row in rows
+                           if row and not row.startswith(("#", "name\t"))]
+    return name, digest
+
+
+def llvm_notices(repo: Path, archive: Path | None) -> tuple[dict, str]:
+    name, digest = llvm_archive(repo)
+    path = archive or repo / ".build/dependency-cache/archives" / f"{digest}-{name}"
+    if release_artifact.sha256_file(path) != digest:
+        raise Problem("LLVM archive differs from the Simulator graphics dependency pin")
+    llvm = f"{name.removesuffix('.tar.xz')}/llvm"
+    with tarfile.open(path, "r:xz") as source:
+        # LLVM and Mesa both vendor BLAKE3 1.8.2. Only LLVM's copy retains
+        # the upstream C implementation's license file.
+        with source.extractfile(f"{llvm}/LICENSE.TXT") as contents:
+            licence = contents.read().decode("utf-8")
+        with source.extractfile(f"{llvm}/lib/Support/BLAKE3/LICENSE") as contents:
+            blake3 = contents.read().decode("utf-8")
+    project = project_entry(
+        id="llvm", group="graphics", name="LLVM", copyright="LLVM contributors",
+        license="Apache License 2.0 with LLVM exceptions", spdx="Apache-2.0 WITH LLVM-exception",
+        requires_framework=SIMULATOR_FRAMEWORK, texts=[{"text": licence}],
+    )
+    return project, blake3
+
+
 def translated_project(notices: list[dict[str, str]]) -> dict:
     """The project that lists the notices of the translated libraries, shown
     under the Android Open Source Project where UmlArm64Aot is embedded.
@@ -347,7 +403,7 @@ def linux_project(framework: str) -> dict:
     )
 
 
-def projects(texts: Texts, notices: list[dict[str, str]]) -> list[dict]:
+def projects(texts: Texts, notices: list[dict[str, str]], llvm: dict, blake3: str) -> list[dict]:
     return [
         project_entry(
             id="android",
@@ -392,11 +448,12 @@ def projects(texts: Texts, notices: list[dict[str, str]]) -> list[dict]:
             licenses=["gpl-2.0"],
             texts=[{"title": "Source code", "text": MAGISK_SOURCE_NOTICE}],
         ),
-        *host_projects(texts, mesa_holders=MESA_HOLDERS, gvdb_license="gvdb-lgpl-2.1"),
+        *host_projects(texts, blake3, mesa_holders=MESA_HOLDERS, gvdb_license="gvdb-lgpl-2.1"),
+        llvm,
     ]
 
 
-def host_projects(texts: Texts, *, mesa_holders: str = "Mesa contributors",
+def host_projects(texts: Texts, blake3: str, *, mesa_holders: str = "Mesa contributors",
                   gvdb_license: str = "lgpl-2.1") -> list[dict]:
     def own(title: str | None, source: str, relative: str) -> dict[str, str]:
         text = texts.read(source, relative)
@@ -413,7 +470,7 @@ def host_projects(texts: Texts, *, mesa_holders: str = "Mesa contributors",
             spdx="MIT",
             frameworks=["MesaEGL", "MesaGallium", "KosmicKrisp"],
             components=["mesa"],
-            texts=graphics["mesa"],
+            texts=[*graphics["mesa"], *texts.notices("mesa"), {"text": blake3}],
         ),
         project_entry(
             id="virglrenderer",
@@ -423,7 +480,7 @@ def host_projects(texts: Texts, *, mesa_holders: str = "Mesa contributors",
             license="MIT License",
             spdx="MIT",
             components=["virglrenderer"],
-            texts=[own(None, "virglrenderer", "COPYING")],
+            texts=[own(None, "virglrenderer", "COPYING"), *texts.notices("virglrenderer")],
         ),
         project_entry(
             id="libepoxy",
@@ -518,14 +575,15 @@ def host_projects(texts: Texts, *, mesa_holders: str = "Mesa contributors",
             texts=[
                 own(None, "libslirp", "LICENSE"),
                 own("Other copyright holders", "libslirp", "COPYRIGHT"),
+                *texts.notices("libslirp"),
             ],
         ),
     ]
 
 
-def build(texts: Texts, notices: list[dict[str, str]], licences_sha256: str) -> dict:
+def build(texts: Texts, notices: list[dict[str, str]], licences_sha256: str, llvm: dict, blake3: str) -> dict:
     shared = shared_licenses(texts)
-    table = projects(texts, notices)
+    table = projects(texts, notices, llvm, blake3)
     return build_document(table, shared, {AOT_LICENCES_KEY: licences_sha256})
 
 
@@ -544,6 +602,26 @@ def build_document(table: list[dict], shared: dict, generated_from: dict) -> dic
 
 def render(document: dict) -> str:
     return json.dumps(document, indent=1, ensure_ascii=False) + "\n"
+
+
+def rendered_digests(document: dict) -> dict[str, str]:
+    entries = {key: document[key] for key in ("schema", "groups", GENERATED_FROM)}
+    entries.update((f"license {name}", text) for name, text in document["licenses"].items())
+    entries.update((f"project {project['id']}", [position, project])
+                   for position, project in enumerate(document["projects"]))
+    return {
+        name: hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+        for name, value in entries.items()
+    } | {
+        "sources": hashlib.sha256((ROOT / SOURCE_DIGESTS).read_bytes()).hexdigest(),
+        "llvm archive": llvm_archive(ROOT)[1],
+    }
+
+
+def check_rendered(document: dict, expected: dict[str, str]) -> list[str]:
+    actual = rendered_digests(document)
+    return [f"{name}: rendered notice differs from the verified digest"
+            for name in sorted(expected.keys() | actual.keys()) if actual.get(name) != expected.get(name)]
 
 
 # --- coverage ---------------------------------------------------------------
@@ -568,8 +646,7 @@ def device_components(
 
 
 # Frameworks that only the Simulator embeds, and the project that covers each.
-# The bundled resource does not list them, so it is the same in every product.
-SIMULATOR_ONLY_FRAMEWORKS = {"Lavapipe": "mesa"}
+SIMULATOR_ONLY_FRAMEWORKS = {SIMULATOR_FRAMEWORK: "mesa"}
 
 
 def check_document(
@@ -631,11 +708,13 @@ def check_document(
         parent = project.get("parent")
         if parent is not None and parent not in identifiers:
             problems.append(f"{name}: parent {parent!r} is not a project")
-        required = project.get("requires_framework")
-        if required is not None and required not in frameworks:
-            problems.append(f"{name}: requires framework {required} that the application does not embed")
-        if required is not None and required not in covered_frameworks:
-            problems.append(f"{name}: requires framework {required} that no project acknowledges")
+        requirements = {entry["requires_framework"] for entry in [project, *project.get("texts", [])]
+                        if "requires_framework" in entry}
+        for required in sorted(requirements):
+            if required not in frameworks:
+                problems.append(f"{name}: requires framework {required} that the application does not embed")
+            if required not in covered_frameworks:
+                problems.append(f"{name}: requires framework {required} that no project acknowledges")
     for ref in sorted(set(licenses) - referenced):
         problems.append(f"license text {ref!r} is not used by any project")
     for framework in sorted(frameworks - covered_frameworks):
@@ -667,7 +746,8 @@ def kernel_source_from(root: Path) -> Path | None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--verify", action="store_true", help="fail if the resource differs from the sources")
+    mode.add_argument("--verify", "--verify-resource", action="store_true",
+                      help="fail if the resource or its rendered digests differ from the sources")
     mode.add_argument("--coverage", action="store_true", help="fail if the app embeds something unacknowledged")
     parser.add_argument(
         "--source-root",
@@ -676,37 +756,45 @@ def main(argv: list[str] | None = None) -> int:
         help="prepared dependency sources (default: external/sources)",
     )
     parser.add_argument("--kernel-source", type=Path, help="Linux source (default: the configured replay)")
+    parser.add_argument("--llvm-archive", type=Path, help="pinned LLVM source archive for Simulator graphics")
     parser.add_argument(
         "--aot-artifact",
         type=Path,
         help="the AOT artifact whose notices fill Translated system libraries (default: the accepted one installed)",
     )
     parser.add_argument("--resource", type=Path, default=RESOURCE, help=argparse.SUPPRESS)
+    parser.add_argument("--rendered-digests", type=Path, default=RENDERED_DIGESTS, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     try:
         if args.coverage:
             document = json.loads(args.resource.read_text(encoding="utf-8"))
             problems = check_document(document, embedded_frameworks(), device_components())
+            problems += check_rendered(document, json.loads(args.rendered_digests.read_bytes()))
             for problem in problems:
                 print(f"acknowledgements.py: {problem}", file=sys.stderr)
             return 1 if problems else 0
-        digests = source_digests(ROOT, andarium=True)
-        texts = Texts(args.source_root, args.kernel_source or kernel_source_from(ROOT), digests)
+        manifest = source_manifest(ROOT, andarium=True)
+        texts = Texts(args.source_root, args.kernel_source or kernel_source_from(ROOT), manifest)
         notices, licences_sha256 = translated_notices(aot_artifact_directory(ROOT, args.aot_artifact))
-        document = build(texts, notices, licences_sha256)
+        llvm, blake3 = llvm_notices(ROOT, args.llvm_archive)
+        document = build(texts, notices, licences_sha256, llvm, blake3)
         problems = check_document(document, embedded_frameworks(), device_components())
         if problems:
             for problem in problems:
                 print(f"acknowledgements.py: {problem}", file=sys.stderr)
             return 1
         rendered = render(document).encode("utf-8")
+        digests = render(rendered_digests(document)).encode("utf-8")
         if args.verify:
-            if not args.resource.is_file() or args.resource.read_bytes() != rendered:
-                print(f"acknowledgements.py: {args.resource} is out of date; run the script", file=sys.stderr)
-                return 1
+            for path, want in ((args.resource, rendered), (args.rendered_digests, digests)):
+                if not path.is_file() or path.read_bytes() != want:
+                    print(f"acknowledgements.py: {path} is out of date; run the script", file=sys.stderr)
+                    return 1
+            print("Andarium acknowledgements and rendered digests match the bytes generated from the pinned inputs")
             return 0
         args.resource.write_bytes(rendered)
-    except (Problem, OSError, ValueError) as error:
+        args.rendered_digests.write_bytes(digests)
+    except (Problem, OSError, ValueError, TypeError, KeyError, tarfile.TarError) as error:
         print(f"acknowledgements.py: {error}", file=sys.stderr)
         return 1
     return 0
