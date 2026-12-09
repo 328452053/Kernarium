@@ -583,6 +583,34 @@ def install_stage(root):
     )
 
 
+def verify_settlement(root):
+    H = live.H
+    fixture = live.Live(root)
+
+    def remote(transport, token, verb, *words, **_kwargs):
+        if verb == "login":
+            return H.canonical({"uid": os.getuid(), "boot": H.boot()})
+        host = H.Host(transport.work, token)
+        host.runtime = transport.work / "fixture-runtime"
+        H.D1(host.runtime, existing=True)
+        with redirect_stdout(io.StringIO()) as stdout:
+            H.invoke(host, verb, list(map(str, words)))
+        return stdout.getvalue().encode()
+
+    with (
+        patch.object(live.FixtureTransport, "install_H"),
+        patch.object(live.FixtureTransport, "remote", remote),
+        patch.object(H, "boot", return_value="b" * 16),
+        patch.object(H.Host, "units", return_value={}),
+        patch.object(H.Host, "jobs", return_value={}),
+        patch.object(H.Host, "cgroups", return_value=[]),
+        patch.object(H.Host, "empty", return_value=True),
+    ):
+        assert fixture.L21(), fixture.failures
+        assert fixture.L21(True) is False
+    print("PASS r4m L21 settles and verifies through the current preflight transport")
+
+
 def token_cleanup(root):
     fixture = live.Live(root)
     token = "a" * 32
@@ -638,6 +666,7 @@ if __name__ == "__main__":
         token_cleanup(root)
         unit_environments(root)
         install_stage(root)
+        verify_settlement(root)
         manager_readback(root)
         wait_without_invocation(root)
         durability_without_tracer(root)

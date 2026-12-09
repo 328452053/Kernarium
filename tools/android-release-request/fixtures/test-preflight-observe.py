@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 from contextlib import redirect_stdout
+from datetime import date
 from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,6 +19,30 @@ sys.path.insert(0, str(KIT / "host"))
 D = import_module("driver")
 OBSERVER = D.import_file("observe_test", KIT / "host/preflight-observe.py")
 INVENTORY = D.import_file("inventory_test", KIT / "host/inventory.py")
+
+
+class AdmissionDate(date):
+    @classmethod
+    def today(cls):
+        day = D.PIN["RELEASE_ID"][:8]
+        return cls.fromisoformat(f"{day[:4]}-{day[4:6]}-{day[6:]}")
+
+
+def complete_bindings(model, authority):
+    return {
+        **model.bindings,
+        "REMOTE_ALIAS": "fixture",
+        "REMOTE_WORK": str(model.work),
+        "REMOTE_CONVERTER": str(model.work / "converter"),
+        "LOCAL_JOB_LOCK": str(authority / "lock"),
+        "GLOBAL_BUILD_LEDGER": str(authority / "numbers"),
+        "COORDINATOR_KEY_PARENT": str(authority / "signing"),
+        "SIGNING_CERTIFICATE_INVENTORY": str(authority / "inventory"),
+    }
+
+
+def write_settings(path, bindings):
+    put(path, "".join(f"{name}='{value}'\n" for name, value in bindings.items()))
 
 
 def put(path, data, mode=0o600):
@@ -203,6 +228,15 @@ def observe(root, model):
         "SIGNING_CERTIFICATE_INVENTORY": authority / "inventory",
     }
     model.bindings.update({name: str(path) for name, path in bits.items()})
+    model.bindings = complete_bindings(model, authority)
+    settings = root / "observe-settings"
+    write_settings(settings, model.bindings)
+    seal = "e" * 64
+
+    def transport(repo, bindings, digest):
+        assert repo == str(REPO) and bindings == model.bindings and digest == seal
+        return model
+
     put(bits["GLOBAL_BUILD_LEDGER"], "64\n70\n")
     put(
         bits["SIGNING_CERTIFICATE_INVENTORY"],
@@ -268,15 +302,16 @@ def observe(root, model):
 
         with (
             patch.object(D, "RUNS", root / "kit.runs"),
-            patch.object(D, "check_release_day"),
+            patch.object(D.datetime, "date", AdmissionDate),
             patch.dict(
                 D.PIN,
                 BASELINE_STAMP_SHA256=D.H.digest((model.work / "stamp-prepared").read_bytes()),
             ),
             patch.object(os, "open", open_checked),
+            patch.object(D, "Transport", side_effect=transport),
             redirect_stdout(io.StringIO()) as output,
         ):
-            rc = OBSERVER.run(D, model)
+            rc = D.main(["preflight-observe", str(REPO), str(settings), seal])
         assert snapshot() == before
         return rc, output.getvalue().splitlines()
 
@@ -294,6 +329,7 @@ def observe(root, model):
     total = lines[-1]
     put(model.work / "u6-build.number", "65\n")
     put(bits["GLOBAL_BUILD_LEDGER"], "70\n71\n")
+    bits["LOCAL_JOB_LOCK"].mkdir()
     (root / "r36-proof-work").mkdir()
     (root / "r36-proof-work/request-abandoned").symlink_to("absent")
     (Path(model.bindings["REMOTE_SDK"]) / "SDKSettings.json").unlink()
@@ -304,6 +340,7 @@ def observe(root, model):
         "preflight-prior-build-number",
         "preflight-old-requests",
         "later-number-inventory",
+        "later-mac-job-lock",
         "later-other-build",
         "later-sdk-settings",
     ):
@@ -333,12 +370,190 @@ def observe(root, model):
     )
 
 
+def release_preflights(root, model):
+    """Real CLI, admission, transport, Bash and receipt checks on a local fixture."""
+    H = D.H
+    authority, runs = root / "authority", root / "runs"
+    H.D1(authority)
+    H.D1(runs)
+    settings = root / "settings"
+    bindings = complete_bindings(model, authority)
+    write_settings(settings, bindings)
+    put(authority / "numbers", "70\n")
+    seal = "e" * 64
+    # Exercise the actual SSH argument construction and command-result parser
+    # without any network connection. Allow only these fixture operations.
+    put(
+        root / "bin/ssh",
+        f"#!{sys.executable}\n"
+        "import os, shlex, sys\n"
+        "args = sys.argv[1:]\n"
+        "if args == ['-O', 'check', 'fixture']:\n"
+        "    sys.exit(0)\n"
+        "assert args[-2] == 'fixture'\n"
+        "words = shlex.split(args[-1])\n"
+        "assert words[:2] == ['timeout', '-k']\n"
+        "assert words[4] in ('env', 'python3', '/usr/bin/python3')\n"
+        "os.execvp(words[0], words)\n",
+        0o700,
+    )
+    transport_type = D.Transport
+    transport = transport_type(REPO, bindings, seal)
+    transport.login = {"uid": os.getuid()}
+    transport.env.update(
+        {
+            key: value
+            for key, value in model.env.items()
+            if key == "PATH" or key.startswith("FIXTURE_")
+        }
+    )
+    startup = root / "would-run-on-shell-start"
+    put(startup, "exit 86\n")
+    transport.env["BASH_ENV"] = str(startup)
+    reads = []
+
+    def remote(token, action, *words, **_kwargs):
+        reads.append(action)
+        if action == "p10":
+            return b"PASS P10\n"
+        assert action == "build-receipt-check"
+        H.build_receipt_check(H.Host(model.work, token), *words)
+        return b""
+
+    real_popen = subprocess.Popen
+    admitted = []
+
+    def spawn(argv, *args, **kwargs):
+        if len(argv) > 4 and argv[4] == "--driver":
+            token = argv[-2]
+            admitted.append(token)
+            run = runs / token
+            D.state_write(run, {**D.state_read(run), "sub": "driver"})
+            return None
+        return real_popen(argv, *args, **kwargs)
+
+    def bind_fixture(repo, supplied, digest):
+        assert (repo, supplied, digest) == (str(REPO), bindings, seal)
+        return transport
+
+    def start(*arguments):
+        with (
+            patch.object(D, "Transport", side_effect=bind_fixture),
+            patch.object(transport, "check_producer"),
+            patch.object(D.subprocess, "Popen", spawn),
+            redirect_stdout(io.StringIO()),
+        ):
+            assert D.main(["start", *arguments, str(REPO), str(settings), seal]) == 0
+        run = runs / admitted[-1]
+        return D.Job(transport, run, D.token_read(run))
+
+    stamp = model.work / "stamp-prepared"
+    with (
+        patch.object(D, "RUNS", runs),
+        patch.object(transport, "remote", remote),
+        patch.dict(D.PIN, BASELINE_STAMP_SHA256=H.digest(stamp.read_bytes())),
+    ):
+        with patch.object(D.datetime, "date", AdmissionDate):
+            publisher = start()
+        assert transport.remote_helper.read_bytes() == transport.helper_bytes
+        publisher.PREFLIGHT()
+        assert b"release-manifest.json" in (publisher.r / "baseline-before").read_bytes()
+        assert reads == ["p10"]
+        values = D.baseline_preflight(bindings, "observe")
+        report = D.builder_preflight(
+            transport,
+            values,
+            ssh=lambda argv, bound, data: transport.ssh_command(
+                argv, bound, data, None, None, None, observe=True
+            ),
+        )
+        assert b"PASS publication-floor\n" in report
+        assert report.endswith(b"OBSERVE builder complete\n")
+
+        # Model a finished publication settled before a verify-only start.
+        completed = {
+            **D.state_read(publisher.r),
+            "state": "HELD",
+            "sub": "terminal",
+            "at": "INSTALL",
+            "at-sub": "driver",
+            "reason": "interrupted",
+            "kp": "not-needed",
+        }
+        D.state_write(publisher.r, completed)
+        H.D2(publisher.r / "settled", b"fixture settlement\n")
+        transport.env["FIXTURE_HEAD"] = D.PIN["PRODUCER"]
+        put(stamp, f"producer={D.PIN['PRODUCER']}\n")
+        put(model.work / "u6-build.number", "71\n")
+        put(Path(publisher.target), "fixture target files\n")
+        published = model.work / f"rel-{D.PIN['RELEASE_ID']}"
+        receipt = H.publication(publisher.T, publisher.id)
+        put(published / "publish-receipt", receipt.decode())
+        put(published / "release.sha256", "fixture release digests\n")
+        build = H.build_receipt(publisher.helper, publisher.target)
+        publisher.helper.parents()
+        H.D2(publisher.helper.state / "build-receipt", build)
+        publisher.fact("producer", D.PIN["PRODUCER"])
+        publisher.fact("stamp-prepared", "sha256=" + H.digest(stamp.read_bytes()))
+        publisher.fact("build-receipt", H.digest(build))
+        with patch.object(D, "check_release_day", side_effect=AssertionError("verify day check")):
+            verification = start("--verify", publisher.T)
+        H.lock_acquire(verification.helper, verification.id)
+        verification.PREFLIGHT()
+        assert reads == ["p10", "p10", "build-receipt-check"]
+
+        def refused(label):
+            try:
+                verification.PREFLIGHT()
+            except H.Refusal as error:
+                assert str(error) == label, error
+                return str(error)
+            raise AssertionError(f"accepted invalid {label}")
+
+        # Change one verify-specific publication predicate at a time.
+        parked = root / "parked-fixture-publication"
+        published.rename(parked)
+        refused("preflight-published-directory")
+        published.symlink_to(parked)
+        refused("preflight-published-directory-unlinked")
+        published.unlink()
+        parked.rename(published)
+        record = published / "publish-receipt"
+        digests = published / "release.sha256"
+        record.unlink()
+        refused("preflight-published-receipt")
+        record.symlink_to(digests.name)
+        refused("preflight-published-receipt-unlinked")
+        record.unlink()
+        put(record, receipt.decode())
+        digests.unlink()
+        refused("preflight-published-digests")
+        put(digests, "fixture release digests\n")
+        put(record, H.publication("f" * 32, publisher.id).decode())
+        detail = refused("preflight-published-receipt-identity")
+        with redirect_stdout(io.StringIO()):
+            verification.HELD("fail", early=True, detail=detail)
+        assert "Failed check: preflight-published-receipt-identity" in H.read(
+            verification.r / "held.txt"
+        )
+        assert reads == ["p10", "p10", "build-receipt-check"]
+        assert H.read(authority / "numbers") == "70\n"
+    print("PASS r4m real Bash launch and verify preflight through CLI, admission and transport")
+    print(
+        "PASS r4m six invalid publication predicates refuse before units and preserve the HELD diagnostic"
+    )
+
+
 def main():
     with tempfile.TemporaryDirectory(dir=KIT.parent, prefix="preflight-observe-") as scratch:
         root = Path(scratch)
         model = prepare(root)
         floor(model)
         observe(root, model)
+        release_root = root / "release-modes"
+        H = D.H
+        H.D1(release_root)
+        release_preflights(release_root, prepare(release_root))
 
 
 if __name__ == "__main__":

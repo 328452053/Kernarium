@@ -1123,20 +1123,26 @@ class Live:
                 return real_remote(token, verb, *words, **kwargs)
 
             real_ssh = fixture.transport.ssh
+            preflight_fixture = b"fixture preflight\n"
 
             def ssh(
                 argv,
-                *args,
+                bound=50,
+                data=None,
+                *,
                 baseline=baseline,
                 dest=dest,
                 fixture=fixture,
+                preflight_fixture=preflight_fixture,
                 probes=probes,
                 real_ssh=real_ssh,
                 stamp=stamp,
                 **kwargs,
             ):
-                if list(argv[:3]) == ["bash", "-s", "--"]:
-                    observed = list(map(str, argv[7:]))
+                # The synthetic program identifies the preflight request.
+                # The shell launcher may add environment arguments before it.
+                if data == preflight_fixture:
+                    observed = list(map(str, argv[-7:]))
                     wanted = [
                         stamp,
                         D.PIN["PRODUCER"],
@@ -1162,7 +1168,7 @@ class Live:
                     return b"fixture comparison captured\n"
                 if words[:3] == ["python3", "-B", "-"]:
                     return baseline
-                return real_ssh(argv, *args, **kwargs)
+                return real_ssh(argv, bound, data, **kwargs)
 
             staged = fixture.root / "fixture-kit"
             for folder in (
@@ -1175,7 +1181,7 @@ class Live:
             ):
                 (staged / folder).mkdir(parents=True, exist_ok=True)
             (staged / "requests/build-stage/SHA256SUMS").write_text("fixture seal\n")
-            (staged / "host/preflight.sh").write_text("fixture preflight\n")
+            (staged / "host/preflight.sh").write_bytes(preflight_fixture)
             (staged / "requests/cmp-stage/inventory-r37.py").write_text("fixture inventory\n")
             (staged / "proof70/SHA256SUMS").write_text(f"{H.digest(b'fixture')}  ./image\n")
             for script in ("local-lock.py", "reserve-number.py"):
