@@ -1,12 +1,23 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
-// Shared declarations for the measurement target and its test-support reporter.
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
+
+namespace uml::cpu::x86_64::jit {
+struct JitCommittedBudget;
+}
+
+extern "C" bool UmlX86CodeStoreMeasurementEnabled() noexcept;
+extern "C" bool UmlX86CodeStoreMeasurementBounded() noexcept;
+extern "C" void UmlX86CodeStoreMeasurementPlan(
+	const uml::cpu::x86_64::jit::JitCommittedBudget &) noexcept;
+#if UML_X86_TRANSLATED_CODE_REFERENCE
+extern "C" void UmlX86CodeStoreReferenceReport() noexcept;
+#endif
 
 namespace uml::testing::x86_64 {
 

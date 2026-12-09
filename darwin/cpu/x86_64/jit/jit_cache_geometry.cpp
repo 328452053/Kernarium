@@ -177,15 +177,6 @@ JitCachePlan plan_jit_cache(std::size_t total_bytes, unsigned executors,
 	return {stock, 0, observer};
 }
 
-#if UML_X86_TRANSLATED_CODE_MEASUREMENT
-extern "C" bool UmlX86CodeStoreMeasurementEnabled() noexcept;
-extern "C" bool UmlX86CodeStoreMeasurementBounded() noexcept;
-extern "C" void UmlX86CodeStoreMeasurementPlan(const JitCommittedBudget &) noexcept;
-#endif
-#if UML_X86_TRANSLATED_CODE_REFERENCE
-extern "C" void UmlX86CodeStoreReferenceReport() noexcept;
-#endif
-
 JitCachePlan process_jit_cache_plan(std::size_t total_bytes, unsigned executors,
 	std::size_t per_executor_bytes) noexcept
 {

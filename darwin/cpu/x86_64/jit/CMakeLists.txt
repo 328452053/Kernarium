@@ -24,7 +24,7 @@ target_include_directories(uml_x86_64_jit PUBLIC ${PROJECT_SOURCE_DIR}/darwin)
 if(UML_X86_TRANSLATED_CODE_MEASUREMENT)
     # Compose the test declarations into the measurement compilation only.
     set_property(
-        SOURCE fex_engine.cpp
+        SOURCE fex_engine.cpp jit_cache_geometry.cpp
         APPEND
         PROPERTY
             COMPILE_OPTIONS
