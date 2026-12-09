@@ -1,7 +1,8 @@
 # Attended Android release request
 
 The sealed request uses an invocation-bound signing gate, durable run
-records and operator settlement for interrupted runs.
+records and operator settlement for interrupted runs. It checks the frozen
+producer and the operator-approved public signing certificates before transfer.
 
 These source members are staged with a release's frozen input manifests and
 build and comparison payloads. The staged request's `dry-check.sh` verifies

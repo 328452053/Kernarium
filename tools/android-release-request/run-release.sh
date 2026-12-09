@@ -1,9 +1,10 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
+# shellcheck disable=SC1007
 # Coordinator entry point. Start detached with stdin closed.
 set -euo pipefail
 verify_kit() {
-    python3 -I -B - "$1" "$2" <<'VERIFY_KIT'
+	python3 -I -B - "$1" "$2" <<'VERIFY_KIT'
 import hashlib, os, re, stat, sys
 from pathlib import Path
 
@@ -49,12 +50,58 @@ umask 077
 unset BASH_ENV ENV
 CDPATH= cd -- "$(dirname "$0")"
 root=$(pwd -P)
-case "${1:-}" in
-    start)
-        if [ "${2:-}" = --verify ]; then seal=${6:?}; else seal=${4:?}; fi ;;
-    abort|hand) seal=${4:?} ;;
-    status) if [ "$#" -ge 6 ]; then seal=${4:?}; else seal=; fi ;;
-    *) echo "usage: run-release.sh start|status|abort|hand ..." >&2; exit 64 ;;
-esac
+usage() {
+	echo "usage: run-release.sh start|status|abort|hand ..." >&2
+	exit 64
+}
+validate_arguments() {
+	[ "$#" -ge 1 ] || usage
+	local action=$1
+	shift
+	seal=
+	case "$action" in
+	start)
+		if [ "${1:-}" = --verify ]; then
+			[ "$#" = 5 ] && [[ $2 =~ ^[0-9a-f]{32}$ ]] || usage
+			shift 2
+		fi
+		[ "$#" = 3 ] && [[ $3 =~ ^[0-9a-f]{64}$ ]] || usage
+		seal=$3
+		return
+		;;
+	status)
+		if [ "$#" = 1 ]; then return; fi
+		if [ "$#" = 2 ]; then
+			[[ $2 =~ ^[0-9a-f]{32}$ ]] || usage; return
+		fi
+		;;
+	abort | hand) ;;
+	*) usage ;;
+	esac
+	[ "$#" -ge 4 ] && [[ $3 =~ ^[0-9a-f]{64}$ && $4 =~ ^[0-9a-f]{32}$ ]] || usage
+	seal=$3
+	shift 4
+	if [ "${!#:-}" = --token-record-lost ]; then
+		if [ "$action" != hand ] || [ "${1:-}" != settled ] || [ "$#" = 3 ]; then
+			set -- "${@:1:$#-1}"
+		fi
+	fi
+	case "$action" in
+	abort) [ "$#" = 0 ] || usage ;;
+	status) [ "$#" = 1 ] && [ "$1" = --remote ] || usage ;;
+	hand)
+		case "${1:-}" in
+		delete-keys | stop | release-remote-lock | release-local-lock | remove-run)
+			[ "$#" = 1 ] || usage
+			;;
+		settled)
+			[ "$#" = 2 ] && [ -n "$2" ] && [[ $2 != *$'\r'* && $2 != *$'\n'* ]] || usage
+			;;
+		*) usage ;;
+		esac
+		;;
+	esac
+}
+validate_arguments "$@"
 if [ -n "$seal" ]; then verify_kit "$root" "$seal"; fi
 exec python3 -I -B "$root/host/driver.py" "$@"

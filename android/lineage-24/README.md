@@ -660,7 +660,8 @@ directory deleted unconditionally afterwards, rewrites release certificates to
 `otacerts.zip` in system and recovery to trust only the release certificate.
 
 The [attended release request](../../tools/android-release-request) gates
-installation on the signing invocation's final result and requires operator
+installation on the signing invocation's final result, checks the operator's
+approved public certificate inventory before transfer, and requires operator
 settlement after an interrupted run.
 
 ### Root files

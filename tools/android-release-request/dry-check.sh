@@ -1,8 +1,9 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
+# shellcheck disable=SC1007
 set -euo pipefail
 verify_kit() {
-    python3 -I -B - "$1" "$2" <<'VERIFY_KIT'
+	python3 -I -B - "$1" "$2" <<'VERIFY_KIT'
 import hashlib, os, re, stat, sys
 from pathlib import Path
 
@@ -48,14 +49,16 @@ exec </dev/null
 umask 077
 CDPATH= cd -- "$(dirname "$0")"
 U6=$(pwd -P)
-[ "$#" = 2 ] || { echo "usage: dry-check.sh REPO REQUEST_SEAL"; exit 64; }
+[ "$#" = 2 ] || {
+	echo "usage: dry-check.sh REPO REQUEST_SEAL"; exit 64
+}
 verify_kit "$U6" "$2"
 unset R38_BOUND BASH_ENV ENV
 export REPO=$1 CHECK_ONLY=1
+# shellcheck source=/dev/null
 . "$U6/host/context.sh"
 python3 -I -B "$U6/boot-identity.py" --check-console-path
-test "$(git -C "$REPO" rev-parse HEAD)" = "$PRODUCER_PIN"
-test -z "$(git -C "$REPO" status --porcelain --untracked-files=all)"
+python3 -I -B "$U6/host/producer.py" "$REPO" "$PRODUCER_PIN" "$PRODUCER_TREE"
 shasum -a 256 -c --quiet SHA256SUMS
 (CDPATH= cd -- requests/build-stage && shasum -a 256 -c --quiet SHA256SUMS)
 (CDPATH= cd -- requests/cmp-stage && shasum -a 256 -c --quiet SHA256SUMS)
@@ -68,7 +71,9 @@ stage=$(shasum -a 256 requests/build-stage/SHA256SUMS | cut -d' ' -f1)
 STAGE_SHA256=$stage bash requests/u6-prep.sh
 STAGE_SHA256=$stage N=71 FLOOR=70 bash requests/u6-build.sh
 for override in U6_MIN_PREP_GB U6_MIN_FREE_GB U6_CANARY U6_CANARY_ONLY U6_CONFIG_ONLY U6_RESTAGE REMOTE_KEY_BASE; do
-    if [ "${!override+x}" = x ]; then echo "refused inherited $override" >&2; exit 64; fi
+	if [ "${!override+x}" = x ]; then
+		echo "refused inherited $override" >&2; exit 64
+	fi
 done
 python3 -I -B - "$U6/host/settings.sh" "$temporary/settings" <<'TEMPLATE'
 import re
@@ -86,14 +91,14 @@ for row in template.read_text().splitlines():
     rows.append(f"{name}='{value}'\n")
 fixture.write_text("".join(rows))
 TEMPLATE
-python3 -I -B "$U6/host/parse-settings.py" "$temporary/settings" > "$temporary/parsed-settings"
-[ "$(wc -l < "$temporary/parsed-settings" | tr -d ' ')" = 10 ]
-printf "REMOTE_KEY_BASE='/fixture/obsolete'\n" >> "$temporary/settings"
-if python3 -I -B "$U6/host/parse-settings.py" "$temporary/settings" > /dev/null 2>&1; then
-    echo "legacy key base was accepted" >&2
-    exit 65
+python3 -I -B "$U6/host/parse-settings.py" "$temporary/settings" >"$temporary/parsed-settings"
+[ "$(wc -l <"$temporary/parsed-settings" | tr -d ' ')" = 11 ]
+printf "REMOTE_KEY_BASE='/fixture/obsolete'\n" >>"$temporary/settings"
+if python3 -I -B "$U6/host/parse-settings.py" "$temporary/settings" >/dev/null 2>&1; then
+	echo "legacy key base was accepted" >&2
+	exit 65
 fi
-echo "PASS ten private bindings, no REMOTE_KEY_BASE"
+echo "PASS eleven private bindings including the approved certificate inventory, no REMOTE_KEY_BASE"
 (CDPATH= cd -- requests/unit-kit && shasum -a 256 -c --quiet SHA256SUMS)
 bash host/chain-io.sh sign-request-check
 python3 -I -B host/key-archive.py --check-only
@@ -101,6 +106,6 @@ python3 -I -B requests/unit-kit/unit.py check-only
 token=00000000000000000000000000000000
 N=71 RELEASE_ID=$RELEASE_PIN RUN_TOKEN=$token bash requests/u6-fetch.sh
 python3 -B "$REPO/kernel/common/artifacts/verify-kernel-artifact.py" \
-    --artifact "$U6/requests/build-stage/$KNAME_PIN" \
-    --common-root "$REPO/kernel/common" --kernel-metadata "$REPO/kernel/mainline-6.18/patches/metadata.env" \
-    --abi-metadata "$REPO/kernel/common/abi/identity.env"
+	--artifact "$U6/requests/build-stage/$KNAME_PIN" \
+	--common-root "$REPO/kernel/common" --kernel-metadata "$REPO/kernel/mainline-6.18/patches/metadata.env" \
+	--abi-metadata "$REPO/kernel/common/abi/identity.env"

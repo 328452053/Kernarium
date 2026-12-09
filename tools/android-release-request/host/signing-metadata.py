@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Stream only the two key-map members of the built target-files archive."""
+
 import io
 import sys
 import zipfile
