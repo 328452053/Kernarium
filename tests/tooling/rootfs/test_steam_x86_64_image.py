@@ -66,6 +66,7 @@ licences = load_tool("steam_x86_licences", f"{PRODUCER}/licences.py")
 storage = load_tool("steam_x86_storage", f"{PRODUCER}/overlay/{STORAGE}")
 session_launcher = load_tool("steam_x86_session_launcher", f"{PRODUCER}/overlay/{LAUNCHER}")
 real_big_picture_visible = session_launcher.big_picture_visible
+real_popen = subprocess.Popen
 installer = load_tool("uml_vulkan_installer", "tools/rootfs/vulkan/install-runtime.py")
 AMD64, I386, AARCH64 = 62, 3, 183
 
@@ -974,6 +975,63 @@ class ImageContract(unittest.TestCase):
         self.refused("home skeleton")
 
 
+def shutdown_request() -> str:
+    user, uid = "deck", 1000
+    return (
+        f"runuser -u {user} -- env HOME=/home/{user} XDG_RUNTIME_DIR=/run/user/{uid} "
+        "/usr/local/bin/steam -shutdown"
+    )
+
+
+def run_steam_shutdown(
+    case: unittest.TestCase, progress: Path, *, helper: bool, polls: int
+) -> list[str]:
+    """Run steam-shutdown against stand-ins for its commands and the given progress directory.
+
+    The stand-in `pgrep` finds the web helper while `helper` is set, then finds the client
+    `polls` more times. The result is the commands the script ran.
+    """
+    script = (OVERLAY / "usr/local/libexec/steam-shutdown").read_text()
+    marker_directory = str(kernarium_markers.STEAM_PROGRESS)
+    case.assertIn(f"{marker_directory}/{kernarium_markers.CLIENT_SHOWN}", script)
+    directory = Path(case.enterContext(tempfile.TemporaryDirectory())).resolve()
+    if helper:
+        (directory / "helper").touch()
+    (directory / "polls").write_text(f"{polls}\n")
+    stubs = directory / "bin"
+    stubs.mkdir()
+    bodies = {
+        "id": "echo 1000",
+        "pgrep": "\n".join(
+            [
+                f'case "$*" in *steamwebhelper*) [ -e "{directory}/helper" ]; exit;; esac',
+                f'n=$(cat "{directory}/polls"); [ "$n" -gt 0 ] || exit 1',
+                f'echo $((n - 1)) > "{directory}/polls"',
+            ]
+        ),
+        "timeout": 'echo "timeout $*" >> "$LOG"; shift; exec "$@"',
+        "runuser": 'echo "runuser $*" >> "$LOG"',
+        "sleep": 'echo "sleep $*" >> "$LOG"',
+    }
+    for name, body in bodies.items():
+        (stubs / name).write_text(f"#!/bin/sh\n{body}\n")
+        (stubs / name).chmod(0o755)
+    path = directory / "steam-shutdown"
+    path.write_text(script.replace(marker_directory, str(progress)))
+    log = directory / "log"
+    # A launcher test has replaced Popen by its scripted Steam; this is a real shell.
+    with mock.patch.object(subprocess, "Popen", real_popen):
+        result = subprocess.run(
+            ["sh", str(path)],
+            env={"PATH": f"{stubs}:/usr/bin:/bin", "LOG": str(log)},
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    case.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+    return log.read_text().splitlines() if log.exists() else []
+
+
 class Overlay(unittest.TestCase):
     def test_progress_has_its_own_reporter_and_neither_client_nor_compositor_stdout(self) -> None:
         units = OVERLAY / "etc/systemd/system"
@@ -1115,67 +1173,29 @@ class Overlay(unittest.TestCase):
         ).read_text()
         self.assertIn("\n[Unit]\nBefore=steam-shutdown.service\n", dropin)
         scope = int(dropin.split("[Scope]")[1].split("TimeoutStopSec=")[1].split()[0])
-        # The request and the wait for the client to leave take 25 + 15 seconds at most; the scope
-        # then gets its own timeout before it is killed. Both end before systemd's 90 second default.
-        self.assertLess(25 + 30 * 0.5 + scope, 90)
+        self.assertEqual(scope, 30)
+        # systemd ends the request at the unit's own timeout and the scope then gets its own
+        # before it is killed: together they end before systemd's 90 second default.
+        unit = (OVERLAY / "etc/systemd/system/steam-shutdown.service").read_text()
+        request = int(unit.split("TimeoutStopSec=")[1].split()[0])
+        self.assertEqual(request, 45)
+        self.assertLess(request + scope, 90)
 
-    def shutdown_script(self, *, ready: bool, helper: bool, polls: int) -> list[str]:
-        """Run steam-shutdown against stand-ins for its commands; return the commands it ran."""
-        script = (OVERLAY / "usr/local/libexec/steam-shutdown").read_text()
-        marker = kernarium_markers.STEAM_PROGRESS / "steam-ready"
-        self.assertIn(str(marker), script)
+    def shutdown_script(self, *, shown: bool, helper: bool, polls: int) -> list[str]:
         directory = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        progress = directory / "progress"
-        progress.mkdir()
-        if ready:
-            (progress / marker.name).touch()
-        if helper:
-            (directory / "helper").touch()
-        (directory / "polls").write_text(f"{polls}\n")
-        stubs = directory / "bin"
-        stubs.mkdir()
-        bodies = {
-            "id": "echo 1000",
-            "pgrep": "\n".join(
-                [
-                    f'case "$*" in *steamwebhelper*) [ -e "{directory}/helper" ]; exit;; esac',
-                    f'n=$(cat "{directory}/polls"); [ "$n" -gt 0 ] || exit 1',
-                    f'echo $((n - 1)) > "{directory}/polls"',
-                ]
-            ),
-            "timeout": 'echo "timeout $*" >> "$LOG"; shift; exec "$@"',
-            "runuser": 'echo "runuser $*" >> "$LOG"',
-            "sleep": 'echo "sleep $*" >> "$LOG"',
-        }
-        for name, body in bodies.items():
-            (stubs / name).write_text(f"#!/bin/sh\n{body}\n")
-            (stubs / name).chmod(0o755)
-        path = directory / "steam-shutdown"
-        path.write_text(script.replace(str(marker.parent), str(progress)))
-        log = directory / "log"
-        result = subprocess.run(
-            ["sh", str(path)],
-            env={"PATH": f"{stubs}:/usr/bin:/bin", "LOG": str(log)},
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
-        return log.read_text().splitlines() if log.exists() else []
+        if shown:
+            (directory / kernarium_markers.CLIENT_SHOWN).touch()
+        return run_steam_shutdown(self, directory, helper=helper, polls=polls)
 
     def test_the_shutdown_request_goes_only_to_a_client_that_has_shown_big_picture(self) -> None:
         # Before that the client is fetching, updating or starting, and a request would start a
         # second client; the session's own stop ends it. Once the helper is gone nothing is left to ask.
-        for ready, helper in ((False, False), (False, True), (True, False)):
-            with self.subTest(ready=ready, helper=helper):
-                self.assertEqual(self.shutdown_script(ready=ready, helper=helper, polls=0), [])
-        user, uid = "deck", 1000
-        request = (
-            f"runuser -u {user} -- env HOME=/home/{user} XDG_RUNTIME_DIR=/run/user/{uid} "
-            "/usr/local/bin/steam -shutdown"
-        )
+        for shown, helper in ((False, False), (False, True), (True, False)):
+            with self.subTest(shown=shown, helper=helper):
+                self.assertEqual(self.shutdown_script(shown=shown, helper=helper, polls=0), [])
+        request = shutdown_request()
         self.assertEqual(
-            self.shutdown_script(ready=True, helper=True, polls=0),
+            self.shutdown_script(shown=True, helper=True, polls=0),
             [f"timeout 25 {request}", request],
         )
 
@@ -1184,7 +1204,7 @@ class Overlay(unittest.TestCase):
     ) -> None:
         for polls, sleeps in ((3, 3), (1000, 30)):
             with self.subTest(polls=polls):
-                ran = self.shutdown_script(ready=True, helper=True, polls=polls)
+                ran = self.shutdown_script(shown=True, helper=True, polls=polls)
                 self.assertEqual(ran.count("sleep 0.5"), sleeps)
 
     def test_the_enabled_units_are_the_overlays_or_systemds(self) -> None:
@@ -1371,6 +1391,67 @@ class SessionLauncher(unittest.TestCase):
         self.assertEqual(session_launcher.main(), 1)
         self.assertEqual([p.name for p in self.progress.iterdir()], ["steam-starting"])
 
+    def test_a_stop_after_big_picture_was_reported_still_reaches_the_running_client(self) -> None:
+        # The path unit reports steam-ready and removes it while the client keeps running, so
+        # the shutdown request cannot depend on that file: the supervisor keeps its own state.
+        asked: list[list[str]] = []
+
+        def stop_after_the_report() -> None:
+            kernarium_markers.pending_steam_progress(self.progress)
+            self.assertEqual(
+                sorted(p.name for p in self.progress.iterdir()), [kernarium_markers.CLIENT_SHOWN]
+            )
+            asked.append(run_steam_shutdown(self, self.progress, helper=True, polls=0))
+
+        self.runs.append({"visible_after": 1, "polls": 6, "on_poll": {4: stop_after_the_report}})
+        self.assertEqual(session_launcher.main(), 0)
+        request = shutdown_request()
+        self.assertEqual(asked, [[f"timeout 25 {request}", request]])
+
+    def test_the_client_state_is_kept_while_a_client_that_shows_big_picture_runs(self) -> None:
+        shown = self.progress / kernarium_markers.CLIENT_SHOWN
+        seen: list[tuple[str, bool]] = []
+
+        def note(label: str):
+            return lambda: seen.append((label, shown.exists()))
+
+        self.runs.extend(
+            (
+                {
+                    "code": 42,
+                    "visible_after": 1,
+                    "polls": 4,
+                    "on_poll": {1: note("first, starting"), 4: note("first, visible")},
+                },
+                {
+                    "visible_after": 3,
+                    "polls": 6,
+                    "on_poll": {
+                        1: note("second, starting"),
+                        3: note("second, before"),
+                        5: note("second, visible"),
+                    },
+                },
+            )
+        )
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(
+            seen,
+            [
+                ("first, starting", False),
+                ("first, visible", True),
+                ("second, starting", False),
+                ("second, before", False),
+                ("second, visible", True),
+            ],
+        )
+        self.assertFalse(shown.exists(), "the session's end removes it")
+
+    def test_a_client_that_exits_before_big_picture_leaves_no_client_state(self) -> None:
+        self.runs.append({"code": 1})
+        self.assertEqual(session_launcher.main(), 1)
+        self.assertFalse((self.progress / kernarium_markers.CLIENT_SHOWN).exists())
+
     def big_picture_visible(self) -> bool:
         return (
             self.visible_after is not None
@@ -1414,6 +1495,8 @@ class SessionLauncher(unittest.TestCase):
                     with launcher.log.open("a") as stream:
                         # A one-item tuple is written as it is, without its newline.
                         stream.write(line[0] if isinstance(line, tuple) else line + "\n")
+                if self.polls in run.get("on_poll", {}):
+                    run["on_poll"][self.polls]()
                 if self.returncode is None and self.polls > run.get("polls", 3):
                     self.returncode = run.get("code", 0)
                 return self.returncode
