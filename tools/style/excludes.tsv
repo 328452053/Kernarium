@@ -4,6 +4,7 @@
 # kind	path	reason
 permanent	Andarium/Andarium.xcodeproj/project.xcproj	Apple tool-owned metadata
 permanent	Andarium/Andarium.xcodeproj/xcshareddata/xcschemes/Andarium.xcscheme	Apple tool-owned metadata
+permanent	Andarium/Andarium.xcodeproj/xcshareddata/xcschemes/AndariumAltStore.xcscheme	Apple tool-owned metadata
 permanent	Andarium/Andarium.xcodeproj/xcshareddata/xcschemes/AndariumPreview.xcscheme	Apple tool-owned metadata
 permanent	Andarium/Andarium/Preview/PreviewAssets.xcassets/Contents.json	Apple tool-owned metadata
 permanent	Andarium/Andarium/Preview/PreviewAssets.xcassets/GuestWallpaper.imageset/Contents.json	Apple tool-owned metadata
