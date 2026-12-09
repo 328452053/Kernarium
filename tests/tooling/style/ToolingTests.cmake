@@ -4,7 +4,7 @@
 set(_style_scope_cpp changed)
 set(_style_scope_swift changed)
 set(_style_scope_python changed)
-set(_style_scope_cmake changed)
+set(_style_scope_cmake all)
 set(_style_scope_shell changed)
 foreach(
     _family
