@@ -291,9 +291,10 @@ void testSeveralRestartsKeepOneWaitingTail()
     NSData* oldest = pattern(11);
     NSData* latest = pattern(29);
     auto* delivered = [NSMutableArray<NSData*> array];
-    host->relay->replace(nil, nil, ^(NSData* data, uint64_t, uint64_t) {
+    KernariumBoundedConsoleOutputHandler deliver = ^(NSData* data, uint64_t, uint64_t) {
         [delivered addObject:data];
-    });
+    };
+    host->relay->replace(nil, nil, deliver);
     require(onConsole(^{
         host->send(oldest);
         host->relay->runtimeRestarted();
@@ -313,6 +314,17 @@ void testSeveralRestartsKeepOneWaitingTail()
     require(onConsole(^{ host->send(latest); }));
     mainBarrier();
     require([delivered isEqual:(@[oldest, latest, latest])]);
+
+    require(onConsole(^{
+        host->send(oldest);
+        host->relay->runtimeRestarted();
+    }));
+    host->relay->replace(nil, nil, deliver);
+    require(onConsole(^{ host->send(latest); }));
+    mainBarrier();
+    mainBarrier();
+    require([delivered isEqual:(@[oldest, latest, latest, latest])],
+        "replacement delivered the previous registration's restart tail");
 }
 
 void testBoundaryFromAnActiveDrainDeliversNewEpochInANewDrain()

@@ -856,12 +856,29 @@ void consoleTests()
         check(tapped[0].second < tapped[1].second, "BEGAN did not separate the tap's boots");
     };
 
-    kernarium_runtime_loader_set_bounded_console_output_handler(tap, nil);
+    __block std::vector<std::pair<char, uint64_t>> delivered;
+    kernarium_runtime_loader_set_bounded_console_output_handler(tap,
+        ^(NSData* data, uint64_t dropped, uint64_t epoch) {
+            check(NSThread.isMainThread && data.length == 1 && dropped == 0,
+                "each boot must deliver one intact byte on main");
+            delivered.emplace_back(*static_cast<const char*>(data.bytes), epoch);
+        });
     publishRuntime(&table);
     fakeConsole.emitAcrossRestart();
     checkTwoEpochs(tapped);
     check(fakeConsole.restart != nullptr && fakeConsole.restartRegistrations == 1 &&
           !fakeConsole.publishedAtRegistration, "the restart forwarder was not installed before publication");
+
+    // The old boot's drain can queue the new boot's drain behind the first hop.
+    __block bool drained = false;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        dispatch_async(dispatch_get_main_queue(), ^{ drained = true; });
+    });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!drained && std::chrono::steady_clock::now() < deadline)
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, true);
+    check(drained, "the main queue did not drain");
+    check(delivered == tapped, "the loader did not deliver the old boot before the new one with their tap epochs");
 
     // The existing console callback remains callable throughout the switch.
     // With the former on-demand hook this interleaving lost BEGAN.
