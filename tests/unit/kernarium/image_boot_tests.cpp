@@ -22,6 +22,7 @@
 
 #include <limits.h>
 #include <sys/clonefile.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace {
@@ -869,6 +870,38 @@ void aSessionRecordThatDiffersInCaseIsADiskOnceTheDiskIsMade()
     require(!fs::exists(disk) && !fs::exists(record));
 }
 
+void requestFilesInsideTheStageAreRefusedBeforeRecovery()
+{
+    const uml::testing::ScratchSubdirectory scratch {"uml-image-boot-stage.XXXXXX"};
+    const auto disk = scratch.path() / "data.img";
+    const auto image = scratch.path() / "image.erofs";
+    const auto stage = scratch.path() / ".data.img.stage";
+    require(mkdir(stage.c_str(), 0700) == 0);
+    const auto payload = stage / "disk";
+    std::ofstream {payload} << "caller data";
+    require(static_cast<bool>(std::ofstream {image}));
+    const auto alias = scratch.path() / "alias";
+    fs::create_symlink(payload, alias);
+    for (const auto& seed : {payload, alias}) {
+        auto boot = imageRequest(image.c_str(), disk.c_str());
+        boot.seed_path = seed.c_str();
+        std::optional<ImageRequest> request;
+        require(prepareRequest(&boot, request) == -UML_EMULATOR_INVALID_ARGUMENT,
+                "stage seed must be refused before recovery");
+        require(fs::exists(payload) && !fs::exists(disk));
+    }
+    auto boot = imageRequest(payload.c_str(), disk.c_str());
+    std::optional<ImageRequest> request;
+    require(prepareRequest(&boot, request) == -UML_EMULATOR_INVALID_ARGUMENT,
+            "stage image must be refused before recovery");
+    require(fs::exists(payload) && !fs::exists(disk));
+    fs::create_symlink(payload, disk);
+    boot = imageRequest(image.c_str(), disk.c_str());
+    require(prepareRequest(&boot, request) == -UML_EMULATOR_INVALID_ARGUMENT,
+            "data disk pointing into its stage must be refused before recovery");
+    require(fs::exists(payload) && fs::is_symlink(disk));
+}
+
 void theKernelArgumentsNameTheThreeDisksInOrder()
 {
     ImageRequest request;
@@ -990,6 +1023,8 @@ int main()
         {"a-dot-dot-after-a-link-to-a-directory-of-the-same-parent-is-still-the-disk",
          aDotDotAfterALinkToADirectoryOfTheSameParentIsStillTheDisk},
         {"resolving-a-path-is-bounded", resolvingAPathIsBounded},
+        {"request-files-inside-the-stage-are-refused-before-recovery",
+         requestFilesInsideTheStageAreRefusedBeforeRecovery},
         {"the-kernel-arguments-name-the-three-disks-in-order",
          theKernelArgumentsNameTheThreeDisksInOrder},
         {"image-preflight-reports-the-run-status", imagePreflightReportsTheRunStatus},

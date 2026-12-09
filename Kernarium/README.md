@@ -122,7 +122,8 @@ The runtime passes no policy argument; what the image does at boot is its own.
 
 The runtime creates a data disk that is absent as a sparse GPT of `data_gib`
 GiB, grows one that exists when `data_gib` is larger, keeps it when it is not,
-and never shrinks or formats one. The application passes the image's
+and never shrinks or formats one. A data disk supports one runtime process,
+and iOS-family hosts do not detect a second. The application passes the image's
 `data_layout` from its release policy (runtime API 64, default 2). The runtime
 checks the disk's GPT layout number before any writes. An image boot reports
 `KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_NO_SPACE` when the host lacks

@@ -473,6 +473,31 @@ inline constexpr const char* sessionRecordRefusal =
     return {};
 }
 
+/* Disallow request files in the reserved recovery directory, including
+ * symlinks to its contents. Compare ancestors by filesystem identity so
+ * case aliases of an existing stage cannot bypass the check. */
+[[nodiscard]] inline bool namesStageInput(const ImageRequest& request)
+{
+    const auto stage = uml::block::diskStagePath(request.dataDisk);
+    for (const auto* path : {&request.image, &request.seed, &request.dataDisk}) {
+        if (path->empty())
+            continue;
+        const auto insideStage = [&](std::filesystem::path candidate) {
+            for (;;) {
+                if (detail::sameFile(stage.native(), candidate.native()))
+                    return true;
+                auto parent = candidate.parent_path();
+                if (parent.empty() || parent == candidate)
+                    return false;
+                candidate = std::move(parent);
+            }
+        };
+        if (insideStage(*path) || insideStage(detail::resolvedName(*path)))
+            return true;
+    }
+    return false;
+}
+
 /* The image boot preflight runs before the guest has any devices. Keep its
  * result distinct from the general emulator's errors. */
 [[nodiscard]] inline int prepareRequest(const kernarium_runtime_boot* boot,
@@ -480,8 +505,12 @@ inline constexpr const char* sessionRecordRefusal =
 {
     std::string reason;
     image = readImageRequest(boot, reason);
-    if (image)
-        reason = missingInput(*image);
+    if (image) {
+        if (namesStageInput(*image))
+            reason = "image, seed and data disk paths must be outside the data disk staging directory";
+        else
+            reason = missingInput(*image);
+    }
     if (!image || !reason.empty()) {
         std::fprintf(stderr, "Kernarium: %s\n", reason.c_str());
         return -UML_EMULATOR_INVALID_ARGUMENT;

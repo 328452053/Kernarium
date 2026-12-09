@@ -6,12 +6,15 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <system_error>
 #include <utility>
 #include <vector>
 
+#include <dirent.h>
 #include <fcntl.h>
 #include <sys/clonefile.h>
 #include <sys/file.h>
@@ -90,55 +93,97 @@ void fullSync(int descriptor, const std::string &label)
 		failWith(errno, "cannot fully flush the " + label);
 }
 
-/* The only recoverable name is inside the disk's reserved private directory.
- * The lock serializes recovery and publication with other preparers and Erase. */
+/* Keep and Erase take the same lock without creating an entry. A stage
+ * directory is needed only for a write or to recover an existing stage. */
 class Staging final {
 public:
 	explicit Staging(const std::filesystem::path &path)
 		: parent_(path.parent_path().empty() ? "." : path.parent_path(),
 			  O_RDONLY | O_DIRECTORY | O_CLOEXEC),
-		  disk_(path.filename().string()), directory_("." + disk_ + ".stage"),
-		  stage_(openStage())
+		  disk_(path.filename().string()), directory_(diskStagePath(path).filename())
 	{
-		if (flock(stage_.get(), LOCK_EX | LOCK_NB) != 0)
+		if (flock(parent(), LOCK_EX | LOCK_NB) != 0)
 			failWith(errno, "data disk preparation is in use");
+		const int descriptor = openat(parent(), directory_.c_str(), stageFlags);
+		if (descriptor < 0) {
+			if (errno == ENOENT)
+				return;
+			failWith(errno, "cannot open data disk staging directory");
+		}
+		stage_.emplace(descriptor);
 		requireNamedFile(parent(), directory_.c_str(), stage());
 		struct stat details {};
 		if (fstat(stage(), &details) != 0)
 			failWith(errno, "cannot inspect data disk staging directory");
 		if (details.st_uid != geteuid() || (details.st_mode & 0777) != 0700)
 			failWith(EACCES, "data disk staging directory is not private");
+		requireStageContents();
 		if (unlinkat(stage(), payload, 0) != 0 && errno != ENOENT)
 			failWith(errno, "cannot recover abandoned staged data disk");
 	}
 
 	~Staging()
 	{
-		(void)unlinkat(stage(), payload, 0);
-		(void)unlinkat(parent(), directory_.c_str(), AT_REMOVEDIR);
+		if (stage_) {
+			(void)unlinkat(stage(), payload, 0);
+			(void)unlinkat(parent(), directory_.c_str(), AT_REMOVEDIR);
+		}
+	}
+
+	void createStage()
+	{
+		if (stage_)
+			return;
+		if (mkdirat(parent(), directory_.c_str(), 0700) != 0)
+			failWith(errno, "cannot create data disk staging directory");
+		const int descriptor = openat(parent(), directory_.c_str(), stageFlags);
+		if (descriptor < 0)
+			failWith(errno, "cannot open data disk staging directory");
+		stage_.emplace(descriptor);
 	}
 
 	int parent() const noexcept { return parent_.get(); }
-	int stage() const noexcept { return stage_.get(); }
+	int stage() const noexcept { return stage_->get(); }
 	const char *disk() const noexcept { return disk_.c_str(); }
 	static constexpr char payload[] = "disk";
 
 private:
-	int openStage()
+	void requireStageContents() const
 	{
-		if (mkdirat(parent(), directory_.c_str(), 0700) != 0 && errno != EEXIST)
-			failWith(errno, "cannot create data disk staging directory");
-		const int descriptor = openat(parent(), directory_.c_str(),
-			O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+		const int descriptor = fcntl(stage(), F_DUPFD_CLOEXEC, 0);
 		if (descriptor < 0)
-			failWith(errno, "cannot open data disk staging directory");
-		return descriptor;
+			failWith(errno, "cannot inspect data disk staging entries");
+		const std::unique_ptr<DIR, decltype(&closedir)> entries{
+			fdopendir(descriptor), closedir};
+		if (!entries) {
+			const int error = errno;
+			(void)close(descriptor);
+			failWith(error, "cannot inspect data disk staging entries");
+		}
+		for (;;) {
+			errno = 0;
+			const auto *entry = readdir(entries.get());
+			if (entry == nullptr) {
+				if (errno != 0)
+					failWith(errno, "cannot read data disk staging entries");
+				break;
+			}
+			const std::string_view name{entry->d_name};
+			if (name == "." || name == "..")
+				continue;
+			struct stat details {};
+			if (name != payload ||
+			    fstatat(stage(), payload, &details, AT_SYMLINK_NOFOLLOW) != 0 ||
+			    !S_ISREG(details.st_mode))
+				failWith(EEXIST, "unexpected entry in data disk staging directory");
+		}
 	}
 
+	static constexpr int stageFlags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
 	Descriptor parent_;
 	std::string disk_;
-	std::string directory_;
-	Descriptor stage_;
+	std::filesystem::path directory_;
+	std::optional<Descriptor> stage_;
 };
 
 void lockSource(int descriptor, const std::string &label)
@@ -160,6 +205,11 @@ void requireRange(const SparseGptDisk &kind, std::uint64_t gib)
 }
 
 } // namespace
+
+std::filesystem::path diskStagePath(const std::filesystem::path &path)
+{
+	return path.parent_path() / ("." + path.filename().string() + ".stage");
+}
 
 bool lockedByAnotherProcess(const std::filesystem::path &path)
 {
@@ -218,7 +268,7 @@ Descriptor openDiskAt(int directory, const char *name, int flags, mode_t mode = 
 	return Descriptor(descriptor);
 }
 
-void createStagedDisk(const SparseGptDisk &kind, const Staging &staging,
+void createStagedDisk(const SparseGptDisk &kind, Staging &staging,
 		      std::uint32_t gib)
 {
 	requireRange(kind, gib);
@@ -228,6 +278,7 @@ void createStagedDisk(const SparseGptDisk &kind, const Staging &staging,
 		failWith(EEXIST, "the " + kind.label + " exists");
 	if (errno != ENOENT)
 		failWith(errno, "cannot inspect the " + kind.label);
+	staging.createStage();
 	auto disk = openDiskAt(staging.stage(), Staging::payload, O_WRONLY | O_CREAT | O_EXCL, 0600);
 	if (ftruncate(disk.get(), static_cast<off_t>(image.diskBytes)) != 0)
 		failWith(errno, "cannot size the " + kind.label);
@@ -281,7 +332,7 @@ PreparedDisk prepare(const SparseGptDisk &kind, const std::filesystem::path &pat
 {
 	if (!usable_ubd_path(path.native()))
 		throw std::invalid_argument(kind.label + " path is unusable as a UBD device");
-	const Staging staging(path);
+	Staging staging(path);
 	struct stat details {};
 	if (fstatat(staging.parent(), staging.disk(), &details, AT_SYMLINK_NOFOLLOW) != 0) {
 		if (errno != ENOENT || mustGrow)
@@ -307,6 +358,8 @@ PreparedDisk prepare(const SparseGptDisk &kind, const std::filesystem::path &pat
 	if (details.st_nlink != 1)
 		failWith(EMLINK, "the " + kind.label + " must have one name to grow");
 	const auto plan = planGrow(kind, disk, std::move(current), currentGiB, gib);
+	if (!inPlace)
+		staging.createStage();
 	if (inPlace || fclonefileat(source.get(), staging.stage(), Staging::payload, 0) != 0) {
 		if (!inPlace && (errno != ENOTSUP || kind.requireCloneForGrowth))
 			failWith(errno, "cannot clone the " + kind.label + " for growth");
@@ -333,7 +386,7 @@ void createDisk(const SparseGptDisk &kind, const std::filesystem::path &path,
 {
 	if (!usable_ubd_path(path.native()))
 		throw std::invalid_argument(kind.label + " path is unusable as a UBD device");
-	const Staging staging(path);
+	Staging staging(path);
 	createStagedDisk(kind, staging, gib);
 }
 

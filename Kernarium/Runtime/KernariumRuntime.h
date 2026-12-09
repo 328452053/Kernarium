@@ -149,7 +149,8 @@ enum {
  *
  * Image guests (runtime API 61) supply image_path, an EROFS image that the
  * guest mounts read-only as its root, and data_disk_path, the guest's
- * persistent disk. The guest boots the image's own init, image_init (an
+ * persistent disk. A data disk supports one runtime process, and iOS-family
+ * hosts do not detect a second. The guest boots the image's own init, image_init (an
  * absolute path inside the image, or null for the kernel's own search), with no
  * boot ramdisk and no writable layer of the runtime's. The guest has exactly
  * these block devices, in this order: the image (ubda), the data disk (ubdb)

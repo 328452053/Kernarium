@@ -57,6 +57,17 @@ int cloneError = 0;
 bool failFullSync = false;
 bool failPublication = false;
 bool failDirectorySync = false;
+bool rejectCreatingCalls = false;
+unsigned creatingCalls = 0;
+
+bool failCreatingCall()
+{
+	if (!rejectCreatingCalls)
+		return false;
+	++creatingCalls;
+	errno = ENOSPC;
+	return true;
+}
 bool testLinkFallback = false;
 fs::path failParentOpen;
 fs::path lateOpenPath;
@@ -808,6 +819,47 @@ void testStageRecovery(const fs::path &directory)
 	require(stat(path.c_str(), &links) == 0 && links.st_nlink == 1);
 }
 
+void testKeepNeedsNoDirectoryCreation(const fs::path &directory)
+{
+	const auto disk = directory / "data.img";
+	const auto absent = directory / "absent.img";
+	(void)block::prepareImageDataDisk(disk, 4);
+	const auto before = diskBytes(disk);
+	require(chmod(directory.c_str(), 0500) == 0);
+	const auto kept = block::prepareImageDataDisk(disk, 4);
+	require(chmod(directory.c_str(), 0700) == 0);
+	require(kept.change == block::DiskChange::none);
+	require(diskBytes(disk) == before);
+
+	rejectCreatingCalls = true;
+	requireDiskFailure(block::ImageDataDiskFailure::noSpace,
+		[&] { (void)block::prepareImageDataDisk(absent, 4); });
+	require(creatingCalls == 1, "creation must see the injected ENOSPC");
+	creatingCalls = 0;
+	require(block::prepareImageDataDisk(disk, 0).change == block::DiskChange::none);
+	rejectCreatingCalls = false;
+	require(creatingCalls == 0, "keeping a disk must not create entries");
+	require(diskBytes(disk) == before && entryCount(directory) == 1);
+}
+
+void testRecoveryRefusesForeignStageEntries(const fs::path &directory)
+{
+	const auto disk = directory / "data.img";
+	(void)block::prepareImageDataDisk(disk, 4);
+	const auto stage = directory / ".data.img.stage";
+	require(mkdir(stage.c_str(), 0700) == 0);
+	const auto staged = stage / "disk";
+	require(link(disk.c_str(), staged.c_str()) == 0);
+	const auto extra = stage / "keep";
+	const int fd = open(extra.c_str(), O_CREAT | O_EXCL | O_WRONLY, 0600);
+	require(fd >= 0 && close(fd) == 0);
+	const auto before = diskBytes(disk);
+	requireDiskFailure(block::ImageDataDiskFailure::unusable,
+		[&] { (void)block::prepareImageDataDisk(disk, 4); });
+	require(diskBytes(disk) == before);
+	require(fs::exists(extra) && fs::equivalent(disk, staged));
+}
+
 void testRefusedPublication(const fs::path &directory)
 {
 	const auto path = directory / "data.img";
@@ -906,6 +958,8 @@ void testStagingNames(const fs::path &directory)
 
 extern "C" int fclonefileat(int source, int targetDirectory, const char *target, uint32_t flags)
 {
+	if (failCreatingCall())
+		return -1;
 	if (cloneError != 0) {
 		errno = cloneError;
 		return -1;
@@ -949,8 +1003,32 @@ extern "C" int fclonefileat(int source, int targetDirectory, const char *target,
 	return result;
 }
 
+extern "C" int mkdirat(int directory, const char *path, mode_t mode)
+{
+	if (failCreatingCall())
+		return -1;
+	static const auto real = reinterpret_cast<decltype(&mkdirat)>(dlsym(RTLD_NEXT, "mkdirat"));
+	return real(directory, path, mode);
+}
+
+extern "C" int openat(int directory, const char *path, int flags, ...)
+{
+	static const auto real = reinterpret_cast<decltype(&openat)>(dlsym(RTLD_NEXT, "openat"));
+	if ((flags & O_CREAT) == 0)
+		return real(directory, path, flags);
+	if (failCreatingCall())
+		return -1;
+	va_list args;
+	va_start(args, flags);
+	const auto mode = static_cast<mode_t>(va_arg(args, int));
+	va_end(args);
+	return real(directory, path, flags, mode);
+}
+
 extern "C" int open(const char *path, int flags, ...)
 {
+	if ((flags & O_CREAT) != 0 && failCreatingCall())
+		return -1;
 	mode_t mode = 0;
 	if ((flags & O_CREAT) != 0) {
 		va_list args;
@@ -1005,6 +1083,8 @@ extern "C" int fsync(int fd)
 
 extern "C" int renameatx_np(int from, const char *source, int to, const char *target, unsigned flags)
 {
+	if (failCreatingCall())
+		return -1;
 	if (testLinkFallback) {
 		errno = ENOTSUP;
 		return -1;
@@ -1015,6 +1095,8 @@ extern "C" int renameatx_np(int from, const char *source, int to, const char *ta
 
 extern "C" int linkat(int from, const char *source, int to, const char *target, int flags)
 {
+	if (failCreatingCall())
+		return -1;
 	if (failPublication) {
 		failPublication = false;
 		errno = EIO;
@@ -1026,6 +1108,8 @@ extern "C" int linkat(int from, const char *source, int to, const char *target, 
 
 extern "C" int renameat(int from, const char *source, int to, const char *target)
 {
+	if (failCreatingCall())
+		return -1;
 	if (failPublication) {
 		failPublication = false;
 		errno = EIO;
@@ -1079,6 +1163,8 @@ int main(int argc, char *argv[])
 	testCapacityOfSize();
 	testStagingNames(fresh("staging"));
 	testStageRecovery(fresh("stage-recovery"));
+	testKeepNeedsNoDirectoryCreation(fresh("keep-without-allocation"));
+	testRecoveryRefusesForeignStageEntries(fresh("foreign-stage"));
 	testRefusedPublication(fresh("publication"));
 	testLateDiskOpener(fresh("late-opener"));
 	return 0;

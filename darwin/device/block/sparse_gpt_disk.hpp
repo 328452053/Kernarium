@@ -48,6 +48,9 @@ struct PreparedDisk {
 	std::uint32_t capacityGiB;
 };
 
+/* The reserved stage directory beside the disk. */
+std::filesystem::path diskStagePath(const std::filesystem::path &path);
+
 /* The capacity in GiB that a file of `bytes` bytes states for a disk of this
  * kind: a whole number of GiB within the kind's range. Throws
  * std::invalid_argument otherwise, whatever the size, however large. */
