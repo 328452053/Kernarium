@@ -18,6 +18,9 @@ context for local substitutes, and each row reports its result after its own
 teardown. Selected qualification rows and retained failure logs support
 diagnosis without qualifying a partial run.
 
+Live qualification runs the release probe sequence through the builder's user
+manager and exercises the post-probe unit gates with generated artifacts.
+
 The manager may carry `QT_ACCESSIBILITY`, `GPG_AGENT_INFO` and
 `SSH_AUTH_SOCK`. Every unit clears these names before its first executable
 starts, and the payload fingerprint still requires the exact declared

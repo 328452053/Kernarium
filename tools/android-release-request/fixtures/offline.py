@@ -296,7 +296,7 @@ def X2():
                 claim = f"started {INV} {cgroup} args={H.digest(H.canonical(want))}\n"
                 outcome = {
                     "probe-containment": "signal main=killed/9 rc=1",
-                    "probe-stop": "success main=killed/15 rc=0",
+                    "probe-stop": "timeout main=killed/15 rc=1",
                     "probe2": "timeout main=killed/15 rc=1",
                 }.get(step, "success main=exited/0 rc=0")
                 info = {
@@ -2949,7 +2949,7 @@ def S1():
         calls = []
         job = D.Job.__new__(D.Job)
         job.T = T
-        job.begin = job.poll = job.intent = job.machine = job.unit_gate = lambda *_: None
+        job.begin = job.poll = job.intent = job.machine = job.unit_gate = lambda *_, **_kw: None
 
         def remote(verb, *_args):
             calls.append(verb)

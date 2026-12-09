@@ -379,7 +379,7 @@ def wait_without_invocation(root):
     for step, result, signal, rc in (
         ("probe2", "timeout", 15, 1),
         ("probe-containment", "signal", 9, 1),
-        ("probe-stop", "success", 15, 0),
+        ("probe-stop", "timeout", 15, 1),
     ):
         _, _, record = held(step, "", inv, result=result, main="killed", status=signal, rc=rc)
         H.U2(record, inv, result=result, main=f"killed/{signal}", rc_zero=rc == 0)
@@ -402,6 +402,80 @@ def durability_without_tracer(root):
         for mutant in (True, "old-receipt", "old-ledger"):
             assert fixture.L17_host(mutant) is False
     print("PASS r4h L17 real file operations and sync ordering; all three controls fail")
+
+
+def stop_probe_contract(root):
+    H, D = live.H, live.D
+    inv, boot = "9" * 32, "b" * 16
+
+    def attempt(control):
+        with patch.object(live.FixtureTransport, "install_H"):
+            fixture = live.Live(root).driver_fixture("stop", bootstrap=False)
+        job, host = fixture.job, fixture.host
+        job.boot = boot
+        fixture.transport.login = {"uid": os.getuid()}
+        args = H.digest(H.canonical([]))
+        timepoint = [100]
+        calls = []
+        step = "probe-stop"
+        unit = H.unit_name(step, fixture.token)
+        claim = f"started {inv} {host.cgroup_name(step)} args={args}\n"
+
+        def remote(verb, *_words, bound=50, **_kwargs):
+            calls.append(verb)
+            if verb == "probe-pids":
+                return b"11:100 12:200\n"
+            if verb == "probe-runtime-absent" and control == "runtime":
+                raise H.Refusal("runtime did not disappear")
+            if verb == "probe-pids-gone":
+                return b"still running\n" if control == "survivor" else b"gone\n"
+            if verb != "watch":
+                return b""
+            stopped = "stop" in calls
+            if stopped and control == "late":
+                timepoint[0] = 100 + H.STEPS[step]
+            result, rc = ("success", 0) if control == "success" else ("timeout", 1)
+            return H.canonical(
+                {
+                    "boot": boot,
+                    "fp": "shared=equal step=valid\n",
+                    "claim": claim,
+                    "idle": stopped,
+                    "result": f"inv={inv} result={result} main=killed/15 rc={rc} end\n"
+                    if stopped
+                    else None,
+                }
+            )
+
+        def machine(*command):
+            assert command == ("stop", "--no-block", unit)
+            calls.append("stop")
+
+        with (
+            patch.object(job, "begin", return_value=args),
+            patch.object(job, "machine", side_effect=machine),
+            patch.object(job, "remote", side_effect=remote),
+            patch.object(D.time, "monotonic", side_effect=lambda: timepoint[0]),
+        ):
+            expected = {
+                "success": "U2",
+                "survivor": "P2/P3 recorded processes remain",
+                "runtime": "runtime did not disappear",
+                "late": "bound",
+            }.get(control)
+            try:
+                job.P3()
+            except H.Refusal as error:
+                assert str(error) == expected, (control, error)
+            else:
+                assert expected is None, f"stop accepted {control}"
+                assert calls[-2:] == ["probe-runtime-absent", "probe-pids-gone"]
+
+    for control in ("none", "success", "survivor", "runtime", "late"):
+        attempt(control)
+    print(
+        "PASS r4j P3 accepts forced stop and refuses wrong outcome, surviving PID, leftover runtime and late completion"
+    )
 
 
 def missing_tools():
@@ -525,6 +599,7 @@ if __name__ == "__main__":
         manager_readback(root)
         wait_without_invocation(root)
         durability_without_tracer(root)
+        stop_probe_contract(root)
         missing_tools()
     with patch.object(os, "supports_dir_fd", set()):
         try:

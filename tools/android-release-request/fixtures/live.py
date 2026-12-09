@@ -80,19 +80,27 @@ BOOTSTRAP_TOOLS = ("/usr/bin/python3", "/usr/bin/timeout", "ssh")
 ROW_TOOLS = (
     *BOOTSTRAP_TOOLS,
     "/bin/false",
+    "/bin/bash",
     "/bin/sleep",
     "/bin/true",
     "/usr/bin/env",
     "/usr/bin/touch",
     sys.executable,
     "busctl",
+    "bash",
+    "cat",
+    "chmod",
     "env",
+    "findmnt",
+    "git",
+    "grep",
     "loginctl",
     "mv",
     "ps",
     "sha256sum",
     "systemctl",
     "systemd-run",
+    "tar",
     "timeout",
 )
 LOGIN_ENV = (
@@ -819,12 +827,13 @@ class Live:
         # Preserve the login/binding order used by E when it constructs argv.
         job.t.login = json.loads(H.read(fixture.host.run / "probe/login"))
 
-        def poll(step, condition):
+        def poll(step, condition, *, deadline=None):
             def read():
                 info = json.loads(job.remote("watch", step, record=False))
                 return info if condition(info) else False
 
-            result = self.until(read, 55)
+            seconds = 55 if deadline is None else min(55, deadline - time.monotonic())
+            result = self.until(read, seconds)
             H.require(result, "native fixture unit didn't reach its observation")
             return result
 
@@ -2838,6 +2847,225 @@ class Live:
                         os.waitpid(child, 0)
         return True
 
+    def L26(self, mutant=False):
+        fixture = self.driver_fixture("l26", bootstrap=False)
+        fixture.transport.install_H()
+        job = fixture.job
+        validate = job.validate_unit
+        exercised = False
+
+        def legacy_stop(info, step, args, *outcome):
+            nonlocal exercised
+            validate(info, step, args, *outcome)
+            if step == "probe-stop":
+                exercised = True
+                validate(info, step, args, "success", "killed/15", True)
+
+        with (
+            H.flock(fixture.run / "run.lock"),
+            patch.object(job, "validate_unit", legacy_stop if mutant else validate),
+        ):
+            try:
+                job.PROBE()
+            except H.Refusal as error:
+                if mutant and exercised and str(error) == "U2":
+                    return False
+                raise
+        facts = job.reported_facts()
+        H.require(
+            all(facts.get(f"P{number}") == "passed" for number in range(1, 12))
+            and job.local_owner() == fixture.host.owner() == "absent"
+            and job.ledger() == "no-71"
+            and H.path_state(fixture.run / "keys-intent") == "absent",
+            "L26 production probe evidence or mutation outside PROBE",
+        )
+        print(
+            "L26 production PROBE passed P1-P11 with no release lock, reservation, or signing transfer",
+            flush=True,
+        )
+        return True
+
+    def work_stage(self, fixture):
+        root = fixture.root
+        source = root / "source"
+        producer = Path(fixture.transport.bindings["REMOTE_PRODUCER"])
+        stage = root / "kit/requests/build-stage"
+        stage.mkdir(parents=True)
+
+        def git(*args):
+            return self.R(
+                ["env", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "git", *args]
+            )
+
+        for args in (
+            ("init", "-q", "--template=", source),
+            ("init", "-q", "--template=", producer),
+            ("-C", producer, "config", "--local", "core.hooksPath", "/dev/null"),
+        ):
+            result = git(*args)
+            H.require(result.returncode == 0, "L27 fixture Git initialization")
+        tree = git("-C", source, "hash-object", "-t", "tree", "-w", "--stdin")
+        H.require(
+            tree.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}", tree.stdout.strip()),
+            "L27 fixture Git tree",
+        )
+        commit = root / "fixture.commit"
+        H.D2(
+            commit,
+            (
+                f"tree {tree.stdout.strip()}\nauthor Fixture <fixture> 1000 +0000\n"
+                "committer Fixture <fixture> 1000 +0000\n\nSynthetic fixture\n"
+            ).encode(),
+        )
+        result = git("-C", source, "hash-object", "-t", "commit", "-w", commit)
+        revision = result.stdout.strip()
+        H.require(
+            result.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}", revision),
+            "L27 fixture Git tip",
+        )
+        H.require(
+            git("-C", source, "update-ref", "HEAD", revision).returncode == 0, "L27 fixture ref"
+        )
+        result = git("-C", source, "bundle", "create", stage / "u6.bundle", "HEAD")
+        H.require(result.returncode == 0, "L27 fixture Git bundle")
+        target = Path(fixture.job.target)
+        target.parent.mkdir(parents=True)
+        data = b"fixture target archive\n"
+        H.D2(target, data)
+        scripts = {
+            "u6b-prep.sh": (
+                'printf "%s\\n" "rc=0" > "$REMOTE_WORK/u6-prep.done"\n'
+                f'printf "%s\\n" "producer={revision}" > "$REMOTE_WORK/stamp-prepared"\n'
+            ),
+            "u6b-build.sh": (
+                'printf "%s\\n" "rc=0" > "$REMOTE_WORK/u6-build.done"\n'
+                'printf "%s\\n" "$U6_BUILD_NUMBER" > "$REMOTE_WORK/u6-build.number"\n'
+                f'printf "%s\\n" "target files: sha256 {H.digest(data)}" > "$REMOTE_WORK/u6-build.log"\n'
+            ),
+            "u6b-publish.sh": "exit 1\n",
+        }
+        for name, contents in scripts.items():
+            H.D2(stage / name, contents.encode())
+        self.stage_seal(stage)
+        with patch.object(D, "ROOT", root / "kit"), patch.dict(D.PIN, PRODUCER=revision):
+            fixture.job.PREP()
+        fixture.job.BUILD()
+
+    @staticmethod
+    def stage_seal(path):
+        H.D2(
+            path / "SHA256SUMS",
+            "".join(
+                f"{H.digest(member.read_bytes())}  ./{member.name}\n"
+                for member in sorted(path.iterdir())
+            ).encode(),
+        )
+
+    def gate_stage(self, fixture):
+        host = fixture.host
+        job = fixture.job
+        job.inv = "5" * 32
+        _, job.sign_args = self.prep_install(
+            host, job.inv, f"inv={job.inv} result=success main=exited/0 rc=0 end\n"
+        )
+        stage = host.run / "stage" / f"rel-{ID}"
+        (stage / "fixture").unlink()
+        release = stage / "releases" / f"lineage24-mainline6.18-4k-{ID}"
+        release.mkdir(parents=True)
+        manifest = b'{"android":{"build_number":71},"root":{}}\n'
+        H.D2(release / "release-manifest.json", manifest)
+        H.D2(stage / "release.sha256", f"{H.digest(manifest)}  ./release-manifest.json\n".encode())
+        sha = "a" * 64
+        for name, data in {
+            "claim.keys": f"started {'6' * 32} {host.cgroup_name('keys')} for={job.inv}\n",
+            "keys.out": "wrote 10\n",
+            "outcome.sign": f"keys received size=10 sha256={sha} members=134+2 manifest={sha}\npublisher rc=0\n",
+            "logs/sign.out": (
+                f"target-files unsigned sha256 {job.unsigned}\ntarget-files signed sha256 {sha}\n"
+                "keys deleted after signing\n"
+            ),
+        }.items():
+            H.D2(host.run / name, data.encode(), replace=name == "outcome.sign")
+        H.require(
+            job.remote("gate", ID, job.inv, job.sign_args, "10", sha, sha, job.unsigned)
+            == b"PASS G1 G2 G3 G4 G5 G6 G7\n",
+            "L27 synthetic gate did not pass",
+        )
+        job.INSTALL()
+
+    def verify_stage(self, fixture):
+        job = fixture.job
+        staged = fixture.root / "kit"
+        compare = staged / "requests/cmp-stage"
+        proof = staged / "proof70"
+        for path in (compare, proof, staged / "host"):
+            path.mkdir()
+        H.D2(
+            compare / "u6b-cmp.sh",
+            b'[ -s "$2/SHA256SUMS" ] || [ "$1" = r37 ] || exit 1\n'
+            b'[ -s "$3/release-manifest.json" ] || exit 1\n'
+            b'printf "PASS %s partition and file comparison captured\\n" "$1"\n',
+        )
+        shutil.copyfile(KIT / "requests/cmp-stage/inventory-r37.py", compare / "inventory-r37.py")
+        shutil.copyfile(KIT / "host/comparison-archive.py", staged / "host/comparison-archive.py")
+        H.D2(proof / "fixture", b"synthetic comparison input\n")
+        self.stage_seal(compare)
+        self.stage_seal(proof)
+        baseline_id = D.PIN["BASELINE_ID"]
+        baseline = fixture.host.work / f"rel-{baseline_id}"
+        release = baseline / "releases" / f"lineage24-mainline6.18-4k-{baseline_id}"
+        release.mkdir(parents=True)
+        H.D2(
+            release / "release-manifest.json",
+            H.canonical(
+                {
+                    "release_id": baseline_id,
+                    "android": {"build_number": 64},
+                    "acceptance": "accepted",
+                }
+            )
+            + b"\n",
+        )
+        H.D2(baseline / "release.sha256", b"fixture\n")
+        H.D2(baseline / "publish-receipt", b"fixture\n")
+
+        def local(argv, *args, **kwargs):
+            entry = Path(argv[1]).name
+            if entry == "u6-fetch.sh" or any(
+                Path(word).name == "verify-candidate.py" for word in argv
+            ):
+                return b""
+            if argv[-1] == "comparison-fetch":
+                return f"capture-seal={H.digest(b'fixture capture')}\n".encode()
+            return FixtureTransport.local(fixture.transport, argv, *args, **kwargs)
+
+        with patch.object(D, "ROOT", staged):
+            H.D2(fixture.run / "baseline-before", job.inventory())
+            with patch.object(fixture.transport, "local", local):
+                job.VERIFY()
+
+    def L27(self, mutant=False):
+        fixture = self.driver_fixture("l27")
+        job = self.native_shapes(fixture)
+        with H.flock(fixture.run / "run.lock"):
+            job.LOCK()
+            job.RESERVE()
+            self.work_stage(fixture)
+            receipt = "0" * 64 if mutant else job.receipt
+            try:
+                job.remote("build-receipt-check", job.target, receipt)
+            except H.Refusal:
+                if mutant:
+                    return False
+                raise
+            self.gate_stage(fixture)
+            self.verify_stage(fixture)
+            job.UNLOCK()
+        H.require(
+            job.local_owner() == fixture.host.owner() == "absent", "L27 fixture lock left held"
+        )
+        return True
+
     def clean_leaves(self):
         for pid, name in self.leaves:
             if self.alive(pid, name):
@@ -3053,7 +3281,7 @@ def select_rows(rows, only):
     requested = only.split(",")
     labels = {row[0] for row in rows}
     if len(set(requested)) != len(requested) or not set(requested) <= labels:
-        raise SystemExit("fixture --only needs distinct row names from L1 through L25")
+        raise SystemExit("fixture --only needs distinct row names from L1 through L27")
     return tuple(row for row in rows if row[0] in requested)
 
 
@@ -3085,6 +3313,7 @@ def main(parent, ssh_alias, only=None, keep_failed=False):
         sample = json.loads(echo.stdout)
         H.require(sample["challenge"] == value, "fixture SSH did not return the local challenge")
         rows = (
+            ("L26", "L26"),
             ("L1", "L1"),
             ("L2", "L2"),
             ("L3", "L3"),
@@ -3110,6 +3339,7 @@ def main(parent, ssh_alias, only=None, keep_failed=False):
             ("L23", "L23"),
             ("L24", "L24_bootstrap"),
             ("L25", "L25"),
+            ("L27", "L27"),
         )
 
         with login_context(sample, root):

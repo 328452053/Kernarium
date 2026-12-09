@@ -721,8 +721,10 @@ class Job:
         )
         return args
 
-    def poll(self, step, condition):
+    def poll(self, step, condition, *, deadline=None):
         limit = time.monotonic() + H.STEPS[step] + 330
+        if deadline is not None:
+            limit = min(limit, deadline)
         last = time.monotonic()
         while time.monotonic() < limit:
             self.check_abort()
@@ -737,6 +739,7 @@ class Job:
                     raise RunEvents(events)
                 last = time.monotonic()
                 if condition(info):
+                    H.require(deadline is None or last < limit, "bound")
                     return info
             time.sleep(15)
         raise H.Refusal("bound")
@@ -767,10 +770,13 @@ class Job:
             fp = info.get("fp")
             check_row("U4", [fp], lambda: H.U4(fp))
 
-    def unit_gate(self, step, args, result="success", main="exited/0", rc_zero=True):
+    def unit_gate(
+        self, step, args, result="success", main="exited/0", rc_zero=True, *, deadline=None
+    ):
         info = self.poll(
             step,
             lambda data: data["idle"] and (data["result"] is not None or data["claim"] is not None),
+            deadline=deadline,
         )
         self.validate_unit(info, step, args, result, main, rc_zero)
         self.fact(step, "unit gate passed")
@@ -805,6 +811,7 @@ class Job:
         )
 
     def descendant_probe(self, step, method):
+        runtime_deadline = time.monotonic() + H.STEPS[step]
         args = self.begin(step, [])
         self.poll(step, lambda data: data["fp"] is not None)
         until = time.monotonic() + 30
@@ -826,8 +833,11 @@ class Job:
             self.machine("kill", "--kill-whom=main", "--signal=SIGKILL", H.unit_name(step, self.T))
             self.unit_gate(step, args, "signal", "killed/9", False)
         else:
-            self.machine("stop", H.unit_name(step, self.T))
-            self.unit_gate(step, args, "success", "killed/15", True)
+            # The descendants ignore SIGTERM. Require the forced stop to finish
+            # before RuntimeMaxSec could have produced the same result unaided.
+            H.require(time.monotonic() < runtime_deadline, "bound")
+            self.machine("stop", "--no-block", H.unit_name(step, self.T))
+            self.unit_gate(step, args, "timeout", "killed/15", False, deadline=runtime_deadline)
             self.remote("probe-runtime-absent", step)
         H.require(
             self.remote("probe-pids-gone", step, *identities) == b"gone\n",
