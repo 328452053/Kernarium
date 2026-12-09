@@ -755,6 +755,12 @@ void testImageLayout(const fs::path &directory)
 		require(block::prepareImageDataDisk(path, 8, diskLayout).change ==
 			block::DiskChange::grown);
 		require(block::validateImageDataDisk(path, diskLayout) == 8);
+
+		flipByte(path, fs::file_size(path) - sectorSize);
+		const auto damaged = diskBytes(path);
+		requireDiskFailure(block::ImageDataDiskFailure::unusable,
+			[&] { (void)block::prepareImageDataDisk(path, 16, otherLayout); });
+		require(diskBytes(path) == damaged);
 	}
 	require(entryCount(directory) == 2);
 }

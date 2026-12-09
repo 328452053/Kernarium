@@ -149,11 +149,19 @@ SparseGptDisk imageDataDiskKind(std::uint32_t layout)
 			android::Guid partitionGuid;
 			if (existing != nullptr) {
 				const auto found = readLayout(*existing);
-				if (found != layout)
+				readIdentifiers(*existing, diskGuid, partitionGuid);
+				if (found != layout) {
+					/* A damaged table can also carry a different name.
+					 * Reserve mismatch for a valid disk of that layout. */
+					const auto actualGiB = static_cast<std::uint32_t>(
+						existing->size() / android::gibibyte);
+					android::verifyGpt(*existing,
+						imageDataGpt(actualGiB, diskGuid, partitionGuid, found),
+						"the data disk");
 					throw ImageDataDiskError(ImageDataDiskFailure::layoutMismatch,
 						"data disk layout " + std::to_string(found) +
 						" does not match image layout " + std::to_string(layout));
-				readIdentifiers(*existing, diskGuid, partitionGuid);
+				}
 			} else {
 				diskGuid = randomGuid();
 				partitionGuid = randomGuid();
