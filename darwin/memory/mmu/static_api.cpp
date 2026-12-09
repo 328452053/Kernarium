@@ -226,11 +226,6 @@ extern "C" int darwin_uml_vm_protect(void *address, unsigned long length,
 			reinterpret_cast<std::uintptr_t>(address), length,
 			write_xor_execute(protection));
 	});
-	return native_address_call(native_space, [&](auto &space) {
-		return space.protect_direct(
-			reinterpret_cast<std::uintptr_t>(address), length,
-			write_xor_execute(protection));
-	});
 #else
 	return native_vm_unavailable();
 #endif
@@ -261,10 +256,6 @@ extern "C" int darwin_uml_vm_unmap(void *address, unsigned long length)
 #if DARWIN_UML_X86_64_GUEST
 		uml::memory::FrameAccounting::note_direct_unmap(address, length);
 #endif
-		return space.unmap_direct(
-			reinterpret_cast<std::uintptr_t>(address), length);
-	});
-	return native_address_call(native_space, [&](auto &space) {
 		return space.unmap_direct(
 			reinterpret_cast<std::uintptr_t>(address), length);
 	});
@@ -303,10 +294,6 @@ extern "C" int darwin_uml_vm_unmap_generation(unsigned long generation, void *ad
 		return space.unmap_direct(
 			reinterpret_cast<std::uintptr_t>(address), length);
 	});
-	return native_address_call(native_space, [&](auto &space) {
-		return space.unmap_direct(
-			reinterpret_cast<std::uintptr_t>(address), length);
-	});
 #else
 	return native_vm_unavailable();
 #endif
@@ -324,18 +311,12 @@ extern "C" int darwin_uml_vm_drop(void *address, unsigned long length)
 	     static_cast<std::uintptr_t>(length)) &
 	    (DARWIN_UML_GUEST_PAGE_SIZE - 1))
 		return invalid_address_range();
-#endif
-#if UML_MEMORY_HAS_NATIVE_VM
 	auto native_space = uml::memory::native_address_space();
 	return native_address_call(native_space, [&](auto &space) {
 		if (space.contains_shadow(
 				reinterpret_cast<std::uintptr_t>(address), length))
 			return space.flush(
 				reinterpret_cast<std::uintptr_t>(address), length);
-		return space.flush_direct(
-			reinterpret_cast<std::uintptr_t>(address), length);
-	});
-	return native_address_call(native_space, [&](auto &space) {
 		return space.flush_direct(
 			reinterpret_cast<std::uintptr_t>(address), length);
 	});
@@ -405,10 +386,6 @@ extern "C" int darwin_uml_vm_sync_from_backing(unsigned long address)
 #else
 		return space.refresh(address, DARWIN_UML_GUEST_PAGE_SIZE);
 #endif
-	});
-	return native_address_call(native_space, [&](auto &space) {
-		return space.sync_direct(
-			address, DARWIN_UML_GUEST_PAGE_SIZE);
 	});
 #else
 	(void)address;
@@ -484,10 +461,6 @@ extern "C" int darwin_uml_vm_retry_fault(unsigned long address, int execute, int
 		if (space.contains_shadow(address, 1))
 			return space.retry(
 				address, execute != 0, write != 0);
-		return space.retry_direct(
-			address, execute != 0, write != 0);
-	});
-	return native_address_call(native_space, [&](auto &space) {
 		return space.retry_direct(
 			address, execute != 0, write != 0);
 	});

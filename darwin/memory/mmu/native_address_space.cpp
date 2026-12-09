@@ -913,15 +913,6 @@ int NativeAddressSpace::flush_direct(
 		ownership_id_, address, length);
 }
 
-int NativeAddressSpace::sync_direct(
-	std::uintptr_t address, std::uint64_t length)
-{
-	std::lock_guard lock{mutex_};
-	if (refuse_retired_locked())
-		return -1;
-	return sync_direct_locked(address, length);
-}
-
 int NativeAddressSpace::sync_direct_unless_shadow(
 	std::uintptr_t address, std::uint64_t length)
 {
@@ -930,12 +921,6 @@ int NativeAddressSpace::sync_direct_unless_shadow(
 		return -1;
 	if (contains_shadow_locked(address, length))
 		return 1;
-	return sync_direct_locked(address, length);
-}
-
-int NativeAddressSpace::sync_direct_locked(
-	std::uintptr_t address, std::uint64_t length)
-{
 	/* Direct mappings are MAP_SHARED, so there is no shadow buffer to refill.
 	 * Validation still prevents a foreign domain from treating another run's
 	 * high mapping as its own. A slot this space maps directly is its own in
