@@ -31,7 +31,7 @@ HOST_CONTRACTS = (
     "ios-simulator-gpu-software-arm64.tsv", "ios-simulator-network-arm64.tsv",
 )
 X86_CONTRACTS = {"ios": "ios-device-x86-arm64.tsv", "ios-simulator": "ios-simulator-x86-arm64.tsv"}
-LLVM_ARCHIVES = "dependencies/llvm/archives.tsv"
+LLVM_ARCHIVES = ack.LLVM_ARCHIVES
 INVENTORY = "inventory/licences.tsv"
 PACKAGES = "inventory/packages.tsv"
 PROVENANCE = "inventory/provenance.json"
@@ -52,6 +52,7 @@ IMAGE_DIGEST = "image_licences_sha256"
 RUNTIME_DIGESTS = "x86_notices_sha256"
 LLVM_DIGEST = "llvm_archive_sha256"
 SOURCE_DIGEST = "source_digests_sha256"
+GENERATOR_DIGEST = "shared_generator_sha256"
 NOTICE_DIR = "share/uml-dependencies/licenses/"
 SOFTFLOAT = "include/SoftFloat-3e/softfloat.h"
 FEX = NOTICE_DIR + "fex/LICENSE"
@@ -67,7 +68,7 @@ MAIL_TRANSPORT_FIELDS = frozenset({
     "user-agent", "mime-version", "content-type",
 })
 DEVICE_FRAMEWORK = "KosmicKrisp"
-SIMULATOR_FRAMEWORK = "Lavapipe"
+SIMULATOR_FRAMEWORK = ack.SIMULATOR_FRAMEWORK
 
 # The prefix manifests select and authenticate each text. This catalog gives
 # the fields that schema 1 displays alongside that text.
@@ -112,17 +113,9 @@ def x86_notice_digests(repo: Path) -> dict[str, dict[str, str]]:
     return found
 
 
-def leading_comment(text: str) -> str:
-    # Keep the entire original copyright and licence comment byte for byte.
-    before, end, _ = text.partition("*/")
-    if not end or not before.lstrip().startswith("/*"):
-        raise ack.Problem("source has no leading notice comment")
-    return before + end
-
-
 def x86_notice_text(relative: str, text: str) -> str:
     if relative == SOFTFLOAT:
-        return leading_comment(text)
+        return ack.leading_comment(text)
     if relative != CEPHES:
         return text
     # Drop mail transport fields, including their folded continuation lines.
@@ -159,29 +152,6 @@ def x86_projects(digests: dict[str, dict[str, str]], prefixes: dict[str, Path]) 
             elif relative not in digests["ios"]:
                 entry["requires_framework"] = SIMULATOR_FRAMEWORK
     return list(projects.values())
-
-
-def llvm_archive(repo: Path) -> tuple[str, str]:
-    rows = (repo / LLVM_ARCHIVES).read_text(encoding="utf-8").splitlines()
-    [(name, _, digest)] = [row.split("\t") for row in rows
-                           if row and not row.startswith(("#", "name\t"))]
-    return name, digest
-
-
-def llvm_project(repo: Path, archive: Path | None) -> dict:
-    name, digest = llvm_archive(repo)
-    path = archive or repo / ".build/dependency-cache/archives" / f"{digest}-{name}"
-    if image_release.sha256_file(path) != digest:
-        raise ack.Problem("LLVM archive differs from the Simulator graphics dependency pin")
-    member = f"{name.removesuffix('.tar.xz')}/llvm/LICENSE.TXT"
-    with tarfile.open(path, "r:xz") as source:
-        with source.extractfile(member) as contents:
-            text = contents.read().decode("utf-8")
-    return ack.project_entry(
-        id="llvm", group="graphics", name="LLVM", copyright="LLVM contributors",
-        license="Apache License 2.0 with LLVM exceptions", spdx="Apache-2.0 WITH LLVM-exception",
-        requires_framework=SIMULATOR_FRAMEWORK, texts=[{"text": text}],
-    )
 
 
 def authenticated_payload(manifest: dict, directory: Path, relative: str) -> tuple[bytes, str]:
@@ -474,9 +444,13 @@ def host_notice_digest(document: dict) -> str:
 
 
 def generated_from(repo: Path, digest: str) -> dict:
+    # Bind the shared pins in the original manifest format without tying
+    # Deckarium's provenance to Andarium-only sources.
+    pins = json.dumps(ack.source_manifest(repo), indent=2, sort_keys=True) + "\n"
     return {IMAGE_DIGEST: digest, RUNTIME_DIGESTS: x86_notice_digests(repo),
-            LLVM_DIGEST: llvm_archive(repo)[1],
-            SOURCE_DIGEST: image_release.sha256_file(repo / ack.SOURCE_DIGESTS),
+            LLVM_DIGEST: ack.llvm_archive(repo)[1],
+            SOURCE_DIGEST: hashlib.sha256(pins.encode("utf-8")).hexdigest(),
+            GENERATOR_DIGEST: ack.generator_digest(repo),
             BOOT_BASE_DIGEST: image_release.sha256_file(repo / BOOT_BASE_DESCRIPTOR)}
 
 
@@ -507,43 +481,19 @@ def check_document(repo: Path, document: dict, image: dict, digest: str) -> list
     return problems
 
 
-def graphics_notices(texts: ack.Texts) -> dict[str, list[dict]]:
-    mesa = texts.raw("mesa", "docs/license.rst").decode("utf-8")
-    core = leading_comment(texts.raw("mesa", "src/mesa/main/context.c").decode("utf-8"))
-    venus = leading_comment(texts.raw("venus-protocol", "templates/common.h").decode("utf-8"))
-    xml = texts.raw("venus-protocol", "xmls/VK_MESA_venus_protocol.xml").decode("utf-8")
-    _, start, section = xml.partition("<comment>")
-    notice, end, _ = section.partition("</comment>")
-    if not start or not end:
-        raise ack.Problem("Venus protocol registry has no notice comment")
-    return {"mesa": [{"text": mesa}, {"text": core}],
-            "venus-protocol": [{"text": venus}, {"text": notice}]}
-
-
 def generate(repo: Path, texts: ack.Texts, image: dict, digest: str,
              prefixes: dict[str, Path], archive: Path | None) -> dict:
     frameworks, _ = component_contracts(repo)
     kernels = sorted(name for name in frameworks if re.fullmatch(r"KRuntime_X86_64_[\d_]+4K", name))
     if len(kernels) != 1:
         raise ack.Problem("the Deckarium project must reference one x86-64 kernel runtime")
-    host = ack.host_projects(texts, graphics_notices=graphics_notices(texts))
-    for project in host:
-        if project["id"] == "mesa":
-            project["frameworks"].append(SIMULATOR_FRAMEWORK)
-        elif project["id"] == "venus-protocol":
-            project["licenses"].append("mit")
+    llvm, blake3 = ack.llvm_notices(repo, archive)
+    host = ack.host_projects(texts, blake3)
+    next(project for project in host if project["id"] == "mesa")["frameworks"].append(SIMULATOR_FRAMEWORK)
     provenance = generated_from(repo, digest)
-    table = [ack.linux_project(kernels[0]), image, *host, llvm_project(repo, archive),
+    table = [ack.linux_project(kernels[0]), image, *host, llvm,
              *x86_projects(provenance[RUNTIME_DIGESTS], prefixes)]
-    licenses = ack.runtime_licenses(texts, verbatim=True)
-    mit = texts.raw("mesa", "licenses/MIT").decode("utf-8")
-    # The project supplies its own copyright notices. Copy the MIT terms
-    # as published, starting at the grant beneath the template's holder line.
-    _, grant, terms = mit.partition("Permission is hereby granted")
-    if not grant:
-        raise ack.Problem("the pinned MIT licence has no permission grant")
-    licenses["mit"] = {"title": "MIT License", "text": grant + terms}
-    return ack.build_document(table, licenses, provenance)
+    return ack.build_document(table, ack.runtime_licenses(texts), provenance)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -573,7 +523,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.coverage:
             document = json.loads(args.resource.read_bytes())
         else:
-            pins = json.loads((ROOT / ack.SOURCE_DIGESTS).read_bytes())
+            pins = ack.source_manifest(ROOT)
             texts = ack.Texts(args.source_root, args.kernel_source or ack.kernel_source_from(ROOT), pins)
             prefixes = {"ios": args.device_prefix, "ios-simulator": args.simulator_prefix}
             document = generate(ROOT, texts, image.project, image.digest, prefixes, args.llvm_archive)
