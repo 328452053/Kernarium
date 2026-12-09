@@ -73,8 +73,8 @@ final class AndariumSceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     func windowScene(_ windowScene: UIWindowScene, didUpdateEffectiveGeometry previousGeometry: UIWindowScene.Geometry) {
         // Called whenever a scene moves between screens: what the new screen
-        // shows is what Home's "120 Hz" is offered by, and what holds the
-        // guest of a run on the 120 Hz display.
+        // shows is what the Display sheet's "120 Hz" is offered by, and what
+        // holds the guest of a run on the 120 Hz display.
         model?.screenDidChange(
             nativeScale: Double(windowScene.screen.nativeScale),
             maximumFramesPerSecond: windowScene.screen.maximumFramesPerSecond)
