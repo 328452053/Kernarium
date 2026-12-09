@@ -53,6 +53,24 @@ automation.record_automation_enable = fail
 raise SystemExit(automation.main(sys.argv[2:]))
 """
 
+# A test that starts a host with `start`, as the watch tests do, and then waits
+# to be killed with no chance to run its cleanup.
+ABANDONING_OWNER = """
+import subprocess, sys, tempfile, time
+sys.path.insert(0, sys.argv[1])
+from automation_fakes import FakeDevice
+tempfile.tempdir = sys.argv[3]
+device = FakeDevice()
+subprocess.run([sys.executable, sys.argv[2], "--device", device.udid,
+                "--state-dir", str(device.state_dir), "--derived-data", str(device.derived),
+                "start", "--hours", "1", "--wait", "60",
+                "--device-reports-dir", str(device.reports), "--leave-device-reports"],
+               env=device.environment, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+               stderr=subprocess.DEVNULL, check=True, timeout=120)
+print(device.root, flush=True)
+time.sleep(600)
+"""
+
 
 def no_host_send(options, command, timeout):
     raise automation.NoHost("the host is not running: test channel")
@@ -330,6 +348,36 @@ class LostConnectionTests(unittest.TestCase):
         self.device.control(nonce, "die")
         self.assertEqual(process.wait(timeout=30), 1)
         self.assertIn("ipad-automation: xcodebuild exited with status 1", log.read_text())
+
+
+class AbandonedFixtureTests(unittest.TestCase):
+    """CTest's timeout and a stopped gate kill a test, and nothing it started
+    ends with it: the supervisor of a host has a session of its own."""
+
+    def test_the_processes_of_a_test_that_is_killed_are_ended(self) -> None:
+        for number in (signal.SIGKILL, signal.SIGTERM):
+            with self.subTest(signal=signal.Signals(number).name):
+                self.killed(number)
+
+    def killed(self, number: int) -> None:
+        scratch = self.enterContext(tempfile.TemporaryDirectory())
+        # The owner and its fixture are bounded by the owner's own timeouts:
+        # it prints the fixture's root once the host serves, or it ends.
+        owner = subprocess.Popen(
+            [sys.executable, "-c", ABANDONING_OWNER, str(Path(__file__).resolve().parent),
+             str(SCRIPT), scratch], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(owner.wait)
+        self.addCleanup(owner.kill)
+        self.addCleanup(owner.stdout.close)
+        root = owner.stdout.readline().strip()
+        self.assertTrue(root, "the owner's fixture serves a host")
+        fixture = FakeDevice.of(root)
+        self.addCleanup(fixture.reap)
+        self.assertTrue(fixture.live_processes(set(), {}), "the host runs")
+        os.kill(owner.pid, number)
+        owner.wait(timeout=30)
+        fixture.wait(lambda: not fixture.live_processes(set(), {}), 60,
+                     "the fixture's processes end with their owner")
 
 
 if __name__ == "__main__":

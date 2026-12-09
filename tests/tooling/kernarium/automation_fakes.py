@@ -68,6 +68,14 @@ Any scenario with `stubborn` set makes xcodebuild ignore SIGTERM, as a hung
 one does: only SIGKILL ends it. With `child` set it also starts a helper
 process (its pid is in the invocation record) that outlives it unless
 something ends its whole process group.
+
+A test that ends without running its cleanup (CTest's timeout and a stopped
+gate both kill it) would leave every supervisor and fake host it started
+running: they have their own sessions and the supervisor's parent is gone
+at once. `FakeDevice` therefore starts a reaper in a session of its own
+that is no process's child, and holds a pipe to it. When the pipe closes
+without the word that the cleanup finished, the reaper ends the fixture's
+processes as the cleanup would have.
 """
 
 from __future__ import annotations
@@ -453,6 +461,30 @@ import time
 time.sleep(3600)
 """
 
+# Runs with only the standard library until its pipe closes, so that a
+# fixture costs a test one small interpreter. Argument 1 is this file's
+# directory and argument 2 the fixture's root.
+REAPER = r'''
+import os
+import sys
+
+# The first process is the owner's child for as long as it takes to leave it:
+# the owner waits for its exit, and the reaper is no process's child after it.
+if os.fork():
+    os._exit(0)
+finished = False
+while True:
+    word = os.read(0, 1)
+    if not word:
+        break
+    finished = finished or word == b"d"
+if not finished:
+    sys.path.insert(0, sys.argv[1])
+    import automation_fakes
+    automation_fakes.FakeDevice.of(sys.argv[2]).reap()
+os._exit(0)
+'''
+
 
 CAFFEINATE = r'''#!@PYTHON@
 import json
@@ -528,11 +560,48 @@ class FakeDevice:
         # Removal is explicit so a failed process check keeps the directory
         # intact even after the fixture itself is collected.
         self.root = Path(tempfile.mkdtemp(prefix="automation-fake-")).resolve()
+        self._reaper: subprocess.Popen | None = None
         try:
             self._populate()
+            self._start_reaper()
         except BaseException:
+            self._finish_reaper()
             shutil.rmtree(self.root)
             raise
+
+    @classmethod
+    def of(cls, root: str | Path) -> FakeDevice:
+        """The fixture at `root`, to end its processes; nothing is created."""
+        device = object.__new__(cls)
+        device.root = Path(root)
+        device.bin = device.root / "bin"
+        return device
+
+    def _start_reaper(self) -> None:
+        self._reaper = subprocess.Popen(
+            [sys.executable, "-S", "-E", "-B", "-c", REAPER, str(Path(__file__).resolve().parent),
+             str(self.root)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            start_new_session=True)
+
+    def _finish_reaper(self) -> None:
+        """Tells the reaper that the fixture has nothing left to end, and waits
+        for it to go."""
+        reaper, self._reaper = self._reaper, None
+        if reaper is None:
+            return
+        try:
+            reaper.communicate(b"d", timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
+
+    def reap(self) -> None:
+        """What the cleanup does about processes, for a fixture whose owner
+        ended without it."""
+        try:
+            self.census_cleanup()
+        except (OSError, subprocess.SubprocessError, AssertionError):
+            self.end_known_processes()
 
     def _populate(self) -> None:
         self.bin = self.root / "bin"
@@ -713,6 +782,7 @@ class FakeDevice:
         except (OSError, subprocess.SubprocessError, AssertionError):
             self.end_known_processes()
             raise
+        self._finish_reaper()
         if self.root.exists():
             violations = self.violations.read_text() if self.violations.exists() else ""
             shutil.rmtree(self.root)
