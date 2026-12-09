@@ -15,7 +15,8 @@ from dbus.mainloop.glib import DBusGMainLoop
 from gi.repository import GLib
 
 from bluetooth_keyboard_guard import (
-    ADAPTER, ADV, BLUEZ, CALL_TIMEOUT, DEVICE, OBJECTS, PAIR_TIMEOUT, PROPS, ROW_TIMEOUT, Transport,
+    ADAPTER, ADV, BLUEZ, CALL_TIMEOUT, DEVICE, GUARD, OBJECTS, PAIR_TIMEOUT, PROPS,
+    RECOVERY_REQUIRED, ROW_TIMEOUT, Transport,
 )
 from bluetooth_keyboard_report import ALL_UP, REPORT_MAP, KeyboardReport
 
@@ -240,78 +241,107 @@ def objects(bus):
     return root.GetManagedObjects(dbus_interface=OBJECTS, timeout=CALL_TIMEOUT)
 
 
-GUARD_BOOTSTRAP = """
-import ast, sys, types
-stream = sys.stdin.buffer.raw
-try:
-    for name in ("bluetooth_keyboard_trace", "bluetooth_keyboard_guard"):
-        module = types.ModuleType(name)
-        sys.modules[name] = module
-        exec(compile(ast.literal_eval(stream.readline().decode()), name, "exec"), module.__dict__)
-    module.run(int(sys.argv[1]))
-except Exception:
-    print('["error"]', flush=True)
-    sys.exit(1)
-"""
+class PairingEnded(ValueError):
+    pass
+
+
+class GuardLost(ValueError):
+    pass
+
+
+class InputEnded(ValueError):
+    pass
 
 
 class Guard:
-    def __init__(self, sources):
+    def __init__(self):
         self.process = subprocess.Popen(
-            ["sudo", "-n", "python3", "-u", "-B", "-c", GUARD_BOOTSTRAP, str(os.getpid())],
-            start_new_session=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            self.command("serve", str(os.getpid())), start_new_session=True,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, bufsize=0,
         )
         self.responses = Transport(self.process.stdout.fileno())
+        self.ended = False
         os.set_blocking(self.process.stdin.fileno(), False)
         try:
-            self.write(sources)
             if self.read(24) != "ready":
-                raise ValueError("cleanup owner could not reserve and recover the controller")
+                raise ValueError("cleanup owner could not reserve the controller")
         except BaseException:
             self.close_input()
             raise
+
+    @staticmethod
+    def command(*arguments):
+        return ["/usr/bin/sudo", "-n", GUARD, *arguments]
 
     def close_input(self):
         self.process.stdin.close()
         self.process.stdout.close()
 
-    def write(self, data):
-        fd = self.process.stdin.fileno()
-        deadline = time.monotonic() + CALL_TIMEOUT
-        while data:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0 or not select.select([], [fd], [], remaining)[1]:
-                raise ValueError("cleanup owner input timed out")
-            data = data[os.write(fd, data):]
+    def poll(self):
+        self.responses.poll()
+        if self.responses.pending.startswith(b'"pairing-ended"\n'):
+            self.responses.line()
+            self.ended = True
 
-    def read(self, seconds):
+    def check(self):
+        self.poll()
+        if self.ended:
+            raise PairingEnded()
+        if self.responses.eof or self.process.poll() is not None:
+            raise GuardLost("cleanup owner exited")
+
+    def read(self, seconds, closing=False):
         deadline = time.monotonic() + seconds
-        while not self.responses.poll():
+        while True:
+            self.poll()
+            if self.ended and not closing:
+                raise PairingEnded()
             line = self.responses.line()
             if line is not None:
-                return json.loads(line)
+                value = json.loads(line)
+                if value == "recovery-required":
+                    raise ValueError(RECOVERY_REQUIRED)
+                return value
+            if self.responses.eof:
+                raise GuardLost("cleanup owner exited")
             remaining = deadline - time.monotonic()
             if remaining <= 0 or not select.select([self.responses.fd], [], [], remaining)[0]:
-                break
-        raise ValueError("cleanup owner did not reply")
+                raise GuardLost("cleanup owner did not reply")
 
-    def call(self, *command, timeout=CALL_TIMEOUT + 1):
-        data = json.dumps(command, separators=(",", ":")).encode("ascii")
-        self.write(data + b"\n")
-        reply = self.read(timeout)
+    def call(self, *command, timeout=CALL_TIMEOUT + 1, closing=False):
+        if not closing:
+            self.check()
+        data = json.dumps(command, separators=(",", ":")).encode("ascii") + b"\n"
+        fd = self.process.stdin.fileno()
+        if not select.select([], [fd], [], CALL_TIMEOUT)[1]:
+            raise GuardLost("cleanup owner input timed out")
+        try:
+            # All commands fit in PIPE_BUF.
+            os.write(fd, data)
+        except BrokenPipeError:
+            raise GuardLost("cleanup owner exited") from None
+        reply = self.read(timeout, closing=closing)
         if reply == ["error"]:
             raise ValueError("cleanup owner rejected the operation")
         return reply
 
     def close(self):
         try:
-            if self.call("close", timeout=22) != "restored":
-                raise ValueError("cleanup owner did not confirm baseline")
+            restored = self.call("close", timeout=16, closing=True) == "restored"
+        except ValueError:
+            restored = False
         finally:
             self.close_input()
-        if self.process.wait(timeout=3):
-            raise ValueError("cleanup owner exited with an error")
+        if restored:
+            self.process.wait(timeout=3)
+        else:
+            # The exporting bus is already closed. A fresh fixed helper can acquire the
+            # journal even if the original process was killed mid-window.
+            result = subprocess.run(self.command("recover"), stdin=subprocess.DEVNULL,
+                                    capture_output=True, timeout=20)
+            if result.returncode or result.stdout != b'"restored"\n':
+                raise ValueError(RECOVERY_REQUIRED)
 
 
 class Peer:
@@ -336,6 +366,7 @@ class Peer:
         self.advertisement = None
         self.agent = None
         self.trace = False
+        self.held = False
         self.before = self.snapshot()
         if (not all(interface in props for interface in (GATT, ADV))
                 or "peripheral" not in props[ADAPTER].get("Roles", [])):
@@ -459,6 +490,7 @@ class Peer:
         if not (self.app.boot_input.notifying or self.app.report_input.notifying):
             self.app.protocol.value = b"\x01"
             self.app.publish(self.report.clear())
+            self.held = False
 
     def stop_advertising(self):
         if self.advertisement and not self.advertisement.released:
@@ -474,22 +506,37 @@ class Peer:
             self.finish_pairing()
         return evidence
 
-    def send_report(self, report):
+    def release(self):
+        try:
+            if self.held and self.ready():
+                return self.send_report(self.report.clear(), ending=True)
+        except (ValueError, dbus.DBusException):
+            pass
+        return "not_queued"
+
+    def send_report(self, report, ending=False):
         active = self.app.input_characteristic()
         if not active.notifying:
             raise ValueError("no bonded subscriber")
         if self.trace:
-            self.guard.call("arm", int(active.properties["Handle"]), report.hex())
+            if self.guard.call("arm", int(active.properties["Handle"]), report.hex()) is not True:
+                raise ValueError("could not arm a unique report link")
         self.app.publish(report)
+        self.held = report != ALL_UP
         if not self.trace:
             return "local notification queued"
         deadline = time.monotonic() + CALL_TIMEOUT
-        while time.monotonic() < deadline and not self.stopping():
-            self.pump()
-            if self.guard.call("evidence")[1]:
-                break
-            time.sleep(0.02)
-        tx, completed = self.guard.call("finish")
+        tx = completed = False
+        try:
+            while time.monotonic() < deadline and (ending or not self.stopping()):
+                self.pump()
+                if self.guard.call("evidence")[1]:
+                    break
+                time.sleep(0.02)
+            tx, completed = self.guard.call("finish")
+        except (GuardLost, PairingEnded):
+            # Publication already happened. Only a surviving trace can report HCI evidence.
+            pass
         return (f"local notification queued hci_tx={int(tx)} "
                 f"controller_completed={int(completed)} {self.app.outputs()}")
 
@@ -507,7 +554,9 @@ class Peer:
                 return self.app.outputs()
             case ["wait", seconds] if seconds.isascii() and seconds.isdigit() and 1 <= int(seconds) <= PAIR_TIMEOUT:
                 end = min(deadline, time.monotonic() + int(seconds))
-                while time.monotonic() < end and not self.stopping():
+                while time.monotonic() < end:
+                    if self.stopping():
+                        raise InputEnded("command input ended while waiting for bonded subscription")
                     self.pump()
                     if self.ready():
                         self.stop_advertising()
@@ -538,7 +587,7 @@ class Peer:
                 raise ValueError("invalid command")
 
 
-def run(sources):
+def run():
     DBusGMainLoop(set_as_default=True)
     interrupted = False
     transport = Transport(0)
@@ -548,15 +597,18 @@ def run(sources):
         interrupted = True
 
     def stopping():
+        guard.check()
         return interrupted or transport.poll()
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGHUP, stop)
     signal.signal(signal.SIGINT, stop)
-    guard = Guard(sources)
+    guard = Guard()
     peer = None
     deadline = time.monotonic() + ROW_TIMEOUT
     stopped = False
+    ended = None
+    release = "not_queued"
     try:
         peer = Peer(guard, stopping)
         print("ok ready " + Peer.status(peer.before), flush=True)
@@ -567,25 +619,40 @@ def run(sources):
                 stopped = True
                 break
             if line is None:
-                select.select([transport.fd], [], [], 0.05)
+                select.select([transport.fd, guard.responses.fd], [], [], 0.05)
             else:
                 if len(line) > 128 or not line.isascii():
                     raise ValueError("invalid protocol line")
                 result = peer.run_command(line.decode("ascii"), deadline)
                 print("ok " + result, flush=True)
+    except PairingEnded:
+        ended = "pairing window ended"
+    except GuardLost:
+        ended = "cleanup owner exited"
+    except InputEnded:
+        pass
     finally:
-        if peer:
-            # BlueZ removes exported objects when their unique bus connection closes.
-            peer.bus.close()
-        guard.close()
-    if stopped:
-        print("ok stopped baseline_match=1", flush=True)
+        try:
+            if peer:
+                try:
+                    if ended is None:
+                        release = peer.release()
+                finally:
+                    # BlueZ removes objects when the exporting bus closes.
+                    peer.bus.close()
+        finally:
+            guard.close()
+    if ended:
+        print(f"error {ended} baseline_match=1", flush=True)
+        return 1
+    status = "stopped" if stopped else "ended"
+    print(f"ok {status} baseline_match=1 release={release}", flush=True)
     return int(not stopped)
 
 
-def main(sources):
+def main():
     try:
-        return run(sources)
+        return run()
     except dbus.DBusException as error:
         print("error " + error.get_dbus_name(), flush=True)
     except ValueError as error:

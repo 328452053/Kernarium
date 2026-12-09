@@ -1,16 +1,20 @@
+#!/usr/bin/python3 -EsB
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Own one keyboard row's mutations independently of the exporting SSH process."""
 
 import ctypes
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
 import select
+import secrets
 import signal
 import socket
 import stat
 import struct
+import sys
 import time
 
 from bluetooth_keyboard_trace import NotificationTrace
@@ -25,7 +29,10 @@ CALL_TIMEOUT = 4
 PAIR_TIMEOUT = 180
 ROW_TIMEOUT = 900
 RESTORE_TIMEOUT = 12
-STATE_DIR = Path("/run/kernarium-bluetooth-keyboard")
+GUARD = "/usr/local/libexec/kernarium-bluetooth-keyboard/bluetooth_keyboard_guard.py"
+STATE_DIR = Path("/var/lib/bluetooth/kernarium-keyboard-row")
+LEGACY_STATE = Path("/run/kernarium-bluetooth-keyboard/state.json")
+RECOVERY_REQUIRED = "previous keyboard row could not be recovered"
 ADAPTER_FIELDS = ("Address", "Powered", "Discoverable", "Discovering", "Alias",
                   "Pairable", "PairableTimeout", "UUIDs", "ActiveInstances")
 RETRYABLE = {BLUEZ + ".Error." + reason for reason in
@@ -65,6 +72,8 @@ class Journal:
             raise ValueError("unsafe keyboard state directory")
         self.path = directory / "state.json"
         self.temp = directory / "state.tmp"
+        self.directory = directory
+        self.sync_directory(directory.parent)
         self.lock = os.open(directory / "lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
         try:
             fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -75,6 +84,14 @@ class Journal:
     def read(self):
         return json.loads(self.path.read_bytes()) if self.path.exists() else None
 
+    @staticmethod
+    def sync_directory(path):
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
     def save(self, value):
         fd = os.open(self.temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
@@ -82,10 +99,12 @@ class Journal:
             stream.flush()
             os.fsync(stream.fileno())
         self.temp.replace(self.path)
+        self.sync_directory(self.directory)
 
     def clear(self):
         self.temp.unlink(missing_ok=True)
         self.path.unlink(missing_ok=True)
+        self.sync_directory(self.directory)
 
 
 def bonded(props):
@@ -111,8 +130,10 @@ class Row:
         self.journal = journal
         self.state = journal.read()
         self.first_link = None
+        self.second_link = False
+        self.pair_closed = False
 
-    def begin(self, process):
+    def begin(self):
         if self.state is not None:
             raise ValueError("previous keyboard row still needs recovery")
         adapter, devices = self.bluez.snapshot()
@@ -120,9 +141,20 @@ class Row:
                 ("Pairable", "Discoverable", "Discovering", "ActiveInstances")) or any(
                     props["Connected"] for props in devices.values()):
             raise ValueError("controller must be powered and idle")
-        self.state = dict(before=adapter, bonds=saved_bonds(devices), process=process,
-                          opened=None, witnessed=[], owned=None, trust=None)
+        self.state = dict(salt=secrets.token_hex(32), opened=None,
+                          witnessed=[], owned=None, trust=None)
+        self.state.update(before=self.digest(adapter), controller=self.digest(adapter["Address"]),
+                          pairable=adapter["Pairable"], timeout=adapter["PairableTimeout"],
+                          bonds=self.bonds(devices))
         self.save()
+
+    def digest(self, value):
+        data = json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+        return hashlib.sha256(bytes.fromhex(self.state["salt"]) + data).hexdigest()
+
+    def bonds(self, devices):
+        return {self.digest(path): [self.digest(info[:2]), info[2]]
+                for path, info in saved_bonds(devices).items()}
 
     def save(self):
         self.journal.save(self.state)
@@ -137,47 +169,62 @@ class Row:
 
     def observe(self, link):
         opened = self.state["opened"]
-        if not link.peripheral or opened is None or not opened <= link.started <= opened + PAIR_TIMEOUT * 10**9:
+        if (not link.peripheral or self.pair_closed or opened is None
+                or not opened <= link.started <= opened + PAIR_TIMEOUT * 10**9):
             return
         if self.first_link is None:
             self.first_link = link
-        if self.first_link is link:
-            identities = [list(identity) for identity in sorted(link.identities)]
-            if identities != self.state["witnessed"]:
-                self.state["witnessed"] = identities
-                self.save()
+        if self.first_link is not link:
+            self.second_link = True
+            return
+        identities = sorted(self.digest(list(identity)) for identity in link.identities)
+        if identities != self.state["witnessed"]:
+            self.state["witnessed"] = identities
+            self.save()
+
+    def window_ended(self):
+        if self.pair_closed:
+            return False
+        if self.second_link:
+            return True
+        if not self.first_link or not self.first_link.ended:
+            return False
+        _, devices = self.bluez.snapshot()
+        path = self.owned(devices)
+        if path is not None and devices[path].get("Bonded", devices[path]["Paired"]):
+            return False
+        return True
 
     def candidate(self, path, props):
-        identity = peer_identity(props)
-        return (path not in self.state["bonds"]
-                and all(identity != old[:2] for old in self.state["bonds"].values())
+        identity = self.digest(peer_identity(props))
+        return (self.digest(path) not in self.state["bonds"]
+                and all(identity != old[0] for old in self.state["bonds"].values())
                 and identity in self.state["witnessed"])
 
     def owned(self, devices):
         entry = self.state["owned"]
         if entry is None:
-            matches = [(path, peer_identity(props)) for path, props in devices.items()
+            matches = [path for path, props in devices.items()
                        if bonded(props) and self.candidate(path, props)]
             if len(matches) != 1:
                 return None
-            entry = self.state["owned"] = list(matches[0])
+            path = matches[0]
+            entry = self.state["owned"] = [self.digest(path), self.digest(peer_identity(devices[path]))]
             self.save()
-        path, identity = entry
-        if path in devices and identity == peer_identity(devices[path]) and self.candidate(path, devices[path]):
-            return path
-        return None
+        return next((path for path, props in devices.items() if self.candidate(path, props)
+                     and entry == [self.digest(path), self.digest(peer_identity(props))]), None)
 
     def close_pairing(self, adapter=None):
         if self.state["opened"] is None:
             return
-        before = self.state["before"]
         if adapter is None:
             adapter, _ = self.bluez.snapshot()
-        if adapter["Address"] != before["Address"]:
+        if self.digest(adapter["Address"]) != self.state["controller"]:
             raise ValueError("controller changed during the row")
-        for key in ("Pairable", "PairableTimeout"):
-            if adapter[key] != before[key]:
-                self.bluez.set_adapter(key, before[key])
+        for key, saved in (("Pairable", "pairable"), ("PairableTimeout", "timeout")):
+            if adapter[key] != self.state[saved]:
+                self.bluez.set_adapter(key, self.state[saved])
+        self.pair_closed = True
 
     def disconnect(self, reconnect):
         _, devices = self.bluez.snapshot()
@@ -220,6 +267,8 @@ class Row:
             drain()
             try:
                 adapter, devices = self.bluez.snapshot()
+                if self.digest(adapter["Address"]) != self.state["controller"]:
+                    raise ValueError("controller changed during the row")
                 if not pairing_restored:
                     self.close_pairing(adapter)
                     pairing_restored = True
@@ -228,8 +277,8 @@ class Row:
                                  if props["Connected"]]
                     if len(connected) == 1 and self.candidate(*connected[0]):
                         self.bluez.disconnect(connected[0][0])
-                    matched = (not connected and adapter == self.state["before"]
-                               and saved_bonds(devices) == self.state["bonds"])
+                    matched = (not connected and self.digest(adapter) == self.state["before"]
+                               and self.bonds(devices) == self.state["bonds"])
                 else:
                     matched = False
             except Exception as error:
@@ -360,17 +409,8 @@ class Monitor:
 class Process:
     """A pidfd binds cleanup signals to the exporting process's original generation."""
 
-    def __init__(self, pid, expected=None):
+    def __init__(self, pid):
         self.fd = os.pidfd_open(pid)
-        # Strip comm, whose parentheses can contain spaces, before field 22.
-        try:
-            stat = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
-            self.identity = [pid, int(stat[19])]
-            if expected is not None and self.identity != expected:
-                raise ProcessLookupError()
-        except BaseException:
-            os.close(self.fd)
-            raise
 
     def kill(self):
         try:
@@ -387,25 +427,26 @@ def operate(row, monitor, line):
             row.close_pairing()
         case ["authorize", path]:
             _, devices = row.bluez.snapshot()
-            return path in devices and row.candidate(path, devices[path])
+            return not row.pair_closed and path in devices and row.candidate(path, devices[path])
         case ["owned", path]:
             _, devices = row.bluez.snapshot()
             return row.owned(devices) == path and bool(devices[path].get("Bonded",
                                                                        devices[path]["Paired"]))
-        case ["disconnect", reconnect]:
+        case ["disconnect", bool() as reconnect]:
             row.disconnect(reconnect)
         case ["forget"]:
             _, devices = row.bluez.snapshot()
             if not row.forget(devices):
                 raise ValueError("no row-owned bond")
-        case ["arm", attribute, report]:
+        case ["arm", int() as attribute, str() as report] if (
+                0 < attribute <= 0xffff and len(report) == 16):
             _, devices = row.bluez.snapshot()
             path = row.owned(devices)
             if path is None or not devices[path]["Connected"]:
                 raise ValueError("no connected row-owned bond")
             monitor.drain()
-            monitor.trace.arm(tuple(peer_identity(devices[path])), attribute,
-                              bytes.fromhex(report), time.time_ns())
+            return monitor.trace.arm(tuple(peer_identity(devices[path])), attribute,
+                                     bytes.fromhex(report), time.time_ns())
         case ["evidence"]:
             return monitor.trace.result()
         case ["finish"]:
@@ -416,16 +457,26 @@ def operate(row, monitor, line):
 
 def serve(row, monitor, exporter, transport, reply, deadline):
     closing = False
+    ended = False
     try:
         while time.monotonic() < deadline:
             monitor.drain()
             if transport.poll() or select.select([exporter.fd], [], [], 0)[0]:
                 break
+            if not ended and row.window_ended():
+                reply("pairing-ended")
+                ended = True
+                deadline = min(deadline, time.monotonic() + 2)
+                try:
+                    row.close_pairing()
+                except Exception as error:
+                    if daemon_error(error) not in RETRYABLE:
+                        raise
             line = transport.line()
             if line == b'["close"]':
                 closing = True
                 break
-            if line is not None:
+            if line is not None and not ended:
                 try:
                     result = operate(row, monitor, line)
                 except Exception as error:
@@ -446,31 +497,52 @@ def serve(row, monitor, exporter, transport, reply, deadline):
         reply("restored")
 
 
-def run(pid):
+def exporter_parent(pid):
+    # Limit signalling to the invoking user's exporter, through sudo's parent chain.
+    caller = int(os.environ["SUDO_UID"])
+    if pid <= 1 or Path(f"/proc/{pid}").stat().st_uid != caller:
+        raise ValueError("invalid exporter process")
+    parent = os.getppid()
+    for _ in range(8):
+        if parent == pid:
+            return Process(pid)
+        if parent <= 1:
+            break
+        stat = Path(f"/proc/{parent}/stat").read_text().rsplit(")", 1)[1].split()
+        parent = int(stat[1])
+    raise ValueError("invalid exporter process")
+
+
+def reply(value):
+    print(json.dumps(value, separators=(",", ":")), flush=True)
+
+
+def recover(row):
+    if row.state is not None:
+        try:
+            row.restore()
+        except Exception:
+            raise ValueError(RECOVERY_REQUIRED) from None
+
+
+def run(exporter):
     os.umask(0o077)
     if os.geteuid() != 0:
         raise ValueError("cleanup requires root")
     # The control pipe and the pidfd detect exporter death even without an SSH signal.
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
-    exporter = Process(pid)
     journal = Journal(STATE_DIR)
     try:
+        if LEGACY_STATE.exists():
+            raise ValueError(RECOVERY_REQUIRED)
         row = Row(BlueZ(), journal)
-        if row.state is not None:
-            try:
-                previous = Process(row.state["process"][0], row.state["process"])
-            except (ProcessLookupError, FileNotFoundError):
-                pass
-            else:
-                previous.kill()
-                os.close(previous.fd)
-            row.restore()
+        recover(row)
+        if exporter is None:
+            reply("restored")
+            return
         monitor = Monitor(row.bluez.index, row.observe)
         transport = Transport(0)
-        row.begin(exporter.identity)
-
-        def reply(value):
-            print(json.dumps(value, separators=(",", ":")), flush=True)
+        row.begin()
 
         # Handshake failure still goes through the cleanup owner.
         deadline = time.monotonic() + ROW_TIMEOUT
@@ -482,4 +554,26 @@ def run(pid):
         serve(row, monitor, exporter, transport, reply, deadline)
     finally:
         os.close(journal.lock)
-        os.close(exporter.fd)
+
+
+def main(args):
+    try:
+        match args:
+            case ["recover"]:
+                run(None)
+            case ["serve", pid] if pid.isascii() and pid.isdecimal() and len(pid) <= 10:
+                exporter = exporter_parent(int(pid))
+                try:
+                    run(exporter)
+                finally:
+                    os.close(exporter.fd)
+            case _:
+                raise ValueError("invalid helper arguments")
+    except Exception as error:
+        reply("recovery-required" if str(error) == RECOVERY_REQUIRED else ["error"])
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

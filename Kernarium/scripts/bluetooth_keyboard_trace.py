@@ -25,6 +25,7 @@ class Link:
     channels: set = field(default_factory=set)
     sdus: dict = field(default_factory=dict)
     uncertain: bool = False
+    ended: bool = False
 
 
 @dataclass
@@ -68,6 +69,8 @@ class NotificationTrace:
         if (not self.loss and len(self.links) == len(matches) == 1
                 and attribute and not matches[0].uncertain):
             self.expected = Expectation(matches[0], attribute, value, stamp)
+            return True
+        return False
 
     def result(self):
         expected = self.expected
@@ -108,7 +111,9 @@ class NotificationTrace:
             self.links[handle] = link
             self.observe(link)
         elif event == 0x05 and len(body) == 4 and body[0] == 0:
-            self.links.pop(u16(body, 1), None)
+            link = self.links.pop(u16(body, 1), None)
+            if link is not None:
+                link.ended = True
         elif event == 0x13:
             if not body or len(body) != 1 + 4 * body[0]:
                 self.loss = True
@@ -151,7 +156,7 @@ class NotificationTrace:
                 link.uncertain = True
                 return
             token = None
-            if tx and self.expected and self.expected.link is link and stamp >= self.expected.armed:
+            if tx and self.expected and self.expected.link is link and stamp > self.expected.armed:
                 token = self.expected
             pdu = PDU(u16(payload), u16(payload, 2), payload[4:], token, [packet])
             link.fragments[tx] = pdu

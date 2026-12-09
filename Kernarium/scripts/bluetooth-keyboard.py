@@ -16,9 +16,9 @@
 Send modifier usages 0xe0–0xe7 independently to keep them held across other
 keystrokes. Commands receive one ok/error line. The session has a hard
 deadline, and EOF triggers cleanup. Pairing mode is for an approved device
-row with the controller reserved for this keyboard. The helper uses
-non-interactive sudo for the cleanup owner and HCI monitor. It removes
-the row's bond at stop, including when the transport closes.
+row with the controller reserved for this keyboard. The installed guard
+uses non-interactive sudo and removes the row's bond at exit. Closing
+command input cancels a pending wait once its queued commands are exhausted.
 """
 
 import argparse
@@ -35,15 +35,12 @@ SCRIPTS = Path(__file__).resolve().parent
 BOOTSTRAP = """
 import ast, sys, types
 stream = sys.stdin.buffer.raw
-sources = []
 for name in ("bluetooth_keyboard_trace", "bluetooth_keyboard_guard", "bluetooth_keyboard_report"):
-    line = stream.readline()
-    sources.append(line)
     module = types.ModuleType(name)
     sys.modules[name] = module
-    exec(compile(ast.literal_eval(line.decode()), name, "exec"), module.__dict__)
+    exec(compile(ast.literal_eval(stream.readline().decode()), name, "exec"), module.__dict__)
 exec(compile(ast.literal_eval(stream.readline().decode()), "bluetooth_keyboard_peer", "exec"))
-sys.exit(main(b"".join(sources[:2])))
+sys.exit(main())
 """
 SESSION_TIMEOUT = 900
 
@@ -52,20 +49,34 @@ class Lines:
     def __init__(self, fd):
         self.fd = fd
         self.pending = b""
+        self.eof = False
 
-    def read(self, deadline):
+    def fill(self):
+        chunk = os.read(self.fd, 4096)
+        self.eof = not chunk
+        self.pending += chunk
+        if len(self.pending) > 8192:
+            raise ValueError("line too long")
+
+    def read(self, deadline, commands=None):
         while b"\n" not in self.pending:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0 or not select.select([self.fd], [], [], remaining)[0]:
-                raise TimeoutError("timed out waiting for a line")
-            chunk = os.read(self.fd, 4096)
-            if not chunk:
+            if self.eof:
                 if self.pending:
                     raise ValueError("truncated protocol line")
                 return None
-            self.pending += chunk
-            if len(self.pending) > 8192:
-                raise ValueError("line too long")
+            inputs = [self.fd]
+            if commands is not None and b"\n" not in commands.pending:
+                if commands.eof:
+                    raise ValueError("command input closed while waiting")
+                inputs.append(commands.fd)
+            remaining = deadline - time.monotonic()
+            ready = select.select(inputs, [], [], max(0, remaining))[0]
+            if remaining <= 0 or not ready:
+                raise TimeoutError("timed out waiting for a line")
+            if self.fd in ready:
+                self.fill()
+            if commands is not None and commands.fd in ready:
+                commands.fill()
         line, self.pending = self.pending.split(b"\n", 1)
         return line.decode("ascii")
 
@@ -111,21 +122,21 @@ class Keyboard:
                 raise TimeoutError("timed out writing to peer")
             payload = payload[os.write(fd, payload):]
 
-    def response(self, timeout):
-        line = self.lines.read(time.monotonic() + timeout)
+    def response(self, timeout, commands=None):
+        line = self.lines.read(time.monotonic() + timeout, commands)
         if line is None:
             raise ValueError("SSH peer closed the protocol")
         if not line.startswith("ok "):
             raise ValueError(line if line.startswith("error ") else "invalid peer response")
         return line
 
-    def command(self, line):
+    def command(self, line, commands=None):
         if not line or len(line) > 128 or not line.isascii() or "\n" in line or "\r" in line:
             raise ValueError("expected one ASCII command")
         self.write((line + "\n").encode("ascii"), 5)
         words = line.split()
         if len(words) == 2 and words[0] == "wait" and words[1].isdigit():
-            return self.response(min(int(words[1]), 180) + 10)
+            return self.response(min(int(words[1]), 180) + 10, commands)
         return self.response(25)
 
     def close(self):
@@ -167,7 +178,7 @@ def main():
                 lines = Lines(sys.stdin.fileno())
                 deadline = time.monotonic() + SESSION_TIMEOUT
                 while (line := lines.read(deadline)) is not None:
-                    print(keyboard.command(line), flush=True)
+                    print(keyboard.command(line, lines), flush=True)
                     if line == "stop":
                         break
                 else:
