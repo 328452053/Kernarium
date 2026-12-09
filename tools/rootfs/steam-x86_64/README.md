@@ -198,11 +198,16 @@ package contents are trusted as the pinned snapshot's packages installed them.
   client bootstrap progress and failures. The supervisor retries unavailable
   network connections and bounds starts that stall after reaching the server.
   SIGTERM and SIGHUP stop the active subprocess group and the splash.
-- **Data layout.** `metadata/disk-policy.json` records layout 3 and the disk
-  capacities. The storage stage records the layout in `/userdata/.layout`
-  before seeding a new disk. It checks existing disks on a read-only mount
-  without journal replay and refuses other layouts before repair or writes.
-  The new disk has only the `deck` home.
+- **Data layout.** `metadata/disk-policy.json` sets `data_layout` to 3.
+  The image carries it as the integer text in `/usr/share/uml-steam/data-layout`.
+  The release and the bundled `deckarium-system` carry `guest/disk-policy.json`
+  and `release-manifest.json`, where `image.data_layout` repeats the value.
+  The acceptance descriptor records `DECKARIUM_IMAGE_ACCEPTED_DATA_LAYOUT`.
+  The host can read the bundled policy before preparing the disk.
+  The guest records the layout in `/userdata/.layout` before seeding a new
+  `deck` home and refuses other layouts on a read-only mount without journal
+  replay. Preserving an old disk with growth pending also requires the host
+  to check the layout before it writes to the disk.
 - **Data-disk safety.** The image-owned init formats only a new partition
   carrying the launcher's initialization marker, repairs existing ext4 with
   `e2fsck -p`, and stops boot with a visible recovery message rather than
@@ -213,8 +218,8 @@ package contents are trusted as the pinned snapshot's packages installed them.
   Recognized filesystems whose geometry exceeds the partition are refused
   before preen can write. Later boots never replace an existing home's files.
 - **Session.** `steam-gaming.service` starts a Gamescope session as the
-  image-owned `deck` user (UID and GID 1000, home `/home/deck`). The session is ready when the X window
-  `Steam Big Picture Mode` becomes viewable.
+  image-owned `deck` user (UID and GID 1000, home `/home/deck`). The session
+  is ready when the X window `Steam Big Picture Mode` becomes viewable.
 - **Controllers.** The `/dev/uhid` udev event activates
   `kernarium-gamepad.service` under a dedicated unprivileged account with
   access to that device. It uses the shared

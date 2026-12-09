@@ -647,8 +647,8 @@ class Verify(ReleaseCase):
 
     def test_a_release_for_another_data_layout_fails(self) -> None:
         fx.write(self.repo, f"{fx.RELATIVE}/metadata/disk-policy.json",
-                 json.dumps({**fx.DISK_POLICY, "data_layout": 3}) + "\n")
-        fx.commit(self.repo, "layout 3")
+                 json.dumps({**fx.DISK_POLICY, "data_layout": fx.DISK_POLICY["data_layout"] + 1}) + "\n")
+        fx.commit(self.repo, "another data layout")
         with failure(self, "image identity differs"):
             image_release.verify_release(self.release, self.repo)
 
@@ -1112,6 +1112,20 @@ class Stage(ReleaseCase):
         original = policy.read_bytes()
         policy.write_bytes(original[:-2] + (b"x" if original[-2:-1] != b"x" else b"y") + original[-1:])
         with failure(self, "differs in digest"):
+            image_release.verify_staged(staged)
+
+    def test_a_staged_layout_disagreement_fails_even_with_matching_payload_digest(self) -> None:
+        _, staged, _ = self.fixture.accepted()
+        relative = "guest/disk-policy.json"
+        policy = staged / relative
+        policy.write_text(json.dumps({**fx.DISK_POLICY, "data_layout": fx.DISK_POLICY["data_layout"] + 1}))
+
+        def refresh_policy(manifest: dict) -> None:
+            record = next(entry for entry in manifest["inventory"] if entry["path"] == relative)
+            record.update(size=policy.stat().st_size, sha256=image_release.sha256_file(policy))
+
+        self.rewrite(staged, refresh_policy)
+        with failure(self, "the disk policy's data layout differs"):
             image_release.verify_staged(staged)
 
     def test_a_staged_manifest_that_is_not_the_releases_fails_against_the_release(self) -> None:

@@ -563,14 +563,20 @@ def verify_licence_inventory(release_root: Path, manifest: dict, receipt: dict, 
         fail(f"invalid release licence inventory: {exc}")
 
 
+def verify_disk_policy(root: Path, manifest: dict) -> None:
+    policy = contract_checks.parse_json_object(
+        read_manifest_bytes(root / "guest/disk-policy.json"), "the disk policy", error)
+    layout = require_integer(policy.get("data_layout"), "disk policy data layout", minimum=1)
+    if layout != manifest["image"]["data_layout"]:
+        fail("the disk policy's data layout differs from the manifest's")
+
+
 def verify_semantics(release_root: Path, manifest: dict, digests: dict[str, str] | None = None,
                      repository: Path | None = None) -> None:
     digests = digests or {entry["path"]: sha256_file(release_root / entry["path"]) for entry in manifest["inventory"]}
     check_image(release_root, manifest, "guest/system.erofs", "the system image", digests["guest/system.erofs"])
     receipt = verify_audit(release_root, manifest, digests, repository)
-    policy = json.loads((release_root / "guest/disk-policy.json").read_text(encoding="utf-8"))
-    if policy.get("data_layout") != manifest["image"]["data_layout"]:
-        fail("the disk policy's data layout differs from the manifest's")
+    verify_disk_policy(release_root, manifest)
     provenance = json.loads((release_root / "inventory/provenance.json").read_text(encoding="utf-8"))
     if manifest["schema_version"] < SCHEMA_VERSION:
         carried = provenance.get("steam_installer", {})
@@ -660,6 +666,7 @@ def verify_staged(staged: Path, release_root: Path | None = None) -> dict:
         digests[relative] = sha256_file(staged / relative)
         if digests[relative] != entries[relative]["sha256"]:
             fail(f"the staged {relative} differs in digest from the manifest's")
+    verify_disk_policy(staged, manifest)
     check_image(staged, manifest, "guest/system.erofs", "the system image", digests["guest/system.erofs"])
     if release_root is not None:
         for relative in STAGED_FILES:
