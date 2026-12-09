@@ -94,7 +94,8 @@ the ordinary mapping and code invalidation paths.
 
 macOS and the iOS device use the same cache sizing. A funded cache class
 charges the store and per-carrier scratch before deriving the native cache
-geometry. The store starts at a 400 MiB class and is used only by the JIT.
+geometry. Funding starts at 272 MiB and requires at least 70% of the class's
+executable capacity to remain. The store is used only by the JIT.
 
 ## State at every exit
 

@@ -3,6 +3,9 @@
 
 #include "code_memory.hpp"
 #include "translated_code_store.hpp"
+#if UML_X86_TRANSLATED_CODE_MEASUREMENT
+#include "translated_code_store_observer.hpp"
+#endif
 #include "cpu/jit_memory/executable_memory.hpp"
 #include "cpu/x86_64/code_page_digest.hpp"
 #include "cpu/x86_64/code_page_registry.hpp"
@@ -773,6 +776,9 @@ struct FexEngine::Impl final {
 	FEXCore::HostFeatures host_features;
 	TranslatedCodeStore *const translated_store;
 	const std::unique_ptr<StoreCopy> store_copy;
+#if UML_X86_TRANSLATED_CODE_MEASUREMENT
+	::uml::testing::x86_64::StoreObserver store_observer;
+#endif
 	FEXCore::SignalDelegator signal_delegator;
 	/* The spaces with participants stuck inside the engine to settle. After
 	 * the spaces' own storage is released, so declared before them. */
@@ -1001,6 +1007,41 @@ FEXCore::HLE::ExecutableRangeInfo EmbeddedSyscallHandler::QueryGuestExecutableRa
 	return {page, guest_page_size, false, reinterpret_cast<const uint8_t *>(host)};
 }
 
+#if UML_X86_TRANSLATED_CODE_MEASUREMENT
+void observe_store_publication(void *context, std::uint64_t entry, std::uint64_t begin,
+	std::uint64_t length, bool placed) noexcept
+{
+	auto &space = *static_cast<Space *>(context);
+	const auto mode = (static_cast<std::uint64_t>(space.fp_mode) << 2) |
+		(static_cast<std::uint64_t>(space.orders_stores) << 1) |
+		static_cast<std::uint64_t>(space.mode == ExecutionMode::compat32);
+	auto &observer = space.engine->store_observer;
+	if (placed) {
+		observer.placed(space.generation, mode, entry);
+		return;
+	}
+	if (length == 0 || length > UINT16_MAX || begin + length < begin || entry < begin ||
+	    entry >= begin + length) {
+		observer.compiled(space.generation, mode, entry, 0, 0, std::nullopt);
+		return;
+	}
+	std::uint64_t fingerprint = 14695981039346656037ULL;
+	for (auto cursor = begin; cursor < begin + length;) {
+		const auto linear = space.linear(cursor);
+		const auto count = std::min(begin + length - cursor, guest_page_size - (linear & (guest_page_size - 1)));
+		const auto *memory = reinterpret_cast<const unsigned char *>(space.engine->memory->atomic_pointer(
+			linear, count, MemoryAccess::execute));
+		if (memory == nullptr) {
+			observer.compiled(space.generation, mode, begin, length, entry - begin, std::nullopt);
+			return;
+		}
+		for (std::size_t i = 0; i < count; ++i)
+			fingerprint = (fingerprint ^ __atomic_load_n(memory + i, __ATOMIC_RELAXED)) * 1099511628211ULL;
+		cursor += count;
+	}
+	observer.compiled(space.generation, mode, begin, length, entry - begin, fingerprint);
+}
+#endif
 
 void EmbeddedSyscallHandler::Begin(std::uint64_t rip, FEXCore::Context::StoreConfiguration config) noexcept
 {
@@ -2117,6 +2158,9 @@ FexEngine::~FexEngine()
 	 * the CodeMemory it points at is alive: its destructor flushes the pages
 	 * the spaces wrote, and Impl, which holds CodeMemory, dies after it. */
 	if (impl_) {
+#if UML_X86_TRANSLATED_CODE_MEASUREMENT
+		impl_->store_observer.finish(code_buffer_wraps());
+#endif
 		{
 			const auto scope = impl_->memory_scope();
 			impl_->spaces.clear();
@@ -2462,6 +2506,9 @@ JitRunResult FexEngine::dispatch(CpuState &cpu, GuestAddressSpace &memory, const
 	impl_->execution_context = request.execution_context;
 	impl_->interrupt = request.interrupt;
 	impl_->stepping = (cpu.rflags & rflags_trap) != 0;
+#if UML_X86_TRANSLATED_CODE_MEASUREMENT
+	const ::uml::testing::x86_64::StoreObserverScope store_observer{space, &observe_store_publication};
+#endif
 
 	auto *thread = space->thread;
 	auto *frame = thread->CurrentFrame;

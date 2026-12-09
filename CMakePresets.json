@@ -232,6 +232,14 @@
       }
     },
     {
+      "name": "kernarium-ios-device-x86_64-measurement",
+      "inherits": "kernarium-ios-device-x86_64-automation",
+      "binaryDir": "${sourceDir}/.build/kernarium-runtime-ios-device-x86_64-4k-measurement",
+      "cacheVariables": {
+        "UML_X86_TRANSLATED_CODE_MEASUREMENT": true
+      }
+    },
+    {
       "name": "kernarium-ios-simulator",
       "displayName": "Kernarium iOS Simulator runtime (software GPU)",
       "inherits": "ios-simulator",
@@ -393,6 +401,11 @@
       "name": "kernarium-ios-device-x86_64-automation",
       "configurePreset": "kernarium-ios-device-x86_64-automation",
       "targets": ["KernariumRuntime", "architecture-audit"]
+    },
+    {
+      "name": "kernarium-ios-device-x86_64-measurement",
+      "configurePreset": "kernarium-ios-device-x86_64-measurement",
+      "targets": ["KernariumRuntimeMeasurements"]
     },
     {
       "name": "kernarium-ios-simulator",

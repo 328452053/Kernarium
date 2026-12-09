@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
-/* How much memory the x86-64 JIT may keep on an iOS device and how it divides
+/* How much memory the bounded x86-64 JIT may keep and how it divides
  * it, where one blessed executable region is a fixed budget and every FEXCore
  * structure must fit the process's cache budget (runtime/guest_memory_budget.hpp,
  * x86_jit_cache_budget). The budget is one whole-process figure; each vCPU's

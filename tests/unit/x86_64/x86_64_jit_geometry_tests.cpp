@@ -353,7 +353,8 @@ void macos_admits_a_bounded_cache_and_retires_it()
 			jit::JitMemoryStatus::unsupported,
 		"macOS prepared a debugger region");
 	expect(jit::set_jit_cache_budget(272 * mib, 6) &&
-			jit::published_jit_cache_geometry() == jit::derive_jit_cache_geometry(272 * mib, 6),
+			jit::published_jit_cache_geometry() ==
+				jit::plan_jit_cache(272 * mib, 6, jit::default_cache_budget_per_executor).geometry,
 		"macOS did not publish the bounded geometry");
 	expect(!jit::set_jit_cache_budget(64 * mib, 2) && !jit::set_jit_cache_budget(0, 2),
 		"an active run changed geometry");

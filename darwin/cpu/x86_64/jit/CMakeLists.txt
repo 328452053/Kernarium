@@ -20,3 +20,8 @@ target_link_libraries(uml_x86_64_jit
         UML::ThirdPartyFEXCore)
 target_include_directories(uml_x86_64_jit PUBLIC
     ${PROJECT_SOURCE_DIR}/darwin)
+if(UML_X86_TRANSLATED_CODE_MEASUREMENT)
+    target_compile_definitions(uml_x86_64_jit PRIVATE
+        UML_X86_TRANSLATED_CODE_MEASUREMENT=1
+        UML_X86_TRANSLATED_CODE_REFERENCE=$<BOOL:${UML_X86_TRANSLATED_CODE_REFERENCE}>)
+endif()

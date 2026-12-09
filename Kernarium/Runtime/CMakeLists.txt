@@ -286,3 +286,7 @@ add_custom_command(TARGET KernariumRuntime POST_BUILD
         "${CMAKE_CURRENT_BINARY_DIR}/${KERNARIUM_RUNTIME_FRAMEWORK_NAME}.framework.dSYM/Contents/Resources/DWARF/${KERNARIUM_RUNTIME_FRAMEWORK_NAME}"
     COMMENT "Generating Kernarium runtime debug symbols"
     VERBATIM)
+
+if(UML_X86_TRANSLATED_CODE_MEASUREMENT)
+    add_custom_target(KernariumRuntimeMeasurements DEPENDS KernariumRuntime)
+endif()

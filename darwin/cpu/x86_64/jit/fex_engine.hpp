@@ -113,9 +113,8 @@ struct FexEngineOptions final {
 	std::uint32_t lookup_l1_entries{};
 	/* The most address spaces the engine keeps contexts for at once, up to
 	 * `maximum_spaces_limit`; one more releases the least recently used.
-	 * Zero is `default_maximum_spaces`. The runtime sets it from the budget's
-	 * geometry (jit_cache_geometry.hpp) on a debugger-prepared region, where
-	 * each context's code buffer is a share of a fixed budget. A number
+	 * Zero is `default_maximum_spaces`. The runtime uses the published
+	 * geometry (jit_cache_geometry.hpp) when the run has a bounded plan. A number
 	 * above the limit stops the process with a message. */
 	std::size_t maximum_spaces{};
 	/* Whether an address space is still there. A generation that is gone

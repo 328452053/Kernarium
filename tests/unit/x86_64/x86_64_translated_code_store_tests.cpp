@@ -102,10 +102,14 @@ void geometry()
 	constexpr auto mib = 1024U * 1024U;
 	constexpr auto kib = 1024U;
 	const auto small = jit::plan_jit_cache(88 * mib, 6, 256 * mib);
+	const auto funded = jit::plan_jit_cache(272 * mib, 6, 256 * mib);
+	const auto below_floor = jit::plan_jit_cache(272 * mib - 1, 6, 256 * mib);
 	const auto phone = jit::plan_jit_cache(400 * mib, 6, 256 * mib);
 	const auto stock = jit::plan_jit_cache(400 * mib, 6, 256 * mib, false);
 	require(small.geometry.code_buffer_bytes == 4640 * kib && small.store_bytes == 0,
 		"small class paid for the store");
+	require(below_floor.store_bytes == 0 && funded.geometry.code_buffer_bytes == 5600 * kib &&
+		funded.store_bytes == 64 * mib + 768 * kib, "the first funded class changed");
 	require(phone.geometry.code_buffer_bytes == 9392 * kib && phone.geometry.spaces_per_executor == 4 &&
 		phone.geometry.lookup_l1_entries == 32768 && phone.store_bytes == 64 * mib + 768 * kib,
 		"400 MiB class changed geometry");

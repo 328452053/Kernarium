@@ -23,6 +23,7 @@
 #include "cpu/x86_64/code_page_registry.hpp"
 #include "cpu/x86_64/cpu_state.hpp"
 #include "cpu/x86_64/jit/fex_engine.hpp"
+#include "cpu/x86_64/jit/translated_code_store.hpp"
 #include "cpu/x86_64/segments.hpp"
 #include "frame_accounting.hpp"
 #include "memory/static_guest_memory.hpp"
@@ -82,6 +83,11 @@ void operator delete(void *block) noexcept
 	std::free(block);
 }
 
+#if UML_X86_TRANSLATED_CODE_REFERENCE
+extern "C" std::uint64_t UmlX86CodeStoreChecked() noexcept;
+extern "C" std::uint64_t UmlX86CodeStoreDifferences() noexcept;
+#endif
+
 namespace {
 
 namespace x86_64 = uml::cpu::x86_64;
@@ -107,12 +113,12 @@ class Space final {
 public:
 	/* `owner` is false for a second vCPU of a generation another Space made
 	 * and will destroy. */
-	explicit Space(unsigned long generation, bool owner = true)
+	explicit Space(unsigned long generation, bool owner = true, jit::TranslatedCodeStore *store = nullptr)
 		: generation_{generation},
 		  owner_{owner},
 		  context_{darwin_uml_static_vm_execution_context_create(generation)},
 		  engine_(uml::platform::apple::probed_host_capabilities(),
-			  jit::FexEngineOptions{.generation_live = &generation_live})
+			  jit::FexEngineOptions{.generation_live = &generation_live, .translated_store = store})
 	{
 		require(context_ != nullptr);
 		memory_.set_generation(generation);
@@ -939,6 +945,100 @@ void test_registration_failure()
 		1 + jit::FexEngine::registration_failure_limit);
 }
 
+void test_translated_code_store()
+{
+	using namespace std::chrono_literals;
+	using uml::cpu::ExitReason;
+	const Clean clean;
+	constexpr std::uint64_t source = 0x1800'0000;
+	constexpr std::uint64_t destination = 0x1900'0000;
+	constexpr std::uint64_t alias = 0x2900'0000;
+	constexpr std::uint64_t stack = 0x3900'0000;
+	ScratchBacking original{"uml-translated-source-XXXXXX", page};
+	ScratchBacking target{"uml-translated-target-XXXXXX", page};
+	ScratchBacking stack_frame{"uml-translated-stack-XXXXXX", page};
+	for (auto *backing : {&original, &target}) {
+		put(*backing, 0, {0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+			0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90});
+		// LEA across the prefix, a relative call and return, then SYSCALL.
+		put(*backing, 16, {0x48, 0x8d, 0x05, 9, 0, 0, 0, 0xe8, 4, 0, 0, 0,
+			0x0f, 0x05, 0x90, 0x90, 0xc3});
+	}
+	const auto run = [&](Space &space, std::uint64_t pc, unsigned displacement) {
+		auto cpu = Space::cpu_at(pc);
+		cpu.gpr(x86_64::Register::rsp) = stack + page - 16;
+		const auto output = space.run(cpu).execution;
+		require(output.reason == ExitReason::system_call && output.retired_instructions == 20,
+			"shifted call and return did not reach the expected exit");
+		require(cpu.gpr(x86_64::Register::rax) == pc + displacement, "shifted RIP-relative address is wrong");
+	};
+	jit::TranslatedCodeStore store;
+	{
+		Space producer{9501, true, &store};
+		producer.map(source, original, 0, rx, 1);
+		producer.map(stack, stack_frame, 0, rw, 0);
+		run(producer, source, 32);
+	}
+	Space reader{9502, true, &store};
+	reader.map(destination, target, 0, rx, 1);
+	reader.map(stack, stack_frame, 0, rw, 0);
+#if UML_X86_TRANSLATED_CODE_REFERENCE
+	const auto before = UmlX86CodeStoreChecked();
+#endif
+	run(reader, destination, 32);
+#if UML_X86_TRANSLATED_CODE_REFERENCE
+	require(UmlX86CodeStoreChecked() > before, "shifted copy never reached the oracle");
+#endif
+	reader.unmap(destination);
+	reader.map(destination, target, 0, PROT_READ, 0);
+	auto denied = Space::cpu_at(destination);
+	const auto failure = reader.run(denied).execution;
+	require(failure.reason == ExitReason::memory_fault && denied.rip == destination,
+		"an executable mapping survived permission removal");
+	reader.unmap(destination);
+	reader.map(destination, original, 0, rx, 1);
+	run(reader, destination, 32);
+	reader.unmap(destination);
+
+	Space writer{9503};
+	writer.map(alias, target, 0, rw, 0);
+	const auto registry = x86_64::CodePageRegistry::acquire(9503, {.slice = 10ms, .slices = 2});
+	x86_64::CodePageRegistry::Participant pending;
+	registry->join(pending);
+	pending.engine_epoch.store(1, std::memory_order_release);
+	reader.map(destination, target, 0, rx, 1);
+	run(reader, destination, 32);
+	const auto invalidations = reader.engine().diagnostics().escalation_invalidations;
+	put(target, 19, {8});
+	run(reader, destination, 31);
+	require(reader.engine().diagnostics().escalation_invalidations > invalidations,
+		"native code survived a pending alias write at hand-over");
+	pending.engine_epoch.store(2, std::memory_order_release);
+	run(reader, destination, 31);
+	registry->leave(pending);
+	reader.unmap(destination);
+	reader.map(destination, original, 0, rx, 1);
+	run(reader, destination, 32);
+
+	failing_scalar_size = sizeof(jit::StoreCopy);
+	Space no_copy{9504, true, &store};
+	require(failing_scalar_size == 0, "copy-out allocation refusal was not exercised");
+	no_copy.map(source, original, 0, rx, 1);
+	no_copy.map(stack, stack_frame, 0, rw, 0);
+	run(no_copy, source, 32);
+	Space stepping{9505, true, &store};
+	stepping.map(source, original, 0, rx, 1);
+	auto cpu = Space::cpu_at(source);
+	cpu.rflags |= 0x100;
+	const auto step = stepping.run(cpu).execution;
+	require(step.reason == ExitReason::single_step && step.retired_instructions == 1,
+		"an uncapped template ran during single step");
+#if UML_X86_TRANSLATED_CODE_REFERENCE
+	require(UmlX86CodeStoreDifferences() == 0, "reference differences in shifted and remapped code");
+#endif
+	std::puts("translated code shift, remap, execute refusal, writer and allocation failure passed");
+}
+
 } // namespace
 
 /* The next instruction sees what a helper-shaped store wrote through W: an
@@ -1052,6 +1152,11 @@ void test_helper_stores_reach_the_next_instruction()
 
 int main(int argc, char **argv)
 {
+	if (argc == 2 && std::strcmp(argv[1], "translated-code") == 0) {
+		test_translated_code_store();
+		return 0;
+	}
+
 	if (argc == 2 && (std::strcmp(argv[1], "save-alias") == 0 ||
 		std::strcmp(argv[1], "save-data") == 0)) {
 		namespace saves = uml::test::x86_64_save_alias;

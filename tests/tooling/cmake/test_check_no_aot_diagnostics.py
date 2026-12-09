@@ -116,7 +116,22 @@ def main() -> int:
             audit_object = root / f"audit-{number}.o"
             audit_object.write_bytes(MACHO + symbol_text + bytes(16))
             audit_objects.append(audit_object)
+        x86_observer = root / "x86-observer.o"
+        x86_tag_only = root / "x86-tag.o"
+        x86_reference = root / "x86-reference.o"
+        observer_tag = b"JITMEAS X86_STORE OBSERVER\0"
+        arm_proof = b"JITMEAS X86_STORE ARM mode=%s\0"
+        x86_tag_only.write_bytes(MACHO + observer_tag)
+        x86_observer.write_bytes(MACHO + observer_tag + arm_proof)
+        x86_reference.write_bytes(MACHO + observer_tag + arm_proof + b"JITMEAS X86_STORE REFERENCE")
+        require_x86 = ("--require-x86-store-measurement",)
         cases = (
+            ("x86 observer blocked in product", [x86_observer], 1, "X86_STORE OBSERVER"),
+            ("x86 measurement selection", [x86_observer], 0, "no AOT diagnostics", require_x86),
+            ("stock runtime cannot measure", [clean], 1, "missing the x86 store observer", require_x86),
+            ("arm proof required", [x86_tag_only], 1, "missing the x86 store observer", require_x86),
+            ("x86 reference refused even for measurement", [x86_reference], 1,
+             "reference compiler", require_x86),
             ("clean object", [clean], 0,
              "no AOT diagnostics or JIT measurement build in 1"),
             ("gadget diagnostics", [gadgets], 0,
@@ -167,7 +182,8 @@ def main() -> int:
 
     if failures:
         raise SystemExit("\n".join(failures))
-    print("the packaging check accepted 6 and rejected 18 products")
+    accepted = sum(case[2] == 0 for case in cases)
+    print(f"the packaging check accepted {accepted} and rejected {len(cases) - accepted} fixtures")
     return 0
 
 

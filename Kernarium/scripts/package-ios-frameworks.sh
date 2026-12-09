@@ -196,6 +196,12 @@ if [ "$AUTOMATION" -eq 1 ]; then
 	X86_64_TREE=$X86_64_TREE-automation
 	SIMULATOR_X86_64_TREE=$SIMULATOR_X86_64_TREE-automation
 fi
+if [ "$RUNTIMES" = x86_64 ] && [ "$JIT_MEASUREMENT" -eq 1 ]; then
+	[ "$SDKS" = " device" ] || [ "$SDKS" = device ] ||
+		fail "x86 translated-code measurements require a device-only package"
+	[ "$AUTOMATION" -eq 1 ] || fail "x86 translated-code measurements require --automation"
+	X86_64_TREE=kernarium-runtime-ios-device-x86_64-4k-measurement
+fi
 DEVICE_RUNTIME_X86_64="$ROOT_DIR/.build/$X86_64_TREE/Kernarium/Runtime/$RUNTIME_X86_64_4K.framework"
 SIMULATOR_RUNTIME_X86_64="$ROOT_DIR/.build/$SIMULATOR_X86_64_TREE/Kernarium/Runtime/$RUNTIME_X86_64_4K.framework"
 SIMULATOR_RUNTIME_ANDROID="$ROOT_DIR/.build/$SIMULATOR_ANDROID_TREE/Kernarium/Runtime/$RUNTIME_ANDROID_4K.framework"
@@ -741,6 +747,11 @@ done
 # The AOT runtime's diagnostics build is for tests only, and the JIT
 # executor's measurement build for a package that names it.
 if [ "$JIT_MEASUREMENT" -eq 1 ]; then
+	if [ "$RUNTIMES" = x86_64 ]; then
+		"$PYTHON" -B "$ROOT_DIR/scripts/check-no-aot-diagnostics.py" --require-x86-store-measurement \
+			"$STAGE/$RUNTIME_X86_64_4K.xcframework/ios-arm64/$RUNTIME_X86_64_4K.framework/$RUNTIME_X86_64_4K" ||
+			fail "the selected x86 runtime lacks its measurement observer or carries the reference compiler"
+	fi
 	"$PYTHON" -B "$ROOT_DIR/scripts/check-no-aot-diagnostics.py" \
 		--allow-jit-measurement "$STAGE" ||
 		fail "a packaged iOS framework carries the AOT diagnostics build"

@@ -154,31 +154,46 @@ JitCacheGeometry derive_jit_cache_geometry(std::size_t total_bytes,
 }
 
 JitCachePlan plan_jit_cache(std::size_t total_bytes, unsigned executors,
-	std::size_t per_executor_bytes, bool use_store,
-	std::size_t observer_bytes_per_executor) noexcept
+	std::size_t per_executor_bytes, bool use_store, std::size_t observer_bytes_per_executor) noexcept
 {
 	if (!pair_valid(total_bytes, executors, per_executor_bytes))
 		return {};
-	const auto effective = per_executor_bytes > total_bytes / executors ? total_bytes : per_executor_bytes * executors;
+	const auto effective = per_executor_bytes > total_bytes / executors ?
+		total_bytes : per_executor_bytes * executors;
 	if (observer_bytes_per_executor > effective / executors)
 		return {};
 	const auto observer = observer_bytes_per_executor * executors;
 	const auto native = effective - observer;
+	const auto stock = derive_jit_cache_geometry(native, executors, per_executor_bytes);
 	const auto reserve = translated_store_bytes + translated_store_carrier_bytes * executors;
-	constexpr std::size_t minimum_store_class = 400U * 1024U * 1024U;
+	constexpr std::size_t minimum_store_class = 272U * 1024U * 1024U;
 	if (use_store && effective >= minimum_store_class && native > reserve) {
 		const auto geometry = derive_jit_cache_geometry(native - reserve, executors, per_executor_bytes);
-		if (geometry.valid())
+		// A carrier count can leave too little native code even in a
+		// funded class. Keep at least 70% of its stock executable room.
+		if (geometry.valid() && geometry.executable_bytes() * 10 >= stock.executable_bytes() * 7)
 			return {geometry, reserve, observer};
 	}
-	return {derive_jit_cache_geometry(native, executors, per_executor_bytes), 0, observer};
+	return {stock, 0, observer};
 }
 
+#if UML_X86_TRANSLATED_CODE_MEASUREMENT
+extern "C" bool UmlX86CodeStoreMeasurementEnabled() noexcept;
+extern "C" void UmlX86CodeStoreMeasurementPlan(const JitCommittedBudget &) noexcept;
+#endif
+#if UML_X86_TRANSLATED_CODE_REFERENCE
+extern "C" void UmlX86CodeStoreReferenceReport() noexcept;
+#endif
 
 JitCachePlan process_jit_cache_plan(std::size_t total_bytes, unsigned executors,
 	std::size_t per_executor_bytes) noexcept
 {
+#if UML_X86_TRANSLATED_CODE_MEASUREMENT
+	return plan_jit_cache(total_bytes, executors, per_executor_bytes,
+		UmlX86CodeStoreMeasurementEnabled(), 16U * 1024U);
+#else
 	return plan_jit_cache(total_bytes, executors, per_executor_bytes);
+#endif
 }
 
 JitCacheRegistry::JitCacheRegistry(bool region_route) noexcept : region_route_{region_route}
@@ -208,6 +223,9 @@ bool JitCacheRegistry::publish(std::size_t total_bytes, unsigned executors,
 	if (!budget_)
 		budget_ = {0, total_bytes, executors, per_executor_bytes,
 			plan.geometry, plan.store_bytes, plan.observer_bytes};
+#if UML_X86_TRANSLATED_CODE_MEASUREMENT
+	UmlX86CodeStoreMeasurementPlan(*budget_);
+#endif
 	return true;
 }
 
@@ -260,6 +278,10 @@ bool JitCacheRegistry::acquire() noexcept
 
 void JitCacheRegistry::clear_run() noexcept
 {
+#if UML_X86_TRANSLATED_CODE_REFERENCE
+	if (store_)
+		UmlX86CodeStoreReferenceReport();
+#endif
 	store_.reset();
 	store_attempted_ = false;
 	if (!region_route_)
