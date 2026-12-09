@@ -3204,9 +3204,12 @@ struct RetirementCase final {
 				read_only.push_back({data, data + page_size});
 			if (state.upper == Page::read_only)
 				read_only.push_back({data + page_size, data + 2 * page_size});
+			/* The eight bytes below the boundary stay zero, the operand's own
+			 * and its neighbours': a faulting instruction writes nothing. */
 			std::vector<MemoryData> unchanged;
 			if (state.lower != Page::absent)
-				unchanged.push_back({start, std::vector<std::byte>(locked.reach)});
+				unchanged.push_back({data + page_size - 8,
+					std::vector<std::byte>(8)});
 			cases.push_back({.name = name,
 				.code = std::move(code),
 				.regions = std::move(regions),
@@ -3224,8 +3227,8 @@ struct RetirementCase final {
 	 * offset selects: a word, doubleword or quadword at the base plus the
 	 * offset's quotient, signed, times the operand's size. Only that operand
 	 * faults, and it faults for its pages whatever the base's are. Each case
-	 * is a `reach` bytes of the selected unit on the first page, a base
-	 * elsewhere, and an offset in RCX. */
+	 * is a base, an offset in RCX, and `reach` bytes of the selected unit on
+	 * the first page; the eight bytes below the boundary must stay zero. */
 	struct BitOffset {
 		std::string_view name;
 		std::vector<std::uint8_t> instruction;
@@ -3282,8 +3285,8 @@ struct RetirementCase final {
 			.address = at,
 			.read_only = std::move(read_only),
 			.fault = write_at(data + page_size),
-			.expected_memory = {{data + page_size - bit.reach,
-				std::vector<std::byte>(bit.reach)}}});
+			.expected_memory = {{data + page_size - 8,
+				std::vector<std::byte>(8)}}});
 	}
 	/* A base across the boundary whose selected unit lies on the first page
 	 * entirely does not fault, and the bit lands there. */
