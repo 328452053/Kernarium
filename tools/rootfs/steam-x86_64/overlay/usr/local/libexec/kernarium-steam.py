@@ -28,7 +28,7 @@ FETCH_MESSAGES = {
     FETCH_SERVER: "The Steam download server is unavailable. Please try again later.",
     FETCH_CHECK_FAILED: "The Steam installer download failed verification.",
     FETCH_TLS: "A secure connection to the Steam download server could not be established.",
-    FETCH_OFFER_CHANGED: "The Steam installer has changed. Update Deckarium and try again.",
+    FETCH_OFFER_CHANGED: "The Steam installer has changed. Update the app and try again.",
     FETCH_DISK: "The Steam installer could not be saved. Check your game disk and free up space.",
 }
 SCREEN_COMMAND = "/usr/local/libexec/kernarium-screen"
@@ -278,7 +278,7 @@ def mark(stage: str) -> None:
 
 
 def fetch_attempt(display, deadline: float, high_water: int) -> tuple[int, float, int]:
-    with tempfile.TemporaryFile() as progress:
+    with tempfile.TemporaryFile(dir="/tmp") as progress:
         process = start([FETCH_COMMAND], stdout=progress)
         try:
             offset = 0
