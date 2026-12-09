@@ -53,6 +53,19 @@ markers, storage policy, report reasons and localized words.
 and checks the graphics requirement. `UI/` provides the ruler, storage
 panel, usage bar and acknowledgement pages.
 
+## Console output
+
+The loader's legacy handler delivers each chunk on the main queue without
+loss. The opt-in relay can tap the full stream on the runtime's console
+thread and coalesce main-queue delivery with a byte limit and a loss count.
+Registration changes and explicit boundaries discard pending bounded data.
+An in-place restart keeps the previous boot's pending batch and its loss count
+ahead of the next boot's batch. If several restarts outpace delivery, the relay
+keeps the oldest waiting restart batch and discards intervening tails.
+Both opt-in callbacks carry the console epoch, which also changes at an
+in-place runtime restart, so scanners need not infer boot boundaries from
+main-queue notification order.
+
 ## Session readings
 
 GuestHostCore owns the guest statistics and HUD placement rules, the graphics
@@ -107,7 +120,8 @@ team IDs.
 
 ## Rules
 
-- **Touch and accessibility.** The display forwards up to ten simultaneous
+- **Touch and accessibility.** The display follows its window's scene for
+  interactive resizing. It forwards up to ten simultaneous
   contacts (`GuestInput.swift`). Cancelled contacts (`touchesCancelled`, mode
   change, view leaving window) call `cancel_touch` rather than lifting so no
   tap or click fires
@@ -126,10 +140,11 @@ team IDs.
 - **Hardware input.** `GuestHardwareInputRuntime.swift` connects the system's
   keyboard and mouse to the runtime. Keyboard (HID Keyboard/Keypad usages) and
   system pointer routing (`GuestHardwareInput.swift`) are active only when an
-  application supplies `hardwareInput` (Andarium); Kernarium keeps UIKit's default behavior
-  and on-screen text path. Pointer touches remain mouse or finger for their
-  lifetime, the system pointer hides only over the display, and focus/scene
-  loss releases all held keys and buttons.
+  application supplies `hardwareInput`. The on-screen text path can be used
+  alongside hardware input without giving up hardware focus when the keyboard
+  hides. Pointer touches remain mouse or finger for their lifetime, the system
+  pointer hides only over the display, and focus/scene loss releases all held
+  keys and buttons.
 - **Apple Pencil.** An application that supplies a `GuestStylusState`
   (`GuestStylusRuntime.swift`; both applications, on an iPad only and not on
   the iPad app running on a Mac or a Vision Pro: `GuestApplicationHost`) routes
