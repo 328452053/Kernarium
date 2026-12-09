@@ -33,11 +33,7 @@ from pathlib import Path
 
 # Nothing of the caller's or the host's Git configuration reaches the reader,
 # which reads no attribute, and no replacement ref applies to it.
-ENVIRONMENT = {
-    key: value
-    for key, value in os.environ.items()
-    if not key.startswith("GIT_")
-}
+ENVIRONMENT = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
 ENVIRONMENT.update(
     GIT_CONFIG_GLOBAL=os.devnull,
     GIT_CONFIG_SYSTEM=os.devnull,
@@ -56,8 +52,12 @@ class Objects:
     def __init__(self, repository: Path) -> None:
         self.reader = subprocess.Popen(
             [
-                "git", "--no-replace-objects", "-C", str(repository),
-                "cat-file", "--batch",
+                "git",
+                "--no-replace-objects",
+                "-C",
+                str(repository),
+                "cat-file",
+                "--batch",
             ],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -80,8 +80,7 @@ class Objects:
             raise SystemExit(f"cannot read the {kind.decode()} {name}")
         if header[1] != kind:
             raise SystemExit(
-                f"{name} is a {header[1].decode(errors='replace')}, "
-                f"not a {kind.decode()}"
+                f"{name} is a {header[1].decode(errors='replace')}, not a {kind.decode()}"
             )
         size = int(header[2])
         data = self.reader.stdout.read(size)
@@ -105,10 +104,10 @@ def tree_entries(data: bytes, width: int) -> list[tuple[bytes, bytes, str]]:
     while offset < len(data):
         space = data.index(b" ", offset)
         end = data.index(b"\0", space)
-        identifier = data[end + 1:end + 1 + width]
+        identifier = data[end + 1 : end + 1 + width]
         if len(identifier) != width:
             raise SystemExit("a tree object ends inside an entry")
-        found.append((data[offset:space], data[space + 1:end], identifier.hex()))
+        found.append((data[offset:space], data[space + 1 : end], identifier.hex()))
         offset = end + 1 + width
     return found
 
@@ -116,24 +115,15 @@ def tree_entries(data: bytes, width: int) -> list[tuple[bytes, bytes, str]]:
 def checked(name: bytes) -> str:
     """The entry NAME as a single path component that stays in its directory."""
     component = os.fsdecode(name)
-    if (
-        not component
-        or "/" in component
-        or component in (".", "..")
-        or component.lower() == ".git"
-    ):
+    if not component or "/" in component or component in (".", "..") or component.lower() == ".git":
         raise SystemExit(f"the tree names an unsafe path: {component!r}")
     return component
 
 
-def stage_tree(
-    objects: Objects, name: str, directory: Path, trail: str
-) -> int:
+def stage_tree(objects: Objects, name: str, directory: Path, trail: str) -> int:
     count = 0
     width = len(name) // 2
-    for mode, entry, identifier in tree_entries(
-        objects.read(name, b"tree"), width
-    ):
+    for mode, entry, identifier in tree_entries(objects.read(name, b"tree"), width):
         component = checked(entry)
         path = f"{trail}{component}"
         target = directory / component

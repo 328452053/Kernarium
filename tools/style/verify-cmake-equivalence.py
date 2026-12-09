@@ -8,14 +8,17 @@ import re
 import runpy
 
 COMMON = runpy.run_path(str(Path(__file__).with_name("verify-common.py")))
-TOKEN = re.compile(rb"""
+TOKEN = re.compile(
+    rb"""
     (?P<space>\s+)
     | (?P<bracket>\#?\[(?P<equals>=*)\[.*?\](?P=equals)\])
     | (?P<comment>\#[^\n]*)
     | (?P<quoted>"(?:\\[\s\S]|[^"\\])*")
     | (?P<paren>[()])
     | (?P<word>(?:\\[\s\S]|[^\s()[\#"\\]|\[(?![=]*\[))+)
-""", re.S | re.X)
+""",
+    re.S | re.X,
+)
 NAME = re.compile(rb"[A-Za-z_][A-Za-z0-9_]*")
 
 
@@ -44,7 +47,7 @@ def commands(data):
     offset = 0
     while offset < len(tokens):
         name = tokens[offset]
-        if not NAME.fullmatch(name) or tokens[offset + 1:offset + 2] != [b"("]:
+        if not NAME.fullmatch(name) or tokens[offset + 1 : offset + 2] != [b"("]:
             raise ValueError("expected a CMake command invocation")
         offset += 2
         depth = 1

@@ -27,8 +27,10 @@ RESOURCE = "Deckarium/Deckarium/Shared/Acknowledgements.json"
 PROJECT = "Deckarium/Deckarium.xcodeproj/project.xcproj"
 PLATFORMS = "dependencies/platforms"
 HOST_CONTRACTS = (
-    "ios-device-gpu-vulkan-arm64.tsv", "ios-device-network-arm64.tsv",
-    "ios-simulator-gpu-software-arm64.tsv", "ios-simulator-network-arm64.tsv",
+    "ios-device-gpu-vulkan-arm64.tsv",
+    "ios-device-network-arm64.tsv",
+    "ios-simulator-gpu-software-arm64.tsv",
+    "ios-simulator-network-arm64.tsv",
 )
 X86_CONTRACTS = {"ios": "ios-device-x86-arm64.tsv", "ios-simulator": "ios-simulator-x86-arm64.tsv"}
 LLVM_ARCHIVES = ack.LLVM_ARCHIVES
@@ -45,8 +47,10 @@ LICENCE_NAMES = "scripts/deckarium-image-licence-names.tsv"
 HOST_DIGEST = "scripts/deckarium-acknowledgements-host.sha256"
 BOOT_BASE_DESCRIPTOR = "tools/rootfs/boot-ramdisk/accepted-x86_64.env"
 BOOT_BASE_DIGEST = "boot_base_descriptor_sha256"
-BOOT_BASE_PENDING = ("the accepted x86-64 boot ramdisk has no licence inventory or texts "
-                     "bound to its descriptor (BusyBox, e2fsprogs and musl)")
+BOOT_BASE_PENDING = (
+    "the accepted x86-64 boot ramdisk has no licence inventory or texts "
+    "bound to its descriptor (BusyBox, e2fsprogs and musl)"
+)
 INSTALLED = ".build/deckarium/releases"
 IMAGE_PROJECT = "steam-system-image"
 IMAGE_DIGEST = "image_licences_sha256"
@@ -63,53 +67,99 @@ CEPHES = NOTICE_DIR + "fex/cephes-LICENSE"
 # Deckarium files row covers the overlay and Deckarium's own built programs.
 # The Vulkan importer installs its own Mesa and Vulkan Loader outside dpkg.
 GRAPHICS_ROWS = {"mesa": "mesa", "vulkan-loader": "vulkan_loader"}
-MAIL_TRANSPORT_FIELDS = frozenset({
-    "return-path", "x-original-to", "delivered-to", "received", "x-tcpremoteip",
-    "x-authenticated-uid", "x-x-sender", "in-reply-to", "message-id", "references",
-    "user-agent", "mime-version", "content-type",
-})
+MAIL_TRANSPORT_FIELDS = frozenset(
+    {
+        "return-path",
+        "x-original-to",
+        "delivered-to",
+        "received",
+        "x-tcpremoteip",
+        "x-authenticated-uid",
+        "x-x-sender",
+        "in-reply-to",
+        "message-id",
+        "references",
+        "user-agent",
+        "mime-version",
+        "content-type",
+    }
+)
 DEVICE_FRAMEWORK = "KosmicKrisp"
 SIMULATOR_FRAMEWORK = ack.SIMULATOR_FRAMEWORK
 
 # The prefix manifests select and authenticate each text. This catalog gives
 # the fields that schema 1 displays alongside that text.
 RUNTIME_NOTICES = {
-    FEX:
-        ("fex", "FEX", "Ryan Houdek and FEX contributors", "MIT", "MIT", "fex"),
-    CEPHES:
-        ("cephes", "Cephes", "Stephen L. Moshier", "BSD", "NOASSERTION", "fex"),
-    NOTICE_DIR + "fex/vixl-LICENSE":
-        ("vixl", "VIXL", "VIXL authors", "BSD 3-Clause", "BSD-3-Clause", "fex"),
-    NOTICE_DIR + "fmt/LICENSE":
-        ("fmt", "fmt", "Victor Zverovich and {fmt} contributors", "MIT", "MIT", "fmt"),
-    NOTICE_DIR + "unordered-dense/LICENSE":
-        ("unordered-dense", "unordered_dense", "Martin Leitner-Ankerl", "MIT", "MIT", "unordered-dense"),
-    NOTICE_DIR + "xxhash/LICENSE":
-        ("xxhash", "xxHash", "Yann Collet", "BSD 2-Clause", "BSD-2-Clause", "xxhash"),
-    SOFTFLOAT:
-        ("softfloat", "Berkeley SoftFloat 3e", "The Regents of the University of California",
-         "BSD 3-Clause", "BSD-3-Clause", "fex"),
+    FEX: ("fex", "FEX", "Ryan Houdek and FEX contributors", "MIT", "MIT", "fex"),
+    CEPHES: ("cephes", "Cephes", "Stephen L. Moshier", "BSD", "NOASSERTION", "fex"),
+    NOTICE_DIR + "fex/vixl-LICENSE": (
+        "vixl",
+        "VIXL",
+        "VIXL authors",
+        "BSD 3-Clause",
+        "BSD-3-Clause",
+        "fex",
+    ),
+    NOTICE_DIR + "fmt/LICENSE": (
+        "fmt",
+        "fmt",
+        "Victor Zverovich and {fmt} contributors",
+        "MIT",
+        "MIT",
+        "fmt",
+    ),
+    NOTICE_DIR + "unordered-dense/LICENSE": (
+        "unordered-dense",
+        "unordered_dense",
+        "Martin Leitner-Ankerl",
+        "MIT",
+        "MIT",
+        "unordered-dense",
+    ),
+    NOTICE_DIR + "xxhash/LICENSE": (
+        "xxhash",
+        "xxHash",
+        "Yann Collet",
+        "BSD 2-Clause",
+        "BSD-2-Clause",
+        "xxhash",
+    ),
+    SOFTFLOAT: (
+        "softfloat",
+        "Berkeley SoftFloat 3e",
+        "The Regents of the University of California",
+        "BSD 3-Clause",
+        "BSD-3-Clause",
+        "fex",
+    ),
 }
 
 
 def component_contracts(repo: Path) -> tuple[set[str], set[str]]:
-    return (ack.embedded_frameworks(repo / PROJECT),
-            ack.device_components(repo / PLATFORMS, (*HOST_CONTRACTS, *X86_CONTRACTS.values())))
+    return (
+        ack.embedded_frameworks(repo / PROJECT),
+        ack.device_components(repo / PLATFORMS, (*HOST_CONTRACTS, *X86_CONTRACTS.values())),
+    )
 
 
 def x86_notice_digests(repo: Path) -> dict[str, dict[str, str]]:
     found = {}
     for platform, contract in X86_CONTRACTS.items():
         rows = (repo / PLATFORMS / contract).read_text(encoding="utf-8").splitlines()
-        digests = dict(line.removeprefix("sha256:").split("\t", 1) for line in rows
-                       if line.startswith("sha256:" + NOTICE_DIR))
+        digests = dict(
+            line.removeprefix("sha256:").split("\t", 1)
+            for line in rows
+            if line.startswith("sha256:" + NOTICE_DIR)
+        )
         # SoftFloat's pinned header carries its notice inline.
         for line in rows:
             if line.startswith(f"sha256:{SOFTFLOAT}\t"):
                 digests[SOFTFLOAT] = line.split("\t", 1)[1]
         absent = set(digests) - RUNTIME_NOTICES.keys()
         if not digests or SOFTFLOAT not in digests or absent:
-            raise ack.Problem(f"{contract}: unaccounted runtime notices {sorted(absent)} or missing pins")
+            raise ack.Problem(
+                f"{contract}: unaccounted runtime notices {sorted(absent)} or missing pins"
+            )
         found[platform] = dict(sorted(digests.items()))
     return found
 
@@ -125,12 +175,14 @@ def x86_notice_text(relative: str, text: str) -> str:
     blank_lines = re.match(r"(?:\r?\n)+", message)
     if not marker or not blank_lines:
         raise ack.Problem("Cephes notice has no mail transcript")
-    before = message[:blank_lines.end()]
-    headers, separator, body = re.split(r"(\r?\n\r?\n)", message[blank_lines.end():], maxsplit=1)
+    before = message[: blank_lines.end()]
+    headers, separator, body = re.split(r"(\r?\n\r?\n)", message[blank_lines.end() :], maxsplit=1)
     first_ending = "\r\n" if separator.startswith("\r\n") else "\n"
     fields = re.split(r"(?<=\n)(?=[^ \t\r\n])", headers + first_ending)
-    kept = [field for field in fields if field.split(":", 1)[0].lower() not in MAIL_TRANSPORT_FIELDS]
-    return introduction + marker + before + "".join(kept) + separator[len(first_ending):] + body
+    kept = [
+        field for field in fields if field.split(":", 1)[0].lower() not in MAIL_TRANSPORT_FIELDS
+    ]
+    return introduction + marker + before + "".join(kept) + separator[len(first_ending) :] + body
 
 
 def x86_projects(digests: dict[str, dict[str, str]], prefixes: dict[str, Path]) -> list[dict]:
@@ -142,12 +194,23 @@ def x86_projects(digests: dict[str, dict[str, str]], prefixes: dict[str, Path]) 
                 raise ack.Problem(f"{platform}: {relative} differs from its pinned notice digest")
             identifier, name, copyright, licence, spdx, component = RUNTIME_NOTICES[relative]
             notice = [{"text": x86_notice_text(relative, data.decode("utf-8"))}]
-            entry = projects.setdefault(identifier, ack.project_entry(
-                id=identifier, group="libraries", name=name, copyright=copyright,
-                license=licence, spdx=spdx, components=[component], texts=notice,
-            ))
+            entry = projects.setdefault(
+                identifier,
+                ack.project_entry(
+                    id=identifier,
+                    group="libraries",
+                    name=name,
+                    copyright=copyright,
+                    license=licence,
+                    spdx=spdx,
+                    components=[component],
+                    texts=notice,
+                ),
+            )
             if entry["texts"] != notice:
-                raise ack.Problem(f"{identifier}: iOS prefixes carry different notices for {relative}")
+                raise ack.Problem(
+                    f"{identifier}: iOS prefixes carry different notices for {relative}"
+                )
             if relative not in digests["ios-simulator"]:
                 entry["requires_framework"] = DEVICE_FRAMEWORK
             elif relative not in digests["ios"]:
@@ -206,8 +269,11 @@ def named_licence(expression: str, licences: set[str], exceptions: set[tuple[str
         elif token == ")" and depth:
             depth -= 1
             operand = None
-        elif (token == "WITH" and index < len(tokens)
-              and (operand, tokens[index].lower()) in exceptions):
+        elif (
+            token == "WITH"
+            and index < len(tokens)
+            and (operand, tokens[index].lower()) in exceptions
+        ):
             index += 1
             operand = None
         else:
@@ -238,7 +304,9 @@ def tsv_rows(data: bytes, relative: str, width: int, header: str | None) -> list
 
 def installed_packages(data: bytes, schema4: bool) -> dict[tuple[str, str], str]:
     packages = {}
-    for fields in tsv_rows(data, PACKAGES, 3 if schema4 else 2, PACKAGE_HEADER if schema4 else None):
+    for fields in tsv_rows(
+        data, PACKAGES, 3 if schema4 else 2, PACKAGE_HEADER if schema4 else None
+    ):
         package, version = fields[:2]
         arch = fields[2] if schema4 else ""
         # Legacy dpkg-query binary:Package can append :amd64 for Multi-Arch.
@@ -262,7 +330,9 @@ class ImageInventory:
 
 def image_graphics(manifest: dict, location: Path) -> dict:
     provenance = image_release.contract_checks.parse_json_object(
-        authenticated_payload(manifest, location, PROVENANCE)[0], PROVENANCE, ack.Problem,
+        authenticated_payload(manifest, location, PROVENANCE)[0],
+        PROVENANCE,
+        ack.Problem,
     )
     runtime = provenance.get("vulkan_runtime", {})
     if not isinstance(runtime, dict):
@@ -270,7 +340,9 @@ def image_graphics(manifest: dict, location: Path) -> dict:
     return runtime
 
 
-def image_component_versions(manifest: dict, graphics: dict, has_notice_archive: bool) -> dict[str, str | None]:
+def image_component_versions(
+    manifest: dict, graphics: dict, has_notice_archive: bool
+) -> dict[str, str | None]:
     versions = {"deckarium-image-files": "-"}
     if manifest["schema_version"] < image_release.SCHEMA_VERSION:
         versions[INSTALLER_ROW] = manifest["installer"]["manifest_version"]
@@ -321,9 +393,13 @@ def graphics_notice_problem(name: str, graphics: dict, terms: str, checksum: str
     record = graphics.get(GRAPHICS_ROWS[name], {}).get("licence")
     if record is None:
         return f"{name}: missing producer licence record in {PROVENANCE}"
-    if (not isinstance(record, dict) or (terms and record.get("identifier") != terms)
-            or record.get("sha256") != checksum or not isinstance(record.get("text"), str)
-            or hashlib.sha256(record["text"].encode("utf-8")).hexdigest() != checksum):
+    if (
+        not isinstance(record, dict)
+        or (terms and record.get("identifier") != terms)
+        or record.get("sha256") != checksum
+        or not isinstance(record.get("text"), str)
+        or hashlib.sha256(record["text"].encode("utf-8")).hexdigest() != checksum
+    ):
         raise ack.Problem(f"{name}: licence row differs from its producer notice")
     return None
 
@@ -335,12 +411,18 @@ def read_inventory(repo: Path, manifest: dict, location: Path) -> ImageInventory
     has_notice_archive = schema >= image_release.LICENCE_ARCHIVE_SCHEMA
     has_legacy_installer_notice = schema == image_release.LICENCE_ARCHIVE_SCHEMA
     contents, digest = authenticated_payload(manifest, location, INVENTORY)
-    packages = installed_packages(authenticated_payload(manifest, location, PACKAGES)[0], has_notice_archive)
+    packages = installed_packages(
+        authenticated_payload(manifest, location, PACKAGES)[0], has_notice_archive
+    )
     graphics = image_graphics(manifest, location)
     versions = image_component_versions(manifest, graphics, has_notice_archive)
     licences, exceptions = licence_names(repo, schema4=has_notice_archive)
-    rows = tsv_rows(contents, INVENTORY, 5 if has_notice_archive else 3,
-                    LICENCE_HEADER if has_notice_archive else "package\tversion\tlicences")
+    rows = tsv_rows(
+        contents,
+        INVENTORY,
+        5 if has_notice_archive else 3,
+        LICENCE_HEADER if has_notice_archive else "package\tversion\tlicences",
+    )
 
     if schema == image_release.SCHEMA_VERSION and any(row[0] == INSTALLER_ROW for row in rows):
         raise ack.Problem(f"{INVENTORY}: current image carries an installer licence row")
@@ -377,7 +459,9 @@ def read_inventory(repo: Path, manifest: dict, location: Path) -> ImageInventory
             seen_packages.add(key)
             expected = missing_packages.pop(key, None)
             if expected is None:
-                problems.append(f"{title}: licence row has no installed package with that architecture")
+                problems.append(
+                    f"{title}: licence row has no installed package with that architecture"
+                )
                 continue
         if expected is not None and version != expected:
             problems.append(f"{title}: licence row version differs from installed {expected}")
@@ -386,14 +470,24 @@ def read_inventory(repo: Path, manifest: dict, location: Path) -> ImageInventory
             producer_pending.append(f"{title}: distribution notice pending")
             continue
         tokens = [token.strip() for token in names.split(";")]
-        named = [token for token in tokens if named_licence(token, licences, exceptions)
-                 or (has_legacy_installer_notice and direct and name == INSTALLER_ROW
-                     and re.fullmatch(r"LicenseRef-[A-Za-z0-9][A-Za-z0-9.-]*", token))]
+        named = [
+            token
+            for token in tokens
+            if named_licence(token, licences, exceptions)
+            or (
+                has_legacy_installer_notice
+                and direct
+                and name == INSTALLER_ROW
+                and re.fullmatch(r"LicenseRef-[A-Za-z0-9][A-Za-z0-9.-]*", token)
+            )
+        ]
         if has_notice_archive and not names.strip():
             producer_pending.append(f"{title}: catalogue review needed for notice {checksum}")
         elif len(named) != len(tokens):
-            problems.append(f"{title}: unnamed licence or catalogue review needed in {INVENTORY}: "
-                            f"{names or '(empty)'}")
+            problems.append(
+                f"{title}: unnamed licence or catalogue review needed in {INVENTORY}: "
+                f"{names or '(empty)'}"
+            )
         if expected is None:
             producer_pending.append(f"{name}: missing producer version in {PROVENANCE}")
             continue
@@ -405,7 +499,9 @@ def read_inventory(repo: Path, manifest: dict, location: Path) -> ImageInventory
             try:
                 notice = copyrights[checksum].decode("utf-8")
             except UnicodeDecodeError:
-                producer_pending.append(f"{title}: catalogue review needed for non-UTF-8 notice {checksum}")
+                producer_pending.append(
+                    f"{title}: catalogue review needed for non-UTF-8 notice {checksum}"
+                )
                 continue
             title += f" · {'; '.join(named)}" if named else ""
             notices.append({"title": title, "text": notice})
@@ -426,8 +522,12 @@ def read_inventory(repo: Path, manifest: dict, location: Path) -> ImageInventory
     if schema == image_release.SCHEMA_VERSION:
         texts.insert(0, {"text": CLIENT_DOWNLOAD_NOTICE})
     project = ack.project_entry(
-        id=IMAGE_PROJECT, group="system", name="Deckarium system image",
-        copyright="", license="Package licences", spdx="NOASSERTION",
+        id=IMAGE_PROJECT,
+        group="system",
+        name="Deckarium system image",
+        copyright="",
+        license="Package licences",
+        spdx="NOASSERTION",
         texts=texts,
     )
     return ImageInventory(project, digest, problems, producer_pending)
@@ -446,21 +546,29 @@ def accepted_inventory(repo: Path, directory: Path | None) -> ImageInventory:
 def host_notice_digest(document: dict) -> str:
     """Identity of the rendered host entries, including their visibility and shared texts."""
     payload = {key: document[key] for key in ("schema", "groups", "licenses")}
-    payload["projects"] = [project for project in document["projects"] if project["id"] != IMAGE_PROJECT]
-    payload[ack.GENERATED_FROM] = {key: value for key, value in document[ack.GENERATED_FROM].items()
-                                   if key != IMAGE_DIGEST}
-    return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+    payload["projects"] = [
+        project for project in document["projects"] if project["id"] != IMAGE_PROJECT
+    ]
+    payload[ack.GENERATED_FROM] = {
+        key: value for key, value in document[ack.GENERATED_FROM].items() if key != IMAGE_DIGEST
+    }
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    ).hexdigest()
 
 
 def generated_from(repo: Path, digest: str) -> dict:
     # Bind the shared pins in the original manifest format without tying
     # Deckarium's provenance to Andarium-only sources.
     pins = json.dumps(ack.source_manifest(repo), indent=2, sort_keys=True) + "\n"
-    return {IMAGE_DIGEST: digest, RUNTIME_DIGESTS: x86_notice_digests(repo),
-            LLVM_DIGEST: ack.llvm_archive(repo)[1],
-            SOURCE_DIGEST: hashlib.sha256(pins.encode("utf-8")).hexdigest(),
-            GENERATOR_DIGEST: ack.generator_digest(repo),
-            BOOT_BASE_DIGEST: image_release.sha256_file(repo / BOOT_BASE_DESCRIPTOR)}
+    return {
+        IMAGE_DIGEST: digest,
+        RUNTIME_DIGESTS: x86_notice_digests(repo),
+        LLVM_DIGEST: ack.llvm_archive(repo)[1],
+        SOURCE_DIGEST: hashlib.sha256(pins.encode("utf-8")).hexdigest(),
+        GENERATOR_DIGEST: ack.generator_digest(repo),
+        BOOT_BASE_DIGEST: image_release.sha256_file(repo / BOOT_BASE_DESCRIPTOR),
+    }
 
 
 def check_document(repo: Path, document: dict, image: dict, digest: str) -> list[str]:
@@ -468,8 +576,13 @@ def check_document(repo: Path, document: dict, image: dict, digest: str) -> list
     projects = document["projects"]
     image_entries = [project for project in projects if project["id"] == IMAGE_PROJECT]
     problems = ack.check_document(
-        document, frameworks, components, {}, digest_key=IMAGE_DIGEST,
-        digest_source=f"the accepted image's {INVENTORY}", inventory_project=IMAGE_PROJECT,
+        document,
+        frameworks,
+        components,
+        {},
+        digest_key=IMAGE_DIGEST,
+        digest_source=f"the accepted image's {INVENTORY}",
+        inventory_project=IMAGE_PROJECT,
     )
     shared = document["licenses"]
     for project in projects:
@@ -477,48 +590,98 @@ def check_document(repo: Path, document: dict, image: dict, digest: str) -> list
             continue
         texts = [notice["text"] for notice in project["texts"]]
         texts += [shared[name]["text"] for name in project["licenses"] if name in shared]
-        terms = (line for text in texts for line in text.splitlines()
-                 if "SPDX-License-Identifier:" not in line and not line.lstrip(" /*#>\t").lower().startswith("copyright"))
-        if not any(re.search(r"\b(permission|redistribut\w*|warranty|disclaimer)\b", line, re.I) for line in terms):
-            problems.append(f"{project['id']}: identifiers and attributions require applicable licence terms")
+        terms = (
+            line
+            for text in texts
+            for line in text.splitlines()
+            if "SPDX-License-Identifier:" not in line
+            and not line.lstrip(" /*#>\t").lower().startswith("copyright")
+        )
+        if not any(
+            re.search(r"\b(permission|redistribut\w*|warranty|disclaimer)\b", line, re.I)
+            for line in terms
+        ):
+            problems.append(
+                f"{project['id']}: identifiers and attributions require applicable licence terms"
+            )
     if image_entries != [image]:
-        problems.append(f"{IMAGE_PROJECT}: expected exactly the notices from the accepted {INVENTORY}")
+        problems.append(
+            f"{IMAGE_PROJECT}: expected exactly the notices from the accepted {INVENTORY}"
+        )
     if document.get(ack.GENERATED_FROM) != generated_from(repo, digest):
-        problems.append("the acknowledgements were generated from different image or runtime inputs")
+        problems.append(
+            "the acknowledgements were generated from different image or runtime inputs"
+        )
     if host_notice_digest(document) != (repo / HOST_DIGEST).read_text(encoding="ascii").strip():
         problems.append("the rendered host notices differ from the verified host notice digest")
     return problems
 
 
-def generate(repo: Path, texts: ack.Texts, image: dict, digest: str,
-             prefixes: dict[str, Path], archive: Path | None) -> dict:
+def generate(
+    repo: Path,
+    texts: ack.Texts,
+    image: dict,
+    digest: str,
+    prefixes: dict[str, Path],
+    archive: Path | None,
+) -> dict:
     frameworks, _ = component_contracts(repo)
     kernels = sorted(name for name in frameworks if re.fullmatch(r"KRuntime_X86_64_[\d_]+4K", name))
     if len(kernels) != 1:
         raise ack.Problem("the Deckarium project must reference one x86-64 kernel runtime")
     llvm, blake3 = ack.llvm_notices(repo, archive)
     host = ack.host_projects(texts, blake3)
-    next(project for project in host if project["id"] == "mesa")["frameworks"].append(SIMULATOR_FRAMEWORK)
+    next(project for project in host if project["id"] == "mesa")["frameworks"].append(
+        SIMULATOR_FRAMEWORK
+    )
     provenance = generated_from(repo, digest)
-    table = [ack.linux_project(kernels[0]), image, *host, llvm,
-             *x86_projects(provenance[RUNTIME_DIGESTS], prefixes)]
+    table = [
+        ack.linux_project(kernels[0]),
+        image,
+        *host,
+        llvm,
+        *x86_projects(provenance[RUNTIME_DIGESTS], prefixes),
+    ]
     return ack.build_document(table, ack.runtime_licenses(texts), provenance)
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--verify", action="store_true", help="check all inputs and compare generated bytes")
-    mode.add_argument("--verify-resource", action="store_true", help="compare generated bytes while inputs are pending")
-    mode.add_argument("--print-host-digest", action="store_true", help="print the digest from verified host sources")
-    mode.add_argument("--coverage", action="store_true", help="check archive readiness without source trees")
-    mode.add_argument("--check-image", action="store_true", help="check just the accepted image inventory")
+    mode.add_argument(
+        "--verify", action="store_true", help="check all inputs and compare generated bytes"
+    )
+    mode.add_argument(
+        "--verify-resource",
+        action="store_true",
+        help="compare generated bytes while inputs are pending",
+    )
+    mode.add_argument(
+        "--print-host-digest",
+        action="store_true",
+        help="print the digest from verified host sources",
+    )
+    mode.add_argument(
+        "--coverage", action="store_true", help="check archive readiness without source trees"
+    )
+    mode.add_argument(
+        "--check-image", action="store_true", help="check just the accepted image inventory"
+    )
     parser.add_argument("--image-release", type=Path, help="accepted image directory")
-    parser.add_argument("--source-root", type=Path, default=Path(
-        os.environ.get("UML_DEPENDENCY_SOURCE_ROOT", ROOT / "external/sources")))
+    parser.add_argument(
+        "--source-root",
+        type=Path,
+        default=Path(os.environ.get("UML_DEPENDENCY_SOURCE_ROOT", ROOT / "external/sources")),
+    )
     parser.add_argument("--kernel-source", type=Path)
-    parser.add_argument("--device-prefix", type=Path, default=ROOT / ".build/dependencies/ios-device-arm64/x86")
-    parser.add_argument("--simulator-prefix", type=Path, default=ROOT / ".build/dependencies/ios-simulator-arm64/x86")
+    parser.add_argument(
+        "--device-prefix", type=Path, default=ROOT / ".build/dependencies/ios-device-arm64/x86"
+    )
+    parser.add_argument(
+        "--simulator-prefix",
+        type=Path,
+        default=ROOT / ".build/dependencies/ios-simulator-arm64/x86",
+    )
     parser.add_argument("--llvm-archive", type=Path)
     parser.add_argument("--resource", type=Path, default=ROOT / RESOURCE, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
@@ -533,9 +696,13 @@ def main(argv: list[str] | None = None) -> int:
             document = json.loads(args.resource.read_bytes())
         else:
             pins = ack.source_manifest(ROOT)
-            texts = ack.Texts(args.source_root, args.kernel_source or ack.kernel_source_from(ROOT), pins)
+            texts = ack.Texts(
+                args.source_root, args.kernel_source or ack.kernel_source_from(ROOT), pins
+            )
             prefixes = {"ios": args.device_prefix, "ios-simulator": args.simulator_prefix}
-            document = generate(ROOT, texts, image.project, image.digest, prefixes, args.llvm_archive)
+            document = generate(
+                ROOT, texts, image.project, image.digest, prefixes, args.llvm_archive
+            )
         if args.print_host_digest:
             print(host_notice_digest(document))
             return 0
@@ -556,10 +723,20 @@ def main(argv: list[str] | None = None) -> int:
             print("Deckarium acknowledgements match the bytes generated from the accepted inputs")
             return int(args.verify and release_blocked)
         args.resource.write_bytes(rendered)
-        print(f"Generated {len(document['projects'])} projects and {len(image.project['texts'])} image inventory notices"
-              f" ({len(incomplete)} pending image licence rows)")
-    except (ack.Problem, OSError, ValueError, TypeError, KeyError, AttributeError,
-            SystemExit, tarfile.TarError) as error:
+        print(
+            f"Generated {len(document['projects'])} projects and {len(image.project['texts'])} image inventory notices"
+            f" ({len(incomplete)} pending image licence rows)"
+        )
+    except (
+        ack.Problem,
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError,
+        SystemExit,
+        tarfile.TarError,
+    ) as error:
         print(f"deckarium_acknowledgements.py: {error}", file=sys.stderr)
         return 1
     return 0

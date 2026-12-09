@@ -11,7 +11,8 @@ import subprocess
 COMMON = runpy.run_path(str(Path(__file__).with_name("verify-common.py")))
 TOKEN = re.compile(
     rb"(\w+) '(.*?)'\t([^\n]*?(?:\[UnClean='.*?'\][^\n]*?)?)"
-    rb"\tLoc=<<stdin>:[0-9]+:[0-9]+>\n", re.S,
+    rb"\tLoc=<<stdin>:[0-9]+:[0-9]+>\n",
+    re.S,
 )
 
 
@@ -19,7 +20,10 @@ def signature(data, language):
     root = COMMON["SOURCE"]
     result = subprocess.run(
         ["/usr/bin/xcrun", "clang", "-cc1", "-x", language, "-dump-raw-tokens", "-"],
-        cwd=root, input=data, capture_output=True, timeout=25,
+        cwd=root,
+        input=data,
+        capture_output=True,
+        timeout=25,
     )
     if result.returncode:
         raise ValueError(f"Clang raw lexer failed: {result.stderr.decode(errors='replace')}")
@@ -41,8 +45,12 @@ def signature(data, language):
             tokens.append(tuple(directive))
             directive = []
         if directive or (begins_line and kind == b"hash"):
-            if (len(directive) == 3 and directive[1][1] == b"define"
-                    and kind == b"l_paren" and spaced):
+            if (
+                len(directive) == 3
+                and directive[1][1] == b"define"
+                and kind == b"l_paren"
+                and spaced
+            ):
                 directive.append((b"space", b" "))
             directive.append((kind, spelling))
         else:
@@ -70,16 +78,21 @@ def verify(before, after, args):
     expand = COMMON["invoke"]
     try:
         return signature(expand(command, root, before), args.language) == signature(
-            expand(command, root, after), args.language)
+            expand(command, root, after), args.language
+        )
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:
         raise unverified(f"standalone preprocessing failed: {error}") from error
 
 
 def options(parser):
-    parser.add_argument("--language", choices=("c", "c++", "objective-c", "objective-c++"),
-                        default="c++")
-    parser.add_argument("--standalone", action="store_true",
-                        help="preprocess self-contained snippets without project compile flags")
+    parser.add_argument(
+        "--language", choices=("c", "c++", "objective-c", "objective-c++"), default="c++"
+    )
+    parser.add_argument(
+        "--standalone",
+        action="store_true",
+        help="preprocess self-contained snippets without project compile flags",
+    )
 
 
 if __name__ == "__main__":

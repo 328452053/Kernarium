@@ -64,18 +64,28 @@ class NotificationTrace:
     def arm(self, peer, attribute, value, stamp):
         self.finish()
         self.expected = None
-        matches = [link for link in self.links.values()
-                   if link.peripheral and peer in link.identities]
-        if (not self.loss and len(self.links) == len(matches) == 1
-                and attribute and not matches[0].uncertain):
+        matches = [
+            link for link in self.links.values() if link.peripheral and peer in link.identities
+        ]
+        if (
+            not self.loss
+            and len(self.links) == len(matches) == 1
+            and attribute
+            and not matches[0].uncertain
+        ):
             self.expected = Expectation(matches[0], attribute, value, stamp)
             return True
         return False
 
     def result(self):
         expected = self.expected
-        if (not expected or self.loss or expected.ambiguous or expected.link.uncertain
-                or not expected.packets):
+        if (
+            not expected
+            or self.loss
+            or expected.ambiguous
+            or expected.link.uncertain
+            or not expected.packets
+        ):
             return False, False
         return True, all(packet.credited for packet in expected.packets)
 
@@ -98,7 +108,7 @@ class NotificationTrace:
             self.loss = True
             return
         event, body = data[0], data[2:]
-        if event == 0x3e and len(body) >= 12 and body[0] in (0x01, 0x0a, 0x29) and body[1] == 0:
+        if event == 0x3E and len(body) >= 12 and body[0] in (0x01, 0x0A, 0x29) and body[1] == 0:
             handle = u16(body, 2)
             if handle in self.links:
                 self.loss = True
@@ -134,7 +144,7 @@ class NotificationTrace:
             self.loss = True
             return
         header = u16(data)
-        link = self.links.get(header & 0xfff)
+        link = self.links.get(header & 0xFFF)
         if link is None:
             return
         packet = Packet()
@@ -203,7 +213,7 @@ class NotificationTrace:
         while len(data) >= 4:
             code, identifier = data[:2]
             size = u16(data, 2)
-            body, data = data[4:4 + size], data[4 + size:]
+            body, data = data[4 : 4 + size], data[4 + size :]
             if len(body) != size:
                 return
             if code == 0x17 and 10 <= size <= 18 and size % 2 == 0 and u16(body) == 0x27:
@@ -228,7 +238,7 @@ class NotificationTrace:
         if link.uncertain:
             expected.ambiguous = True
             return
-        if data[0] == 0x1b and len(data) >= 3:
+        if data[0] == 0x1B and len(data) >= 3:
             values = [(u16(data, 1), data[3:])]
         elif data[0] == 0x23:
             body = data[1:]
@@ -238,8 +248,8 @@ class NotificationTrace:
                     expected.ambiguous = True
                     return
                 size = u16(body, 2)
-                values.append((u16(body), body[4:4 + size]))
-                body = body[4 + size:]
+                values.append((u16(body), body[4 : 4 + size]))
+                body = body[4 + size :]
         else:
             return
         matches = values.count((expected.attribute, expected.value))

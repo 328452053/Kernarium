@@ -23,17 +23,24 @@ import sys
 SOURCE = Path(__file__).resolve().parents[1]
 POLICY = runpy.run_path(str(SOURCE / "tools/style/sync-excludes.py"))
 LANGUAGES = ("cpp", "swift", "python", "cmake", "shell")
-CONFIG = {"cpp": ".clang-format", "swift": ".swift-format",
-          "python": "ruff.toml", "cmake": ".gersemirc"}
+CONFIG = {
+    "cpp": ".clang-format",
+    "swift": ".swift-format",
+    "python": "ruff.toml",
+    "cmake": ".gersemirc",
+}
 SWIFT_FORMAT = ["/usr/bin/xcrun", "swift-format"]
 SWIFT_VERSION = b"6.4.4"
 
 
 def invoke(command, root, data=None, *, accepted=(0,), timeout=25):
     result = subprocess.run(
-        command, cwd=root, input=data, capture_output=True, timeout=timeout,
-        env={**os.environ, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
-             "GIT_OPTIONAL_LOCKS": "0"},
+        command,
+        cwd=root,
+        input=data,
+        capture_output=True,
+        timeout=timeout,
+        env={**os.environ, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "GIT_OPTIONAL_LOCKS": "0"},
     )
     if result.returncode not in accepted:
         message = (result.stderr or result.stdout).decode(errors="replace").strip()
@@ -64,8 +71,16 @@ def verify_tools(root, override=None):
         prefix = Path.cwd() / prefix
     # Leave the final component unresolved so the verifier sees symlinks.
     try:
-        invoke(["/bin/sh", str(SOURCE / "dependencies/build-lint-tools.sh"),
-                "--verify-only", "--prefix", str(prefix)], root)
+        invoke(
+            [
+                "/bin/sh",
+                str(SOURCE / "dependencies/build-lint-tools.sh"),
+                "--verify-only",
+                "--prefix",
+                str(prefix),
+            ],
+            root,
+        )
     except (ValueError, OSError, subprocess.TimeoutExpired) as error:
         raise ValueError(
             "Lint tools prefix missing or unverified. Publish it with "
@@ -80,13 +95,17 @@ def verify_swift(root):
 
 
 def revision(root, value):
-    return git(root, "rev-parse", "--verify", "--end-of-options",
-               f"{value}^{{commit}}").decode().strip()
+    return (
+        git(root, "rev-parse", "--verify", "--end-of-options", f"{value}^{{commit}}")
+        .decode()
+        .strip()
+    )
 
 
 def diff_paths(root, *args):
-    return paths_out(git(root, "diff", "--no-ext-diff", "--no-renames",
-                         "--name-only", "-z", *args, "--"))
+    return paths_out(
+        git(root, "diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", *args, "--")
+    )
 
 
 def shell_of(data, mapped=None):
@@ -100,16 +119,20 @@ def shell_of(data, mapped=None):
             if interpreter == "env":
                 # env -S splits the shebang into arguments.
                 words = shlex.split(" ".join(words))
-                interpreter = words[1] if words[:1] == ["-S"] and len(words) > 1 else (
-                    words[0] if words else "")
+                interpreter = (
+                    words[1]
+                    if words[:1] == ["-S"] and len(words) > 1
+                    else (words[0] if words else "")
+                )
             if interpreter in {"sh", "bash", "dash", "ksh"}:
                 return interpreter
     return None
 
 
 class Selection:
-    def __init__(self, root, *, scope="all", base=None, rev_range=None, paths=(),
-                 ignore_unmerged=()):
+    def __init__(
+        self, root, *, scope="all", base=None, rev_range=None, paths=(), ignore_unmerged=()
+    ):
         self.root = root
         self.tree = None
         self.staged = scope == "staged"
@@ -142,15 +165,16 @@ class Selection:
         elif scope == "changed":
             if not base:
                 raise ValueError("--scope changed requires --base or --rev-range")
-            candidates = diff_paths(root, revision(root, base),
-                                    *([self.tree] if self.tree else []))
+            candidates = diff_paths(root, revision(root, base), *([self.tree] if self.tree else []))
         else:
             candidates = self.tracked.keys()
         requested = [POLICY["normalized"](p.removesuffix("/")) for p in paths]
         self.candidates = sorted(
-            path for path in candidates
+            path
+            for path in candidates
             if self.tracked.get(path) in POLICY["REGULAR_MODES"]
-            and path not in self.excludes and not path.startswith(self.excluded_trees)
+            and path not in self.excludes
+            and not path.startswith(self.excluded_trees)
             and (not requested or any(POLICY["covered"](path, p) for p in requested))
         )
 
@@ -173,13 +197,21 @@ class Selection:
             if POLICY["suffix_is"](path, POLICY["C_EXTENSIONS"]):
                 family = "cpp"
             elif name in {"CMakeLists.txt", "CMakeLists.txt.in"} or path.endswith(
-                    (".cmake", ".cmake.in")):
+                (".cmake", ".cmake.in")
+            ):
                 family = "cmake"
             else:
-                family = {".swift": "swift", ".py": "python", ".pyi": "python",
-                          ".sh": "shell", ".bash": "shell", ".md": "markdown"}.get(suffix)
-            if family not in languages and not (family is None and "shell" in languages
-                                                 and not suffix):
+                family = {
+                    ".swift": "swift",
+                    ".py": "python",
+                    ".pyi": "python",
+                    ".sh": "shell",
+                    ".bash": "shell",
+                    ".md": "markdown",
+                }.get(suffix)
+            if family not in languages and not (
+                family is None and "shell" in languages and not suffix
+            ):
                 continue
             if not (self.staged or self.tree):
                 # A tracked path may have been deleted or replaced locally.
@@ -213,31 +245,51 @@ def format_one(selection, tools, job, ranges, config):
     path, family, dialect = job
     original = selection.read(path)
     if family == "cpp":
-        command = [tools / "clang-format", f"--style=file:{config}", "--Werror",
-                   f"--assume-filename={path}"]
+        command = [
+            tools / "clang-format",
+            f"--style=file:{config}",
+            "--Werror",
+            f"--assume-filename={path}",
+        ]
         command.extend(f"--lines={start}:{end}" for start, end in ranges)
     elif family == "swift":
-        command = [*SWIFT_FORMAT, "format", "--configuration", config,
-                   "--assume-filename", path]
+        command = [*SWIFT_FORMAT, "format", "--configuration", config, "--assume-filename", path]
         for start, end in ranges:
             command.extend(("--lines", f"{start}:{end}"))
     elif family == "python":
-        command = [tools / "ruff", "format", "--no-cache", "--no-respect-gitignore",
-                   "--no-force-exclude", "--config", config, "--stdin-filename", path]
+        command = [
+            tools / "ruff",
+            "format",
+            "--no-cache",
+            "--no-respect-gitignore",
+            "--no-force-exclude",
+            "--config",
+            config,
+            "--stdin-filename",
+            path,
+        ]
         for start, end in ranges:
             command.extend(("--range", f"{start}-{end + 1}"))
         command.append("-")
     elif family == "cmake":
-        command = [tools / "gersemi", "--no-cache", "--no-warn-about-unknown-commands",
-                   "--safe", "-w", "1", "--config", config, "--stdin-filepath", path]
+        command = [
+            tools / "gersemi",
+            "--no-cache",
+            "--no-warn-about-unknown-commands",
+            "--safe",
+            "-w",
+            "1",
+            "--config",
+            config,
+            "--stdin-filepath",
+            path,
+        ]
         for start, end in ranges:
             command.extend(("--line-ranges", f"{start}-{end}"))
         command.append("-")
     else:
-        formatter_dialect = {"sh": "posix", "dash": "posix", "ksh": "mksh"}.get(
-            dialect, dialect)
-        command = [tools / "shfmt", "-ln", formatter_dialect, "-i", "0",
-                   "--filename", path]
+        formatter_dialect = {"sh": "posix", "dash": "posix", "ksh": "mksh"}.get(dialect, dialect)
+        command = [tools / "shfmt", "-ln", formatter_dialect, "-i", "0", "--filename", path]
     try:
         formatted = invoke(command, selection.root, original)
     except ValueError as error:
@@ -255,8 +307,7 @@ def dirty_paths(root, changes):
             metadata, path = entry.split(b"\t", 1)
             mode, _, oid = metadata.split()
             head[os.fsdecode(path)] = (mode, oid)
-    index = {path: (mode, oid) for path, mode, oid, stage in index_entries(root)
-             if stage == b"0"}
+    index = {path: (mode, oid) for path, mode, oid, stage in index_entries(root) if stage == b"0"}
 
     # Diff can omit assume-unchanged or skip-worktree files. Hash exactly the
     # bytes sent to the formatter, without attributes or clean filters.
@@ -288,9 +339,16 @@ def exchange_function():
     try:
         exchange = getattr(library, symbol)
     except AttributeError as error:
-        raise ValueError(f"write mode requires atomic file exchange ({symbol} unavailable)") from error
-    exchange.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p,
-                         ctypes.c_uint]
+        raise ValueError(
+            f"write mode requires atomic file exchange ({symbol} unavailable)"
+        ) from error
+    exchange.argtypes = [
+        ctypes.c_int,
+        ctypes.c_char_p,
+        ctypes.c_int,
+        ctypes.c_char_p,
+        ctypes.c_uint,
+    ]
     exchange.restype = ctypes.c_int
     return exchange
 
@@ -342,8 +400,7 @@ def replace_source(root, path, original, formatted):
                 raise WriteConflict(f"source changed during formatting: {path}")
         # NamedTemporaryFile cannot open relative to a directory descriptor.
         temporary = f".format-{os.urandom(12).hex()}"
-        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600,
-                     dir_fd=directory)
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
         output = handles.enter_context(os.fdopen(fd, "wb"))
         formatted_stat = os.fstat(output.fileno())
         discard_temporary = False
@@ -353,8 +410,11 @@ def replace_source(root, path, original, formatted):
             os.fchmod(output.fileno(), stat.S_IMODE(source_stat.st_mode))
             current = os.stat(name, dir_fd=directory, follow_symlinks=False)
             if (current.st_ino, current.st_dev, current.st_mtime_ns, current.st_ctime_ns) != (
-                    source_stat.st_ino, source_stat.st_dev, source_stat.st_mtime_ns,
-                    source_stat.st_ctime_ns):
+                source_stat.st_ino,
+                source_stat.st_dev,
+                source_stat.st_mtime_ns,
+                source_stat.st_ctime_ns,
+            ):
                 raise WriteConflict(f"source changed during formatting: {path}")
             exchange_paths(directory, temporary, name)
             try:
@@ -368,7 +428,9 @@ def replace_source(root, path, original, formatted):
                 recovery = str(Path(path).with_name(temporary))
                 message = f"source changed during formatting: {path}"
                 try:
-                    discard_temporary = restore_displaced(directory, temporary, name, formatted_stat)
+                    discard_temporary = restore_displaced(
+                        directory, temporary, name, formatted_stat
+                    )
                 except (OSError, ValueError):
                     raise WriteConflict(f"{message}; displaced file kept at {recovery}") from None
                 if not discard_temporary:
@@ -391,16 +453,22 @@ def parse_args():
     parser.add_argument("--language", choices=(*LANGUAGES, "all"), default="all")
     parser.add_argument("--mode", choices=("check", "fix", "diff"), default="check")
     parser.add_argument("--scope", choices=("all", "changed", "staged", "paths"), default="all")
-    parser.add_argument("--paths", nargs="+", help="literal repository-relative paths or directories")
+    parser.add_argument(
+        "--paths", nargs="+", help="literal repository-relative paths or directories"
+    )
     delta = parser.add_mutually_exclusive_group()
     delta.add_argument("--base", help="compare the working tree to this revision")
     delta.add_argument("--rev-range", help="compare LEFT..RIGHT and read the RIGHT tree")
     parser.add_argument("--line-range", action="append", type=line_range, default=[])
     parser.add_argument("--tools-prefix")
-    parser.add_argument("--report-only", action="store_true", help="allow formatting drift in check/diff")
+    parser.add_argument(
+        "--report-only", action="store_true", help="allow formatting drift in check/diff"
+    )
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--allow-empty-diff", action="store_true")
-    parser.add_argument("--allow-dirty", action="store_true", help="allow fix mode to edit dirty files")
+    parser.add_argument(
+        "--allow-dirty", action="store_true", help="allow fix mode to edit dirty files"
+    )
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error("--jobs must be positive")
@@ -424,22 +492,34 @@ def main():
     languages = LANGUAGES if args.language == "all" else (args.language,)
     if "swift" in languages:
         verify_swift(root)
-    selection = Selection(root, scope=args.scope, base=args.base, rev_range=args.rev_range,
-                          paths=args.paths or ())
+    selection = Selection(
+        root, scope=args.scope, base=args.base, rev_range=args.rev_range, paths=args.paths or ()
+    )
     jobs = list(selection.select(languages))
-    if args.line_range and (len(jobs) != 1 or jobs[0][1] == "shell"
-                            or (jobs[0][1] == "python" and len(args.line_range) != 1)):
-        raise ValueError("--line-range requires one selected C/C++, Swift, Python or CMake file "
-                         "(Python accepts one range)")
+    if args.line_range and (
+        len(jobs) != 1
+        or jobs[0][1] == "shell"
+        or (jobs[0][1] == "python" and len(args.line_range) != 1)
+    ):
+        raise ValueError(
+            "--line-range requires one selected C/C++, Swift, Python or CMake file "
+            "(Python accepts one range)"
+        )
     if not jobs and args.scope != "all" and not args.allow_empty_diff:
         raise ValueError("no eligible files selected (use --allow-empty-diff to allow this)")
-    configs = {family: selection.config(CONFIG[family]) if family in CONFIG else None
-               for _, family, _ in jobs}
+    configs = {
+        family: selection.config(CONFIG[family]) if family in CONFIG else None
+        for _, family, _ in jobs
+    }
     with ThreadPoolExecutor(max_workers=args.jobs) as executor:
-        changes = [result for result in executor.map(
-            lambda job: format_one(selection, tools, job, args.line_range, configs[job[1]]),
-            jobs,
-        ) if result[1] != result[2]]
+        changes = [
+            result
+            for result in executor.map(
+                lambda job: format_one(selection, tools, job, args.line_range, configs[job[1]]),
+                jobs,
+            )
+            if result[1] != result[2]
+        ]
     conflicted = False
     if args.mode == "fix":
         if changes and not args.allow_dirty:
@@ -455,8 +535,10 @@ def main():
     elif args.mode == "diff":
         for path, original, formatted in changes:
             lines = difflib.diff_bytes(
-                difflib.unified_diff, original.splitlines(keepends=True),
-                formatted.splitlines(keepends=True), os.fsencode(f"a/{path}"),
+                difflib.unified_diff,
+                original.splitlines(keepends=True),
+                formatted.splitlines(keepends=True),
+                os.fsencode(f"a/{path}"),
                 os.fsencode(f"b/{path}"),
             )
             for line in lines:
@@ -466,8 +548,11 @@ def main():
     else:
         for path, _, _ in changes:
             print(f"{path}: formatting differs")
-    print(f"{args.language}: {len(jobs)} eligible files, {len(changes)} formatting differences "
-          f"({args.scope}, {args.mode})", file=sys.stderr)
+    print(
+        f"{args.language}: {len(jobs)} eligible files, {len(changes)} formatting differences "
+        f"({args.scope}, {args.mode})",
+        file=sys.stderr,
+    )
     return int(conflicted or (bool(changes) and args.mode != "fix" and not args.report_only))
 
 

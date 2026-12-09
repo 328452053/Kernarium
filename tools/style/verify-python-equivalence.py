@@ -26,20 +26,23 @@ def signature(data):
     # TypeIgnore.lineno is a field rather than an AST position attribute.
     for entry in tree.type_ignores:
         entry.lineno = 0
-    statements = [(index, node) for index, node in enumerate(ast.walk(tree))
-                  if isinstance(node, ast.stmt)]
+    statements = [
+        (index, node) for index, node in enumerate(ast.walk(tree)) if isinstance(node, ast.stmt)
+    ]
     directives = []
     for token in tokenize.tokenize(io.BytesIO(data).readline):
         if token.type != tokenize.COMMENT or not DIRECTIVE.match(token.string):
             continue
         line, col = token.start
-        containing = [(index, node) for index, node in statements
-                      if node.lineno <= line <= node.end_lineno
-                      and (line > node.lineno or col >= node.col_offset)]
+        containing = [
+            (index, node)
+            for index, node in statements
+            if node.lineno <= line <= node.end_lineno
+            and (line > node.lineno or col >= node.col_offset)
+        ]
         owner = max(containing, default=(None, None), key=lambda pair: pair[0])[0]
         if owner is None:
-            following = [(node.lineno, index) for index, node in statements
-                         if node.lineno > line]
+            following = [(node.lineno, index) for index, node in statements if node.lineno > line]
             owner = min(following, default=(None, None))[1]
         directives.append((owner, bool(token.line[:col].strip()), token.string))
     shebang = data.split(b"\n", 1)[0] if data.startswith(b"#!") else None
@@ -68,7 +71,7 @@ def git_blobs(root, rev, paths):
         if len(parts) != 3 or parts[1] != "blob":
             raise ValueError(f"expected blob at {rev}:{path}, got: {header}")
         size = int(parts[2])
-        blobs[path] = raw[offset:offset + size]
+        blobs[path] = raw[offset : offset + size]
         offset += size + 1
     return blobs
 
@@ -77,7 +80,9 @@ def verify_revisions(rev_range, paths):
     left_spec, sep, right_spec = rev_range.partition("..")
     if not sep or not left_spec or not right_spec or right_spec.startswith("."):
         raise ValueError("--rev-range requires two revisions as LEFT..RIGHT")
-    root = Path(os.fsdecode(FORMAT["git"](Path.cwd(), "rev-parse", "--show-toplevel").rstrip(b"\n")))
+    root = Path(
+        os.fsdecode(FORMAT["git"](Path.cwd(), "rev-parse", "--show-toplevel").rstrip(b"\n"))
+    )
     left = FORMAT["revision"](root, left_spec)
     right = FORMAT["revision"](root, right_spec)
     left_tracked = POLICY["tracked_paths"](root, left)
@@ -127,8 +132,9 @@ def main():
     parser.add_argument("before", nargs="?", type=Path)
     parser.add_argument("after", nargs="?", type=Path)
     parser.add_argument("--rev-range", help="compare two named revisions LEFT..RIGHT")
-    parser.add_argument("--paths", nargs="+", default=(),
-                        help="optional repository-relative paths or directories")
+    parser.add_argument(
+        "--paths", nargs="+", default=(), help="optional repository-relative paths or directories"
+    )
     args = parser.parse_args()
     prog = Path(sys.argv[0]).name
     if args.rev_range is not None:
