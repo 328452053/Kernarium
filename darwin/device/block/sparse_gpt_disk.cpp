@@ -93,11 +93,16 @@ createStaged(const std::filesystem::path &path, const char *purpose)
 	failWith(EEXIST, "no free staging name beside " + path.string());
 }
 
-void flushDirectory(const std::filesystem::path &path)
+Descriptor openParentDirectory(const std::filesystem::path &path)
 {
 	const auto directory = path.parent_path().empty()
 		? std::filesystem::path{"."} : path.parent_path();
-	Descriptor descriptor(directory, O_RDONLY | O_DIRECTORY);
+	return Descriptor(directory, O_RDONLY | O_DIRECTORY);
+}
+
+void flushDirectory(const std::filesystem::path &path)
+{
+	const auto descriptor = openParentDirectory(path);
 	(void)fsync(descriptor.get());
 }
 
@@ -186,16 +191,17 @@ void createDisk(const SparseGptDisk &kind, const std::filesystem::path &path,
 			kind.initialPayload(disk.get());
 		writeDisk(disk, image, kind.label);
 		disk.closeChecked("cannot close the " + kind.label);
+		const auto directory = openParentDirectory(path);
 		/* link() never replaces: a disk another launcher created first
 		 * wins. */
 		if (link(staged.c_str(), path.c_str()) != 0)
 			failWith(errno, "cannot create " + path.string());
+		(void)unlink(staged.c_str());
+		(void)fsync(directory.get());
 	} catch (...) {
 		(void)unlink(staged.c_str());
 		throw;
 	}
-	(void)unlink(staged.c_str());
-	flushDirectory(path);
 }
 
 namespace {
@@ -283,13 +289,15 @@ void growDisk(const SparseGptDisk &kind, const std::filesystem::path &path,
 		failWith(EEXIST, "no free staging name beside " + path.string());
 	try {
 		writeGrown(kind, staged, plan);
+		/* No operation that reports failure should follow publication. */
+		const auto directory = openParentDirectory(path);
 		if (rename(staged.c_str(), path.c_str()) != 0)
 			failWith(errno, "cannot replace " + path.string());
+		(void)fsync(directory.get());
 	} catch (...) {
 		(void)unlink(staged.c_str());
 		throw;
 	}
-	flushDirectory(path);
 }
 
 PreparedDisk prepareDisk(const SparseGptDisk &kind,

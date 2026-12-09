@@ -122,8 +122,10 @@ The runtime passes no policy argument; what the image does at boot is its own.
 
 The runtime creates a data disk that is absent as a sparse GPT of `data_gib`
 GiB, grows one that exists when `data_gib` is larger, keeps it when it is not,
-and never shrinks, formats or rewrites one; a disk with another table, or one a
-guest still holds, fails the start
+and never shrinks or formats one. An image boot reports
+`KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_NO_SPACE` when the host lacks
+space to prepare the disk and `KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_UNUSABLE`
+when it cannot use the disk or cannot grow it on that volume
 ([block devices](../darwin/device/block/README.md#sparse-gpt-disks-and-the-image-data-disk)
 own the layout). Growing the filesystem, formatting and seeding it are the
 image's own init's. The application owns where the files are, which capacity to

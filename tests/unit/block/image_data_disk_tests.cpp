@@ -49,6 +49,19 @@ constexpr std::uint64_t payloadStart = 2048U * sectorSize;
 constexpr std::uint64_t sentinelOffset = payloadStart + 8192U;
 
 int cloneError = 0;
+int writesBeforeNoSpace = -1;
+
+template<typename Operation>
+void requireDiskFailure(block::ImageDataDiskFailure failure, Operation operation)
+{
+	try {
+		operation();
+	} catch (const block::ImageDataDiskError &error) {
+		require(error.failure == failure, "wrong data disk failure class");
+		return;
+	}
+	require(false, "disk preparation accepted");
+}
 
 std::vector<std::byte> readFile(const fs::path &path, std::uint64_t offset,
 				std::size_t count)
@@ -379,7 +392,7 @@ void testValidation(const fs::path &directory)
 		requireThrows<std::invalid_argument>(
 			[&] { (void)block::validateImageDataDisk(path); },
 			"a damaged table was accepted");
-		requireThrows<std::invalid_argument>(
+		requireDiskFailure(block::ImageDataDiskFailure::unusable,
 			[&] { (void)block::prepareImageDataDisk(path, 8); });
 		require(fs::file_size(path) == size);
 		flipByte(path, offset);
@@ -414,16 +427,24 @@ void testValidation(const fs::path &directory)
 		android::writeGpt(descriptor, table);
 		require(close(descriptor) == 0);
 	}
-	const auto otherHead = readFile(other, 0, 2 * mebibyte);
+	const auto otherBytes = diskBytes(other);
 	requireThrows<std::invalid_argument>(
 		[&] { (void)block::validateImageDataDisk(other); });
-	requireThrows<std::invalid_argument>(
+	requireDiskFailure(block::ImageDataDiskFailure::unusable,
 		[&] { (void)block::prepareImageDataDisk(other, 0); });
-	requireThrows<std::invalid_argument>(
+	requireDiskFailure(block::ImageDataDiskFailure::unusable,
 		[&] { (void)block::prepareImageDataDisk(other, 64); });
-	require(readFile(other, 0, 2 * mebibyte) == otherHead);
-	require(fs::file_size(other) == size);
+	require(diskBytes(other) == otherBytes);
 	fs::remove(other);
+
+	if (geteuid() != 0) {
+		const auto before = diskBytes(path);
+		fs::permissions(path, fs::perms::none);
+		requireDiskFailure(block::ImageDataDiskFailure::unusable,
+			[&] { (void)block::prepareImageDataDisk(path, 4); });
+		fs::permissions(path, fs::perms::owner_read | fs::perms::owner_write);
+		require(diskBytes(path) == before);
+	}
 
 	/* Not a disk of a whole number of GiB, a file of zeros, a disk with no
 	 * table, a directory, a missing file. */
@@ -438,7 +459,7 @@ void testValidation(const fs::path &directory)
 		require(truncate(odd.c_str(), static_cast<off_t>(size)) == 0);
 		requireThrows<std::invalid_argument>(
 			[&] { (void)block::validateImageDataDisk(odd); });
-		requireThrows<std::invalid_argument>(
+		requireDiskFailure(block::ImageDataDiskFailure::unusable,
 			[&] { (void)block::prepareImageDataDisk(odd, 0); });
 		fs::remove(odd);
 	}
@@ -500,14 +521,16 @@ void testGrow(const fs::path &directory)
 	std::vector<std::byte> cleared(block::imageDataMarker.size());
 	writeBytes(path, block::imageDataMarkerOffset, cleared);
 
-	/* A disk a guest holds open is not grown under it. */
+	/* A disk a guest holds open is refused even when it already fits. */
+	const auto before = diskBytes(path);
 	{
 		const LockHolder holder{path};
-		requireThrows<std::runtime_error>(
+		requireDiskFailure(block::ImageDataDiskFailure::unusable,
 			[&] { (void)block::prepareImageDataDisk(path, 8); });
-		require(fs::file_size(path) == 4U * gibibyte);
-		require(block::validateImageDataDisk(path) == 4);
+		requireDiskFailure(block::ImageDataDiskFailure::unusable,
+			[&] { (void)block::prepareImageDataDisk(path, 4); });
 	}
+	require(diskBytes(path) == before);
 	/* A capacity past the range is refused and the disk stays. */
 	requireThrows<std::invalid_argument>(
 		[&] { (void)block::prepareImageDataDisk(path, 2049); });
@@ -624,8 +647,8 @@ void testGrowThatCannotCloneLeavesTheDisk(const fs::path &directory)
 	bool refused = false;
 	try {
 		(void)block::prepareImageDataDisk(path, 8);
-	} catch (const std::system_error &) {
-		refused = true;
+	} catch (const block::ImageDataDiskError &error) {
+		refused = error.failure == block::ImageDataDiskFailure::unusable;
 	} catch (...) {
 		(void)chmod(directory.c_str(), 0700);
 		throw;
@@ -654,15 +677,36 @@ void testVolumeWithoutCloningRefusesGrowth(const fs::path &directory)
 	require(block::prepareImageDataDisk(path, 4).change == block::DiskChange::created);
 	writeBytes(path, sentinelOffset, bytesOf("saved guest data"));
 	const auto before = diskBytes(path);
-	try {
-		(void)block::prepareImageDataDisk(path, 8);
-		require(false, "growth was accepted on a volume without cloning");
-	} catch (const std::system_error &error) {
-		require(error.code() == std::error_code(ENOTSUP, std::generic_category()));
-	}
+	requireDiskFailure(block::ImageDataDiskFailure::unusable,
+		[&] { (void)block::prepareImageDataDisk(path, 8); });
 	cloneError = 0;
 	require(diskBytes(path) == before);
 	require(entryCount(directory) == 1);
+}
+
+void testOutOfSpaceLeavesTheDisk(const fs::path &directory)
+{
+	const auto path = directory / "data.img";
+	writesBeforeNoSpace = 2;
+	requireDiskFailure(block::ImageDataDiskFailure::noSpace,
+		[&] { (void)block::prepareImageDataDisk(path, 4); });
+	require(writesBeforeNoSpace == -1 && entryCount(directory) == 0);
+
+	(void)block::prepareImageDataDisk(path, 4);
+	writeBytes(path, sentinelOffset, bytesOf("saved guest data"));
+	const auto before = diskBytes(path);
+	/* Allow two writes to the clone before the next one runs out of space. */
+	writesBeforeNoSpace = 2;
+	requireDiskFailure(block::ImageDataDiskFailure::noSpace,
+		[&] { (void)block::prepareImageDataDisk(path, 8); });
+	require(writesBeforeNoSpace == -1 && entryCount(directory) == 1);
+	require(diskBytes(path) == before);
+
+	cloneError = EDQUOT;
+	requireDiskFailure(block::ImageDataDiskFailure::noSpace,
+		[&] { (void)block::prepareImageDataDisk(path, 8); });
+	cloneError = 0;
+	require(diskBytes(path) == before);
 }
 
 /* The capacity a size states is compared before it is narrowed to 32 bits: a
@@ -734,7 +778,7 @@ void testCollidingStagingNames(const fs::path &directory)
 
 	/* Creation with every name taken fails and makes nothing. */
 	placed = place("new", attempts);
-	requireThrows<std::system_error>([&] {
+	requireDiskFailure(block::ImageDataDiskFailure::unusable, [&] {
 		(void)block::prepareImageDataDisk(path, 4);
 	});
 	require(!fs::exists(path));
@@ -757,7 +801,7 @@ void testCollidingStagingNames(const fs::path &directory)
 	require(stat(path.c_str(), &before) == 0);
 	const auto head = readFile(path, 0, 2 * mebibyte);
 	placed = place("grow", attempts);
-	requireThrows<std::system_error>([&] {
+	requireDiskFailure(block::ImageDataDiskFailure::unusable, [&] {
 		(void)block::prepareImageDataDisk(path, 8);
 	});
 	require(block::validateImageDataDisk(path) == 4);
@@ -828,6 +872,20 @@ extern "C" int clonefile(const char *source, const char *target, uint32_t flags)
 	return real(source, target, flags);
 }
 
+extern "C" ssize_t pwrite(int descriptor, const void *bytes, size_t size, off_t offset)
+{
+	if (writesBeforeNoSpace == 0) {
+		writesBeforeNoSpace = -1;
+		errno = ENOSPC;
+		return -1;
+	}
+	if (writesBeforeNoSpace > 0)
+		--writesBeforeNoSpace;
+	static const auto real = reinterpret_cast<decltype(&pwrite)>(
+		dlsym(RTLD_NEXT, "pwrite"));
+	return real(descriptor, bytes, size, offset);
+}
+
 int main(int argc, char *argv[])
 {
 	if (argc != 2) {
@@ -853,6 +911,7 @@ int main(int argc, char *argv[])
 	testGrowInPlace(fresh("in-place"));
 	testGrowThatCannotCloneLeavesTheDisk(fresh("cannot-clone"));
 	testVolumeWithoutCloningRefusesGrowth(fresh("unsupported-clone"));
+	testOutOfSpaceLeavesTheDisk(fresh("out-of-space"));
 	testCapacityOfSize();
 	testStagingNames(fresh("staging"));
 	testCollidingStagingNames(fresh("colliding"));

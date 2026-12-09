@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "image_data_disk.hpp"
+#include "ubd_path.hpp"
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <cstddef>
 #include <stdexcept>
+#include <system_error>
 
 #include <stdlib.h>
 
@@ -130,7 +133,28 @@ std::uint32_t validateImageDataDisk(const std::filesystem::path &path)
 PreparedDisk prepareImageDataDisk(const std::filesystem::path &path,
 				  std::uint32_t gib)
 {
-	return prepareDisk(imageDataDiskKind(), path, gib, imageDataDefaultGiB);
+	if (!usable_ubd_path(path.native()))
+		throw std::invalid_argument("data disk path is unusable as a UBD device");
+	if (gib != 0 && (gib < imageDataMinimumGiB || gib > imageDataMaximumGiB))
+		throw std::invalid_argument("the data disk capacity is outside its range");
+
+	try {
+		const auto prepared = prepareDisk(
+			imageDataDiskKind(), path, gib, imageDataDefaultGiB);
+		if (prepared.change == DiskChange::none && lockedByAnotherProcess(path))
+			throw std::runtime_error("the data disk is in use");
+		return prepared;
+	} catch (const std::system_error &error) {
+		const auto code = error.code();
+		const bool noSpace = code == std::errc::no_space_on_device ||
+			code == std::error_code(EDQUOT, std::generic_category());
+		throw ImageDataDiskError(noSpace ? ImageDataDiskFailure::noSpace :
+			ImageDataDiskFailure::unusable, error.what());
+	} catch (const std::invalid_argument &error) {
+		throw ImageDataDiskError(ImageDataDiskFailure::unusable, error.what());
+	} catch (const std::runtime_error &error) {
+		throw ImageDataDiskError(ImageDataDiskFailure::unusable, error.what());
+	}
 }
 
 } // namespace uml::block

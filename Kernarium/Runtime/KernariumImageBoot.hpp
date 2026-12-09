@@ -4,9 +4,11 @@
 #include "KernariumRuntime.h"
 #include "block/image_data_disk.hpp"
 #include "block/ubd_path.hpp"
+#include "uml/emulator.h"
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <deque>
 #include <filesystem>
 #include <optional>
@@ -440,6 +442,43 @@ inline constexpr const char* sessionRecordRefusal =
         return "the seed image does not exist or is not a regular file: " +
             request.seed;
     return {};
+}
+
+/* The image boot preflight runs before the guest has any devices. Keep its
+ * result distinct from the general emulator's errors. */
+[[nodiscard]] inline int prepareRequest(const kernarium_runtime_boot* boot,
+                                        std::optional<ImageRequest>& image)
+{
+    std::string reason;
+    image = readImageRequest(boot, reason);
+    if (image)
+        reason = missingInput(*image);
+    if (!image || !reason.empty()) {
+        std::fprintf(stderr, "Kernarium: %s\n", reason.c_str());
+        return -UML_EMULATOR_INVALID_ARGUMENT;
+    }
+    try {
+        const auto prepared = uml::block::prepareImageDataDisk(
+            image->dataDisk, image->dataGiB);
+        if (prepared.change != uml::block::DiskChange::none)
+            std::printf("Kernarium: %s the data disk, %u GiB\n",
+                        prepared.change == uml::block::DiskChange::created
+                            ? "created" : "grew",
+                        prepared.capacityGiB);
+    } catch (const uml::block::ImageDataDiskError& error) {
+        std::fprintf(stderr, "Kernarium: cannot prepare the data disk: %s\n",
+                     error.what());
+        return error.failure == uml::block::ImageDataDiskFailure::noSpace
+            ? KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_NO_SPACE
+            : KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_UNUSABLE;
+    }
+    /* Once the disk exists, a record path that differs only in case may
+     * resolve to the same file. The recorder has not opened anything yet. */
+    if (sessionRecordNamesADisk(*image)) {
+        std::fprintf(stderr, "Kernarium: %s\n", sessionRecordRefusal);
+        return -UML_EMULATOR_INVALID_ARGUMENT;
+    }
+    return 0;
 }
 
 /* The kernel arguments of an image boot, after the ones every boot has: the

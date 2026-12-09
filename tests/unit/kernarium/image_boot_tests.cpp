@@ -7,6 +7,7 @@
 #include "scratch_directory.hpp"
 
 #include <algorithm>
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -20,6 +21,7 @@
 #include <vector>
 
 #include <limits.h>
+#include <sys/clonefile.h>
 #include <unistd.h>
 
 namespace {
@@ -47,6 +49,8 @@ void aGadgetRunChargesPendingPreparationWithoutWaitingForIt()
 }
 
 namespace fs = std::filesystem;
+
+int cloneError = 0;
 
 /* A request of the current layout that states nothing. */
 kernarium_runtime_boot empty()
@@ -888,7 +892,46 @@ void theKernelArgumentsNameTheThreeDisksInOrder()
         "init=/sbin/init"}));
 }
 
+void imagePreflightReportsTheRunStatus()
+{
+    const uml::testing::ScratchSubdirectory scratch {"image-preflight.XXXXXX"};
+    const auto imagePath = scratch.path() / "image.erofs";
+    const auto diskPath = scratch.path() / "data.img";
+    require(static_cast<bool>(std::ofstream {imagePath}));
+    auto boot = imageRequest(imagePath.c_str(), diskPath.c_str());
+    std::optional<ImageRequest> image;
+
+    boot.data_gib = 15;
+    require(prepareRequest(&boot, image) == -UML_EMULATOR_INVALID_ARGUMENT,
+            "malformed request status");
+    require(!fs::exists(diskPath));
+
+    boot.data_gib = 16;
+    require(prepareRequest(&boot, image) == 0);
+    boot.data_gib = 32;
+    cloneError = ENOSPC;
+    require(prepareRequest(&boot, image) == KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_NO_SPACE,
+            "disk space refusal status");
+    cloneError = ENOTSUP;
+    require(prepareRequest(&boot, image) == KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_UNUSABLE,
+            "growth unsupported status");
+    cloneError = 0;
+
+    fs::resize_file(diskPath, 1);
+    require(prepareRequest(&boot, image) == KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_UNUSABLE,
+            "foreign layout refusal status");
+    require(fs::file_size(diskPath) == 1);
+}
+
 } // namespace
+
+/* The preflight creates the disk normally. Only the requested growth fails. */
+extern "C" int clonefile(const char*, const char*, uint32_t)
+{
+    require(cloneError != 0, "unexpected clone in the image boot test");
+    errno = cloneError;
+    return -1;
+}
 
 int main()
 {
@@ -931,6 +974,7 @@ int main()
         {"resolving-a-path-is-bounded", resolvingAPathIsBounded},
         {"the-kernel-arguments-name-the-three-disks-in-order",
          theKernelArgumentsNameTheThreeDisksInOrder},
+        {"image-preflight-reports-the-run-status", imagePreflightReportsTheRunStatus},
     };
     return uml::testing::runNamedTests(tests);
 }

@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <stdexcept>
 #include <string_view>
 
 /* The persistent data disk of an image boot: a sparse raw GPT with one Linux
@@ -53,9 +54,20 @@ inline constexpr std::uint32_t imageDataDefaultGiB = 32;
  * capacity in GiB. */
 std::uint32_t validateImageDataDisk(const std::filesystem::path &path);
 
+enum class ImageDataDiskFailure { noSpace, unusable };
+
+class ImageDataDiskError final : public std::runtime_error {
+public:
+	ImageDataDiskError(ImageDataDiskFailure reason, const char *message)
+		: std::runtime_error(message), failure(reason) {}
+
+	const ImageDataDiskFailure failure;
+};
+
 /* Creates the disk when the path is absent (`gib` 0 selects
  * imageDataDefaultGiB), grows it when `gib` exceeds its capacity, and leaves
- * it otherwise, as prepareDisk does. */
+ * it otherwise. Throws std::invalid_argument for a malformed request and
+ * ImageDataDiskError when the disk cannot be prepared or is in use. */
 PreparedDisk prepareImageDataDisk(const std::filesystem::path &path,
 				  std::uint32_t gib);
 

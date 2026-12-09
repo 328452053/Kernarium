@@ -49,6 +49,7 @@ extern "C" {
  * guest pages. */
 int kernarium_runtime_loader_select(uint32_t guest_flavor);
 
+/* Forwards the selected framework's kernarium_runtime_run_function result. */
 int kernarium_runtime_loader_run(
     MTKView* view,
     const kernarium_runtime_boot* boot);

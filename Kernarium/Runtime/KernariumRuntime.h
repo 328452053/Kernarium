@@ -387,9 +387,9 @@ typedef struct kernarium_runtime_gpu_budget {
  * booted again inside this call, on the same view, disk and network, so the
  * call returns only when the guest powers off, the application stops it, a run
  * fails, or the restart-loop guard ends the loop. It returns the guest's own
- * status (0 for a power-off or a stop), a negated uml_emulator error constant
- * for a run or start-up that failed, KERNARIUM_RUNTIME_RESULT_MEMORY_REFUSED
- * or KERNARIUM_RUNTIME_RESULT_RESTART_LOOP.
+ * status (0 for a power-off or a stop), a negated uml_emulator error constant,
+ * or one of the KERNARIUM_RUNTIME_RESULT_* values below. A malformed image
+ * request returns -UML_EMULATOR_INVALID_ARGUMENT.
  * For Android, 0 means the guest powered off cleanly and all its resources have
  * been released: another run may start in this process. A host stop or an
  * unreported shutdown returns an error. */
@@ -398,6 +398,13 @@ typedef int (*kernarium_runtime_run_function)(
     const kernarium_runtime_boot* boot);
 
 enum {
+    /* The host ran out of space or storage quota creating or growing the
+     * image boot's data disk. No guest was started. */
+    KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_NO_SPACE = -103,
+    /* The image boot's data disk could not be prepared or was in use.
+     * This includes growth on a volume without file cloning. No guest
+     * was started. */
+    KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_UNUSABLE = -104,
     /* An x86-64 image run left the process's guest claimed. Reopen the app
      * before starting again. The runtime logs the run's original status. */
     KERNARIUM_RUNTIME_RESULT_IMAGE_GUEST_SPENT = -102,
