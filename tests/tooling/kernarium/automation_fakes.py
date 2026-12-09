@@ -68,6 +68,14 @@ Any scenario with `stubborn` set makes xcodebuild ignore SIGTERM, as a hung
 one does: only SIGKILL ends it. With `child` set it also starts a helper
 process (its pid is in the invocation record) that outlives it unless
 something ends its whole process group.
+
+A test that ends without running its cleanup (CTest's timeout and a stopped
+gate both kill it) would leave every supervisor and fake host it started
+running: they have their own sessions and the supervisor's parent is gone
+at once. `FakeDevice` therefore starts a reaper in a session of its own
+that is no process's child, and holds a pipe to it. When the pipe closes
+without the word that the cleanup finished, the reaper ends the fixture's
+processes as the cleanup would have.
 """
 
 from __future__ import annotations
@@ -85,6 +93,10 @@ import sys
 import tempfile
 import time
 from contextlib import contextmanager
+
+# `ps` where the system keeps it. The reaper runs after its owner has gone, and
+# a PATH that names a directory the owner removed (the tool guard) finds no `ps`.
+PS = shutil.which("ps", path=os.confstr("CS_PATH")) or "/bin/ps"
 
 # The block xcodebuild prints when the connection to the device is lost, as its
 # log shows it (the launch report ids, the pointers and the device are left
@@ -453,6 +465,30 @@ import time
 time.sleep(3600)
 """
 
+# Runs with only the standard library until its pipe closes, so that a
+# fixture costs a test one small interpreter. Argument 1 is this file's
+# directory and argument 2 the fixture's root.
+REAPER = r'''
+import os
+import sys
+
+# The first process is the owner's child for as long as it takes to leave it:
+# the owner waits for its exit, and the reaper is no process's child after it.
+if os.fork():
+    os._exit(0)
+finished = False
+while True:
+    word = os.read(0, 1)
+    if not word:
+        break
+    finished = finished or word == b"d"
+if not finished:
+    sys.path.insert(0, sys.argv[1])
+    import automation_fakes
+    automation_fakes.FakeDevice.of(sys.argv[2]).reap()
+os._exit(0)
+'''
+
 
 CAFFEINATE = r'''#!@PYTHON@
 import json
@@ -528,11 +564,48 @@ class FakeDevice:
         # Removal is explicit so a failed process check keeps the directory
         # intact even after the fixture itself is collected.
         self.root = Path(tempfile.mkdtemp(prefix="automation-fake-")).resolve()
+        self._reaper: subprocess.Popen | None = None
         try:
             self._populate()
+            self._start_reaper()
         except BaseException:
+            self._finish_reaper()
             shutil.rmtree(self.root)
             raise
+
+    @classmethod
+    def of(cls, root: str | Path) -> FakeDevice:
+        """The fixture at `root`, to end its processes; nothing is created."""
+        device = object.__new__(cls)
+        device.root = Path(root)
+        device.bin = device.root / "bin"
+        return device
+
+    def _start_reaper(self) -> None:
+        self._reaper = subprocess.Popen(
+            [sys.executable, "-S", "-E", "-B", "-c", REAPER, str(Path(__file__).resolve().parent),
+             str(self.root)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            start_new_session=True)
+
+    def _finish_reaper(self) -> None:
+        """Tells the reaper that the fixture has nothing left to end, and waits
+        for it to go."""
+        reaper, self._reaper = self._reaper, None
+        if reaper is None:
+            return
+        try:
+            reaper.communicate(b"d", timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
+
+    def reap(self) -> None:
+        """What the cleanup does about processes, for a fixture whose owner
+        ended without it."""
+        try:
+            self.census_cleanup()
+        except (OSError, subprocess.SubprocessError, AssertionError):
+            self.end_known_processes()
 
     def _populate(self) -> None:
         self.bin = self.root / "bin"
@@ -638,15 +711,38 @@ class FakeDevice:
         except PermissionError:
             return True
         shown = subprocess.run(
-            ["ps", "-o", "stat=", "-p", str(pid)], stdout=subprocess.PIPE,
+            [PS, "-o", "stat=", "-p", str(pid)], stdout=subprocess.PIPE,
             text=True).stdout.strip()
         return bool(shown) and not shown.startswith("Z")
+
+    def owns(self, command: str) -> bool:
+        """Whether a command line is one of this fixture's own: a fake tool, or
+        the script working in the fixture's state directory. The root is made
+        for this fixture alone, so no other process carries it."""
+        return (command.startswith(f"{sys.executable} {self.bin}/")
+                or ("ipad-automation.py " in command and f" --state-dir {self.root}/" in command))
+
+    def is_a_live_process_of_the_fixture(self, pid: int) -> bool:
+        """Whether `pid` now is a process the fixture started. A pid in a record
+        outlives its process, and the system gives it to another one (a gate
+        runs many tests): the live process must carry the fixture's root and
+        have started after the root was made. What cannot be shown is no."""
+        try:
+            shown = subprocess.run(
+                [PS, "-ww", "-o", "lstart=", "-o", "command=", "-p", str(pid)],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
+                env=dict(os.environ, LC_ALL="C"), check=True, timeout=10).stdout.rstrip("\n")
+            started = time.mktime(time.strptime(shown[:24], "%a %b %d %H:%M:%S %Y"))
+            made = self.root.stat().st_birthtime
+        except (AttributeError, OSError, ValueError, subprocess.SubprocessError):
+            return False
+        return self.owns(shown[25:].strip()) and started >= made - 2
 
     def live_processes(self, groups: set[int], known: dict[int, str]) -> dict[int, str]:
         # Look at argv as well as the groups it identifies. A host can be
         # starting up (before it records an invocation), or already orphaned.
         rows = subprocess.run(
-            ["ps", "-axww", "-o", "pid=,ppid=,pgid=,stat=,command="],
+            [PS, "-axww", "-o", "pid=,ppid=,pgid=,stat=,command="],
             stdin=subprocess.DEVNULL, capture_output=True, text=True,
             errors="replace", check=True, timeout=5).stdout.splitlines()
         processes = {}
@@ -660,9 +756,7 @@ class FakeDevice:
                 continue
             pid, parent, group = int(pid), int(parent), int(group)
             processes[pid] = (parent, group, command)
-            if (command.startswith(f"{sys.executable} {self.bin}/")
-                    or ("ipad-automation.py " in command
-                        and f" --state-dir {self.root}/" in command)):
+            if self.owns(command):
                 owned.add(pid)
                 if pid == group:
                     # The group can outlive its identified leader.
@@ -698,11 +792,20 @@ class FakeDevice:
                 continue
             if isinstance(pid, int) and path.name == f"supervisor-{nonce}.json":
                 known[pid] = pid
+        # A watch the script detached leads a session of its own, and its lock
+        # file names it.
+        for path in self.root.rglob("watch.lock"):
+            try:
+                pid = json.loads(path.read_text().splitlines()[0]).get("pid")
+            except (OSError, ValueError, IndexError, AttributeError):
+                continue
+            if isinstance(pid, int):
+                known[pid] = pid
         for pid, group in known.items():
             if pid <= 1 or pid == os.getpid():
                 continue
             try:
-                if os.getpgid(pid) == group:
+                if os.getpgid(pid) == group and self.is_a_live_process_of_the_fixture(pid):
                     os.kill(pid, signal.SIGKILL)
             except (ProcessLookupError, PermissionError):
                 pass
@@ -713,6 +816,7 @@ class FakeDevice:
         except (OSError, subprocess.SubprocessError, AssertionError):
             self.end_known_processes()
             raise
+        self._finish_reaper()
         if self.root.exists():
             violations = self.violations.read_text() if self.violations.exists() else ""
             shutil.rmtree(self.root)

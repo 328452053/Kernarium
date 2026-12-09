@@ -87,8 +87,7 @@ namespace {
 #if UML_JIT_MEMORY_REGION_ROUTE
 /* The region's pages are written through their alias: no write window. */
 constexpr void jit_write_protect(int) {}
-#elif defined(__APPLE__) && defined(__aarch64__) && defined(MAP_JIT) && \
-	!defined(__IPHONE_OS_VERSION_MAX_ALLOWED)
+#elif !defined(__IPHONE_OS_VERSION_MAX_ALLOWED)
 void jit_write_protect(int enable)
 {
 	pthread_jit_write_protect_np(enable);
@@ -1159,7 +1158,6 @@ bool available() noexcept
 	return region.ready();
 #else
 	static const bool supported = [] {
-#if defined(__APPLE__) && defined(__aarch64__) && defined(MAP_JIT)
 		/* A successful MAP_JIT mapping is necessary but not sufficient:
 		 * without a W^X toggle the first store into it faults. Requiring
 		 * the publication route keeps this from promising an engine that
@@ -1175,9 +1173,6 @@ bool available() noexcept
 		(void)munmap(mapping, 16U * 1024U);
 		window.claim();
 		return true;
-#else
-		return false;
-#endif
 	}();
 	return supported;
 #endif

@@ -79,9 +79,12 @@ def load_tool(name: str, file: str):
 
 
 def git(repo: Path, *arguments: str) -> str:
-    # Fixture commits are made as the caller, like the replays under test.
-    return subprocess.run(["git", "-C", str(repo), *arguments], check=True, stdin=subprocess.DEVNULL,
-                          capture_output=True, text=True, env=patch_series.isolated_environment()).stdout.strip()
+    # Fixture commits are made as the caller, like the replays under test. A commit would otherwise start
+    # Git's detached auto-maintenance, which repacks in the background and writes into the repository while
+    # the test's directory is being removed.
+    return subprocess.run(["git", "-C", str(repo), "-c", "maintenance.auto=false", *arguments], check=True,
+                          stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                          env=patch_series.isolated_environment()).stdout.strip()
 
 
 def write(repo: Path, relative: str, text: str) -> None:
