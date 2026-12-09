@@ -12,6 +12,18 @@
 NS_ASSUME_NONNULL_BEGIN
 
 typedef void (^KernariumConsoleOutputHandler)(NSData* data);
+/* A synchronous tap on the runtime's console thread, before any buffering or
+ * dropping. The bytes are borrowed for this call only. Do not wait on main.
+ * A chunk already admitted to the tap can finish there after registration or
+ * epoch changes; its old epoch identifies it. */
+typedef void (^KernariumConsoleReadHandler)(
+    const void* bytes, size_t length, uint64_t epoch);
+/* One batch of console bytes, in order, on the main queue. `droppedBytes`
+ * counts bytes lost after `data` in this batch, saturating at UINT64_MAX.
+ * Use the epoch to distinguish boots, not the timing of a separate restart
+ * notification. */
+typedef void (^KernariumBoundedConsoleOutputHandler)(
+    NSData* data, uint64_t droppedBytes, uint64_t epoch);
 /* A restart event of the guest, delivered on the main queue: `event` is a
  * KERNARIUM_RUNTIME_RESTART_ value and `restartCount` the number of times the
  * guest has restarted. */
@@ -392,8 +404,26 @@ int kernarium_runtime_loader_port_forward_states(
     kernarium_runtime_port_forward_state* _Nullable states, size_t capacity);
 int kernarium_runtime_loader_check_port_forwards(void);
 void kernarium_runtime_loader_send_key(uint16_t code, int pressed);
+/* Legacy, lossless delivery: one main-queue block per chunk. Already queued
+ * calls may still reach the old handler after a clear or replacement. */
 void kernarium_runtime_loader_set_console_output_handler(
     KernariumConsoleOutputHandler _Nullable handler);
+/* Replaces the legacy or bounded registration (both nil clears it). Set from
+ * the main thread, before or after selecting the runtime. Either block may be
+ * nil. Bounded batches keep the oldest waiting bytes and drop excess at the
+ * tail. No new main-queue call to the old bounded handler begins after clear
+ * or replacement, even if the old tap is still running. The legacy setter
+ * also replaces any bounded registration. */
+void kernarium_runtime_loader_set_bounded_console_output_handler(
+    KernariumConsoleReadHandler _Nullable read,
+    KernariumBoundedConsoleOutputHandler _Nullable deliver);
+/* On the main thread, starts a fresh epoch for a bounded registration,
+ * discarding the old pending batch and its drop count. Place this before the
+ * source starts sending the next boot's bytes. The runtime's in-place restart
+ * begins a fresh epoch automatically after the old console thread has joined.
+ * The tap and drain each carry their epoch; a running call never mixes epochs.
+ * Does nothing to legacy output. */
+void kernarium_runtime_loader_mark_console_boundary(void);
 /* Receives the guest's restart events (see
  * kernarium_runtime_set_restart_callback_function), or none for a nil handler.
  * It may be set before a runtime is selected. */

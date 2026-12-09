@@ -2,6 +2,7 @@
 
 #import "KernariumRuntimeLoader.h"
 
+#include "ConsoleOutputRelay.hpp"
 #include "../../darwin/device/camera/camera_tiers.hpp"
 #include "../../darwin/platform/apple/os_address_space.hpp"
 #include "../../darwin/platform/apple/os_memory_limit.hpp"
@@ -32,12 +33,10 @@ std::atomic<const kernarium_runtime_api*> selectedApi;
 uint32_t selectedFlavor;
 bool selectionAttempted;
 /* The runtime relay can still call into the loader while exit() destroys
- * ordinary statics. Keep its lock and retained handler alive together. */
-struct ConsoleOutputHandlerState final {
-    std::mutex mutex;
-    KernariumConsoleOutputHandler handler {nil};
-};
-ConsoleOutputHandlerState& consoleOutput = *new ConsoleOutputHandlerState;
+ * ordinary statics. Keep its lock and retained handlers alive together. */
+guesthost::ConsoleOutputRelay& consoleOutput = *new guesthost::ConsoleOutputRelay(
+    ^(dispatch_block_t block) { dispatch_async(dispatch_get_main_queue(), block); });
+std::mutex consoleRegistrationMutex;
 /* The handler is read on the runtime's callback path, under the runtime's own
  * lock, so it has a mutex of its own that is held only to copy it. Changing
  * the registration, which takes the runtime's lock, is serialized by the
@@ -99,27 +98,14 @@ void forwardConsoleOutput(
     const void* buffer,
     std::size_t length)
 {
-    if (buffer == nullptr || length == 0U)
-        return;
-    NSData* data = [NSData dataWithBytes:buffer length:length];
-    KernariumConsoleOutputHandler handler;
-    {
-        std::lock_guard lock(consoleOutput.mutex);
-        handler = consoleOutput.handler;
-    }
-    if (handler == nil)
-        return;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        handler(data);
-    });
+    consoleOutput.forward(buffer, length);
 }
 
 void updateConsoleOutputForwarder(const kernarium_runtime_api* runtime)
 {
-    std::lock_guard lock(consoleOutput.mutex);
+    std::lock_guard registration(consoleRegistrationMutex);
     runtime->set_console_output_callback(
-        consoleOutput.handler == nil ? nullptr : forwardConsoleOutput,
-        nullptr);
+        consoleOutput.hasHandler() ? forwardConsoleOutput : nullptr, nullptr);
 }
 
 /* Runs on a runtime thread, inside the runtime's call, so it only hands the
@@ -129,6 +115,10 @@ void forwardRestart(
     uint32_t event,
     uint32_t restartCount)
 {
+    // The runtime joins the old console relay before publishing BEGAN and
+    // only starts the next relay after this call returns.
+    if (event == KERNARIUM_RUNTIME_RESTART_BEGAN)
+        consoleOutput.markBoundary();
     KernariumRestartHandler handler;
     {
         std::lock_guard lock(restartHandlerMutex);
@@ -149,7 +139,8 @@ void updateRestartForwarder(const kernarium_runtime_api* runtime)
         std::lock_guard lock(restartHandlerMutex);
         wanted = restartHandler != nil;
     }
-    runtime->set_restart_callback(wanted ? forwardRestart : nullptr, nullptr);
+    runtime->set_restart_callback(
+        wanted || consoleOutput.bounded() ? forwardRestart : nullptr, nullptr);
 }
 
 /* Runs on a runtime thread, inside the runtime's call, so it only hands the
@@ -1193,13 +1184,29 @@ extern "C" void kernarium_runtime_loader_send_key(uint16_t code, int pressed)
 extern "C" void kernarium_runtime_loader_set_console_output_handler(
     KernariumConsoleOutputHandler handler)
 {
-    {
-        std::lock_guard lock(consoleOutput.mutex);
-        consoleOutput.handler = [handler copy];
-    }
-    const kernarium_runtime_api* runtime = api();
-    if (runtime != nullptr)
+    const bool wasBounded = consoleOutput.bounded();
+    consoleOutput.replace(handler);
+    if (const auto* runtime = api()) {
         updateConsoleOutputForwarder(runtime);
+        if (wasBounded)
+            updateRestartForwarder(runtime);
+    }
+}
+
+extern "C" void kernarium_runtime_loader_set_bounded_console_output_handler(
+    KernariumConsoleReadHandler read,
+    KernariumBoundedConsoleOutputHandler deliver)
+{
+    consoleOutput.replace(nil, read, deliver);
+    if (const auto* runtime = api()) {
+        updateRestartForwarder(runtime);
+        updateConsoleOutputForwarder(runtime);
+    }
+}
+
+extern "C" void kernarium_runtime_loader_mark_console_boundary(void)
+{
+    consoleOutput.markBoundary();
 }
 
 extern "C" void kernarium_runtime_loader_set_restart_handler(

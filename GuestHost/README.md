@@ -50,6 +50,16 @@ markers, storage policy, report reasons and localized words.
 and checks the graphics requirement. `UI/` provides the ruler, storage
 panel, usage bar and acknowledgement pages.
 
+## Console output
+
+The loader's legacy handler delivers each chunk on the main queue without
+loss. The opt-in relay can tap the full stream on the runtime's console
+thread and coalesce main-queue delivery with a byte limit and a loss count.
+Registration changes and explicit boundaries discard pending bounded data.
+Both opt-in callbacks carry the console epoch, which also changes at an
+in-place runtime restart, so scanners need not infer boot boundaries from
+main-queue notification order.
+
 ## Session readings
 
 GuestHostCore owns the guest statistics and HUD placement rules, the graphics
