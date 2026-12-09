@@ -13,12 +13,24 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 
 from kernarium_markers import STEAM_PROGRESS
 
 
 STEAM_COMMAND = "/usr/local/bin/steam"
+FETCH_COMMAND = "/usr/local/libexec/kernarium-steam-fetch.py"
+FETCH_OFFLINE, FETCH_SERVER, FETCH_CHECK_FAILED, FETCH_TLS, FETCH_OFFER_CHANGED, FETCH_DISK = range(10, 16)
+FETCH_DOWNLOAD = "Downloading the Steam installer."
+FETCH_MESSAGES = {
+    FETCH_OFFLINE: "Connect to the internet to download the Steam installer.",
+    FETCH_SERVER: "The Steam download server is unavailable. Please try again later.",
+    FETCH_CHECK_FAILED: "The Steam installer download failed verification.",
+    FETCH_TLS: "A secure connection to the Steam download server could not be established.",
+    FETCH_OFFER_CHANGED: "The Steam installer has changed. Update Deckarium and try again.",
+    FETCH_DISK: "The Steam installer could not be saved. Check your game disk and free up space.",
+}
 SCREEN_COMMAND = "/usr/local/libexec/kernarium-screen"
 # How long after Big Picture appears its pointer is kept out of Gamescope's parking pixel.
 POINTER_SETTLE_SECONDS = 60
@@ -209,23 +221,20 @@ def centre_parked_pointer() -> None:
 
 
 def installed(binary: Path) -> bool:
-    """Whether `binary` is a client the session can run: a regular, non-empty file this user may execute.
-
-    A directory is what the storage stage leaves where it cannot place Valve's
-    installer, and executing one ends the session with status 126; so does a
-    file whose execute bit belongs to a class that is not this user's, which the
-    kernel's own access check (this process is the session user) refuses.
-    """
+    """Check a regular, non-empty client using the session user's execute access."""
     try:
-        info = binary.stat()
+        for directory in reversed(binary.parents):
+            if not stat.S_ISDIR(directory.lstat().st_mode):
+                return False
+        info = binary.lstat()
     except OSError:
         return False
     return stat.S_ISREG(info.st_mode) and info.st_size > 0 and os.access(binary, os.X_OK)
 
 
-def start(argv: list[str]) -> subprocess.Popen:
+def start(argv: list[str], *, stdout=2) -> subprocess.Popen:
     """Start a child in its own session and process group, so the whole group can be stopped."""
-    return subprocess.Popen(argv, start_new_session=True, stdout=2)
+    return subprocess.Popen(argv, start_new_session=True, stdout=stdout)
 
 
 def signal_group(process: subprocess.Popen, number: int) -> bool:
@@ -268,6 +277,60 @@ def mark(stage: str) -> None:
         print(f"Kernarium: could not queue progress marker: {error}", file=sys.stderr, flush=True)
 
 
+def fetch_attempt(display, deadline: float, high_water: int) -> tuple[int, float, int]:
+    with tempfile.TemporaryFile() as progress:
+        process = start([FETCH_COMMAND], stdout=progress)
+        try:
+            offset = 0
+            while True:
+                status = process.poll()
+                data = os.pread(progress.fileno(), 4096, offset)
+                complete, separator, _ = data.rpartition(b"\n")
+                offset += len(complete) + len(separator)
+                for line in complete.splitlines():
+                    match = re.fullmatch(rb"progress ([0-9]{1,9}) ([0-9]{1,9})", line)
+                    if match:
+                        count, total = map(int, match.groups())
+                        if 0 < count <= total:
+                            display(FETCH_DOWNLOAD, count / total)
+                            if count > high_water:
+                                high_water = count
+                                deadline = time.monotonic() + STALL_SECONDS
+                if status is not None:
+                    return status, deadline, high_water
+                if time.monotonic() >= deadline:
+                    return FETCH_SERVER, deadline, high_water
+                time.sleep(0.25)
+        finally:
+            stop(process)
+
+
+def await_client(binary: Path, display) -> int:
+    deadline = time.monotonic() + STALL_SECONDS
+    high_water = failed_checks = 0
+    while not installed(binary):
+        display(FETCH_DOWNLOAD)
+        code, deadline, high_water = fetch_attempt(display, deadline, high_water)
+        if code == 0:
+            if installed(binary):
+                return 0
+            code = FETCH_DISK
+        if code not in FETCH_MESSAGES:
+            return code
+
+        display(FETCH_MESSAGES[code])
+        failed_checks += code == FETCH_CHECK_FAILED
+        if (code in (FETCH_OFFER_CHANGED, FETCH_DISK) or failed_checks >= 3
+                or (code != FETCH_OFFLINE and time.monotonic() >= deadline)):
+            # Keep the terminal state visible until the session is stopped.
+            while True:
+                time.sleep(OFFLINE_RETRY_SECONDS)
+        time.sleep(OFFLINE_RETRY_SECONDS)
+        if code == FETCH_OFFLINE:
+            deadline = time.monotonic() + STALL_SECONDS
+    return 0
+
+
 def main() -> int:
     steam = Path.home() / ".local/share/Steam"
     state = Path(os.environ["XDG_RUNTIME_DIR"]) / "kernarium-install.status"
@@ -292,21 +355,17 @@ def main() -> int:
     log = steam / "logs/bootstrap_log.txt"
     try:
         restarts = 0
-        starting_reported = ready_reported = False
+        ready_reported = False
+        mark("steam-starting")
         while restarts < 4:
             if screen.poll() is not None:
                 screen = start([SCREEN_COMMAND, "--status", str(state)])
-            if not installed(steam / "steamrt64/steam"):
-                # The storage stage could not place Valve's installer (it logs why).
-                display("Steam's installer is not on your data disk. Free some space and restart.")
-                time.sleep(OFFLINE_RETRY_SECONDS)
-                continue
+            code = await_client(steam / "steamrt64/steam", display)
+            if code:
+                return code
             reader = LogReader(log)
             startup = Startup(time.monotonic())
             client = start([STEAM_COMMAND, *options])
-            if not starting_reported:
-                mark("steam-starting")
-                starting_reported = True
             visible = False
             unparked_until = 0.0
 

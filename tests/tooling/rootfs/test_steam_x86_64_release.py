@@ -94,7 +94,10 @@ class InputList(unittest.TestCase):
     def test_the_tracked_descriptor_is_well_formed(self) -> None:
         values = image_release.read_acceptance(ROOT / image_release.DESCRIPTOR)
         if values is not None:
-            self.assertEqual(set(values), image_release.ACCEPTANCE_KEYS)
+            expected = set(image_release.ACCEPTANCE_KEYS)
+            if int(values[image_release.PREFIX + "SCHEMA"]) < image_release.SCHEMA_VERSION:
+                expected.add(image_release.PREFIX + "INSTALLER_SHA256")
+            self.assertEqual(set(values), expected)
 
     def test_the_disk_policy_matches_the_storage_stage(self) -> None:
         policy = json.loads((ROOT / image_release.DISK_POLICY).read_text())
@@ -112,9 +115,13 @@ class Schema(unittest.TestCase):
         self.schema = json.loads((PRODUCER / "metadata/release-manifest.schema.json").read_text())
 
     def test_top_level_keys_are_the_verifiers(self) -> None:
-        self.assertEqual(set(self.schema["required"]), image_release.LEGACY_TOP_LEVEL_KEYS)
-        self.assertEqual(set(self.schema["required"] + self.schema["then"]["required"]), image_release.TOP_LEVEL_KEYS)
-        self.assertEqual(set(self.schema["properties"]), image_release.TOP_LEVEL_KEYS)
+        common = set(self.schema["required"])
+        requirements = self.schema["allOf"]
+        self.assertEqual(common | set(requirements[0]["else"]["required"]), image_release.TOP_LEVEL_KEYS)
+        self.assertEqual(common | set(requirements[1]["else"]["required"]), image_release.LEGACY_TOP_LEVEL_KEYS)
+        self.assertEqual(set(requirements[1]["then"]["not"]["required"]), {"installer"})
+        self.assertEqual(requirements[1]["then"]["properties"]["pending_licences"]["maxItems"], 0)
+        self.assertEqual(set(self.schema["properties"]), image_release.TOP_LEVEL_KEYS | {"installer"})
         self.assertFalse(self.schema["additionalProperties"])
 
     def test_nested_keys_are_the_verifiers(self) -> None:
@@ -141,7 +148,7 @@ class Schema(unittest.TestCase):
         self.assertEqual(set(compression["variant"]["enum"]), set(image_release.VARIANTS))
         self.assertEqual(self.schema["properties"]["product_family"]["const"], image_release.PRODUCT_FAMILY)
         self.assertEqual(self.schema["properties"]["schema_version"]["enum"],
-                         [image_release.LEGACY_SCHEMA_VERSION, image_release.SCHEMA_VERSION])
+                         list(image_release.SUPPORTED_SCHEMAS))
         self.assertTrue(
             self.schema["properties"]["directory_name"]["pattern"].startswith("^" + image_release.DIRECTORY_PREFIX))
 
@@ -172,12 +179,7 @@ class Publish(ReleaseCase):
         self.assertEqual(manifest["image"]["compression"],
                          {"algorithm": "zstd", "level": 15, "cluster_bytes": 65536, "variant": "zstd15-64k"})
         self.assertEqual(manifest["image"]["data_layout"], 2)
-        lock = json.loads((self.repo / image_release.LOCK).read_text())
-        self.assertEqual(manifest["installer"], {
-            "manifest": lock["steam_installer_manifest"], "manifest_version": lock["steam_installer_manifest_version"],
-            "package": lock["steam_installer_package"], "package_sha256": lock["steam_installer_package_sha256"],
-            "member": "steamrt64/steam", "member_size": lock["steam_installer_member_size"],
-            "member_sha256": lock["steam_installer_member_sha256"]})
+        self.assertNotIn("installer", manifest)
         self.assertEqual(manifest["kernel"]["slice"], "x86_64")
         self.assertEqual(manifest["kernel"]["release_id"], "order3-fix-x1")
         self.assertEqual(manifest["source"]["guest_graphics"]["mesa_release"], "mesa-26.3.1")
@@ -248,8 +250,8 @@ class Publish(ReleaseCase):
         image_release.verify_release(self.fixture.publish(), self.repo)
 
     def test_an_image_built_from_another_lock_is_refused(self) -> None:
-        self.fixture.candidate = self.fixture.make_candidate(steam_installer_manifest_version="1")
-        with failure(self, "another lock: steam_installer_manifest_version"):
+        self.fixture.candidate = self.fixture.make_candidate(debian_snapshot="20200101T000000Z")
+        with failure(self, "another lock: debian_snapshot"):
             self.fixture.publish()
 
     def test_the_build_must_have_consumed_exactly_the_commits_inputs(self) -> None:
@@ -319,15 +321,14 @@ class Publish(ReleaseCase):
                 with failure(self, "pinned sources|receipt the build supplied|no guest graphics runtime"):
                     self.fixture.publish(release_id=slug(name))
 
-    def test_a_provenance_without_the_graphics_runtime_or_the_locks_installer_is_refused(self) -> None:
+    def test_a_provenance_without_the_graphics_runtime_is_refused(self) -> None:
         self.fixture.candidate = self.fixture.make_candidate(vulkan_runtime={})
         with failure(self, "no guest graphics runtime"):
             self.fixture.publish()
-        for installer in ({"member_sha256": "00" * 32}, {}, None):
-            with self.subTest(installer=installer):
-                self.fixture.candidate = self.fixture.make_candidate(steam_installer=installer)
-                with failure(self, "another installer than the lock pins"):
-                    self.fixture.publish()
+    def test_publish_refuses_provenance_with_a_bundled_installer(self) -> None:
+        self.fixture.candidate = self.fixture.make_candidate(steam_installer={"member_sha256": "00" * 32})
+        with failure(self, "current provenance records a bundled installer"):
+            self.fixture.publish()
 
     def test_a_candidate_that_differs_from_its_checksums_is_refused(self) -> None:
         (self.fixture.candidate / "common/packages.tsv").write_text("tampered\n")
@@ -370,26 +371,22 @@ class Publish(ReleaseCase):
         with failure(self, "mesa: audited licence differs from the producer record"):
             fixture.publish()
 
-    def test_publish_refuses_the_named_pending_installer_even_without_the_pending_manifest_flag(self) -> None:
-        fixture = self.fixture
-        fixture.candidate = fixture.make_candidate(pending_installer=True)
-        for pending in (["steam-client-installer"], []):
-            with self.subTest(pending=pending):
-                path = fixture.candidate / image_release.licences.CANDIDATE_MANIFEST
-                path.write_text(json.dumps({"pending_licences": pending}))
-                fixture.sum(fixture.candidate)
-                with failure(self, "pending licence: steam-client-installer"):
-                    fixture.publish()
-                self.assertFalse((fixture.release_root / fx.DIRECTORY).exists())
+    def test_publish_refuses_an_installer_row_even_with_no_pending_flag(self) -> None:
+        candidate = self.fixture.candidate
+        path = candidate / "common/licences.tsv"
+        with path.open("a") as output:
+            output.write("steam-client-installer\t1\t-\t\t\n")
+        self.fixture.sum(candidate)
+        with failure(self, "licence inventory has a bundled installer"):
+            self.fixture.publish()
 
-    def test_publish_refuses_a_pending_manifest_even_with_a_named_installer_row(self) -> None:
-        fixture = self.fixture
-        path = fixture.candidate / image_release.licences.CANDIDATE_MANIFEST
+    def test_publish_refuses_a_pending_manifest(self) -> None:
+        candidate = self.fixture.candidate
+        path = candidate / image_release.licences.CANDIDATE_MANIFEST
         path.write_text(json.dumps({"pending_licences": ["steam-client-installer"]}))
-        fixture.sum(fixture.candidate)
-        with failure(self, "pending licence: steam-client-installer"):
-            fixture.publish()
-        self.assertFalse(fixture.release_root.exists())
+        self.fixture.sum(candidate)
+        with failure(self, "invalid pending_licences"):
+            self.fixture.publish()
 
     def test_a_candidate_with_a_file_its_checksums_omit_is_refused(self) -> None:
         (self.fixture.candidate / "common/extra.txt").write_text("x\n")
@@ -754,21 +751,6 @@ class Verify(ReleaseCase):
                 path.write_bytes(original)
         image_release.verify_release(self.release, self.repo)
 
-    def test_the_manifest_installer_fields_are_the_locks(self) -> None:
-        lock = json.loads((self.repo / image_release.LOCK).read_text())
-        for key in image_release.INSTALLER_KEYS:
-            with self.subTest(key=key):
-                self.rewrite(self.release, lambda m, key=key: m["installer"].update(
-                    {key: ("0" * 64 if key.endswith("sha256") else m["installer"][key] + ("1" if key != "member_size" else 1)
-                           if key != "member" else "steamrt64/steam")}))
-                if key == "member":
-                    image_release.verify_release(self.release, self.repo)
-                    continue
-                with failure(self, f"differs from the lock: {key}"):
-                    image_release.verify_release(self.release, self.repo)
-                self.rewrite(self.release, lambda m, key=key: m["installer"].update({key: lock[f"steam_installer_{key}"]}))
-        image_release.verify_release(self.release, self.repo)
-
     def test_the_manifests_snapshots_are_the_locks(self) -> None:
         self.rewrite(self.release, lambda m: m["source"].update(debian_snapshot="20200101T000000Z"))
         with failure(self, "source differs from the lock: debian_snapshot"):
@@ -779,19 +761,19 @@ class Verify(ReleaseCase):
         with failure(self, "graphics sources differ from the lock"):
             image_release.verify_release(self.release, self.repo)
 
-    def test_the_provenance_must_record_the_manifests_installer(self) -> None:
+    def test_current_provenance_must_have_no_installer(self) -> None:
         path = self.release / "inventory/provenance.json"
         original = path.read_bytes()
         provenance = json.loads(original)
         for message, change in (
-                ("provenance records another installer", lambda p: p["steam_installer"].update(member_sha256="e" * 64)),
-                ("another installer manifest version", lambda p: p.update(steam_installer_manifest_version=999999))):
+                ("installer digest", lambda p: p.update(steam_installer={"member_sha256": "e" * 64})),
+                ("installer version", lambda p: p.update(steam_installer_manifest_version=999999))):
             with self.subTest(message):
                 changed = json.loads(json.dumps(provenance))
                 change(changed)
                 path.write_text(json.dumps(changed, indent=2, sort_keys=True) + "\n")
                 self.rebind(self.release)
-                with failure(self, message):
+                with failure(self, "current provenance records a bundled installer"):
                     image_release.verify_release(self.release, self.repo)
                 path.write_bytes(original)
                 self.rebind(self.release)
@@ -833,10 +815,7 @@ class Verify(ReleaseCase):
             "another kernel slice": (lambda m: m["kernel"].update(slice="arm64"), "x86_64 slice"),
             "another variant": (lambda m: m["image"]["compression"].update(variant="zstd1"), "variant"),
             "parameters of another variant": (lambda m: m["image"]["compression"].update(level=3), "parameters"),
-            "another installer member": (lambda m: m["installer"].update(member="steamrt32/steam"), "native client"),
-            "a short installer digest": (lambda m: m["installer"].update(member_sha256="ab"), "64 lowercase hexadecimal"),
-            "an installer the lock does not pin": (
-                lambda m: m["installer"].update(member_sha256="ab" * 32), "differs from the lock: member_sha256"),
+            "a bundled installer": (lambda m: m.update(installer={}), "keys differ"),
             "an image section from the earlier schema": (lambda m: m["image"].update(home_mode="overlay"), "keys differ"),
             "a seed section from the earlier schema": (lambda m: m.update(seed={}), "keys differ"),
             "an unknown key": (lambda m: m.update(extra=1), "keys differ"),
@@ -895,34 +874,28 @@ class Acceptance(ReleaseCase):
         path.write_text(text)
         values = image_release.read_acceptance(path)
         self.assertEqual(values, image_release.acceptance_values(manifest, manifest_sha256))
+        self.assertNotIn(image_release.PREFIX + "INSTALLER_SHA256", values)
         self.assertEqual(values["DECKARIUM_IMAGE_ACCEPTED_MANIFEST_SHA256"], manifest_sha256)
         self.assertEqual(release_inputs.parse_trees(values["DECKARIUM_IMAGE_ACCEPTED_INPUT_TREES"]),
                          manifest["outer"]["input_trees"])
         image_release.verify_release(self.release, self.repo, descriptor=path)
 
     def test_pending_manifest_is_neither_verified_nor_accepted(self) -> None:
-        resolved = image_release.load_manifest(self.release)
         self.rewrite(self.release, lambda manifest: manifest.update(pending_licences=["steam-client-installer"]))
-        pending = image_release.load_manifest(self.release)
-        path = self.repo / image_release.DESCRIPTOR
-        path.write_text(image_release.render_acceptance(resolved, pending.sha256))
         for operation in (
             lambda: image_release.verify_release(self.release, self.repo, semantic=False),
-            lambda: image_release.render_acceptance(pending, pending.sha256),
             lambda: self.fixture.accepter.print_acceptance(self.release, self.repo),
             lambda: self.fixture.install(self.release),
         ):
-            with failure(self, "pending licence: steam-client-installer"):
+            with failure(self, "invalid pending_licences"):
                 operation()
         self.assertFalse((self.repo / ".build/deckarium/releases").exists())
 
     def downgrade(self, *, pending: bool) -> str:
         licences = self.release / "inventory/licences.tsv"
-        lines = [line.split("\t") for line in licences.read_text().splitlines()]
-        if pending:
-            lines[-1][3:] = ["", ""]
-        else:
-            lines = [[name, version, terms] for name, version, _, terms, _ in lines]
+        lines = [[name, version, terms] for name, version, _, terms, _
+                 in (line.split("\t") for line in licences.read_text().splitlines())]
+        lines.append(["steam-client-installer", "1", "" if pending else "LicenseRef-Fixture"])
         return self.fixture.legacy_descriptor(
             self.release, "bash\t5.2\n", "".join("\t".join(row) + "\n" for row in lines))
 
@@ -930,7 +903,7 @@ class Acceptance(ReleaseCase):
         text = self.downgrade(pending=True)
         for operation in (lambda: image_release.verify_release(self.release, self.repo),
                           lambda: self.fixture.accepter.print_acceptance(self.release, self.repo)):
-            with failure(self, "new releases require schema 4"):
+            with failure(self, "new releases require schema 5"):
                 operation()
         fx.write(self.repo, image_release.DESCRIPTOR, text)
         with failure(self, "legacy releases require the committed acceptance descriptor"):

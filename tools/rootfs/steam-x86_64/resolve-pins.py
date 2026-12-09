@@ -5,10 +5,8 @@
 This is one of two network tools of the Steam x86-64 producer (the other is
 `prepare-inputs.py`). It writes nothing outside --work and --out and needs no
 privilege: it reads snapshot.debian.org's month listings and Release files and
-Valve's client manifest, downloads the one package that holds Valve's native
-client binary (about 5 MB) to record the binary's digest, and asks each guest
-graphics repository whether the pinned base commit is still where its release
-tag says. It also totals the download a build would make. Its result is
+asks each guest graphics repository whether the pinned base commit is still
+where its release tag says. It also totals the download a build would make. Its result is
 `pins.json`, a proposed `sources.json`, beside a report; a person reviews both
 before the lock changes.
 """
@@ -28,15 +26,12 @@ import subprocess
 import sys
 import urllib.error
 import urllib.request
-import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import steam_inputs as inputs  # noqa: E402
 
 USER_AGENT = "uml-steam-pin-resolver"
 MINIMUM_SNAPSHOT_AGE = datetime.timedelta(hours=24)
-# The manifest of Valve's stable native Linux client, which names the installer.
-MANIFEST_NAME = f"steam_client_{inputs.INSTALLER_PLATFORM}"
 MEBIBYTE = 1 << 20
 
 
@@ -64,18 +59,6 @@ class Fetcher:
                 return response.geturl()
         except (urllib.error.URLError, TimeoutError, OSError):
             return None
-
-    def size(self, url: str, timeout: int = 60) -> tuple[int, int | None]:
-        request = urllib.request.Request(url, method="HEAD", headers={"User-Agent": USER_AGENT})
-        try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
-                length = response.headers.get("Content-Length")
-                return response.status, int(length) if length and length.isdigit() else None
-        except urllib.error.HTTPError as error:
-            return error.code, None
-        except (urllib.error.URLError, TimeoutError, OSError):
-            return 0, None
-
 
 class Report:
     def __init__(self, echo: bool = True) -> None:
@@ -127,59 +110,6 @@ def resolve_snapshot(fetcher: Fetcher, archive: str, suites: tuple[str, ...],
                            "date": date[1].decode() if date else None}
     report.say(f"snapshot {archive}: {chosen} of {len(set(stamps))} listed")
     return {"timestamp": chosen, "releases": releases}
-
-
-def resolve_installer(fetcher: Fetcher, body: bytes, work: Path, report: Report) -> dict:
-    """The package that holds the native client binary, and that binary's digest."""
-    name, size, digest = inputs.ClientManifest(body.decode("utf-8")).installer_package()
-    url = f"{inputs.CLIENT_CDN}/{name}"
-    status, data = fetcher.get(url, limit=inputs.MAX_INSTALLER_BYTES)
-    report.say(f"GET {url} -> {status}, {len(data)} bytes")
-    result: dict = {"package": name, "size": size, "sha256": digest, "status": status}
-    if status != 200:
-        return result
-    if len(data) != size or inputs.sha256_bytes(data) != digest:
-        result["error"] = "the downloaded package differs from the size or SHA-256 its manifest names"
-        report.say(f"  {result['error']}")
-        return result
-    work.mkdir(parents=True, exist_ok=True)
-    archive = work / "installer.zip"
-    archive.write_bytes(data)
-    try:
-        member = inputs.read_installer_member(archive)
-    except (RuntimeError, OSError, zipfile.BadZipFile) as error:
-        result["error"] = str(error)
-        report.say(f"  not the installer package: {error}")
-        return result
-    finally:
-        archive.unlink(missing_ok=True)
-    result.update(member=inputs.INSTALLER_MEMBER, member_size=len(member),
-                  member_sha256=inputs.sha256_bytes(member))
-    report.say(f"  {inputs.INSTALLER_MEMBER}: {len(member)} bytes, sha256 {result['member_sha256']}")
-    return result
-
-
-def resolve_manifest(fetcher: Fetcher, out: Path, work: Path, report: Report) -> dict:
-    url = f"{inputs.CLIENT_CDN}/{MANIFEST_NAME}"
-    status, body = fetcher.get(url, limit=4 * MEBIBYTE)
-    report.say(f"GET {url} -> {status}, {len(body)} bytes")
-    found: dict = {"name": MANIFEST_NAME, "status": status}
-    if status != 200:
-        return found
-    try:
-        manifest = inputs.ClientManifest(body.decode("utf-8"))
-        found["installer"] = resolve_installer(fetcher, body, work, report)
-    except (RuntimeError, UnicodeDecodeError) as error:
-        found["error"] = str(error)
-        report.say(f"  not a client manifest with an installer package: {error}")
-        return found
-    (out / "manifests").mkdir(parents=True, exist_ok=True)
-    (out / "manifests" / MANIFEST_NAME).write_bytes(body)
-    found.update(platform=manifest.platform, version=manifest.version, sha256=inputs.sha256_bytes(body),
-                 package_count=len(manifest.packages), package_bytes=manifest.total_bytes)
-    report.say(f"  version {manifest.version}, {len(manifest.packages)} packages, "
-               f"{manifest.total_bytes / MEBIBYTE:.1f} MiB, sha256 {found['sha256']}")
-    return found
 
 
 def check_graphics_sources(sources: Path, report: Report) -> dict:
@@ -269,11 +199,7 @@ def estimate_debian(work: Path, lock: dict, names: dict[str, list[str]], report:
     return result
 
 
-def proposed_lock(pins: dict, sources: Path) -> dict | None:
-    steam = pins["steam"]
-    installer = steam.get("installer", {})
-    if "member_sha256" not in installer or steam.get("platform") != inputs.INSTALLER_PLATFORM:
-        return None
+def proposed_lock(pins: dict, sources: Path) -> dict:
     return {
         "schema": inputs.LOCK_SCHEMA,
         "debian_suite": "trixie",
@@ -285,14 +211,6 @@ def proposed_lock(pins: dict, sources: Path) -> dict | None:
             for archive in ("debian", "debian_security")
             for suite, release in pins[archive]["releases"].items()
         },
-        "steam_installer_manifest": steam["name"],
-        "steam_installer_manifest_version": steam["version"],
-        "steam_installer_package": installer["package"],
-        "steam_installer_package_size": installer["size"],
-        "steam_installer_package_sha256": installer["sha256"],
-        "steam_installer_member": installer["member"],
-        "steam_installer_member_size": installer["member_size"],
-        "steam_installer_member_sha256": installer["member_sha256"],
         "guest_graphics_sources_sha256": inputs.sha256_file(sources),
     }
 
@@ -315,23 +233,21 @@ def main(argv: list[str] | None = None) -> int:
     pins["debian"] = resolve_snapshot(fetcher, "debian", inputs.DEBIAN_SUITES, now, report)
     pins["debian_security"] = resolve_snapshot(
         fetcher, "debian-security", inputs.SECURITY_SUITES, now, report)
-    pins["steam"] = resolve_manifest(fetcher, options.out, options.work / "installer", report)
     pins["graphics_sources"] = check_graphics_sources(options.graphics_sources, report)
     lock = proposed_lock(pins, options.graphics_sources)
     pins["proposed_lock"] = lock
     pins["estimate"] = {"skipped": True}
-    if lock is not None and not options.skip_estimate:
+    if not options.skip_estimate:
         names = {"base": inputs.package_list("base", options.packages),
                  "builder": inputs.package_list("builder", options.packages)}
         pins["estimate"] = estimate_debian(options.work, lock, names, report)
-    installer = pins["steam"].get("installer", {})
     debian = pins["estimate"].get("builder", {})
-    total = (installer.get("size", 0) + pins["estimate"].get("indexes_bytes", 0) + debian.get("bytes", 0))
+    total = pins["estimate"].get("indexes_bytes", 0) + debian.get("bytes", 0)
     pins["download_estimate_bytes"] = total
     report.say(f"estimated download: {total / MEBIBYTE:.0f} MiB "
-               "(Debian builder-root packages and indexes, Valve's installer package; "
+               "(Debian builder-root packages and indexes; "
                "guest graphics sources are shallow Git fetches, not counted)")
-    complete = lock is not None and all(
+    complete = all(
         item.get("ok", False) for item in pins["graphics_sources"].values() if item.get("checked"))
     report.say("pins: complete" if complete else "pins: INCOMPLETE, see report")
     (options.out / "pins.json").write_text(json.dumps(pins, indent=2, sort_keys=True) + "\n")

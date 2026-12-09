@@ -67,7 +67,7 @@ def prepare_disk(path: Path, size_gib: int) -> None:
 def command(emulator: Path, rootfs: Path, userdata: Path, memory: str, unit: str,
             extra: list[str]) -> list[str]:
     """The emulator's argv. The image is ubd0 (the root) and the data disk ubd1;
-    Valve's client lives on the data disk, which the image's installer starts."""
+    Valve's client is downloaded onto the data disk at first start."""
     for argument in extra:
         if argument.split("=", 1)[0] in RESERVED or argument.startswith("ubd"):
             raise ValueError(f"launcher controls this argument: {argument}")

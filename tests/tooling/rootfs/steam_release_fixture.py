@@ -190,7 +190,6 @@ class Fixture:
                                  for name in steam_inputs.GRAPHICS_COMPONENTS],
             "vulkan_runtime": runtime,
             "vulkan_runtime_receipt_sha256": "22" * 32,
-            "steam_installer": {"member_sha256": lock["steam_installer_member_sha256"]},
         }
 
     def audit_receipt(self, image: bytes, binaries: bytes, **changes: object) -> str:
@@ -211,7 +210,7 @@ class Fixture:
         notices = image_release.licences
         return notices.graphics_rows(self.provenance()["vulkan_runtime"]) + notices.local_rows(self.repo, tracked=True)
 
-    def make_candidate(self, *, pending_installer: bool = False, **overrides: object) -> Path:
+    def make_candidate(self, **overrides: object) -> Path:
         """The producer's output directory for all three variants."""
         candidate = self.root / "candidate"
         shutil.rmtree(candidate, ignore_errors=True)
@@ -237,15 +236,11 @@ class Fixture:
         components = self.direct_rows()
         rows = [("bash", "5.2", "amd64", "", checksum),
                 *((name, version, arch, terms, notices.digest(notice))
-                  for name, version, arch, terms, notice in components),
-                (notices.INSTALLER_ROW, json.loads((self.repo / image_release.LOCK).read_text())[
-                    "steam_installer_manifest_version"], "-",
-                 "" if pending_installer else "LicenseRef-Fixture-Distribution",
-                 "" if pending_installer else checksum)]
+                  for name, version, arch, terms, notice in components)]
         notices.write_inventory(common / "licences.tsv", common / "copyrights.tar.gz", rows,
                                 {checksum: data, **{notices.digest(row[4]): row[4] for row in components}})
         (candidate / notices.CANDIDATE_MANIFEST).write_text(json.dumps(
-            {"pending_licences": [notices.INSTALLER_ROW] if pending_installer else []}) + "\n")
+            {"pending_licences": []}) + "\n")
         self.sum(candidate)
         return candidate
 
@@ -289,7 +284,19 @@ class Fixture:
         receipt["schema"] = image_release.LEGACY_AUDIT_SCHEMA
         receipt.pop("direct_licences")
         audit.write_text(json.dumps(receipt))
-        legacy = {**manifest, "schema_version": image_release.LEGACY_SCHEMA_VERSION}
+        installer = {
+            "manifest": "steam_client_steamrt64", "manifest_version": "1",
+            "package": "fixture.zip", "package_sha256": "11" * 32,
+            "member": "steamrt64/steam", "member_size": 7, "member_sha256": "22" * 32,
+        }
+        provenance_path = release / "inventory/provenance.json"
+        provenance = json.loads(provenance_path.read_text())
+        provenance_path.write_text(json.dumps({
+            **provenance,
+            "steam_installer_manifest_version": installer["manifest_version"],
+            "steam_installer": {"member_sha256": installer["member_sha256"]},
+        }))
+        legacy = {**manifest, "schema_version": image_release.LEGACY_SCHEMA_VERSION, "installer": installer}
         legacy.pop("pending_licences")
         legacy["inventory"] = []
         for entry in manifest["inventory"]:
@@ -301,7 +308,7 @@ class Fixture:
         path.write_text(json.dumps(legacy, indent=2, sort_keys=True) + "\n")
         values = image_release.acceptance_values(legacy, image_release.sha256_file(path))
         lines = []
-        for suffix, numeric in image_release.ACCEPTANCE_FIELDS:
+        for suffix, numeric in (*image_release.ACCEPTANCE_FIELDS, ("INSTALLER_SHA256", False)):
             key = image_release.PREFIX + suffix
             value = values[key]
             lines.append(f"{key}={value if numeric else repr(value)}\n")

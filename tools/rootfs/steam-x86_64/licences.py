@@ -180,22 +180,6 @@ def licence_names(data: bytes) -> str:
     return "; ".join(sorted(names)) if "" not in names else ""
 
 
-def installer_licence(record_path: Path, lock: dict) -> tuple[str, str, str, str, bytes]:
-    record = json.loads(record_path.read_text(encoding="utf-8"))
-    if not isinstance(record, dict) or set(record) != {"member_sha256", "identifier", "notice", "notice_sha256"} or any(
-            not isinstance(value, str) for value in record.values()):
-        raise ValueError("Steam installer distribution notice record is incomplete")
-    if record.get("member_sha256") != lock["steam_installer_member_sha256"]:
-        raise ValueError("Steam installer distribution notice names another pinned member")
-    identifier = record.get("identifier", "")
-    if not LICENCE_REF.fullmatch(identifier) and not canonical_expression(identifier):
-        raise ValueError("Steam installer distribution notice needs a reviewed licence identifier")
-    notice = record.get("notice", "").encode("utf-8")
-    if not notice.strip() or record.get("notice_sha256") != digest(notice):
-        raise ValueError("Steam installer distribution notice is missing or its digest differs")
-    return ("steam-client-installer", lock["steam_installer_manifest_version"], "-", identifier, notice)
-
-
 def read_tsv(path: Path, header: str, width: int) -> list[tuple[str, ...]]:
     first, *lines = path.read_text(encoding="utf-8").splitlines()
     if first != header:
@@ -254,8 +238,7 @@ def direct_records(rows: list[tuple[str, str, str, str, bytes]]) -> dict[str, di
             for name, version, _, terms, data in rows}
 
 
-def inventory(root: Path, packages_path: Path,
-              installer_record: Path | None) -> tuple[list[tuple[str, ...]], dict[str, bytes]]:
+def inventory(root: Path, packages_path: Path) -> tuple[list[tuple[str, ...]], dict[str, bytes]]:
     packages = read_tsv(packages_path, PACKAGE_HEADER, 3)
     if len(set(packages)) != len(packages) or set(packages) != installed_packages(root):
         raise ValueError("package inventory differs from the installed dpkg status")
@@ -274,11 +257,6 @@ def inventory(root: Path, packages_path: Path,
         append(package, version, architecture, licence_names(data), data)
     for row in direct_rows(root):
         append(*row)
-    lock = steam_inputs.read_lock()
-    if installer_record is None:
-        rows.append((INSTALLER_ROW, lock["steam_installer_manifest_version"], "-", "", ""))
-    else:
-        append(*installer_licence(installer_record, lock))
     return rows, notices
 
 
@@ -292,29 +270,28 @@ def write_inventory(output: Path, archive: Path, rows: list[tuple[str, ...]], no
             tar.addfile(member, io.BytesIO(data))
 
 
-def verify_inventory(packages: Path, licences: Path, archive: Path, installer_version: str,
+def verify_inventory(packages: Path, licences: Path, archive: Path,
                      components: dict[str, dict[str, str]],
-                     *, allow_pending: bool = False) -> list[str]:
+                     *, legacy_installer_version: str | None = None) -> None:
     expected = read_tsv(packages, PACKAGE_HEADER, 3)
     rows = read_tsv(licences, LICENCE_HEADER, 5)
     installed = [row[:3] for row in rows if row[2] != "-"]
     if expected != installed or len(set(expected)) != len(expected):
         raise ValueError("licence rows differ from the package inventory")
     direct = {name for name, _, arch, _, _ in rows if arch == "-"}
-    expected_direct = {*components, INSTALLER_ROW}
+    if any(name == INSTALLER_ROW and (arch != "-" or legacy_installer_version is None)
+           for name, _, arch, _, _ in rows):
+        raise ValueError("licence inventory has a bundled installer")
+    expected_direct = set(components)
+    if legacy_installer_version is not None:
+        expected_direct.add(INSTALLER_ROW)
     if direct != expected_direct or len(rows) != len(installed) + len(direct):
         raise ValueError("licence inventory has missing or duplicate directly installed components")
     needed = {}
-    pending = []
     for name, version, arch, terms, checksum in rows:
         if name == INSTALLER_ROW and arch == "-":
-            if version != installer_version:
+            if version != legacy_installer_version:
                 raise ValueError("Steam installer notice version differs from the pinned manifest")
-            if not terms and not checksum:
-                if not allow_pending:
-                    raise ValueError(f"pending licence: {name}")
-                pending.append(name)
-                continue
             if not LICENCE_REF.fullmatch(terms) and not canonical_expression(terms):
                 raise ValueError("Steam installer distribution notice needs a reviewed licence identifier")
         elif arch == "-" and components[name] != {
@@ -339,7 +316,6 @@ def verify_inventory(packages: Path, licences: Path, archive: Path, installer_ve
                 raise ValueError("package licence terms differ from the notice")
     if needed:
         raise ValueError("copyright archive is missing a notice")
-    return pending
 
 
 def main() -> None:
@@ -349,10 +325,6 @@ def main() -> None:
     stages.add_argument("--verify-graphics", nargs=2, type=Path, metavar=("RECEIPT", "SOURCES"))
     parser.add_argument("--root", type=Path)
     parser.add_argument("--packages", type=Path)
-    stages.add_argument("--verify-installer", type=Path, metavar="RECORD")
-    installer = parser.add_mutually_exclusive_group()
-    installer.add_argument("--installer-notice", type=Path)
-    installer.add_argument("--pending-installer-notice", action="store_true")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--copyrights", type=Path)
     parser.add_argument("--candidate-manifest", type=Path)
@@ -363,23 +335,15 @@ def main() -> None:
         elif options.verify_graphics:
             verify_graphics_notices(*options.verify_graphics)
             print("Graphics notices match the pinned sources")
-        elif options.verify_installer:
-            installer_licence(options.verify_installer, steam_inputs.read_lock())
-            print("Steam installer distribution notice matches the pinned member and recorded digest")
         else:
-            if (None in (options.root, options.packages, options.output, options.copyrights, options.candidate_manifest)
-                    or (options.installer_notice is None and not options.pending_installer_notice)):
-                parser.error("--root, --packages, --output, --copyrights, --candidate-manifest and an installer notice state are required")
-            rows, notices = inventory(options.root, options.packages, options.installer_notice)
+            if None in (options.root, options.packages, options.output, options.copyrights, options.candidate_manifest):
+                parser.error("--root, --packages, --output, --copyrights and --candidate-manifest are required")
+            rows, notices = inventory(options.root, options.packages)
             write_inventory(options.output, options.copyrights, rows, notices)
-            pending = verify_inventory(options.packages, options.output, options.copyrights,
-                                       steam_inputs.read_lock()["steam_installer_manifest_version"],
-                                       direct_records(direct_rows(options.root)),
-                                       allow_pending=options.pending_installer_notice)
-            options.candidate_manifest.write_text(json.dumps({"pending_licences": pending}, indent=2) + "\n",
+            verify_inventory(options.packages, options.output, options.copyrights,
+                             direct_records(direct_rows(options.root)))
+            options.candidate_manifest.write_text(json.dumps({"pending_licences": []}, indent=2) + "\n",
                                                   encoding="utf-8")
-            if pending:
-                print(f"Test candidate has pending licences: {', '.join(pending)}")
             package_rows = [row for row in rows if row[2] != "-"]
             review = sum(not row[3] for row in package_rows)
             print(f"Package licence names: {len(package_rows) - review}/{len(package_rows)} "

@@ -1,7 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Seal the Deckarium image from prepared inputs: the system image, which holds
-# Valve's installer and no other file of Valve's, in each compression variant.
+# Seal the Deckarium image from prepared inputs in each compression variant.
 # The sealed file is extracted and audited, and its receipt names its digest.
 set -euo pipefail
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -14,18 +13,15 @@ fail()
 usage()
 {
 	printf '%s\n' 'Usage: build.sh --inputs PATH --graphics PATH --work ABSENT_PATH --output-dir ABSENT_PATH' \
-		'                (--installer-notice FILE | --pending-installer-notice)' \
 		'                [--variants "NAME ..."]'
 	printf '%s\n' 'Variants: zstd3-1m zstd15-64k zstd15-16k (default: zstd15-64k)'
 }
 . "$here/../producer.sh"
-inputs= graphics= installer_notice= pending_installer= work_dir= output_dir= variants=zstd15-64k
+inputs= graphics= work_dir= output_dir= variants=zstd15-64k
 while [ "$#" -gt 0 ]; do
 	case "$1" in
 	--inputs) inputs=$2; shift 2 ;;
 	--graphics) graphics=$2; shift 2 ;;
-	--installer-notice) installer_notice=$2; shift 2 ;;
-	--pending-installer-notice) pending_installer=yes; shift ;;
 	--work) work_dir=$2; shift 2 ;;
 	--output-dir) output_dir=$2; shift 2 ;;
 	--variants) variants=$2; shift 2 ;;
@@ -34,12 +30,6 @@ while [ "$#" -gt 0 ]; do
 	esac
 done
 case "$inputs:$graphics:$work_dir:$output_dir" in /*:/*:/*:/*) ;; *) usage >&2; exit 2 ;; esac
-case "$pending_installer:$installer_notice" in
-yes:) notice_args=(--pending-installer-notice) ;;
-:/*) notice_args=(--installer-notice "$installer_notice")
-	python3 -B "$here/licences.py" --verify-installer "$installer_notice" ;;
-*) usage >&2; exit 2 ;;
-esac
 # One mkfs.erofs option string per variant: the compressor and its level, and the
 # size of a physical cluster, which a guest page fault decompresses whole.
 variant_options()
@@ -191,9 +181,6 @@ sudo -n python3 -B "$repository/tools/rootfs/vulkan/install-runtime.py" \
 	--architecture amd64 --source "$graphics/runtime" \
 	--receipt "$graphics/runtime.receipt.json" --root "$root"
 
-# Valve's installer, the one file of Valve's the image carries.
-sudo -n python3 -B "$here/install-installer.py" --inputs "$inputs" --root "$root"
-
 test -z "$(sudo -n chroot "$root" dpkg --audit)"
 test -z "$(sudo -n chroot "$root" dpkg --print-foreign-architectures)"
 sudo -n find "$root/var/log" -type f -exec truncate -s 0 '{}' +
@@ -213,7 +200,7 @@ sudo -n python3 -B "$here/verify-image.py" --root "$root" --output "$stage/commo
 } > "$stage/common/packages.tsv"
 python3 -B "$here/licences.py" --root "$root" --packages "$stage/common/packages.tsv" \
 	--output "$stage/common/licences.tsv" --copyrights "$stage/common/copyrights.tar.gz" \
-	--candidate-manifest "$stage/common/candidate-manifest.json" "${notice_args[@]}"
+	--candidate-manifest "$stage/common/candidate-manifest.json"
 python3 -B - "$stage/common/builder.json" <<'BUILDER'
 import json, platform, re, subprocess, sys
 first = lambda command: (lambda r: (r.stdout + r.stderr).strip().splitlines()[0])(

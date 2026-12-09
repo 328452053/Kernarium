@@ -6,11 +6,23 @@
   "additionalProperties": false,
   "required": [
     "schema_version", "release_id", "directory_name", "product_family", "acceptance",
-    "published_at_utc", "kernel", "image", "installer", "source", "outer", "producer", "inventory"
+    "published_at_utc", "kernel", "image", "source", "outer", "producer", "inventory"
   ],
-  "if": { "properties": { "schema_version": { "const": 4 } } },
-  "then": { "required": ["pending_licences"] },
-  "else": { "not": { "required": ["pending_licences"] } },
+  "allOf": [
+    {
+      "if": { "properties": { "schema_version": { "const": 3 } } },
+      "then": { "not": { "required": ["pending_licences"] } },
+      "else": { "required": ["pending_licences"] }
+    },
+    {
+      "if": { "properties": { "schema_version": { "const": 5 } } },
+      "then": {
+        "not": { "required": ["installer"] },
+        "properties": { "pending_licences": { "maxItems": 0 } }
+      },
+      "else": { "required": ["installer"] }
+    }
+  ],
   "$defs": {
     "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
     "gitObject": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
@@ -26,7 +38,7 @@
     }
   },
   "properties": {
-    "schema_version": { "enum": [3, 4] },
+    "schema_version": { "enum": [3, 4, 5] },
     "pending_licences": {
       "description": "Directly installed components with licences pending review.",
       "type": "array",

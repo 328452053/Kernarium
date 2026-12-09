@@ -4,10 +4,8 @@
 
 The image is two block devices: the system image (read-only root) and the data
 disk (one ext4 partition). The data disk holds the home, so Valve's client
-lives there: the system image carries only Valve's installer, which this
-script copies into a home that has no client binary. The data disk's layout is
-versioned (DATA_LAYOUT); only this script changes it, and only by raising the
-version.
+lives there. The data disk's layout is versioned (DATA_LAYOUT); only this
+script changes it, and only by raising the version.
 """
 
 from __future__ import annotations
@@ -26,8 +24,6 @@ import time
 from kernarium_markers import emit
 
 IMAGE = Path("/usr/share/uml-steam")
-INSTALLER = IMAGE / "installer"
-CLIENT_BINARY = Path("steamrt64/steam")
 DATA = Path("/userdata")
 STATUS = Path("/run/kernarium-progress.status")
 MOUNTINFO = Path("/proc/self/mountinfo")
@@ -48,7 +44,6 @@ VAR_TMPFS_SIZE = "32m"
 VAR_SCRATCH = Path("/run/kernarium-var")
 USER = (1000, 1000)
 USER_NAME = "uml"
-STEAM = Path("home/uml/.local/share/Steam")
 # A lookup that fails for any reason but "not there" is retried this often, this far apart, and then stops the boot.
 LOOKUP_ATTEMPTS = 3
 LOOKUP_PAUSE = 0.5
@@ -493,122 +488,13 @@ def bind_user_var(data: Path, var: Path = Path("/var"), scratch: Path = VAR_SCRA
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 
 
-def open_directory(parent: int, name: str) -> int:
-    """Open the directory `name` below `parent` without following a link; make it, owned by the user, if absent."""
-    try:
-        return os.open(name, DIRECTORY_FLAGS, dir_fd=parent)
-    except FileNotFoundError:
-        os.mkdir(name, 0o755, dir_fd=parent)
-        descriptor = os.open(name, DIRECTORY_FLAGS, dir_fd=parent)
-        os.fchown(descriptor, *USER)
-        return descriptor
-
-
-def session_groups() -> frozenset[int]:
-    """The groups of the session user as the image defines them: its primary group and every group of the
-    image's /etc/group that lists it, which is the list the session's login gives it."""
-    try:
-        return frozenset(os.getgrouplist(USER_NAME, USER[1]))
-    except OSError:
-        return frozenset({USER[1]})
-
-
-def runnable_by_user(info: os.stat_result) -> bool:
-    """Whether the session user may execute the file `info` describes.
-
-    The class that decides is the user's own (owner), else any of its groups (the primary and the
-    supplementary ones), else everyone else; an execute bit of another class does not count. The
-    stage is root and cannot ask the kernel as the user, so it applies the same rule the kernel does.
-    """
-    if info.st_uid == USER[0]:
-        return bool(info.st_mode & stat.S_IXUSR)
-    if info.st_gid in session_groups():
-        return bool(info.st_mode & stat.S_IXGRP)
-    return bool(info.st_mode & stat.S_IXOTH)
-
-
-def usable_client(parent: int, name: str) -> bool | None:
-    """Whether the leaf `name` is a client the stage leaves alone: a regular, non-empty file the user can execute.
-
-    None is an entry the stage cannot replace by renaming a file over it (a directory).
-    A link, an empty file, or a file the session user may not execute (no execute
-    bit of the class that applies to it) is not a client Steam could run, and Steam
-    itself creates none; the stage replaces it. A client that Steam updated is a
-    regular file the user can execute, and is never overwritten.
-    """
-    try:
-        info = os.stat(name, dir_fd=parent, follow_symlinks=False)
-    except FileNotFoundError:
-        return False
-    if stat.S_ISDIR(info.st_mode):
-        return None
-    return stat.S_ISREG(info.st_mode) and info.st_size > 0 and runnable_by_user(info)
-
-
-def place_installer(data: Path) -> None:
-    """Put Valve's installer in a home that has no usable client binary.
-
-    That is a new home, or one whose client was removed. The client's own
-    updater downloads and installs everything else when it starts; a home that
-    has a client binary is left alone, since the client replaces the installer
-    by updating itself.
-
-    The home belongs to the user and this runs as root, so no entry below it is
-    followed through a link: each directory is opened from its parent with
-    O_NOFOLLOW, the staging file is created exclusively, and its owner and mode are
-    set through its descriptor before it is renamed into place. A failure (a full
-    disk, a directory or a special file where an entry belongs) is logged, leaves no
-    partial binary, and does not stop the boot; the launcher then says that Steam
-    has no installer.
-    """
-    staged = "." + CLIENT_BINARY.name + ".kernarium-installer"
-    descriptors: list[int] = []
-    try:
-        current = os.open(data, DIRECTORY_FLAGS & ~os.O_NOFOLLOW)
-        descriptors.append(current)
-        for part in (*STEAM.parts, *CLIENT_BINARY.parts[:-1]):
-            current = open_directory(current, part)
-            descriptors.append(current)
-        leaf = CLIENT_BINARY.name
-        usable = usable_client(current, leaf)
-        if usable:
-            return
-        if usable is None:
-            raise RuntimeError(f"{leaf} is a directory")
-        status("Preparing Steam")
-        with contextlib.suppress(FileNotFoundError):
-            os.unlink(staged, dir_fd=current)
-        out = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o700,
-                      dir_fd=current)
-        try:
-            with open(INSTALLER / CLIENT_BINARY, "rb") as source, os.fdopen(out, "wb", closefd=False) as sink:
-                shutil.copyfileobj(source, sink, 1 << 20)
-            os.fchown(out, *USER)
-            os.fchmod(out, 0o755)
-            os.fsync(out)
-            os.rename(staged, leaf, src_dir_fd=current, dst_dir_fd=current)
-        except BaseException:
-            with contextlib.suppress(OSError):
-                os.unlink(staged, dir_fd=current)
-            raise
-        finally:
-            os.close(out)
-        os.fsync(current)
-    except (OSError, RuntimeError) as error:
-        print(f"Kernarium: Valve's installer was not placed on the data disk: {error}", flush=True)
-    finally:
-        for descriptor in reversed(descriptors):
-            os.close(descriptor)
-
-
 def prepare_home(data: Path) -> bool:
-    """The home is a real directory of the disk, holds its skeleton, and has the installer.
+    """The home is a real directory of the disk, and holds its skeleton.
 
     The skeleton is what a new home holds besides Steam itself: a few links.
     True means `data/home` may be bound at /home. False means the disk could
     not supply it (a full disk, logged): nothing is to be bound, so the image's
-    own empty home stays, the session starts, and the launcher says that Steam
-    has no installer. The next boot does all of it again. A disk whose home is
+    own empty home stays and the session starts. The next boot does all of it again. A disk whose home is
     not a real directory is not ours, and one whose home cannot be looked up is
     unreadable: both raise, so the empty home never covers a library.
     """
@@ -619,15 +505,14 @@ def prepare_home(data: Path) -> bool:
         print(f"Kernarium: the home was not made on the data disk: {error}", flush=True)
         return False
     try:
-        seed_tree(IMAGE / "home-skel/uml", home / "uml", "Preparing your home")
+        seed_tree(IMAGE / "home-skel" / USER_NAME, home / USER_NAME, "Preparing your home")
     except OSError as error:
         print(f"Kernarium: the home skeleton was not placed on the data disk: {error}", flush=True)
         return False
-    info = lookup(home / "uml")
+    info = lookup(home / USER_NAME)
     if info is None or not stat.S_ISDIR(info.st_mode):
         print("Kernarium: the user's home on the data disk is not a directory; it is left as it is", flush=True)
         return False
-    place_installer(data)
     return True
 
 

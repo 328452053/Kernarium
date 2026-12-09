@@ -129,9 +129,8 @@ def check_provenance(provenance: dict, repository: Path) -> None:
     pins = steam_inputs.graphics_identity_errors(graphics, built, vulkan=repository / "tools/rootfs/vulkan")
     if pins:
         fail("the guest graphics runtime was not built from the pinned sources: " + "; ".join(pins[:3]))
-    carried = provenance.get("steam_installer")
-    if not isinstance(carried, dict) or carried.get("member_sha256") != lock["steam_installer_member_sha256"]:
-        fail("the image carries another installer than the lock pins")
+    if any(key.startswith("steam_installer") for key in provenance):
+        fail("current provenance records a bundled installer")
 
 
 def check_candidate_sums(candidate: Path, staged: str) -> dict[str, str]:
@@ -214,7 +213,7 @@ def compose(system: dict, variant: str, release_id: str, repository: Path, outer
     options = [
         "pinned Debian snapshot",
         "guest graphics runtime built from the pinned sources",
-        "Valve's installer in the system image; the client is downloaded onto the data disk",
+        "client downloaded onto the data disk at first start",
         f"zstd level {level}, {cluster}-byte clusters",
     ]
     return {
@@ -233,15 +232,6 @@ def compose(system: dict, variant: str, release_id: str, repository: Path, outer
                             "variant": variant},
             "data_layout": tracked["image"]["data_layout"],
             "system": system,
-        },
-        "installer": {
-            "manifest": lock["steam_installer_manifest"],
-            "manifest_version": lock["steam_installer_manifest_version"],
-            "package": lock["steam_installer_package"],
-            "package_sha256": lock["steam_installer_package_sha256"],
-            "member": lock["steam_installer_member"],
-            "member_size": lock["steam_installer_member_size"],
-            "member_sha256": lock["steam_installer_member_sha256"],
         },
         "source": {
             "debian_snapshot": lock["debian_snapshot"],
