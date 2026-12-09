@@ -20,12 +20,25 @@ DIAGNOSTIC = "the input's own fault"
 def wrapped(status: int, line: str, stream: str = "stderr") -> int:
     """The wrapper's status for a command that writes `line` and exits with
     `status`, expected to refuse with status 1."""
-    command = (f"import sys; print({line!r}, file=sys.{stream}); "
-               f"raise SystemExit({status})")
+    command = f"import sys; print({line!r}, file=sys.{stream}); raise SystemExit({status})"
     return subprocess.run(
-        [sys.executable, "-B", str(WRAPPER), "--status", "1",
-         "--diagnostic", DIAGNOSTIC, "--", sys.executable, "-B", "-c", command],
-        stdin=subprocess.DEVNULL, capture_output=True, timeout=30,
+        [
+            sys.executable,
+            "-B",
+            str(WRAPPER),
+            "--status",
+            "1",
+            "--diagnostic",
+            DIAGNOSTIC,
+            "--",
+            sys.executable,
+            "-B",
+            "-c",
+            command,
+        ],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=30,
     ).returncode
 
 

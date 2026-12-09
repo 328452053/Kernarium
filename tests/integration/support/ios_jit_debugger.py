@@ -45,6 +45,7 @@ stopped, and lldb continues it.
 """
 
 from __future__ import annotations
+
 # Imported support must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -109,19 +110,22 @@ def parse_bless_mode(text: str) -> BlessMode:
     if text in (BLESS_PACKET, BLESS_SBWRITE):
         return BlessMode(text)
     kind, _, count = text.partition(":")
-    if (kind == BLESS_CHUNK and re.fullmatch(r"[0-9]+", count)
-            and 1 <= int(count) <= MAXIMUM_CHUNK_PAGES):
+    if (
+        kind == BLESS_CHUNK
+        and re.fullmatch(r"[0-9]+", count)
+        and 1 <= int(count) <= MAXIMUM_CHUNK_PAGES
+    ):
         return BlessMode(kind, int(count))
     raise argparse.ArgumentTypeError(
         f"a blessing mode is {BLESS_PACKET}, {BLESS_SBWRITE} or "
-        f"{BLESS_CHUNK}:N (1 to {MAXIMUM_CHUNK_PAGES} pages), not {text!r}")
+        f"{BLESS_CHUNK}:N (1 to {MAXIMUM_CHUNK_PAGES} pages), not {text!r}"
+    )
 
 
 def parse_probe_count(text: str) -> int:
     if re.fullmatch(r"[0-9]+", text) and int(text) <= MAXIMUM_PROBES:
         return int(text)
-    raise argparse.ArgumentTypeError(
-        f"a probe count is 0 to {MAXIMUM_PROBES}, not {text!r}")
+    raise argparse.ArgumentTypeError(f"a probe count is 0 to {MAXIMUM_PROBES}, not {text!r}")
 
 
 def write_spans(address: int, length: int, pages: int) -> Iterator[tuple[int, int]]:
@@ -202,9 +206,7 @@ class JitService:
         started = time.monotonic()
         for start, size in write_spans(address, length, self._mode.pages):
             if not self._write(start, size):
-                self._log(
-                    f"the write at page {(start - address) // PAGE_BYTES} "
-                    f"of {pages} failed")
+                self._log(f"the write at page {(start - address) // PAGE_BYTES} of {pages} failed")
                 return 0
             writes += 1
             self.prepared_pages += page_count(size)
@@ -236,8 +238,9 @@ def _packet(interpreter: object, text: str) -> tuple[str, bool]:
     return (found.group(1).strip() if found else ""), result.Succeeded()
 
 
-def rtt_probe(count: int, calls: list[tuple[str, Callable[[], bool]]],
-              log: Callable[[str], None]) -> None:
+def rtt_probe(
+    count: int, calls: list[tuple[str, Callable[[], bool]]], log: Callable[[str], None]
+) -> None:
     """Time ``count`` of each of the named calls to the process's debug server
     and log their median and mean; a call that fails ends its own series."""
     for name, call in calls:
@@ -249,9 +252,11 @@ def rtt_probe(count: int, calls: list[tuple[str, Callable[[], bool]]],
                 break
             times.append(time.monotonic() - started)
         if times:
-            log(f"round trip probe: {len(times)} {name}s: median "
+            log(
+                f"round trip probe: {len(times)} {name}s: median "
                 f"{statistics.median(times) * 1000:.3f} ms, mean "
-                f"{statistics.fmean(times) * 1000:.3f} ms")
+                f"{statistics.fmean(times) * 1000:.3f} ms"
+            )
 
 
 def serve(debugger, command, _context, _result, _internal) -> None:  # noqa: ANN001
@@ -273,13 +278,11 @@ def serve(debugger, command, _context, _result, _internal) -> None:  # noqa: ANN
         sys.stderr.write(line + "\n")
         if log_file is not None:
             data = (line + "\n").encode()
-            log_file.write(redact.sub(ios_device.DEVICE_PLACEHOLDER, data)
-                           if redact else data)
+            log_file.write(redact.sub(ios_device.DEVICE_PLACEHOLDER, data) if redact else data)
             log_file.flush()
 
     try:
-        _serve(debugger, parsed.timeout, log,
-               mode=parsed.bless_mode, probes=parsed.rtt_probe)
+        _serve(debugger, parsed.timeout, log, mode=parsed.bless_mode, probes=parsed.rtt_probe)
     except Exception:  # noqa: BLE001 - lldb would swallow it silently
         import traceback
 
@@ -290,8 +293,11 @@ def serve(debugger, command, _context, _result, _internal) -> None:  # noqa: ANN
             log_file.close()
 
 
-def _writer(process, interpreter: object,  # noqa: ANN001
-            mode: BlessMode) -> Callable[[int, int], bool]:
+def _writer(
+    process,
+    interpreter: object,  # noqa: ANN001
+    mode: BlessMode,
+) -> Callable[[int, int], bool]:
     """The write ``JitService`` calls for a mode, each tried
     ``PACKET_RETRIES`` times."""
     import lldb
@@ -327,8 +333,12 @@ def _read_cache_disabled(interpreter: object) -> str | None:
     return found[1] if ok and found else None
 
 
-def _probe(process, interpreter: object, count: int,  # noqa: ANN001
-           log: Callable[[str], None]) -> None:
+def _probe(
+    process,
+    interpreter: object,
+    count: int,  # noqa: ANN001
+    log: Callable[[str], None],
+) -> None:
     """The round-trip probe over the stopped process: reads of the byte at its
     program counter, uncached, and ``qC`` packets, which change nothing. It
     times nothing unless the debugger's read cache is off, since a cached read
@@ -348,34 +358,37 @@ def _probe(process, interpreter: object, count: int,  # noqa: ANN001
 
     saved = _read_cache_disabled(interpreter)
     if saved is None:
-        log("round trip probe: the read cache setting could not be read; "
-            "nothing was timed")
+        log("round trip probe: the read cache setting could not be read; nothing was timed")
         return
     try:
         _, ok = _command(interpreter, f"settings set {READ_CACHE_SETTING} true")
         if not ok or _read_cache_disabled(interpreter) != "true":
-            log("round trip probe: the read cache could not be turned off; "
-                "nothing was timed")
+            log("round trip probe: the read cache could not be turned off; nothing was timed")
             return
         rtt_probe(count, [("one-byte read", read), ("no-op packet", no_op)], log)
     finally:
-        _, ok = _command(
-            interpreter, f"settings set {READ_CACHE_SETTING} {saved}")
+        _, ok = _command(interpreter, f"settings set {READ_CACHE_SETTING} {saved}")
         if not ok:
-            log("round trip probe: the read cache setting was not put back "
-                f"to {saved}")
+            log(f"round trip probe: the read cache setting was not put back to {saved}")
 
 
-def _serve(debugger, timeout: float, log: Callable[[str], None], *,  # noqa: ANN001
-           mode: BlessMode = BlessMode(), probes: int = 0) -> None:
+def _serve(
+    debugger,
+    timeout: float,
+    log: Callable[[str], None],
+    *,  # noqa: ANN001
+    mode: BlessMode = BlessMode(),
+    probes: int = 0,
+) -> None:
     import lldb
 
     interpreter = debugger.GetCommandInterpreter()
     process = debugger.GetSelectedTarget().GetProcess()
     deadline = time.monotonic() + timeout
-    while (process.GetState() not in (lldb.eStateStopped, lldb.eStateExited,
-                                      lldb.eStateDetached)
-           and time.monotonic() < deadline):
+    while (
+        process.GetState() not in (lldb.eStateStopped, lldb.eStateExited, lldb.eStateDetached)
+        and time.monotonic() < deadline
+    ):
         time.sleep(0.2)
     if process.GetState() != lldb.eStateStopped:
         log("the process is not stopped; nothing to serve")
@@ -414,8 +427,7 @@ def _serve(debugger, timeout: float, log: Callable[[str], None], *,  # noqa: ANN
                 frame.FindRegister("x0").GetValueAsUnsigned(),
                 frame.FindRegister("x1").GetValueAsUnsigned(),
             )
-            log(f"request {request} "
-                f"{time.monotonic() - attached:.1f} s after attaching")
+            log(f"request {request} {time.monotonic() - attached:.1f} s after attaching")
             reply = service.handle(request)
             if reply is not None and not reply.detach:
                 frame.FindRegister("x0").SetValueFromCString(f"{reply.x0:#x}")
@@ -432,9 +444,7 @@ def _serve(debugger, timeout: float, log: Callable[[str], None], *,  # noqa: ANN
 
 
 def __lldb_init_module(debugger, _internal) -> None:  # noqa: ANN001
-    debugger.HandleCommand(
-        f"command script add -f {pathlib.Path(__file__).stem}.serve jit_serve"
-    )
+    debugger.HandleCommand(f"command script add -f {pathlib.Path(__file__).stem}.serve jit_serve")
 
 
 # --- the host side -------------------------------------------------------
@@ -448,24 +458,36 @@ def device_command(*arguments: str) -> list[str]:
     return ["xcrun", "devicectl", *arguments]
 
 
-def attach_command(device: str, pid: int, log: pathlib.Path,
-                   timeout: float, *, bless_mode: BlessMode = BlessMode(),
-                   rtt_probe_count: int = 0,
-                   lazy_symbols: bool = False) -> list[str]:
+def attach_command(
+    device: str,
+    pid: int,
+    log: pathlib.Path,
+    timeout: float,
+    *,
+    bless_mode: BlessMode = BlessMode(),
+    rtt_probe_count: int = 0,
+    lazy_symbols: bool = False,
+) -> list[str]:
     """lldb, attached to the process, serving it as this file's ``jit_serve``."""
-    settings = (["-o", "settings set symbols.load-on-demand true"]
-                if lazy_symbols else [])
+    settings = ["-o", "settings set symbols.load-on-demand true"] if lazy_symbols else []
     serving = f"jit_serve --log {shlex.quote(str(log))} --timeout {timeout:g}"
     if bless_mode != BlessMode():
         serving += f" --bless-mode {bless_mode}"
     if rtt_probe_count:
         serving += f" --rtt-probe {rtt_probe_count}"
     return [
-        "xcrun", "lldb", "-b", *settings,
-        "-o", f"device select {device}",
-        "-o", f"device process attach -p {pid}",
-        "-o", f"command script import {pathlib.Path(__file__).resolve()}",
-        "-o", serving,
+        "xcrun",
+        "lldb",
+        "-b",
+        *settings,
+        "-o",
+        f"device select {device}",
+        "-o",
+        f"device process attach -p {pid}",
+        "-o",
+        f"command script import {pathlib.Path(__file__).resolve()}",
+        "-o",
+        serving,
     ]
 
 
@@ -478,8 +500,11 @@ def find_pids(listing: object, process_name: str) -> set[int]:
         if isinstance(node, dict):
             executable = node.get("executable")
             pid = node.get("processIdentifier")
-            if (isinstance(executable, str) and isinstance(pid, int)
-                    and f"/{process_name}.app/" in executable):
+            if (
+                isinstance(executable, str)
+                and isinstance(pid, int)
+                and f"/{process_name}.app/" in executable
+            ):
                 found.add(pid)
             for value in node.values():
                 walk(value)
@@ -495,10 +520,20 @@ def application_pids(device: str, process_name: str) -> set[int]:
     """The pids the device lists for the application now."""
     completed = subprocess.run(
         device_command(
-            "device", "info", "processes", "--device", device,
-            "--json-output", "-", "--quiet", "--timeout", "30",
+            "device",
+            "info",
+            "processes",
+            "--device",
+            device,
+            "--json-output",
+            "-",
+            "--quiet",
+            "--timeout",
+            "30",
         ),
-        capture_output=True, stdin=subprocess.DEVNULL, timeout=60,
+        capture_output=True,
+        stdin=subprocess.DEVNULL,
+        timeout=60,
     )
     try:
         listing = json.loads(completed.stdout)
@@ -507,8 +542,7 @@ def application_pids(device: str, process_name: str) -> set[int]:
     return find_pids(listing, process_name)
 
 
-def launched_pid(device: str, process_name: str, before: set[int],
-                 timeout: float) -> int:
+def launched_pid(device: str, process_name: str, before: set[int], timeout: float) -> int:
     """The pid of the process a launch made: the one the device lists for the
     application that ``before``, the pids it listed ahead of the launch, did
     not hold. The newest listed pid is not it when an older instance is still
@@ -524,8 +558,8 @@ def launched_pid(device: str, process_name: str, before: set[int],
             return max(new)
         if time.monotonic() >= deadline:
             raise DebuggerError(
-                f"no new {process_name} process on the device within "
-                f"{timeout:.0f} seconds")
+                f"no new {process_name} process on the device within {timeout:.0f} seconds"
+            )
         time.sleep(1.0)
 
 
@@ -533,24 +567,43 @@ def launch_command(device: str, bundle_id: str) -> list[str]:
     """devicectl, launching the application stopped for a debugger and holding
     its console."""
     return device_command(
-        "device", "process", "launch", "--device", device,
-        "--terminate-existing", "--start-stopped", "--console", bundle_id)
+        "device",
+        "process",
+        "launch",
+        "--device",
+        device,
+        "--terminate-existing",
+        "--start-stopped",
+        "--console",
+        bundle_id,
+    )
 
 
-def start_serving(device: str, pid: int, log: pathlib.Path, *,
-                  serve_timeout: float = 900,
-                  capture: ios_device.DeviceLog,
-                  bless_mode: BlessMode = BlessMode(),
-                  rtt_probe_count: int = 0,
-                  lazy_symbols: bool = False) -> subprocess.Popen[bytes]:
+def start_serving(
+    device: str,
+    pid: int,
+    log: pathlib.Path,
+    *,
+    serve_timeout: float = 900,
+    capture: ios_device.DeviceLog,
+    bless_mode: BlessMode = BlessMode(),
+    rtt_probe_count: int = 0,
+    lazy_symbols: bool = False,
+) -> subprocess.Popen[bytes]:
     """Start lldb serving the stopped process and record filtered diagnostics."""
-    environment = {**os.environ,
-                   LOG_REDACTION: capture.redact.pattern.decode()}
+    environment = {**os.environ, LOG_REDACTION: capture.redact.pattern.decode()}
     return capture.start(
-        attach_command(device, pid, log, serve_timeout, bless_mode=bless_mode,
-                       rtt_probe_count=rtt_probe_count,
-                       lazy_symbols=lazy_symbols),
-        env=environment)
+        attach_command(
+            device,
+            pid,
+            log,
+            serve_timeout,
+            bless_mode=bless_mode,
+            rtt_probe_count=rtt_probe_count,
+            lazy_symbols=lazy_symbols,
+        ),
+        env=environment,
+    )
 
 
 def parse_bundle_id(text: str) -> str:
@@ -558,20 +611,21 @@ def parse_bundle_id(text: str) -> str:
     goes, and a path names no identifier to judge the launch by."""
     if BUNDLE_IDENTIFIER.fullmatch(text) is None:
         raise argparse.ArgumentTypeError(
-            "give the application's bundle identifier, not a path to it")
+            "give the application's bundle identifier, not a path to it"
+        )
     return text
 
 
 def parse_process_name(text: str) -> str:
     if not text or "/" in text or text.casefold().endswith(".app"):
         raise argparse.ArgumentTypeError(
-            "give the application's name alone, the <name> of <name>.app")
+            "give the application's name alone, the <name> of <name>.app"
+        )
     return text
 
 
 def launch_settings(
-    bundle_id: str, pairs: list[str], *, process_name: str,
-    haptics: bool = False
+    bundle_id: str, pairs: list[str], *, process_name: str, haptics: bool = False
 ) -> dict[str, str]:
     """The launch settings from the caller's NAME=VALUE pairs. A launch of
     Andarium names its test guest, and keeps the phone silent unless the run
@@ -584,8 +638,8 @@ def launch_settings(
         andarium.require_test_instance(settings, "--env")
         if andarium.HAPTICS_SETTING in settings:
             raise andarium.AndariumError(
-                f"{andarium.HAPTICS_SETTING} is the --haptics option's, "
-                "not an --env pair")
+                f"{andarium.HAPTICS_SETTING} is the --haptics option's, not an --env pair"
+            )
         if not haptics:
             settings[andarium.HAPTICS_SETTING] = andarium.HAPTICS_OFF
         # This helper is the debugger that serves the request: a Debug build
@@ -602,55 +656,88 @@ def main(argv: list[str] | None = None) -> int:
     """Launch an application stopped, serve its JIT request, hold its console."""
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--device", required=True, help="devicectl identifier or UDID")
-    parser.add_argument("--bundle-id", required=True, type=parse_bundle_id,
-                        help="the application's bundle identifier; a path to "
-                        "the application is refused")
-    parser.add_argument("--process-name", required=True,
-                        type=parse_process_name,
-                        help="the application's name, as in <name>.app")
-    parser.add_argument("--env", action="append", default=[], metavar="NAME=VALUE",
-                        help="a launch setting for the application; an Andarium "
-                        "launch needs ANDARIUM_GUEST_INSTANCE=NAME and "
-                        "states ANDARIUM_JIT=1 unless a pair says "
-                        "otherwise (ANDARIUM_JIT=auto reaches the start question)")
     parser.add_argument(
-        "--haptics", action="store_true",
+        "--bundle-id",
+        required=True,
+        type=parse_bundle_id,
+        help="the application's bundle identifier; a path to the application is refused",
+    )
+    parser.add_argument(
+        "--process-name",
+        required=True,
+        type=parse_process_name,
+        help="the application's name, as in <name>.app",
+    )
+    parser.add_argument(
+        "--env",
+        action="append",
+        default=[],
+        metavar="NAME=VALUE",
+        help="a launch setting for the application; an Andarium "
+        "launch needs ANDARIUM_GUEST_INSTANCE=NAME and "
+        "states ANDARIUM_JIT=1 unless a pair says "
+        "otherwise (ANDARIUM_JIT=auto reaches the start question)",
+    )
+    parser.add_argument(
+        "--haptics",
+        action="store_true",
         help="this run tests haptics: an Andarium launch then states no "
         "haptics setting, so its own Haptics switch decides (without it the "
-        f"launch states {andarium.HAPTICS_SETTING}={andarium.HAPTICS_OFF})")
-    parser.add_argument("--log", type=pathlib.Path, required=True,
-                        help="where the console and the debugger's log go (a directory)")
-    parser.add_argument("--until", default=None, metavar="REGEX",
-                        help="stop holding the console at the first line that matches")
-    parser.add_argument("--pid-timeout", type=float, default=PID_TIMEOUT,
-                        help="how long to wait for the launched process to be listed")
+        f"launch states {andarium.HAPTICS_SETTING}={andarium.HAPTICS_OFF})",
+    )
+    parser.add_argument(
+        "--log",
+        type=pathlib.Path,
+        required=True,
+        help="where the console and the debugger's log go (a directory)",
+    )
+    parser.add_argument(
+        "--until",
+        default=None,
+        metavar="REGEX",
+        help="stop holding the console at the first line that matches",
+    )
+    parser.add_argument(
+        "--pid-timeout",
+        type=float,
+        default=PID_TIMEOUT,
+        help="how long to wait for the launched process to be listed",
+    )
     parser.add_argument("--hold-seconds", type=float, default=600)
     parser.add_argument("--serve-timeout", type=float, default=900)
     parser.add_argument(
-        "--bless-mode", type=parse_bless_mode, default=BlessMode(),
+        "--bless-mode",
+        type=parse_bless_mode,
+        default=BlessMode(),
         metavar="MODE",
         help=f"how the debugger makes each page runnable: {BLESS_PACKET} "
-        f"(default), {BLESS_SBWRITE} or {BLESS_CHUNK}:N")
+        f"(default), {BLESS_SBWRITE} or {BLESS_CHUNK}:N",
+    )
     parser.add_argument(
-        "--rtt-probe", type=parse_probe_count, default=0, metavar="K",
-        help="time K one-byte reads and K no-op packets before the process runs")
+        "--rtt-probe",
+        type=parse_probe_count,
+        default=0,
+        metavar="K",
+        help="time K one-byte reads and K no-op packets before the process runs",
+    )
     parser.add_argument(
-        "--lazy-symbols", action="store_true",
-        help="lldb loads symbols only when it needs them")
+        "--lazy-symbols", action="store_true", help="lldb loads symbols only when it needs them"
+    )
     ios_device_reports.add_arguments(parser)
     options = parser.parse_args(argv)
     try:
         settings = launch_settings(
-            options.bundle_id, options.env,
-            process_name=options.process_name, haptics=options.haptics)
+            options.bundle_id,
+            options.env,
+            process_name=options.process_name,
+            haptics=options.haptics,
+        )
     except andarium.AndariumError as error:
         parser.error(str(error))
     try:
-        ios_device_reports.preflight(
-            options, [], extra_processes=[options.process_name])
+        ios_device_reports.preflight(options, [], extra_processes=[options.process_name])
     except ios_device_reports.ReportsShort as short:
-        print("ios_jit_debugger.py: "
-              f"{ios_device_reports.refusal_line(short)}", file=sys.stderr)
+        print(f"ios_jit_debugger.py: {ios_device_reports.refusal_line(short)}", file=sys.stderr)
         return ios_device_reports.EXIT_REPORTS_SHORT
     options.log.mkdir(parents=True, exist_ok=True)
     console_log = options.log / "console.log"
@@ -667,18 +754,21 @@ def main(argv: list[str] | None = None) -> int:
     with console_log.open("wb") as console, (options.log / "lldb.log").open("wb") as lldb:
         console_capture = ios_device.DeviceLog(console, redact, retain=True)
         launch = console_capture.start(
-            launch_command(options.device, options.bundle_id), env=environment)
+            launch_command(options.device, options.bundle_id), env=environment
+        )
         try:
-            pid = launched_pid(
-                options.device, options.process_name, before,
-                options.pid_timeout)
+            pid = launched_pid(options.device, options.process_name, before, options.pid_timeout)
             debugger_capture = ios_device.DeviceLog(lldb, redact)
             debugger = start_serving(
-                options.device, pid, serve_log,
-                serve_timeout=options.serve_timeout, capture=debugger_capture,
+                options.device,
+                pid,
+                serve_log,
+                serve_timeout=options.serve_timeout,
+                capture=debugger_capture,
                 bless_mode=options.bless_mode,
                 rtt_probe_count=options.rtt_probe,
-                lazy_symbols=options.lazy_symbols)
+                lazy_symbols=options.lazy_symbols,
+            )
             try:
                 debugger.wait(timeout=options.serve_timeout + 60)
             finally:
@@ -687,8 +777,7 @@ def main(argv: list[str] | None = None) -> int:
             until = re.compile(options.until) if options.until else None
             deadline = time.monotonic() + options.hold_seconds
             while launch.poll() is None and time.monotonic() < deadline:
-                if until is not None and until.search(
-                        console_capture.transcript()):
+                if until is not None and until.search(console_capture.transcript()):
                     break
                 time.sleep(1.0)
         finally:

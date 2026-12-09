@@ -37,9 +37,12 @@ class GoldenDisks(unittest.TestCase):
     def test_boot_py_still_writes_these_disks(self) -> None:
         for size in golden.SIZES_GIB:
             committed = (COMMITTED / golden.golden_name(size)).read_bytes()
-            self.assertEqual(golden.masked(golden.generate(size)), golden.masked(committed),
-                             f"boot.py's {size} GiB disk changed; regenerate the golden files "
-                             "and read the unit test's expectations again")
+            self.assertEqual(
+                golden.masked(golden.generate(size)),
+                golden.masked(committed),
+                f"boot.py's {size} GiB disk changed; regenerate the golden files "
+                "and read the unit test's expectations again",
+            )
 
     def test_the_identifiers_are_random_per_disk(self) -> None:
         first, second = golden.generate(4), golden.generate(4)

@@ -11,6 +11,7 @@ feeds the comparison dumps in the audit's format and no guest starts.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -22,9 +23,7 @@ import unittest
 RUNNER = pathlib.Path(__file__).resolve().parents[2] / "integration/restart"
 SUPPORT = RUNNER.parent / "support"
 sys.path.insert(0, str(SUPPORT))
-SPEC = importlib.util.spec_from_file_location(
-    "run_guest_restart", RUNNER / "run_guest_restart.py"
-)
+SPEC = importlib.util.spec_from_file_location("run_guest_restart", RUNNER / "run_guest_restart.py")
 assert SPEC is not None and SPEC.loader is not None
 run_guest_restart = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(run_guest_restart)
@@ -32,8 +31,9 @@ SPEC.loader.exec_module(run_guest_restart)
 REPLY = run_guest_restart.REPLY_PORTS
 
 
-def dump(*, threads: int = 9, reply: int = 10, send: int = 10,
-         extra: tuple[str, ...] = ()) -> dict[str, list[str]]:
+def dump(
+    *, threads: int = 9, reply: int = 10, send: int = 10, extra: tuple[str, ...] = ()
+) -> dict[str, list[str]]:
     """An audit dump with the lines the comparison reads."""
     lines = [
         f"threads {threads}",
@@ -74,8 +74,7 @@ class AuditComparisonTests(unittest.TestCase):
 
     def test_every_other_kind_of_port_must_be_the_same(self):
         found = self.differences(dump(send=10), dump(send=11))
-        self.assertEqual(
-            found, ["port rights=0x10000 kobject=1: 10 at the first boot, 11 now"])
+        self.assertEqual(found, ["port rights=0x10000 kobject=1: 10 at the first boot, 11 now"])
 
     def test_other_threads_are_still_a_difference(self):
         found = self.differences(dump(threads=9), dump(threads=10))
@@ -85,8 +84,8 @@ class AuditComparisonTests(unittest.TestCase):
         first = run_guest_restart.parse_dump(f"port 10 {REPLY}\nend\n")
         other = run_guest_restart.parse_dump(f"port 9 {REPLY}\nend\n")
         self.assertEqual(
-            self.differences(first, other),
-            [f"port {REPLY}: 10 at the first boot, 9 now"])
+            self.differences(first, other), [f"port {REPLY}: 10 at the first boot, 9 now"]
+        )
 
 
 if __name__ == "__main__":

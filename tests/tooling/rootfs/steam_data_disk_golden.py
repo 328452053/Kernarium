@@ -70,9 +70,12 @@ def generate(size_gib: int) -> bytes:
 # The fields that differ between two disks of one size: both headers' CRCs and
 # identifiers, the entries' CRC, and the partition's identifier.
 MASKED = (
-    (SECTOR + 16, 4), (SECTOR + 56, 16), (SECTOR + 88, 4),
+    (SECTOR + 16, 4),
+    (SECTOR + 56, 16),
+    (SECTOR + 88, 4),
     (2 * SECTOR + 16, 16),
-    (HEAD_SECTORS * SECTOR + 16, 4), (HEAD_SECTORS * SECTOR + 56, 16),
+    (HEAD_SECTORS * SECTOR + 16, 4),
+    (HEAD_SECTORS * SECTOR + 56, 16),
     (HEAD_SECTORS * SECTOR + 88, 4),
 )
 
@@ -81,7 +84,7 @@ def masked(golden: bytes) -> bytes:
     """The golden file with the fields that differ between disks zeroed."""
     result = bytearray(golden)
     for offset, length in MASKED:
-        result[offset:offset + length] = bytes(length)
+        result[offset : offset + length] = bytes(length)
     return bytes(result)
 
 

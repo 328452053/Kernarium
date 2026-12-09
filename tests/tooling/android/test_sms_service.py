@@ -19,6 +19,7 @@ and the service's own sources compile down to Java 8.
 """
 
 from __future__ import annotations
+
 __import__("sys").dont_write_bytecode = True
 
 import pathlib
@@ -32,7 +33,17 @@ import jdk_requirement
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPOSITORY = HERE.parents[2]
-SOURCES = REPOSITORY / "android" / "lineage-24" / "overlay" / "sms" / "src" / "android" / "kernarium" / "sms"
+SOURCES = (
+    REPOSITORY
+    / "android"
+    / "lineage-24"
+    / "overlay"
+    / "sms"
+    / "src"
+    / "android"
+    / "kernarium"
+    / "sms"
+)
 TESTS = HERE / "sms" / "android" / "kernarium" / "sms"
 STUBS = HERE / "sms" / "stubs"
 GOLDEN = REPOSITORY / "tests" / "unit" / "andarium" / "fixtures" / "sms-golden-frames.txt"
@@ -40,8 +51,17 @@ SENDERS = GOLDEN.with_name("sms-sender-names.txt")
 ANDROID_GLUE = ("Delivery.java", "HostService.java")
 # VsockListener names only android.system, which the stubs stand in for.
 STUB_COMPILED = {"VsockListener.java"}
-PLATFORM_FREE = {"Answer.java", "DeliverPdu.java", "DeliveryRecord.java", "DeliveryService.java", "HostFrame.java",
-                 "Message.java", "RecordFiles.java", "RecordStore.java", "Server.java"}
+PLATFORM_FREE = {
+    "Answer.java",
+    "DeliverPdu.java",
+    "DeliveryRecord.java",
+    "DeliveryService.java",
+    "HostFrame.java",
+    "Message.java",
+    "RecordFiles.java",
+    "RecordStore.java",
+    "Server.java",
+}
 # The test classes that run, each printing PASS.
 MAINS = ("SmsServiceTest", "RecordTest", "ChannelTest")
 MANIFEST = SOURCES.parents[3] / "AndroidManifest.xml"
@@ -55,9 +75,13 @@ MINIMUM_JAVA = 14
 # (Os.accept with a SocketAddress, which the first peer-from-accept change called, and which no image build could
 # compile) is not public in the stub and is not on this list: the service reaches it by reflection only.
 OS_PUBLIC = {
-    "FileDescriptor accept(FileDescriptor,InetSocketAddress)", "void close(FileDescriptor)",
-    "int fcntlInt(FileDescriptor,int,int)", "SocketAddress getpeername(FileDescriptor)", "int poll(StructPollfd[],int)",
-    "int read(FileDescriptor,byte[],int,int)", "void shutdown(FileDescriptor,int)",
+    "FileDescriptor accept(FileDescriptor,InetSocketAddress)",
+    "void close(FileDescriptor)",
+    "int fcntlInt(FileDescriptor,int,int)",
+    "SocketAddress getpeername(FileDescriptor)",
+    "int poll(StructPollfd[],int)",
+    "int read(FileDescriptor,byte[],int,int)",
+    "void shutdown(FileDescriptor,int)",
     "int write(FileDescriptor,byte[],int,int)",
 }
 # The service takes the listening socket from the holder of the port and never makes, binds or listens on one: the
@@ -65,8 +89,19 @@ OS_PUBLIC = {
 OS_NEVER_CALLED = {"socket", "bind", "listen", "connect"}
 OS_HIDDEN = {"FileDescriptor accept(FileDescriptor,SocketAddress)"}
 OS_CONSTANTS = {
-    "EAGAIN", "ECONNABORTED", "EINTR", "FD_CLOEXEC", "F_SETFD", "F_SETFL", "O_NONBLOCK", "POLLERR", "POLLHUP", "POLLIN",
-    "POLLOUT", "SHUT_RDWR", "VMADDR_CID_ANY",
+    "EAGAIN",
+    "ECONNABORTED",
+    "EINTR",
+    "FD_CLOEXEC",
+    "F_SETFD",
+    "F_SETFL",
+    "O_NONBLOCK",
+    "POLLERR",
+    "POLLHUP",
+    "POLLIN",
+    "POLLOUT",
+    "SHUT_RDWR",
+    "VMADDR_CID_ANY",
 }
 VM_SOCKET_ADDRESS_CALLS = {"getSvmCid", "getSvmPort"}
 METHOD = re.compile(r"^    (public )?static ([\w\[\]]+) (\w+)\(([^)]*)\)", re.MULTILINE)
@@ -80,7 +115,11 @@ def manifest_problems() -> list[str]:
     application = root.find("application")
     if application is None:
         return ["the manifest has no application"]
-    problems = [f"declares a <{child.tag}> beside its application" for child in root if child.tag != "application"]
+    problems = [
+        f"declares a <{child.tag}> beside its application"
+        for child in root
+        if child.tag != "application"
+    ]
     if application.get(f"{ANDROID}persistent") is not None:
         problems.append("sets android:persistent: nothing runs between messages")
     if application.get(f"{ANDROID}name") is not None:
@@ -95,12 +134,20 @@ def manifest_problems() -> list[str]:
     if service.get(f"{ANDROID}name") != ".HostService":
         problems.append("does not declare HostService")
     if service.get(f"{ANDROID}exported") != "false":
-        problems.append("does not say android:exported=\"false\" for its service")
+        problems.append('does not say android:exported="false" for its service')
     if len(service) != 0:
         problems.append("gives its service an intent filter or meta-data")
-    problems += [f"gives its service android:{attribute}" for attribute in ("permission", "process", "enabled",
-                                                                          "isolatedProcess", "foregroundServiceType")
-                 if service.get(f"{ANDROID}{attribute}") is not None]
+    problems += [
+        f"gives its service android:{attribute}"
+        for attribute in (
+            "permission",
+            "process",
+            "enabled",
+            "isolatedProcess",
+            "foregroundServiceType",
+        )
+        if service.get(f"{ANDROID}{attribute}") is not None
+    ]
     return problems
 
 
@@ -109,7 +156,11 @@ def os_methods(source: str) -> tuple[set[str], set[str]]:
     public: set[str] = set()
     hidden: set[str] = set()
     for modifier, result, name, parameters in METHOD.findall(source):
-        types = ",".join(" ".join(parameter.split()[:-1]) for parameter in parameters.split(",") if parameter.strip())
+        types = ",".join(
+            " ".join(parameter.split()[:-1])
+            for parameter in parameters.split(",")
+            if parameter.strip()
+        )
         (public if modifier else hidden).add(f"{result} {name}({types})")
     return public, hidden
 
@@ -119,24 +170,34 @@ def surface_problems(sources: list[pathlib.Path]) -> list[str]:
     problems = []
     public, hidden = os_methods((STUBS / "android" / "system" / "Os.java").read_text())
     if public != OS_PUBLIC:
-        problems.append(f"the stub Os is public for {sorted(public ^ OS_PUBLIC)}, which differs from the list of the "
-                        "platform's public API")
+        problems.append(
+            f"the stub Os is public for {sorted(public ^ OS_PUBLIC)}, which differs from the list of the "
+            "platform's public API"
+        )
     if hidden != OS_HIDDEN:
         problems.append(f"the stub Os hides {sorted(hidden)}, not {sorted(OS_HIDDEN)}")
     for path in sources:
         text = re.sub(r"//[^\n]*", "", re.sub(r"/\*.*?\*/", "", path.read_text(), flags=re.DOTALL))
         for name in set(re.findall(r"\bOs\.(\w+)\(", text)):
             if name in OS_NEVER_CALLED:
-                problems.append(f"{path.name} calls Os.{name}: the holder of the port makes, binds and listens on the "
-                                "socket, never the service")
+                problems.append(
+                    f"{path.name} calls Os.{name}: the holder of the port makes, binds and listens on the "
+                    "socket, never the service"
+                )
             elif not any(signature.split("(")[0].split()[-1] == name for signature in OS_PUBLIC):
-                problems.append(f"{path.name} calls Os.{name}, which the platform's public API does not have")
+                problems.append(
+                    f"{path.name} calls Os.{name}, which the platform's public API does not have"
+                )
         for constant in set(re.findall(r"\bOsConstants\.(\w+)", text)):
             if constant not in OS_CONSTANTS:
-                problems.append(f"{path.name} uses OsConstants.{constant}, which no image build has compiled")
+                problems.append(
+                    f"{path.name} uses OsConstants.{constant}, which no image build has compiled"
+                )
         for call in set(re.findall(r"\.(getSvm\w+)\(", text)):
             if call not in VM_SOCKET_ADDRESS_CALLS:
-                problems.append(f"{path.name} calls VmSocketAddress.{call}, which no image build has compiled")
+                problems.append(
+                    f"{path.name} calls VmSocketAddress.{call}, which no image build has compiled"
+                )
     return problems
 
 
@@ -151,8 +212,11 @@ def main() -> int:
     javac, java = tools["javac"], tools["java"]
     sources = sorted(path for path in SOURCES.glob("*.java") if path.name not in ANDROID_GLUE)
     if {path.name for path in sources} != PLATFORM_FREE | STUB_COMPILED:
-        print(f"FAIL: the sources outside the Android glue are {sorted(path.name for path in sources)}, "
-              f"not {sorted(PLATFORM_FREE | STUB_COMPILED)}", file=sys.stderr)
+        print(
+            f"FAIL: the sources outside the Android glue are {sorted(path.name for path in sources)}, "
+            f"not {sorted(PLATFORM_FREE | STUB_COMPILED)}",
+            file=sys.stderr,
+        )
         return 1
     for name in ANDROID_GLUE:
         if not (SOURCES / name).is_file():
@@ -166,21 +230,48 @@ def main() -> int:
         classes = pathlib.Path(scratch) / "classes"
         classes.mkdir()
         compiled = subprocess.run(
-            [javac, "--release", str(MINIMUM_JAVA), "-Xlint:all", "-Werror", "-encoding", "UTF-8",
-             "-d", str(classes),
-             *(str(path) for path in sources), *(str(path) for path in sorted(STUBS.rglob("*.java"))),
-             *(str(path) for path in sorted(TESTS.glob("*.java")))],
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=240,
-            check=False)
+            [
+                javac,
+                "--release",
+                str(MINIMUM_JAVA),
+                "-Xlint:all",
+                "-Werror",
+                "-encoding",
+                "UTF-8",
+                "-d",
+                str(classes),
+                *(str(path) for path in sources),
+                *(str(path) for path in sorted(STUBS.rglob("*.java"))),
+                *(str(path) for path in sorted(TESTS.glob("*.java"))),
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=240,
+            check=False,
+        )
         if compiled.returncode != 0:
             print(f"FAIL: javac:\n{compiled.stdout}", file=sys.stderr)
             return 1
         for main_class in MAINS:
-            ran = subprocess.run([java, "-Dfile.encoding=UTF-8", f"-Dsms.golden={GOLDEN}",
-                                  f"-Dsms.senders={SENDERS}", "-cp", str(classes),
-                                  f"android.kernarium.sms.{main_class}"],
-                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                 timeout=240, check=False)
+            ran = subprocess.run(
+                [
+                    java,
+                    "-Dfile.encoding=UTF-8",
+                    f"-Dsms.golden={GOLDEN}",
+                    f"-Dsms.senders={SENDERS}",
+                    "-cp",
+                    str(classes),
+                    f"android.kernarium.sms.{main_class}",
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                timeout=240,
+                check=False,
+            )
             print(ran.stdout, end="")
             if ran.returncode != 0 or not ran.stdout.rstrip().endswith("PASS"):
                 print(f"FAIL: {main_class}", file=sys.stderr)
