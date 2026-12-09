@@ -11,7 +11,8 @@ state is ``IsViewable``.
 
 The harness never modifies a guest image. Phase times therefore come from what
 an unmodified appliance already records: systemd's monotonic unit timestamps,
-the storage stage's progress file, and Steam's own ``bootstrap_log.txt``. They
+the storage stage's progress file, the installer fetch record, and Steam's own
+``bootstrap_log.txt``. They
 are read once per boot over the ttyS0 autologin console and converted to
 seconds since emulator exec through one clock anchor, read in a command of its
 own and bracketed by host monotonic readings so it is paired with the host time
@@ -161,7 +162,10 @@ PHASE_REPORT = (
     "\"$(stat -c %Y " + STORAGE_STATUS + " 2>/dev/null)\"; "
     "printf 'storage_status_text=%s\\n' "
     "\"$(tail -n1 " + STORAGE_STATUS + " 2>/dev/null)\"; "
-    "printf 'userdata_fstype=%s\\n' \"$(findmnt -n -o FSTYPE /userdata 2>/dev/null)\""
+    "printf 'userdata_fstype=%s\\n' \"$(findmnt -n -o FSTYPE /userdata 2>/dev/null)\"; "
+    "printf 'installer_boot_id=%s\\n' \"$(cat /proc/sys/kernel/random/boot_id)\"; "
+    "printf 'installer_record=%s\\n' \"$(sudo -n -u \"$SUDO_USER\" -H /bin/sh -c "
+    "'head -c 2048 \"$HOME/.local/state/kernarium/installer.json\"' 2>/dev/null)\""
 )
 
 
@@ -404,6 +408,28 @@ def bootstrap_phases(log: str, realtime_shift: float,
     return phases
 
 
+def installer_fetch_phase(report: dict[str, str], monotonic_shift: float) -> dict[str, object]:
+    """Use only a complete successful fetch record from this guest boot."""
+    try:
+        record = json.loads(report.get("installer_record", ""))
+    except ValueError:
+        return {}
+    boot_id = report.get("installer_boot_id")
+    if not isinstance(record, dict) or not boot_id or record.get("boot_id") != boot_id:
+        return {}
+    start, end = record.get("start_monotonic_ns"), record.get("end_monotonic_ns")
+    size = record.get("package_size")
+    if (type(start) is not int or type(end) is not int or not 0 < start <= end < (1 << 64)
+            or type(size) is not int or not 0 < size <= (64 << 20)):
+        return {}
+    return {
+        "installer_fetch_start": round(monotonic_shift + start / 1e9, 3),
+        "installer_fetch_end": round(monotonic_shift + end / 1e9, 3),
+        "installer_fetch_seconds": round((end - start) / 1e9, 3),
+        "installer_fetch_bytes": size,
+    }
+
+
 def collect_phases(guest: SteamGuest, first_boot: bool) -> dict[str, object]:
     # Bracket the anchor command so the guest's clock reading is paired with
     # the host time it actually happened at. The residual error is half a
@@ -450,6 +476,7 @@ def collect_phases(guest: SteamGuest, first_boot: bool) -> dict[str, object]:
         BOOTSTRAP_UPDATE_LINES + BOOTSTRAP_LOG + " 2>/dev/null | tail -n 60", 120)
     phases.update(bootstrap_phases(log.output, realtime_shift,
                                    guest_utc_offset(report)))
+    phases.update(installer_fetch_phase(report, monotonic_shift))
     phases["first_boot"] = first_boot
     return phases
 
@@ -544,19 +571,23 @@ def one_boot(image: dict[str, object], userdata: pathlib.Path,
 
 
 def derived_totals(record: dict[str, object]) -> None:
-    """Add the network-independent view of a first boot.
-
-    Steam's bootstrap log lives on the retained data disk, so a later boot
-    still reads the download an earlier boot performed. Those lines convert to
-    negative offsets, and subtracting that window would understate a boot that
-    downloaded nothing at all; only a window inside this boot is deducted.
-    """
+    """Deduct completed download windows from this boot's elapsed time."""
     total = record.get("boot_seconds")
-    start = record.get("steam_download_start")
-    end = record.get("steam_download_end")
-    if isinstance(total, (int, float)) and isinstance(start, (int, float)) \
-            and isinstance(end, (int, float)) and end >= start >= 0:
-        record["boot_seconds_excluding_download"] = round(total - (end - start), 3)
+    if not isinstance(total, (int, float)):
+        return
+    windows = []
+    for phase in ("installer_fetch", "steam_download"):
+        start, end = record.get(f"{phase}_start"), record.get(f"{phase}_end")
+        if isinstance(start, (int, float)) and isinstance(end, (int, float)) and 0 <= start <= end <= total:
+            windows.append((start, end))
+    if windows:
+        # Guest wall-clock log timestamps can overlap the fetch window by their
+        # one-second resolution. Deduct the overlapping time only once.
+        deducted = previous_end = 0.0
+        for start, end in sorted(windows):
+            deducted += max(0, end - max(start, previous_end))
+            previous_end = max(previous_end, end)
+        record["boot_seconds_excluding_download"] = round(total - deducted, 3)
 
 
 def one_run(image: dict[str, object], options: argparse.Namespace,
@@ -700,13 +731,15 @@ def summarize(results: list[dict[str, object]]) -> list[str]:
 PHASE_OFFSETS = (
     "guest_kernel_start", "storage_ready", "graphical_target_active",
     "steam_gaming_service_exec_start", "serial_console_ready",
-    "steam_check_for_updates", "steam_download_start", "steam_download_end",
+    "installer_fetch_start", "installer_fetch_end", "steam_check_for_updates",
+    "steam_download_start", "steam_download_end",
     "steam_extract_package", "steam_install_update", "steam_update_complete",
     "big_picture_viewable",
 )
 # Durations and sizes, which are not points on the boot timeline.
 PHASE_MAGNITUDES = (
-    "boot_seconds_excluding_download", "steam_download_seconds",
+    "boot_seconds_excluding_download", "installer_fetch_seconds", "installer_fetch_bytes",
+    "steam_download_seconds",
     "steam_download_bytes", "shutdown_seconds",
 )
 PHASE_ORDER = PHASE_OFFSETS + PHASE_MAGNITUDES
