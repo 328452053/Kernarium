@@ -500,18 +500,13 @@ class GpuGuestSafetyTests(unittest.TestCase):
 
     def test_integration_graph_builds_and_passes_the_local_payload(self) -> None:
         source = INTEGRATION_CMAKE.read_text(encoding="utf-8")
+        normalized = " ".join(source.split()).replace("( ", "(").replace(" )", ")")
         # Every guest payload joins integration-test-binaries.
+        self.assertIn("add_dependencies(integration-test-binaries uml-${NAME})", normalized)
         self.assertIn(
-            "add_dependencies(integration-test-binaries uml-${NAME})", source
+            "uml_add_guest_payload(UML_DOCKER_HELLO_WORLD docker-hello-world ", normalized
         )
-        self.assertIn(
-            "uml_add_guest_payload(UML_DOCKER_HELLO_WORLD docker-hello-world\n",
-            source,
-        )
-        self.assertIn(
-            "--docker-hello-world-binary ${UML_DOCKER_HELLO_WORLD}",
-            source,
-        )
+        self.assertIn("--docker-hello-world-binary ${UML_DOCKER_HELLO_WORLD}", normalized)
         # Ordinary acceptance must never reach a registry; the offline smoke
         # imports a locally built payload instead. A registry pull is allowed
         # only behind the external-network opt-in, so scope the prohibition to
