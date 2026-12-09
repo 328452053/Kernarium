@@ -144,6 +144,13 @@ Gamescope, which only then moves its cursor; the launcher moves the cursor out
 of Gamescope's parking pixel so the keyboard reaches Big Picture before any
 click). A further rule keeps the runtime's absolute "Kernarium Pointer" from
 libinput, so the runtime's relative mouse is the only mouse Gamescope sees.
+The session's processes run in the login scope, not in `steam-gaming.service`,
+so a power-off orders that scope after `steam-shutdown.service`
+(`overlay/etc/systemd/system/session-.scope.d`). The unit asks the client that
+has shown Big Picture, recorded in `client-shown` while it runs, to exit: a 25
+second request and a 15 second wait, and systemd ends the unit at 45 seconds.
+Any other client is ended by the scope's own stop, and a session still running
+30 seconds after that is killed.
 `enabled-units.txt` lists the units the build enables. `splash/` is the C++20 Kernarium boot and
 installation renderer. The audit (`verify-image.py`) requires Gamescope, the
 splash renderer, the guest graphics runtime and the VA-API backend with its
@@ -221,7 +228,8 @@ package contents are trusted as the pinned snapshot's packages installed them.
   before preen can write. Later boots never replace an existing home's files.
 - **Session.** `steam-gaming.service` starts a Gamescope session as the
   image-owned `deck` user (UID and GID 1000), whose home is `deck` under
-  the `/home` mount. The session is ready when the X window
+  the `/home` mount. Gamescope waits for the splash hand-over and attempts to
+  start even if the hand-over fails. The session is ready when the X window
   `Steam Big Picture Mode` becomes viewable.
 - **Controllers.** The `/dev/uhid` udev event activates
   `kernarium-gamepad.service` under a dedicated unprivileged account with

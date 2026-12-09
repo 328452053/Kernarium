@@ -16,7 +16,7 @@ import sys
 import tempfile
 import time
 
-from kernarium_markers import STEAM_PROGRESS
+from kernarium_markers import CLIENT_SHOWN, STEAM_PROGRESS
 
 
 STEAM_COMMAND = "/usr/local/bin/steam"
@@ -277,6 +277,17 @@ def mark(stage: str) -> None:
         print(f"Kernarium: could not queue progress marker: {error}", file=sys.stderr, flush=True)
 
 
+def mark_client(shown: bool) -> None:
+    """Keep the file that says the running client has shown Big Picture."""
+    try:
+        if shown:
+            (STEAM_PROGRESS / CLIENT_SHOWN).touch()
+        else:
+            (STEAM_PROGRESS / CLIENT_SHOWN).unlink(missing_ok=True)
+    except OSError as error:
+        print(f"Kernarium: could not keep the client state: {error}", file=sys.stderr, flush=True)
+
+
 def fetch_attempt(display, deadline: float, high_water: int) -> tuple[int, float, int]:
     with tempfile.TemporaryFile(dir="/tmp") as progress:
         process = start([FETCH_COMMAND], stdout=progress)
@@ -388,6 +399,7 @@ def main() -> int:
                     return 1
                 if not visible and big_picture_visible():
                     visible = True
+                    mark_client(True)
                     if not ready_reported:
                         mark("steam-ready")
                         ready_reported = True
@@ -399,6 +411,7 @@ def main() -> int:
                     except OSError:
                         pass
                 time.sleep(0.5)
+            mark_client(False)
             stop(client)  # whatever the client left running in its group
             if startup.terminal == "offline" and not visible and client.returncode >= 0:
                 # Steam could not reach its servers, and said so last: wait and ask
@@ -420,6 +433,7 @@ def main() -> int:
     finally:
         for number, handler in zip((signal.SIGTERM, signal.SIGHUP), previous):
             signal.signal(number, handler)
+        mark_client(False)
         if client is not None:
             stop(client)
         stop(screen)
