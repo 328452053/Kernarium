@@ -52,6 +52,7 @@ IMAGE_DIGEST = "image_licences_sha256"
 RUNTIME_DIGESTS = "x86_notices_sha256"
 LLVM_DIGEST = "llvm_archive_sha256"
 SOURCE_DIGEST = "source_digests_sha256"
+GENERATOR_DIGEST = "shared_generator_sha256"
 NOTICE_DIR = "share/uml-dependencies/licenses/"
 SOFTFLOAT = "include/SoftFloat-3e/softfloat.h"
 FEX = NOTICE_DIR + "fex/LICENSE"
@@ -449,6 +450,7 @@ def generated_from(repo: Path, digest: str) -> dict:
     return {IMAGE_DIGEST: digest, RUNTIME_DIGESTS: x86_notice_digests(repo),
             LLVM_DIGEST: ack.llvm_archive(repo)[1],
             SOURCE_DIGEST: hashlib.sha256(pins.encode("utf-8")).hexdigest(),
+            GENERATOR_DIGEST: ack.generator_digest(repo),
             BOOT_BASE_DIGEST: image_release.sha256_file(repo / BOOT_BASE_DESCRIPTOR)}
 
 

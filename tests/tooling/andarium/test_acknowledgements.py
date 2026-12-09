@@ -80,12 +80,21 @@ class AcknowledgementsTests(unittest.TestCase):
         # members, independent of the generated digest file.
         expected = (
             ("mesa", "KosmicKrisp", "b0f7fbe70f6d8e5be4defae0f6bb857ad0d810bd6cfd6e8a90410979d2d4087c"),
+            ("mesa", "KosmicKrisp", "8d91c47ba3d45ba9ae72f5b454fd0e53eb586267c96d52545d64fca72e79a3d8"),
+            ("mesa", "KosmicKrisp", "705cc62bcb39b4c18da5b04c639b330ee006572c4551899f2cb1fcea915daf2d"),
+            ("mesa", None, "5e440b642bce3465837714c8efae0415b9410be043ef47d1c3a7cf4f623cc21c"),
+            ("mesa", None, "e3dd8f67eab9869c1fc4937d718a76d7e8954621dbf67909d002eebca3589d91"),
+            ("mesa", None, "7686e44bc0755c24cd38c687d024ada13325ecbb4689dad85ab7af30eca8e7d1"),
+            ("mesa", None, "34b3730785f1a6d2386ce6a3b88be56978a57fc8531b63bdf3d7006492922fc7"),
+            ("mesa", None, "31279e12ebd426fb9c4a8e379e7d5d7a718c95276d1698b0f43f5abaeb1d1cc8"),
             ("mesa", None, "64ff347a61e8f111098afc7d01b15b09ec1029bbe180953e538f9f18854f145c"),
             ("mesa", None, "6a94bedb8b707ed97f6e310d0d015ab14e0683ffa0a612b02958581b9cc9fc0e"),
             ("virglrenderer", None, "8d91c47ba3d45ba9ae72f5b454fd0e53eb586267c96d52545d64fca72e79a3d8"),
             ("libslirp", None, "eacc5db76b5a668e2f6614f3cc7ddfd36e1034165d20cb581ac7a87aba0f0b42"),
             ("libslirp", None, "845e3335aaf4d5c29ee762f3be835208f2c07f1e62605046be1c2038cf729bfa"),
             ("llvm", "Lavapipe", "8d85c1057d742e597985c7d4e6320b015a9139385cff4cbae06ffc0ebe89afee"),
+            ("llvm", "Lavapipe", "c66aa20ba642ec682ba33135277d3ec39cd76e02b30d04ba78474694f6ce4ee6"),
+            ("llvm", "Lavapipe", "b1cf8c131fde359482a311e7392deb93e5f6c4823af202458848f6acef6c3af5"),
         )
         projects = {project["id"]: project for project in self.document["projects"]}
         for name, framework, digest in expected:

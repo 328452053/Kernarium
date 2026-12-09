@@ -56,6 +56,7 @@ from __future__ import annotations
 __import__("sys").dont_write_bytecode = True
 
 import argparse
+import ast
 import hashlib
 import json
 import os
@@ -65,6 +66,7 @@ import tarfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+SHARED_GENERATOR = "Andarium/scripts/acknowledgements.py"
 SOURCE_DIGESTS = "scripts/acknowledgements-source-digests.json"
 sys.path.insert(0, str(ROOT / "tools/aot"))
 import release_artifact  # noqa: E402
@@ -132,6 +134,10 @@ def source_manifest(repo: Path, *, andarium: bool = False) -> dict:
     return pins | extra if andarium else pins
 
 
+def generator_digest(repo: Path) -> str:
+    return hashlib.sha256((repo / SHARED_GENERATOR).read_bytes()).hexdigest()
+
+
 class Texts:
     """Reads license files from the verified source checkouts."""
 
@@ -175,18 +181,38 @@ class Texts:
         seen = set()
         for relative, entry in self.host_notices.get(source, {}).items():
             content = self.raw(source, relative)
-            start, end = entry["bytes"]
-            if not 0 <= start < end <= len(content):
-                raise Problem(f"{source}/{relative}: invalid notice byte range")
-            text = content[start:end].decode("utf-8")
-            if text in seen:
-                raise Problem(f"{source}/{relative}: duplicate notice text")
-            seen.add(text)
-            notice = {"text": text}
-            if "requires_framework" in entry:
-                notice["requires_framework"] = entry["requires_framework"]
-            notices.append(notice)
+            for span in entry.get("spans", [entry]):
+                text = notice_span(content, span["bytes"], f"{source}/{relative}")
+                if span.get("format") == "glapi":
+                    text = self.glapi_notice(text)
+                elif span.get("format") == "c-strings":
+                    literals = re.findall(r'"(?:[^"\\]|\\.)*"', text)
+                    text = leading_comment("".join(ast.literal_eval(literal) for literal in literals))
+                elif span.get("format") == "json-lines":
+                    text = "\n".join(json.loads(text))
+                elif "format" in span:
+                    raise Problem(f"{source}/{relative}: unknown notice format {span['format']!r}")
+                if text in seen:
+                    raise Problem(f"{source}/{relative}: duplicate notice text")
+                seen.add(text)
+                notice = {"text": text}
+                if "requires_framework" in span:
+                    notice["requires_framework"] = span["requires_framework"]
+                notices.append(notice)
         return notices
+
+    def glapi_notice(self, arguments: str) -> str:
+        # Use the pinned generator's own literal arguments and reproduce
+        # gl_XML.py's printHeader without running any dependency code.
+        directory = "src/mesa/glapi/glapi/gen"
+        templates = self.read("mesa", f"{directory}/license.py")
+        self.raw("mesa", f"{directory}/gl_XML.py")
+        _, _, quoted = templates.partition('bsd_license_template = """')
+        template, end, _ = quoted.partition('"""')
+        if not end:
+            raise Problem("Mesa GLAPI license template is missing")
+        text = template % ast.literal_eval(arguments)
+        return "/*\n" + (" * " + text.replace("\n", "\n * ")).replace(" \n", "\n") + "\n */"
 
     def agreeing(self, copies: tuple[tuple[str, str], ...]) -> str:
         first, *others = (self.raw(source, relative) for source, relative in copies)
@@ -202,6 +228,13 @@ def leading_comment(text: str) -> str:
     if not end or not before.lstrip().startswith("/*"):
         raise Problem("source has no leading notice comment")
     return before + end
+
+
+def notice_span(content: bytes, offsets: list[int], name: str) -> str:
+    start, end = offsets
+    if not 0 <= start < end <= len(content):
+        raise Problem(f"{name}: invalid notice byte range")
+    return content[start:end].decode("utf-8")
 
 
 def graphics_notices(texts: Texts) -> dict[str, list[dict]]:
@@ -305,20 +338,39 @@ def llvm_notices(repo: Path, archive: Path | None) -> tuple[dict, str]:
     path = archive or repo / ".build/dependency-cache/archives" / f"{digest}-{name}"
     if release_artifact.sha256_file(path) != digest:
         raise Problem("LLVM archive differs from the Simulator graphics dependency pin")
-    llvm = f"{name.removesuffix('.tar.xz')}/llvm"
-    with tarfile.open(path, "r:xz") as source:
-        # LLVM and Mesa both vendor BLAKE3 1.8.2. Only LLVM's copy retains
-        # the upstream C implementation's license file.
-        with source.extractfile(f"{llvm}/LICENSE.TXT") as contents:
-            licence = contents.read().decode("utf-8")
-        with source.extractfile(f"{llvm}/lib/Support/BLAKE3/LICENSE") as contents:
-            blake3 = contents.read().decode("utf-8")
+    # LLVM and Mesa both vendor BLAKE3 1.8.2. Only LLVM's copy retains
+    # the upstream C implementation's license file.
+    blake3_path = "lib/Support/BLAKE3/LICENSE"
+    catalog = source_manifest(repo).get("host_notices", {}).get("llvm", {})
+    files = llvm_archive_notices(path, name, {"LICENSE.TXT", blake3_path, *catalog})
+    texts = [{"text": files["LICENSE.TXT"].decode("utf-8")}]
+    for relative, entry in catalog.items():
+        content = files[relative]
+        if hashlib.sha256(content).hexdigest() != entry["sha256"]:
+            raise Problem(f"llvm/{relative} does not match its pinned notice digest")
+        texts.append({"text": notice_span(content, entry["bytes"], f"llvm/{relative}")})
     project = project_entry(
         id="llvm", group="graphics", name="LLVM", copyright="LLVM contributors",
         license="Apache License 2.0 with LLVM exceptions", spdx="Apache-2.0 WITH LLVM-exception",
-        requires_framework=SIMULATOR_FRAMEWORK, texts=[{"text": licence}],
+        requires_framework=SIMULATOR_FRAMEWORK, texts=texts,
     )
-    return project, blake3
+    return project, files[blake3_path].decode("utf-8")
+
+
+def llvm_archive_notices(path: Path, name: str, wanted: set[str]) -> dict[str, bytes]:
+    prefix = f"{name.removesuffix('.tar.xz')}/llvm/"
+    files = {}
+    with tarfile.open(path, "r|xz") as archive:
+        for member in archive:
+            if not member.name.startswith(prefix) or not member.isfile():
+                continue
+            relative = member.name.removeprefix(prefix)
+            if relative in wanted:
+                with archive.extractfile(member) as contents:
+                    files[relative] = contents.read()
+                if wanted == files.keys():
+                    return files
+    raise Problem(f"LLVM archive is missing notice sources {sorted(wanted - files.keys())}")
 
 
 def translated_project(notices: list[dict[str, str]]) -> dict:
@@ -613,6 +665,7 @@ def rendered_digests(document: dict) -> dict[str, str]:
         name: hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
         for name, value in entries.items()
     } | {
+        "shared generator": generator_digest(ROOT),
         "sources": hashlib.sha256((ROOT / SOURCE_DIGESTS).read_bytes()).hexdigest(),
         "llvm archive": llvm_archive(ROOT)[1],
     }

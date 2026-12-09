@@ -66,6 +66,10 @@ struct AcknowledgementsTests {
         let simulatorOnly = mesa.texts.filter { $0.requiresFramework == "Lavapipe" }.map(\.text)
 
         #expect(deviceOnly.contains { $0.contains("Copyright 2026 LunarG, Inc.") })
+        // The Mesa page carries Zink's public interop header on device.
+        #expect(acknowledgements.blocks(of: mesa, in: device).contains {
+            digest($0.text) == "8d91c47ba3d45ba9ae72f5b454fd0e53eb586267c96d52545d64fca72e79a3d8"
+        })
         #expect(!simulatorOnly.isEmpty)
         #expect(Set(acknowledgements.blocks(of: mesa, in: device).map(\.text)) == Set(common + deviceOnly))
         #expect(Set(acknowledgements.blocks(of: mesa, in: simulator).map(\.text)) == Set(common + simulatorOnly))
