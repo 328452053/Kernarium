@@ -245,7 +245,7 @@ CONSOLE_SECONDS = 60
 # the sudo exec as the guest tty does, then serves commands with the host
 # shell; the others die the way a failing guest does.
 AUTOLOGIN = """#!/bin/sh
-printf 'steam login: uml (automatic login)\\n\\numl@steam:~$ '
+printf 'steam login: deck (automatic login)\\n\\ndeck@steam:~$ '
 IFS= read -r line
 [ "$line" = "exec sudo -n /bin/sh" ] || exit 9
 printf '%s\\n# ' "$line"

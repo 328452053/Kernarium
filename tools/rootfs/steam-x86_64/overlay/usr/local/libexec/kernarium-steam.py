@@ -308,8 +308,10 @@ def fetch_attempt(display, deadline: float, high_water: int) -> tuple[int, float
 def await_client(binary: Path, display) -> int:
     deadline = time.monotonic() + STALL_SECONDS
     high_water = failed_checks = 0
+    if installed(binary):
+        return 0
+    display(FETCH_DOWNLOAD)
     while not installed(binary):
-        display(FETCH_DOWNLOAD)
         code, deadline, high_water = fetch_attempt(display, deadline, high_water)
         if code == 0:
             if installed(binary):

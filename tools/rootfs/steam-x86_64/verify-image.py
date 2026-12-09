@@ -333,7 +333,7 @@ def unaccounted_programs(root: Path, recorded: dict) -> list[str]:
 
 def check_ownership(root: Path) -> None:
     """Privilege and ownership: setuid and setgid files are the listed ones, nothing is writable beyond its
-    owner, and an entry belongs to root, the system account of the package that owns it, or the uml user's home.
+    owner, and an entry belongs to root, the system account of the package that owns it, or the login user's home.
 
     The home is exempt from the ownership rule only: its type, privilege and write bits are checked
     like any other entry's, and the checks come first."""

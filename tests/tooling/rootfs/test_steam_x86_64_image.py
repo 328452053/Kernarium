@@ -1329,30 +1329,59 @@ class SessionLauncher(unittest.TestCase):
 
     def test_fetch_retry_policy(self) -> None:
         self.client.unlink()
-        for code, retries in ((session_launcher.FETCH_OFFLINE, 4), (session_launcher.FETCH_SERVER, 2),
+        for code, retries in ((session_launcher.FETCH_SERVER, 2),
                               (session_launcher.FETCH_TLS, 2), (session_launcher.FETCH_CHECK_FAILED, 3),
                               (session_launcher.FETCH_DISK, 1), (session_launcher.FETCH_OFFER_CHANGED, 1)):
             with self.subTest(code=code):
-                attempts = 0
+                attempts = terminal_waits = 0
                 self.clock = 0
+                display = mock.Mock()
 
-                def attempt(display, deadline, high_water):
+                def attempt(show, deadline, high_water):
                     nonlocal attempts
                     attempts += 1
-                    if attempts == retries and code not in (session_launcher.FETCH_OFFLINE,
-                                                            session_launcher.FETCH_CHECK_FAILED):
+                    self.assertLessEqual(attempts, retries, "terminal refusal started another fetch")
+                    if attempts == retries and code in (session_launcher.FETCH_SERVER, session_launcher.FETCH_TLS):
                         self.clock = deadline
                     return code, deadline, high_water
 
                 def sleep(seconds):
+                    nonlocal terminal_waits
                     self.clock += seconds
-                    if self.clock > 900 or attempts >= retries:
-                        raise SystemExit
+                    if attempts == retries:
+                        self.assertEqual(display.call_args, mock.call(session_launcher.FETCH_MESSAGES[code]))
+                        terminal_waits += 1
+                        if terminal_waits == 2:
+                            raise SystemExit
 
                 with mock.patch.object(session_launcher, "fetch_attempt", attempt), \
                         mock.patch.object(session_launcher.time, "sleep", sleep), self.assertRaises(SystemExit):
-                    session_launcher.await_client(self.client, mock.Mock())
+                    session_launcher.await_client(self.client, display)
                 self.assertEqual(attempts, retries)
+
+    def test_offline_caption_stays_until_download_progress_resumes(self) -> None:
+        self.client.unlink()
+        display = mock.Mock()
+
+        def offline(show, deadline, high_water):
+            return session_launcher.FETCH_OFFLINE, deadline, high_water
+
+        def resume(show, deadline, high_water):
+            self.assertEqual(display.call_args, mock.call(
+                session_launcher.FETCH_MESSAGES[session_launcher.FETCH_OFFLINE]))
+            show(session_launcher.FETCH_DOWNLOAD, 0.5)
+            self.place_client()
+            return 0, deadline, high_water
+
+        attempts = iter((offline, offline, resume))
+        with mock.patch.object(session_launcher, "fetch_attempt", side_effect=lambda *args: next(attempts)(*args)):
+            self.assertEqual(session_launcher.await_client(self.client, display), 0)
+        self.assertEqual(display.call_args_list, [
+            mock.call(session_launcher.FETCH_DOWNLOAD),
+            mock.call(session_launcher.FETCH_MESSAGES[session_launcher.FETCH_OFFLINE]),
+            mock.call(session_launcher.FETCH_MESSAGES[session_launcher.FETCH_OFFLINE]),
+            mock.call(session_launcher.FETCH_DOWNLOAD, 0.5),
+        ])
 
     def test_a_client_only_its_owner_may_execute_is_started(self) -> None:
         self.client.chmod(0o700)
@@ -2409,6 +2438,11 @@ class DiskGrowth(unittest.TestCase):
         self.count = 1024
         self.block_size = 4096
         self.check_result = 0
+        self.device_readonly = False
+        self.fail_readonly_mount = False
+        self.fail_unmount = False
+        self.label = storage.DISK_LABEL
+        self.ext4_features = "has_journal extents"
         self.probe_type = "ext4\n"
         self.resize_result = 0
         self.bad_header = False
@@ -2416,6 +2450,7 @@ class DiskGrowth(unittest.TestCase):
         self.frames = self.enterContext(mock.patch.object(storage, "emit"))
         self.enterContext(mock.patch.object(storage, "MOUNTINFO", self.mountinfo))
         self.enterContext(mock.patch.object(storage, "DATA", self.data))
+        self.enterContext(mock.patch.object(storage, "RUNTIME", directory))
         self.enterContext(mock.patch.object(storage, "STATUS", directory / "progress"))
         self.bind_var = self.enterContext(mock.patch.object(storage, "bind_user_var"))
         self.bind_homes = self.enterContext(mock.patch.object(storage, "bind_persistent"))
@@ -2443,23 +2478,45 @@ class DiskGrowth(unittest.TestCase):
         answer = ""
         rc = 0
         if name == "blkid":
+            self.assertTrue(self.device_readonly)
             answer = self.probe_type
         elif name == "e2fsck":
+            self.assertFalse(self.device_readonly)
             if self.check_result is None:
                 raise subprocess.TimeoutExpired(args, 180)
             rc = self.check_result
         elif name == "mkfs.ext4":
-            pass
+            self.assertFalse(self.device_readonly)
+            initial_root = Path(args[args.index("-d") + 1])
+            self.layout.write_bytes((initial_root / storage.LAYOUT_FILE).read_bytes())
         elif name == "mount":
             mode = "ro" if "ro" in args[4].split(",") else "rw"
-            self.mountinfo.write_text(self.mounted(self.data, mode, mode))
+            if mode == "ro" and self.fail_readonly_mount:
+                rc = 32
+            else:
+                self.assertEqual(self.device_readonly, mode == "ro")
+                self.mountinfo.write_text(self.mounted(self.data, mode, mode))
         elif name == "umount":
-            self.mountinfo.write_text("")
+            self.assertTrue(self.device_readonly)
+            if self.fail_unmount:
+                rc = 32
+            else:
+                self.mountinfo.write_text("")
         elif name == "dumpe2fs":
             if not self.bad_header:
-                answer = f"Block count:   {self.count}\nBlock size:   {self.block_size}\n"
+                answer = (f"Block count:   {self.count}\nBlock size:   {self.block_size}\n"
+                          f"Filesystem features: {self.ext4_features}\nFilesystem state: clean\n"
+                          f"Filesystem volume name: {self.label}\n")
         elif name == "blockdev":
-            answer = f"{self.capacity}\n"
+            if args[1] == "--setro":
+                self.device_readonly = True
+            elif args[1] == "--setrw":
+                self.assertEqual(self.mountinfo.read_text(), "")
+                self.assertTrue(self.device_readonly)
+                self.device_readonly = False
+            else:
+                self.assertEqual(args[1], "--getsize64")
+                answer = f"{self.capacity}\n"
         elif name == "resize2fs":
             rc = self.resize_result
             if not rc and self.resize_effective:
@@ -2479,11 +2536,13 @@ class DiskGrowth(unittest.TestCase):
         self.check_result = 1
         storage.prepare()
         self.assertEqual(self.commands, [
+            ("blockdev", "--setro", str(self.device)),
             ("blkid", "-p", "-s", "TYPE", "-o", "value", str(self.device)),
             ("dumpe2fs", "-h", str(self.device)),
             ("blockdev", "--getsize64", str(self.device)),
             ("mount", "-t", "ext4", "-o", "ro,noload,noatime,nodev,nosuid,noexec", str(self.device), str(self.data)),
             ("umount", str(self.data)),
+            ("blockdev", "--setrw", str(self.device)),
             ("e2fsck", "-p", str(self.device)),
             ("mount", "-t", "ext4", "-o", "noatime", str(self.device), str(self.data)),
             ("dumpe2fs", "-h", str(self.device)),
@@ -2512,17 +2571,51 @@ class DiskGrowth(unittest.TestCase):
             marker = b"unknown"
             with self.assertRaisesRegex(RuntimeError, "unrecognized"):
                 storage.prepare()
-            self.assertEqual([command[0] for command in self.commands], ["blkid"])
+            self.assertEqual([command[0] for command in self.commands], ["blockdev", "blkid"])
             marker = storage.NEW_DISK
             self.commands.clear()
             storage.prepare()
-        self.assertEqual([command[0] for command in self.commands[:4]], ["blkid", "mkfs.ext4", "e2fsck", "mount"])
+        self.assertEqual([command[0] for command in self.commands[:6]],
+                         ["blockdev", "blkid", "blockdev", "mkfs.ext4", "e2fsck", "mount"])
+        self.assertEqual(self.layout.read_text(), f"{storage.DATA_LAYOUT}\n")
+
+    def test_interrupted_format_with_a_clean_empty_filesystem_finishes(self) -> None:
+        self.layout.unlink()
+        (self.data / "lost+found").mkdir()
+        storage.prepare()
+        self.assertEqual(self.layout.read_text(), f"{storage.DATA_LAYOUT}\n")
+        self.assertNotIn("mkfs.ext4", [command[0] for command in self.commands])
+        self.bind_homes.assert_called_once()
+
+    def test_empty_filesystem_without_formatter_evidence_is_refused(self) -> None:
+        self.layout.unlink()
+        (self.data / "lost+found").mkdir()
+        for label, features in (("other", "has_journal"), (storage.DISK_LABEL, "has_journal needs_recovery")):
+            with self.subTest(label=label, features=features):
+                self.label, self.ext4_features = label, features
+                with self.assertRaisesRegex(RuntimeError, "needs filesystem repair"):
+                    storage.prepare()
+                self.assertTrue(self.device_readonly)
+                self.assertFalse(self.layout.exists())
+                self.assertNotIn("e2fsck", [command[0] for command in self.commands])
+
+    def test_probe_mount_and_unmount_failures_keep_device_readonly_and_show_repair(self) -> None:
+        for field in ("fail_readonly_mount", "fail_unmount"):
+            with self.subTest(field=field):
+                self.mountinfo.write_text("")
+                self.commands.clear()
+                with mock.patch.object(self, field, True), self.assertRaisesRegex(
+                        RuntimeError, "needs filesystem repair"):
+                    storage.prepare()
+                self.assertTrue(self.device_readonly)
+                self.assertNotIn("e2fsck", [command[0] for command in self.commands])
+                self.assertNotIn(("blockdev", "--setrw", str(self.device)), self.commands)
 
     def test_preen_timeout_does_not_mount_the_filesystem_writable(self) -> None:
         self.check_result = None
         with self.assertRaises(subprocess.TimeoutExpired):
             storage.prepare()
-        self.assertEqual([command[0] for command in self.commands], ["blkid", "dumpe2fs", "blockdev", "mount", "umount", "e2fsck"])
+        self.assertEqual([command[0] for command in self.commands], ["blockdev", "blkid", "dumpe2fs", "blockdev", "mount", "umount", "blockdev", "e2fsck"])
         self.assertEqual(self.marks(), ["DECKARIUM disk-growth refused"])
 
     def test_earlier_unrecognised_or_newer_layout_never_reaches_a_writable_stage(self) -> None:
@@ -2535,11 +2628,11 @@ class DiskGrowth(unittest.TestCase):
                 before = self.layout.read_bytes() if self.layout.exists() else None
                 self.commands.clear()
                 self.frames.reset_mock()
-                with self.assertRaisesRegex(RuntimeError, "from an earlier system image|from a newer version"):
+                with self.assertRaisesRegex(RuntimeError, "from an earlier system image|from a newer version|needs filesystem repair"):
                     storage.prepare()
                 self.assertEqual([command[0] for command in self.commands],
-                                 ["blkid", "dumpe2fs", "blockdev", "mount", "umount"])
-                self.assertEqual(self.commands[3][4].split(",")[:2], ["ro", "noload"])
+                                 ["blockdev", "blkid", "dumpe2fs", "blockdev", "mount", "umount"])
+                self.assertEqual(self.commands[4][4].split(",")[:2], ["ro", "noload"])
                 self.assertEqual(self.mountinfo.read_text(), "")
                 self.assertEqual(self.layout.read_bytes() if self.layout.exists() else None, before)
                 self.assertEqual(self.marks(), ["DECKARIUM disk-growth refused"])
@@ -2605,7 +2698,7 @@ class DiskGrowth(unittest.TestCase):
             self.frames.reset_mock()
             with self.assertRaisesRegex(RuntimeError, "needs filesystem repair"):
                 storage.prepare()
-            self.assertEqual([command[0] for command in self.commands], ["blkid", "dumpe2fs", "blockdev", "mount", "umount", "e2fsck"])
+            self.assertEqual([command[0] for command in self.commands], ["blockdev", "blkid", "dumpe2fs", "blockdev", "mount", "umount", "blockdev", "e2fsck"])
             self.assertEqual(self.marks(), ["DECKARIUM disk-growth refused"])
 
     def test_failed_or_ineffective_resize_logs_refusal_and_boot_continues(self) -> None:
@@ -2644,13 +2737,14 @@ class RealExt4Geometry(unittest.TestCase):
                     # local blkid does not support Linux's -p probing mode.
                     return subprocess.CompletedProcess(args, 0, stdout="ext4\n")
                 if args[0] == "blockdev":
-                    return subprocess.CompletedProcess(args, 0, stdout=str(device.stat().st_size))
+                    output = str(device.stat().st_size) if args[1] == "--getsize64" else ""
+                    return subprocess.CompletedProcess(args, 0, stdout=output)
                 return execute(args, **kwargs)
 
             with mock.patch.object(storage.subprocess, "run", run), contextlib.redirect_stdout(io.StringIO()):
                 with self.assertRaisesRegex(RuntimeError, "needs filesystem repair"):
                     storage.check_filesystem(device)
-            self.assertEqual(commands, ["blkid", "dumpe2fs", "blockdev"])
+            self.assertEqual(commands, ["blockdev", "blkid", "dumpe2fs", "blockdev"])
             after = lockfile.sha256_file(device)
             self.assertEqual(after, before)
             print(f"Truncated ext4 SHA-256 before/after: {before} / {after}")
@@ -2680,7 +2774,8 @@ class StorageStage(unittest.TestCase):
         self.assertEqual(storage.DATA_LAYOUT, policy["data_layout"])
 
     def test_a_new_disk_records_the_layout(self) -> None:
-        self.assertEqual(storage.settle_layout(self.data, new=True), 0)
+        (self.data / "lost+found").mkdir()
+        self.assertEqual(storage.settle_layout(self.data, unfinished=True), 0)
         self.assertEqual((self.data / ".layout").read_text(), f"{storage.DATA_LAYOUT}\n")
         self.assertEqual(storage.settle_layout(self.data), storage.DATA_LAYOUT)
 
@@ -2689,6 +2784,24 @@ class StorageStage(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "newer version"):
             storage.settle_layout(self.data)
         self.assertEqual((self.data / ".layout").read_text(), f"{storage.DATA_LAYOUT + 1}\n")
+
+    def test_every_reported_refusal_keeps_the_splash_and_boots_the_power_key_target(self) -> None:
+        splash = types.SimpleNamespace(pid=42)
+        unit = OVERLAY / "etc/systemd/system" / storage.REFUSAL_TARGET
+        self.assertIn("Wants=basic.target systemd-logind.service", unit.read_text())
+        self.assertNotIn("graphical.target", unit.read_text())
+        for error in (RuntimeError(storage.OLD_DISK_MESSAGE), RuntimeError(storage.REPAIR_MESSAGE)):
+            with self.subTest(error=error), mock.patch.object(storage, "RUNTIME", self.directory), \
+                    mock.patch.object(storage, "STATUS", self.directory / "status"), \
+                    mock.patch.object(storage, "prepare", side_effect=error), \
+                    mock.patch.object(storage.subprocess, "Popen", return_value=splash), \
+                    mock.patch.object(storage.os, "execv") as execute:
+                storage.main()
+                execute.assert_called_once_with(storage.SYSTEMD, [
+                    storage.SYSTEMD, f"--unit={storage.REFUSAL_TARGET}"])
+                self.assertIn(str(error), storage.STATUS.read_text())
+                self.assertIn("StateDirectory=", (self.directory / "systemd/system"
+                              / "systemd-logind.service.d/storage-refused.conf").read_text())
 
     def test_an_unreadable_layout_record_is_refused(self) -> None:
         (self.data / ".layout").write_text("two\n")
@@ -3104,7 +3217,8 @@ class StorageStage(unittest.TestCase):
         with self.unreadable(self.data / "home"), self.assertRaises(storage.DiskUnreadable):
             storage.settle_layout(self.data)
         self.assertFalse(marker.exists(), "no record is written for a layout that was not found out")
-        self.assertEqual(storage.settle_layout(self.data, new=True), 0, "a lookup that answers not found is a new disk")
+        with self.assertRaisesRegex(RuntimeError, "needs filesystem repair"):
+            storage.settle_layout(self.data)
 
     def test_a_var_subtree_a_staging_entry_or_a_record_that_cannot_be_looked_up_stops_the_boot(self) -> None:
         self.var_stage()
@@ -3346,9 +3460,10 @@ class StorageStage(unittest.TestCase):
             yield
 
     def test_new_home_waits_for_a_layout_record(self) -> None:
+        (self.data / "lost+found").mkdir()
         self.stage()
         with self.layout_record_full(), self.assertRaises(OSError):
-            storage.settle_layout(self.data, new=True)
+            storage.settle_layout(self.data, unfinished=True)
         self.assertFalse((self.data / ".layout").exists())
         self.assertFalse((self.data / "home").exists())
 
@@ -3388,6 +3503,7 @@ class StorageStage(unittest.TestCase):
         return " ".join(str(call.args[0]) for call in self.log.call_args_list)
 
     def test_the_layout_record_is_a_regular_file_and_is_replaced_atomically(self) -> None:
+        (self.data / "lost+found").mkdir()
         (self.data / ".layout").symlink_to(self.directory / "elsewhere")
         with self.assertRaisesRegex(RuntimeError, "not a regular file"):
             storage.settle_layout(self.data)
@@ -3396,7 +3512,7 @@ class StorageStage(unittest.TestCase):
         secret = self.directory / "secret"
         secret.write_text("keep")
         staged.symlink_to(secret)
-        self.assertEqual(storage.settle_layout(self.data, new=True), 0)
+        storage.write_record(self.data, storage.LAYOUT_FILE, f"{storage.DATA_LAYOUT}\n")
         self.assertEqual(secret.read_text(), "keep", "a staging link is removed, never written through")
         self.assertEqual((self.data / ".layout").read_text(), f"{storage.DATA_LAYOUT}\n")
         self.assertFalse(os.path.lexists(staged))

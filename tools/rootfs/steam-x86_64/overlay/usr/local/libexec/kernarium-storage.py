@@ -19,14 +19,17 @@ import re
 import shutil
 import stat
 import subprocess
+import tempfile
 import time
 
 from kernarium_markers import emit
 
 IMAGE = Path("/usr/share/uml-steam")
 DATA = Path("/userdata")
-STATUS = Path("/run/kernarium-progress.status")
+RUNTIME = Path("/run")
+STATUS = RUNTIME / "kernarium-progress.status"
 MOUNTINFO = Path("/proc/self/mountinfo")
+DISK_LABEL = "kernarium-data"
 NEW_DISK = b"KERNARIUM NEW USER DATA v1\n"
 OLD_DISK_MESSAGE = "This game disk is from an earlier system image. Erase it on Home to start again."
 REPAIR_MESSAGE = "Your data needs filesystem repair. The disk has been preserved; it was not erased."
@@ -34,6 +37,8 @@ REPAIR_MESSAGE = "Your data needs filesystem repair. The disk has been preserved
 # refuses earlier layouts before any write to the data disk.
 DATA_LAYOUT = 3
 LAYOUT_FILE = ".layout"
+REFUSAL_TARGET = "kernarium-storage-refused.target"
+SYSTEMD = "/lib/systemd/systemd"
 USER_VAR = ("log", "cache", "tmp", "spool", "lib/systemd", "lib/private", "lib/dbus", "lib/polkit-1")
 # What a /var subtree the disk cannot supply becomes for one start: a tmpfs of this size seeded from the
 # image. The image's subtrees are a few MiB together; the bound caps what a session may write into each.
@@ -144,35 +149,46 @@ def seed_tree(source: Path, destination: Path, caption: str) -> None:
 
 
 def check_filesystem(device: Path) -> bool:
-    identified = subprocess.run(["blkid", "-p", "-s", "TYPE", "-o", "value", str(device)],
-                                capture_output=True, text=True, timeout=15)
-    # blkid may identify the enclosing GPT entry successfully while returning
-    # no TYPE for an unformatted partition. Only our marker permits mkfs.
-    new = identified.returncode in (0, 2) and not identified.stdout.strip()
+    try:
+        # A read-only ext4 mount can still perform orphan cleanup on a writable
+        # block device. Keep the partition read-only until the probe is unmounted.
+        run("blockdev", "--setro", str(device), timeout=15)
+        identified = subprocess.run(["blkid", "-p", "-s", "TYPE", "-o", "value", str(device)],
+                                    capture_output=True, text=True, timeout=15)
+        new = identified.returncode in (0, 2) and not identified.stdout.strip()
+        unfinished = False
+        if new:
+            with device.open("rb") as stream:
+                stream.seek(1024)
+                marker = stream.read(len(NEW_DISK))
+            if marker != NEW_DISK:
+                raise RuntimeError("User-data filesystem is unrecognized. The disk has been preserved for repair.")
+        elif identified.returncode != 0 or identified.stdout.strip() != "ext4":
+            raise RuntimeError("User-data partition is not ext4. The disk has been preserved.")
+        else:
+            # Preen can write even when it later diagnoses truncated geometry.
+            try:
+                checked_geometry(device)
+            except (RuntimeError, ValueError) as error:
+                raise DiskUnreadable(str(error)) from error
+            unfinished = probe_layout(device)
+        run("blockdev", "--setrw", str(device), timeout=15)
+    except (DiskUnreadable, OSError, subprocess.SubprocessError) as error:
+        print(f"Kernarium: data disk check refused: {error}", flush=True)
+        raise RuntimeError(REPAIR_MESSAGE) from error
+
     if new:
-        with device.open("rb") as stream:
-            stream.seek(1024)
-            marker = stream.read(len(NEW_DISK))
-        if marker != NEW_DISK:
-            raise RuntimeError("User-data filesystem is unrecognized. The disk has been preserved for repair.")
         status("Creating your data partition")
-        run("mkfs.ext4", "-q", "-b", "4096", "-m", "0", "-L", "kernarium-data",
-            "-E", "lazy_itable_init=1,lazy_journal_init=1", str(device))
-    elif identified.returncode != 0 or identified.stdout.strip() != "ext4":
-        raise RuntimeError("User-data partition is not ext4. The disk has been preserved.")
-    else:
-        # Preen can write even when it later diagnoses truncated geometry.
-        try:
-            checked_geometry(device)
-        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
-            print(f"Kernarium: data disk geometry refused: {error}", flush=True)
-            raise RuntimeError(REPAIR_MESSAGE) from error
-        probe_layout(device)
+        # Write the layout during mkfs so even the first mount knows the layout.
+        with tempfile.TemporaryDirectory(dir=RUNTIME) as template:
+            (Path(template) / LAYOUT_FILE).write_text(f"{DATA_LAYOUT}\n")
+            run("mkfs.ext4", "-q", "-b", "4096", "-m", "0", "-L", DISK_LABEL, "-d", template,
+                "-E", "lazy_itable_init=1,lazy_journal_init=1", str(device))
     status("Checking your data")
     checked = subprocess.run(["e2fsck", "-p", str(device)], timeout=180)
     if checked.returncode not in (0, 1):
         raise RuntimeError(REPAIR_MESSAGE)
-    return new
+    return unfinished
 
 
 def device_mounts(device: Path) -> list[list[str]]:
@@ -185,12 +201,17 @@ def device_mounts(device: Path) -> list[list[str]]:
             if (fields := line.split())[2] == number]
 
 
-def filesystem_size(device: Path) -> tuple[int, int]:
+def filesystem_header(device: Path) -> str:
     result = subprocess.run(["dumpe2fs", "-h", str(device)], check=True,
                             capture_output=True, text=True, timeout=15,
                             env={**os.environ, "LC_ALL": "C"})
-    count = re.findall(r"^Block count:[ \t]+([1-9][0-9]*)$", result.stdout, re.MULTILINE)
-    size = re.findall(r"^Block size:[ \t]+([1-9][0-9]*)$", result.stdout, re.MULTILINE)
+    return result.stdout
+
+
+def filesystem_size(device: Path) -> tuple[int, int]:
+    header = filesystem_header(device)
+    count = re.findall(r"^Block count:[ \t]+([1-9][0-9]*)$", header, re.MULTILINE)
+    size = re.findall(r"^Block size:[ \t]+([1-9][0-9]*)$", header, re.MULTILINE)
     if len(count) != 1 or len(size) != 1:
         raise RuntimeError("could not read the ext4 block count and size")
     return int(count[0]), int(size[0])
@@ -284,7 +305,7 @@ def disk_layout(data: Path) -> int:
     marker = data / LAYOUT_FILE
     info = lookup(marker)
     if info is None:
-        return 1 if present(data / "home") else 0
+        return 0
     if not stat.S_ISREG(info.st_mode):
         raise RuntimeError("The data layout record is not a regular file. The disk has been preserved.")
     try:
@@ -296,30 +317,55 @@ def disk_layout(data: Path) -> int:
 def require_layout(data: Path, found: int) -> None:
     if found > DATA_LAYOUT:
         raise RuntimeError("This data disk is from a newer version. Update the app to use it.")
-    if found < DATA_LAYOUT:
+    if found in (1, 2):
         raise RuntimeError(OLD_DISK_MESSAGE)
     home = data / "home"
     if present(home):
         real_directory(home)
-        if present(home / OLD_USER_NAME):
+        old_home = lookup(home / OLD_USER_NAME)
+        if old_home is not None and stat.S_ISDIR(old_home.st_mode):
             raise RuntimeError(OLD_DISK_MESSAGE)
+        if old_home is not None:
+            raise RuntimeError(REPAIR_MESSAGE)
+    if found != DATA_LAYOUT:
+        raise RuntimeError(REPAIR_MESSAGE)
 
 
-def probe_layout(device: Path) -> None:
-    # Linux can replay an ext4 journal even on a read-only mount. Suppress
-    # replay until the layout is known: preen must never write to an old disk.
+def empty_filesystem(data: Path) -> bool:
+    if {entry.name for entry in data.iterdir()} != {"lost+found"}:
+        return False
+    directory = data / "lost+found"
+    return stat.S_ISDIR(directory.lstat().st_mode) and next(directory.iterdir(), None) is None
+
+
+def unfinished_filesystem(device: Path, data: Path) -> bool:
+    if not empty_filesystem(data):
+        return False
+    # An unreplayed journal can hide files. Only a clean filesystem with our
+    # formatter's label can be completed from the unmarked, empty state.
+    header = filesystem_header(device)
+    features = re.search(r"^Filesystem features:[ \t]+(.+)$", header, re.MULTILINE)
+    return (features is not None and "needs_recovery" not in features[1].split()
+            and re.search(r"^Filesystem state:[ \t]+clean$", header, re.MULTILINE) is not None
+            and re.search(rf"^Filesystem volume name:[ \t]+{DISK_LABEL}$", header, re.MULTILINE) is not None)
+
+
+def probe_layout(device: Path) -> bool:
     run("mount", "-t", "ext4", "-o", "ro,noload,noatime,nodev,nosuid,noexec", str(device), str(DATA))
     try:
-        require_layout(DATA, disk_layout(DATA))
+        found = disk_layout(DATA)
+        if found == 0 and unfinished_filesystem(device, DATA):
+            return True
+        require_layout(DATA, found)
+        return False
     finally:
         run("umount", str(DATA))
 
 
-def settle_layout(data: Path, *, new: bool = False) -> int:
+def settle_layout(data: Path, *, unfinished: bool = False) -> int:
     found = disk_layout(data)
-    if new and found == 0:
-        # A boot under the old image must see this version before a new home
-        # can exist. If creating the record fails, leave the home unseeded.
+    if unfinished and found == 0 and empty_filesystem(data):
+        # Publish before seeding a home so an older image refuses this disk.
         write_record(data, LAYOUT_FILE, f"{DATA_LAYOUT}\n")
     else:
         require_layout(data, found)
@@ -578,9 +624,9 @@ def prepare() -> None:
         if device_mounts(device):
             print("Kernarium: the data disk is already mounted", flush=True)
             raise RuntimeError(REPAIR_MESSAGE)
-        new = check_filesystem(device)
+        unfinished = check_filesystem(device)
         run("mount", "-t", "ext4", "-o", "noatime", str(device), str(DATA))
-        settle_layout(DATA, new=new)
+        settle_layout(DATA, unfinished=unfinished)
     except Exception:
         # main logs the reason and leaves the existing recovery path in charge.
         emit("disk-growth refused")
@@ -597,21 +643,32 @@ def prepare() -> None:
     status("Starting Steam")
 
 
+def boot_refusal() -> None:
+    # The normal logind state lives under /var. A rejected disk may leave /var
+    # on the read-only root. Leave linger state unset for this boot; logind
+    # still has /run for session state and can handle the ordinary power key.
+    drop_in = RUNTIME / "systemd/system/systemd-logind.service.d"
+    drop_in.mkdir(parents=True, exist_ok=True)
+    (drop_in / "storage-refused.conf").write_text("[Service]\nStateDirectory=\n")
+    os.execv(SYSTEMD, [SYSTEMD, f"--unit={REFUSAL_TARGET}"])
+
+
 def main() -> None:
     status("Starting Kernarium")
-    Path("/run/kernarium-cache").mkdir(exist_ok=True)
+    cache = RUNTIME / "kernarium-cache"
+    cache.mkdir(exist_ok=True)
     splash = subprocess.Popen(["/usr/local/libexec/kernarium-screen", "--framebuffer"],
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                              env={**os.environ, "XDG_CACHE_HOME": "/run/kernarium-cache"})
-    Path("/run/kernarium-splash.pid").write_text(str(splash.pid))
+                              env={**os.environ, "XDG_CACHE_HOME": str(cache)})
+    (RUNTIME / "kernarium-splash.pid").write_text(str(splash.pid))
     try:
         prepare()
     except Exception as error:
         status(str(error))
         print(f"Kernarium boot failed: {error}", flush=True)
-        # Keep the error visible while exposing recovery on the serial console.
-        os.execv("/bin/sh", ["/bin/sh"])
-    os.execv("/lib/systemd/systemd", ["/lib/systemd/systemd"])
+        boot_refusal()
+    else:
+        os.execv(SYSTEMD, [SYSTEMD])
 
 
 if __name__ == "__main__":

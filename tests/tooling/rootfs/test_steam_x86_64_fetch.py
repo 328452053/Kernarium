@@ -18,8 +18,8 @@ import stat
 import tempfile
 import unittest
 from unittest import mock
-from urllib.error import HTTPError, URLError
-from urllib.request import Request
+from urllib.error import URLError
+from urllib.request import HTTPSHandler, build_opener
 import warnings
 import zipfile
 
@@ -53,16 +53,23 @@ def manifest(package, *, name=PACKAGE, size=None, sha=None, key=fetcher.PACKAGE_
 
 
 class Response(io.BytesIO):
-    def __init__(self, body, length=None, url=fetcher.CDN):
+    def __init__(self, body, length=None, url=fetcher.CDN, status=200, location=None):
         super().__init__(body)
         self.headers = Message()
         if length is not None:
             self.headers["Content-Length"] = str(length)
+        if location is not None:
+            self.headers["Location"] = location
         self.url = url
+        self.code = self.status = status
+        self.msg = "fixture"
         self.read_sizes = []
 
     def geturl(self):
         return self.url
+
+    def info(self):
+        return self.headers
 
     def read(self, count):
         self.read_sizes.append(count)
@@ -199,6 +206,55 @@ class Fetch(unittest.TestCase):
         self.assertFalse(self.binary.exists())
         self.assertFalse(self.receipt.exists())
 
+    def test_interruption_stages_are_removed_before_retry_without_following_links(self):
+        self.parent.mkdir(parents=True)
+        self.receipt.parent.mkdir(parents=True)
+        previous = self.parent / (".steam." + "a" * 16)
+        previous.write_bytes(CLIENT)
+        outside = self.home / "keep"
+        outside.write_bytes(b"untouched")
+        previous_receipt = self.receipt.parent / (".installer.json." + "b" * 16)
+        previous_receipt.symlink_to(outside)
+        similar = self.parent / (".steam." + "a" * 16 + ".save")
+        similar.write_bytes(b"untouched")
+        directory = self.parent / (".steam." + "c" * 16)
+        directory.mkdir()
+
+        def open_after_cleanup(url, **options):
+            self.assertFalse(previous.exists())
+            self.assertFalse(previous_receipt.is_symlink())
+            return self.open(url, **options)
+
+        self.opener.open.side_effect = open_after_cleanup
+        self.assertEqual(fetcher.fetch(self.home), fetcher.State.READY)
+        self.assertEqual(outside.read_bytes(), b"untouched")
+        self.assertEqual(similar.read_bytes(), b"untouched")
+        self.assertTrue(directory.is_dir())
+
+    def test_publication_syncs_the_containing_directories_in_order(self):
+        command = []
+        sync = os.fsync
+        replace = os.replace
+        known = {self.parent: "binary", self.receipt.parent: "receipt"}
+
+        def sync_directory(fd):
+            inode = os.fstat(fd).st_ino
+            for path, name in known.items():
+                if path.exists() and path.stat().st_ino == inode:
+                    command.append(("sync", name))
+            sync(fd)
+
+        def record_replace(source, target, **options):
+            command.append(("rename", "binary" if target == "steam" else "receipt"))
+            replace(source, target, **options)
+
+        self.parent.mkdir(parents=True)
+        self.receipt.parent.mkdir(parents=True)
+        with mock.patch.object(os, "fsync", sync_directory), mock.patch.object(os, "replace", record_replace):
+            self.assertEqual(fetcher.fetch(self.home), fetcher.State.READY)
+        self.assertEqual(command, [("rename", "binary"), ("sync", "binary"),
+                                   ("rename", "receipt"), ("sync", "receipt")])
+
     def test_publish_failure_leaves_old_leaf_and_no_record(self):
         self.parent.mkdir(parents=True)
         self.binary.write_bytes(b"nonexecutable")
@@ -226,8 +282,8 @@ class Fetch(unittest.TestCase):
             (URLError(ConnectionRefusedError(errno.ECONNREFUSED, "refused")), fetcher.State.OFFLINE),
             (URLError(ssl.SSLCertVerificationError()), fetcher.State.TLS),
             (TimeoutError(), fetcher.State.SERVER),
-            (HTTPError(fetcher.CDN, 503, "unavailable", {}, None), fetcher.State.SERVER),
-            (HTTPError(fetcher.CDN, 404, "missing", {}, None), fetcher.State.OFFER_CHANGED),
+            (Response(b"unavailable", status=503), fetcher.State.SERVER),
+            (Response(b"missing", status=404), fetcher.State.OFFER_CHANGED),
         ):
             with self.subTest(state=state):
                 self.answers[fetcher.MANIFEST] = error
@@ -244,23 +300,64 @@ class Fetch(unittest.TestCase):
 
     def test_initial_url_requires_https(self):
         with mock.patch.object(fetcher, "CDN", "http://example.invalid"):
-            self.fails(fetcher.State.CHECK_FAILED)
+            self.fails(fetcher.State.OFFER_CHANGED)
         self.opener.open.assert_not_called()
 
+    def test_redirect_passes_through_urllib_without_reading_the_body(self):
+        base = fetcher.CDN
+
+        class LocalResponses(HTTPSHandler):
+            def https_open(self, req):
+                response = replies.pop(0)
+                response.url = req.full_url
+                return response
+
+        redirect = Response(b"ignored", status=302, location="/next")
+        final = Response(b"manifest")
+        replies = [redirect, final]
+        opener = build_opener(fetcher.RawHTTPStatus(), LocalResponses())
+        output = io.BytesIO()
+        fetcher.request(opener, "fixture", 16, output)
+        self.assertEqual(output.getvalue(), b"manifest")
+        self.assertEqual(final.url, base + "/next")
+        self.assertEqual(redirect.read_sizes, [])
+        self.assertTrue(redirect.closed)
+
     def test_redirect_requires_https_and_same_origin(self):
-        handler = fetcher.HTTPSRedirect()
-        for url in ("http://"+fetcher.CDN.split("//")[1]+"/target", "https://example.invalid/target"):
-            with self.subTest(url=url), self.assertRaises(fetcher.FetchError):
-                handler.redirect_request(Request(fetcher.CDN), None, 302, "", {}, url)
-        self.assertEqual(handler.redirect_request(
-            Request(fetcher.CDN), None, 302, "", {}, fetcher.CDN + "/target").full_url,
-            fetcher.CDN + "/target")
+        for url in (fetcher.CDN.replace("https:", "http:") + "/target",
+                    "https://example.invalid/target", "https://[bad", "/bad path", "/café", ""):
+            with self.subTest(url=url):
+                self.opener.open.reset_mock()
+                redirect = Response(b"ignored", status=302, location=url)
+                self.answers[fetcher.MANIFEST] = redirect
+                self.fails(fetcher.State.OFFER_CHANGED)
+                self.assertEqual(self.opener.open.call_count, 1)
+                self.assertEqual(redirect.read_sizes, [])
+                self.assertTrue(redirect.closed)
+
+    def test_redirect_loop_has_a_fixed_limit(self):
+        redirects = []
+
+        def respond(*args, **kwargs):
+            response = Response(b"ignored", status=308, location="/loop")
+            redirects.append(response)
+            return response
+
+        self.opener.open.side_effect = respond
+        self.fails(fetcher.State.OFFER_CHANGED)
+        self.assertEqual(len(redirects), fetcher.MAX_REDIRECTS + 1)
+        self.assertTrue(all(response.closed and not response.read_sizes for response in redirects))
 
     def test_result_url_checked_before_body(self):
         response = Response(b"body", url="http://example.invalid")
         self.answers[fetcher.MANIFEST] = response
-        self.fails(fetcher.State.CHECK_FAILED)
+        self.fails(fetcher.State.OFFER_CHANGED)
         self.assertEqual(response.read_sizes, [])
+
+    def test_a_missing_package_is_an_offer_change(self):
+        self.answers[PACKAGE] = Response(b"gone", status=410)
+        self.fails(fetcher.State.OFFER_CHANGED)
+        self.assertFalse(self.binary.exists())
 
     def test_declared_manifest_cap_checked_before_reading(self):
         response = Response(b"body", fetcher.MAX_MANIFEST + 1)
@@ -277,7 +374,7 @@ class Fetch(unittest.TestCase):
 
     def test_package_size_cap_checked_before_request(self):
         self.answers[fetcher.MANIFEST] = Response(manifest(self.payload, size=fetcher.MAX_PACKAGE + 1))
-        self.fails(fetcher.State.CHECK_FAILED)
+        self.fails(fetcher.State.OFFER_CHANGED)
         self.assertEqual(self.opener.open.call_count, 1)
 
     def test_declared_package_size_checked_before_reading(self):
