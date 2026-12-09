@@ -104,7 +104,8 @@ uml_add_tooling_test(
         ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_altstore_configuration.py
         --root ${PROJECT_SOURCE_DIR}
     LABELS andarium
-    TIMEOUT 300)
+    TIMEOUT 300
+)
 
 # Bluetooth for the guest is compiled into every configuration, with the
 # usage text beside it, and the preview has the condition and no usage text: the

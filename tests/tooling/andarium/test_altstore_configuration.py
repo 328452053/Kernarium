@@ -16,8 +16,6 @@ out under NO_JIT; the AltStore bundle itself is checked by the build.
 
 from __future__ import annotations
 
-__import__("sys").dont_write_bytecode = True
-
 import argparse
 import functools
 import plistlib
@@ -62,10 +60,22 @@ JIT_FILES = (
 
 @functools.cache
 def settings(target: str, configuration: str, update_host: str = "") -> dict[str, str]:
-    command = ["xcodebuild", "-project", str(ROOT / PROJECT), "-target", target, "-configuration", configuration,
-               "-showBuildSettings", "FEEDBACK_RECEIVER=", f"DEVELOPER_UPDATE_HOST={update_host}",
-               f"DEVELOPER_UPDATE_PATH={'/update.json' if update_host else ''}"]
-    done = subprocess.run(command, check=True, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=180)
+    command = [
+        "xcodebuild",
+        "-project",
+        str(ROOT / PROJECT),
+        "-target",
+        target,
+        "-configuration",
+        configuration,
+        "-showBuildSettings",
+        "FEEDBACK_RECEIVER=",
+        f"DEVELOPER_UPDATE_HOST={update_host}",
+        f"DEVELOPER_UPDATE_PATH={'/update.json' if update_host else ''}",
+    ]
+    done = subprocess.run(
+        command, check=True, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=180
+    )
     found: dict[str, str] = {}
     for line in done.stdout.splitlines():
         name, separator, value = line.strip().partition(" = ")
@@ -84,7 +94,12 @@ def info_plist(found: dict[str, str]) -> str:
     path = Path(found["SRCROOT"]) / found["INFOPLIST_FILE"]
     done = subprocess.run(
         ["cc", "-E", "-P", "-traditional", "-undef", "-x", "c", *definitions, str(path)],
-        check=True, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+        check=True,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
     return done.stdout
 
 
@@ -93,26 +108,41 @@ class AltStoreConfiguration(unittest.TestCase):
     def test_the_project_has_debug_release_and_altstore(self) -> None:
         done = subprocess.run(
             ["xcodebuild", "-list", "-project", str(ROOT / PROJECT)],
-            check=True, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=180)
-        listing = done.stdout.split("Build Configurations:", 1)[1].split("If no build configuration", 1)[0]
+            check=True,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+        listing = done.stdout.split("Build Configurations:", 1)[1].split(
+            "If no build configuration", 1
+        )[0]
         self.assertEqual(sorted(listing.split()), ["AltStore", "Debug", "Release"])
 
     def test_altstore_is_release_with_the_named_differences_and_no_others(self) -> None:
         altstore = settings("Andarium", "AltStore")
         release = settings("Andarium", "Release")
         different = {
-            name for name in altstore.keys() | release.keys()
-            if altstore.get(name, "").replace("AltStore", "Release") != release.get(name, "")}
-        self.assertEqual(different - DIFFERENCES, set(), "AltStore differs from Release in more than it names")
+            name
+            for name in altstore.keys() | release.keys()
+            if altstore.get(name, "").replace("AltStore", "Release") != release.get(name, "")
+        }
+        self.assertEqual(
+            different - DIFFERENCES, set(), "AltStore differs from Release in more than it names"
+        )
         # And each is a real difference: the configuration is not a copy of Release.
         self.assertEqual(DIFFERENCES - different, set())
 
     def test_the_bundle_identifier_is_releases_with_pal_appended(self) -> None:
         release = settings("Andarium", "Release")["PRODUCT_BUNDLE_IDENTIFIER"]
         self.assertEqual(settings("Andarium", "Debug")["PRODUCT_BUNDLE_IDENTIFIER"], release)
-        self.assertEqual(settings("Andarium", "AltStore")["PRODUCT_BUNDLE_IDENTIFIER"], release + ".pal")
-        self.assertEqual(settings("AndariumPreview", "AltStore")["PRODUCT_BUNDLE_IDENTIFIER"],
-                         settings("AndariumPreview", "Release")["PRODUCT_BUNDLE_IDENTIFIER"])
+        self.assertEqual(
+            settings("Andarium", "AltStore")["PRODUCT_BUNDLE_IDENTIFIER"], release + ".pal"
+        )
+        self.assertEqual(
+            settings("AndariumPreview", "AltStore")["PRODUCT_BUNDLE_IDENTIFIER"],
+            settings("AndariumPreview", "Release")["PRODUCT_BUNDLE_IDENTIFIER"],
+        )
 
     def test_the_altstore_conditions_are_altstores_alone(self) -> None:
         altstore = conditions(settings("Andarium", "AltStore"))
@@ -120,8 +150,12 @@ class AltStoreConfiguration(unittest.TestCase):
         self.assertIn("NO_JIT", altstore)
         release = conditions(settings("Andarium", "Release"))
         self.assertEqual([item for item in altstore if item not in ("ALTSTORE", "NO_JIT")], release)
-        for target, configuration in (("Andarium", "Debug"), ("Andarium", "Release"),
-                                      ("AndariumPreview", "Debug"), ("AndariumPreview", "AltStore")):
+        for target, configuration in (
+            ("Andarium", "Debug"),
+            ("Andarium", "Release"),
+            ("AndariumPreview", "Debug"),
+            ("AndariumPreview", "AltStore"),
+        ):
             with self.subTest(target=target, configuration=configuration):
                 found = conditions(settings(target, configuration))
                 self.assertNotIn("ALTSTORE", found)
@@ -129,8 +163,11 @@ class AltStoreConfiguration(unittest.TestCase):
 
     def test_the_icon_is_duskember_in_altstore_and_duskjade_everywhere_else(self) -> None:
         for target, configuration, icon, other in (
-                ("Andarium", "Debug", "DuskJade", "DuskEmber"), ("Andarium", "Release", "DuskJade", "DuskEmber"),
-                ("Andarium", "AltStore", "DuskEmber", "DuskJade"), ("AndariumPreview", "AltStore", "DuskJade", "DuskEmber")):
+            ("Andarium", "Debug", "DuskJade", "DuskEmber"),
+            ("Andarium", "Release", "DuskJade", "DuskEmber"),
+            ("Andarium", "AltStore", "DuskEmber", "DuskJade"),
+            ("AndariumPreview", "AltStore", "DuskJade", "DuskEmber"),
+        ):
             with self.subTest(target=target, configuration=configuration):
                 found = settings(target, configuration)
                 self.assertEqual(found["APP_ICON_NAME"], icon)
@@ -142,8 +179,11 @@ class AltStoreConfiguration(unittest.TestCase):
 
     def test_the_jit_strings_are_left_out_of_altstore_alone(self) -> None:
         for target, configuration, left_out in (
-                ("Andarium", "Debug", False), ("Andarium", "Release", False), ("Andarium", "AltStore", True),
-                ("AndariumPreview", "AltStore", False)):
+            ("Andarium", "Debug", False),
+            ("Andarium", "Release", False),
+            ("Andarium", "AltStore", True),
+            ("AndariumPreview", "AltStore", False),
+        ):
             with self.subTest(target=target, configuration=configuration):
                 excluded = settings(target, configuration)["EXCLUDED_SOURCE_FILE_NAMES"].split()
                 self.assertEqual("JIT.xcstrings" in excluded, left_out)
@@ -164,14 +204,28 @@ class AltStoreConfiguration(unittest.TestCase):
     def test_altstore_info_plist_has_no_jit_scheme_no_update_scheme_and_no_update_key(self) -> None:
         text = info_plist(settings("Andarium", "AltStore", UPDATE_HOST))
         plistlib.loads(text.encode())  # well formed once the preprocessor is done
-        for word in ("stikdebug", "altstore", "sidestore", "LSApplicationQueriesSchemes", "UpdateSourceHost",
-                     "UpdateSourcePath", "UpdateLinkHosts", "UpdateAppIdentifier"):
+        for word in (
+            "stikdebug",
+            "altstore",
+            "sidestore",
+            "LSApplicationQueriesSchemes",
+            "UpdateSourceHost",
+            "UpdateSourcePath",
+            "UpdateLinkHosts",
+            "UpdateAppIdentifier",
+        ):
             self.assertNotIn(word, text)
 
     def test_release_info_plist_still_declares_stikdebug_and_the_update_source(self) -> None:
         with_source = info_plist(settings("Andarium", "Release", UPDATE_HOST))
         plistlib.loads(with_source.encode())
-        for word in ("LSApplicationQueriesSchemes", "stikdebug", "altstore", "sidestore", "UpdateSourceHost"):
+        for word in (
+            "LSApplicationQueriesSchemes",
+            "stikdebug",
+            "altstore",
+            "sidestore",
+            "UpdateSourceHost",
+        ):
             self.assertIn(word, with_source)
         # With no source named, Release declares stikdebug alone, as before.
         without = info_plist(settings("Andarium", "Release"))
@@ -189,11 +243,16 @@ class AltStoreConfiguration(unittest.TestCase):
                 self.assertEqual(code[-1], "#endif")
                 self.assertEqual(code.count("#if !NO_JIT"), 1, "one block holds the whole file")
 
-    def test_the_altstore_scheme_profiles_and_archives_altstore_and_the_others_keep_theirs(self) -> None:
+    def test_the_altstore_scheme_profiles_and_archives_altstore_and_the_others_keep_theirs(
+        self,
+    ) -> None:
         def actions(name: str) -> dict[str, str]:
             tree = ET.parse(ROOT / SCHEMES / name)
-            return {child.tag: child.get("buildConfiguration", "") for child in tree.getroot()
-                    if child.get("buildConfiguration")}
+            return {
+                child.tag: child.get("buildConfiguration", "")
+                for child in tree.getroot()
+                if child.get("buildConfiguration")
+            }
 
         altstore = actions("AndariumAltStore.xcscheme")
         self.assertEqual(altstore["ArchiveAction"], "AltStore")
