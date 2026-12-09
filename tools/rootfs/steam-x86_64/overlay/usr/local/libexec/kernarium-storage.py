@@ -21,11 +21,13 @@ import stat
 import subprocess
 import tempfile
 import time
+import uuid
 
 from kernarium_markers import emit
 
 IMAGE = Path("/usr/share/uml-steam")
 DATA = Path("/userdata")
+DBUS_STATE = Path("/var/lib/dbus")
 RUNTIME = Path("/run")
 STATUS = RUNTIME / "kernarium-progress.status"
 MOUNTINFO = Path("/proc/self/mountinfo")
@@ -590,7 +592,7 @@ def prepare_root(data: Path) -> bool:
 
 
 def bind_persistent(data: Path, home: Path = Path("/home"), root: Path = Path("/root"),
-                    machine_id: Path = Path("/var/lib/dbus/machine-id")) -> None:
+                    machine_id: Path = DBUS_STATE / "machine-id") -> None:
     """Bind the user's home and the root home from the disk, each only when the disk supplied it.
 
     A full disk binds nothing it could not fill and never stops the boot: the
@@ -605,7 +607,6 @@ def bind_persistent(data: Path, home: Path = Path("/home"), root: Path = Path("/
     try:
         # A machine id that cannot be looked up or read is not a missing one: that stops the boot, unchanged.
         if lookup(machine_id) is None or not read_record(machine_id).strip():
-            import uuid
             machine_id.parent.mkdir(parents=True, exist_ok=True)
             machine_id.write_text(uuid.uuid4().hex + "\n")
     except OSError as error:
@@ -644,6 +645,10 @@ def prepare() -> None:
 
 
 def boot_refusal() -> None:
+    # The image's /etc/machine-id points into this subtree. Supply a transient
+    # identity while keeping the refused disk and the read-only root untouched.
+    run("mount", "-t", "tmpfs", "-o", "mode=0755,nosuid,nodev,noexec", "tmpfs", str(DBUS_STATE))
+    write_record(DBUS_STATE, "machine-id", uuid.uuid4().hex + "\n")
     # The normal logind state lives under /var. A rejected disk may leave /var
     # on the read-only root. Leave linger state unset for this boot; logind
     # still has /run for session state and can handle the ordinary power key.

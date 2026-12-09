@@ -2787,15 +2787,27 @@ class StorageStage(unittest.TestCase):
 
     def test_every_reported_refusal_keeps_the_splash_and_boots_the_power_key_target(self) -> None:
         splash = types.SimpleNamespace(pid=42)
+        dbus_state = self.directory / "volatile-dbus"
+        dbus_state.mkdir()
         unit = OVERLAY / "etc/systemd/system" / storage.REFUSAL_TARGET
         self.assertIn("Wants=basic.target systemd-logind.service", unit.read_text())
         self.assertNotIn("graphical.target", unit.read_text())
         for error in (RuntimeError(storage.OLD_DISK_MESSAGE), RuntimeError(storage.REPAIR_MESSAGE)):
             with self.subTest(error=error), mock.patch.object(storage, "RUNTIME", self.directory), \
                     mock.patch.object(storage, "STATUS", self.directory / "status"), \
+                    mock.patch.object(storage, "DBUS_STATE", dbus_state), \
                     mock.patch.object(storage, "prepare", side_effect=error), \
                     mock.patch.object(storage.subprocess, "Popen", return_value=splash), \
                     mock.patch.object(storage.os, "execv") as execute:
+                self.commands.clear()
+                (dbus_state / "machine-id").unlink(missing_ok=True)
+
+                def check_boot(*_):
+                    self.assertEqual(self.commands, [("mount", "-t", "tmpfs", "-o",
+                        "mode=0755,nosuid,nodev,noexec", "tmpfs", str(dbus_state))])
+                    self.assertRegex((dbus_state / "machine-id").read_text(), r"^[0-9a-f]{32}\n$")
+
+                execute.side_effect = check_boot
                 storage.main()
                 execute.assert_called_once_with(storage.SYSTEMD, [
                     storage.SYSTEMD, f"--unit={storage.REFUSAL_TARGET}"])
