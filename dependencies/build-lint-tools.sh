@@ -5,7 +5,7 @@
 # formatting and linting tools from tracked archive and payload digests.
 set -eu
 
-ROOT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+ROOT_DIR=$(CDPATH= cd -- "$(/usr/bin/dirname -- "$0")/.." && pwd)
 CACHE_ROOT=${UML_DEPENDENCY_CACHE:-"$ROOT_DIR/.build/dependency-cache"}
 PREFIX=${UML_LINT_TOOLS_PREFIX:-"$ROOT_DIR/.build/dependencies/lint-tools-arm64"}
 WORK_ROOT=${UML_LINT_TOOLS_BUILD_ROOT:-"$ROOT_DIR/.build/work/lint-tools"}
@@ -26,7 +26,7 @@ fail()
 
 usage()
 {
-	cat <<'EOF'
+	/bin/cat <<'EOF'
 Usage: dependencies/build-lint-tools.sh [options]
 
 Options:
@@ -85,13 +85,11 @@ case "$JOBS" in
 ''|*[!0-9]*) fail "jobs must be a positive integer" ;;
 esac
 [ "$JOBS" -gt 0 ] || fail "jobs must be a positive integer"
-[ "$(uname -s)" = Darwin ] || fail "lint-tools requires macOS"
-case "$(uname -m)" in
+[ "$(/usr/bin/uname -s)" = Darwin ] || fail "lint-tools requires macOS"
+case "$(/usr/bin/uname -m)" in
 arm64|aarch64) ;;
 *) fail "lint-tools requires an arm64 host" ;;
 esac
-
-. "$ROOT_DIR/dependencies/build-common.sh"
 
 regular_member()
 {
@@ -183,17 +181,22 @@ verify_payload()
 check_inventory()
 {
 	directory=$1
-	allowed=$2
 	[ ! -L "$directory" ] && [ -d "$directory" ] ||
 		fail "missing, linked, or invalid directory: $directory"
-	for member in "$directory"/* "$directory"/.[!.]* "$directory"/..?*; do
-		[ -e "$member" ] || [ -L "$member" ] || continue
-		found=0
-		for allowed_name in $allowed; do
-			if [ "${member##*/}" = "$allowed_name" ]; then found=1; fi
-		done
-		[ "$found" -eq 1 ] || fail "unexpected prefix member: $member"
+
+	# A glob cannot distinguish an empty directory from one it cannot read.
+	case "$directory" in
+	/*) ;;
+	*) directory="./$directory" ;;
+	esac
+	allowed=$2
+	set -- "$directory" -mindepth 1 -maxdepth 1
+	for allowed_name in $allowed; do
+		set -- "$@" ! -name "$allowed_name"
 	done
+	unexpected=$(/usr/bin/find -P "$@" -print -quit) ||
+		fail "could not enumerate prefix directory: $directory"
+	[ -z "$unexpected" ] || fail "unexpected prefix member: $unexpected"
 }
 
 receipt_text()
@@ -213,7 +216,9 @@ receipt_text()
 }
 
 verify_prefix()
-{
+(
+	PATH=/usr/bin:/bin:/usr/sbin:/sbin
+	export PATH
 	check_inventory "$1" 'bin receipt.env'
 	check_inventory "$1/bin" "$TOOLS"
 	regular_member "$1/receipt.env"
@@ -224,7 +229,7 @@ verify_prefix()
 	expected_receipt=$(receipt_text) || fail "could not recreate the expected receipt"
 	printf '%s\n' "$expected_receipt" | /usr/bin/cmp -s "$1/receipt.env" - ||
 		fail "receipt differs from tracked lint-tools identities: $1/receipt.env"
-}
+)
 
 regular_member "$LINT_MANIFEST"
 regular_member "$LLVM_MANIFEST"
@@ -241,6 +246,8 @@ fi
 
 [ ! -e "$PREFIX" ] && [ ! -L "$PREFIX" ] ||
 	fail "the output prefix already exists: $PREFIX"
+
+. "$ROOT_DIR/dependencies/build-common.sh"
 
 find_tool CMAKE cmake
 find_tool NINJA ninja

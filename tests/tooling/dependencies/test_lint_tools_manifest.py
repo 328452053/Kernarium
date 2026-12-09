@@ -487,6 +487,41 @@ class PrefixVerifierTests(LintFixtureTests):
                 self.verify_both(fixture, prefix, "unexpected prefix member")
                 member.unlink()
 
+    def test_inventory_requires_read_access(self) -> None:
+        fixture = self.fixture()
+        prefix = fixture.make_prefix()
+        for directory in (prefix, prefix / "bin"):
+            with self.subTest(directory=directory.name):
+                extra = directory / "rogue"
+                shutil.copy2(self.stubs["valid"], extra)
+                self.verify_both(fixture, prefix, "unexpected prefix member")
+                directory.chmod(0o111)
+                try:
+                    self.verify_both(fixture, prefix, "could not enumerate prefix directory")
+                finally:
+                    directory.chmod(0o755)
+                    extra.unlink()
+
+    def test_candidate_path_cannot_supply_verifier_helpers(self) -> None:
+        fixture = self.fixture()
+        prefix = fixture.make_prefix()
+        bin_dir = prefix / "bin"
+        marker = fixture.root / "helper-executed"
+        for helper in ("dirname", "uname"):
+            planted = bin_dir / helper
+            planted.write_text(
+                f'#!/bin/sh\nprintf "%s\\n" {helper} >>"$LINT_FIXTURE_MARKER"\n'
+                f'exec /usr/bin/{helper} "$@"\n',
+                encoding="utf-8",
+            )
+            planted.chmod(0o755)
+        self.verify_both(
+            fixture, prefix, "unexpected prefix member",
+            env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                 "LINT_FIXTURE_MARKER": str(marker)},
+        )
+        self.assertFalse(marker.exists())
+
     def test_wrong_architecture_and_mode_are_refused(self) -> None:
         fixture = self.fixture(payloads={"rumdl": self.stubs["x86"]})
         prefix = fixture.make_prefix()
