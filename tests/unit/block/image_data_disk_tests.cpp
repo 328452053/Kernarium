@@ -7,23 +7,30 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <cstdarg>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <iterator>
 #include <limits>
+#include <memory>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <tuple>
 #include <utility>
 #include <vector>
 
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <sys/clonefile.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <signal.h>
 #include <unistd.h>
 
 namespace {
@@ -45,6 +52,39 @@ constexpr std::size_t goldenBytes = headBytes + sectorSize + 27;
 /* Where the partition's payload starts, and a place past the marker. */
 constexpr std::uint64_t payloadStart = 2048U * sectorSize;
 constexpr std::uint64_t sentinelOffset = payloadStart + 8192U;
+
+int cloneError = 0;
+bool failFullSync = false;
+bool failPublication = false;
+bool failDirectorySync = false;
+bool rejectCreatingCalls = false;
+unsigned creatingCalls = 0;
+
+bool failCreatingCall()
+{
+	if (!rejectCreatingCalls)
+		return false;
+	++creatingCalls;
+	errno = ENOSPC;
+	return true;
+}
+bool testLinkFallback = false;
+fs::path failParentOpen;
+fs::path lateOpenPath;
+
+int writesBeforeNoSpace = -1;
+
+template<typename Operation>
+void requireDiskFailure(block::ImageDataDiskFailure failure, Operation operation)
+{
+	try {
+		operation();
+	} catch (const block::ImageDataDiskError &error) {
+		require(error.failure == failure, "wrong data disk failure class");
+		return;
+	}
+	require(false, "disk preparation accepted");
+}
 
 std::vector<std::byte> readFile(const fs::path &path, std::uint64_t offset,
 				std::size_t count)
@@ -76,6 +116,33 @@ std::uint64_t allocatedBytes(const fs::path &path)
 	struct stat details {};
 	require(stat(path.c_str(), &details) == 0);
 	return static_cast<std::uint64_t>(details.st_blocks) * 512U;
+}
+
+/* A sparse disk's length, extent offsets and every byte outside its holes. */
+auto diskBytes(const fs::path &path)
+{
+	const std::unique_ptr<std::FILE, decltype(&std::fclose)> stream{
+		std::fopen(path.c_str(), "rb"), std::fclose};
+	require(stream != nullptr);
+	const int descriptor = fileno(stream.get());
+	const auto size = static_cast<off_t>(fs::file_size(path));
+	std::vector<std::pair<off_t, std::vector<std::byte>>> extents;
+	for (off_t offset = 0; offset < size;) {
+		const off_t data = lseek(descriptor, offset, SEEK_DATA);
+		if (data == -1) {
+			require(errno == ENXIO);
+			break;
+		}
+		const off_t hole = lseek(descriptor, data, SEEK_HOLE);
+		require(data >= offset && hole > data && hole <= size);
+		require(hole - data <= static_cast<off_t>(8U * mebibyte));
+		extents.emplace_back(data, readFile(path, data, hole - data));
+		offset = hole;
+	}
+	struct stat details {};
+	require(fstat(descriptor, &details) == 0);
+	return std::tuple{size, details.st_ino, details.st_mtimespec.tv_sec,
+			  details.st_mtimespec.tv_nsec, std::move(extents)};
 }
 
 std::size_t entryCount(const fs::path &directory)
@@ -351,7 +418,7 @@ void testValidation(const fs::path &directory)
 		requireThrows<std::invalid_argument>(
 			[&] { (void)block::validateImageDataDisk(path); },
 			"a damaged table was accepted");
-		requireThrows<std::invalid_argument>(
+		requireDiskFailure(block::ImageDataDiskFailure::unusable,
 			[&] { (void)block::prepareImageDataDisk(path, 8); });
 		require(fs::file_size(path) == size);
 		flipByte(path, offset);
@@ -386,16 +453,24 @@ void testValidation(const fs::path &directory)
 		android::writeGpt(descriptor, table);
 		require(close(descriptor) == 0);
 	}
-	const auto otherHead = readFile(other, 0, 2 * mebibyte);
+	const auto otherBytes = diskBytes(other);
 	requireThrows<std::invalid_argument>(
 		[&] { (void)block::validateImageDataDisk(other); });
-	requireThrows<std::invalid_argument>(
+	requireDiskFailure(block::ImageDataDiskFailure::unusable,
 		[&] { (void)block::prepareImageDataDisk(other, 0); });
-	requireThrows<std::invalid_argument>(
+	requireDiskFailure(block::ImageDataDiskFailure::unusable,
 		[&] { (void)block::prepareImageDataDisk(other, 64); });
-	require(readFile(other, 0, 2 * mebibyte) == otherHead);
-	require(fs::file_size(other) == size);
+	require(diskBytes(other) == otherBytes);
 	fs::remove(other);
+
+	if (geteuid() != 0) {
+		const auto before = diskBytes(path);
+		fs::permissions(path, fs::perms::none);
+		requireDiskFailure(block::ImageDataDiskFailure::unusable,
+			[&] { (void)block::prepareImageDataDisk(path, 4); });
+		fs::permissions(path, fs::perms::owner_read | fs::perms::owner_write);
+		require(diskBytes(path) == before);
+	}
 
 	/* Not a disk of a whole number of GiB, a file of zeros, a disk with no
 	 * table, a directory, a missing file. */
@@ -410,7 +485,7 @@ void testValidation(const fs::path &directory)
 		require(truncate(odd.c_str(), static_cast<off_t>(size)) == 0);
 		requireThrows<std::invalid_argument>(
 			[&] { (void)block::validateImageDataDisk(odd); });
-		requireThrows<std::invalid_argument>(
+		requireDiskFailure(block::ImageDataDiskFailure::unusable,
 			[&] { (void)block::prepareImageDataDisk(odd, 0); });
 		fs::remove(odd);
 	}
@@ -472,14 +547,16 @@ void testGrow(const fs::path &directory)
 	std::vector<std::byte> cleared(block::imageDataMarker.size());
 	writeBytes(path, block::imageDataMarkerOffset, cleared);
 
-	/* A disk a guest holds open is not grown under it. */
+	/* A disk a guest holds open is refused even when it already fits. */
+	const auto before = diskBytes(path);
 	{
 		const LockHolder holder{path};
-		requireThrows<std::runtime_error>(
+		requireDiskFailure(block::ImageDataDiskFailure::unusable,
 			[&] { (void)block::prepareImageDataDisk(path, 8); });
-		require(fs::file_size(path) == 4U * gibibyte);
-		require(block::validateImageDataDisk(path) == 4);
+		requireDiskFailure(block::ImageDataDiskFailure::unusable,
+			[&] { (void)block::prepareImageDataDisk(path, 4); });
 	}
+	require(diskBytes(path) == before);
 	/* A capacity past the range is refused and the disk stays. */
 	requireThrows<std::invalid_argument>(
 		[&] { (void)block::prepareImageDataDisk(path, 2049); });
@@ -596,8 +673,8 @@ void testGrowThatCannotCloneLeavesTheDisk(const fs::path &directory)
 	bool refused = false;
 	try {
 		(void)block::prepareImageDataDisk(path, 8);
-	} catch (const std::system_error &) {
-		refused = true;
+	} catch (const block::ImageDataDiskError &error) {
+		refused = error.failure == block::ImageDataDiskFailure::unusable;
 	} catch (...) {
 		(void)chmod(directory.c_str(), 0700);
 		throw;
@@ -617,6 +694,86 @@ void testGrowThatCannotCloneLeavesTheDisk(const fs::path &directory)
 	/* The same disk grows once it can be cloned. */
 	require(block::prepareImageDataDisk(path, 8).change == block::DiskChange::grown);
 	fs::remove(path);
+}
+
+void testVolumeWithoutCloningRefusesGrowth(const fs::path &directory)
+{
+	const auto path = directory / "data.img";
+	cloneError = ENOTSUP;
+	require(block::prepareImageDataDisk(path, 4).change == block::DiskChange::created);
+	writeBytes(path, sentinelOffset, bytesOf("saved guest data"));
+	const auto before = diskBytes(path);
+	requireDiskFailure(block::ImageDataDiskFailure::unusable,
+		[&] { (void)block::prepareImageDataDisk(path, 8); });
+	cloneError = 0;
+	require(diskBytes(path) == before);
+	require(entryCount(directory) == 1);
+}
+
+void testOutOfSpaceLeavesTheDisk(const fs::path &directory)
+{
+	const auto path = directory / "data.img";
+	writesBeforeNoSpace = 2;
+	requireDiskFailure(block::ImageDataDiskFailure::noSpace,
+		[&] { (void)block::prepareImageDataDisk(path, 4); });
+	require(writesBeforeNoSpace == -1 && entryCount(directory) == 0);
+
+	(void)block::prepareImageDataDisk(path, 4);
+	writeBytes(path, sentinelOffset, bytesOf("saved guest data"));
+	const auto before = diskBytes(path);
+	/* Allow two writes to the clone before the next one runs out of space. */
+	writesBeforeNoSpace = 2;
+	requireDiskFailure(block::ImageDataDiskFailure::noSpace,
+		[&] { (void)block::prepareImageDataDisk(path, 8); });
+	require(writesBeforeNoSpace == -1 && entryCount(directory) == 1);
+	require(diskBytes(path) == before);
+
+	cloneError = EDQUOT;
+	requireDiskFailure(block::ImageDataDiskFailure::noSpace,
+		[&] { (void)block::prepareImageDataDisk(path, 8); });
+	cloneError = 0;
+	require(diskBytes(path) == before);
+}
+
+void testImageLayout(const fs::path &directory)
+{
+	for (const unsigned diskLayout : {2U, 3U}) {
+		const auto path = directory / (std::to_string(diskLayout) + ".img");
+		const unsigned otherLayout = diskLayout == 2U ? 3U : 2U;
+		require(block::prepareImageDataDisk(path, 4, diskLayout).change ==
+			block::DiskChange::created);
+		writeBytes(path, sentinelOffset, bytesOf("saved guest data"));
+		const auto original = diskBytes(path);
+		for (const unsigned gib : {4U, 8U}) {
+			try {
+				(void)block::prepareImageDataDisk(path, gib, otherLayout);
+				require(false, "disk for another image layout was accepted");
+			} catch (const block::ImageDataDiskError &error) {
+				require(error.failure == block::ImageDataDiskFailure::layoutMismatch);
+				const std::string_view message = error.what();
+				require(message.find("disk layout " +
+					std::to_string(diskLayout)) != std::string_view::npos,
+					"disk layout mismatch reason");
+				require(message.find("image layout " +
+					std::to_string(otherLayout)) != std::string_view::npos,
+					"image layout mismatch reason");
+			}
+			require(diskBytes(path) == original);
+		}
+		require(block::prepareImageDataDisk(path, 4, diskLayout).change ==
+			block::DiskChange::none);
+		require(diskBytes(path) == original);
+		require(block::prepareImageDataDisk(path, 8, diskLayout).change ==
+			block::DiskChange::grown);
+		require(block::validateImageDataDisk(path, diskLayout) == 8);
+
+		flipByte(path, fs::file_size(path) - sectorSize);
+		const auto damaged = diskBytes(path);
+		requireDiskFailure(block::ImageDataDiskFailure::unusable,
+			[&] { (void)block::prepareImageDataDisk(path, 16, otherLayout); });
+		require(diskBytes(path) == damaged);
+	}
+	require(entryCount(directory) == 2);
 }
 
 /* The capacity a size states is compared before it is narrowed to 32 bits: a
@@ -643,86 +800,114 @@ void testCapacityOfSize()
 			[&] { (void)block::capacityOfSize(kind, bytes); });
 }
 
-/* A staging name another file already has is passed over, never reused: files
- * placed under the first names a creation and a growth try survive them, and
- * when every name is taken the call fails with nothing removed. */
-void testCollidingStagingNames(const fs::path &directory)
+void testStageRecovery(const fs::path &directory)
 {
-	constexpr int attempts = 16;
 	const auto path = directory / "data.img";
-	const auto content = bytesOf("a file that holds a staging name");
-	const auto place = [&](const char *purpose, int count) {
-		std::vector<fs::path> placed;
-		for (int attempt = 0; attempt < count; ++attempt) {
-			const auto file = directory / (".data.img." + std::string{purpose} +
-						       "." + std::to_string(getpid()) + "." +
-						       std::to_string(attempt));
-			const int descriptor = open(file.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);
-			require(descriptor >= 0);
-			android::writeAll(descriptor, 0, content);
-			require(close(descriptor) == 0);
-			placed.push_back(file);
-		}
-		return placed;
-	};
-	const auto intact = [&](const std::vector<fs::path> &placed) {
-		for (const auto &file : placed) {
-			require(fs::exists(file), "a file under a staging name was removed");
-			require(readFile(file, 0, content.size()) == content,
-				"a file under a staging name was changed");
-		}
-	};
-	const auto remove = [&](const std::vector<fs::path> &placed) {
-		for (const auto &file : placed)
-			fs::remove(file);
-	};
-
-	/* Creation: the first fifteen names are taken, the sixteenth is used. */
-	auto placed = place("new", attempts - 1);
+	const auto stage = directory / ".data.img.stage";
+	const auto abandoned = stage / "disk";
+	const auto unrelated = directory / ".data.img.grow.123.0";
 	require(block::prepareImageDataDisk(path, 4).change == block::DiskChange::created);
-	require(block::validateImageDataDisk(path) == 4);
-	intact(placed);
-	require(entryCount(directory) == placed.size() + 1);
-	remove(placed);
-	fs::remove(path);
+	require(mkdir(stage.c_str(), 0700) == 0);
+	require(link(path.c_str(), abandoned.c_str()) == 0);
+	const int external = open(unrelated.c_str(), O_CREAT | O_EXCL | O_WRONLY, 0600);
+	require(external >= 0 && close(external) == 0);
+	const auto before = diskBytes(path);
+	require(block::prepareImageDataDisk(path, 4).change == block::DiskChange::none);
+	require(!fs::exists(stage) && fs::exists(unrelated));
+	require(diskBytes(path) == before);
+	struct stat links {};
+	require(stat(path.c_str(), &links) == 0 && links.st_nlink == 1);
+}
 
-	/* Creation with every name taken fails and makes nothing. */
-	placed = place("new", attempts);
-	requireThrows<std::system_error>([&] {
-		(void)block::prepareImageDataDisk(path, 4);
-	});
-	require(!fs::exists(path));
-	intact(placed);
-	require(entryCount(directory) == placed.size());
-	remove(placed);
+void testKeepNeedsNoDirectoryCreation(const fs::path &directory)
+{
+	const auto disk = directory / "data.img";
+	const auto absent = directory / "absent.img";
+	(void)block::prepareImageDataDisk(disk, 4);
+	const auto before = diskBytes(disk);
+	require(chmod(directory.c_str(), 0500) == 0);
+	const auto kept = block::prepareImageDataDisk(disk, 4);
+	require(chmod(directory.c_str(), 0700) == 0);
+	require(kept.change == block::DiskChange::none);
+	require(diskBytes(disk) == before);
 
-	/* Growth, the same. */
+	rejectCreatingCalls = true;
+	requireDiskFailure(block::ImageDataDiskFailure::noSpace,
+		[&] { (void)block::prepareImageDataDisk(absent, 4); });
+	require(creatingCalls == 1, "creation must see the injected ENOSPC");
+	creatingCalls = 0;
+	require(block::prepareImageDataDisk(disk, 0).change == block::DiskChange::none);
+	rejectCreatingCalls = false;
+	require(creatingCalls == 0, "keeping a disk must not create entries");
+	require(diskBytes(disk) == before && entryCount(directory) == 1);
+}
+
+void testRecoveryRefusesForeignStageEntries(const fs::path &directory)
+{
+	const auto disk = directory / "data.img";
+	(void)block::prepareImageDataDisk(disk, 4);
+	const auto stage = directory / ".data.img.stage";
+	require(mkdir(stage.c_str(), 0700) == 0);
+	const auto staged = stage / "disk";
+	require(link(disk.c_str(), staged.c_str()) == 0);
+	const auto extra = stage / "keep";
+	const int fd = open(extra.c_str(), O_CREAT | O_EXCL | O_WRONLY, 0600);
+	require(fd >= 0 && close(fd) == 0);
+	const auto before = diskBytes(disk);
+	requireDiskFailure(block::ImageDataDiskFailure::unusable,
+		[&] { (void)block::prepareImageDataDisk(disk, 4); });
+	require(diskBytes(disk) == before);
+	require(fs::exists(extra) && fs::equivalent(disk, staged));
+}
+
+void testRefusedPublication(const fs::path &directory)
+{
+	const auto path = directory / "data.img";
+	const auto refuse = [&](unsigned gib) {
+		requireDiskFailure(block::ImageDataDiskFailure::unusable,
+			[&] { (void)block::prepareImageDataDisk(path, gib); });
+	};
+	failParentOpen = directory;
+	refuse(4);
+	require(failParentOpen.empty() && entryCount(directory) == 0);
+
+	failFullSync = true;
+	refuse(4);
+	require(!failFullSync && entryCount(directory) == 0);
+
+	testLinkFallback = true;
+	failPublication = true;
+	refuse(4);
+	require(!failPublication && entryCount(directory) == 0);
+	testLinkFallback = false;
+
 	(void)block::prepareImageDataDisk(path, 4);
-	placed = place("grow", attempts - 1);
+	const auto before = diskBytes(path);
+	failParentOpen = directory;
+	refuse(8);
+	require(failParentOpen.empty() && diskBytes(path) == before);
+	failFullSync = true;
+	refuse(8);
+	require(!failFullSync && diskBytes(path) == before);
+	failPublication = true;
+	refuse(8);
+	require(!failPublication && diskBytes(path) == before);
+	require(entryCount(directory) == 1);
+	failDirectorySync = true;
 	require(block::prepareImageDataDisk(path, 8).change == block::DiskChange::grown);
-	require(block::validateImageDataDisk(path) == 8);
-	intact(placed);
-	require(entryCount(directory) == placed.size() + 1);
-	remove(placed);
-	fs::remove(path);
+	require(!failDirectorySync && block::validateImageDataDisk(path) == 8);
+}
 
+void testLateDiskOpener(const fs::path &directory)
+{
+	const auto path = directory / "data.img";
 	(void)block::prepareImageDataDisk(path, 4);
-	struct stat before {};
-	require(stat(path.c_str(), &before) == 0);
-	const auto head = readFile(path, 0, 2 * mebibyte);
-	placed = place("grow", attempts);
-	requireThrows<std::system_error>([&] {
-		(void)block::prepareImageDataDisk(path, 8);
-	});
-	require(block::validateImageDataDisk(path) == 4);
-	struct stat after {};
-	require(stat(path.c_str(), &after) == 0);
-	require(after.st_ino == before.st_ino && after.st_size == before.st_size);
-	require(readFile(path, 0, 2 * mebibyte) == head);
-	intact(placed);
-	require(entryCount(directory) == placed.size() + 1);
-	remove(placed);
-	fs::remove(path);
+	const auto saved = bytesOf("saved guest data");
+	writeBytes(path, sentinelOffset, saved);
+	lateOpenPath = path;
+	require(block::prepareImageDataDisk(path, 8).change == block::DiskChange::grown);
+	require(lateOpenPath.empty(), "late opener did not run");
+	require(readFile(path, sentinelOffset, saved.size()) == saved);
 }
 
 /* A file the caller supplied is never a staging file: whatever it is called, a
@@ -771,6 +956,183 @@ void testStagingNames(const fs::path &directory)
 
 } // namespace
 
+extern "C" int fclonefileat(int source, int targetDirectory, const char *target, uint32_t flags)
+{
+	if (failCreatingCall())
+		return -1;
+	if (cloneError != 0) {
+		errno = cloneError;
+		return -1;
+	}
+	static const auto real = reinterpret_cast<decltype(&fclonefileat)>(
+		dlsym(RTLD_NEXT, "fclonefileat"));
+	const int result = real(source, targetDirectory, target, flags);
+	if (result != 0 || lateOpenPath.empty())
+		return result;
+	const pid_t child = fork();
+	require(child >= 0);
+	if (child == 0) {
+		const int descriptor = open(lateOpenPath.c_str(), O_RDWR);
+		if (descriptor < 0)
+			_exit(2);
+		struct flock lock {};
+		lock.l_type = F_WRLCK;
+		lock.l_whence = SEEK_SET;
+		if (fcntl(descriptor, F_OFD_SETLK, &lock) == 0) {
+			const char overwrite = 'X';
+			_exit(pwrite(descriptor, &overwrite, 1, sentinelOffset) == 1 ? 3 : 4);
+		}
+		_exit(errno == EAGAIN || errno == EACCES ? 0 : 5);
+	}
+	int status {};
+	pid_t waited = 0;
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+	while (std::chrono::steady_clock::now() < deadline &&
+	       (waited = waitpid(child, &status, WNOHANG)) == 0)
+		usleep(1000);
+	if (waited == 0) {
+		(void)kill(child, SIGKILL);
+		const auto reap = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+		while (std::chrono::steady_clock::now() < reap &&
+		       waitpid(child, &status, WNOHANG) == 0)
+			usleep(1000);
+	}
+	require(waited == child && WIFEXITED(status) && WEXITSTATUS(status) == 0,
+		"late guest could write to the source of a staged grow");
+	lateOpenPath.clear();
+	return result;
+}
+
+extern "C" int mkdirat(int directory, const char *path, mode_t mode)
+{
+	if (failCreatingCall())
+		return -1;
+	static const auto real = reinterpret_cast<decltype(&mkdirat)>(dlsym(RTLD_NEXT, "mkdirat"));
+	return real(directory, path, mode);
+}
+
+extern "C" int openat(int directory, const char *path, int flags, ...)
+{
+	static const auto real = reinterpret_cast<decltype(&openat)>(dlsym(RTLD_NEXT, "openat"));
+	if ((flags & O_CREAT) == 0)
+		return real(directory, path, flags);
+	if (failCreatingCall())
+		return -1;
+	va_list args;
+	va_start(args, flags);
+	const auto mode = static_cast<mode_t>(va_arg(args, int));
+	va_end(args);
+	return real(directory, path, flags, mode);
+}
+
+extern "C" int open(const char *path, int flags, ...)
+{
+	if ((flags & O_CREAT) != 0 && failCreatingCall())
+		return -1;
+	mode_t mode = 0;
+	if ((flags & O_CREAT) != 0) {
+		va_list args;
+		va_start(args, flags);
+		mode = static_cast<mode_t>(va_arg(args, int));
+		va_end(args);
+	}
+	if (!failParentOpen.empty() && failParentOpen.native() == path && (flags & O_DIRECTORY)) {
+		failParentOpen.clear();
+		errno = EIO;
+		return -1;
+	}
+	static const auto real = reinterpret_cast<decltype(&open)>(dlsym(RTLD_NEXT, "open"));
+	return real(path, flags, mode);
+}
+
+extern "C" int fcntl(int fd, int command, ...)
+{
+	static const auto real = reinterpret_cast<decltype(&fcntl)>(dlsym(RTLD_NEXT, "fcntl"));
+	if (command == F_FULLFSYNC && failFullSync) {
+		failFullSync = false;
+		errno = EIO;
+		return -1;
+	}
+	if (command == F_FULLFSYNC || command == F_GETFL)
+		return real(fd, command);
+	va_list args;
+	va_start(args, command);
+	if (command == F_DUPFD_CLOEXEC || command == F_SETFL) {
+		const int argument = va_arg(args, int);
+		va_end(args);
+		return real(fd, command, argument);
+	}
+	require(command == F_OFD_SETLK || command == F_GETLK, "unexpected fcntl in disk test");
+	auto *argument = va_arg(args, struct flock *);
+	va_end(args);
+	return real(fd, command, argument);
+}
+
+extern "C" int fsync(int fd)
+{
+	if (failDirectorySync) {
+		struct stat info {};
+		require(fstat(fd, &info) == 0 && S_ISDIR(info.st_mode));
+		failDirectorySync = false;
+		errno = EIO;
+		return -1;
+	}
+	static const auto real = reinterpret_cast<decltype(&fsync)>(dlsym(RTLD_NEXT, "fsync"));
+	return real(fd);
+}
+
+extern "C" int renameatx_np(int from, const char *source, int to, const char *target, unsigned flags)
+{
+	if (failCreatingCall())
+		return -1;
+	if (testLinkFallback) {
+		errno = ENOTSUP;
+		return -1;
+	}
+	static const auto real = reinterpret_cast<decltype(&renameatx_np)>(dlsym(RTLD_NEXT, "renameatx_np"));
+	return real(from, source, to, target, flags);
+}
+
+extern "C" int linkat(int from, const char *source, int to, const char *target, int flags)
+{
+	if (failCreatingCall())
+		return -1;
+	if (failPublication) {
+		failPublication = false;
+		errno = EIO;
+		return -1;
+	}
+	static const auto real = reinterpret_cast<decltype(&linkat)>(dlsym(RTLD_NEXT, "linkat"));
+	return real(from, source, to, target, flags);
+}
+
+extern "C" int renameat(int from, const char *source, int to, const char *target)
+{
+	if (failCreatingCall())
+		return -1;
+	if (failPublication) {
+		failPublication = false;
+		errno = EIO;
+		return -1;
+	}
+	static const auto real = reinterpret_cast<decltype(&renameat)>(dlsym(RTLD_NEXT, "renameat"));
+	return real(from, source, to, target);
+}
+
+extern "C" ssize_t pwrite(int descriptor, const void *bytes, size_t size, off_t offset)
+{
+	if (writesBeforeNoSpace == 0) {
+		writesBeforeNoSpace = -1;
+		errno = ENOSPC;
+		return -1;
+	}
+	if (writesBeforeNoSpace > 0)
+		--writesBeforeNoSpace;
+	static const auto real = reinterpret_cast<decltype(&pwrite)>(
+		dlsym(RTLD_NEXT, "pwrite"));
+	return real(descriptor, bytes, size, offset);
+}
+
 int main(int argc, char *argv[])
 {
 	if (argc != 2) {
@@ -795,8 +1157,15 @@ int main(int argc, char *argv[])
 	testGrowToTheLargest(fresh("grow-largest"));
 	testGrowInPlace(fresh("in-place"));
 	testGrowThatCannotCloneLeavesTheDisk(fresh("cannot-clone"));
+	testVolumeWithoutCloningRefusesGrowth(fresh("unsupported-clone"));
+	testOutOfSpaceLeavesTheDisk(fresh("out-of-space"));
+	testImageLayout(fresh("image-layout"));
 	testCapacityOfSize();
 	testStagingNames(fresh("staging"));
-	testCollidingStagingNames(fresh("colliding"));
+	testStageRecovery(fresh("stage-recovery"));
+	testKeepNeedsNoDirectoryCreation(fresh("keep-without-allocation"));
+	testRecoveryRefusesForeignStageEntries(fresh("foreign-stage"));
+	testRefusedPublication(fresh("publication"));
+	testLateDiskOpener(fresh("late-opener"));
 	return 0;
 }
