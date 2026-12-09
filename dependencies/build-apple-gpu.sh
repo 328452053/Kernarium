@@ -25,14 +25,12 @@ PLATFORM=macos
 PRODUCT=apple-gpu-vulkan-experiment
 VERIFY_ONLY=0
 
-fail()
-{
+fail() {
 	printf '%s\n' "dependencies/build-apple-gpu.sh: $*" >&2
 	exit 1
 }
 
-usage()
-{
+usage() {
 	printf '%s\n' \
 		"Usage: dependencies/build-apple-gpu.sh [options]" \
 		"" \
@@ -81,7 +79,7 @@ while [ "$#" -gt 0 ]; do
 		VERIFY_ONLY=1
 		shift
 		;;
-	-h|--help)
+	-h | --help)
 		usage
 		exit 0
 		;;
@@ -90,12 +88,12 @@ while [ "$#" -gt 0 ]; do
 done
 
 case "$JOBS" in
-''|*[!0-9]*) fail "jobs must be a positive integer" ;;
+'' | *[!0-9]*) fail "jobs must be a positive integer" ;;
 esac
 [ "$JOBS" -gt 0 ] || fail "jobs must be a positive integer"
 [ "$(uname -s)" = Darwin ] || fail "the Apple GPU build requires macOS"
 case "$(uname -m)" in
-arm64|aarch64) ;;
+arm64 | aarch64) ;;
 *) fail "the Apple GPU build requires an arm64 host" ;;
 esac
 
@@ -180,8 +178,7 @@ elif [ "$VERIFY_ONLY" -eq 1 ]; then
 	fail "prefix to verify does not exist: $PREFIX"
 fi
 
-verify_prefix()
-{
+verify_prefix() {
 	cmake -DPREFIX="$1" -DSOURCE_ROOT="$ROOT_DIR" \
 		-DPLATFORM="$PLATFORM" -P "$VERIFY_SCRIPT"
 }
@@ -264,8 +261,7 @@ PREFIX_PARENT=$(CDPATH= cd -- "$PREFIX_PARENT" && pwd -P)
 PREFIX="$PREFIX_PARENT/$(basename -- "$PREFIX")"
 TEMP_ROOT=$(mktemp -d "$WORK_ROOT/source-build.XXXXXX")
 STAGE=$(mktemp -d "$PREFIX_PARENT/.apple-gpu-prefix.XXXXXX")
-cleanup()
-{
+cleanup() {
 	if [ -n "${TEMP_ROOT:-}" ] && [ -d "$TEMP_ROOT" ]; then
 		rm -rf -- "$TEMP_ROOT"
 	fi
@@ -304,7 +300,7 @@ else
 	MESA_MACHINE_ARGS=
 fi
 
-cat > "$EPOXY_CROSS" <<EOF
+cat >"$EPOXY_CROSS" <<EOF
 [properties]
 needs_exe_wrapper = true
 
@@ -349,12 +345,12 @@ awk -v source_system="$EPOXY_SYSTEM" -v subsystem="$SUBSYSTEM" '
 		next
 	}
 	{ print }
-' "$EPOXY_CROSS" > "$VIRGL_CROSS"
+' "$EPOXY_CROSS" >"$VIRGL_CROSS"
 
 # A cross build compiles helper tools for the build machine. Their compilers
 # and sysroot come from this file; nothing may leak through the environment,
 # because SDKROOT would point them at the target SDK as well.
-cat > "$NATIVE_FILE" <<EOF
+cat >"$NATIVE_FILE" <<EOF
 [binaries]
 c = ['$NATIVE_CC']
 cpp = ['$NATIVE_CXX']
@@ -377,8 +373,7 @@ cpp_link_args = ['-arch', 'arm64', '-target', '$NATIVE_TARGET', '-isysroot', '$N
 objc_link_args = ['-arch', 'arm64', '-target', '$NATIVE_TARGET', '-isysroot', '$NATIVE_SDK_ROOT']
 objcpp_link_args = ['-arch', 'arm64', '-target', '$NATIVE_TARGET', '-isysroot', '$NATIVE_SDK_ROOT']
 EOF
-install_framework()
-{
+install_framework() {
 	framework_name=$1
 	source_binary=$2
 	bundle_identifier=$3
@@ -389,7 +384,7 @@ install_framework()
 	"$INSTALL_NAME_TOOL" -id \
 		"@rpath/$framework_name.framework/$framework_name" \
 		"$framework_dir/$framework_name"
-	cat > "$framework_dir/Info.plist" <<EOF
+	cat >"$framework_dir/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -414,8 +409,7 @@ EOF
 # build machine compiler at the target SDK and meson's native compiler check
 # then fails on binaries it cannot run. The cross sysroot lives in the meson
 # machine files instead.
-mesa_run()
-{
+mesa_run() {
 	mesa_run_path=$1
 	shift
 	if [ "$CROSS_BUILD" -eq 0 ]; then
@@ -428,8 +422,7 @@ mesa_run()
 	fi
 }
 
-mesa_setup()
-{
+mesa_setup() {
 	mesa_setup_path=$1
 	shift
 	if [ "$CROSS_BUILD" -eq 0 ]; then
@@ -461,8 +454,8 @@ env -i PATH="$MESA_TOOL_PATH" TMPDIR="$APPLE_GPU_TEMP_DIR" \
 	MACOSX_DEPLOYMENT_TARGET="$MACOS_DEPLOYMENT_TARGET" \
 	PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR="$MESA_PKG_CONFIG" \
 	"$MESON" setup "$VENUS_PROTOCOL_BUILD" "$VENUS_PROTOCOL_SOURCE" \
-		--buildtype debugoptimized -Db_ndebug=false --wrap-mode=nodownload \
-		-Dvulkan-headers-dir="$VULKAN_HEADERS_SOURCE"
+	--buildtype debugoptimized -Db_ndebug=false --wrap-mode=nodownload \
+	-Dvulkan-headers-dir="$VULKAN_HEADERS_SOURCE"
 env -i PATH="$MESA_TOOL_PATH" TMPDIR="$APPLE_GPU_TEMP_DIR" \
 	SDKROOT="$NATIVE_SDK_ROOT" MACOSX_DEPLOYMENT_TARGET="$MACOS_DEPLOYMENT_TARGET" \
 	"$MESON" compile -C "$VENUS_PROTOCOL_BUILD" -j "$JOBS"
@@ -490,18 +483,18 @@ if [ "$CROSS_BUILD" -eq 1 ] && [ "$SOFTWARE" -eq 0 ]; then
 		PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR="$MESA_PKG_CONFIG" \
 		PKG_CONFIG_SYSROOT_DIR= \
 		"$MESON" setup "$MESA_TOOLS_BUILD" "$SOURCES/Mesa" \
-			--prefix "$MESA_TOOLS_STAGE" --libdir lib \
-			--buildtype release --wrap-mode=nodownload \
-			-Dplatforms=macos -Dvulkan-drivers=kosmickrisp \
-			-Dgallium-drivers= -Dopengl=false -Dzstd=disabled \
-			-Dllvm=disabled -Dspirv-tools=disabled \
-			-Dinstall-mesa-clc=true -Dinstall-precomp-compiler=true
+		--prefix "$MESA_TOOLS_STAGE" --libdir lib \
+		--buildtype release --wrap-mode=nodownload \
+		-Dplatforms=macos -Dvulkan-drivers=kosmickrisp \
+		-Dgallium-drivers= -Dopengl=false -Dzstd=disabled \
+		-Dllvm=disabled -Dspirv-tools=disabled \
+		-Dinstall-mesa-clc=true -Dinstall-precomp-compiler=true
 	env -i PATH="$MESA_TOOL_PATH" TMPDIR="$APPLE_GPU_TEMP_DIR" \
 		SDKROOT="$NATIVE_SDK_ROOT" MACOSX_DEPLOYMENT_TARGET="$MACOS_DEPLOYMENT_TARGET" \
 		"$MESON" compile -C "$MESA_TOOLS_BUILD" -j "$JOBS"
 	env -i PATH="$MESA_TOOL_PATH" TMPDIR="$APPLE_GPU_TEMP_DIR" \
 		SDKROOT="$NATIVE_SDK_ROOT" MACOSX_DEPLOYMENT_TARGET="$MACOS_DEPLOYMENT_TARGET" \
-		"$MESON" install --no-rebuild -C "$MESA_TOOLS_BUILD" > /dev/null
+		"$MESON" install --no-rebuild -C "$MESA_TOOLS_BUILD" >/dev/null
 	for tool in vtn_bindgen2 kk_clc; do
 		[ -x "$MESA_TOOLS_STAGE/bin/$tool" ] ||
 			fail "the native Mesa pass did not install $tool"
@@ -513,13 +506,13 @@ fi
 if [ "$SOFTWARE" -eq 0 ]; then
 	mesa_setup "$MESA_TOOL_PATH" \
 		"$MESON" setup "$MESA_BUILD" "$SOURCES/Mesa" \
-			--prefix "$NO_HOST_PREFIX" --libdir lib --buildtype release \
-			-Ddebug=true \
-			--wrap-mode=nodownload --prefer-static \
-			$MESA_MACHINE_ARGS $MESA_PRECOMP_ARGS \
-			-Dplatforms=macos -Dvulkan-drivers=kosmickrisp \
-			-Dgallium-drivers= -Dopengl=false -Dzstd=disabled \
-			-Dllvm=disabled -Dspirv-tools=disabled
+		--prefix "$NO_HOST_PREFIX" --libdir lib --buildtype release \
+		-Ddebug=true \
+		--wrap-mode=nodownload --prefer-static \
+		$MESA_MACHINE_ARGS $MESA_PRECOMP_ARGS \
+		-Dplatforms=macos -Dvulkan-drivers=kosmickrisp \
+		-Dgallium-drivers= -Dopengl=false -Dzstd=disabled \
+		-Dllvm=disabled -Dspirv-tools=disabled
 	mesa_run "$MESA_TOOL_PATH" "$MESON" compile -C "$MESA_BUILD" -j "$JOBS"
 	KOSMICKRISP_BINARY="$MESA_BUILD/src/kosmickrisp/vulkan/libvulkan_kosmickrisp.dylib"
 	[ -f "$KOSMICKRISP_BINARY" ] ||
@@ -565,7 +558,7 @@ else
 		/^python = / {
 			print "llvm-config = [" quote llvm_config quote "]"
 		}
-	' "$VIRGL_CROSS" > "$VIRGL_CROSS.llvm"
+	' "$VIRGL_CROSS" >"$VIRGL_CROSS.llvm"
 	mv -- "$VIRGL_CROSS.llvm" "$VIRGL_CROSS"
 	MESA_GL_VULKAN_ARGS="-Dvulkan-drivers=swrast -Dlavapipe-ray-tracing=disabled"
 	MESA_GL_DRIVER_ARGS="-Dgallium-drivers=$MESA_SOFTWARE_DRIVERS"
@@ -586,30 +579,30 @@ MESA_GL_TOOL_PATH="$MESA_TOOL_PATH"
 # shim rather than by forking the grammars.
 BISON_VERSION=$("$BISON" --version 2>/dev/null | sed -n '1s/.*) //p')
 case $BISON_VERSION in
-[3-9].*|[1-9][0-9].*) ;;
+[3-9].* | [1-9][0-9].*) ;;
 *)
 	BISON_SHIM_DIR="$BUILDS/bison-shim"
 	mkdir -p -- "$BISON_SHIM_DIR"
 	sed -e "s|@BISON@|$BISON|g" \
 		"$ROOT_DIR/dependencies/bison2-grammar-shim.sh" \
-		> "$BISON_SHIM_DIR/bison"
+		>"$BISON_SHIM_DIR/bison"
 	chmod 0755 "$BISON_SHIM_DIR/bison"
 	MESA_GL_TOOL_PATH="$BISON_SHIM_DIR:$MESA_TOOL_PATH"
 	;;
 esac
 mesa_setup "$MESA_GL_TOOL_PATH" \
 	"$MESON" setup "$MESA_GL_BUILD" "$SOURCES/Mesa" \
-		--prefix "$NO_HOST_PREFIX" --libdir lib --buildtype release \
-		-Ddebug=true \
-		--wrap-mode=nodownload \
-		$MESA_MACHINE_ARGS $MESA_PRECOMP_ARGS \
-		-Dplatforms=macos $MESA_GL_VULKAN_ARGS \
-		$MESA_GL_DRIVER_ARGS -Dopengl=true -Degl=enabled \
-		-Dglx=disabled -Dgles1=disabled -Dgles2=disabled \
-		-Dzstd=disabled $MESA_LLVM_ARGS -Dspirv-tools=disabled
+	--prefix "$NO_HOST_PREFIX" --libdir lib --buildtype release \
+	-Ddebug=true \
+	--wrap-mode=nodownload \
+	$MESA_MACHINE_ARGS $MESA_PRECOMP_ARGS \
+	-Dplatforms=macos $MESA_GL_VULKAN_ARGS \
+	$MESA_GL_DRIVER_ARGS -Dopengl=true -Degl=enabled \
+	-Dglx=disabled -Dgles1=disabled -Dgles2=disabled \
+	-Dzstd=disabled $MESA_LLVM_ARGS -Dspirv-tools=disabled
 mesa_run "$MESA_GL_TOOL_PATH" "$MESON" compile -C "$MESA_GL_BUILD" -j "$JOBS"
 mesa_run "$MESA_GL_TOOL_PATH" env DESTDIR="$MESA_GL_IMAGE" \
-	"$MESON" install --no-rebuild -C "$MESA_GL_BUILD" > /dev/null
+	"$MESON" install --no-rebuild -C "$MESA_GL_BUILD" >/dev/null
 MESA_EGL_BINARY="$MESA_GL_STAGE/lib/libEGL.1.dylib"
 MESA_GALLIUM_BINARY="$MESA_GL_STAGE/lib/libgallium-$MESA_VERSION.dylib"
 [ -f "$MESA_EGL_BINARY" ] && [ -f "$MESA_GALLIUM_BINARY" ] ||
@@ -639,7 +632,7 @@ for headers in EGL GL KHR; do
 done
 
 PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR="$STAGE/lib/pkgconfig" \
-PKG_CONFIG_SYSROOT_DIR= \
+	PKG_CONFIG_SYSROOT_DIR= \
 	"$MESON" setup "$BUILDS/libepoxy" "$SOURCES/libepoxy" \
 	--prefix "$STAGE" --buildtype release --cross-file "$EPOXY_CROSS" \
 	--wrap-mode=nodownload \
@@ -681,7 +674,7 @@ fi
 # prefix. The server runs as a thread of the host here and is never executed,
 # so the path is only the name it is called by: build for the neutral prefix.
 PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR="$STAGE/lib/pkgconfig" \
-PKG_CONFIG_SYSROOT_DIR= \
+	PKG_CONFIG_SYSROOT_DIR= \
 	"$MESON" setup "$BUILDS/virglrenderer" "$SOURCES/virglrenderer" \
 	--prefix "$NO_HOST_PREFIX" --buildtype release --cross-file "$VIRGL_CROSS" \
 	--wrap-mode=nodownload "$@"
@@ -701,7 +694,6 @@ if [ "$SOFTWARE" -eq 1 ]; then
 	rm -f -- "$STAGE/include/GL/zink_interop_public.h"
 fi
 
-
 if [ "$SOFTWARE" -eq 0 ]; then
 	KOSMICKRISP_FRAMEWORK="$STAGE/Frameworks/KosmicKrisp.framework"
 	mkdir -p -- "$KOSMICKRISP_FRAMEWORK/Headers/vulkan" \
@@ -711,13 +703,13 @@ if [ "$SOFTWARE" -eq 0 ]; then
 		"$KOSMICKRISP_FRAMEWORK/Headers/vulkan/"
 	$RSYNC -a "$STAGE/include/vk_video/" \
 		"$KOSMICKRISP_FRAMEWORK/Headers/vk_video/"
-	cat > "$KOSMICKRISP_FRAMEWORK/Headers/KosmicKrisp.h" <<'EOF'
+	cat >"$KOSMICKRISP_FRAMEWORK/Headers/KosmicKrisp.h" <<'EOF'
 #ifndef UML_KOSMICKRISP_FRAMEWORK_H
 #define UML_KOSMICKRISP_FRAMEWORK_H
 #include <vulkan/vulkan.h>
 #endif
 EOF
-	cat > "$KOSMICKRISP_FRAMEWORK/Modules/module.modulemap" <<'EOF'
+	cat >"$KOSMICKRISP_FRAMEWORK/Modules/module.modulemap" <<'EOF'
 framework module KosmicKrisp {
     umbrella header "KosmicKrisp.h"
     export *
@@ -744,7 +736,7 @@ done
 		printf '%s\t%s\n' "$source" \
 			"$(git -C "$SOURCE_ROOT/$source" rev-parse 'HEAD^{tree}')"
 	done
-} > "$STAGE/share/uml-dependencies/source-trees.tsv"
+} >"$STAGE/share/uml-dependencies/source-trees.tsv"
 SDK_VERSION=$($XCRUN --sdk "$SDK_NAME" --show-sdk-version)
 COMPILER_VERSION=$("$CC" --version | sed -n '1p')
 BUILD_TIMESTAMP=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
@@ -760,7 +752,7 @@ BUILD_TIMESTAMP=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
 	printf 'built_at_utc\t%s\n' "$BUILD_TIMESTAMP"
 	printf 'venus_protocol_generated_sha256\t%s\n' \
 		"$VENUS_PROTOCOL_GENERATED_SHA256"
-} > "$STAGE/share/uml-dependencies/build-receipt.tsv"
+} >"$STAGE/share/uml-dependencies/build-receipt.tsv"
 cp "$PLATFORM_CONTRACT" \
 	"$STAGE/share/uml-dependencies/$CONTRACT_NAME"
 if [ "$SOFTWARE" -eq 1 ]; then

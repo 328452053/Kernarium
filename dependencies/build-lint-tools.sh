@@ -18,14 +18,12 @@ VERIFY_ONLY=0
 CLANG_FORMAT=
 LIPO=
 
-fail()
-{
+fail() {
 	printf '%s\n' "dependencies/build-lint-tools.sh: $*" >&2
 	exit 1
 }
 
-usage()
-{
+usage() {
 	/bin/cat <<'EOF'
 Usage: dependencies/build-lint-tools.sh [options]
 
@@ -73,7 +71,7 @@ while [ "$#" -gt 0 ]; do
 		VERIFY_ONLY=1
 		shift
 		;;
-	-h|--help)
+	-h | --help)
 		usage
 		exit 0
 		;;
@@ -82,37 +80,38 @@ while [ "$#" -gt 0 ]; do
 done
 
 case "$JOBS" in
-''|*[!0-9]*) fail "jobs must be a positive integer" ;;
+'' | *[!0-9]*) fail "jobs must be a positive integer" ;;
 esac
 [ "$JOBS" -gt 0 ] || fail "jobs must be a positive integer"
 [ "$(/usr/bin/uname -s)" = Darwin ] || fail "lint-tools requires macOS"
 case "$(/usr/bin/uname -m)" in
-arm64|aarch64) ;;
+arm64 | aarch64) ;;
 *) fail "lint-tools requires an arm64 host" ;;
 esac
 
-regular_member()
-{
+regular_member() {
 	[ ! -L "$1" ] && [ -f "$1" ] &&
 		[ "$(/usr/bin/stat -f %l -- "$1")" = 1 ] ||
 		fail "missing, linked, or invalid file: $1"
 }
 
-sha256_file()
-{
+sha256_file() {
 	# Read stdin so the digest parser never has to interpret the pathname.
 	sum=$(/usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/shasum -a 256 <"$1") ||
 		fail "could not hash $1"
 	printf '%s\n' "${sum%% *}"
 }
 
-tool_pin()
-{
+tool_pin() {
 	tool=$1
 	manifest=$LINT_MANIFEST
 	lead="$tool-"
 	case "$tool" in
-	clang-format) manifest=$LLVM_MANIFEST; lead=llvm-project-; suffix=.src.tar.xz ;;
+	clang-format)
+		manifest=$LLVM_MANIFEST
+		lead=llvm-project-
+		suffix=.src.tar.xz
+		;;
 	ruff) suffix=-aarch64-apple-darwin.tar.gz ;;
 	gersemi) suffix=-macos-arm ;;
 	shfmt) suffix=-darwin-arm64 ;;
@@ -139,12 +138,12 @@ tool_pin()
 	clang-format) version_line="clang-format version $version" ;;
 	ruff) version_line="ruff $version" ;;
 	gersemi) version_line="gersemi $version (frozen)" ;;
-	shfmt|swiftlint) version_line=$version ;;
+	shfmt | swiftlint) version_line=$version ;;
 	shellcheck) version_line="version: ${version#v}" ;;
 	rumdl) version_line="rumdl ${version#v}" ;;
 	esac
 	case "$tool" in
-	gersemi|shfmt) payload_sha=$archive_sha ;;
+	gersemi | shfmt) payload_sha=$archive_sha ;;
 	*)
 		payload_sha=$(/usr/bin/awk -v digest="$archive_sha" '
 			$1 == "#" && $2 == "payload-sha256" && $3 == digest {
@@ -160,8 +159,7 @@ tool_pin()
 	esac
 }
 
-verify_payload()
-{
+verify_payload() {
 	payload=$1
 	regular_member "$payload"
 	[ -x "$payload" ] || fail "tool is not executable: $payload"
@@ -178,8 +176,7 @@ verify_payload()
 	esac
 }
 
-check_inventory()
-{
+check_inventory() {
 	directory=$1
 	[ ! -L "$directory" ] && [ -d "$directory" ] ||
 		fail "missing, linked, or invalid directory: $directory"
@@ -199,8 +196,7 @@ check_inventory()
 	[ -z "$unexpected" ] || fail "unexpected prefix member: $unexpected"
 }
 
-receipt_text()
-{
+receipt_text() {
 	lint_digest=$(sha256_file "$LINT_MANIFEST") || return 1
 	llvm_digest=$(sha256_file "$LLVM_MANIFEST") || return 1
 	printf 'LINT_TOOLS_RECEIPT_SCHEMA=1\n'
@@ -215,8 +211,7 @@ receipt_text()
 	done
 }
 
-verify_prefix()
-(
+verify_prefix() (
 	PATH=/usr/bin:/bin:/usr/sbin:/sbin
 	export PATH
 	check_inventory "$1" 'bin receipt.env'
@@ -235,7 +230,7 @@ regular_member "$LINT_MANIFEST"
 regular_member "$LLVM_MANIFEST"
 while [ "${PREFIX%/}" != "$PREFIX" ]; do PREFIX=${PREFIX%/}; done
 case "$PREFIX" in
-''|.|..|*/.|*/..) fail "prefix must name a directory directly" ;;
+'' | . | .. | */. | */..) fail "prefix must name a directory directly" ;;
 esac
 
 if [ "$VERIFY_ONLY" -eq 1 ]; then
@@ -263,8 +258,7 @@ done
 
 TEMP_ROOT=
 STAGE=
-cleanup()
-{
+cleanup() {
 	if [ -n "$TEMP_ROOT" ]; then
 		"$CMAKE" -E rm -rf "$TEMP_ROOT" ||
 			printf '%s\n' "could not clean build directory: $TEMP_ROOT" >&2
@@ -289,8 +283,7 @@ STAGE=$(mktemp -d "$PREFIX_PARENT/.lint-tools.XXXXXX")
 LOG_DIR=$(mktemp -d "$WORK_ROOT/logs.XXXXXX")
 mkdir -p -- "$STAGE/bin" "$TEMP_ROOT/archives" "$TEMP_ROOT/home" "$TEMP_ROOT/tmp"
 
-stage_archive()
-{
+stage_archive() {
 	tool_pin "$1"
 	cache_archive="$CACHE_ROOT/archives/$archive_sha-$archive_name"
 	staged_archive="$TEMP_ROOT/archives/$archive_name"
@@ -308,8 +301,7 @@ for name in $TOOLS; do
 	fi
 done
 
-llvm_cmake()
-{
+llvm_cmake() {
 	llvm_log="$LOG_DIR/llvm-$LLVM_STEP.log"
 	if ! /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin \
 		HOME="$TEMP_ROOT/home" TMPDIR="$TEMP_ROOT/tmp" \
@@ -385,8 +377,7 @@ regular_member "$CLANG_FORMAT"
 /bin/cp -P -- "$CLANG_FORMAT" "$STAGE/bin/clang-format"
 verify_payload "$STAGE/bin/clang-format"
 
-extract_member()
-{
+extract_member() {
 	"$PYTHON" -I -B - "$@" <<'PY'
 from pathlib import PurePosixPath
 import shutil
@@ -430,8 +421,7 @@ except (OSError, ValueError, tarfile.TarError, zipfile.BadZipFile) as error:
 PY
 }
 
-probe_version()
-(
+probe_version() (
 	bin=$1
 	case "$tool" in
 	swiftlint) flag=version ;;
@@ -452,10 +442,10 @@ for name in $TOOLS; do
 	bin="$STAGE/bin/$name"
 	case "$name" in
 	clang-format) ;;
-	gersemi|shfmt) /bin/cp "$archive" "$bin" ;;
+	gersemi | shfmt) /bin/cp "$archive" "$bin" ;;
 	ruff) extract_member "$archive" ruff-aarch64-apple-darwin/ruff "$bin" ;;
 	shellcheck) extract_member "$archive" "shellcheck-$version/shellcheck" "$bin" ;;
-	swiftlint|rumdl) extract_member "$archive" "$name" "$bin" ;;
+	swiftlint | rumdl) extract_member "$archive" "$name" "$bin" ;;
 	esac
 	/bin/chmod 0755 "$bin"
 	verify_payload "$bin"

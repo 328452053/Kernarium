@@ -21,14 +21,12 @@ DEPLOYMENT_TARGET=26.0
 PLATFORM=ios-simulator
 VERIFY_ONLY=0
 
-fail()
-{
+fail() {
 	printf '%s\n' "dependencies/build-ios-x86.sh: $*" >&2
 	exit 1
 }
 
-usage()
-{
+usage() {
 	printf '%s\n' \
 		"Usage: dependencies/build-ios-x86.sh [options]" \
 		"" \
@@ -73,7 +71,7 @@ while [ "$#" -gt 0 ]; do
 		VERIFY_ONLY=1
 		shift
 		;;
-	-h|--help)
+	-h | --help)
 		usage
 		exit 0
 		;;
@@ -82,12 +80,12 @@ while [ "$#" -gt 0 ]; do
 done
 
 case "$JOBS" in
-''|*[!0-9]*) fail "jobs must be a positive integer" ;;
+'' | *[!0-9]*) fail "jobs must be a positive integer" ;;
 esac
 [ "$JOBS" -gt 0 ] || fail "jobs must be a positive integer"
 [ "$(uname -s)" = Darwin ] || fail "the x86 build requires macOS"
 case "$(uname -m)" in
-arm64|aarch64) ;;
+arm64 | aarch64) ;;
 *) fail "the iOS x86 build requires an arm64 host" ;;
 esac
 case "$PLATFORM" in
@@ -125,8 +123,7 @@ elif [ "$VERIFY_ONLY" -eq 1 ]; then
 	fail "prefix to verify does not exist: $PREFIX"
 fi
 
-verify_prefix()
-{
+verify_prefix() {
 	cmake -DPREFIX="$1" -DSOURCE_ROOT="$ROOT_DIR" \
 		-DPLATFORM="$PLATFORM" -P "$VERIFY_SCRIPT"
 }
@@ -164,8 +161,7 @@ CXX=$($XCRUN --sdk "$SDK_NAME" --find clang++)
 AR=$($XCRUN --sdk "$SDK_NAME" --find ar)
 RANLIB=$($XCRUN --sdk "$SDK_NAME" --find ranlib)
 
-private_env()
-{
+private_env() {
 	env \
 		CC="$CC" CXX="$CXX" \
 		CPPFLAGS= CFLAGS= CXXFLAGS= LDFLAGS= \
@@ -190,8 +186,7 @@ PREFIX_PARENT=$(CDPATH= cd -- "$PREFIX_PARENT" && pwd -P)
 PREFIX="$PREFIX_PARENT/$(basename -- "$PREFIX")"
 TEMP_ROOT=$(mktemp -d "$WORK_ROOT/source-build.XXXXXX")
 STAGE=$(mktemp -d "$PREFIX_PARENT/.ios-x86-prefix.XXXXXX")
-cleanup()
-{
+cleanup() {
 	if [ -n "${TEMP_ROOT:-}" ] && [ -d "$TEMP_ROOT" ]; then
 		rm -rf -- "$TEMP_ROOT"
 	fi
@@ -215,8 +210,7 @@ stage_source_tree "$SOURCE_ROOT/fex" "$FEX_SOURCE" "$FEX_TREE"
 # cmake_setup SOURCE BUILD INSTALL-PREFIX [ARGUMENT...]: configure a CMake
 # project for the platform's iOS SDK. The compile checks build static
 # libraries, since a program cannot be linked or run here.
-cmake_setup()
-{
+cmake_setup() {
 	setup_source=$1
 	setup_build=$2
 	setup_prefix=$3
@@ -324,6 +318,6 @@ cp "$ROOT_DIR/dependencies/manifest.tsv" \
 cp "$RECEIPT" \
 	"$STAGE/share/uml-dependencies/$RECEIPT_NAME"
 printf 'source\ttree\nfex\t%s\n' "$FEX_TREE" \
-	> "$STAGE/share/uml-dependencies/source-trees.tsv"
+	>"$STAGE/share/uml-dependencies/source-trees.tsv"
 publish_verified "$STAGE" "$PREFIX" verify_prefix \
 	"iOS x86 dependency prefix"
