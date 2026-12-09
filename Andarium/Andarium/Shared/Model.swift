@@ -1486,14 +1486,17 @@ final class AppModel {
     var hostOffersHighRefresh: Bool {
         host.idiom != .mac && padAppHost.hasHomeScreen
     }
-    /// Whether the Display sheet offers "120 Hz": the screen shows at least
-    /// 100 frames a second, the host is an iPhone or an iPad, and the display
-    /// the next start gives the guest is a size whose 120 Hz mode the EDID can
-    /// state (a 12.9- or 13-inch iPad Pro at its native size is not, and is
-    /// offered the setting again at a smaller resolution, once that is saved).
-    var highRefreshOffered: Bool {
+    /// Whether "120 Hz" is on offer: the screen shows at least 100 frames a
+    /// second, the host is an iPhone or an iPad, and the display the next start
+    /// gives the guest is a size whose 120 Hz mode the EDID can state (a 12.9-
+    /// or 13-inch iPad Pro at its native size is not). Home's Display row and
+    /// its Change button read it for the size that is saved; the Display sheet
+    /// asks for the size its ticked choices give.
+    var highRefreshOffered: Bool { highRefreshOffered(displaySize: nextDisplaySize) }
+    /// The same for a display of a known size: the size a start boots at.
+    func highRefreshOffered(displaySize: (width: Int, height: Int)?) -> Bool {
         HighRefresh.isOffered(
-            maximumFramesPerSecond: screenMaximumFramesPerSecond, displaySize: nextDisplaySize,
+            maximumFramesPerSecond: screenMaximumFramesPerSecond, displaySize: displaySize,
             hostIsMacOrVision: !hostOffersHighRefresh)
     }
     /// The size in pixels of the display the next start lays out, once Home has

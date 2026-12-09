@@ -70,6 +70,16 @@ struct DisplaySheetTests {
         return model
     }
 
+    /// A 13-inch iPad Pro that shows 120 frames a second: native scale 2 on a display of 1032 by 1376 points, so
+    /// native is 2064 by 2752 pixels, which the EDID cannot state at 120 Hz, and 1.5 is 1548 by 2064, which it can.
+    private func thirteenInch(chosen: GuestDisplayScale? = nil, on: Bool = false) -> AppModel {
+        let model = stated(
+            native: 2, chosen: chosen, points: CGSize(width: 1032, height: 1376), limit: UInt64(8) << 30)
+        model.screenDidChange(nativeScale: 2, maximumFramesPerSecond: 120)
+        if on { model.setHighRefresh(true) }
+        return model
+    }
+
     /// The sheet's "120 Hz" row: the note first and the name last, as VoiceOver reads it.
     private static let refreshNote = "Smoother motion, more battery use."
     private static func refresh(_ elements: [Element]) -> Element? {
@@ -605,6 +615,72 @@ struct DisplaySheetTests {
         try await sheet.tap("Save")
         #expect(await eventually { model.sheet == nil })
         #expect(model.highRefreshOn, "a Save of the resolution alone put the switch off")
+    }
+
+    /// The row follows the resolution ticked, as the pixels beside it do, and not the one saved: on a 12.9- or
+    /// 13-inch iPad Pro, native is no display for 120 Hz and 1.5 is. Home keeps asking about what is saved.
+    @Test func theRowFollowsTheResolutionTickedAndNotTheOneSaved() async throws {
+        let model = thirteenInch()
+        try #require(model.resolutionLayout?.width == 2064 && model.resolutionLayout?.height == 2752)
+        #expect(!model.highRefreshOffered, "native is saved")
+        let sheet = try await SheetHost(model)
+        defer { sheet.end() }
+        var elements = try await sheet.settled()
+        #expect(Self.refresh(elements) == nil, "native is ticked: \(elements.map(\.label))")
+        #expect(try Self.save(in: elements).traits.contains(.notEnabled), "nothing is picked")
+
+        // 1.5 ticked: the row is there, off, with nothing saved yet.
+        try await sheet.tap("1548 by 2064")
+        elements = try await sheet.settled()
+        let row = try #require(Self.refresh(elements), "1.5 is ticked: \(elements.map(\.label))")
+        #expect(row.node.accessibilityValue == "0")
+        #expect(!model.highRefreshOffered && model.chosenScale == nil, "ticking saves nothing")
+        // It sits below the resolutions as when the size is saved.
+        let labels = elements.map(\.label)
+        let at = try #require(labels.firstIndex(of: row.label))
+        let lastResolution = try #require(labels.lastIndex { $0.contains(" dpi") })
+        let footer = try #require(labels.firstIndex(of: Self.footer))
+        #expect(lastResolution < at && at < footer, "\(labels)")
+
+        // Switched on, then native again: the row goes, and so does the pick it carried.
+        try await sheet.tap(Self.refreshNote)
+        #expect(Self.refresh(try await sheet.settled())?.node.accessibilityValue == "1")
+        try await sheet.tap("2064 by 2752")
+        elements = try await sheet.settled()
+        #expect(Self.refresh(elements) == nil, "native is ticked again: \(elements.map(\.label))")
+        #expect(try Self.save(in: elements).traits.contains(.notEnabled), "a switch that is not drawn is no pick")
+        let presented = try #require(sheet.home.presented)
+        #expect(await eventually { !presented.isModalInPresentation }, "a swipe would drop nothing")
+
+        // The smallest ticked: the row is back as it was left.
+        try await sheet.tap("1032 by 1376")
+        elements = try await sheet.settled()
+        #expect(Self.refresh(elements)?.node.accessibilityValue == "1", "\(elements.map(\.label))")
+        #expect(!(try Self.save(in: elements).traits.contains(.notEnabled)))
+        #expect(!model.highRefreshOn)
+    }
+
+    /// A Save with the row gone for the choice ticked writes no 120 Hz: the switch turned on before the row went
+    /// is not kept, and the setting that was stored stays, off or on.
+    @Test(arguments: [false, true])
+    func aSaveWithNoRowLeavesTheStoredSetting(_ stored: Bool) async throws {
+        let model = thirteenInch(chosen: .factor(1.5), on: stored)
+        try #require(model.highRefreshOffered, "1.5 is saved")
+        let sheet = try await SheetHost(model)
+        defer { sheet.end() }
+        var elements = try await sheet.settled()
+        try #require(Self.refresh(elements) != nil, "\(elements.map(\.label))")
+        // Turned the other way, then native ticked (the row goes), then Save for the resolution alone.
+        try await sheet.tap(Self.refreshNote)
+        #expect(Self.refresh(try await sheet.settled())?.node.accessibilityValue == (stored ? "0" : "1"))
+        try await sheet.tap("2064 by 2752")
+        elements = try await sheet.settled()
+        #expect(Self.refresh(elements) == nil, "\(elements.map(\.label))")
+        try await sheet.tap("Save")
+        #expect(await eventually { model.sheet == nil })
+        #expect(model.chosenScale == .native, "the resolution was not kept")
+        #expect(model.highRefreshOn == stored, "the switch of a row that was gone was written")
+        #expect(!model.asksForHighRefresh, "native asks for no 120 Hz")
     }
 
     /// A display with a housing lists three choices, each with its line; the one in force is ticked (a never-stored

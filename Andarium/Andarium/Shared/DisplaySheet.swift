@@ -101,10 +101,10 @@ enum HighRefreshWords {
 /// Change on the Display row: the screen area's choices for the display, each
 /// with a picture of where Android goes and a line, then every resolution, the
 /// sharpest first, with its pixels for the area ticked and its density, then
-/// "120 Hz" where the screen can show it (`AppModel.highRefreshOffered`). One
-/// Save keeps what was changed and nothing else; all take effect when the
-/// guest next starts (the sheet opens from Home, which shows only while no
-/// guest runs).
+/// "120 Hz" where the screen can show it at the display those choices give
+/// (`AppModel.highRefreshOffered(displaySize:)`). One Save keeps what was
+/// changed and nothing else; all take effect when the guest next starts (the
+/// sheet opens from Home, which shows only while no guest runs).
 struct DisplaySheet: View {
     let voiceOver: Bool
 
@@ -144,9 +144,17 @@ struct DisplaySheet: View {
 
     private var areaChanged: Bool { area != nil && area != baseline }
     private var resolutionChanged: Bool { shownResolution != model.resolutionIndex }
-    /// A switch that is not drawn (the screen changed under the sheet) keeps
-    /// what it was.
-    private var highRefreshChanged: Bool { model.highRefreshOffered && shownHighRefresh != model.highRefreshOn }
+    /// The size in points of the display the ticked choices give, which the pixels of a row and the offer follow.
+    private var shownPoints: CGSize? { shownArea.map { model.displayPoints(for: $0) } ?? model.displayPoints }
+    /// Whether the row is drawn: "120 Hz" is on offer for the display the ticked choices give. A 12.9- or 13-inch
+    /// iPad Pro has it at 1.5 and not at its native size, so ticking either shows or takes away the row.
+    private var highRefreshOffered: Bool {
+        let layout = model.resolutionLayout(of: model.resolutionChoices.scale(at: shownResolution), points: shownPoints)
+        return model.highRefreshOffered(displaySize: layout.map { ($0.width, $0.height) })
+    }
+    /// A switch that is not drawn (the ticked choices give a display that cannot show 120 Hz, or the screen changed
+    /// under the sheet) keeps what it was: what was switched before the row went is not written.
+    private var highRefreshChanged: Bool { highRefreshOffered && shownHighRefresh != model.highRefreshOn }
     private var changed: Bool { areaChanged || resolutionChanged || highRefreshChanged }
 
     var body: some View {
@@ -155,7 +163,7 @@ struct DisplaySheet: View {
         // An iPad's sheet keeps the whole screen once VoiceOver ran with it up, as a phone's stays at full height.
         let page = voiceOver || (isPad && voiceOverRan)
         let height = Self.height(
-            areas: areas.count, resolutions: model.resolutionChoices.count, highRefresh: model.highRefreshOffered)
+            areas: areas.count, resolutions: model.resolutionChoices.count, highRefresh: highRefreshOffered)
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
@@ -166,7 +174,7 @@ struct DisplaySheet: View {
                     }
                     heading(ResolutionWords.title)
                     group { resolutionRows() }
-                    if model.highRefreshOffered {
+                    if highRefreshOffered {
                         group { highRefreshRow() }
                             .padding(.top, 6)
                     }
@@ -318,7 +326,7 @@ struct DisplaySheet: View {
     private func resolutionRows() -> some View {
         let choices = model.resolutionChoices
         let chosen = shownResolution
-        let points = shownArea.map { model.displayPoints(for: $0) } ?? model.displayPoints
+        let points = shownPoints
         let order = Array((0..<choices.count).reversed())
         // A row takes everything from `choices`: the screen's list can shrink while a row of the old one is drawn.
         return ForEach(order, id: \.self) { index in

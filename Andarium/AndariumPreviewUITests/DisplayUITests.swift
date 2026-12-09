@@ -201,6 +201,50 @@ final class DisplayUITests: XCTestCase {
         XCTAssertFalse(app.buttons["display-save"].isEnabled, "Save is on before a change")
     }
 
+    /// A 13-inch iPad Pro's display (native scale 2 on 1032 by 1376 points) cannot state a 120 Hz mode at its native
+    /// size, so the row follows the resolution ticked and not the one saved: none at native, there at 1.5, and gone
+    /// again at native, where Save has nothing to keep. The sheet is kept in the result for a look at how it moves.
+    @MainActor
+    func testTheRowFollowsTheResolutionTickedOnAThirteenInchIPadPro() {
+        let app = launchSheet("display-sheet-120", ["-displayNative", "2", "-displayPoints", "1032x1376"])
+        let refresh = app.switches["display-high-refresh-switch"].firstMatch
+        let save = app.buttons["display-save"]
+        XCTAssertEqual(tickedPixels(in: app), "2064 by 2752", "native is not ticked")
+        XCTAssertFalse(refresh.exists, "native has the 120 Hz row")
+        keep(app, "native")
+
+        app.buttons["resolution-choice-1"].tap()
+        XCTAssertTrue(refresh.waitForExistence(timeout: 10), "1.5 has no 120 Hz row")
+        XCTAssertEqual(tickedPixels(in: app), "1548 by 2064")
+        XCTAssertEqual(refresh.value as? String, "0")
+        keep(app, "one-and-a-half")
+        flip(refresh)
+        XCTAssertEqual(refresh.value as? String, "1", "the switch did not turn on")
+        keep(app, "one-and-a-half-on")
+
+        app.buttons["resolution-choice-2"].tap()
+        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: refresh)
+        XCTAssertEqual(XCTWaiter().wait(for: [gone], timeout: 10), .completed, "native keeps the 120 Hz row")
+        XCTAssertEqual(tickedPixels(in: app), "2064 by 2752")
+        XCTAssertFalse(save.isEnabled, "Save keeps a switch whose row is gone")
+        keep(app, "native-again")
+
+        app.buttons["resolution-choice-1"].tap()
+        XCTAssertTrue(refresh.waitForExistence(timeout: 10), "1.5 has no 120 Hz row again")
+        XCTAssertEqual(refresh.value as? String, "1", "the switch turned on before the row went was lost")
+        XCTAssertTrue(save.isEnabled, "Save is off with the switch on at 1.5")
+    }
+
+    /// The screen, kept in the test result.
+    @MainActor
+    private func keep(_ app: XCUIApplication, _ name: String) {
+        Thread.sleep(forTimeInterval: 0.6)
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
     /// A screen that shows 60 frames a second is not offered the row, and the sheet says nothing of it.
     @MainActor
     func testAScreenThatShowsSixtyHasNoRowInTheSheet() {
