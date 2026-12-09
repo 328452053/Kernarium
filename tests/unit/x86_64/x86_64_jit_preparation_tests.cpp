@@ -323,29 +323,26 @@ void the_registry_commits_a_budget_with_its_region_and_admits_engines_after()
 	expect(registry.acquire(), "releases past the admitted took places away");
 }
 
-void a_macos_registry_retires_the_plan_after_the_last_engine()
+void a_macos_registry_funds_the_store_without_publishing_geometry()
 {
 	jit::JitCacheRegistry registry{false};
-	const auto plan = jit::process_jit_cache_plan(272 * mib, 6, per_executor);
-	expect(registry.publish(272 * mib, 6, per_executor) &&
-			!registry.publish(64 * mib, 2, per_executor) &&
-			!registry.publish(0, 2, per_executor),
-		"the Mac registry did not hold the first budget");
-	const auto committed = registry.committed();
-	expect(committed && committed->geometry == plan.geometry &&
-			committed->store_bytes == plan.store_bytes && committed->region_bytes == 0,
-		"the Mac registry must publish the full plan without a prepared region");
-	for (unsigned engine = 0; engine < 6; ++engine)
-		expect(registry.acquire(), "an engine within the Mac plan was refused");
-	expect(!registry.acquire(), "an engine beyond the Mac plan was admitted");
+	expect(registry.publish(400 * mib, 6, per_executor) &&
+			!registry.committed() && registry.commit(0, 400 * mib, 6, per_executor),
+		"the Mac registry cannot publish or commit geometry");
+	unsigned admitted = 0;
+	for (unsigned engine = 0; engine < 7; ++engine)
+		admitted += registry.acquire();
+	expect(admitted == 7, "a funded Mac launch capped the executors");
+	auto *store = registry.store();
+	expect(store != nullptr, "a funded Mac launch did not get a store");
 	registry.end_run();
-	for (unsigned engine = 0; engine < 5; ++engine)
+	const bool late = registry.acquire();
+	expect(late && store == registry.store(), "store retirement closed Mac admission");
+	for (unsigned engine = 0; engine < admitted + late; ++engine)
 		registry.release();
-	expect(!registry.acquire() && !registry.publish(64 * mib, 2, per_executor),
-		"the next run was admitted while the previous engine held the plan");
-	registry.release();
-	expect(!registry.committed() && registry.publish(64 * mib, 2, per_executor),
-		"the Mac registry did not release the previous plan");
+	expect(registry.publish(88 * mib, 6, per_executor) && !registry.committed() &&
+			registry.store() == nullptr,
+		"an unfunded Mac launch inherited the preceding plan");
 }
 
 } // namespace
@@ -357,7 +354,7 @@ int main()
 	a_debugger_that_is_not_there_leaves_nothing_behind();
 	a_preparation_that_does_not_succeed_commits_nothing();
 	the_registry_commits_a_budget_with_its_region_and_admits_engines_after();
-	a_macos_registry_retires_the_plan_after_the_last_engine();
+	a_macos_registry_funds_the_store_without_publishing_geometry();
 	if (failures != 0) {
 		std::printf("%d failures\n", failures);
 		return 1;

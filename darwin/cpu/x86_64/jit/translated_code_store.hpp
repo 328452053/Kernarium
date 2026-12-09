@@ -38,6 +38,8 @@ public:
 	TranslatedCodeStore(const TranslatedCodeStore &) = delete;
 	TranslatedCodeStore &operator=(const TranslatedCodeStore &) = delete;
 
+	[[nodiscard]] bool available() const noexcept { return impl_ != nullptr; }
+
 	[[nodiscard]] bool lookup(const StoreRequest &request, Page page, StoreCopy &copy,
 		FEXCore::Context::StoredCode &unit, StorePlacement &placement) noexcept;
 	void compiled(const StoreRequest &request, Page page,

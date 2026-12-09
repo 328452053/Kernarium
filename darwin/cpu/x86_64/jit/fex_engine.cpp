@@ -3,9 +3,6 @@
 
 #include "code_memory.hpp"
 #include "translated_code_store.hpp"
-#if UML_X86_TRANSLATED_CODE_MEASUREMENT
-#include "translated_code_store_observer.hpp"
-#endif
 #include "cpu/jit_memory/executable_memory.hpp"
 #include "cpu/x86_64/code_page_digest.hpp"
 #include "cpu/x86_64/code_page_registry.hpp"
@@ -775,6 +772,8 @@ struct FexEngine::Impl final {
 	const bool region_route;
 	FEXCore::HostFeatures host_features;
 	TranslatedCodeStore *const translated_store;
+	/* The space writers keep a reference to this recorder. */
+	std::unique_ptr<CodeMapRecorder> code_map;
 	const std::unique_ptr<StoreCopy> store_copy;
 #if UML_X86_TRANSLATED_CODE_MEASUREMENT
 	::uml::testing::x86_64::StoreObserver store_observer;
@@ -784,9 +783,6 @@ struct FexEngine::Impl final {
 	 * the spaces' own storage is released, so declared before them. */
 	std::size_t stuck_spaces{};
 	FexEngine::Diagnostics diagnostics;
-	/* The code map the contexts append to, if the engine records one. The
-	 * spaces' writers refer to it, so it is declared before them. */
-	std::unique_ptr<CodeMapRecorder> code_map;
 	std::vector<std::unique_ptr<Space>> spaces;
 	std::uint64_t clock{};
 	/* Valid during run(). */
@@ -829,10 +825,11 @@ struct FexEngine::Impl final {
 		  region_route{::uml::cpu::jit_memory::debugger_route()},
 		host_features{fex_host_features(host)},
 		translated_store{options.translated_store},
-		store_copy{translated_store ? new (std::nothrow) StoreCopy : nullptr},
 		  code_map{CodeMapRecorder::open(options.code_map_path != nullptr ?
 			  options.code_map_path : std::getenv("DARWIN_UML_X86_JIT_CODE_MAP"),
 			  options.code_map_page_limit)},
+		  store_copy{translated_store && translated_store->available() && !code_map ?
+			  new (std::nothrow) StoreCopy : nullptr},
 		  code_bytes_per_node{options.code_bytes_per_node},
 		  code_buffer_bytes{options.code_buffer_bytes != 0 ? options.code_buffer_bytes :
 			  ::uml::cpu::jit_memory::debugger_route() ? region_code_buffer_bytes : 0U},
@@ -1091,6 +1088,7 @@ void EmbeddedSyscallHandler::Compiled(TranslatedCodeStore::Page page,
 
 void EmbeddedSyscallHandler::Placed() noexcept
 {
+	++space_.engine->diagnostics.translated_code_placements;
 	space_.engine->translated_store->placed(store_placement_);
 }
 
@@ -2080,6 +2078,8 @@ Space *FexEngine::Impl::create(unsigned long generation, ExecutionMode mode, boo
 		space->context->SetEmbedderTSCScale(timestamp_shift());
 		space->context->SetEmbedderFPMode(fp_mode & ~space_segmented);
 		space->context->SetEmbedderSegmented((fp_mode & space_segmented) != 0);
+		/* The map describes each destination file/page, even if another
+		 * file emitted identical code. Profile through the compiler. */
 		if (store_copy)
 			space->context->SetEmbedderCodeStore(space->syscalls.get());
 		space->context->SetEmbedderCodeBufferBytes(code_buffer_bytes);

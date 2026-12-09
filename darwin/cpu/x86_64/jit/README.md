@@ -92,10 +92,11 @@ its spaces and vCPUs. Placement requires a held executable destination and
 a match for every byte the decoder observed. A placed unit participates in
 the ordinary mapping and code invalidation paths.
 
-macOS and the iOS device use the same cache sizing. A funded cache class
-charges the store and per-carrier scratch before deriving the native cache
-geometry. Funding starts at 272 MiB and requires at least 70% of the class's
-executable capacity to remain. The store is used only by the JIT.
+Funding starts at 272 MiB and requires at least 70% of the class's
+executable capacity to remain. The iOS device charges the store and
+per-carrier scratch before sizing its prepared executable region. macOS
+funds the store beside FEXCore's existing native cache. Code-map recording
+compiles each destination directly so every page digest is represented.
 
 ## State at every exit
 

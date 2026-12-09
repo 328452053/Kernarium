@@ -120,7 +120,8 @@ X86JitEngineStatus x86_jit_ensure_engine(X86JitEngine &engine) noexcept
 	 * budget's executors, so a vCPU beyond them has no room. */
 	if (!x86_64::jit::acquire_jit_executor())
 		return X86JitEngineStatus::no_room;
-	/* The engines use the run's published geometry. */
+	/* The prepared region fixes geometry. Native macOS keeps FEX's sizing
+	 * even when the launch funds the separate translated store. */
 	x86_64::jit::FexEngineOptions options;
 	if (const auto geometry = x86_64::jit::published_jit_cache_geometry())
 		options = x86_64::jit::engine_options_for(*geometry);
@@ -176,6 +177,16 @@ X86RunResult run_x86_jit(x86_64::CpuState &cpu, StaticGuestMemory &memory,
 	const bool ordered = mm_shared;
 	std::size_t retired = 0;
 	for (auto sequences_now = sequences;;) {
+		/* A held frame's JIT stores, including aliases, publish before
+		 * the writer retires the store. Kernel copies notify before
+		 * returning to guest execution. A dispatch entered after an
+		 * ordered write consumes its invalidation here. A store miss
+		 * also proves the destination bytes and stamp in this dispatch.
+		 *
+		 * The interval from the last check to entry is still unlocked,
+		 * as it is between decoding and entering an ordinary FEX block.
+		 * A write racing that dispatch without guest synchronization may
+		 * leave this entry old. Its publication is seen at hand-over. */
 		sync_x86_jit_engine(*engine, execution, generation, cpu.execution_mode,
 			sequences_now, ordered);
 		const auto start = cpu.rip;

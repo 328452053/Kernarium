@@ -22,6 +22,13 @@ target_link_libraries(
 )
 target_include_directories(uml_x86_64_jit PUBLIC ${PROJECT_SOURCE_DIR}/darwin)
 if(UML_X86_TRANSLATED_CODE_MEASUREMENT)
+    # Compose the test declarations into the measurement compilation only.
+    set_property(
+        SOURCE fex_engine.cpp
+        APPEND
+        PROPERTY COMPILE_OPTIONS
+            -include "${PROJECT_SOURCE_DIR}/tests/support/x86_64/translated_code_store_observer.hpp"
+    )
     target_compile_definitions(
         uml_x86_64_jit
         PRIVATE

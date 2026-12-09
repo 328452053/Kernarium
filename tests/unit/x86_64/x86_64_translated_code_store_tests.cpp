@@ -4,9 +4,12 @@
 
 #include <array>
 #include <barrier>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <dlfcn.h>
+#include <sys/mman.h>
 #include <thread>
 
 namespace {
@@ -14,6 +17,25 @@ namespace {
 namespace jit = uml::cpu::x86_64::jit;
 using namespace FEXCore::Context;
 using Page = std::array<std::uint8_t, StorePageSize>;
+unsigned refused_mappings{};
+bool refuse_store_mapping{};
+
+} // namespace
+
+extern "C" void *mmap(void *hint, std::size_t length, int protection,
+	int flags, int descriptor, off_t offset)
+{
+	if (refuse_store_mapping && length == jit::translated_store_bytes &&
+	    protection == (PROT_READ | PROT_WRITE) && flags == (MAP_PRIVATE | MAP_ANON)) {
+		++refused_mappings;
+		errno = ENOMEM;
+		return MAP_FAILED;
+	}
+	static auto *real_map = reinterpret_cast<decltype(&mmap)>(dlsym(RTLD_NEXT, "mmap"));
+	return real_map(hint, length, protection, flags, descriptor, offset);
+}
+
+namespace {
 
 void require(bool condition, const char *message)
 {
@@ -58,6 +80,15 @@ void proof_and_mode()
 	request.rip = 0x3008;
 	store.compiled(request, page, reads, {4, true, {}, code});
 	require(!store.lookup(request, page, copy, unit, placement), "torn decode entered the store");
+	// Change a byte beyond the prefix after decode, then restore it.
+	// A stale insertion would now have matching bytes in the same bucket.
+	request = {0x4008, 1, {}};
+	StoreReadRecord old;
+	old.Observe(31, page[31]);
+	page[31] ^= 1;
+	store.compiled(request, page, old, {4, true, {}, code});
+	page[31] ^= 1;
+	require(!store.lookup(request, page, copy, unit, placement), "changed decoder observation was inserted");
 	std::puts("translated store proof, mode and configuration passed");
 }
 
@@ -97,6 +128,55 @@ void copy_out_survives_eviction()
 	std::puts("translated store copy survived eviction under concurrent use");
 }
 
+void concurrent_lookup_and_insert()
+{
+	jit::TranslatedCodeStore store;
+	constexpr jit::StoreRequest request{0x1000, 0, {}};
+	std::barrier start{2};
+	std::barrier round{2};
+	std::jthread writer([&] {
+		Page page{};
+		StoreReadRecord reads;
+		reads.Observe(24, 7);
+		page[24] = 7;
+		std::array<std::uint8_t, 45000> code{};
+		for (unsigned index = 0; index < 256; ++index) {
+			start.arrive_and_wait();
+			code.back() = static_cast<std::uint8_t>(index);
+			store.compiled({request.rip, index, {}}, page, reads, {4, true, {}, code});
+			round.arrive_and_wait();
+		}
+	});
+	Page page{};
+	page[24] = 7;
+	jit::StoreCopy copy;
+	StoredCode unit;
+	jit::StorePlacement placement;
+	for (unsigned index = 0; index < 256; ++index) {
+		const jit::StoreRequest key{request.rip, index, {}};
+		start.arrive_and_wait();
+		if (store.lookup(key, page, copy, unit, placement))
+			require(unit.Code.size() == 45000 && unit.Code.back() == index,
+				"concurrent lookup returned an incomplete insertion");
+		round.arrive_and_wait();
+		require(store.lookup(key, page, copy, unit, placement) && unit.Code.back() == index,
+			"the completed insertion was not visible");
+	}
+	std::puts("translated store concurrent lookup and insertion passed");
+}
+
+void refused_arena_is_unavailable()
+{
+	jit::JitCacheRegistry registry{false};
+	require(registry.publish(400U * 1024U * 1024U, 6, jit::default_cache_budget_per_executor),
+		"funded Mac plan rejected");
+	refuse_store_mapping = true;
+	require(registry.store() == nullptr && registry.store() == nullptr && refused_mappings == 1,
+		"arena mapping refusal left a store available or retried its mmap");
+	refuse_store_mapping = false;
+	std::puts("translated store arena mmap refusal passed");
+}
+
 void geometry()
 {
 	constexpr auto mib = 1024U * 1024U;
@@ -106,6 +186,8 @@ void geometry()
 	const auto below_floor = jit::plan_jit_cache(272 * mib - 1, 6, 256 * mib);
 	const auto phone = jit::plan_jit_cache(400 * mib, 6, 256 * mib);
 	const auto stock = jit::plan_jit_cache(400 * mib, 6, 256 * mib, false);
+	const auto many = jit::plan_jit_cache(272 * mib, 32, 256 * mib);
+	const auto many_stock = jit::plan_jit_cache(272 * mib, 32, 256 * mib, false);
 	require(small.geometry.code_buffer_bytes == 4640 * kib && small.store_bytes == 0,
 		"small class paid for the store");
 	require(below_floor.store_bytes == 0 && funded.geometry.code_buffer_bytes == 5616 * kib &&
@@ -115,6 +197,9 @@ void geometry()
 		"400 MiB class changed geometry");
 	require(stock.store_bytes == 0 && stock.geometry.code_buffer_bytes == 11408 * kib,
 		"stock geometry did not keep the full budget");
+	require(many.store_bytes == 0 && many.geometry == many_stock.geometry &&
+		many_stock.geometry.executable_bytes() == 154 * mib,
+		"32 carriers at the funding floor paid for the store below 70% executable room");
 	require(phone.geometry.total_bytes() + phone.store_bytes <= 400 * mib,
 		"the phone geometry overspent its class");
 	require(!jit::plan_jit_cache(400 * mib, 0, 256 * mib).geometry.valid(),
@@ -128,5 +213,7 @@ int main()
 {
 	proof_and_mode();
 	copy_out_survives_eviction();
+	concurrent_lookup_and_insert();
+	refused_arena_is_unavailable();
 	geometry();
 }

@@ -42,6 +42,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <initializer_list>
 #include <memory>
 #include <new>
@@ -106,6 +107,63 @@ constexpr int rx = PROT_READ | PROT_EXEC;
 {
 	return darwin_uml_static_vm_generation_live(generation) != 0;
 }
+
+/* For a read-only fixture, forward the real MMU operations and run a
+ * writer between the initial proof and the final stamp read. */
+class PublicationBoundary final : public uml::memory::GuestAddressSpace {
+public:
+	using Action = std::function<void()>;
+	PublicationBoundary(StaticGuestMemory &memory, const Action &write)
+		: memory_{memory}, write_{write} {}
+
+	bool read(std::uint64_t address, std::span<std::byte> bytes) override
+	{
+		return memory_.read(address, bytes);
+	}
+	bool write(std::uint64_t address, std::span<const std::byte> bytes) override
+	{
+		return memory_.write(address, bytes);
+	}
+	std::byte *atomic_pointer(std::uint64_t address, std::size_t size,
+		uml::memory::MemoryAccess access) override
+	{
+		return memory_.atomic_pointer(address, size, access);
+	}
+	bool is_executable(std::uint64_t address) noexcept override
+	{
+		return memory_.is_executable(address);
+	}
+	uml::memory::FrameHold hold_code_frame(std::uint64_t address, void *context,
+		uml::memory::FrameDebt *debts, std::size_t capacity, bool global) noexcept override
+	{
+		return memory_.hold_code_frame(address, context, debts, capacity, global);
+	}
+	void clear_code_debt(std::uint64_t address, void *context,
+		const uml::memory::FrameHold &hold) noexcept override
+	{
+		memory_.clear_code_debt(address, context, hold);
+	}
+	bool frame_hold_unchanged(const uml::memory::FrameHold &hold) noexcept override
+	{
+		return memory_.frame_hold_unchanged(hold);
+	}
+	std::uint64_t flush_serial(void *context) noexcept override
+	{
+		return memory_.flush_serial(context);
+	}
+	bool extended_code_page_stamp(std::uint64_t address, void *context,
+		uml::memory::ExtendedCodePageStamp &stamp) noexcept override
+	{
+		if (++samples_ == 2 && write_)
+			write_();
+		return memory_.extended_code_page_stamp(address, context, stamp);
+	}
+
+private:
+	StaticGuestMemory &memory_;
+	const Action &write_;
+	unsigned samples_{};
+};
 
 /* One address space and one engine on it, run as the runtime runs one: the
  * execution context entered, the engine handed what changed, then the run. */
@@ -205,7 +263,8 @@ public:
 		engine_.apply_changes(generation_, mode, changes, false);
 	}
 
-	[[nodiscard]] jit::JitRunResult run(x86_64::CpuState &cpu)
+	[[nodiscard]] jit::JitRunResult run(x86_64::CpuState &cpu, bool single = false,
+		const PublicationBoundary::Action &before_publication = {})
 	{
 		require(darwin_uml_static_vm_execution_context_begin(context_,
 			cpu.rip) == 0, "the execution context was not entered");
@@ -214,12 +273,15 @@ public:
 		memory_.prepare(generation_, sequences.mapping_changes);
 		sync(sequences);
 		uml::cpu::InterruptToken interrupt{};
-		const auto result = engine_.run(cpu, memory_, {
+		PublicationBoundary boundary{memory_, before_publication};
+		auto &memory = before_publication ? static_cast<uml::memory::GuestAddressSpace &>(boundary) : memory_;
+		const auto result = engine_.run(cpu, memory, {
 			.generation = generation_,
 			.instruction_budget = 1000,
 			.execution_context = context_,
 			.interrupt = &interrupt,
 			.orders_stores = false,
+			.single_instruction = single,
 		});
 		require(darwin_uml_static_vm_execution_context_end(context_) == 0);
 		return result;
@@ -986,6 +1048,8 @@ void test_translated_code_store()
 	const auto before = UmlX86CodeStoreChecked();
 #endif
 	run(reader, destination, 32);
+	require(reader.engine().diagnostics().translated_code_placements != 0,
+		"the shifted destination executed without placing stored code");
 #if UML_X86_TRANSLATED_CODE_REFERENCE
 	require(UmlX86CodeStoreChecked() > before, "shifted copy never reached the oracle");
 #endif
@@ -1032,11 +1096,122 @@ void test_translated_code_store()
 	cpu.rflags |= 0x100;
 	const auto step = stepping.run(cpu).execution;
 	require(step.reason == ExitReason::single_step && step.retired_instructions == 1,
-		"an uncapped template ran during single step");
+		"an uncapped template ran with TF");
+	require(stepping.engine().diagnostics().translated_code_placements == 0,
+		"trap flag admitted a stored block");
+	Space capped{9506, true, &store};
+	capped.map(source, original, 0, rx, 1);
+	auto cap_cpu = Space::cpu_at(source);
+	const auto cap = capped.run(cap_cpu, true).execution;
+	require(cap.reason == ExitReason::instruction_budget && cap.retired_instructions == 1 &&
+			cap_cpu.rip == source + 1 && capped.engine().diagnostics().translated_code_placements == 0,
+		"an uncapped template ran in a one-instruction compile without TF");
 #if UML_X86_TRANSLATED_CODE_REFERENCE
 	require(UmlX86CodeStoreDifferences() == 0, "reference differences in shifted and remapped code");
 #endif
 	std::puts("translated code shift, remap, execute refusal, writer and allocation failure passed");
+}
+
+void test_translated_store_guest_write_handover()
+{
+	const Clean clean;
+	using uml::cpu::ExitReason;
+	darwin_uml_static_vm_require_coherent_kernel_code_writes();
+	constexpr std::uint64_t source = 0x1b00'0000;
+	constexpr std::uint64_t destination = 0x1c00'0000;
+	constexpr std::uint64_t alias = 0x1d00'0000;
+	constexpr std::uint64_t writer_pc = 0x1e00'0000;
+	constexpr std::size_t immediate = 17;
+	enum class Route { guest, alias, kernel_copy };
+	const auto block = [](ScratchBacking &backing) {
+		put(backing, 0, {0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+			0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+			0xb8, 1, 0, 0, 0, 0x0f, 0x05});
+	};
+	unsigned long generation = 9600;
+	for (const auto route : {Route::guest, Route::alias, Route::kernel_copy}) {
+		jit::TranslatedCodeStore store;
+		ScratchBacking source_frame{"uml-store-source-XXXXXX", page};
+		ScratchBacking frame{"uml-store-destination-XXXXXX", page};
+		ScratchBacking writer_code{"uml-store-writer-XXXXXX", page};
+		block(source_frame);
+		block(frame);
+		load_writer(writer_code);
+		put(writer_code, 32, {0x0f, 0x05});
+		{
+			Space producer{generation++, true, &store};
+			producer.map(source, source_frame, 0, rx, 1);
+			require(producer.to_system_call(source) == 1);
+		}
+		Space held{generation++, true, &store};
+		held.map(destination, frame, 0, route == Route::guest ? rw | rx : rx, 1);
+		require(held.to_system_call(destination) == 1 &&
+			held.engine().diagnostics().translated_code_placements == 1,
+			"handover fixture did not seed the held old block");
+
+		const bool direct = route == Route::guest;
+		std::unique_ptr<Space> writing;
+		if (route != Route::kernel_copy) {
+			writing = std::make_unique<Space>(direct ? held.generation() : generation++, !direct);
+			writing->map(writer_pc, writer_code, 0, rx, 1);
+			if (!direct)
+				writing->map(alias, frame, 0, rw, 0);
+			(void)writing->to_system_call(writer_pc + 32);
+		}
+		const auto writer = [&](std::uint8_t value) {
+			std::jthread complete([&] {
+				if (route == Route::kernel_copy) {
+					require(darwin_uml_static_vm_activate(held.generation()) == 0);
+					auto *host = static_cast<std::uint8_t *>(
+						mmap(nullptr, page, rw, MAP_SHARED, frame.descriptor(), 0));
+					require(host != MAP_FAILED);
+					FrameAccounting::note_direct_map(host, page, frame.descriptor(), 0);
+					host[immediate] = value;
+					require(darwin_uml_static_vm_copy_kernel_write(destination + immediate,
+						host + immediate, 1) == 0);
+					FrameAccounting::note_direct_unmap(host, page);
+					require(munmap(host, page) == 0);
+					return;
+				}
+				auto cpu = Space::cpu_at(writer_pc, value,
+					(direct ? destination : alias) + immediate);
+				const auto result = writing->run(cpu, true).execution;
+				if (result.reason != ExitReason::instruction_budget ||
+				    result.retired_instructions != 1 || cpu.rip != writer_pc + 2)
+					std::fprintf(stderr, "writer route %d, exit %d, retired %zu, RIP %llx\n",
+						static_cast<int>(route), static_cast<int>(result.reason),
+						result.retired_instructions, cpu.rip);
+				require(result.reason == ExitReason::instruction_budget &&
+						result.retired_instructions == 1 && cpu.rip == writer_pc + 2,
+					"the writer did not stop immediately after its store");
+			});
+			complete.join();
+		};
+
+		Space boundary{held.generation(), false, &store};
+		std::uint64_t publications{};
+		auto first = Space::cpu_at(destination);
+		const auto completed = boundary.run(first, false, [&] {
+			++publications;
+			writer(2);
+		}).execution;
+		require(publications == 1 && completed.reason == ExitReason::system_call &&
+				first.gpr(x86_64::Register::rax) == 2 &&
+				boundary.engine().diagnostics().translated_code_placements == 0,
+			"a write completed between proof and publication without refusing the old copy");
+
+		// The join orders the next dispatch after both the guest store and
+		// its publication. Test both cold lookup and a warm native mapping.
+		writer(3);
+		Space cold{held.generation(), false, &store};
+		require(cold.to_system_call(destination) == 3 &&
+				cold.engine().diagnostics().translated_code_placements == 0,
+			"a later dispatch admitted the stored old bytes");
+		require(held.to_system_call(destination) == 3 &&
+				held.engine().diagnostics().replayed_code_ranges != 0,
+			"a later hand-over did not consume the writer's publication");
+	}
+	std::puts("translated-store handover passed for guest store, alias and kernel copy (3/3)");
 }
 
 } // namespace
@@ -1154,6 +1329,7 @@ int main(int argc, char **argv)
 {
 	if (argc == 2 && std::strcmp(argv[1], "translated-code") == 0) {
 		test_translated_code_store();
+		test_translated_store_guest_write_handover();
 		return 0;
 	}
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-#include "cpu/x86_64/jit/translated_code_store_observer.hpp"
+#include "translated_code_store_observer.hpp"
 #include "cpu/x86_64/jit/jit_cache_geometry.hpp"
 
 #include <atomic>
@@ -76,6 +76,12 @@ extern "C" bool UmlX86CodeStoreMeasurementEnabled() noexcept
 		std::abort();
 	}();
 	return enabled;
+}
+
+extern "C" bool UmlX86CodeStoreMeasurementBounded() noexcept
+{
+	const auto *bounded = std::getenv("DARWIN_UML_X86_TRANSLATED_CODE_BOUNDED");
+	return bounded != nullptr && std::strcmp(bounded, "1") == 0;
 }
 
 extern "C" void UmlX86CodeStoreMeasurementPlan(const ::uml::cpu::x86_64::jit::JitCommittedBudget &budget) noexcept

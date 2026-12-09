@@ -153,11 +153,11 @@ struct JitCommittedBudget final {
 	std::size_t observer_bytes{};
 };
 
-/* An admitted run publishes a cache plan. A prepared region fixes the
- * geometry across runs, while macOS retires it when the run drains. */
+/* A prepared region fixes native geometry across runs. On macOS the
+ * launch plan normally selects only whether to fund a translated store. */
 class JitCacheRegistry final {
 public:
-	explicit JitCacheRegistry(bool region_route) noexcept;
+	explicit JitCacheRegistry(bool region_route, bool bounded_mac = false) noexcept;
 	~JitCacheRegistry();
 
 	[[nodiscard]] bool publish(std::size_t total_bytes, unsigned executors,
@@ -174,11 +174,13 @@ public:
 	[[nodiscard]] TranslatedCodeStore *store() noexcept;
 
 private:
-	void clear_run() noexcept;
+	void retire_store() noexcept;
 	const bool region_route_;
+	const bool bounded_mac_;
 	mutable std::mutex mutex_;
 	std::optional<JitCommittedBudget> budget_;
-	bool closing_{};
+	bool mac_store_funded_{};
+	bool store_retiring_{};
 	bool store_attempted_{};
 	unsigned live_executors_{};
 	std::unique_ptr<TranslatedCodeStore> store_;

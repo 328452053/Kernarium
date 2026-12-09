@@ -179,6 +179,7 @@ JitCachePlan plan_jit_cache(std::size_t total_bytes, unsigned executors,
 
 #if UML_X86_TRANSLATED_CODE_MEASUREMENT
 extern "C" bool UmlX86CodeStoreMeasurementEnabled() noexcept;
+extern "C" bool UmlX86CodeStoreMeasurementBounded() noexcept;
 extern "C" void UmlX86CodeStoreMeasurementPlan(const JitCommittedBudget &) noexcept;
 #endif
 #if UML_X86_TRANSLATED_CODE_REFERENCE
@@ -196,7 +197,8 @@ JitCachePlan process_jit_cache_plan(std::size_t total_bytes, unsigned executors,
 #endif
 }
 
-JitCacheRegistry::JitCacheRegistry(bool region_route) noexcept : region_route_{region_route}
+JitCacheRegistry::JitCacheRegistry(bool region_route, bool bounded_mac) noexcept
+	: region_route_{region_route}, bounded_mac_{bounded_mac}
 {
 }
 
@@ -216,7 +218,15 @@ bool JitCacheRegistry::publish(std::size_t total_bytes, unsigned executors,
 		return false;
 	const auto plan = process_jit_cache_plan(total_bytes, executors, per_executor_bytes);
 	std::lock_guard lock{mutex_};
-	if (closing_ || (region_route_ && !plan.geometry.valid()))
+	if (!region_route_ && !bounded_mac_) {
+		mac_store_funded_ = plan.store_bytes != 0;
+#if UML_X86_TRANSLATED_CODE_MEASUREMENT
+		UmlX86CodeStoreMeasurementPlan({0, total_bytes, executors, per_executor_bytes,
+			{}, plan.store_bytes, plan.observer_bytes});
+#endif
+		return true;
+	}
+	if (region_route_ && !plan.geometry.valid())
 		return false;
 	if (budget_ && !matches_budget(*budget_, total_bytes, executors, per_executor_bytes))
 		return false;
@@ -234,9 +244,11 @@ bool JitCacheRegistry::publishable(std::size_t total_bytes, unsigned executors,
 {
 	if (!pair_valid(total_bytes, executors, per_executor_bytes))
 		return false;
+	if (!region_route_ && !bounded_mac_)
+		return true;
 	const auto plan = process_jit_cache_plan(total_bytes, executors, per_executor_bytes);
 	std::lock_guard lock{mutex_};
-	return !closing_ && (!region_route_ || plan.geometry.valid()) &&
+	return (!region_route_ || plan.geometry.valid()) &&
 		(!budget_ || matches_budget(*budget_, total_bytes, executors, per_executor_bytes));
 }
 
@@ -249,8 +261,6 @@ bool JitCacheRegistry::commit(std::size_t region_bytes, std::size_t total_bytes,
 	if (!plan.geometry.valid() || region_bytes < plan.geometry.executable_bytes())
 		return false;
 	std::lock_guard lock{mutex_};
-	if (closing_)
-		return false;
 	if (budget_ && !matches_budget(*budget_, total_bytes, executors, per_executor_bytes))
 		return false;
 	if (budget_ && budget_->region_bytes != 0)
@@ -269,14 +279,14 @@ std::optional<JitCommittedBudget> JitCacheRegistry::committed() const noexcept
 bool JitCacheRegistry::acquire() noexcept
 {
 	std::lock_guard lock{mutex_};
-	if (closing_ || (region_route_ && (!budget_ || budget_->region_bytes == 0)) ||
+	if ((region_route_ && (!budget_ || budget_->region_bytes == 0)) ||
 	    (budget_ && live_executors_ >= budget_->executors))
 		return false;
 	++live_executors_;
 	return true;
 }
 
-void JitCacheRegistry::clear_run() noexcept
+void JitCacheRegistry::retire_store() noexcept
 {
 #if UML_X86_TRANSLATED_CODE_REFERENCE
 	if (store_)
@@ -284,17 +294,18 @@ void JitCacheRegistry::clear_run() noexcept
 #endif
 	store_.reset();
 	store_attempted_ = false;
-	if (!region_route_)
+	store_retiring_ = false;
+	if (bounded_mac_)
 		budget_.reset();
-	closing_ = false;
 }
 
 void JitCacheRegistry::end_run() noexcept
 {
 	std::lock_guard lock{mutex_};
-	closing_ = true;
 	if (live_executors_ == 0)
-		clear_run();
+		retire_store();
+	else
+		store_retiring_ = true;
 }
 
 void JitCacheRegistry::release() noexcept
@@ -302,18 +313,20 @@ void JitCacheRegistry::release() noexcept
 	std::lock_guard lock{mutex_};
 	if (live_executors_ != 0)
 		--live_executors_;
-	if (closing_ && live_executors_ == 0)
-		clear_run();
+	if (store_retiring_ && live_executors_ == 0)
+		retire_store();
 }
 
 TranslatedCodeStore *JitCacheRegistry::store() noexcept
 {
 	std::lock_guard lock{mutex_};
-	if (!budget_ || budget_->store_bytes == 0)
+	if (!(budget_ ? budget_->store_bytes != 0 : mac_store_funded_))
 		return nullptr;
 	if (!store_attempted_) {
 		store_attempted_ = true;
 		store_.reset(new (std::nothrow) TranslatedCodeStore{});
+		if (store_ && !store_->available())
+			store_.reset();
 	}
 	return store_.get();
 }
@@ -321,7 +334,11 @@ TranslatedCodeStore *JitCacheRegistry::store() noexcept
 JitCacheRegistry &process_jit_cache_registry() noexcept
 {
 	[[clang::no_destroy]] static JitCacheRegistry value{
-		::uml::cpu::jit_memory::debugger_route()};
+		::uml::cpu::jit_memory::debugger_route()
+#if UML_X86_TRANSLATED_CODE_MEASUREMENT
+		, !::uml::cpu::jit_memory::debugger_route() && UmlX86CodeStoreMeasurementBounded()
+#endif
+	};
 	return value;
 }
 

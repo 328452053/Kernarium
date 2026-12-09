@@ -11,6 +11,10 @@ The x86 device packager selects it with
 A release archive rejects the observer. The reference compiler is host
 test-only and the packager rejects it even in measurement packages.
 
+The Mac measurement build uses FEXCore's ordinary native geometry by
+default. Set `DARWIN_UML_X86_TRANSLATED_CODE_BOUNDED=1` in that build for a
+fixed-class comparison. Keep the route identical in both arms.
+
 Run both phone arms from one install with six vCPUs and the same guest RAM
 and accepted image. Prepare JIT and detach as for a normal debugger launch.
 Select `DARWIN_UML_X86_TRANSLATED_CODE_STORE=off` or `on` before launching

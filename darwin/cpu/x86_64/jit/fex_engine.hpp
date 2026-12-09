@@ -196,6 +196,8 @@ public:
 		std::uint64_t failed_spaces{};
 		/* Code history ranges handed to FEXCore for invalidation. */
 		std::uint64_t replayed_code_ranges{};
+		/* A new native mapping published from a translated template. */
+		std::uint64_t translated_code_placements{};
 	};
 	/* Failed or refused registrations in a row after which a space gives up. */
 	static constexpr std::uint64_t registration_failure_limit = 64;
