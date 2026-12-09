@@ -6,9 +6,11 @@ from __future__ import annotations
 
 __import__("sys").dont_write_bytecode = True
 
+from contextlib import ExitStack, suppress
 import os
 from pathlib import Path
 import re
+import select
 import signal
 import stat
 import subprocess
@@ -32,6 +34,8 @@ FETCH_MESSAGES = {
     FETCH_DISK: "Could not save the Steam installer. Free up space, then try again.",
 }
 SCREEN_COMMAND = "/usr/local/libexec/kernarium-screen"
+SUPERVISOR_PID = "supervisor.pid"
+UPDATE_PHASES = {"download", "extract", "install"}
 # How long after Big Picture appears its pointer is kept out of Gamescope's parking pixel.
 POINTER_SETTLE_SECONDS = 60
 # The first start downloads the whole client. Startup ends after this long
@@ -266,8 +270,54 @@ def stop(process: subprocess.Popen) -> None:
         pass
 
 
-def terminate(number: int, frame: object) -> None:
-    raise SystemExit(128 + number)
+class SessionStop(SystemExit):
+    """The session received SIGTERM or SIGHUP."""
+
+
+def process_stat(pid: int) -> tuple[str, int, int]:
+    """Return the name, parent PID and start time from Linux's process record."""
+    # The parenthesized name may itself contain spaces and parentheses.
+    name, _, tail = Path(f"/proc/{pid}/stat").read_text().rpartition(") ")
+    fields = tail.split()
+    return name.partition(" (")[2], int(fields[1]), int(fields[19])
+
+
+def publish_supervisor() -> None:
+    with suppress(OSError):
+        pid = os.getpid()
+        _, reaper, start_time = process_stat(pid)
+        name, _, reaper_start = process_stat(reaper)
+        if name == "gamescopereaper":
+            record = STEAM_PROGRESS / SUPERVISOR_PID
+            staged = record.with_suffix(".new")
+            staged.write_text(f"{pid} {start_time} {reaper} {reaper_start}\n")
+            staged.replace(record)
+
+
+def stop_supervisor() -> None:
+    """Signal the recorded primary child and wait for its reaper's own exit."""
+    with suppress(OSError, ValueError, OverflowError), ExitStack() as handles:
+        with (STEAM_PROGRESS / SUPERVISOR_PID).open("rb") as record:
+            data = record.read(128)
+        if len(data) == 128:
+            return
+        pid, start_time, reaper, reaper_start = map(int, data.split())
+        # Open both handles before checking /proc so PID reuse cannot redirect
+        # either the signal or the wait.
+        child_fd = os.pidfd_open(pid)
+        handles.callback(os.close, child_fd)
+        reaper_fd = os.pidfd_open(reaper)
+        handles.callback(os.close, reaper_fd)
+        _, parent, child_start = process_stat(pid)
+        name, _, parent_start = process_stat(reaper)
+        if (parent, child_start) != (reaper, start_time):
+            return
+        if (name, parent_start) != ("gamescopereaper", reaper_start):
+            return
+        exited = select.poll()
+        exited.register(reaper_fd, select.POLLIN)
+        signal.pidfd_send_signal(child_fd, signal.SIGTERM)
+        exited.poll(9_000)
 
 
 def mark(stage: str) -> None:
@@ -359,16 +409,29 @@ def main() -> int:
         # let its web helper decode video through VA-API in an OpenGL session.
         options.append("-cef-enable-vaapi")
 
-    # SIGTERM and SIGHUP end the session through the cleanup below, which stops
-    # the client's whole process group and the splash.
-    previous = [signal.signal(number, terminate) for number in (signal.SIGTERM, signal.SIGHUP)]
-    display("Starting Steam")
-    screen = start([SCREEN_COMMAND, "--status", str(state)])
-    client = None
+    stopping = False
+
+    def terminate(number: int, _frame: object) -> None:
+        nonlocal stopping
+        # The scope can send both TERM and HUP. Let the first signal finish
+        # the marker cleanup even if the second arrives before handler restore.
+        if not stopping:
+            stopping = True
+            raise SessionStop(128 + number)
+
+    signals = (signal.SIGTERM, signal.SIGHUP)
+    previous = [signal.getsignal(number) for number in signals]
+    screen = client = reader = startup = None
+    unread = 0
+    restarts = 0
+    ready_reported = update_seen = False
     log = steam / "logs/bootstrap_log.txt"
     try:
-        restarts = 0
-        ready_reported = False
+        for number in signals:
+            signal.signal(number, terminate)
+        publish_supervisor()
+        display("Starting Steam")
+        screen = start([SCREEN_COMMAND, "--status", str(state)])
         mark("steam-starting")
         while restarts < 4:
             if screen.poll() is not None:
@@ -378,20 +441,23 @@ def main() -> int:
                 return code
             reader = LogReader(log)
             startup = Startup(time.monotonic())
+            unread = reader.offset
             client = start([STEAM_COMMAND, *options])
             visible = False
             unparked_until = 0.0
 
-            def take(lines: list[str]) -> None:
-                for line in lines:
+            def take(final: bool = False) -> None:
+                nonlocal unread
+                unread = reader.offset - len(reader.pending)
+                for line in reader.lines(final):
                     change = startup.note(line, time.monotonic())
                     if change:
                         display(*change)
 
             while True:
-                take(reader.lines())
+                take()
                 if client.poll() is not None:
-                    take(reader.lines(final=True))
+                    take(final=True)
                     break
                 if not visible and time.monotonic() >= startup.deadline:
                     display("Steam startup timed out. Check your connection and restart.")
@@ -399,10 +465,11 @@ def main() -> int:
                     return 1
                 if not visible and big_picture_visible():
                     visible = True
+                    first_visible = not ready_reported
+                    ready_reported = True
                     mark_client(True)
-                    if not ready_reported:
+                    if first_visible:
                         mark("steam-ready")
-                        ready_reported = True
                     stop(screen)
                     unparked_until = time.monotonic() + POINTER_SETTLE_SECONDS
                 if visible and time.monotonic() < unparked_until:
@@ -411,6 +478,7 @@ def main() -> int:
                     except OSError:
                         pass
                 time.sleep(0.5)
+            update_seen |= bool(UPDATE_PHASES & startup.seen)
             mark_client(False)
             stop(client)  # whatever the client left running in its group
             if startup.terminal == "offline" and not visible and client.returncode >= 0:
@@ -430,14 +498,35 @@ def main() -> int:
             restarts += 1
         display("Steam repeatedly requested a restart. Please restart the guest.")
         return 1
+    except SessionStop:
+        if (not ready_reported and not update_seen and client is not None
+                and reader is not None and startup is not None and client.poll() is None
+                and UPDATE_PHASES.isdisjoint(startup.seen)):
+            # Include lines that arrived just before the signal or that it
+            # interrupted us while processing. Keep the marker if that read
+            # cannot account for all the log data yet.
+            reader.offset, reader.pending = unread, b""
+            for line in reader.lines():
+                startup.note(line, time.monotonic())
+            if (UPDATE_PHASES.isdisjoint(startup.seen)
+                    and reader.offset >= reader.size() and not reader.pending):
+                with suppress(OSError):
+                    (steam / ".crash").unlink(missing_ok=True)
+        raise
     finally:
-        for number, handler in zip((signal.SIGTERM, signal.SIGHUP), previous):
+        for number, handler in zip(signals, previous):
             signal.signal(number, handler)
         mark_client(False)
         if client is not None:
             stop(client)
-        stop(screen)
+        if screen is not None:
+            stop(screen)
+        with suppress(OSError):
+            (STEAM_PROGRESS / SUPERVISOR_PID).unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    if sys.argv[1:] == ["--stop"]:
+        stop_supervisor()
+    else:
+        raise SystemExit(main())
