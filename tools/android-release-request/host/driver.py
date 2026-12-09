@@ -19,7 +19,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 HELPER = ROOT / "requests/unit-kit/unit.py"
-sys.path.insert(0, str(HELPER.parent))
+sys.path[:0] = [str(ROOT / "host"), str(HELPER.parent)]
 H = import_module("unit")
 
 RUNS = Path(str(ROOT) + ".runs")
@@ -448,6 +448,13 @@ class Transport:
             if command_id is not None and child.poll() is not None:
                 journal(run, f"child ended {command_id}")
         if child.returncode != 0:
+            if remote and child.returncode == 69 and out.startswith(b"inventory-refused "):
+                message = (
+                    out.removeprefix(b"inventory-refused ")
+                    .decode("ascii", errors="replace")
+                    .strip()
+                )
+                raise H.Refusal("inventory refused: " + message)
             diagnostic = re.fullmatch(rb"gate=(G[1-7]) result=(fail|unknown)\n", out)
             if remote and diagnostic:
                 error = H.Unknown if diagnostic[2] == b"unknown" else H.Refusal
@@ -1092,6 +1099,8 @@ class Job:
                     source,
                     Path(self.t.bindings["SIGNING_CERTIFICATE_INVENTORY"]),
                 )
+            except keys.SelectedKeyError as error:
+                raise H.Refusal(str(error)) from error
             except (SystemExit, zipfile.BadZipFile, ValueError, KeyError) as error:
                 raise H.Refusal(
                     "signing set or approved certificate inventory failed validation"
@@ -1468,6 +1477,10 @@ class Job:
         if detail is not None and (
             re.fullmatch(r"[GU][1-8]|preflight-(?:line-[0-9]+|release-destination)", detail)
             or detail == "signing set or approved certificate inventory failed validation"
+            or re.fullmatch(
+                r"(?:signing member missing or linked|signing identity absent from r37 image|cannot verify signing member): [A-Za-z0-9_.-]+",
+                detail,
+            )
         ):
             lines.append(f"Failed check: {detail}")
         key_path = observations.get("key pathname", "absent" if early else "unknown")
@@ -2021,9 +2034,47 @@ def operate(action, t, token, words):
     return 0
 
 
+def inventory_command(repo, settings, seal, artifact, local_release):
+    transport = Transport(repo, bind(settings), seal)
+    transport.check_producer()
+    inv = import_file("inventory", ROOT / "host/inventory.py")
+    pin = PIN["PRODUCER"]
+
+    def tracked(path):
+        return producer_source.git(transport.repo, "show", f"{pin}:{path}").decode()
+
+    descriptor = tracked("android/lineage-24/metadata/accepted-aot.env")
+    pins = inv.pins(descriptor, Path(artifact), Path(local_release), PIN["BASELINE_ID"])
+    modules = {
+        "android_image": tracked("android/lineage-24/tools/android_image.py"),
+        "extract_image": tracked("tools/aot/extract_image.py"),
+        "signing_identities": (ROOT / "host/signing_identities.py").read_text(),
+    }
+    request = inv.remote_program(modules, (ROOT / "host/inventory.py").read_text())
+    release = (
+        transport.work / f"rel-{pins[0]}" / "releases" / f"lineage24-mainline6.18-4k-{pins[0]}"
+    )
+    output = transport.ssh(
+        ["python3", "-I", "-B", "-", transport.work, release, *pins], bound=900, data=request
+    ).decode("ascii")
+    count, sep, rows = output.partition("\n")
+    H.require(sep and count == "archives 86", "expected 86 r37 system signing archives")
+    identities = inv.parse_inventory(rows)
+    target = Path(transport.bindings["SIGNING_CERTIFICATE_INVENTORY"])
+    H.D2(target, rows.encode("ascii"))
+    print(
+        f"PASS L26 r37 system inventory: 86 archives, {len(identities['cert'])} certificates, "
+        f"{len(identities['payload'])} payload keys"
+    )
+    return 0
+
+
 def validate_cli(action, words):
     """Public forms mirrored by the launcher before any sealed dispatch."""
     args = list(words)
+    if action == "inventory":
+        H.require(len(args) == 5 and H.SHA.fullmatch(args[2]), "invalid inventory command")
+        return
     if action == "start" and args[:1] == ["--verify"]:
         H.require(len(args) == 5 and H.HEX.fullmatch(args[1]), "invalid verify start")
         args = args[2:]
@@ -2084,6 +2135,8 @@ def main(argv):
             job = restore_job(t, run, False)
         return job.run(int(lock))
     validate_cli(action, words)
+    if action == "inventory":
+        return inventory_command(*words)
     if action == "status" and len(words) <= 2:
         if len(words) == 2:
             H.require(H.HEX.fullmatch(words[1]), "invalid token")

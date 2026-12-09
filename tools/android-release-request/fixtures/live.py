@@ -1114,7 +1114,7 @@ class Live:
         )
 
     def prep_install(self, host, invocation, outcome):
-        ident = "20261209-los24-r38"
+        ident = ID
         stage = host.run / "stage"
         H.D1(stage)
         H.D1(stage / ("rel-" + ident))
@@ -2134,7 +2134,7 @@ class Live:
                     "delete-keys",
                     str(host.work),
                     host.token,
-                    "20261209-los24-r38",
+                    ID,
                 ),
                 45,
             )

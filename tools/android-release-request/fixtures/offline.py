@@ -1,12 +1,15 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Design r4 offline checks and explicit negative controls. No transport."""
 
+import base64
 import concurrent.futures
 import inspect
 import io
 import json
 import os
+import shutil
 import signal
+import struct
 import subprocess
 import sys
 import tarfile
@@ -14,6 +17,7 @@ import tempfile
 import textwrap
 import threading
 import time
+import zipfile
 from contextlib import contextmanager, redirect_stdout
 from importlib import import_module
 from pathlib import Path
@@ -33,7 +37,7 @@ F = D.import_file("fixture_signing", Path(__file__).with_name("signing.py"))
 T = "a" * 32
 INV = "b" * 32
 A = "c" * 64
-ID = "20261209-los24-r38"
+ID = D.PIN["RELEASE_ID"]
 OWNER = f"release {ID} {T}"
 
 
@@ -1722,7 +1726,7 @@ def admissions(root, serialized):
             type(
                 "Date",
                 (),
-                {"today": staticmethod(lambda: SimpleNamespace(strftime=lambda _: "20261209"))},
+                {"today": staticmethod(lambda: SimpleNamespace(strftime=lambda _: ID[:8]))},
             ),
         ),
     ):
@@ -2249,7 +2253,7 @@ def stop_fixture(root, phase, operation):
                         ),
                         patch.object(R, "D3", sync_after(R.D3) if phase == "mutated" else R.D3),
                     ):
-                        R.reserve(root, inv, "20261209", T)
+                        R.reserve(root, inv, ID[:8], T)
         except (H.Refusal, SystemExit):
             os._exit(73)
         os._exit(0)
@@ -2315,10 +2319,10 @@ def X17():
         inventory.write_text("70\n")
         L.mutate("close", target, OWNER)
         denied(lambda: L.mutate("acquire", target, OWNER))
-        denied(lambda: R.reserve(root, inventory, "20261209", T))
+        denied(lambda: R.reserve(root, inventory, ID[:8], T))
         before = inventory.read_text()
         with patch.object(R, "path_state", return_value="absent"):
-            R.reserve(root, inventory, "20261209", T)
+            R.reserve(root, inventory, ID[:8], T)
         assert before != inventory.read_text()
     print(
         "PASS X17 six owned paused children; negative control FAIL (late reserve ignores Mac tombstone)",
@@ -2338,7 +2342,7 @@ def M1_S6():
         lock = root / "local"
         L.mutate("acquire", lock, OWNER)
         ledger = root / "numbers"
-        H.D2(ledger, b"71 # reserved 20261209 " + T.encode() + b"\n")
+        H.D2(ledger, f"71 # reserved {ID[:8]} ".encode() + T.encode() + b"\n")
         actions = []
 
         def install():
@@ -2449,7 +2453,7 @@ def M2():
     )
 
 
-def fake_producer(root):
+def fake_producer(root, verifier_modules=None):
     repo = root / "source"
     repo.mkdir()
 
@@ -2471,6 +2475,8 @@ def fake_producer(root):
     tools.mkdir(parents=True)
     module = tools / "sign_release.py"
     module.write_text("frozen = True\n")
+    for name, body in (verifier_modules or {}).items():
+        (tools / name).write_text(body)
     for path in ("kernel/common/artifacts", "kernel/common/abi"):
         folder = repo / path
         folder.mkdir(parents=True)
@@ -2555,27 +2561,37 @@ def M3_S4():
     )
 
 
+def bundle_source(root):
+    frozen = root / "frozen"
+    source = D.producer_source
+    source.git(
+        root,
+        "clone",
+        "--no-checkout",
+        "--template=",
+        "--",
+        str(kit / "requests/build-stage/u6.bundle"),
+        str(frozen),
+        allow_local=True,
+    )
+    source.git(frozen, "checkout", "--detach", D.PIN["PRODUCER"])
+    return frozen
+
+
 def M4():
     with fixture() as root:
+        frozen = bundle_source(root)
         H.D1(root / "keys")
-        source, inventory, tools = F.setup(H, K, root, T)
-        meta = root / "metadata"
-        H.D2(meta, b"fixture metadata\n")
-        certs = K.private_inventory(inventory)
-        receipt = root / "receipt"
-        H.D2(
-            receipt,
-            (
-                "key\tvalue\n"
-                + "".join(f"signing_certificate_sha256_{role}\t{certs[role]}\n" for role in K.ROLES)
-            ).encode(),
-        )
-        assert K.receipt_inventory(receipt) == inventory.read_text()
-        K.bound_archive(tools, meta, source, inventory)
-        (source / "platform.x509.pem").write_bytes(b"same role, another certificate")
+        source, inventory, _ = F.setup(H, K, root, T, apex=True)
+        meta = io.BytesIO()
+        with zipfile.ZipFile(meta, "w") as target:
+            target.writestr(
+                "META/apexkeys.txt",
+                'name="com.example.apex.apex" container_private_key="signed/com.example.apex.pk8"\n',
+            )
+            target.writestr("META/apkcerts.txt", "")
         outputs = []
         job = D.Job.__new__(D.Job)
-        job.r = root
         job.receipt = job.unsigned = A
         job.target = "/fixture/target-files.zip"
         job.id = ID
@@ -2585,31 +2601,246 @@ def M4():
                 "SIGNING_CERTIFICATE_INVENTORY": str(inventory),
             },
             local=lambda *_args, **_kwargs: None,
-            ssh=lambda *_args, **_kwargs: b"metadata\n",
+            ssh=lambda *_args, **_kwargs: meta.getvalue(),
         )
-        F.pin(job.t, tools)
+        F.pin(job.t, frozen / "android/lineage-24/tools")
         job.mutate = lambda *_args, **_kwargs: outputs.append("manifest")
         job.begin = lambda *_args: outputs.append("sign started")
         job.poll = lambda *_args: (_ for _ in ()).throw(H.Refusal("fixture stops before stream"))
-        denied(job.SIGN)
-        assert outputs == []
-        old = variant(
-            K.bound_archive,
-            ("if link or signer.pem_digest(certificate) != approved[role]:", "if link:"),
+        new_pem, new_pk8, new_cert, _ = F.material("fixture-apex")
+        old_pem, old_pk8, old_cert, _ = F.material("fixture-old-apex")
+        cases = (
+            ("known", (new_pem, new_pk8, new_cert), "fixture stops before stream"),
+            (
+                "old-apex",
+                (old_pem, old_pk8, old_cert),
+                "signing identity absent from r37 image: com.example.apex.x509.pem",
+            ),
+            (
+                "old-payload",
+                (old_pem, new_pk8, new_cert),
+                "signing identity absent from r37 image: com.example.apex.pem",
+            ),
+            (
+                "wrong-private",
+                (new_pem, old_pk8, new_cert),
+                "cannot verify signing member: com.example.apex.pk8",
+            ),
         )
-        load = D.import_file
-
-        def archive(name, path):
-            return SimpleNamespace(bound_archive=old) if name == "archive" else load(name, path)
-
-        job.r = root / "mutant"
+        for label, values, expected in cases:
+            for suffix, value in zip((".pem", ".pk8", ".x509.pem"), values, strict=True):
+                (source / ("com.example.apex" + suffix)).write_bytes(value)
+            job.r = root / label
+            H.D1(job.r)
+            outputs.clear()
+            try:
+                job.SIGN()
+            except H.Refusal as error:
+                assert str(error) == expected, str(error)
+            else:
+                raise AssertionError("fixture failed to stop signing")
+            assert outputs == (["manifest", "sign started"] if label == "known" else [])
+        for suffix, value in zip((".pem", ".pk8", ".x509.pem"), cases[1][1], strict=True):
+            (source / ("com.example.apex" + suffix)).write_bytes(value)
+        job.r = root / "old-check"
         H.D1(job.r)
-        with patch.object(D, "import_file", archive):
+        old = variant(
+            K.check_members,
+            (
+                "for base in sorted(certificates):",
+                "for base in sorted(certificates & {'releasekey', 'platform', 'media', 'shared'}):",
+            ),
+            ("for member in sorted(payloads):", "for member in ():"),
+        )
+        original = D.import_file
+
+        def load(name, path):
+            module = original(name, path)
+            if name == "archive":
+                module.check_members = old
+            return module
+
+        with patch.object(D, "import_file", load):
             denied(job.SIGN)
         assert outputs == ["manifest", "sign started"]
     print(
-        "PASS M4 independent public inventory refusals on real SIGN; 71e same-name alternate set reaches signer",
-        flush=True,
+        "PASS M4 6/6 frozen publisher routes; old APEX pair and payload refuse; wrong private half refuses; 71f platform-only control reaches signer"
+    )
+
+
+def fixture_apk(members, cert, spki, scheme):
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as archive:
+        for name, value in members.items():
+            archive.writestr(name, value)
+    unsigned = data.getvalue()
+    central = struct.unpack_from("<I", unsigned, len(unsigned) - 6)[0]
+
+    def lp(value):
+        return struct.pack("<I", len(value)) + value
+
+    sdk = struct.pack("<II", 31, 40) if scheme == 3 else b""
+    signed = lp(b"fixture digest") + lp(lp(cert)) + sdk + lp(b"")
+    signer = lp(signed) + sdk + lp(b"fixture signature") + lp(spki)
+    block_bytes = struct.pack("<I", 0x7109871A if scheme == 2 else 0xF05368C0) + lp(lp(signer))
+    block = struct.pack("<Q", len(block_bytes)) + block_bytes
+    size = struct.pack("<Q", len(block) + 24)
+    block = size + block + size + b"APK Sig Block 42"
+    adjusted = bytearray(unsigned[central:])
+    struct.pack_into("<I", adjusted, len(adjusted) - 6, central + len(block))
+    return unsigned[:central] + block + bytes(adjusted)
+
+
+def M4Inventory():
+    with fixture() as root:
+        frozen = bundle_source(root)
+        inventory_api = D.import_file("inventory_fixture", kit / "host/inventory.py")
+        crypto = D.import_file("crypto_fixture", kit / "host/signing_crypto.py")
+        ident = D.PIN["BASELINE_ID"]
+        assert shutil.which("fsck.erofs") and shutil.which("mkfs.erofs"), (
+            "fixture requires preinstalled erofs-utils"
+        )
+        tree = root / "tree"
+        tree.mkdir()
+        pem, _, crt, cert_digest = F.material("fixture-apex")
+        spki = crypto.public_key(pem, "PEM")
+        der = base64.b64decode(b"".join(crt.splitlines()[1:-1]))
+        public = crypto.avb_public(spki)
+        apex = fixture_apk({"apex_pubkey": public}, der, spki, 3)
+        capsule = fixture_apk({"original_apex": apex}, der, spki, 2)
+        (tree / "fixture.capex").write_bytes(capsule)
+        fixture_key = root / "fixture.pem"
+        H.D2(fixture_key, pem)
+        fixture_cert = root / "fixture.x509.pem"
+        H.D2(fixture_cert, crt)
+        pkcs7 = F.openssl(
+            "smime",
+            "-sign",
+            "-binary",
+            "-outform",
+            "DER",
+            "-signer",
+            str(fixture_cert),
+            "-inkey",
+            str(fixture_key),
+            data=b"fixture",
+        )
+        with zipfile.ZipFile(tree / "v1.apk", "w") as archive:
+            archive.writestr("META-INF/CERT.RSA", pkcs7)
+        with zipfile.ZipFile(tree / "otacerts.zip", "w") as archive:
+            archive.writestr("fixture.x509.pem", crt)
+        part = root / "fixture.erofs"
+        subprocess.run(
+            ["mkfs.erofs", "-zlz4", part, tree],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            check=True,
+            timeout=20,
+        )
+        payload = part.read_bytes()
+        release = root / "release"
+        (release / "guest").mkdir(parents=True)
+        (release / "provenance").mkdir()
+        work = root / "work"
+        work.mkdir()
+        artifact = root / "artifact"
+        artifact.mkdir()
+        receipt = release / "provenance/build-receipt.tsv"
+        trusted_receipt = "".join(
+            f"signing_certificate_sha256_{role}\t{cert_digest}\n" for role in F.PLATFORM
+        )
+        receipt.write_text(trusted_receipt)
+        manifest = {"release_id": ident, "inventory": []}
+        manifest_bytes = json.dumps(manifest).encode()
+        (release / "release-manifest.json").write_bytes(manifest_bytes)
+        description = json.dumps(
+            {
+                "release": {
+                    "release_id": ident,
+                    "release_manifest_sha256": inventory_api.digest(manifest_bytes),
+                    "system_partition_sha256": inventory_api.digest(payload),
+                }
+            }
+        ).encode()
+        (artifact / "artifact.json").write_bytes(description)
+        descriptor = (
+            f"LINEAGE24_ACCEPTED_AOT_RELEASE_ID='{ident}'\n"
+            f"LINEAGE24_ACCEPTED_AOT_ARTIFACT_SHA256='{inventory_api.digest(description)}'\n"
+        )
+        pins = inventory_api.pins(descriptor, artifact, release, ident)
+        prefix = b"x" * 512
+        disk = release / "guest/system.img"
+        disk.write_bytes(prefix + payload)
+        (release / "guest/partition-layout.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": 2,
+                    "system_disk": {
+                        "size_bytes": len(prefix) + len(payload),
+                        "partitions": [
+                            {
+                                "name": "system",
+                                "start_bytes": len(prefix),
+                                "image_bytes": len(payload),
+                                "size_bytes": len(payload),
+                            },
+                        ],
+                    },
+                }
+            )
+        )
+        shim_dir = root / "fixture-bin"
+        shim_dir.mkdir()
+        shim = shim_dir / "fsck.erofs"
+        shim.write_text(
+            '#!/bin/sh\n[ "$1" != --version ] || { echo "available decompressors: lz4, zstd"; exit 0; }\n'
+            'exec "$R38_FIXTURE_FSCK" "$@"\n'
+        )
+        shim.chmod(0o700)
+        env = {
+            **os.environ,
+            "R38_FIXTURE_FSCK": shutil.which("fsck.erofs"),
+            "PATH": str(shim_dir) + os.pathsep + os.environ["PATH"],
+        }
+        modules = {
+            "android_image": (frozen / "android/lineage-24/tools/android_image.py").read_text(),
+            "extract_image": (frozen / "tools/aot/extract_image.py").read_text(),
+            "signing_identities": (kit / "host/signing_identities.py").read_text(),
+        }
+        program = inventory_api.remote_program(modules, (kit / "host/inventory.py").read_text())
+
+        def invoke():
+            result = subprocess.run(
+                [sys.executable, "-I", "-B", "-", work, release, *pins],
+                input=program,
+                capture_output=True,
+                timeout=30,
+                check=False,
+                env=env,
+            )
+            assert not list(work.iterdir()), "inventory scratch leaked"
+            return result
+
+        out = invoke()
+        assert out.returncode == 0, out.stderr or out.stdout
+        header, _, rows = out.stdout.decode().partition("\n")
+        assert header == "archives 3"
+        assert inventory_api.parse_inventory(rows) == {
+            "cert": {cert_digest},
+            "payload": {inventory_api.digest(public)},
+        }
+        disk.write_bytes(prefix + payload[:-1] + bytes([payload[-1] ^ 1]))
+        out = invoke()
+        assert out.returncode == 69 and b"system partition SHA-256 differs" in out.stdout
+        disk.write_bytes(prefix + payload)
+        receipt.write_text(trusted_receipt.replace(cert_digest, "0" * 64, 1))
+        out = invoke()
+        assert (
+            out.returncode == 69
+            and b"receipt certificate absent from authenticated image" in out.stdout
+        )
+    print(
+        "PASS M4Inventory v1/v2/v3 and CAPEX synthetic EROFS; changed partition and receipt-only certificate refuse"
     )
 
 
@@ -2805,10 +3036,98 @@ def S5():
     )
 
 
-for check in (M1_S6, M2, M3_S4, M4, S1, S2, S5):
-    check()
+def N1():
+    """Drive the sealed candidate verifier using a tiny pinned producer."""
+    with fixture() as root:
+        modules = {
+            "release_common.py": (
+                "def verify_release(release, android):\n"
+                "    assert release.is_dir()\n"
+                "    assert not (android.parents[1] / 'stray').exists()\n"
+            ),
+            "release_inputs.py": (
+                "LIST_RELATIVE = 'unused'\n"
+                "def object_ids(root, inputs, revision): return {}\n"
+                "def input_paths(path): return []\n"
+            ),
+        }
+        repo, module, revision, tree = fake_producer(root, modules)
+        producer = D.producer_source
+        producer.check(repo, revision, tree)
+        candidate = root / "candidate" / "release"
+        candidate.mkdir(parents=True)
+        (candidate / "release-manifest.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": 8,
+                    "acceptance": "accepted",
+                    "release_id": ID,
+                    "android": {"build_number": 71},
+                    "outer": {"revision": revision, "input_trees": {}},
+                    "kernel": {"release": "6.18.60-gfa655f31f217"},
+                }
+            )
+        )
+        request = root / "request"
+        (request / "host").mkdir(parents=True)
+        (request / "verify-candidate.py").write_bytes((kit / "verify-candidate.py").read_bytes())
+        (request / "REQUEST.env").write_text(
+            f"RELEASE_ID={ID}\nBUILD_NUMBER=71\nPRODUCER={revision}\nPRODUCER_TREE={tree}\n"
+        )
+        code = (kit / "host/producer.py").read_text()
+        helper = request / "host/producer.py"
+        helper.write_text(code)
+
+        def verify():
+            return subprocess.run(
+                [sys.executable, "-I", "-B", request / "verify-candidate.py", repo, candidate],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=90,
+            )
+
+        (repo / "stray").write_text("written after transfer\n")
+        result = verify()
+        assert result.returncode == 0, result.stderr
+        assert "PASS fetched signed build 71 identity" in result.stdout
+        denied(lambda: producer.check(repo, revision, tree))
+        late_check = "check(repo, revision, tree, allow_untracked=True)"
+        assert code.count(late_check) == 1
+        helper.write_text(code.replace(late_check, "check(repo, revision, tree)"))
+        assert verify().returncode != 0, "71f checkout guard accepted untracked file"
+        helper.write_text(code)
+        module.write_text("frozen = False\n")
+        assert verify().returncode != 0, "tracked edit accepted"
+        module.write_text("frozen = True\n")
+        obj = (
+            f"tree {tree}\nparent {revision}\nauthor Fixture <fixture> 1000 +0000\n"
+            "committer Fixture <fixture> 1000 +0000\n\nSame tree with another HEAD\n"
+        ).encode()
+        new_head = (
+            subprocess.run(
+                ["git", "-C", repo, "hash-object", "-t", "commit", "-w", "--stdin"],
+                input=obj,
+                capture_output=True,
+                check=True,
+                timeout=20,
+            )
+            .stdout.decode()
+            .strip()
+        )
+        producer.git(repo, "update-ref", "HEAD", new_head)
+        assert verify().returncode != 0, "different HEAD accepted"
+    print(
+        "PASS N1 candidate accepts late untracked file; 71f guard, tracked edit, and moved HEAD refuse"
+    )
+
+
 selected = sys.argv[2:] or [f"X{n}" for n in range(1, 18)]
+if any(name.startswith("X") for name in selected):
+    for check in (M1_S6, M2, M3_S4, S1, S2, S5):
+        check()
 for name in selected:
-    if name not in {f"X{n}" for n in range(1, 18)}:
+    if name not in {"N1", "M4", "M4Inventory", *(f"X{n}" for n in range(1, 18))}:
         raise SystemExit("unknown fixture: " + name)
     globals()[name]()

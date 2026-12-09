@@ -8,9 +8,16 @@ import os
 import random
 import re
 import stat
+import subprocess
 import sys
 import tarfile
 from pathlib import Path
+from ssl import PEM_cert_to_DER_cert
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from inventory import parse_inventory  # noqa: E402
+from signing_crypto import avb_digest, prove, public_key  # noqa: E402
+from signing_identities import certificate_fields  # noqa: E402
 
 
 def records(path):
@@ -36,7 +43,8 @@ def records(path):
         os.close(root)
 
 
-ROLES = ("releasekey", "platform", "media", "shared")
+class SelectedKeyError(ValueError):
+    pass
 
 
 def private_inventory(path):
@@ -48,33 +56,60 @@ def private_inventory(path):
             or stat.S_IMODE(info.st_mode) != 0o600
         ):
             raise ValueError("signing inventory must be an owner-only regular file")
-        data = stream.read(1025).decode("ascii")
-    found = {}
-    for row in data.splitlines():
-        match = re.fullmatch(r"([a-z]+) ([0-9a-f]{64})", row)
-        if not match or match[1] in found:
-            raise ValueError("invalid signing certificate inventory")
-        found[match[1]] = match[2]
-    if len(data) > 1024 or not data.endswith("\n") or found.keys() != set(ROLES):
-        raise ValueError("incomplete signing certificate inventory")
-    return found
+        return parse_inventory(stream.read((256 << 10) + 1).decode("ascii"))
 
 
-def receipt_inventory(path):
-    rows = path.read_text(encoding="utf-8").splitlines()
-    if not rows or rows[0] != "key\tvalue":
-        raise ValueError("expected an accepted release provenance receipt")
-    prefix = "signing_certificate_sha256_"
-    found = {}
-    for row in rows[1:]:
-        if row.startswith(prefix):
-            match = re.fullmatch(prefix + r"([a-z]+)\t([0-9a-f]{64})", row)
-            if not match or match[1] in found:
-                raise ValueError("invalid release certificate provenance")
-            found[match[1]] = match[2]
-    if found.keys() != set(ROLES):
-        raise ValueError("incomplete release certificate provenance")
-    return "".join(f"{role} {found[role]}\n" for role in ROLES)
+def selected_keys(signer, metadata, source):
+    # Consume the frozen routing result rather than reproducing the APEX rules.
+    certificates = {str(source / role) for role in signer.PLATFORM_KEYS}
+    payloads = set()
+    flags = signer.key_arguments(metadata, source)
+    for option, mapping in zip(flags[::2], flags[1::2], strict=True):
+        _, sep, path = mapping.partition("=")
+        if not sep or option not in ("--extra_apks", "--extra_apex_payload_key"):
+            raise ValueError("unknown publisher signing key route")
+        (certificates if option == "--extra_apks" else payloads).add(path)
+
+    def leaf(path):
+        name = Path(path).name
+        if path != str(source / name) or not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", name):
+            raise ValueError("invalid publisher signing member")
+        return name
+
+    return {leaf(path) for path in certificates}, {leaf(path) for path in payloads}
+
+
+def check_members(members, certificates, payloads, approved):
+    def data(member):
+        link, value = members.get(member, (True, b""))
+        if link or not value:
+            raise SelectedKeyError(f"signing member missing or linked: {member}")
+        return value
+
+    for base in sorted(certificates):
+        member = base + ".x509.pem"
+        try:
+            der = PEM_cert_to_DER_cert(data(member).decode("ascii"))
+            if hashlib.sha256(der).hexdigest() not in approved["cert"]:
+                raise SelectedKeyError(f"signing identity absent from r37 image: {member}")
+            _, _, spki = certificate_fields(der)
+            member = base + ".pk8"
+            prove(data(member), "DER", spki)
+        except SelectedKeyError:
+            raise
+        except (ValueError, OSError, subprocess.SubprocessError) as error:
+            raise SelectedKeyError(f"cannot verify signing member: {member}") from error
+    for member in sorted(payloads):
+        try:
+            private = data(member)
+            spki = public_key(private, "PEM")
+            if avb_digest(spki) not in approved["payload"]:
+                raise SelectedKeyError(f"signing identity absent from r37 image: {member}")
+            prove(private, "PEM", spki)
+        except SelectedKeyError:
+            raise
+        except (ValueError, OSError, subprocess.SubprocessError) as error:
+            raise SelectedKeyError(f"cannot verify signing member: {member}") from error
 
 
 def bound_archive(tools, metadata, source, inventory):
@@ -85,15 +120,10 @@ def bound_archive(tools, metadata, source, inventory):
     sys.path.insert(0, str(tools))
     try:
         spec.loader.exec_module(signer)
-        if signer.PLATFORM_KEYS != ROLES:
-            raise ValueError("signing roles differ from the frozen producer")
         signer.check_private_directory(source)
-        signer.key_arguments(metadata, source)
+        certificates, payloads = selected_keys(signer, metadata, source)
         members = records(source)
-        for role in ROLES:
-            link, certificate = members[f"{role}.x509.pem"]
-            if link or signer.pem_digest(certificate) != approved[role]:
-                raise ValueError("bound signing certificate differs from the approved inventory")
+        check_members(members, certificates, payloads, approved)
         return archive(members)
     finally:
         sys.path[:] = import_paths
@@ -141,9 +171,6 @@ def archive(members):
 
 if __name__ == "__main__":
     mode, *args = sys.argv[1:]
-    if mode == "--inventory-from-receipt" and len(args) == 1:
-        print(receipt_inventory(Path(args[0])), end="")
-        sys.exit(0)
     data, manifest = archive(dummy(args[0] if args else "dry"))
     if mode == "--check-only":
         if len(data) != 317440:

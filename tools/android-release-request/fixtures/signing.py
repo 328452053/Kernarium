@@ -1,33 +1,78 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Synthetic signing bindings for the transport fixtures."""
+"""Generated signing keys used only by the kit fixtures."""
 
 import hashlib
+import subprocess
 from contextlib import nullcontext
+from functools import cache
+from ssl import PEM_cert_to_DER_cert
+
+PLATFORM = ("releasekey", "platform", "media", "shared")
 
 
-def setup(H, K, root, seed):
+def openssl(*args, data=b""):
+    return subprocess.run(
+        ["/usr/bin/openssl", *args], input=data, capture_output=True, check=True, timeout=15
+    ).stdout
+
+
+@cache
+def material(label):
+    pem = openssl("genrsa", "2048")
+    pk8 = openssl("pkcs8", "-topk8", "-nocrypt", "-outform", "DER", data=pem)
+    crt = openssl(
+        "req",
+        "-new",
+        "-x509",
+        "-key",
+        "/dev/stdin",
+        "-subj",
+        f"/CN={label}",
+        "-days",
+        "2",
+        data=pem,
+    )
+    digest = hashlib.sha256(PEM_cert_to_DER_cert(crt.decode())).hexdigest()
+    return pem, pk8, crt, digest
+
+
+def setup(H, K, root, seed, *, apex=False):
     tools = root / "fixture-tools"
     H.D1(tools)
     H.D2(
         tools / "sign_release.py",
-        b"""import hashlib
-
-PLATFORM_KEYS=("releasekey","platform","media","shared")
+        b"""PLATFORM_KEYS=("releasekey","platform","media","shared")
 
 def check_private_directory(keys):
     assert keys.is_dir()
 
 def key_arguments(target,keys):
     assert target.read_bytes()
-
-def pem_digest(certificate):
-    return hashlib.sha256(certificate).hexdigest()
+    return []
 """,
     )
     entries = K.dummy(seed)
-    for role, fixture in zip(K.ROLES[1:], ("fixture00", "fixture01", "fixture02"), strict=True):
+    for role, fixture in zip(PLATFORM[1:], ("fixture00", "fixture01", "fixture02"), strict=True):
         for suffix in (".pk8", ".x509.pem"):
             entries[role + suffix] = entries.pop(fixture + suffix)
+    _, pk8, crt, digest = material("fixture-platform")
+    for role in PLATFORM:
+        entries[role + ".pk8"] = (False, pk8)
+        entries[role + ".x509.pem"] = (False, crt)
+    payload_digest = "f" * 64
+    if apex:
+        pem, pk8, crt, _ = material("fixture-apex")
+        for suffix in (".pk8", ".x509.pem"):
+            entries.pop("fixture03" + suffix)
+        entries.pop("fixture04.pk8")
+        entries.update(
+            {
+                "com.example.apex.pk8": (False, pk8),
+                "com.example.apex.x509.pem": (False, crt),
+                "com.example.apex.pem": (False, pem),
+            }
+        )
+        payload_digest = K.avb_digest(K.public_key(pem, "PEM"))
     source = root / "keys/lineage-24"
     H.D1(source)
     for name, (link, value) in entries.items():
@@ -37,10 +82,11 @@ def pem_digest(certificate):
         else:
             H.D2(path, value)
     inventory = root / "certificate-inventory"
-    approved = "".join(
-        f"{role} {hashlib.sha256(entries[role + '.x509.pem'][1]).hexdigest()}\n" for role in K.ROLES
-    )
-    H.D2(inventory, approved.encode())
+    certificates = {digest}
+    if apex:
+        certificates.add(material("fixture-apex")[3])
+    approved = "".join(f"cert {value}\n" for value in sorted(certificates))
+    H.D2(inventory, (approved + f"payload {payload_digest}\n").encode())
     return source, inventory, tools
 
 

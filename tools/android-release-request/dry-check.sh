@@ -59,6 +59,18 @@ export REPO=$1 CHECK_ONLY=1
 . "$U6/host/context.sh"
 python3 -I -B "$U6/boot-identity.py" --check-console-path
 python3 -I -B "$U6/host/producer.py" "$REPO" "$PRODUCER_PIN" "$PRODUCER_TREE"
+python3 -I -B - "$U6/REQUEST.env" "$RELEASE_PIN" <<'DAY_PIN'
+import datetime
+import re
+import sys
+from pathlib import Path
+
+rows = re.findall(r"^RELEASE_ID=([0-9]{8})-los24-r38$", Path(sys.argv[1]).read_text(), re.M)
+if len(rows) != 1 or sys.argv[2] != rows[0] + "-los24-r38":
+    raise SystemExit("expected one sealed release-day binding")
+datetime.datetime.strptime(rows[0], "%Y%m%d")
+print(f"PASS one sealed release-day binding {rows[0]}")
+DAY_PIN
 shasum -a 256 -c --quiet SHA256SUMS
 (CDPATH= cd -- requests/build-stage && shasum -a 256 -c --quiet SHA256SUMS)
 (CDPATH= cd -- requests/cmp-stage && shasum -a 256 -c --quiet SHA256SUMS)

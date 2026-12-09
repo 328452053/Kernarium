@@ -32,11 +32,12 @@ def git(repo, *args, allow_local=False):
     ).stdout
 
 
-def check(repo, revision, tree):
+def check(repo, revision, tree, *, allow_untracked=False):
+    untracked = "no" if allow_untracked else "all"
     if (
         git(repo, "rev-parse", "HEAD").strip() != revision.encode()
-        or git(repo, "rev-parse", "HEAD^{tree}").strip() != tree.encode()
-        or git(repo, "status", "--porcelain", "--untracked-files=all")
+        or git(repo, "rev-parse", "--verify", f"{revision}^{{tree}}").strip() != tree.encode()
+        or git(repo, "status", "--porcelain", f"--untracked-files={untracked}")
     ):
         raise ValueError("a clean checkout at the pinned producer HEAD and tree is required")
 
@@ -75,7 +76,7 @@ def tools_at(repo, revision, tree, scratch):
 
 def checkout(repo, revision, tree, destination):
     repo = Path(repo).resolve(strict=True)
-    check(repo, revision, tree)
+    check(repo, revision, tree, allow_untracked=True)
     git(
         repo,
         "clone",
