@@ -284,11 +284,107 @@ def manager_readback(root):
             "Service runtime: 4ms\nCPU time consumed: 4ms\nMemory peak: 1.7M (swap: 0B)\n"
         )
         assert (
-            H.final_record(output, rc)
+            H.final_record(output, rc, "r38-fixture.service", inv)
             == f"inv={inv} result={result} main=exited/{rc} rc={rc} end\n"
         )
     print(
         "PASS r4h systemd 257 readback, typed empty hooks, strict scrub and captured wait formats"
+    )
+
+
+def wait_without_invocation(root):
+    H = live.H
+    inv, other = "2" * 32, "3" * 32
+
+    def held(step, header, claim, *, result="success", main="exited", status=0, rc=0):
+        model = live.Live(root)
+        host = model.fresh("wait")
+        closed_token = H.digest((host.token + "/probe3").encode())[:32]
+        words = [closed_token] if step == "probe3" else ["probe"]
+        token = closed_token if step == "probe3" else host.token
+        if step == "probe3":
+            H.mark_closed(H.Host(host.work, token).closed)
+        unit = H.unit_name(step, token)
+        expected = {"unit": unit, "argv": ["/bin/true"], "properties": {}}
+        args = H.digest(H.canonical(words))
+        packed = json.dumps(
+            {"args": args, "expected": H.digest(H.canonical(expected)), "words": words}
+        )
+        stdout = f"Running as unit: {unit}{header}\n"
+        if result is not None:
+            stdout += f"Finished with result: {result}\n"
+        if main is not None:
+            stdout += f"Main processes terminated with: code={main}, status={status}/fixture\n"
+
+        def run(argv, *_args, **_kwargs):
+            assert "--wait" in argv
+            assert ("--collect" in argv) == (step in ("probe2", "probe-containment", "probe-stop"))
+            if claim is not None:
+                assert H.unit_claim(host, step, words, claim, host.cgroup_name(step)) == (
+                    step != "probe3"
+                )
+            return SimpleNamespace(stdout=stdout, returncode=rc)
+
+        with (
+            patch.object(H, "attach_expected", return_value=expected),
+            patch.object(H, "command", side_effect=run) as launch,
+            patch.object(H, "show", side_effect=AssertionError("queried the collected unit")),
+        ):
+            H.holder(host, step, packed)
+            if claim is not None:
+                try:
+                    H.holder(host, step, packed)
+                except H.Refusal as error:
+                    assert str(error) == "work claim already occupied"
+                else:
+                    raise AssertionError("holder reused an old claim")
+            launch.assert_called_once()
+        return host, args, H.read(host.run / f"final.{step}")
+
+    def refuses(check):
+        try:
+            check()
+        except H.Refusal as error:
+            assert str(error) == "U2"
+        else:
+            raise AssertionError("conflicting or absent invocation accepted")
+
+    host, args, record = held("probe1", "", inv)
+    H.U2(record, inv)
+    assert record == f"inv={inv} result=success main=exited/0 rc=0 end\n"
+
+    def probe1_gate(host, args, record):
+        live.D.Job.validate_unit(
+            SimpleNamespace(helper=host),
+            {
+                "claim": H.read(host.run / "claim.probe1"),
+                "result": record,
+                "probe_live": json.dumps({"InvocationID": inv, "Result": "success"}),
+                "idle": True,
+                "fp": "shared=equal step=valid\n",
+            },
+            "probe1",
+            args,
+        )
+
+    probe1_gate(host, args, record)
+    wrong_host, wrong_args, wrong_record = held("probe1", "", other)
+    refuses(lambda: probe1_gate(wrong_host, wrong_args, wrong_record))
+    assert held("probe1", f"; invocation ID: {other}", inv)[2] == "start-refused rc=0 end\n"
+    assert held("probe1", f"; invocation ID: {inv}", None)[2] == "start-refused rc=0 end\n"
+    assert held("probe1", "", None, rc=1)[2] == "start-refused rc=1 end\n"
+    assert held("probe1", "", inv, result=None)[2] == "start-refused rc=0 end\n"
+    assert held("probe1", "", inv, main=None)[2] == "start-refused rc=0 end\n"
+    H.U2(held("probe3", "", inv)[2], inv)
+    for step, result, signal, rc in (
+        ("probe2", "timeout", 15, 1),
+        ("probe-containment", "signal", 9, 1),
+        ("probe-stop", "success", 15, 0),
+    ):
+        _, _, record = held(step, "", inv, result=result, main="killed", status=signal, rc=rc)
+        H.U2(record, inv, result=result, main=f"killed/{signal}", rc_zero=rc == 0)
+    print(
+        "PASS r4i short wait bound to fresh claim; conflicting, stale and missing claims refuse; collect statuses preserved"
     )
 
 
@@ -427,6 +523,7 @@ if __name__ == "__main__":
         unit_environments(root)
         install_stage(root)
         manager_readback(root)
+        wait_without_invocation(root)
         durability_without_tracer(root)
         missing_tools()
     with patch.object(os, "supports_dir_fd", set()):

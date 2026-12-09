@@ -744,13 +744,7 @@ class Job:
     def validate_unit(self, info, step, args, result="success", main="exited/0", rc_zero=True):
         claim = info.get("claim")
         if step == "probe3":
-
-            def closed_claim():
-                match = re.fullmatch(r"closed inv=([a-f0-9]{32})\n", claim)
-                H.require(match, "closed probe claim")
-                return match[1]
-
-            inv = check_row("U1", [claim], closed_claim)
+            inv = check_row("U1", [claim], lambda: H.closed_claim(claim))
         else:
             inv = check_row("U1", [claim], lambda: H.U1(claim, args, self.helper.cgroup_name(step)))
         final = info.get("result")

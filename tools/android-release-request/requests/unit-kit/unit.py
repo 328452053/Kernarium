@@ -755,13 +755,23 @@ def systemd(unit, props, argv, *flags):
     ]
 
 
-def final_record(raw, rc):
-    inv = re.findall(r"invocation ID: ([a-f0-9]{32})", raw)
-    result = re.findall(r"Finished with result: ([a-z-]+)", raw)
-    main = re.findall(r"code=([a-z]+), status=(\d+)/", raw)
-    if len(inv) == len(result) == len(main) == 1:
-        return f"inv={inv[0]} result={result[0]} main={main[0][0]}/{main[0][1]} rc={rc} end\n"
-    return f"start-refused rc={rc} end\n"
+def wait_result(raw):
+    result = re.findall(r"^Finished with result: ([a-z-]+)$", raw, re.M)
+    main = re.findall(
+        r"^Main processes terminated with: code=([a-z]+), status=(\d+)/[^\n]+$", raw, re.M
+    )
+    if len(result) == len(main) == 1:
+        return result[0], "/".join(main[0])
+    return None
+
+
+def final_record(raw, rc, unit, inv):
+    titles = re.findall(r"^Running as unit: (.+)$", raw, re.M)
+    status = wait_result(raw)
+    if inv is None or titles not in ([unit], [f"{unit}; invocation ID: {inv}"]) or status is None:
+        return f"start-refused rc={rc} end\n"
+    result, main = status
+    return f"inv={inv} result={result} main={main} rc={rc} end\n"
 
 
 def claim_value(raw):
@@ -777,6 +787,12 @@ def U1(raw, expected_args, expected_cgroup=None):
     inv, cgroup, args = claim_value(raw)
     require(args == expected_args and (expected_cgroup is None or cgroup == expected_cgroup), "U1")
     return inv
+
+
+def closed_claim(raw):
+    match = re.fullmatch(r"closed inv=([a-f0-9]{32})\n", raw)
+    require(match, "closed probe claim")
+    return match[1]
 
 
 def U2(raw, inv, manager=None, result="success", main="exited/0", rc_zero=True):
@@ -1810,10 +1826,12 @@ def unit_run(host, step, words):
 def holder(host, step, packed):
     payload = json.loads(packed)
     words = payload["words"]
+    claim_path = host.run / f"claim.{step}"
     with host.fence():
         if step != "probe3" and path_state(host.closed) != "absent":
             D2(host.run / f"final.{step}", b"closed end\n")
             return
+        require(path_state(claim_path) == "absent", "work claim already occupied")
     expected = attach_expected(host, step, words)
     if (
         digest(canonical(expected)) != payload["expected"]
@@ -1833,7 +1851,20 @@ def holder(host, step, packed):
         text=True,
         check=False,
     )
-    D2(host.run / f"final.{step}", final_record(result.stdout, result.returncode).encode())
+    # The fresh claim was written after the work unit verified its live InvocationID.
+    # It survives collection, and the same name cannot start twice within this holder.
+    try:
+        claim = read(claim_path)
+    except FileNotFoundError:
+        inv = None
+    else:
+        inv = (
+            closed_claim(claim)
+            if step == "probe3"
+            else U1(claim, payload["args"], host.cgroup_name(step))
+        )
+    record = final_record(result.stdout, result.returncode, expected["unit"], inv)
+    D2(host.run / f"final.{step}", record.encode())
 
 
 def F(host, step, packed, data, helper, sha):

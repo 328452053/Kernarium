@@ -478,9 +478,12 @@ class Live:
         if not mutant:
             properties["RuntimeMaxSec"] = "2s"
         _, out = self.unit("l3", ["/bin/sleep", "4"], properties, wait=True)
-        final = H.final_record(out.stdout + out.stderr, out.returncode)
+        final = H.wait_result(out.stdout + out.stderr)
         return (
-            out.returncode != 0 and "result=timeout" in final and not self.runtime_dirs[-1].exists()
+            out.returncode != 0
+            and final is not None
+            and final[0] == "timeout"
+            and not self.runtime_dirs[-1].exists()
         )
 
     def L14(self, mutant=False):
@@ -797,8 +800,19 @@ class Live:
                 writer.stdin.close()
             self.stop_writer(fixture)
 
-    def native_shapes(self, fixture):
+    def native_shapes(self, fixture, *, short_probe1=False):
         job = fixture.job
+        if short_probe1:
+            point = (
+                '    record = final_record(result.stdout, result.returncode, expected["unit"], inv)'
+            )
+            inject = (
+                '    if step == "probe1":\n'
+                '        result.stdout = re.sub(r"(?m)^(Running as unit: [^;\\n]+); invocation ID: [a-f0-9]{32}$",r"\\1",result.stdout)\n'
+                '        require(f\'Running as unit: {expected["unit"]}\\n\' in result.stdout, "fixture short wait header")\n'
+                '        D2(host.run/"probe/short-wait.probe1", b"short header exercised\\n")\n'
+            )
+            self.helper_variant(fixture, point, inject + point)
         job.t.read_login(job.T)
         job.boot = job.t.login["boot"]
         H.D2(fixture.host.run / "probe/login", H.canonical(job.t.login) + b"\n")
@@ -824,13 +838,19 @@ class Live:
                 )
             )
         job.P1()
+        if short_probe1:
+            H.require(
+                H.read(fixture.host.run / "probe/short-wait.probe1") == "short header exercised\n",
+                "fixture did not exercise short wait header",
+            )
+            print("PASS fixture probe1 accepted injected short systemd-run wait header", flush=True)
         return job
 
     def L10(self, mutant=False, perturbations=("limit", "env")):
         result = []
         for perturbation in perturbations:
             fixture = self.driver_fixture("l10")
-            job = self.native_shapes(fixture)
+            job = self.native_shapes(fixture, short_probe1=True)
             archive, manifest, _ = self.setup_dummy(fixture)
             H.D2(fixture.host.run / "probe/keys-manifest", manifest)
             if mutant == "skip-step":
@@ -931,7 +951,7 @@ class Live:
         if mutant == "skip-step":
             return self.L10(mutant, ("step",))
         fixture = self.driver_fixture("l20")
-        job = self.native_shapes(fixture)
+        job = self.native_shapes(fixture, short_probe1=True)
         if mutant:
             self.helper_variant(
                 fixture,
@@ -1663,12 +1683,13 @@ class Live:
         _, timeout_result = self.unit(
             "l13", ["/bin/sleep", "4"], {"RuntimeMaxSec": "1s"}, wait=True
         )
-        if "result=timeout" not in H.final_record(
-            timeout_result.stdout + timeout_result.stderr, timeout_result.returncode
-        ):
+        timeout = H.wait_result(timeout_result.stdout + timeout_result.stderr)
+        if timeout is None or timeout[0] != "timeout":
             raise RuntimeError("L13 deadline not observed")
         wrong_loader = [*H.loader(KIT / "requests/unit-kit/unit.py", "0" * 64, "check-only")]
-        _, loader_failure = self.unit("l13", wrong_loader, {"RuntimeMaxSec": "2s"}, wait=True)
+        failed_unit, loader_failure = self.unit(
+            "l13", wrong_loader, {"RuntimeMaxSec": "2s"}, wait=True
+        )
         if loader_failure.returncode == 0:
             raise RuntimeError("L13 bad loader unexpectedly passed")
         refusals = []
@@ -1676,7 +1697,10 @@ class Live:
             f"inv={invocation} result=timeout main=killed/15 rc=124 end\n",
             None,
             H.final_record(
-                loader_failure.stdout + loader_failure.stderr, loader_failure.returncode
+                loader_failure.stdout + loader_failure.stderr,
+                loader_failure.returncode,
+                failed_unit,
+                None,
             ),
             f"inv={other} result=success main=exited/0 rc=0 end\n",
         ):
@@ -1725,7 +1749,7 @@ class Live:
             self.helper_variant(fixture, base, payload + base)
             sign_timeout = 5 if phase == "timeout" else 25
             self.helper_variant(fixture, '"sign": 8600', f'"sign": {sign_timeout}')
-            receipt_line = '    D2(host.run / f"final.{step}", final_record(result.stdout, result.returncode).encode())'
+            receipt_line = '    D2(host.run / f"final.{step}", record.encode())'
             pause = (
                 '    if step=="sign":\n'
                 '        D2(host.run/"holder-paused",b"fixture\\n")\n'
@@ -1737,10 +1761,8 @@ class Live:
                 self.helper_variant(fixture, receipt_line, receipt_line + "\n" + pause)
             elif phase == "wrong-invocation":
                 new = (
-                    "    final=final_record(result.stdout,result.returncode)\n"
                     '    if step=="sign":\n'
-                    '        final="inv="+("8"*32)+final[36:]\n'
-                    '    D2(host.run/f"final.{step}",final.encode())'
+                    '        record="inv="+("8"*32)+record[36:]\n' + receipt_line
                 )
                 self.helper_variant(fixture, receipt_line, new)
             elif phase == "stale-loader":
