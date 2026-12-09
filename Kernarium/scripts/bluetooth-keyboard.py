@@ -4,11 +4,10 @@
 
 --proof runs a non-connectable check. Otherwise feed one command per line:
   start pair [trace]             Open a pairing window, optionally checking HCI traffic
-  start reconnect PEER_ADDRESS   Advertise for an existing test bond
-  reconnect                      Advertise again for this session's new test bond
+  reconnect [trace]              Advertise for the bond created in this session
   wait SECONDS                   Wait for the bonded peer to subscribe (1–180)
   down USAGE / up USAGE          Change a Keyboard/Keypad usage (decimal or 0x...)
-  all-up                         Clear all keys and modifiers
+  all-up                         Queue the all-released report and observe it in trace mode
   disconnect                     Stop advertising and disconnect the test peer
   outputs                        Read the observed lock-key LED writes
   forget                         Disconnect and remove only the test bond
@@ -17,8 +16,9 @@
 Send modifier usages 0xe0–0xe7 independently to keep them held across other
 keystrokes. Commands receive one ok/error line. The session has a hard
 deadline, and EOF triggers cleanup. Pairing mode is for an approved device
-row with the controller reserved for this keyboard. Trace mode uses
-non-interactive sudo for the Pi's HCI monitor.
+row with the controller reserved for this keyboard. The helper uses
+non-interactive sudo for the cleanup owner and HCI monitor. It removes
+the row's bond at stop, including when the transport closes.
 """
 
 import argparse
@@ -35,11 +35,15 @@ SCRIPTS = Path(__file__).resolve().parent
 BOOTSTRAP = """
 import ast, sys, types
 stream = sys.stdin.buffer.raw
-reports = types.ModuleType("bluetooth_keyboard_report")
-sys.modules[reports.__name__] = reports
-exec(compile(ast.literal_eval(stream.readline().decode()), reports.__name__, "exec"),
-     reports.__dict__)
+sources = []
+for name in ("bluetooth_keyboard_trace", "bluetooth_keyboard_guard", "bluetooth_keyboard_report"):
+    line = stream.readline()
+    sources.append(line)
+    module = types.ModuleType(name)
+    sys.modules[name] = module
+    exec(compile(ast.literal_eval(line.decode()), name, "exec"), module.__dict__)
 exec(compile(ast.literal_eval(stream.readline().decode()), "bluetooth_keyboard_peer", "exec"))
+sys.exit(main(b"".join(sources[:2])))
 """
 SESSION_TIMEOUT = 900
 
@@ -76,7 +80,8 @@ class Keyboard:
     def __enter__(self):
         payload = "".join(
             repr((SCRIPTS / script).read_text(encoding="utf-8")) + "\n"
-            for script in ("bluetooth_keyboard_report.py", "bluetooth_keyboard_peer.py")
+            for script in ("bluetooth_keyboard_trace.py", "bluetooth_keyboard_guard.py",
+                           "bluetooth_keyboard_report.py", "bluetooth_keyboard_peer.py")
         ).encode("utf-8")
         # A missing control socket must not fall back to establishing a login.
         self.process = subprocess.Popen(
@@ -91,7 +96,7 @@ class Keyboard:
         os.set_blocking(self.process.stdin.fileno(), False)
         try:
             self.write(payload, 10)
-            self.ready = self.response(10)
+            self.ready = self.response(30)
         except BaseException:
             self.close()
             raise
@@ -139,9 +144,13 @@ class Keyboard:
             raise ValueError(f"SSH keyboard session exited {result}")
 
 
+class PrivateArguments(argparse.ArgumentParser):
+    def error(self, _message):
+        self.exit(2, "keyboard: invalid arguments (see --help)\n")
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__,
-                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = PrivateArguments(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--host", default=os.environ.get("KERNARIUM_BLUETOOTH_SSH_HOST"),
                         help="existing SSH host alias (or KERNARIUM_BLUETOOTH_SSH_HOST)")
     parser.add_argument("--proof", action="store_true", help="perform only the local broadcast proof")
@@ -163,8 +172,11 @@ def main():
                         break
                 else:
                     print(keyboard.command("stop"), flush=True)
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
+    except ValueError as error:
         print(f"keyboard: {error}", file=sys.stderr)
+        return 1
+    except (OSError, subprocess.SubprocessError):
+        print("keyboard: SSH transport failed", file=sys.stderr)
         return 1
     return 0
 

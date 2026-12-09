@@ -300,11 +300,16 @@ Hardware keyboard rows use [the Bluetooth keyboard driver](../Kernarium/scripts/
 with a reserved Linux BlueZ controller reached over an existing SSH control
 connection. The driver sends complete HID key state independently of the
 automation host's UI actions. Its `--proof` mode registers GATT services and
-a short non-connectable advertisement without a device. The
-`kernarium-bluetooth-keyboard-report` tooling test checks the report encoder
-without BlueZ. An approved pairing row can request a Pi-side HCI trace to
-distinguish local report publication from controller completion. The driver
-reports only the test report's outcome and keyboard LED state.
+a short non-connectable advertisement without a device. A cleanup process on
+the helper needs passwordless sudo and restores the controller, including
+removing the row's bond at exit or after transport loss. An approved pairing
+row can use its bond for reconnect while that row is open. An optional HCI
+trace distinguishes local publication, HCI transmission to the controller, and
+controller completion. Trace evidence ends at the controller.
+The protocol returns controller and registration status, report outcomes,
+and LED state without exposing Bluetooth names or addresses. The
+`kernarium-bluetooth-keyboard-report` tooling test exercises the encoder,
+cleanup, and trace attribution without BlueZ.
 
 ### Edge gestures (device only)
 

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """BlueZ HID keyboard for the device automation tests. See bluetooth-keyboard.py."""
 
+import json
 import os
 import re
 import select
@@ -13,15 +14,12 @@ import dbus.service
 from dbus.mainloop.glib import DBusGMainLoop
 from gi.repository import GLib
 
-from bluetooth_keyboard_report import ALL_UP, REPORT_MAP, KeyboardReport, NotificationTrace
+from bluetooth_keyboard_guard import (
+    ADAPTER, ADV, BLUEZ, CALL_TIMEOUT, DEVICE, OBJECTS, PAIR_TIMEOUT, PROPS, ROW_TIMEOUT, Transport,
+)
+from bluetooth_keyboard_report import ALL_UP, REPORT_MAP, KeyboardReport
 
-BLUEZ = "org.bluez"
-PROPS = "org.freedesktop.DBus.Properties"
-OBJECTS = "org.freedesktop.DBus.ObjectManager"
-ADAPTER = BLUEZ + ".Adapter1"
-DEVICE = BLUEZ + ".Device1"
 GATT = BLUEZ + ".GattManager1"
-ADV = BLUEZ + ".LEAdvertisingManager1"
 AGENTS = BLUEZ + ".AgentManager1"
 AGENT = BLUEZ + ".Agent1"
 SERVICE = BLUEZ + ".GattService1"
@@ -33,9 +31,7 @@ ADV_PATH = APP_PATH + "/advertisement"
 AGENT_PATH = APP_PATH + "/agent"
 NAME = "Lab Keyboard"
 APPEARANCE = 0x03c1
-ADV_TIMEOUTS = {"proof": 45, "pair": 180, "reconnect": 120}
-CALL_TIMEOUT = 4
-ROW_TIMEOUT = 900
+ADV_TIMEOUTS = {"proof": 45, "pair": PAIR_TIMEOUT, "reconnect": 120}
 
 
 def uuid(short):
@@ -87,7 +83,8 @@ class Characteristic(Attribute):
     def __init__(self, bus, service, index, short, flags, value, size=None):
         super().__init__(bus, f"{service.path}/char{index}", CHAR, UUID=uuid(short),
                          Service=dbus.ObjectPath(service.path),
-                         Flags=dbus.Array(flags, signature="s"))
+                         Flags=dbus.Array(flags, signature="s"), Handle=dbus.UInt16(0))
+        self.bluez = bus.get_name_owner(BLUEZ)
         self.value = value
         self.size = size
         self.notifying = False
@@ -98,23 +95,32 @@ class Characteristic(Attribute):
     def ReadValue(self, options):
         return dbus.ByteArray(self.value[int(options.get("offset", 0)):])
 
-    @dbus.service.method(CHAR, in_signature="aya{sv}", out_signature="", byte_arrays=True)
-    def WriteValue(self, value, options):
-        if self.size != len(value) or options.get("offset", 0):
+    @dbus.service.method(PROPS, in_signature="ssv", sender_keyword="sender")
+    def Set(self, interface, name, value, sender):
+        if sender != self.bluez or interface != CHAR or name != "Handle":
+            raise NotPermitted()
+        self.properties[name] = dbus.UInt16(value)
+
+    @dbus.service.method(CHAR, in_signature="aya{sv}", out_signature="",
+                         byte_arrays=True, sender_keyword="sender")
+    def WriteValue(self, value, options, sender):
+        if sender != self.bluez or self.size != len(value) or options.get("offset", 0):
             raise NotPermitted()
         if str(self.properties["UUID"]) in (uuid(0x2a4c), uuid(0x2a4e)) and value[0] not in (0, 1):
             raise NotPermitted()
         self.value = bytes(value)
         self.writes += 1
 
-    @dbus.service.method(CHAR)
-    def StartNotify(self):
-        if "notify" not in self.properties["Flags"]:
+    @dbus.service.method(CHAR, sender_keyword="sender")
+    def StartNotify(self, sender):
+        if sender != self.bluez or "notify" not in self.properties["Flags"]:
             raise NotPermitted()
         self.notifying = True
 
-    @dbus.service.method(CHAR)
-    def StopNotify(self):
+    @dbus.service.method(CHAR, sender_keyword="sender")
+    def StopNotify(self, sender):
+        if sender != self.bluez:
+            raise NotPermitted()
         self.notifying = False
         if self.on_stop:
             self.on_stop()
@@ -199,6 +205,7 @@ class PairingAgent(dbus.service.Object):
     def __init__(self, bus, peer):
         super().__init__(bus, AGENT_PATH)
         self.peer = peer
+        self.bluez = bus.get_name_owner(BLUEZ)
 
     @dbus.service.method(AGENT)
     def Release(self):
@@ -208,17 +215,22 @@ class PairingAgent(dbus.service.Object):
     def Cancel(self):
         pass
 
-    @dbus.service.method(AGENT, in_signature="o")
-    def RequestAuthorization(self, device):
-        self.peer.authorize(device)
+    @dbus.service.method(AGENT, in_signature="o", sender_keyword="sender")
+    def RequestAuthorization(self, device, sender):
+        self.authorize(device, sender)
 
-    @dbus.service.method(AGENT, in_signature="ou")
-    def RequestConfirmation(self, device, passkey):
-        self.peer.authorize(device)
+    @dbus.service.method(AGENT, in_signature="ou", sender_keyword="sender")
+    def RequestConfirmation(self, device, passkey, sender):
+        self.authorize(device, sender)
 
-    @dbus.service.method(AGENT, in_signature="os")
-    def AuthorizeService(self, device, identifier):
+    @dbus.service.method(AGENT, in_signature="os", sender_keyword="sender")
+    def AuthorizeService(self, device, identifier, sender):
         if identifier != HID:
+            raise Refused()
+        self.authorize(device, sender)
+
+    def authorize(self, device, sender):
+        if sender != self.bluez:
             raise Refused()
         self.peer.authorize(device)
 
@@ -228,49 +240,83 @@ def objects(bus):
     return root.GetManagedObjects(dbus_interface=OBJECTS, timeout=CALL_TIMEOUT)
 
 
-class Monitor:
-    """Keep raw btmon output in a pipe. Report only test notification outcomes."""
+GUARD_BOOTSTRAP = """
+import ast, sys, types
+stream = sys.stdin.buffer.raw
+try:
+    for name in ("bluetooth_keyboard_trace", "bluetooth_keyboard_guard"):
+        module = types.ModuleType(name)
+        sys.modules[name] = module
+        exec(compile(ast.literal_eval(stream.readline().decode()), name, "exec"), module.__dict__)
+    module.run(int(sys.argv[1]))
+except Exception:
+    print('["error"]', flush=True)
+    sys.exit(1)
+"""
 
-    def __init__(self, index):
-        self.trace = NotificationTrace()
-        self.buffer = b""
-        self.opened = False
+
+class Guard:
+    def __init__(self, sources):
         self.process = subprocess.Popen(
-            ["sudo", "-n", "timeout", "-k", "2", str(ROW_TIMEOUT),
-             "stdbuf", "-oL", "btmon", "-i", index],
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            ["sudo", "-n", "python3", "-u", "-B", "-c", GUARD_BOOTSTRAP, str(os.getpid())],
+            start_new_session=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, bufsize=0,
         )
-        os.set_blocking(self.process.stdout.fileno(), False)
+        self.responses = Transport(self.process.stdout.fileno())
+        os.set_blocking(self.process.stdin.fileno(), False)
+        try:
+            self.write(sources)
+            if self.read(24) != "ready":
+                raise ValueError("cleanup owner could not reserve and recover the controller")
+        except BaseException:
+            self.close_input()
+            raise
 
-    def drain(self):
-        for _ in range(16):
-            try:
-                data = os.read(self.process.stdout.fileno(), 8192)
-            except BlockingIOError:
+    def close_input(self):
+        self.process.stdin.close()
+        self.process.stdout.close()
+
+    def write(self, data):
+        fd = self.process.stdin.fileno()
+        deadline = time.monotonic() + CALL_TIMEOUT
+        while data:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not select.select([], [fd], [], remaining)[1]:
+                raise ValueError("cleanup owner input timed out")
+            data = data[os.write(fd, data):]
+
+    def read(self, seconds):
+        deadline = time.monotonic() + seconds
+        while not self.responses.poll():
+            line = self.responses.line()
+            if line is not None:
+                return json.loads(line)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not select.select([self.responses.fd], [], [], remaining)[0]:
                 break
-            if not data:
-                break
-            self.buffer += data
-            lines = self.buffer.split(b"\n")
-            self.buffer = lines.pop()
-            for line in lines:
-                if line.startswith(b"= Open Index"):
-                    self.opened = True
-                self.trace.feed(line.decode("ascii", "replace"))
+        raise ValueError("cleanup owner did not reply")
+
+    def call(self, *command, timeout=CALL_TIMEOUT + 1):
+        data = json.dumps(command, separators=(",", ":")).encode("ascii")
+        self.write(data + b"\n")
+        reply = self.read(timeout)
+        if reply == ["error"]:
+            raise ValueError("cleanup owner rejected the operation")
+        return reply
 
     def close(self):
-        if self.process.poll() is None:
-            self.process.terminate()
-            try:
-                self.process.wait(timeout=4)
-            except subprocess.TimeoutExpired:
-                self.process.kill()
-                self.process.wait(timeout=2)
-        self.process.stdout.close()
+        try:
+            if self.call("close", timeout=22) != "restored":
+                raise ValueError("cleanup owner did not confirm baseline")
+        finally:
+            self.close_input()
+        if self.process.wait(timeout=3):
+            raise ValueError("cleanup owner exited with an error")
 
 
 class Peer:
-    def __init__(self, stopping):
+    def __init__(self, guard, stopping):
+        self.guard = guard
         self.bus = dbus.SystemBus(private=True)
         self.context = GLib.MainContext.default()
         self.stopping = stopping
@@ -286,20 +332,14 @@ class Peer:
         self.agents = dbus.Interface(self.bus.get_object(BLUEZ, "/org/bluez"), AGENTS)
         self.report = KeyboardReport()
         self.mode = None
-        self.target = None
         self.app = None
         self.advertisement = None
         self.agent = None
-        self.monitor = None
-        self.cleanups = []
-        self.pairing_cleanups = []
+        self.trace = False
         self.before = self.snapshot()
         if (not all(interface in props for interface in (GATT, ADV))
                 or "peripheral" not in props[ADAPTER].get("Roles", [])):
             raise ValueError("controller lacks BlueZ LE peripheral interfaces")
-        if (not self.before["Powered"] or any(self.before[key] for key in
-                ("Discoverable", "Discovering", "Pairable", "ActiveInstances", "Connected"))):
-            raise ValueError("controller must be powered and idle")
 
     def devices(self):
         return {path: props[DEVICE] for path, props in objects(self.bus).items()
@@ -323,12 +363,9 @@ class Peer:
         return " ".join(f"{key}={int(state[key])}" for key in fields)
 
     def pump(self):
-        # Bound each turn even if another bus client is busy.
         for _ in range(16):
             if not self.context.iteration(False):
                 break
-        if self.monitor:
-            self.monitor.drain()
 
     def register(self, method, path):
         # BlueZ queries our exported objects before replying to registration.
@@ -344,61 +381,40 @@ class Peer:
         if result[0] is not None:
             raise result[0]
 
-    def set_adapter(self, key, value):
-        self.props.Set(ADAPTER, key, value, timeout=CALL_TIMEOUT)
-
-    def start(self, mode, address=None, trace=False):
+    def start(self, mode, trace=False):
         if self.mode is not None:
             raise ValueError("keyboard already started")
-        self.mode = mode
-        peers = self.devices()
-        self.old_bonds = {path for path, props in peers.items() if props["Paired"]}
-        if trace:
-            self.monitor = Monitor(self.path.rsplit("/hci", 1)[1])
-            deadline = time.monotonic() + CALL_TIMEOUT
-            while not self.monitor.opened and time.monotonic() < deadline:
-                self.pump()
-                time.sleep(0.02)
-            if not self.monitor.opened or self.monitor.process.poll() is not None:
-                raise ValueError("HCI monitor did not open")
-        if mode == "reconnect":
-            self.target = next((path for path in self.old_bonds
-                                if str(peers[path]["Address"]).upper() == address.upper()), None)
-            if self.target is None:
-                raise ValueError("named peer is not bonded")
-        if mode == "proof":
-            output = subprocess.run(["btmgmt", "info"], capture_output=True, text=True,
-                                    check=True, timeout=CALL_TIMEOUT).stdout
-            settings = re.findall(r"^\s*current settings:\s*([^\n]+)", output, re.M)
-            if len(settings) != 1 or {"connectable", "advertising"} & set(settings[0].split()):
-                raise ValueError("controller has global connectability or advertising enabled")
-
+        output = subprocess.run(["btmgmt", "info"], capture_output=True, text=True,
+                                check=True, timeout=CALL_TIMEOUT).stdout
+        settings = re.findall(r"^\s*current settings:\s*([^\n]+)", output, re.M)
+        if len(settings) != 1 or {"connectable", "advertising"} & set(settings[0].split()):
+            raise ValueError("controller has global connectability or advertising enabled")
         if self.before["UUIDs"] & {HID, BATTERY}:
             raise ValueError("controller already offers HID or Battery")
-        existing_dis = DIS in self.before["UUIDs"]
-        self.app = Application(self.bus, existing_dis)
+        self.mode = mode
+        self.trace = trace
+        self.existing_dis = DIS in self.before["UUIDs"]
+        self.app = Application(self.bus, self.existing_dis)
         for characteristic in (self.app.boot_input, self.app.report_input):
             characteristic.on_stop = self.reset_when_unsubscribed
         self.register(self.gatt.RegisterApplication, APP_PATH)
-        self.cleanups.append(lambda: self.gatt.UnregisterApplication(APP_PATH, timeout=CALL_TIMEOUT))
         active_uuids = set(self.props.Get(ADAPTER, "UUIDs", timeout=CALL_TIMEOUT))
         if not {HID, BATTERY, DIS} <= active_uuids:
             raise ValueError("BlueZ did not list the keyboard service UUIDs")
+        if not all(char.properties["Handle"] for char in (self.app.boot_input, self.app.report_input)):
+            raise ValueError("BlueZ did not assign both input characteristic handles")
         if mode == "pair":
             self.agent = PairingAgent(self.bus, self)
             self.agents.RegisterAgent(AGENT_PATH, "NoInputNoOutput", timeout=CALL_TIMEOUT)
-            self.pairing_cleanups.append(lambda: self.agents.UnregisterAgent(AGENT_PATH, timeout=CALL_TIMEOUT))
             self.agents.RequestDefaultAgent(AGENT_PATH, timeout=CALL_TIMEOUT)
-            self.pairing_cleanups.append(lambda: self.set_adapter("PairableTimeout",
-                                                                  self.before["PairableTimeout"]))
-            self.set_adapter("PairableTimeout", dbus.UInt32(ADV_TIMEOUTS[mode]))
-            self.pairing_cleanups.append(lambda: self.set_adapter("Pairable", dbus.Boolean(False)))
-            self.set_adapter("Pairable", dbus.Boolean(True))
+            self.guard.call("pair")
         advertisement = self.advertise(mode)
         return (f"RegisterApplication ok UUIDs=1812,180f,180a "
-                f"DIS={'native' if existing_dis else 'application'} {advertisement}")
+                f"DIS={'native' if self.existing_dis else 'application'} {advertisement}")
 
     def advertise(self, mode):
+        if self.advertisement:
+            self.advertisement.remove_from_connection()
         self.advertisement = Advertisement(self.bus, mode)
         self.register(self.adv.RegisterAdvertisement, ADV_PATH)
         now = self.snapshot()
@@ -411,44 +427,33 @@ class Peer:
                 f"instances={int(now['ActiveInstances'])}")
 
     def finish_pairing(self):
-        while self.pairing_cleanups:
-            self.pairing_cleanups[-1]()
-            self.pairing_cleanups.pop()
+        self.guard.call("pair-done")
+        if self.agent is not None:
+            self.agents.UnregisterAgent(AGENT_PATH, timeout=CALL_TIMEOUT)
+            self.agent.remove_from_connection()
+            self.agent = None
 
-    def reconnect(self):
-        if self.mode != "pair" or self.target is None:
-            raise ValueError("no newly paired test peer")
-        device = self.devices().get(self.target, {})
-        if not device.get("Bonded", device.get("Paired", False)) or device.get("Connected"):
-            raise ValueError("test peer must be bonded and disconnected")
+    def reconnect(self, trace=False):
+        if self.mode != "pair" or not any(
+                not props["Connected"] and props.get("Bonded", props["Paired"])
+                and self.guard.call("owned", path) for path, props in self.devices().items()):
+            raise ValueError("row-owned peer must be bonded and disconnected")
         self.finish_pairing()
-        self.advertisement.remove_from_connection()
+        self.trace |= trace
         self.mode = "reconnect"
-        return self.advertise(self.mode)
+        return self.advertise("reconnect")
 
     def authorize(self, device):
-        if not self.advertisement or self.advertisement.released:
-            raise Refused()
-        if self.target is None and device.startswith(self.path + "/dev_"):
-            if device not in self.old_bonds:
-                self.target = device
-        if device != self.target:
+        if (self.mode != "pair" or not self.advertisement or self.advertisement.released
+                or not self.guard.call("authorize", str(device))):
             raise Refused()
 
     def ready(self):
-        if self.mode not in ("pair", "reconnect"):
+        if (self.mode not in ("pair", "reconnect")
+                or not self.app.input_characteristic().notifying):
             return False
-        devices = self.devices()
-        connected = [path for path, props in devices.items() if props["Connected"]]
-        if len(connected) != 1:
-            return False
-        path = connected[0]
-        if not devices[path].get("Bonded", devices[path]["Paired"]):
-            return False
-        if self.target is None and self.mode == "pair" and path not in self.old_bonds:
-            # Some Just Works pairings finish without an Agent1 authorization callback.
-            self.target = path
-        return self.target == path and self.app.input_characteristic().notifying
+        connected = [str(path) for path, props in self.devices().items() if props["Connected"]]
+        return len(connected) == 1 and self.guard.call("owned", connected[0])
 
     def reset_when_unsubscribed(self):
         if not (self.app.boot_input.notifying or self.app.report_input.notifying):
@@ -462,59 +467,31 @@ class Peer:
 
     def disconnect(self, for_reconnect=False):
         self.stop_advertising()
-        if self.ready():
-            self.app.publish(self.report.clear())
-        if self.target is not None and self.devices().get(self.target, {}).get("Connected"):
-            obj = self.bus.get_object(BLUEZ, self.target)
-            if for_reconnect and self.mode == "pair" and self.target not in self.old_bonds:
-                # BlueZ's Disconnect blocks incoming LE connections from an untrusted peer.
-                props = dbus.Interface(obj, PROPS)
-                original = props.Get(DEVICE, "Trusted", timeout=CALL_TIMEOUT)
-                if not original:
-                    self.cleanups.append(lambda: self.restore_trust(obj, props, original))
-                    props.Set(DEVICE, "Trusted", dbus.Boolean(True), timeout=CALL_TIMEOUT)
-            obj.Disconnect(dbus_interface=DEVICE, timeout=CALL_TIMEOUT)
+        evidence = self.send_report(self.report.clear()) if self.ready() else "no release queued"
+        self.guard.call("disconnect", for_reconnect)
         self.report.clear()
-
-    def restore_trust(self, obj, props, original):
-        if obj.object_path in self.devices():
-            props.Set(DEVICE, "Trusted", original, timeout=CALL_TIMEOUT)
-
-    def forget(self):
-        if self.target is None:
-            raise ValueError("no test peer selected")
-        self.disconnect()
-        if self.target in self.devices():
-            self.adapter.RemoveDevice(self.target, dbus_interface=ADAPTER, timeout=CALL_TIMEOUT)
-        self.target = None
-
-    def close(self):
-        errors = []
-        if self.mode is not None:
-            operations = [self.disconnect, *reversed(self.pairing_cleanups), *reversed(self.cleanups)]
-            for operation in operations:
-                try:
-                    operation()
-                except dbus.DBusException as error:
-                    errors.append(error.get_dbus_name())
-        self.bus.close()
-        if self.monitor:
-            self.monitor.close()
-        return errors
+        if self.mode == "pair":
+            self.finish_pairing()
+        return evidence
 
     def send_report(self, report):
-        if not self.monitor:
-            self.app.publish(report)
-            return "local notification queued"
-        self.monitor.drain()
-        self.monitor.trace.expect(report)
+        active = self.app.input_characteristic()
+        if not active.notifying:
+            raise ValueError("no bonded subscriber")
+        if self.trace:
+            self.guard.call("arm", int(active.properties["Handle"]), report.hex())
         self.app.publish(report)
+        if not self.trace:
+            return "local notification queued"
         deadline = time.monotonic() + CALL_TIMEOUT
-        while time.monotonic() < deadline and not self.monitor.trace.completed and not self.stopping():
+        while time.monotonic() < deadline and not self.stopping():
             self.pump()
+            if self.guard.call("evidence")[1]:
+                break
             time.sleep(0.02)
-        return (f"local notification queued hci_tx={int(self.monitor.trace.tx)} "
-                f"controller_completed={int(self.monitor.trace.completed)} {self.app.outputs()}")
+        tx, completed = self.guard.call("finish")
+        return (f"local notification queued hci_tx={int(tx)} "
+                f"controller_completed={int(completed)} {self.app.outputs()}")
 
     def run_command(self, command, deadline):
         match command.split():
@@ -522,13 +499,13 @@ class Peer:
                 return self.start(mode)
             case ["start", "pair", "trace"]:
                 return self.start("pair", trace=True)
-            case ["start", "reconnect", address] if re.fullmatch(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", address):
-                return self.start("reconnect", address)
             case ["reconnect"]:
                 return self.reconnect()
+            case ["reconnect", "trace"]:
+                return self.reconnect(trace=True)
             case ["outputs"] if self.app is not None:
                 return self.app.outputs()
-            case ["wait", seconds] if seconds.isascii() and seconds.isdigit() and 1 <= int(seconds) <= max(ADV_TIMEOUTS.values()):
+            case ["wait", seconds] if seconds.isascii() and seconds.isdigit() and 1 <= int(seconds) <= PAIR_TIMEOUT:
                 end = min(deadline, time.monotonic() + int(seconds))
                 while time.monotonic() < end and not self.stopping():
                     self.pump()
@@ -549,87 +526,70 @@ class Peer:
             case ["all-up"]:
                 if not self.ready():
                     raise ValueError("no bonded subscriber")
-                self.app.publish(self.report.clear())
-                return "all keys released"
+                return self.send_report(self.report.clear())
             case ["disconnect"] if self.mode in ("pair", "reconnect"):
-                self.disconnect(for_reconnect=True)
-                return "disconnected"
+                evidence = self.disconnect(for_reconnect=self.mode == "pair")
+                return "disconnected " + evidence
             case ["forget"] if self.mode in ("pair", "reconnect"):
-                self.forget()
+                self.disconnect()
+                self.guard.call("forget")
                 return "bond removed"
             case _:
                 raise ValueError("invalid command")
 
 
-def run():
+def run(sources):
     DBusGMainLoop(set_as_default=True)
-    stopping = False
+    interrupted = False
+    transport = Transport(0)
 
     def stop(_signum, _frame):
-        nonlocal stopping
-        stopping = True
+        nonlocal interrupted
+        interrupted = True
+
+    def stopping():
+        return interrupted or transport.poll()
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGHUP, stop)
     signal.signal(signal.SIGINT, stop)
-    peer = Peer(lambda: stopping)
-    print("ok ready " + Peer.status(peer.before), flush=True)
+    guard = Guard(sources)
+    peer = None
     deadline = time.monotonic() + ROW_TIMEOUT
-    pending = b""
     stopped = False
-    failed = False
     try:
-        while time.monotonic() < deadline and not stopping:
+        peer = Peer(guard, stopping)
+        print("ok ready " + Peer.status(peer.before), flush=True)
+        while time.monotonic() < deadline and not stopping():
             peer.pump()
-            if not select.select([0], [], [], 0.05)[0]:
-                continue
-            chunk = os.read(0, 4096)
-            if not chunk:
+            line = transport.line()
+            if line == b"stop":
+                stopped = True
                 break
-            pending += chunk
-            while b"\n" in pending and not stopping:
-                line, pending = pending.split(b"\n", 1)
-                if line == b"stop":
-                    stopped = True
-                    break
+            if line is None:
+                select.select([transport.fd], [], [], 0.05)
+            else:
                 if len(line) > 128 or not line.isascii():
                     raise ValueError("invalid protocol line")
-                print("ok " + peer.run_command(line.decode("ascii"), deadline), flush=True)
-            if stopped:
-                break
-            if len(pending) > 128:
-                raise ValueError("invalid protocol line")
-    except (ValueError, dbus.DBusException, subprocess.SubprocessError) as error:
-        diagnostic = error.get_dbus_name() if isinstance(error, dbus.DBusException) else str(error)
-        print("error " + diagnostic, flush=True)
-        failed = True
+                result = peer.run_command(line.decode("ascii"), deadline)
+                print("ok " + result, flush=True)
     finally:
-        errors = peer.close()
-        if errors:
-            print("error cleanup " + ",".join(errors), flush=True)
-            failed = True
-        if stopped or peer.mode == "proof":
-            # Query on a fresh connection after the exporting bus has closed.
-            bus = dbus.SystemBus(private=True)
-            peer.bus = bus
-            peer.props = dbus.Interface(bus.get_object(BLUEZ, peer.path), PROPS)
-            try:
-                after = peer.snapshot()
-                restored = all(after[key] == peer.before[key] for key in peer.before
-                               if key != "Paired" or peer.mode == "proof")
-                print(("ok " if restored else "error ") + "stopped " + Peer.status(after)
-                      + f" alias_match={int(after['Alias'] == peer.before['Alias'])}"
-                      + f" uuids_match={int(after['UUIDs'] == peer.before['UUIDs'])}", flush=True)
-                failed = failed or not restored
-            finally:
-                bus.close()
-    return int(failed or not stopped)
+        if peer:
+            # BlueZ removes exported objects when their unique bus connection closes.
+            peer.bus.close()
+        guard.close()
+    if stopped:
+        print("ok stopped baseline_match=1", flush=True)
+    return int(not stopped)
 
 
-if __name__ == "__main__":
+def main(sources):
     try:
-        raise SystemExit(run())
-    except (ValueError, dbus.DBusException) as error:
-        diagnostic = error.get_dbus_name() if isinstance(error, dbus.DBusException) else str(error)
-        print("error " + diagnostic, flush=True)
-        raise SystemExit(1) from None
+        return run(sources)
+    except dbus.DBusException as error:
+        print("error " + error.get_dbus_name(), flush=True)
+    except ValueError as error:
+        print("error " + str(error), flush=True)
+    except (OSError, subprocess.SubprocessError):
+        print("error keyboard transport or helper command failed", flush=True)
+    return 1
