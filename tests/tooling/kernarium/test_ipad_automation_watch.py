@@ -4491,8 +4491,12 @@ class CountingTests(WatchTestCase):
         first = self.watch_over_host()
         self.device.control(first, "die")
         self.watching(restarts=1)
+        # The watch's thread takes its snapshot after the write that the line
+        # above saw in the record's file.
+        self.device.wait(lambda: any(item.get("restarts") == 1 for item in list(snapshots)), 30,
+                         "the update that counts the replacement is read")
         pending = None
-        for snapshot in snapshots:
+        for snapshot in list(snapshots):
             if snapshot.get("pending"):
                 pending = snapshot["pending"]
             elif pending is not None:
