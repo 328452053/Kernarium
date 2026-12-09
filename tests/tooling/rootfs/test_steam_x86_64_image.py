@@ -22,6 +22,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import select
 import shutil
 import signal
 import stat
@@ -958,15 +959,80 @@ class Overlay(unittest.TestCase):
         build = (ROOT / PRODUCER / "build.sh").read_text()
         self.assertIn('cp -a --no-preserve=ownership "$here/overlay/." "$root/"', build)
 
-    def test_a_splash_that_leaves_while_it_is_read_does_not_fail_the_hand_over(self) -> None:
+    def run_splash_handover(
+        self,
+        command_line: bytes = b"/usr/local/libexec/kernarium-screen\0--framebuffer\0",
+        *,
+        open_error: OSError | None = None,
+        read_error: OSError | None = None,
+        exit_events: tuple[list, ...] = (),
+    ) -> mock.Mock:
         script = str(OVERLAY / "usr/local/libexec/kernarium-stop-splash.py")
-        # Gone before its command line is opened, and gone between the open and the read.
+        calls = mock.Mock()
+        calls.open_pidfd.return_value = 7
+        calls.open_pidfd.side_effect = open_error
+        calls.read_command.return_value = command_line
+        calls.read_command.side_effect = read_error
+        calls.poll.side_effect = exit_events
+        poller = mock.Mock(register=calls.register, poll=calls.poll)
+        with (
+            mock.patch.object(Path, "touch", calls.request_stop),
+            mock.patch.object(Path, "read_text", return_value="128"),
+            mock.patch.object(Path, "read_bytes", calls.read_command),
+            mock.patch.object(os, "pidfd_open", calls.open_pidfd, create=True),
+            mock.patch.object(os, "close", calls.close_pidfd),
+            mock.patch.object(os, "kill", side_effect=AssertionError("numeric PID signalled")),
+            mock.patch.object(select, "poll", return_value=poller),
+            mock.patch.object(signal, "pidfd_send_signal", calls.signal_pidfd, create=True),
+        ):
+            runpy.run_path(script, run_name="__main__")
+        calls.request_stop.assert_called_once()
+        calls.open_pidfd.assert_called_once_with(128)
+        return calls
+
+    def test_a_splash_that_leaves_in_time_is_not_signalled(self) -> None:
+        calls = self.run_splash_handover(exit_events=([(7, select.POLLIN)],))
+        calls.register.assert_called_once_with(7, select.POLLIN)
+        calls.poll.assert_called_once_with(10_000)
+        calls.signal_pidfd.assert_not_called()
+        calls.close_pidfd.assert_called_once_with(7)
+
+    def test_a_late_splash_is_killed_and_the_hand_over_waits_for_exit(self) -> None:
+        calls = self.run_splash_handover(exit_events=([], [(7, select.POLLIN)]))
+        self.assertEqual(
+            calls.mock_calls,
+            [
+                mock.call.request_stop(),
+                mock.call.open_pidfd(128),
+                mock.call.read_command(),
+                mock.call.register(7, select.POLLIN),
+                mock.call.poll(10_000),
+                mock.call.signal_pidfd(7, signal.SIGKILL),
+                mock.call.poll(5_000),
+                mock.call.close_pidfd(7),
+            ],
+        )
+
+    def test_an_already_gone_splash_does_not_fail_the_hand_over(self) -> None:
+        calls = self.run_splash_handover(open_error=ProcessLookupError())
+        calls.read_command.assert_not_called()
+        calls.signal_pidfd.assert_not_called()
+        calls.close_pidfd.assert_not_called()
+
+    def test_a_reused_splash_pid_is_not_signalled(self) -> None:
+        calls = self.run_splash_handover(
+            b"/usr/bin/sleep\0infinity\0", exit_events=([], [(7, select.POLLIN)])
+        )
+        calls.poll.assert_not_called()
+        calls.signal_pidfd.assert_not_called()
+        calls.close_pidfd.assert_called_once_with(7)
+
+    def test_a_splash_that_leaves_while_it_is_read_does_not_fail_the_hand_over(self) -> None:
         for error in (FileNotFoundError(), ProcessLookupError()):
-            with self.subTest(error=type(error).__name__), mock.patch.object(Path, "touch"), \
-                    mock.patch.object(Path, "exists", return_value=True), \
-                    mock.patch.object(Path, "read_text", return_value="128"), \
-                    mock.patch.object(Path, "read_bytes", side_effect=error):
-                runpy.run_path(script)
+            with self.subTest(error=type(error).__name__):
+                calls = self.run_splash_handover(read_error=error)
+                calls.signal_pidfd.assert_not_called()
+                calls.close_pidfd.assert_called_once_with(7)
 
     def test_the_splash_reads_the_installed_runtime_record(self) -> None:
         source = (ROOT / PRODUCER / "splash/screen.cpp").read_text()

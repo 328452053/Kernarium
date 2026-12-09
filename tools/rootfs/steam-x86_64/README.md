@@ -221,7 +221,8 @@ package contents are trusted as the pinned snapshot's packages installed them.
   before preen can write. Later boots never replace an existing home's files.
 - **Session.** `steam-gaming.service` starts a Gamescope session as the
   image-owned `deck` user (UID and GID 1000), whose home is `deck` under
-  the `/home` mount. The session is ready when the X window
+  the `/home` mount. The splash hand-over ends a late splash and waits for its
+  exit before Gamescope starts. The session is ready when the X window
   `Steam Big Picture Mode` becomes viewable.
 - **Controllers.** The `/dev/uhid` udev event activates
   `kernarium-gamepad.service` under a dedicated unprivileged account with
