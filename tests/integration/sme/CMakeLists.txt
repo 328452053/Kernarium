@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
 # The guest SME tests (run_guest_sme.py). guest-sme-<engine> runs on a host
-# with SME for an engine whose SME support is control or better and skips,
+# with SME for an engine whose SME support is complete or better and skips,
 # naming the reason, otherwise; guest-sme-off-<engine> checks on every host
 # that a run with the policy forced off shows no SME.
 uml_add_freestanding_cxx_payload(
