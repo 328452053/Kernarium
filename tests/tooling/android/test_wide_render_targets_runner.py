@@ -8,13 +8,13 @@ rows, then runs kernarium_image_reader and reads its lines. The fixtures in
 wide_render_targets_output/ are the tools' output as guests printed it, each
 with the exit marker the runner's shell wrapper appends: of the first tool, an
 image that offers both formats, a guest that offers neither and the 8-bit
-control run; of the Java one, its run and its run without the wide rows. They
-hold the lines alone, so they prove the reading of the lines and not the
-screen. Every way a run can be wrong is a failure of the
-runner and not a pass; the screen's judgment, the frame it is read from and the
-line-by-line exchange with the tool are checked against a frame, a display
-server and a tool made here, and the Java step's use of adb against an adb made
-here.
+control run; of the Java one, its run and its run without the wide rows. A line
+that no guest has printed yet is marked as such in its fixture. The fixtures
+hold the lines alone, so they prove the reading of the lines and not the screen.
+Every way a run can be wrong is a failure of the runner and not a pass; the
+screen's judgment, the frame it is read from and the line-by-line exchange with
+the tool are checked against a frame, a display server and a tool made here, and
+the use of adb for the log and the Java step against an adb made here.
 """
 
 from __future__ import annotations
@@ -47,8 +47,8 @@ runner = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = runner
 SPEC.loader.exec_module(runner)
 
-ROWS = 36
-FAILING_WITHHELD = 24
+ROWS = 37
+FAILING_WITHHELD = 25
 SUMMARY = f"PASS: {ROWS} rows, 0 failed\n"
 
 
@@ -110,8 +110,8 @@ class OutputTests(unittest.TestCase):
         self.assertEqual(report.reading, list(runner.READ_ROWS))
         self.assertEqual(runner.READ_ROWS, ("egl-rgba1010102-read", "egl-rgba16f-read",
                                             "vulkan-rgba1010102-read", "vulkan-rgba16f-read",
-                                            "egl-rgba8888-read", "yuv420-read"))
-        self.assertEqual(runner.required_rows()[-6:], list(runner.READ_ROWS))
+                                            "egl-rgba16f-padded-read", "egl-rgba8888-read", "yuv420-read"))
+        self.assertEqual(runner.required_rows()[-7:], list(runner.READ_ROWS))
         # One extra unlock a read row, each from the tool's one process.
         self.assertEqual(len(report.probes), len(runner.READ_ROWS))
         self.assertEqual(len(set(report.probes)), 1)
@@ -224,6 +224,8 @@ class OutputTests(unittest.TestCase):
                 else:
                     cut = line.replace("patches (", "pictures (")
                     expected = f"{row} passed without judging patches"
+                    if row == runner.PADDED_ROW:
+                        expected += " and the last pixel"
                 self.assertEqual(problems(replacing(text, f"PASS {row}:", cut)), [expected])
 
     def test_an_rgba_read_row_must_report_the_planes_layout(self) -> None:
@@ -243,6 +245,47 @@ class OutputTests(unittest.TestCase):
                     self.assertEqual(problems(replacing(text, f"PASS {row}:", line.replace(plane, broken))),
                                      [f"{row} passed without the plane '{plane}'"])
 
+    def test_the_padded_read_row_must_report_rows_longer_than_its_pixels(self) -> None:
+        text = fixture("with-formats.txt")
+        row = "egl-rgba16f-padded-read"
+        line = next(line for line in text.splitlines(keepends=True) if line.startswith(f"PASS {row}:"))
+        sizes = "hardware buffer format 22 721x401 stride {} pixels, NDK plane row stride {}, pixel stride 8, length {}"
+        captured = sizes.format(724, 5792, 2322592)
+        self.assertIn(captured, line)
+
+        def read(replacement: str) -> list[str]:
+            return problems(replacing(text, f"PASS {row}:", line.replace(captured, replacement)))
+
+        # How far the rows are padded is the allocator's choice.
+        for stride in (722, 723, 736):
+            with self.subTest(stride=stride):
+                self.assertEqual(read(sizes.format(stride, 8 * stride, 8 * stride * 401)), [])
+        for what, stride, row_stride, length in (("rows as long as the pixels", 721, 5768, 5768 * 401),
+                                                 ("a stride short of the width", 720, 5760, 5760 * 401),
+                                                 ("a row stride of the width", 724, 5768, 5768 * 401),
+                                                 ("a row stride in pixels", 724, 724, 724 * 401),
+                                                 ("a length of one row less", 724, 5792, 5792 * 400),
+                                                 ("a length of the pixels alone", 724, 5792, 721 * 8 * 401),
+                                                 ("one digit too many", 724, 5792, 23225921)):
+            with self.subTest(what=what):
+                self.assertEqual(read(sizes.format(stride, row_stride, length)),
+                                 [f"{row} passed with a stride of {stride} pixels, a row stride of {row_stride} and "
+                                  f"a length of {length}, which are not those of padded rows"])
+        missing = f"{row} passed without the plane of a 721x401 half-float buffer"
+        for what, replacement in (("the size of the other rows", captured.replace("721x401", "720x400")),
+                                  ("another pixel stride", captured.replace("pixel stride 8", "pixel stride 4")),
+                                  ("no plane", "")):
+            with self.subTest(what=what):
+                self.assertEqual(read(replacement), [missing])
+        for what, broken in (("no last pixel", line.replace(", last pixel (0,255,0)", "")),
+                             ("its neighbours' colour", line.replace("last pixel (0,255,0)", "last pixel (255,128,0)")),
+                             ("another colour", line.replace("last pixel (0,255,0)", "last pixel (0,0,0)")),
+                             ("a longer one", line.replace("last pixel (0,255,0)", "last pixel (0,255,0)9"))):
+            with self.subTest(what=what):
+                self.assertNotEqual(broken, line)
+                self.assertEqual(problems(replacing(text, f"PASS {row}:", broken)),
+                                 [f"{row} passed without judging patches and the last pixel"])
+
     def test_the_yuv_read_row_must_read_every_sample_of_three_planes(self) -> None:
         text = fixture("with-formats.txt")
         line = next(line for line in text.splitlines(keepends=True) if line.startswith("PASS yuv420-read:"))
@@ -260,15 +303,19 @@ class OutputTests(unittest.TestCase):
     def test_every_reader_must_have_released_its_locks(self) -> None:
         report = runner.parse(fixture("with-formats.txt"))
         said = "12-08 10:00:00.000  4242  4242 E kernarium_wide_render_targets: Buffer was not locked.\n"
-        self.assertEqual(runner.lock_problems(report, said * 6), [])
+        self.assertEqual(runner.lock_problems(report, said * 7), [])
         # A reader that locked twice and unlocked once: its probe releases the second lock, and nothing is logged.
-        for lines in (5, 7, 0):
+        for lines in (6, 8, 0):
             with self.subTest(lines=lines):
                 found = runner.lock_problems(report, said * lines)
                 self.assertEqual(len(found), 1)
-                self.assertIn(f"{lines} times for 6 probes", found[0])
+                self.assertIn(f"{lines} times for 7 probes", found[0])
         fewer = runner.parse(fixture("with-formats.txt").replace(f"UNLOCKPROBE {report.probes[0]}\n", "", 1))
-        self.assertEqual(runner.lock_problems(fewer, said * 5),
+        self.assertEqual(runner.lock_problems(fewer, said * 6),
+                         ["egl-rgba1010102-read passed without probing its buffer's locks"])
+        # A log that was not read is not an empty one: the probes alone are judged.
+        self.assertEqual(runner.lock_problems(report, None), [])
+        self.assertEqual(runner.lock_problems(fewer, None),
                          ["egl-rgba1010102-read passed without probing its buffer's locks"])
 
     def test_every_probe_belongs_to_its_read_row(self) -> None:
@@ -277,13 +324,13 @@ class OutputTests(unittest.TestCase):
         self.assertEqual(report.probed, list(runner.READ_ROWS))
         self.assertEqual(runner.parse(fixture("without-formats.txt")).probed, list(runner.CONTROL_READ_ROWS))
         probe = f"UNLOCKPROBE {report.probes[0]}\n"
-        said = "E kernarium_wide_render_targets: Buffer was not locked.\n" * 6
+        said = "E kernarium_wide_render_targets: Buffer was not locked.\n" * 7
         yuv, first = "READING yuv420-read\n", "READING egl-rgba1010102-read\n"
         self.assertIn(yuv + probe, text)
         without = text.replace(yuv + probe, yuv)
         none = "yuv420-read passed without probing its buffer's locks"
         nowhere = "1 of the probes are in no read row's lines"
-        # Six probes and six lines in the log each time: only the place of one probe has changed.
+        # Seven probes and seven lines in the log each time: only the place of one probe has changed.
         cases = (
             ("in the first read row", without.replace(first, first + probe),
              [none, "egl-rgba1010102-read probed its buffer's locks 2 times"]),
@@ -350,8 +397,10 @@ class OutputTests(unittest.TestCase):
     def test_a_tool_that_died_in_a_read_row_failed_that_row(self) -> None:
         text = fixture("with-formats.txt")
         controls = "egl-rgba8888-read, yuv420-read"
-        for row, later in (("egl-rgba16f-read", f"vulkan-rgba1010102-read, vulkan-rgba16f-read, {controls}"),
-                           ("vulkan-rgba16f-read", controls), ("yuv420-read", None)):
+        later_rows = f"egl-rgba16f-padded-read, {controls}"
+        for row, later in (("egl-rgba16f-read", f"vulkan-rgba1010102-read, vulkan-rgba16f-read, {later_rows}"),
+                           ("vulkan-rgba16f-read", later_rows), ("egl-rgba16f-padded-read", controls),
+                           ("yuv420-read", None)):
             for status, name in ((134, "SIGABRT"), (139, "SIGSEGV")):
                 with self.subTest(row=row, status=status):
                     kept = text[:text.index(f"READING {row}") + len(f"READING {row}\n")]
@@ -583,8 +632,9 @@ class JavaTests(unittest.TestCase):
         return runner.evaluate_java(runner.parse(text), withheld)
 
     def test_the_rows_and_their_planes(self) -> None:
-        self.assertEqual(list(runner.java_rows()), ["java-rgba16f-read", "java-rgba8888-read",
-                                                    "java-rgba1010102-read", "java-yuv420-read"])
+        self.assertEqual(list(runner.java_rows()), ["java-rgba16f-read", "java-rgba16f-padded-read",
+                                                    "java-rgba8888-read", "java-rgba1010102-read",
+                                                    "java-yuv420-read"])
         self.assertEqual(list(runner.java_rows(True)), ["java-rgba8888-read", "java-yuv420-read"])
         # What the guest printed is what the runner requires, each row to the last character.
         for withheld in (False, True):
@@ -594,13 +644,25 @@ class JavaTests(unittest.TestCase):
                 self.assertEqual(self.evaluate(java_fixture(withheld), withheld), [])
         self.assertIn("image format 22 720x400, planes 1, plane 0 pixel stride 8 row stride 5760 length 2304000, "
                       "patches (0,128,255) ", runner.java_rows()["java-rgba16f-read"])
+        # Rows of 721 pixels that the plane makes 722 long, read down to the last pixel.
+        padded = runner.java_rows()["java-rgba16f-padded-read"]
+        self.assertIn("image format 22 721x401, planes 1, plane 0 pixel stride 8 row stride 5776 length 2316176, ",
+                      padded)
+        self.assertTrue(padded.endswith("(255,128,0), last pixel (0,255,0)"), padded)
 
     def test_any_other_layout_is_a_failure(self) -> None:
         text = java_fixture()
         for old, new in (("image format 22", "image format 35"), ("row stride 5760", "row stride 720"),
                          ("pixel stride 8", "pixel stride 1"), ("length 2304000", "length 288000"),
                          ("row stride 2880", "row stride 3072"), ("pixel stride 2", "pixel stride 1"),
-                         ("(64,128,191)", "(64,128,190)"), (", every sample as written", "")):
+                         ("(64,128,191)", "(64,128,190)"), (", every sample as written", ""),
+                         # The padded row: rows as long as the pixels, a length short of them, no last pixel
+                         # and the colour that the corner's neighbours have in its place.
+                         ("row stride 5776", "row stride 5768"), ("length 2316176", "length 2312968"),
+                         (", last pixel (0,255,0)", ""), ("last pixel (0,255,0)", "last pixel (255,128,0)"),
+                         # The checksum of each plane of the YUV pattern.
+                         ("6ece29c7", "6ece29c8"), ("addbcfae", "addbcfaf"), ("6c5f4a6e", "6c5f4a6f"),
+                         ("addbcfae 6c5f4a6e", "6c5f4a6e addbcfae")):
             with self.subTest(old=old, new=new):
                 found = self.evaluate(text.replace(old, new, 1))
                 self.assertEqual(len(found), 1, found)
@@ -610,9 +672,9 @@ class JavaTests(unittest.TestCase):
         text = java_fixture()
         failed = replacing(text, "PASS java-rgba16f-read:", "FAIL java-rgba16f-read: no planes\n")
         self.assertEqual(len(self.evaluate(failed)), 3)  # the row, the count and the status
-        failed = failed.replace("PASS: 4 rows, 0 failed", "FAIL: 4 rows, 1 failed").replace("exit=0", "exit=1")
+        failed = failed.replace("PASS: 5 rows, 0 failed", "FAIL: 5 rows, 1 failed").replace("exit=0", "exit=1")
         self.assertEqual(self.evaluate(failed), ["java-rgba16f-read FAIL: no planes"])
-        missing = replacing(text, "PASS java-yuv420-read:", "").replace("4 rows", "3 rows")
+        missing = replacing(text, "PASS java-yuv420-read:", "").replace("5 rows", "4 rows")
         self.assertTrue(self.evaluate(missing)[0].startswith("kernarium_image_reader printed the rows"))
         self.assertTrue(self.evaluate(java_fixture(True))[0].startswith("kernarium_image_reader printed the rows"))
         self.assertEqual(self.evaluate("kernarium-exit=127\n"),
@@ -624,8 +686,8 @@ class CheckTests(unittest.TestCase):
 
     NOT_LOCKED = "E kernarium_wide_render_targets: Buffer was not locked."
 
-    def run_check(self, log_lines: int = 6, java: str | BaseException | None = None,
-                  withheld: bool = False) -> list[str]:
+    def run_check(self, log_lines: int = 7, java: str | BaseException | None = None,
+                  withheld: bool = False, log_error: BaseException | None = None) -> list[str]:
         report = runner.parse(fixture("without-formats.txt" if withheld else "with-formats.txt"))
         java_output = java_fixture(withheld) if java is None else java
         commands: list[str] = []
@@ -636,12 +698,15 @@ class CheckTests(unittest.TestCase):
 
             def shell(self, command: str, timeout: int = 30) -> str:
                 commands.append(command)
-                if command.startswith(f"logcat -d --pid={report.probes[0]}"):
-                    return "\n".join([test.NOT_LOCKED] * log_lines)
                 return ""
 
             def run(self, *arguments: str, timeout: int = 30) -> subprocess.CompletedProcess:
                 commands.append(arguments[-1])
+                if arguments[-1].startswith("logcat"):
+                    if log_error is not None:
+                        raise log_error
+                    said = arguments[-1] == f"logcat -d --pid={report.probes[0]}"
+                    return subprocess.CompletedProcess(arguments, 0, f"{test.NOT_LOCKED}\n" * log_lines * said, "")
                 if isinstance(java_output, BaseException):
                     raise java_output
                 return subprocess.CompletedProcess(arguments, 0, java_output, "")
@@ -662,20 +727,27 @@ class CheckTests(unittest.TestCase):
             runner.run_tool = original
         return ""
 
-    def run_with_adb(self, java: bytes, status: int = 0, log_lines: int = 6, gone: bool = False) -> str:
-        """check() with the real Device over an adb made here. `gone`: it deletes itself after the log is read."""
+    def run_with_adb(self, java: bytes, status: int = 0, log_lines: int = 7, gone: str = "", log_status: int = 0,
+                     log_tail: bytes = b"", report=None) -> str:
+        """check() with the real Device over an adb made here.
+
+        `gone` names the command after which it deletes itself: "svc", the last before the log is read, or "logcat".
+        """
         with tempfile.TemporaryDirectory() as made:
-            capture, adb = Path(made) / "java-output", Path(made) / "adb"
+            capture, log, adb = Path(made) / "java-output", Path(made) / "log", Path(made) / "adb"
             capture.write_bytes(java)
+            log.write_bytes(f"{self.NOT_LOCKED}\n".encode() * log_lines + log_tail)
             adb.write_text("\n".join(
-                ["#!/bin/sh", 'case "$4" in', "logcat*)"]
-                + [f"  echo {shlex.quote(self.NOT_LOCKED)}"] * log_lines
-                + (['  rm "$0"'] if gone else [])
-                + ["  ;;", "kernarium_image_reader*)", f"  cat {shlex.quote(str(capture))}"]
+                ["#!/bin/sh", 'case "$4" in', "svc*)"]
+                + (['  rm "$0"'] if gone == "svc" else [])
+                + ["  ;;", "logcat*)", f"  cat {shlex.quote(str(log))}"]
+                + (['  rm "$0"'] if gone == "logcat" else [])
+                + (["  echo 'error: closed' >&2"] if log_status else [])
+                + [f"  exit {log_status} ;;", "kernarium_image_reader*)", f"  cat {shlex.quote(str(capture))}"]
                 + (["  echo 'error: closed' >&2"] if status else [])
                 + [f"  exit {status} ;;", "esac", ""]))
             adb.chmod(0o755)
-            report = runner.parse(fixture("with-formats.txt"))
+            report = runner.parse(fixture("with-formats.txt")) if report is None else report
             return self.check_against(runner.guest_proc.Device(str(adb), "guest"), report)
 
     def test_a_good_guest(self) -> None:
@@ -687,7 +759,7 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(commands[-1], "kernarium_image_reader --without-wide; echo kernarium-exit=$?")
 
     def test_a_lock_left_held_and_a_java_row_that_reads_wrong_fail_the_run(self) -> None:
-        self.assertIn("5 times for 6 probes", self.run_check(log_lines=5)[-1])
+        self.assertIn("6 times for 7 probes", self.run_check(log_lines=6)[-1])
         wrong = java_fixture().replace("row stride 5760", "row stride 720")
         self.assertIn("java-rgba16f-read read '", self.run_check(java=wrong)[-1])
 
@@ -696,14 +768,39 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(self.run_with_adb(good), "")
         self.assertEqual(self.run_with_adb(good, status=1), "kernarium_image_reader: adb shell exited 1: error: closed")
 
+    def test_adbs_own_status_fails_a_log_read(self) -> None:
+        # Every line is there and adb still failed: the log is not judged, and the failure is the run's.
+        self.assertEqual(self.run_with_adb(java_fixture().encode(), log_status=1),
+                         "the log of kernarium_wide_render_targets was not read: adb shell exited 1: error: closed")
+
+    def test_a_log_that_cannot_be_read_hides_nothing(self) -> None:
+        failed = replacing(fixture("with-formats.txt"), "PASS vulkan-rgba16f-draw:", "FAIL vulkan-rgba16f-draw: x\n")
+        failed = failed.replace(f"PASS: {ROWS} rows, 0 failed", f"FAIL: {ROWS} rows, 1 failed")
+        report = runner.parse(failed.replace(f"{runner.EXIT_MARKER}0", f"{runner.EXIT_MARKER}1"))
+        wrong = java_fixture().replace("row stride 5760", "row stride 720").encode()
+        for what, options, said in (
+                ("bytes that are not text", {"log_tail": b"\xff\n"}, "'utf-8' codec can't decode byte 0xff"),
+                ("no adb to start", {"gone": "svc"}, "[Errno 2]")):
+            with self.subTest(what=what):
+                found = self.run_with_adb(wrong, report=report, **options)
+                self.assertIn("vulkan-rgba16f-draw FAIL: x", found)
+                self.assertIn(f"the log of kernarium_wide_render_targets was not read: {said}", found)
+                self.assertNotIn("times for", found)
+                # The Java check still runs after it.
+                self.assertIn("kernarium_image_reader: " if "gone" in options else "java-rgba16f-read read '", found)
+        late = self.run_check(java=wrong.decode(), log_error=subprocess.TimeoutExpired("adb", 60))[-1]
+        self.assertIn("was not read: Command 'adb' timed out after 60 seconds", late)
+        self.assertIn("java-rgba16f-read read '", late)
+        self.assertNotIn("times for", late)
+
     def test_a_java_step_that_adb_cannot_deliver_hides_nothing(self) -> None:
         for what, java, gone, said in (
-                ("bytes that are not text", b"\xff\n" + java_fixture().encode(), False,
+                ("bytes that are not text", b"\xff\n" + java_fixture().encode(), "",
                  "kernarium_image_reader: 'utf-8' codec can't decode byte 0xff"),
-                ("no adb to start", java_fixture().encode(), True, "kernarium_image_reader: [Errno 2]")):
+                ("no adb to start", java_fixture().encode(), "logcat", "kernarium_image_reader: [Errno 2]")):
             with self.subTest(what=what):
-                found = self.run_with_adb(java, log_lines=5, gone=gone)
-                self.assertIn("5 times for 6 probes", found)
+                found = self.run_with_adb(java, log_lines=6, gone=gone)
+                self.assertIn("6 times for 7 probes", found)
                 self.assertIn(said, found)
 
     def test_a_java_step_that_cannot_be_read_hides_nothing(self) -> None:
@@ -713,8 +810,8 @@ class CheckTests(unittest.TestCase):
                 ("no answer in time", subprocess.TimeoutExpired("adb", 300),
                  "kernarium_image_reader: Command 'adb' timed out after 300 seconds")):
             with self.subTest(what=what):
-                found = self.run_check(log_lines=5, java=java)[-1]
-                self.assertIn("5 times for 6 probes", found)
+                found = self.run_check(log_lines=6, java=java)[-1]
+                self.assertIn("6 times for 7 probes", found)
                 self.assertIn(said, found)
 
 
