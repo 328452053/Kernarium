@@ -26,6 +26,16 @@ foreach(_family IN ITEMS swift python shell markdown)
         WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" TIMEOUT 30)
 endforeach()
 
+set(_apple_metadata_check "${CMAKE_CURRENT_LIST_DIR}/test_apple_metadata_checks.py")
+uml_add_tooling_test(NAME style-format-apple-metadata
+    COMMAND "${Python3_EXECUTABLE}" "${_apple_metadata_check}" check
+        "${PROJECT_SOURCE_DIR}"
+    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" TIMEOUT 30)
+uml_add_tooling_test(NAME style-apple-metadata-fixtures
+    COMMAND "${Python3_EXECUTABLE}" "${_apple_metadata_check}" fixtures
+        "${CMAKE_BINARY_DIR}"
+    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" TIMEOUT 30)
+
 foreach(_fixture IN ITEMS runner-formatting-fixtures runner-lint-fixtures
         reformat-branch-fixture workflow-isolation)
     uml_add_tooling_test(NAME style-${_fixture}
