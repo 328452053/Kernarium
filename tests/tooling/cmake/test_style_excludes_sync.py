@@ -286,6 +286,15 @@ class ExclusionTests(unittest.TestCase):
         self.put(STEAM, "misspelled\tsteam/inputs\treason\n")
         self.command("--write", error=f"{STEAM}:1:")
 
+    def test_untracked_release_input_cannot_become_a_tree_row(self):
+        self.command("--write")
+        before = (self.root / MANIFEST).read_bytes()
+        missing = "steam/misspelled"
+        self.put(STEAM, FIXTURE[STEAM] + f"input\t{missing}\tMissing input\n")
+        for mode in ("--write", "--verify"):
+            self.command(mode, error=f"expected a tracked release input: {missing}")
+        self.assertEqual((self.root / MANIFEST).read_bytes(), before)
+
     def test_malformed_aot_input(self):
         self.put(AOT, 'GENERATOR_INPUTS = compute_paths()\n')
         self.command("--write", error=AOT)
@@ -361,6 +370,10 @@ class ExclusionTests(unittest.TestCase):
         self.assertEqual(rewriting, set())
         for name in ("source.S", "source.s", "macro.inc"):
             self.assertEqual(editor_properties(sections, name), {})
+        for tree in ("linux", "external/sources", ".build"):
+            for name in ("example.c", "example.swift", "example.py", "example.sh", "CMakeLists.txt"):
+                with self.subTest(tree=tree, name=name):
+                    self.assertEqual(editor_properties(sections, f"{tree}/nested/{name}"), {})
         print(f"EditorConfig rewriting properties: {len(rewriting)}.", flush=True)
 
     def record_acknowledgements(self):
@@ -507,6 +520,25 @@ class ExclusionTests(unittest.TestCase):
         self.commit("steam/inputs-extra/check.txt")
         self.put(ANDROID, "broken working metadata\n")
         self.assertIn("0 hashed release inputs touched.", self.command("--verify-commit", "HEAD"))
+
+    def test_root_commit_includes_hashed_files(self):
+        self.commit(*FIXTURE)
+        self.command("--verify-commit", "HEAD",
+                     error="hashed release input touched: aot/generator.py")
+
+    def test_merge_checks_the_second_parent(self):
+        self.commit(*FIXTURE)
+        self.git("branch", "other")
+        path = "steam/inputs/data.txt"
+        self.put(path, "changed on first parent\n")
+        self.commit(path)
+        first = self.git("branch", "--show-current").strip()
+        self.git("switch", "other")
+        self.put("unrelated.txt", "changed on second parent\n")
+        self.commit("unrelated.txt")
+        self.git("switch", first)
+        self.git("-c", "commit.gpgsign=false", "merge", "--no-ff", "--no-edit", "other")
+        self.command("--verify-commit", "HEAD", error=f"hashed release input touched: {path}")
 
     def test_commit_new_files_and_all_three_sources(self):
         self.commit(*FIXTURE)
