@@ -1109,7 +1109,7 @@ enum class Lane : std::uint8_t { gadgets, jit, jit_v2 };
   case Lane::jit_v2:
     return arm64::jit::sme_support;
   }
-  return arm64::SmeSupport::none;
+  return arm64::SmeSupport::complete;
 }
 
 /* The SME profile's tokens, which without_sme removes. */
@@ -2093,8 +2093,7 @@ virtual_cpu_lacks(const Record &record,
   if (sme_case) {
     const auto support = lane_sme_support(lane);
     if (!arm64::implements_sme(host) ||
-        (record.svl != 0U && record.svl != host.sme_svl_bytes) ||
-        support < arm64::SmeSupport::complete)
+        (record.svl != 0U && record.svl != host.sme_svl_bytes))
       return ArmFeature::sme;
     if (native.test(static_cast<std::size_t>(ArmFeature::sme2)) &&
         (arm64::sme_profile(host) != arm64::SmeProfile::sme2 ||

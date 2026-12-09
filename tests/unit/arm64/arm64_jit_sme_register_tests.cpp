@@ -16,7 +16,6 @@
 #include "jit_test_support.hpp"
 #include "runtime_test_route.hpp"
 #include "cpu/arm64/fp_environment.hpp"
-#include "cpu/arm64/jit/jit_sme_support.hpp"
 #include "cpu/arm64/sme_profile.hpp"
 
 #include <bit>
@@ -443,8 +442,7 @@ void scalar_fp_flags_survive_kernel_entries() {
 
 int main() {
   const uml::testing::RuntimeTestRoute runtime_route;
-  if (uml::cpu::arm64::jit::sme_support == uml::cpu::arm64::SmeSupport::none ||
-      !jit_available() ||
+  if (!jit_available() ||
       !uml::cpu::arm64::implements_sme(uml::cpu::host_capabilities())) {
     std::printf("skipped: SM=1 code needs a host profile with SME\n");
     return 0;

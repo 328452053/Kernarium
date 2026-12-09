@@ -643,8 +643,7 @@ void memory_copy_runs_in_streaming_mode() {
 
 int main() {
   const uml::testing::RuntimeTestRoute runtime_route;
-  if (uml::cpu::arm64::jit::sme_support == uml::cpu::arm64::SmeSupport::none ||
-      !jit_available() ||
+  if (!jit_available() ||
       !uml::cpu::arm64::implements_sme(uml::cpu::host_capabilities())) {
     std::printf("skipped: SM=1 code needs a host profile with SME\n");
     return 0;
