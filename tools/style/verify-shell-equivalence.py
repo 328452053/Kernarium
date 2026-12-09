@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
 
-"""Compare typed shell ASTs, preserving words, comments and heredoc payloads."""
+"""Compare typed shell ASTs, ignoring <<- leading tab indentation."""
 
 import json
 from pathlib import Path
@@ -10,13 +10,48 @@ import runpy
 COMMON = runpy.run_path(str(Path(__file__).with_name("verify-common.py")))
 
 
+def without_heredoc_tabs(parts):
+    normalized = []
+    at_line_start = True
+    for part in parts:
+        part = without_positions(part)
+        if part.get("Type") == "Lit":
+            chunks = []
+            for index, segment in enumerate(part["Value"].split("\n")):
+                if index > 0:
+                    at_line_start = True
+                if at_line_start:
+                    segment = segment.lstrip("\t")
+                chunks.append(segment)
+                if segment:
+                    at_line_start = False
+            value = "\n".join(chunks)
+            if not value:
+                continue
+            part = {**part, "Value": value}
+        else:
+            at_line_start = False
+        normalized.append(part)
+    return normalized
+
+
 def without_positions(value):
     if isinstance(value, dict):
-        return {
-            key: without_positions(member)
-            for key, member in value.items()
-            if not (isinstance(member, dict) and set(member) == {"Offset", "Line", "Col"})
-        }
+        result = {}
+        dash_heredoc = value.get("Op") == "<<-"
+        for key, member in value.items():
+            if isinstance(member, dict) and set(member) == {"Offset", "Line", "Col"}:
+                continue
+            if key == "Hdoc" and dash_heredoc and isinstance(member, dict):
+                parts = without_heredoc_tabs(member.get("Parts") or ())
+                if not parts:
+                    continue
+                normalized_hdoc = without_positions(member)
+                normalized_hdoc["Parts"] = parts
+                result[key] = normalized_hdoc
+                continue
+            result[key] = without_positions(member)
+        return result
     if isinstance(value, list):
         return [without_positions(member) for member in value]
     return value

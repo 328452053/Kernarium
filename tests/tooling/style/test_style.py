@@ -366,6 +366,48 @@ class EquivalenceCases(RepoCase):
                 self.run_command(sys.executable, tool, before, after, *context, expected=1,
                                  text="differ beyond formatting")
 
+    def test_shell_dash_heredoc_leading_tabs(self):
+        tool = ROOT / "tools/style/verify-shell-equivalence.py"
+        equal_cases = (
+            ("#!/bin/sh\nif true; then\n\tcat <<-EOF\n\t$value\n\tEOF\nfi\n",
+             "#!/bin/sh\nif true; then\n\tcat <<-EOF\n\t\t$value\n\t\tEOF\nfi\n"),
+            ("#!/bin/sh\ncat <<-EOF\n$value\nEOF\n",
+             "#!/bin/sh\ncat <<-EOF\n\t$value\n\tEOF\n"),
+            ("#!/bin/sh\ncat <<-EOF\n\tEOF\n",
+             "#!/bin/sh\ncat <<-EOF\nEOF\n"),
+            ("#!/bin/sh\nif true; then\n\tcat <<-'EOF'\n\t$value\n\t  indented\n\tEOF\nfi\n",
+             "#!/bin/sh\nif true; then\n\tcat <<-'EOF'\n\t\t$value\n"
+             "\t\t  indented\n\tEOF\nfi\n"),
+        )
+        for original, reformatted in equal_cases:
+            with self.subTest(kind="equal", original=original):
+                before = self.put("before", original)
+                after = self.put("after", reformatted)
+                self.run_command(sys.executable, tool, before, after, text="equivalent")
+
+        different_cases = (
+            ("#!/bin/sh\ncat <<EOF\n\t$value\nEOF\n",
+             "#!/bin/sh\ncat <<EOF\n\t\t$value\nEOF\n"),
+            ("#!/bin/sh\ncat <<'EOF'\n\ta\nEOF\n",
+             "#!/bin/sh\ncat <<'EOF'\n\t\ta\nEOF\n"),
+            ("#!/bin/sh\ncat <<-EOF\n\t$value\ta\n\tEOF\n",
+             "#!/bin/sh\ncat <<-EOF\n\t$value\t\ta\n\tEOF\n"),
+            ("#!/bin/sh\ncat <<-'EOF'\n\ta\tb\n\tEOF\n",
+             "#!/bin/sh\ncat <<-'EOF'\n\ta\t\tb\n\tEOF\n"),
+            ("#!/bin/sh\ncat <<-EOF\n\t  $value\n\tEOF\n",
+             "#!/bin/sh\ncat <<-EOF\n\t   $value\n\tEOF\n"),
+            ("#!/bin/sh\ncat <<-'EOF'\n\t a\n\tEOF\n",
+             "#!/bin/sh\ncat <<-'EOF'\n\t  a\n\tEOF\n"),
+            ("#!/bin/sh\ncat <<-EOF\n\t \ta\n\tEOF\n",
+             "#!/bin/sh\ncat <<-EOF\n\t \t\ta\n\tEOF\n"),
+        )
+        for original, mutant in different_cases:
+            with self.subTest(kind="different", original=original):
+                before = self.put("before", original)
+                after = self.put("after", mutant)
+                self.run_command(sys.executable, tool, before, after, expected=1,
+                                 text="differ beyond formatting")
+
     def test_cpp_self_comparison_and_missing_compile_context(self):
         tool = ROOT / "tools/style/verify-cpp-equivalence.py"
         header = ROOT / "tests/unit/arm64/arm64_jit_v2_rows.hpp"
