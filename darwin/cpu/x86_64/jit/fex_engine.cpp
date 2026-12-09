@@ -1030,18 +1030,23 @@ void record_exit(Core::CpuStateFrame &frame, ExitAt at) noexcept
 	frame.Embedder.Unretired += static_cast<std::int64_t>(at.unretired);
 }
 
+void record_fault(Core::CpuStateFrame &frame, FaultInfo fault, ExitAt at) noexcept
+{
+	frame.Embedder.FaultAddress = fault.address;
+	frame.Embedder.FaultAccess = static_cast<std::uint32_t>(fault.access);
+	frame.Embedder.ExitReason = Core::EMBEDDER_EXIT_MEMORY_FAULT;
+	record_exit(frame, at);
+}
+
 void record_fault(Core::CpuStateFrame &frame, GuestAddressSpace &memory,
 	std::uint64_t address, MemoryAccess access, ExitAt at) noexcept
 {
 	if (memory.has_fault()) {
 		const auto fault = memory.last_fault();
-		address = fault.address;
-		access = fault.access;
+		record_fault(frame, {fault.address, fault.access}, at);
+	} else {
+		record_fault(frame, {address, access}, at);
 	}
-	frame.Embedder.FaultAddress = address;
-	frame.Embedder.FaultAccess = static_cast<std::uint32_t>(access);
-	frame.Embedder.ExitReason = Core::EMBEDDER_EXIT_MEMORY_FAULT;
-	record_exit(frame, at);
 }
 
 void record_unsupported(Core::CpuStateFrame &frame, std::uint64_t address, ExitAt at) noexcept
@@ -1172,14 +1177,14 @@ uintptr_t split_operand(Core::CpuStateFrame &frame, Space &space, GuestAddressSp
 		return 0;
 	}
 	split_operand_lock.lock();
-	if (!memory.read(address, std::span<std::byte>{bounce, size})) {
+	/* A locked operand faults as a write, on the first byte its pages refuse
+	 * in operand order: the write check comes before the copy, so a lower
+	 * page's refusal wins over a higher page's. */
+	if (!memory.validate_access(address, size, MemoryAccess::write) ||
+	    !memory.read(address, std::span<std::byte>{bounce, size})) {
 		split_operand_lock.unlock();
-		record_fault(frame, memory, address, MemoryAccess::read, at);
-		return 0;
-	}
-	if (!memory.validate_access(address, size, MemoryAccess::write)) {
-		split_operand_lock.unlock();
-		record_fault(frame, memory, address, MemoryAccess::write, at);
+		const auto refused = memory.has_fault() ? memory.last_fault().address : address;
+		record_fault(frame, {refused, MemoryAccess::write}, at);
 		return 0;
 	}
 	space.split_address = address;
