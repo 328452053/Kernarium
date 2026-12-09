@@ -792,7 +792,8 @@ public:
 		bool guest_writable, bool guest_immutable)
 	{
 		if ((address | offset | length) % page_size != 0 || length == 0 ||
-		    !stays_in_generation(address, length))
+		    !stays_in_generation(address, length) ||
+		    !FillIndex::covers(address, length))
 			return -1;
 		auto backing = backing_for(fd);
 		if (!backing || offset > backing->size() ||

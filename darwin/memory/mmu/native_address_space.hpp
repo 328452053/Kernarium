@@ -42,9 +42,8 @@ public:
 		std::uintptr_t address, std::uint64_t length, int protection);
 	int unmap_direct(std::uintptr_t address, std::uint64_t length);
 	int flush_direct(std::uintptr_t address, std::uint64_t length);
-	int sync_direct(std::uintptr_t address, std::uint64_t length);
-	/* sync_direct() for a range no shadow holds, all under one hold of the
-	 * lock; 1, with nothing done, when a shadow holds part of it. */
+	/* Validate a direct range when no shadow holds part of it, all under one
+	 * hold of the lock; 1, with nothing done, when a shadow holds part of it. */
 	int sync_direct_unless_shadow(
 		std::uintptr_t address, std::uint64_t length);
 	int retry_direct(std::uintptr_t address, bool execute, bool write);
@@ -211,7 +210,6 @@ private:
 	 * retire() has run.  It is not noexcept: errno's accessor may throw as far
 	 * as the compiler knows, and a noexcept wrapper would add a terminate
 	 * handler to every caller. */
-	int sync_direct_locked(std::uintptr_t address, std::uint64_t length);
 	[[nodiscard]] bool refuse_retired_locked()
 	{
 		if (!retired_.load(std::memory_order_acquire))
