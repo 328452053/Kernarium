@@ -587,7 +587,12 @@ void restore_aot_choice(int choice) noexcept
 
 bool acquire_translation_cache_run_session() noexcept
 {
-	return ::uml::cpu::acquire_translation_cache_run_session();
+	const bool acquired = ::uml::cpu::acquire_translation_cache_run_session();
+#if DARWIN_UML_X86_64_USERSPACE_ONLY && DARWIN_UML_X86_64_JIT
+	if (!acquired)
+		x86_jit_end_cache_run();
+#endif
+	return acquired;
 }
 
 void set_process_memory_limit(std::size_t bytes) noexcept
@@ -675,6 +680,9 @@ std::size_t set_gadget_cache_budget(std::size_t guest_memory_bytes,
 void release_translation_cache_run_session() noexcept
 {
 	::uml::cpu::release_translation_cache_run_session();
+#if DARWIN_UML_X86_64_USERSPACE_ONLY && DARWIN_UML_X86_64_JIT
+	x86_jit_end_cache_run();
+#endif
 }
 
 std::size_t parse_translation_cache_quantity(const char *text) noexcept

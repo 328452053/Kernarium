@@ -9,7 +9,8 @@ add_library(uml_x86_64_jit OBJECT
     code_memory.cpp
     fex_engine.cpp
     jit_cache_geometry.cpp
-    jit_memory_preparation.cpp)
+    jit_memory_preparation.cpp
+    translated_code_store.cpp)
 uml_declare_architecture_target(uml_x86_64_jit cpu native)
 target_link_libraries(uml_x86_64_jit
     PUBLIC uml_x86_64_target

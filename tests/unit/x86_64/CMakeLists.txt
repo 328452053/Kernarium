@@ -299,6 +299,13 @@ uml_add_unit_test(
 # change of it or an access past it stops the test, and every write goes
 # through the alias.
 if(TARGET uml_x86_64_jit)
+    uml_add_x86_64_test_binary(uml_x86_64_translated_code_store_tests
+        x86_64_translated_code_store_tests.cpp JIT)
+    uml_add_unit_test(
+        NAME x86-64-translated-code-store
+        COMMAND uml_x86_64_translated_code_store_tests
+        LABELS cpu;x86-64
+        TIMEOUT 30)
     uml_add_x86_64_test_binary(uml_x86_64_timestamp_tests
         x86_64_timestamp_tests.cpp GADGETS JIT TEST_CLOCK)
     foreach(_timestamp_frequency IN ITEMS 24000000 1000000000)

@@ -146,6 +146,10 @@ enforced by target engine kinds and `architecture-audit`. The sole exception is
 Mesa llvmpipe's LLVM JIT, under Mesa's OpenGL and its lavapipe Vulkan driver,
 in the iOS Simulator product (rejected in macOS and iOS device packaging). On macOS, JIT memory allocates from a near-image window.
 
+The [x86-64 JIT cache class](../darwin/cpu/x86_64/jit/README.md#translated-code-store)
+includes its process store and per-carrier scratch before native cache
+geometry is derived.
+
 On physical iOS devices (`UML_IOS_DEBUGGER_JIT`), where `MAP_JIT` is
 unavailable without a debugger launch, `cpu/jit_memory/executable_memory.cpp`
 prepares one wired RX region via an attached debugger (`prepare_debugger_region`), sized

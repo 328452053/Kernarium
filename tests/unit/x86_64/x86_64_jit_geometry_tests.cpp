@@ -346,31 +346,29 @@ void the_published_options_are_the_geometrys()
 
 #if !UML_X86_JIT_REGION
 
-/* Where the region route does not exist the process's engines keep FEXCore's
- * own sizes: nothing is prepared or published, every engine is admitted and
- * the JIT memory is whatever the owner answers. */
-void a_process_without_the_route_publishes_nothing()
+void macos_admits_a_bounded_cache_and_retires_it()
 {
 	expect(!owner::debugger_route(), "this variant has the route");
 	expect(jit::prepare_jit_memory(272 * mib, 6) ==
 			jit::JitMemoryStatus::unsupported,
-		"a host without the route prepared JIT memory");
+		"macOS prepared a debugger region");
 	expect(jit::set_jit_cache_budget(272 * mib, 6) &&
-			jit::set_jit_cache_budget(64 * mib, 2),
-		"a host without the route refused a budget");
-	expect(!jit::set_jit_cache_budget(0, 2) && !jit::set_jit_cache_budget(64 * mib, 0),
-		"a host without the route took an invalid budget");
-	expect(jit::jit_cache_budget_publishable(64 * mib, 2) &&
-			!jit::jit_cache_budget_publishable(64 * mib, 0),
-		"publishable, without the route");
-	expect(!jit::published_jit_cache_geometry().has_value(),
-		"a host without the route published a geometry");
-	expect(!jit::jit_memory_prepared_for(272 * mib, 6),
-		"a host without the route is prepared");
-	for (unsigned engine = 0; engine < 100; ++engine)
+			jit::published_jit_cache_geometry() == jit::derive_jit_cache_geometry(272 * mib, 6),
+		"macOS did not publish the bounded geometry");
+	expect(!jit::set_jit_cache_budget(64 * mib, 2) && !jit::set_jit_cache_budget(0, 2),
+		"an active run changed geometry");
+	expect(!jit::jit_memory_prepared_for(272 * mib, 6), "macOS has a prepared region");
+	for (unsigned engine = 0; engine < 6; ++engine)
 		expect(jit::acquire_jit_executor(), "an engine was refused");
-	for (unsigned engine = 0; engine < 100; ++engine)
+	expect(!jit::acquire_jit_executor(), "macOS admitted a seventh engine");
+	jit::process_jit_cache_registry().end_run();
+	expect(!jit::set_jit_cache_budget(64 * mib, 2), "a new plan was published while old engines were live");
+	for (unsigned engine = 0; engine < 6; ++engine)
 		jit::release_jit_executor();
+	expect(jit::set_jit_cache_budget(64 * mib, 2) &&
+			jit::published_jit_cache_geometry() == jit::derive_jit_cache_geometry(64 * mib, 2),
+		"the old plan survived the run");
+	jit::process_jit_cache_registry().end_run();
 	/* The macOS window is JIT memory as soon as it can be mapped. */
 	expect(jit::jit_memory_ready() == owner::available(),
 		"readiness is the owner's on the macOS route");
@@ -467,7 +465,7 @@ int main()
 #if UML_X86_JIT_REGION
 	the_region_route_publishes_prepares_and_admits();
 #else
-	a_process_without_the_route_publishes_nothing();
+	macos_admits_a_bounded_cache_and_retires_it();
 #endif
 	if (failures != 0) {
 		std::printf("%d failures\n", failures);

@@ -36,8 +36,8 @@ prepared it. The arm64 product builds the engine only for unit tests.
 it permanently to the JIT after `N` retired instructions (default 0 runs JIT
 from the first instruction). Because neither engine keeps cross-dispatch state,
 handover drains active gadget dispatches in the space before opening the JIT
-([`x86_tier.hpp`](../../../runtime/x86_tier.hpp)). Each exec'd process compiles
-its startup path from scratch, so the LTP runner scales its bounds
+([`x86_tier.hpp`](../../../runtime/x86_tier.hpp)). Each exec starts with an empty
+executable lookup for its address space. The LTP runner scales its bounds
 ([testing](../../../../docs/testing.md#ltp)).
 [`tier_switch_exclusions.tsv`](../../../../tests/unit/x86_64/tier_switch_exclusions.tsv)
 lists the handover exclusion; x86 guest runners accept `UML_TEST_JIT_TIER=N`.
@@ -84,6 +84,17 @@ lists the handover exclusion; x86 guest runners accept `UML_TEST_JIT_TIER=N`.
   one thread's: a second thread on a context is refused. A buffer no longer
   than a branch reaches starts with the stubs its units' cold paths share,
   which take part of its size and stay when it starts over.
+
+## Translated code store
+
+The x86-64 JIT shares a bounded in-memory store of relocatable units across
+its spaces and vCPUs. Placement requires a held executable destination and
+a match for every byte the decoder observed. A placed unit participates in
+the ordinary mapping and code invalidation paths.
+
+macOS and the iOS device use the same cache sizing. A funded cache class
+charges the store and per-carrier scratch before deriving the native cache
+geometry. The store starts at a 400 MiB class and is used only by the JIT.
 
 ## State at every exit
 

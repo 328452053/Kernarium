@@ -88,6 +88,8 @@ inline constexpr std::size_t maximum_spaces_limit = 64;
 /* The contexts an engine keeps when its options state no number. */
 inline constexpr std::size_t default_maximum_spaces = 8;
 
+class TranslatedCodeStore;
+
 struct FexEngineOptions final {
 	/* Bytes of host code a compile first reserves per IR node, 0 for
 	 * FEXCore's default. A unit that outgrows its reservation restarts with
@@ -131,6 +133,8 @@ struct FexEngineOptions final {
 	 * that is not recorded, and the map ends with a library record of file
 	 * id 0 named "refused N" for the N pages it refused. */
 	std::size_t code_map_page_limit{std::size_t{1} << 16};
+	/* A borrow held by the admitted executor's slot. */
+	TranslatedCodeStore *translated_store{};
 };
 
 /* The options the geometry of a published budget gives every engine of the

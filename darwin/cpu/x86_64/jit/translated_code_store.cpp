@@ -1,24 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "translated_code_store.hpp"
-#if UML_X86_JIT_DEVICE_LAB
-#include "device_lab_trace.hpp"
-#endif
-
-#include <array>
-#include <atomic>
-#include <cstdio>
-#include <cstdlib>
+#include <algorithm>
 #include <cstring>
-#include <memory_resource>
 #include <mutex>
-#include <string_view>
-#include <unordered_map>
+#include <new>
+#include <sys/mman.h>
 
 namespace uml::cpu::x86_64::jit {
 namespace {
 
 using namespace FEXCore::Context;
-constexpr std::size_t segment_bytes = 64 * 1024;
+constexpr auto segment_bytes = translated_unit_bytes;
+constexpr unsigned segments_per_shard = 15;
 constexpr std::size_t shards_count = 64;
 constexpr std::size_t buckets_count = 1024;
 constexpr std::size_t candidates_count = 4;
@@ -39,56 +32,14 @@ std::uint64_t identity(const StoreRequest &request) noexcept
 std::uint64_t prefix(const StoreRequest &request, TranslatedCodeStore::Page page) noexcept
 {
 	auto hash = identity(request);
-	const auto start = request.rip % StorePageSize;
-	for (auto byte : page.subspan(start, std::min<std::size_t>(16, page.size() - start)))
-		hash = mix(hash, byte);
+	const std::size_t start = request.rip % StorePageSize;
+	for (auto byte = start; byte < std::min(start + 16, page.size()); ++byte)
+		hash = mix(hash, __atomic_load_n(page.data() + byte, __ATOMIC_RELAXED));
 	// Mix the high bits into the shard and bucket selectors.
 	hash ^= hash >> 32;
 	hash *= 0xd6e8feb86659fd93ULL;
 	return hash ^ (hash >> 32);
 }
-
-void peak(std::atomic_size_t &maximum, std::size_t value) noexcept
-{
-	auto previous = maximum.load(std::memory_order_relaxed);
-	while (value > previous &&
-	       !maximum.compare_exchange_weak(previous, value, std::memory_order_relaxed)) {
-	}
-}
-
-class SeenMemory final : public std::pmr::memory_resource {
-public:
-	std::atomic_size_t max_bytes{};
-
-private:
-	void *do_allocate(std::size_t bytes, std::size_t alignment) override
-	{
-		auto *data = std::pmr::new_delete_resource()->allocate(bytes, alignment);
-		peak(max_bytes, live_.fetch_add(bytes, std::memory_order_relaxed) + bytes);
-		return data;
-	}
-
-	void do_deallocate(void *data, std::size_t bytes, std::size_t alignment) override
-	{
-		live_.fetch_sub(bytes, std::memory_order_relaxed);
-		std::pmr::new_delete_resource()->deallocate(data, bytes, alignment);
-	}
-
-	bool do_is_equal(const std::pmr::memory_resource &other) const noexcept override
-	{
-		return this == &other;
-	}
-
-	std::atomic_size_t live_{};
-};
-
-struct SeenBody {
-	std::uint64_t generation;
-	std::uint64_t mode;
-	std::uint16_t offset;
-	StoreConfiguration config;
-	std::pmr::vector<StoreByte> bytes;
-};
 
 std::size_t aligned_size(std::size_t bytes) noexcept
 {
@@ -97,6 +48,7 @@ std::size_t aligned_size(std::size_t bytes) noexcept
 
 struct Entry {
 	std::uint64_t hash;
+	std::uint64_t ticket;
 	StoreRequest source;
 	std::uint32_t size;
 	std::uint32_t code_size;
@@ -132,9 +84,10 @@ static_assert(sizeof(IndexSlot) == 16);
 
 struct Shard {
 	std::mutex mutex;
-	std::unique_ptr<std::byte[]> arena;
+	std::byte *arena{};
+	std::uint64_t next_ticket{};
 	std::array<std::array<IndexSlot, candidates_count>, buckets_count> index{};
-	std::array<std::uint32_t, 15> end{};
+	std::array<std::uint32_t, segments_per_shard> end{};
 	unsigned head{};
 
 	auto &bucket(std::uint64_t hash) noexcept
@@ -144,9 +97,15 @@ struct Shard {
 
 	Entry *entry(const IndexSlot &slot) noexcept
 	{
-		return reinterpret_cast<Entry *>(arena.get() + slot.offset_plus_one - 1);
+		return reinterpret_cast<Entry *>(arena + slot.offset_plus_one - 1);
 	}
 };
+
+bool matches(const StoreRequest &source, const StoreRequest &destination) noexcept
+{
+	return source.mode == destination.mode && source.config == destination.config &&
+		source.rip % StorePageSize == destination.rip % StorePageSize;
+}
 
 bool proves(const Entry &entry, TranslatedCodeStore::Page page) noexcept
 {
@@ -159,49 +118,12 @@ bool proves(const Entry &entry, TranslatedCodeStore::Page page) noexcept
 } // namespace
 
 struct TranslatedCodeStore::Impl {
-	explicit Impl(StoreMode selected, unsigned segments)
-		: mode{selected}, max_segments{std::clamp(segments, 1U, 15U)} {}
+	std::array<Shard, shards_count> shards;
 
-	bool validating() const noexcept
+	static unsigned segments(std::size_t shard) noexcept
 	{
-		return mode == StoreMode::validation || mode == StoreMode::validation_own_only;
-	}
-
-	bool own_only() const noexcept
-	{
-		return mode == StoreMode::own_only || mode == StoreMode::validation_own_only;
-	}
-
-	bool claim(const StoreRequest &request, std::span<const StoreByte> bytes, bool count_repeat)
-	{
-		if (!own_only())
-			return true;
-		auto hash = mix(identity(request), request.generation);
-		for (const auto byte : bytes)
-			hash = mix(hash, (static_cast<unsigned>(byte.Offset) << 8) | byte.Value);
-		std::lock_guard lock{seen_mutex};
-		const auto [begin, end] = seen.equal_range(hash);
-		for (auto it = begin; it != end; ++it) {
-			const auto &old = it->second;
-			if (old.generation == request.generation && old.mode == request.mode &&
-			    old.offset == request.rip % StorePageSize && old.config == request.config &&
-			    std::ranges::equal(old.bytes, bytes)) {
-				if (count_repeat)
-					++repeats;
-				return false;
-			}
-		}
-		seen.emplace(hash, SeenBody{
-			request.generation, request.mode, static_cast<std::uint16_t>(request.rip % StorePageSize),
-			request.config, {bytes.begin(), bytes.end(), &seen_memory},
-		});
-		return true;
-	}
-
-	unsigned segments(std::size_t shard) const noexcept
-	{
-		// Reserve one 64 KiB segment's charge for the index owner and shard metadata.
-		return shard == 0 && max_segments == 15 ? 14 : max_segments;
+		// The first shard gives one segment to the index and its owner.
+		return shard == 0 ? segments_per_shard - 1 : segments_per_shard;
 	}
 
 	void advance(Shard &shard, unsigned count, std::size_t request_bytes) noexcept
@@ -211,7 +133,7 @@ struct TranslatedCodeStore::Impl {
 		const auto limit = shard.end[shard.head];
 		shard.end[shard.head] = 0;
 		for (std::size_t offset = 0; offset < limit;) {
-			auto *entry = reinterpret_cast<Entry *>(shard.arena.get() + base + offset);
+			auto *entry = reinterpret_cast<Entry *>(shard.arena + base + offset);
 			const auto size = entry->size;
 			for (auto &slot : shard.bucket(entry->hash)) {
 				if (slot.offset_plus_one != base + offset + 1)
@@ -222,308 +144,162 @@ struct TranslatedCodeStore::Impl {
 				if (entry->served && !entry->reinserted &&
 				    size + position + request_bytes <= segment_bytes) {
 					entry->reinserted = true;
-					std::memmove(shard.arena.get() + base + position, entry, size);
+					std::memmove(shard.arena + base + position, entry, size);
 					slot.offset_plus_one = static_cast<std::uint32_t>(base + position + 1);
 					shard.end[shard.head] += size;
 				} else {
 					slot = {};
-					++evictions;
 				}
 				break;
 			}
 			offset += size;
 		}
 	}
-
-	StoreMode mode;
-	unsigned max_segments;
-	std::array<Shard, shards_count> shards;
-	SeenMemory seen_memory;
-	std::mutex seen_mutex;
-	std::pmr::unordered_multimap<std::uint64_t, SeenBody> seen{&seen_memory};
-	std::atomic_uint64_t lookups{}, placements{}, shifted{}, other_program{}, other_carrier{}, same_carrier{};
-	std::atomic_uint64_t no_candidate{}, proof_misses{}, repeats{}, bucket_full{}, insert_refusals{}, evictions{};
-	std::atomic_uint64_t oracle_checks{}, oracle_differences{}, placement_ns{};
-	std::atomic_size_t arena_bytes{}, live_scratch{}, peak_scratch{};
 };
 
-JitCacheGeometry derive_lab_store_geometry(std::size_t class_bytes, unsigned executors) noexcept
+TranslatedCodeStore::TranslatedCodeStore() noexcept
 {
-	if (executors == 0 || executors > maximum_executors)
-		return {};
-	const auto reservation = lab_store_template_bytes + executors * lab_store_scratch_bytes_per_executor;
-	if (class_bytes <= reservation)
-		return {};
-	const auto code_budget = class_bytes - reservation;
-	return derive_jit_cache_geometry(code_budget, executors, code_budget);
-}
-
-TranslatedCodeStore::TranslatedCodeStore(StoreMode mode, unsigned segments_per_shard)
-	: impl_{std::make_unique<Impl>(mode, segments_per_shard)}
-{
-	static_assert(sizeof(Impl) + (shards_count * 15 - 1) * segment_bytes <= lab_store_template_bytes);
-}
-
-TranslatedCodeStore::~TranslatedCodeStore() = default;
-
-bool TranslatedCodeStore::lookup(const StoreRequest &request, Page page, StoredCode &unit,
-			  std::uint64_t &producer, std::uint64_t &carrier, std::uint64_t &matched_hash) noexcept
-{
-	auto &store = *impl_;
-	++store.lookups;
-	const auto hash = prefix(request, page);
-	auto &shard = store.shards[hash % shards_count];
-	std::lock_guard lock{shard.mutex};
-	bool found = false;
-	try {
-		for (const auto &slot : shard.bucket(hash)) {
-			if (slot.offset_plus_one == 0 || slot.hash != hash)
-				continue;
-			found = true;
-			const auto *entry = shard.entry(slot);
-			if (entry->source.mode != request.mode || entry->source.config != request.config ||
-			    entry->source.rip % StorePageSize != request.rip % StorePageSize)
-				continue;
-			const auto bytes = std::span{entry->bytes(), entry->observations};
-			if (store.validating()) {
-				// Compare against the same observation the independent
-				// compiler will receive, including every decoder peek.
-				unit.Bytes.assign(bytes.begin(), bytes.end());
-				for (auto &byte : unit.Bytes)
-					byte.Value = __atomic_load_n(page.data() + byte.Offset, __ATOMIC_RELAXED);
-				if (!std::ranges::equal(bytes, unit.Bytes))
-					continue;
-			} else if (!proves(*entry, page)) {
-				continue;
-			}
-			// Claim before any mutation. The claim is shared across every
-			// carrier, ignores the index prefix, and survives arena eviction.
-			if (!store.claim(request, bytes, false))
-				return false;
-			if (store.own_only() && entry->source.generation == request.generation)
-				return false;
-			unit.SourceRIP = entry->source.rip;
-			unit.EntryOffset = entry->entry_offset;
-			unit.SharedStubs = entry->shared_stubs;
-			if (!store.validating())
-				unit.Bytes.assign(bytes.begin(), bytes.end());
-			unit.Sites.assign(entry->relocations(), entry->relocations() + entry->sites);
-			unit.Code.assign(entry->code(), entry->code() + entry->code_size);
-			producer = entry->source.generation;
-			carrier = entry->source.carrier;
-			matched_hash = hash;
-			return true;
-		}
-	} catch (const std::bad_alloc &) {
-		// A failed copy cannot create a template or refresh the source.
+	constexpr auto owner_bytes = (sizeof(Impl) + segment_bytes - 1) / segment_bytes * segment_bytes;
+	static_assert(owner_bytes + (shards_count * segments_per_shard - 1) * segment_bytes <= translated_store_bytes);
+	auto *memory = ::mmap(nullptr, translated_store_bytes, PROT_READ | PROT_WRITE,
+		MAP_PRIVATE | MAP_ANON, -1, 0);
+	if (memory == MAP_FAILED)
+		return;
+	impl_ = ::new (memory) Impl{};
+	auto *arena = static_cast<std::byte *>(memory) + owner_bytes;
+	for (std::size_t i = 0; i < shards_count; ++i) {
+		impl_->shards[i].arena = arena;
+		arena += Impl::segments(i) * segment_bytes;
 	}
-	if (found)
-		++store.proof_misses;
-	else
-		++store.no_candidate;
+}
+
+TranslatedCodeStore::~TranslatedCodeStore()
+{
+	if (impl_ != nullptr) {
+		impl_->~Impl();
+		(void)::munmap(impl_, translated_store_bytes);
+	}
+}
+
+bool TranslatedCodeStore::lookup(const StoreRequest &request, Page page, StoreCopy &copy,
+	StoredCode &unit, StorePlacement &placement) noexcept
+{
+	if (impl_ == nullptr)
+		return false;
+	const auto hash = prefix(request, page);
+	auto &shard = impl_->shards[hash % shards_count];
+	std::lock_guard lock{shard.mutex};
+	for (const auto &slot : shard.bucket(hash)) {
+		if (slot.offset_plus_one == 0 || slot.hash != hash)
+			continue;
+		const auto *entry = shard.entry(slot);
+		if (!matches(entry->source, request) || !proves(*entry, page))
+			continue;
+		const auto bytes = std::span{entry->bytes(), entry->observations};
+		const auto sites = std::span{entry->relocations(), entry->sites};
+		// The caller owns the copy, so neither eviction nor arena
+		// compaction can revoke it after we release the shard.
+		std::memcpy(copy.bytes.data(), bytes.data(), bytes.size_bytes());
+		std::memcpy(copy.bytes.data() + bytes.size_bytes(), sites.data(), sites.size_bytes());
+		auto *code = reinterpret_cast<std::uint8_t *>(copy.bytes.data() + bytes.size_bytes() + sites.size_bytes());
+		std::memcpy(code, entry->code(), entry->code_size);
+		unit = {
+			.SourceRIP = entry->source.rip,
+			.EntryOffset = entry->entry_offset,
+			.SharedStubs = entry->shared_stubs,
+			.Bytes = {reinterpret_cast<const StoreByte *>(copy.bytes.data()), bytes.size()},
+			.Sites = {reinterpret_cast<const StoreSite *>(copy.bytes.data() + bytes.size_bytes()), sites.size()},
+			.Code = {code, entry->code_size},
+		};
+		placement = {hash, entry->ticket};
+		return true;
+	}
 	return false;
 }
 
-void TranslatedCodeStore::compiled(const StoreRequest &request, Page page, const StoreReadRecord &reads,
-			    const StoreEmission *emission, bool can_insert) noexcept
+void TranslatedCodeStore::compiled(const StoreRequest &request, Page page,
+	const StoreReadRecord &reads, const StoreEmission &emission) noexcept
 {
-	auto &store = *impl_;
-	if (!reads.Valid || reads.End <= reads.First) {
-		++store.insert_refusals;
+	if (impl_ == nullptr || !reads.Valid || reads.End <= reads.First ||
+	    emission.Code.empty() || emission.Code.size() > segment_bytes ||
+	    emission.Sites.size_bytes() > segment_bytes)
 		return;
-	}
 	std::array<StoreByte, StorePageSize> recorded;
 	std::size_t count{};
 	for (auto offset = reads.First; offset < reads.End; ++offset) {
 		if (!reads.Read[offset])
 			continue;
 		const auto value = reads.Values[offset];
-		can_insert &= __atomic_load_n(page.data() + offset, __ATOMIC_RELAXED) == value;
+		if (__atomic_load_n(page.data() + offset, __ATOMIC_RELAXED) != value)
+			return;
 		recorded[count++] = {offset, value};
 	}
 	const auto bytes = std::span{recorded.data(), count};
-	try {
-		if (!store.claim(request, bytes, true))
-			return;
-		if (!emission || !can_insert) {
-			++store.insert_refusals;
-			return;
-		}
-		const auto size = aligned_size(sizeof(Entry) + bytes.size_bytes() +
-			emission->Sites.size_bytes() + emission->Code.size_bytes());
-		if (size > segment_bytes) {
-			++store.insert_refusals;
-			return;
-		}
-		const auto hash = prefix(request, page);
-		const auto shard_number = hash % shards_count;
-		auto &shard = store.shards[shard_number];
-		std::lock_guard lock{shard.mutex};
-		auto &bucket = shard.bucket(hash);
-		auto free = bucket.end();
-		for (auto it = bucket.begin(); it != bucket.end(); ++it) {
-			if (!it->offset_plus_one) {
-				free = it;
-				continue;
-			}
-			const auto *entry = shard.entry(*it);
-			if (it->hash == hash && entry->source.mode == request.mode &&
-			    entry->source.config == request.config && entry->shared_stubs == emission->SharedStubs &&
-			    entry->source.rip % StorePageSize == request.rip % StorePageSize &&
-			    std::ranges::equal(std::span{entry->bytes(), entry->observations}, bytes))
-				return;
-		}
-		const auto segments = store.segments(shard_number);
-		if (!shard.arena) {
-			shard.arena = std::make_unique_for_overwrite<std::byte[]>(segments * segment_bytes);
-			store.arena_bytes.fetch_add(segments * segment_bytes, std::memory_order_relaxed);
-		}
-		if (size + shard.end[shard.head] > segment_bytes) {
-			store.advance(shard, segments, size);
-			free = std::ranges::find_if(bucket, [](const auto &slot) { return !slot.offset_plus_one; });
-		}
-		if (free == bucket.end()) {
-			++store.bucket_full;
-			return;
-		}
+	const auto size = aligned_size(sizeof(Entry) + bytes.size_bytes() +
+		emission.Sites.size_bytes() + emission.Code.size_bytes());
+	if (size > segment_bytes)
+		return;
 
-		const auto offset = shard.head * segment_bytes + shard.end[shard.head];
-		auto *data = shard.arena.get() + offset;
-		const Entry entry{
-			.hash = hash, .source = request, .size = static_cast<std::uint32_t>(size),
-			.code_size = static_cast<std::uint32_t>(emission->Code.size()),
-			.entry_offset = emission->EntryOffset,
-			.observations = static_cast<std::uint16_t>(bytes.size()),
-			.sites = static_cast<std::uint16_t>(emission->Sites.size()),
-			.shared_stubs = emission->SharedStubs,
-		};
-		std::memcpy(data, &entry, sizeof(entry));
-		data += sizeof(entry);
-		std::memcpy(data, bytes.data(), bytes.size_bytes());
-		data += bytes.size_bytes();
-		if (!emission->Sites.empty())
-			std::memcpy(data, emission->Sites.data(), emission->Sites.size_bytes());
-		data += emission->Sites.size_bytes();
-		std::memcpy(data, emission->Code.data(), emission->Code.size_bytes());
-		*free = {hash, static_cast<std::uint32_t>(offset + 1)};
-		shard.end[shard.head] += size;
-	} catch (const std::bad_alloc &) {
-		++store.insert_refusals;
+	const auto hash = prefix(request, page);
+	const auto shard_number = hash % shards_count;
+	auto &shard = impl_->shards[shard_number];
+	std::lock_guard lock{shard.mutex};
+	auto &bucket = shard.bucket(hash);
+	auto free = bucket.end();
+	for (auto it = bucket.begin(); it != bucket.end(); ++it) {
+		if (!it->offset_plus_one) {
+			free = it;
+			continue;
+		}
+		const auto *entry = shard.entry(*it);
+		if (it->hash == hash && matches(entry->source, request) &&
+		    entry->shared_stubs == emission.SharedStubs &&
+		    std::ranges::equal(std::span{entry->bytes(), entry->observations}, bytes))
+			return;
 	}
+	if (size + shard.end[shard.head] > segment_bytes) {
+		impl_->advance(shard, Impl::segments(shard_number), size);
+		free = std::ranges::find_if(bucket, [](const auto &slot) { return !slot.offset_plus_one; });
+	}
+	if (free == bucket.end())
+		return;
+
+	const auto offset = shard.head * segment_bytes + shard.end[shard.head];
+	auto *data = shard.arena + offset;
+	const Entry entry{
+		.hash = hash, .ticket = ++shard.next_ticket, .source = request,
+		.size = static_cast<std::uint32_t>(size),
+		.code_size = static_cast<std::uint32_t>(emission.Code.size()),
+		.entry_offset = emission.EntryOffset,
+		.observations = static_cast<std::uint16_t>(bytes.size()),
+		.sites = static_cast<std::uint16_t>(emission.Sites.size()),
+		.shared_stubs = emission.SharedStubs,
+	};
+	std::memcpy(data, &entry, sizeof(entry));
+	data += sizeof(entry);
+	std::memcpy(data, bytes.data(), bytes.size_bytes());
+	data += bytes.size_bytes();
+	if (!emission.Sites.empty())
+		std::memcpy(data, emission.Sites.data(), emission.Sites.size_bytes());
+	data += emission.Sites.size_bytes();
+	std::memcpy(data, emission.Code.data(), emission.Code.size_bytes());
+	*free = {hash, static_cast<std::uint32_t>(offset + 1)};
+	shard.end[shard.head] += size;
 }
 
-void TranslatedCodeStore::placed(const StoreRequest &request, const StoredCode &unit,
-			  std::uint64_t producer, std::uint64_t carrier, std::uint64_t hash, std::uint64_t ns) noexcept
+void TranslatedCodeStore::placed(StorePlacement placement) noexcept
 {
-	auto &store = *impl_;
-	++store.placements;
-	if (request.rip != unit.SourceRIP)
-		++store.shifted;
-	if (request.generation != producer)
-		++store.other_program;
-	else if (request.carrier != carrier)
-		++store.other_carrier;
-	else
-		++store.same_carrier;
-	store.placement_ns.fetch_add(ns, std::memory_order_relaxed);
-	auto &shard = store.shards[hash % shards_count];
+	auto &shard = impl_->shards[placement.hash % shards_count];
 	std::lock_guard lock{shard.mutex};
-	for (const auto &slot : shard.bucket(hash)) {
-		if (!slot.offset_plus_one || slot.hash != hash)
+	for (const auto &slot : shard.bucket(placement.hash)) {
+		if (!slot.offset_plus_one || slot.hash != placement.hash)
 			continue;
 		auto *entry = shard.entry(slot);
-		if (entry->source.generation == producer && entry->source.carrier == carrier &&
-		    entry->source.rip == unit.SourceRIP && entry->source.mode == request.mode &&
-		    entry->source.config == request.config &&
-		    std::ranges::equal(std::span{entry->bytes(), entry->observations}, unit.Bytes)) {
+		if (entry->ticket == placement.ticket) {
 			entry->served = true;
-			break;
+			return;
 		}
 	}
-}
-
-void TranslatedCodeStore::oracle_result(bool equal) noexcept
-{
-	++impl_->oracle_checks;
-	if (!equal)
-		++impl_->oracle_differences;
-}
-
-void TranslatedCodeStore::resize_scratch(std::size_t previous, std::size_t next) noexcept
-{
-	if (next > previous) {
-		const auto delta = next - previous;
-		peak(impl_->peak_scratch, impl_->live_scratch.fetch_add(delta, std::memory_order_relaxed) + delta);
-	} else {
-		impl_->live_scratch.fetch_sub(previous - next, std::memory_order_relaxed);
-	}
-}
-
-StoreStatistics TranslatedCodeStore::statistics() const noexcept
-{
-	const auto &s = *impl_;
-	return {
-		s.lookups, s.placements, s.shifted, s.other_program, s.other_carrier, s.same_carrier,
-		s.no_candidate, s.proof_misses, s.repeats, s.bucket_full, s.insert_refusals, s.evictions,
-		s.oracle_checks, s.oracle_differences, s.placement_ns, sizeof(Impl), s.arena_bytes,
-		s.seen_memory.max_bytes, s.peak_scratch,
-	};
-}
-
-StoreMode TranslatedCodeStore::mode() const noexcept
-{
-	return impl_->mode;
-}
-
-TranslatedCodeStore *process_code_store() noexcept
-{
-	struct ProcessStore {
-		std::unique_ptr<TranslatedCodeStore> instance;
-
-		ProcessStore() noexcept
-		{
-#if UML_X86_JIT_DEVICE_LAB
-			const auto *value = device_lab_store_enabled() ? "all" : nullptr;
-#else
-			const auto *value = std::getenv("DARWIN_UML_X86_JIT_LAB_CODE_STORE");
-#endif
-			if (!value)
-				return;
-			const auto mode = std::string_view{value};
-			try {
-				if (mode == "own-only")
-					instance = std::make_unique<TranslatedCodeStore>(StoreMode::own_only);
-				else if (mode == "all")
-					instance = std::make_unique<TranslatedCodeStore>(StoreMode::all);
-#if !UML_X86_JIT_DEVICE_LAB
-				else if (mode == "validation")
-					instance = std::make_unique<TranslatedCodeStore>(
-						std::getenv("UML_X86_JIT_LAB_VALIDATE_OWN_ONLY") ?
-							StoreMode::validation_own_only : StoreMode::validation);
-#endif
-			} catch (const std::bad_alloc &) {
-				std::fprintf(stderr, "x86 JIT lab store allocation failed\n");
-			}
-		}
-
-		~ProcessStore()
-		{
-			if (!instance)
-				return;
-			const auto s = instance->statistics();
-			std::fprintf(stderr,
-				"jit-store lookups=%llu placements=%llu shifted=%llu other-program=%llu other-carrier=%llu same-carrier=%llu "
-				"no-candidate=%llu proof-misses=%llu repeat-bypasses=%llu bucket-full=%llu insert-refusals=%llu evictions=%llu "
-				"oracle-checks=%llu oracle-differences=%llu placement-ns=%llu index-bytes=%zu arena-bytes=%zu "
-				"peak-seen-bytes=%zu peak-scratch-bytes=%zu\n",
-				s.lookups, s.placements, s.shifted, s.other_program, s.other_carrier, s.same_carrier,
-				s.no_candidate, s.proof_misses, s.repeats, s.bucket_full, s.insert_refusals, s.evictions,
-				s.oracle_checks, s.oracle_differences, s.placement_ns, s.index_bytes, s.arena_bytes,
-				s.peak_seen_bytes, s.peak_scratch_bytes);
-		}
-	};
-	static ProcessStore store;
-	return store.instance.get();
 }
 
 } // namespace uml::cpu::x86_64::jit

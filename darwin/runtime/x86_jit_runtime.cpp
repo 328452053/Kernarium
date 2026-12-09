@@ -105,6 +105,11 @@ bool x86_jit_set_cache_budget(std::size_t total_bytes, unsigned executors,
 		total_bytes, executors, per_executor_bytes);
 }
 
+void x86_jit_end_cache_run() noexcept
+{
+	x86_64::jit::process_jit_cache_registry().end_run();
+}
+
 X86JitEngineStatus x86_jit_ensure_engine(X86JitEngine &engine) noexcept
 {
 	if (engine)
@@ -115,12 +120,12 @@ X86JitEngineStatus x86_jit_ensure_engine(X86JitEngine &engine) noexcept
 	 * budget's executors, so a vCPU beyond them has no room. */
 	if (!x86_64::jit::acquire_jit_executor())
 		return X86JitEngineStatus::no_room;
-	/* The sizes of a debugger-prepared region's engines are its budget's
-	 * geometry; the macOS engine keeps FEXCore's own. */
+	/* The engines use the run's published geometry. */
 	x86_64::jit::FexEngineOptions options;
 	if (const auto geometry = x86_64::jit::published_jit_cache_geometry())
 		options = x86_64::jit::engine_options_for(*geometry);
 	options.generation_live = &x86_generation_live;
+	options.translated_store = x86_64::jit::process_jit_cache_registry().store();
 	engine.reset(new (std::nothrow) x86_64::jit::FexEngine(
 		::uml::platform::apple::probed_host_capabilities(), options));
 	if (!engine) {

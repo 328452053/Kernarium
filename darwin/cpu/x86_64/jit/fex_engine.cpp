@@ -2,6 +2,7 @@
 #include "cpu/x86_64/jit/fex_engine.hpp"
 
 #include "code_memory.hpp"
+#include "translated_code_store.hpp"
 #include "cpu/jit_memory/executable_memory.hpp"
 #include "cpu/x86_64/code_page_digest.hpp"
 #include "cpu/x86_64/code_page_registry.hpp"
@@ -345,7 +346,8 @@ private:
 
 struct Space;
 
-class EmbeddedSyscallHandler final : public FEXCore::HLE::SyscallHandler {
+class EmbeddedSyscallHandler final : public FEXCore::HLE::SyscallHandler,
+	public FEXCore::Context::EmbedderCodeStore {
 public:
 	explicit EmbeddedSyscallHandler(Space &space) noexcept
 		: space_{space}
@@ -366,8 +368,20 @@ public:
 	std::optional<FEXCore::ExecutableFileSectionInfo> LookupExecutableFileSection(
 		Core::InternalThreadState *, uint64_t address) override;
 
+	void Begin(std::uint64_t rip, FEXCore::Context::StoreConfiguration config) noexcept override;
+	bool Lookup(TranslatedCodeStore::Page page, FEXCore::Context::StoredCode &unit) noexcept override;
+	void Compiled(TranslatedCodeStore::Page page, const FEXCore::Context::StoreReadRecord &reads,
+		const FEXCore::Context::StoreEmission *emission) noexcept override;
+	bool ReadyToPublish() noexcept override;
+	void Placed() noexcept override;
+	void End() noexcept override;
+
 private:
+	[[nodiscard]] bool pending_store_writer() const noexcept;
 	Space &space_;
+	StoreRequest store_request_{};
+	StorePlacement store_placement_{};
+	std::optional<::uml::memory::ExtendedCodePageStamp> store_stamp_;
 };
 
 /* FEXCore's call-return prediction stack, which generated code addresses
@@ -757,6 +771,8 @@ struct FexEngine::Impl final {
 	CodeMemory code_memory;
 	const bool region_route;
 	FEXCore::HostFeatures host_features;
+	TranslatedCodeStore *const translated_store;
+	const std::unique_ptr<StoreCopy> store_copy;
 	FEXCore::SignalDelegator signal_delegator;
 	/* The spaces with participants stuck inside the engine to settle. After
 	 * the spaces' own storage is released, so declared before them. */
@@ -805,7 +821,9 @@ struct FexEngine::Impl final {
 	Impl(const ::uml::platform::HostCapabilities &host, const FexEngineOptions &options)
 		: code_memory{2 * checked_maximum_spaces(options) + 2},
 		  region_route{::uml::cpu::jit_memory::debugger_route()},
-		  host_features{fex_host_features(host)},
+		host_features{fex_host_features(host)},
+		translated_store{options.translated_store},
+		store_copy{translated_store ? new (std::nothrow) StoreCopy : nullptr},
 		  code_map{CodeMapRecorder::open(options.code_map_path != nullptr ?
 			  options.code_map_path : std::getenv("DARWIN_UML_X86_JIT_CODE_MAP"),
 			  options.code_map_page_limit)},
@@ -981,6 +999,63 @@ FEXCore::HLE::ExecutableRangeInfo EmbeddedSyscallHandler::QueryGuestExecutableRa
 		return {};
 	}
 	return {page, guest_page_size, false, reinterpret_cast<const uint8_t *>(host)};
+}
+
+
+void EmbeddedSyscallHandler::Begin(std::uint64_t rip, FEXCore::Context::StoreConfiguration config) noexcept
+{
+	const auto mode = (static_cast<std::uint64_t>(space_.fp_mode) << 2) |
+		(static_cast<std::uint64_t>(space_.orders_stores) << 1) |
+		static_cast<std::uint64_t>(space_.mode == ExecutionMode::compat32);
+	store_request_ = {rip, mode, config};
+	store_stamp_.reset();
+}
+
+bool EmbeddedSyscallHandler::pending_store_writer() const noexcept
+{
+	const auto page = store_request_.rip & guest_page_mask;
+	return space_.stuck_lost || std::ranges::any_of(space_.stuck, [page](const auto &record) {
+		return std::ranges::find(record.pages, page) != record.pages.end();
+	});
+}
+
+bool EmbeddedSyscallHandler::Lookup(TranslatedCodeStore::Page page,
+	FEXCore::Context::StoredCode &unit) noexcept
+{
+	// FEX has taken the destination's executable frame and registry holds.
+	auto &engine = *space_.engine;
+	::uml::memory::ExtendedCodePageStamp stamp;
+	if (pending_store_writer() ||
+	    !engine.memory->extended_code_page_stamp(store_request_.rip, engine.execution_context, stamp))
+		return false;
+	store_stamp_ = stamp;
+	return engine.translated_store->lookup(store_request_, page, *engine.store_copy, unit, store_placement_);
+}
+
+bool EmbeddedSyscallHandler::ReadyToPublish() noexcept
+{
+	auto &engine = *space_.engine;
+	::uml::memory::ExtendedCodePageStamp current;
+	return store_stamp_ && !space_.fetch_fault && !pending_store_writer() &&
+		engine.memory->extended_code_page_stamp(store_request_.rip, engine.execution_context, current) &&
+		current.stamp == store_stamp_->stamp && current.epoch == store_stamp_->epoch;
+}
+
+void EmbeddedSyscallHandler::Compiled(TranslatedCodeStore::Page page,
+	const FEXCore::Context::StoreReadRecord &reads, const FEXCore::Context::StoreEmission *emission) noexcept
+{
+	if (emission && ReadyToPublish())
+		space_.engine->translated_store->compiled(store_request_, page, reads, *emission);
+}
+
+void EmbeddedSyscallHandler::Placed() noexcept
+{
+	space_.engine->translated_store->placed(store_placement_);
+}
+
+void EmbeddedSyscallHandler::End() noexcept
+{
+	store_stamp_.reset();
 }
 
 std::optional<FEXCore::ExecutableFileSectionInfo> EmbeddedSyscallHandler::LookupExecutableFileSection(
@@ -1964,6 +2039,8 @@ Space *FexEngine::Impl::create(unsigned long generation, ExecutionMode mode, boo
 		space->context->SetEmbedderTSCScale(timestamp_shift());
 		space->context->SetEmbedderFPMode(fp_mode & ~space_segmented);
 		space->context->SetEmbedderSegmented((fp_mode & space_segmented) != 0);
+		if (store_copy)
+			space->context->SetEmbedderCodeStore(space->syscalls.get());
 		space->context->SetEmbedderCodeBufferBytes(code_buffer_bytes);
 		space->context->SetEmbedderLookupCacheL1Entries(lookup_l1_entries);
 		if (!space->context->InitCore())
