@@ -8,6 +8,7 @@ repository or a recorded command list.
 
 from __future__ import annotations
 
+import re
 import select
 
 __import__("sys").dont_write_bytecode = True
@@ -1185,13 +1186,15 @@ class Overlay(unittest.TestCase):
         ).read_text()
         self.assertIn("\n[Unit]\nBefore=steam-shutdown.service\n", dropin)
         scope = int(dropin.split("[Scope]")[1].split("TimeoutStopSec=")[1].split()[0])
-        self.assertEqual(scope, 30)
-        # systemd ends the request at the unit's own timeout and the scope then gets its own
-        # before it is killed: together they end before systemd's 90 second default.
         unit = (OVERLAY / "etc/systemd/system/steam-shutdown.service").read_text()
         request = int(unit.split("TimeoutStopSec=")[1].split()[0])
-        self.assertEqual(request, 55)
-        self.assertLess(request + scope, 90)
+        smoke = (ROOT / "Deckarium/DeckariumTests/RunSteamSmokeTests.swift").read_text()
+        teardown = re.search(
+            r"let shutdown = ContinuousClock.Instant.now.advanced\(by: \.seconds\((\d+)\)\)",
+            smoke,
+        )
+        self.assertIsNotNone(teardown)
+        self.assertGreaterEqual(int(teardown[1]) - (request + scope), 10)
 
     def shutdown_script(self, *, shown: bool, helper: bool, polls: int) -> list[str]:
         directory = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -1553,6 +1556,7 @@ class SessionLauncher(unittest.TestCase):
         self.enterContext(mock.patch.object(session_launcher, "STEAM_PROGRESS", self.progress))
         self.log = self.directory / ".local/share/Steam/logs/bootstrap_log.txt"
         self.log.parent.mkdir(parents=True)
+        self.log.touch()
         self.crash_marker = self.log.parent.parent / ".crash"
         self.client = self.directory / ".local/share/Steam/steamrt64/steam"
         self.place_client()
@@ -1611,7 +1615,9 @@ class SessionLauncher(unittest.TestCase):
     def test_an_exited_client_does_not_publish_steam_ready(self) -> None:
         self.runs.append({"code": 1})
         self.assertEqual(session_launcher.main(), 1)
-        self.assertEqual([p.name for p in self.progress.iterdir()], ["steam-starting"])
+        self.assertEqual(
+            sorted(p.name for p in self.progress.iterdir()), ["steam-starting", "supervisor.lock"]
+        )
 
     def test_a_stop_after_big_picture_was_reported_still_reaches_the_running_client(self) -> None:
         # The path unit reports steam-ready and removes it while the client keeps running, so
@@ -1621,7 +1627,8 @@ class SessionLauncher(unittest.TestCase):
         def stop_after_the_report() -> None:
             kernarium_markers.pending_steam_progress(self.progress)
             self.assertEqual(
-                sorted(p.name for p in self.progress.iterdir()), [kernarium_markers.CLIENT_SHOWN]
+                sorted(p.name for p in self.progress.iterdir()),
+                [kernarium_markers.CLIENT_SHOWN, "supervisor.lock"],
             )
             asked.append(run_steam_shutdown(self, self.progress, helper=True, polls=0))
 
@@ -1682,10 +1689,12 @@ class SessionLauncher(unittest.TestCase):
         )
 
     def signal_group(self, process, number) -> bool:
-        """Record the group signals; the fake processes have no real group, so nothing is signalled."""
+        """Model a group that goes away in response to TERM."""
         self.signalled.append((process.pid, number))
-        if number == signal.SIGTERM and process.returncode is None:
-            process.returncode = -15
+        if number == signal.SIGTERM:
+            if process.returncode is None:
+                process.terminate()
+            return True
         return False
 
     def popen(self, argv, **options):
@@ -1724,7 +1733,9 @@ class SessionLauncher(unittest.TestCase):
                 return self.returncode
 
             def terminate(self):
-                self.returncode = -15
+                if run is not None and "on_term" in run:
+                    run["on_term"]()
+                self.returncode = run.get("term_code", -signal.SIGTERM) if run else -signal.SIGTERM
 
             kill = terminate
 
@@ -1752,7 +1763,7 @@ class SessionLauncher(unittest.TestCase):
             self.started, ["screen", "steam", "steam", "steam"], "the splash is started once"
         )
         self.assertEqual(
-            {number for _, number in self.signalled} - {signal.SIGTERM},
+            {number for _, number in self.signalled if number} - {signal.SIGTERM},
             set(),
             "each client's whole group gets SIGTERM, none a stronger signal",
         )
@@ -2270,9 +2281,20 @@ class SessionLauncher(unittest.TestCase):
 
         for number, marker_present in ((signal.SIGTERM, True), (signal.SIGHUP, False)):
             with self.subTest(number=number, marker_present=marker_present):
-                if marker_present:
-                    self.crash_marker.touch()
-                self.runs = [{"on_poll": {2: lambda number=number: signal.raise_signal(number)}}]
+
+                def on_term(marker_present=marker_present):
+                    self.assertEqual(self.crash_marker.exists(), marker_present)
+                    signal.raise_signal(signal.SIGHUP)
+
+                self.runs = [
+                    {
+                        "on_poll": {
+                            1: self.crash_marker.touch if marker_present else lambda: None,
+                            2: lambda number=number: signal.raise_signal(number),
+                        },
+                        "on_term": on_term,
+                    }
+                ]
                 restored.clear()
                 with (
                     mock.patch.object(signal, "signal", observe_restore),
@@ -2287,19 +2309,17 @@ class SessionLauncher(unittest.TestCase):
     def test_early_exit_without_the_supervisors_signal_handler_keeps_the_marker(self) -> None:
         for code in (0, -signal.SIGSEGV):
             with self.subTest(code=code):
-                self.crash_marker.touch()
-                self.runs = [{"code": code}]
+                self.crash_marker.unlink(missing_ok=True)
+                self.runs = [{"code": code, "on_poll": {1: self.crash_marker.touch}}]
                 self.assertEqual(session_launcher.main(), code)
                 self.assertTrue(self.crash_marker.exists())
 
     def test_stop_after_the_client_crashed_preserves_its_marker(self) -> None:
-        self.crash_marker.touch()
-
         def crash_and_stop() -> None:
             self.current.returncode = -signal.SIGSEGV
             signal.raise_signal(signal.SIGTERM)
 
-        self.runs = [{"on_poll": {2: crash_and_stop}}]
+        self.runs = [{"on_poll": {1: self.crash_marker.touch, 2: crash_and_stop}}]
         with self.assertRaises(SystemExit):
             session_launcher.main()
         self.assertTrue(self.crash_marker.exists())
@@ -2307,8 +2327,14 @@ class SessionLauncher(unittest.TestCase):
     def test_stop_after_big_picture_keeps_the_marker_even_after_a_client_restart(self) -> None:
         for restart in (False, True):
             with self.subTest(restart=restart):
-                self.crash_marker.touch()
-                stop = {"polls": 6, "on_poll": {3: lambda: signal.raise_signal(signal.SIGTERM)}}
+                self.crash_marker.unlink(missing_ok=True)
+                stop = {
+                    "polls": 6,
+                    "on_poll": {
+                        1: self.crash_marker.touch,
+                        3: lambda: signal.raise_signal(signal.SIGTERM),
+                    },
+                }
                 if restart:
                     self.runs = [{"visible_after": 0, "code": 42}, stop]
                 else:
@@ -2325,11 +2351,14 @@ class SessionLauncher(unittest.TestCase):
         ):
             for log_poll in (1, 2):
                 with self.subTest(line=line, read_before_stop=log_poll == 1):
-                    self.crash_marker.touch()
+                    self.crash_marker.unlink(missing_ok=True)
                     self.runs = [
                         {
                             "script": {log_poll: [line]},
-                            "on_poll": {2: lambda: signal.raise_signal(signal.SIGHUP)},
+                            "on_poll": {
+                                1: self.crash_marker.touch,
+                                2: lambda: signal.raise_signal(signal.SIGHUP),
+                            },
                         }
                     ]
                     with self.assertRaises(SystemExit):
@@ -2337,14 +2366,144 @@ class SessionLauncher(unittest.TestCase):
                     self.assertTrue(self.crash_marker.exists())
 
     def test_an_update_in_a_previous_client_attempt_keeps_the_marker(self) -> None:
-        self.crash_marker.touch()
         self.runs = [
             {"log": ["Extracting package"], "code": 42},
-            {"on_poll": {2: lambda: signal.raise_signal(signal.SIGTERM)}},
+            {
+                "on_poll": {
+                    1: self.crash_marker.touch,
+                    2: lambda: signal.raise_signal(signal.SIGTERM),
+                }
+            },
         ]
         with self.assertRaises(SystemExit):
             session_launcher.main()
         self.assertTrue(self.crash_marker.exists())
+
+    def test_a_preexisting_repair_marker_is_preserved_including_after_a_retry(self) -> None:
+        for restart in (False, True):
+            with self.subTest(restart=restart):
+                self.crash_marker.touch()
+                stop = {
+                    "log": ["Verifying installation"],
+                    "on_poll": {
+                        1: self.crash_marker.touch,
+                        2: lambda: signal.raise_signal(signal.SIGTERM),
+                    },
+                }
+                retry = {"code": 42, "on_poll": {1: self.crash_marker.unlink}}
+                self.runs = [retry, stop] if restart else [stop]
+                with self.assertRaises(SystemExit):
+                    session_launcher.main()
+                self.assertTrue(self.crash_marker.exists())
+
+    def stop_with_fresh_marker(self, **options) -> None:
+        self.runs = [
+            {
+                "on_poll": {
+                    1: self.crash_marker.touch,
+                    2: lambda: signal.raise_signal(signal.SIGTERM),
+                },
+                **options,
+            }
+        ]
+        with self.assertRaises(SystemExit):
+            session_launcher.main()
+
+    def test_a_client_failure_during_stop_preserves_the_marker(self) -> None:
+        self.stop_with_fresh_marker(term_code=1)
+        self.assertTrue(self.crash_marker.exists())
+
+    def test_uncertain_marker_ownership_keeps_the_marker(self) -> None:
+        lstat = Path.lstat
+
+        def inspect(path):
+            if path == self.crash_marker:
+                raise PermissionError
+            return lstat(path)
+
+        with mock.patch.object(Path, "lstat", inspect):
+            self.stop_with_fresh_marker()
+        self.assertTrue(self.crash_marker.exists())
+
+    def test_a_group_we_cannot_probe_preserves_the_marker(self) -> None:
+        def group(process, number):
+            if process is self.current and number == 0:
+                return None
+            return self.signal_group(process, number)
+
+        with mock.patch.object(session_launcher, "signal_group", group):
+            self.stop_with_fresh_marker()
+        self.assertTrue(self.crash_marker.exists())
+
+    def test_a_group_that_needs_sigkill_preserves_the_marker_even_if_its_leader_exited(
+        self,
+    ) -> None:
+        def group(process, number):
+            if process is self.current and number == 0:
+                return True
+            return self.signal_group(process, number)
+
+        with mock.patch.object(session_launcher, "signal_group", group):
+            self.stop_with_fresh_marker(term_code=0)
+        self.assertIn((self.current.pid, signal.SIGKILL), self.signalled)
+        self.assertTrue(self.crash_marker.exists())
+
+    def test_marker_decision_checks_the_log_written_while_the_client_was_stopping(self) -> None:
+        for data in (
+            b"Installing update\n",
+            b"Last line without a newline",
+            b"x" * session_launcher.LOG_READ_BYTES + b"\n",
+        ):
+            with self.subTest(size=len(data)):
+                self.crash_marker.unlink(missing_ok=True)
+                self.log.write_bytes(b"")
+                self.stop_with_fresh_marker(on_term=lambda data=data: self.log.write_bytes(data))
+                self.assertTrue(self.crash_marker.exists())
+
+    def test_an_unreadable_final_log_preserves_the_marker(self) -> None:
+        self.stop_with_fresh_marker(on_term=self.log.unlink)
+        self.assertTrue(self.crash_marker.exists())
+
+    def test_incomplete_log_from_a_previous_attempt_keeps_the_marker(self) -> None:
+        def finish_retry() -> None:
+            self.log.write_bytes(b"Unterminated")
+
+        self.runs = [
+            {"code": 42, "on_poll": {1: finish_retry}},
+            {
+                "on_poll": {
+                    1: self.crash_marker.touch,
+                    2: lambda: signal.raise_signal(signal.SIGTERM),
+                }
+            },
+        ]
+        with self.assertRaises(SystemExit):
+            session_launcher.main()
+        self.assertTrue(self.crash_marker.exists())
+
+    def test_a_second_supervisor_cannot_publish_or_clean_up_the_active_session(self) -> None:
+        record = self.progress / "supervisor.pid"
+        shown = self.progress / kernarium_markers.CLIENT_SHOWN
+        status = self.runtime / "kernarium-install.status"
+
+        def second_start():
+            snapshot = status.read_bytes()
+            self.assertTrue(shown.exists())
+            self.assertEqual(session_launcher.main(), 1)
+            self.assertEqual(record.read_text(), "owner\n")
+            self.assertTrue(shown.exists())
+            self.assertEqual(status.read_bytes(), snapshot)
+
+        self.runs = [{"visible_after": 0, "on_poll": {2: second_start}}, {"polls": 0}]
+        with mock.patch.object(
+            session_launcher, "publish_supervisor", side_effect=lambda: record.write_text("owner\n")
+        ) as publish:
+            self.assertEqual(session_launcher.main(), 0)
+        publish.assert_called_once()
+        self.assertEqual(self.started, ["screen", "steam"])
+        self.assertFalse(record.exists())
+        self.assertFalse(shown.exists())
+        self.assertTrue((self.progress / "supervisor.lock").exists())
 
 
 class SessionLauncherProcesses(unittest.TestCase):
@@ -2357,6 +2516,7 @@ class SessionLauncherProcesses(unittest.TestCase):
         "spec = importlib.util.spec_from_file_location('launcher', sys.argv[1])\n"
         "launcher = importlib.util.module_from_spec(spec); spec.loader.exec_module(launcher)\n"
         "launcher.STEAM_COMMAND, launcher.SCREEN_COMMAND = sys.argv[2], sys.argv[3]\n"
+        "launcher.STEAM_PROGRESS = Path(sys.argv[4])\n"
         "launcher.OFFLINE_RETRY_SECONDS = 1\n"
         "launcher.big_picture_visible = lambda: False\n"
         "raise SystemExit(launcher.main())\n"
@@ -2437,6 +2597,7 @@ class SessionLauncherProcesses(unittest.TestCase):
                 str(ROOT / PRODUCER / "overlay" / LAUNCHER),
                 str(fake_steam),
                 str(fake_screen),
+                str(directory / "run"),
             ],
             env=environment,
             start_new_session=True,

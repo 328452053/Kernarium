@@ -7,6 +7,7 @@ from __future__ import annotations
 __import__("sys").dont_write_bytecode = True
 
 from contextlib import ExitStack, suppress
+import fcntl
 import os
 from pathlib import Path
 import re
@@ -35,7 +36,9 @@ FETCH_MESSAGES = {
 }
 SCREEN_COMMAND = "/usr/local/libexec/kernarium-screen"
 SUPERVISOR_PID = "supervisor.pid"
+SUPERVISOR_LOCK = "supervisor.lock"
 UPDATE_PHASES = {"download", "extract", "install"}
+LOG_READ_BYTES = 1 << 20
 # How long after Big Picture appears its pointer is kept out of Gamescope's parking pixel.
 POINTER_SETTLE_SECONDS = 60
 # The first start downloads the whole client. Startup ends after this long
@@ -131,25 +134,44 @@ class LogReader:
 
     def __init__(self, path: Path) -> None:
         self.path = path
+        self.identity: tuple[int, int] | None = None
+        self.reliable = True
         self.offset = self.size()
         self.pending = b""
 
+    def observe(self, info: os.stat_result) -> None:
+        identity = info.st_dev, info.st_ino
+        if self.identity is not None and self.identity != identity:
+            self.reliable = False
+        self.identity = identity
+
     def size(self) -> int:
         try:
-            return self.path.stat().st_size
+            info = self.path.stat()
+            self.observe(info)
+            return info.st_size
+        except FileNotFoundError:
+            self.reliable &= self.identity is None
         except OSError:
-            return 0
+            self.reliable = False
+        return 0
 
     def lines(self, final: bool = False) -> list[str]:
         if self.size() < self.offset:
+            self.reliable = False
             self.offset, self.pending = 0, b""
         out: list[bytes] = []
         while True:
             try:
                 with self.path.open("rb") as source:
+                    self.observe(os.fstat(source.fileno()))
                     source.seek(self.offset)
-                    data = source.read(1 << 20)
+                    data = source.read(LOG_READ_BYTES)
+            except FileNotFoundError:
+                self.reliable &= self.identity is None
+                break
             except OSError:
+                self.reliable = False
                 break
             if not data:
                 break
@@ -159,9 +181,27 @@ class LogReader:
             if not final:
                 break
         if final and self.pending:
+            self.reliable = False
             out.append(self.pending)
             self.pending = b""
         return [line.decode("utf-8", errors="replace").rstrip("\r") for line in out]
+
+    def complete_since(self, offset: int) -> list[str] | None:
+        """Read the unaccounted log after the client has stopped, or report uncertainty."""
+        try:
+            with self.path.open("rb") as source:
+                info = os.fstat(source.fileno())
+                self.observe(info)
+                remaining = info.st_size - offset
+                if not self.reliable or not 0 <= remaining <= LOG_READ_BYTES:
+                    return None
+                source.seek(offset)
+                data = source.read(remaining + 1)
+            if len(data) != remaining or (data and not data.endswith(b"\n")):
+                return None
+            return data.decode("utf-8").splitlines()
+        except (OSError, UnicodeError):
+            return None
 
 
 def big_picture_visible() -> bool:
@@ -241,23 +281,23 @@ def start(argv: list[str], *, stdout=2) -> subprocess.Popen:
     return subprocess.Popen(argv, start_new_session=True, stdout=stdout)
 
 
-def signal_group(process: subprocess.Popen, number: int) -> bool:
-    """Send `number` to the child's process group; False when the group no longer exists or cannot be signalled.
-
-    A group of nothing but zombies reports EPERM on some systems: nothing in it is left to stop.
-    """
+def signal_group(process: subprocess.Popen, number: int) -> bool | None:
+    """Signal the group, distinguishing confirmed absence from missing permission."""
     try:
         os.killpg(process.pid, number)
-    except (ProcessLookupError, PermissionError):
+    except ProcessLookupError:
         return False
+    except PermissionError:
+        return None
     return True
 
 
-def stop(process: subprocess.Popen) -> None:
-    """Stop the child and everything it started: SIGTERM to its group, SIGKILL after five seconds."""
-    alive = signal_group(process, signal.SIGTERM)
+def stop(process: subprocess.Popen) -> bool:
+    """Stop the group, returning whether it exited cleanly in response to TERM."""
+    was_running = process.returncode is None and process.poll() is None
+    term_sent = alive = signal_group(process, signal.SIGTERM)
     deadline = time.monotonic() + 5
-    while alive and time.monotonic() < deadline:
+    while alive is True and time.monotonic() < deadline:
         process.poll()
         alive = signal_group(process, 0)
         if alive:
@@ -265,9 +305,10 @@ def stop(process: subprocess.Popen) -> None:
     if alive:
         signal_group(process, signal.SIGKILL)
     try:
-        process.wait(timeout=5)
+        code = process.wait(timeout=5)
     except subprocess.TimeoutExpired:
-        pass
+        return False
+    return was_running and term_sent is True and alive is False and code in (0, -signal.SIGTERM)
 
 
 class SessionStop(SystemExit):
@@ -395,7 +436,32 @@ def await_client(binary: Path, display) -> int:
 
 
 def main() -> int:
+    # The lock file stays in place so every launch locks the same inode.
+    try:
+        lock = (STEAM_PROGRESS / SUPERVISOR_LOCK).open("a")
+    except OSError:
+        return 1
+    with lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return 1
+        return run_session()
+
+
+def marker_absent(marker: Path) -> bool:
+    try:
+        marker.lstat()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
+def run_session() -> int:
     steam = Path.home() / ".local/share/Steam"
+    marker = steam / ".crash"
     state = Path(os.environ["XDG_RUNTIME_DIR"]) / "kernarium-install.status"
 
     def display(message: str, fraction: float | None = None) -> None:
@@ -424,7 +490,7 @@ def main() -> int:
     screen = client = reader = startup = None
     unread = 0
     restarts = 0
-    ready_reported = update_seen = False
+    ready_reported = update_seen = keep_marker = False
     log = steam / "logs/bootstrap_log.txt"
     try:
         for number in signals:
@@ -442,6 +508,8 @@ def main() -> int:
             reader = LogReader(log)
             startup = Startup(time.monotonic())
             unread = reader.offset
+            # Preserve unresolved repair from before launch, even across retries.
+            keep_marker |= not marker_absent(marker)
             client = start([STEAM_COMMAND, *options])
             visible = False
             unparked_until = 0.0
@@ -479,6 +547,7 @@ def main() -> int:
                         pass
                 time.sleep(0.5)
             update_seen |= bool(UPDATE_PHASES & startup.seen)
+            keep_marker |= not reader.reliable or reader.identity is None
             mark_client(False)
             stop(client)  # whatever the client left running in its group
             if startup.terminal == "offline" and not visible and client.returncode >= 0:
@@ -499,19 +568,24 @@ def main() -> int:
         display("Steam repeatedly requested a restart. Please restart the guest.")
         return 1
     except SessionStop:
-        if (not ready_reported and not update_seen and client is not None
-                and reader is not None and startup is not None and client.poll() is None
-                and UPDATE_PHASES.isdisjoint(startup.seen)):
-            # Include lines that arrived just before the signal or that it
-            # interrupted us while processing. Keep the marker if that read
-            # cannot account for all the log data yet.
-            reader.offset, reader.pending = unread, b""
-            for line in reader.lines():
-                startup.note(line, time.monotonic())
-            if (UPDATE_PHASES.isdisjoint(startup.seen)
-                    and reader.offset >= reader.size() and not reader.pending):
-                with suppress(OSError):
-                    (steam / ".crash").unlink(missing_ok=True)
+        clean_stop = False
+        if client is not None:
+            interrupted, client = client, None
+            clean_stop = stop(interrupted)
+        if (
+            clean_stop and not keep_marker and not ready_reported and not update_seen
+            and reader is not None and startup is not None
+            and UPDATE_PHASES.isdisjoint(startup.seen)
+        ):
+            # The stopped group can no longer add update lines. Recheck from
+            # before the last read in case the signal interrupted its parsing.
+            lines = reader.complete_since(unread)
+            if lines is not None:
+                for line in lines:
+                    startup.note(line, time.monotonic())
+                if startup.terminal is None and UPDATE_PHASES.isdisjoint(startup.seen):
+                    with suppress(OSError):
+                        marker.unlink(missing_ok=True)
         raise
     finally:
         for number, handler in zip(signals, previous):

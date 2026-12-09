@@ -149,8 +149,9 @@ so a power-off orders that scope after `steam-shutdown.service`
 (`overlay/etc/systemd/system/session-.scope.d`). The unit asks the client that
 has shown Big Picture to exit, then signals the session supervisor and gives
 its reaper a bounded wait before systemd stops the login scope.
-On TERM or HUP, the supervisor clears Steam's crash marker for a running
-client when this session has shown neither Big Picture nor an update phase.
+One supervisor owns the session state and, on TERM or HUP, can clear a
+Steam crash marker created after launch once the client group stops cleanly,
+with no Big Picture window or update phase observed in the session.
 `enabled-units.txt` lists the units the build enables. `splash/` is the C++20 Kernarium boot and
 installation renderer. The audit (`verify-image.py`) requires Gamescope, the
 splash renderer, the guest graphics runtime and the VA-API backend with its
