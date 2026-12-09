@@ -4,7 +4,6 @@
 #include <algorithm>
 #include <atomic>
 #include <bit>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
@@ -188,7 +187,6 @@ epoch_from_slow_counter(std::uint64_t ticks, std::uint64_t frequency) noexcept
 		(static_cast<unsigned __int128>(ticks) * scale) >> 64);
 }
 
-#if defined(__aarch64__)
 [[nodiscard, gnu::cold, gnu::noinline]] inline std::uint64_t
 host_epoch_scale() noexcept
 {
@@ -196,7 +194,6 @@ host_epoch_scale() noexcept
 	asm volatile("mrs %0, cntfrq_el0" : "=r"(frequency));
 	return epoch_scale(static_cast<std::uint32_t>(frequency));
 }
-#endif
 
 } // namespace detail
 
@@ -205,16 +202,10 @@ host_epoch_scale() noexcept
  * 24 MHz if the host reports zero. */
 [[nodiscard]] inline std::uint64_t epoch() noexcept
 {
-#if defined(__aarch64__)
 	static const auto scale = detail::host_epoch_scale();
 	std::uint64_t ticks;
 	asm volatile("mrs %0, cntvct_el0" : "=r"(ticks));
 	return detail::epoch_from_ticks(ticks, scale);
-#else
-	return static_cast<std::uint64_t>(
-		std::chrono::steady_clock::now().time_since_epoch().count()) >>
-		(epoch_shift + 5);
-#endif
 }
 
 /* The epochs an account remembers entries for: the width of its history. */
