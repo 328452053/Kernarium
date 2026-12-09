@@ -86,7 +86,7 @@ namespace detail {
 
 } // namespace detail
 
-/* The fields appended in runtime API 61 and session_record_path, each read
+/* The image fields and session_record_path, each read
  * only after the request covers it; a field the request does not cover reads
  * as not stated. Nothing else in this file reads one of them. */
 [[nodiscard]] inline const char* imagePath(const kernarium_runtime_boot* boot)
@@ -124,6 +124,13 @@ namespace detail {
         ? boot->seed_path : nullptr;
 }
 
+[[nodiscard]] inline std::uint32_t dataLayout(const kernarium_runtime_boot* boot)
+{
+    return detail::covers(boot, offsetof(kernarium_runtime_boot, data_layout),
+                          sizeof(boot->data_layout))
+        ? boot->data_layout : 0U;
+}
+
 [[nodiscard]] inline const char* sessionRecordPath(
     const kernarium_runtime_boot* boot)
 {
@@ -136,7 +143,8 @@ namespace detail {
 /* The shapes `boot` fills in: any of rootfs_path and overlay_path is the Linux
  * shape; any of android_release_path and android_data_disk_path the Android
  * one; any of image_path, image_init, data_disk_path, seed_path and a nonzero
- * data_gib, as far as the request's struct_size covers them, the image one.
+ * data_gib or data_layout, as far as the request's struct_size covers them,
+ * the image one.
  * The other words of a shape, such as the Android knobs a Linux guest has
  * always ignored, state no shape. The caller has checked that struct_size
  * covers the fields before the image ones. */
@@ -150,7 +158,7 @@ namespace detail {
         shapes |= androidShape;
     if (imagePath(boot) != nullptr || imageInit(boot) != nullptr ||
         dataDiskPath(boot) != nullptr || dataGiB(boot) != 0U ||
-        seedPath(boot) != nullptr)
+        seedPath(boot) != nullptr || dataLayout(boot) != 0U)
         shapes |= imageShape;
     return shapes;
 }
@@ -195,6 +203,7 @@ struct ImageRequest {
     std::string dataDisk;
     /* The capacity the request states, 0 for the default. */
     std::uint32_t dataGiB {};
+    std::uint32_t dataLayout = uml::block::imageDataLegacyLayout;
     /* Empty for none. */
     std::string seed;
     /* The session record the request names, as stated; empty for none. */
@@ -395,6 +404,8 @@ inline constexpr const char* sessionRecordRefusal =
         }
     }
     request.dataGiB = dataGiB(boot);
+    if (const auto layout = dataLayout(boot); layout != 0U)
+        request.dataLayout = layout;
     if (request.dataGiB != 0U &&
         (request.dataGiB < minimumDataGiB || request.dataGiB > maximumDataGiB)) {
         error = "data_gib " + std::to_string(request.dataGiB) +
@@ -459,7 +470,7 @@ inline constexpr const char* sessionRecordRefusal =
     }
     try {
         const auto prepared = uml::block::prepareImageDataDisk(
-            image->dataDisk, image->dataGiB);
+            image->dataDisk, image->dataGiB, image->dataLayout);
         if (prepared.change != uml::block::DiskChange::none)
             std::printf("Kernarium: %s the data disk, %u GiB\n",
                         prepared.change == uml::block::DiskChange::created

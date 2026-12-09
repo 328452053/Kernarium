@@ -709,6 +709,41 @@ void testOutOfSpaceLeavesTheDisk(const fs::path &directory)
 	require(diskBytes(path) == before);
 }
 
+void testImageLayout(const fs::path &directory)
+{
+	for (const unsigned diskLayout : {2U, 3U}) {
+		const auto path = directory / (std::to_string(diskLayout) + ".img");
+		const unsigned otherLayout = diskLayout == 2U ? 3U : 2U;
+		require(block::prepareImageDataDisk(path, 4, diskLayout).change ==
+			block::DiskChange::created);
+		writeBytes(path, sentinelOffset, bytesOf("saved guest data"));
+		const auto original = diskBytes(path);
+		for (const unsigned gib : {4U, 8U}) {
+			try {
+				(void)block::prepareImageDataDisk(path, gib, otherLayout);
+				require(false, "disk for another image layout was accepted");
+			} catch (const block::ImageDataDiskError &error) {
+				require(error.failure == block::ImageDataDiskFailure::unusable);
+				const std::string_view message = error.what();
+				require(message.find("disk layout " +
+					std::to_string(diskLayout)) != std::string_view::npos,
+					"disk layout mismatch reason");
+				require(message.find("image layout " +
+					std::to_string(otherLayout)) != std::string_view::npos,
+					"image layout mismatch reason");
+			}
+			require(diskBytes(path) == original);
+		}
+		require(block::prepareImageDataDisk(path, 4, diskLayout).change ==
+			block::DiskChange::none);
+		require(diskBytes(path) == original);
+		require(block::prepareImageDataDisk(path, 8, diskLayout).change ==
+			block::DiskChange::grown);
+		require(block::validateImageDataDisk(path, diskLayout) == 8);
+	}
+	require(entryCount(directory) == 2);
+}
+
 /* The capacity a size states is compared before it is narrowed to 32 bits: a
  * size of 2^32 GiB and more once wrapped into the range. An APFS volume refuses
  * to make a file that large, so the size is tested as the number it is. */
@@ -912,6 +947,7 @@ int main(int argc, char *argv[])
 	testGrowThatCannotCloneLeavesTheDisk(fresh("cannot-clone"));
 	testVolumeWithoutCloningRefusesGrowth(fresh("unsupported-clone"));
 	testOutOfSpaceLeavesTheDisk(fresh("out-of-space"));
+	testImageLayout(fresh("image-layout"));
 	testCapacityOfSize();
 	testStagingNames(fresh("staging"));
 	testCollidingStagingNames(fresh("colliding"));

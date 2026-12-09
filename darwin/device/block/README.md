@@ -50,12 +50,14 @@ grow, validate and prepare a sparse GPT file of whole GiB, parametrised by what
 the disk is. The Android data disk above is one such value; the data disk of an
 image boot (`image_data_disk.hpp`, `UML::ImageBoot`) is the other.
 
-An image data disk is one `kernarium-data` partition with the marker that tells
-the guest's init to format it. The host never formats or rewrites such a disk:
+An image data disk has one data partition with the marker that tells
+the guest's init to format it. The GPT partition name is `kernarium-data` for
+layout 2 and `kernarium-data-v<number>` for other layouts. The host checks the
+layout before any writes. The host never formats such a disk:
 one that is not exactly this layout is an error, a larger request grows the
 disk and its partition on a volume that supports file cloning, and a smaller
 one keeps the disk as it is. A volume without cloning refuses growth with the
-disk unchanged. The layout is byte-compatible with the disks
+disk unchanged. Layout 2 is byte-compatible with the disks
 `tools/rootfs/steam-x86_64/boot.py` makes
 (`tests/unit/block/data-disk-golden`).
 

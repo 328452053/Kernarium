@@ -112,7 +112,7 @@ request of two, of none, or of a shape the loaded runtime does not boot fails
 the run with a line that says which: the Linux shape above (`rootfs_path`,
 `overlay_path`), the Android shape (`android_release_path`,
 `android_data_disk_path`), and the image shape (`image_path`, `image_init`,
-`data_disk_path`, `data_gib`, `seed_path`; runtime API 61), which either Linux
+`data_disk_path`, `data_gib`, `seed_path`, `data_layout`), which either Linux
 runtime boots. An image boot is for an image that brings its own init and its
 own persistent storage: the guest has no boot ramdisk and no overlay of the
 runtime's, its kernel mounts the EROFS image read-only as the root and runs
@@ -122,7 +122,9 @@ The runtime passes no policy argument; what the image does at boot is its own.
 
 The runtime creates a data disk that is absent as a sparse GPT of `data_gib`
 GiB, grows one that exists when `data_gib` is larger, keeps it when it is not,
-and never shrinks or formats one. An image boot reports
+and never shrinks or formats one. The application passes the image's
+`data_layout` from its release policy (runtime API 64, default 2). The runtime
+checks the disk's GPT layout number before any writes. An image boot reports
 `KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_NO_SPACE` when the host lacks
 space to prepare the disk and `KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_UNUSABLE`
 when it cannot use the disk or cannot grow it on that volume

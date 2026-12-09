@@ -144,6 +144,9 @@ void aRequestIsOfTheShapeItsPathsFillIn()
     boot = empty();
     boot.data_gib = 32;
     require(shapesOf(boot) == imageShape);
+    boot = empty();
+    boot.data_layout = 3;
+    require(shapesOf(boot) == imageShape);
     /* The words a Linux guest has always ignored state no shape. */
     boot = empty();
     boot.android_data_gib = 8;
@@ -258,15 +261,18 @@ void aCompleteImageRequestIsRead()
     require(request->dataDisk == "/data/disk.img");
     require(request->init.empty() && request->seed.empty() &&
             request->dataGiB == 0U);
+    require(request->dataLayout == 2U);
 
     boot.image_init = "/usr/local/libexec/kernarium-init";
     boot.seed_path = "/data/seed.erofs";
     boot.data_gib = 48;
+    boot.data_layout = 3;
     request = readImageRequest(boot, error);
     require(request.has_value());
     require(request->init == "/usr/local/libexec/kernarium-init");
     require(request->seed == "/data/seed.erofs");
     require(request->dataGiB == 48U);
+    require(request->dataLayout == 3U);
 }
 
 void aPathTheCommandLineCannotCarryIsRefusedByName()
@@ -437,6 +443,7 @@ void everyShorterRequestIsReadWithinItsOwnBytes()
     full.image_init = "/sbin/init";
     full.data_gib = 48;
     full.seed_path = "/data/seed.erofs";
+    full.data_layout = 3;
     full.session_record_path = "/data/record";
     const auto covered = [](std::size_t size, std::size_t offset,
                             std::size_t width) { return size >= offset + width; };
@@ -453,14 +460,17 @@ void everyShorterRequestIsReadWithinItsOwnBytes()
             size, offsetof(kernarium_runtime_boot, data_gib), sizeof(std::uint32_t));
         const bool seed = covered(
             size, offsetof(kernarium_runtime_boot, seed_path), sizeof(char*));
+        const bool layout = covered(
+            size, offsetof(kernarium_runtime_boot, data_layout), sizeof(std::uint32_t));
         require((imagePath(boot) != nullptr) == image);
         require((imageInit(boot) != nullptr) == init);
         require((dataDiskPath(boot) != nullptr) == disk);
         require((dataGiB(boot) != 0U) == gib);
         require((seedPath(boot) != nullptr) == seed);
+        require(dataLayout(boot) == (layout ? 3U : 0U));
         require(sessionRecordPath(boot) != nullptr);
         require(kernarium::imageboot::shapesOf(boot) ==
-                (image || init || disk || gib || seed ? imageShape : 0U));
+                (image || init || disk || gib || seed || layout ? imageShape : 0U));
         std::string error;
         const auto read = kernarium::imageboot::readImageRequest(boot, error);
         if (!image || !disk) {
@@ -473,6 +483,7 @@ void everyShorterRequestIsReadWithinItsOwnBytes()
         require(read->init == (init ? "/sbin/init" : ""));
         require(read->dataGiB == (gib ? 48U : 0U));
         require(read->seed == (seed ? "/data/seed.erofs" : ""));
+        require(read->dataLayout == (layout ? 3U : 2U));
     }
 }
 
@@ -923,6 +934,29 @@ void imagePreflightReportsTheRunStatus()
     require(fs::file_size(diskPath) == 1);
 }
 
+void imagePreflightRefusesADifferentDataLayout()
+{
+    const uml::testing::ScratchSubdirectory scratch {"image-layout.XXXXXX"};
+    const auto imagePath = scratch.path() / "image.erofs";
+    require(static_cast<bool>(std::ofstream {imagePath}));
+    for (const unsigned diskLayout : {2U, 3U}) {
+        const auto diskPath = scratch.path() / (std::to_string(diskLayout) + ".img");
+        auto boot = imageRequest(imagePath.c_str(), diskPath.c_str());
+        boot.data_layout = diskLayout;
+        boot.data_gib = 16;
+        std::optional<ImageRequest> image;
+        require(prepareRequest(&boot, image) == 0);
+        boot.data_layout = diskLayout == 2U ? 3U : 2U;
+        for (const unsigned gib : {16U, 32U}) {
+            boot.data_gib = gib;
+            require(prepareRequest(&boot, image) ==
+                    KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_UNUSABLE,
+                    "data layout mismatch status");
+            require(fs::file_size(diskPath) == 16U * uml::android::gibibyte);
+        }
+    }
+}
+
 } // namespace
 
 /* The preflight creates the disk normally. Only the requested growth fails. */
@@ -975,6 +1009,8 @@ int main()
         {"the-kernel-arguments-name-the-three-disks-in-order",
          theKernelArgumentsNameTheThreeDisksInOrder},
         {"image-preflight-reports-the-run-status", imagePreflightReportsTheRunStatus},
+        {"image-preflight-refuses-a-different-data-layout",
+         imagePreflightRefusesADifferentDataLayout},
     };
     return uml::testing::runNamedTests(tests);
 }
