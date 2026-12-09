@@ -150,7 +150,9 @@ struct RailStats: View {
                     .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(.secondary)
                     .textCase(.uppercase)
+                #if !NO_JIT
                 if let jit { JitBolt(jit: jit) }
+                #endif
             }
             Text(value)
                 .font(.system(size: 13, weight: .semibold, design: .rounded))

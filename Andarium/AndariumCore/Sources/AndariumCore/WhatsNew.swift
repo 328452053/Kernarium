@@ -288,6 +288,9 @@ public enum WhatsNewFeature: String, Hashable, Decodable, Sendable, CaseIterable
     /// scene's first reading of the screen, so the notes ask it each time
     /// they are drawn.
     case screenArea
+    /// The JIT, whose status and Turn on JIT are on Home: a build without it
+    /// (the AltStore configuration) has no entry about it.
+    case jit
 }
 
 private struct AnyKey: CodingKey {

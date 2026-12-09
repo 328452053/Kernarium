@@ -149,10 +149,11 @@ struct WhatsNewTests {
         let shipped = releases.filter { $0.build <= 19 }
             .flatMap(\.entries).flatMap { [$0.title, $0.text ?? ""] + $0.points }
         #expect(!shipped.contains { $0.localizedCaseInsensitiveContains("Bluetooth") })
-        // Screen area and Send feedback name a feature, each asked of the application when the notes are
-        // drawn: the others are shown on every device, and their words name the devices they are about.
-        #expect(nineteen.filter { $0.requirement != nil }.map(\.id) == ["screen-area", "send-feedback"])
+        // Screen area, the JIT and Send feedback name a feature, each asked of the application when the notes
+        // are drawn: the others are shown on every device, and their words name the devices they are about.
+        #expect(nineteen.filter { $0.requirement != nil }.map(\.id) == ["screen-area", "jit", "send-feedback"])
         #expect(nineteen.first { $0.id == "screen-area" }?.requirement == WhatsNewRequirement(feature: .screenArea))
+        #expect(nineteen.first { $0.id == "jit" }?.requirement == WhatsNewRequirement(feature: .jit))
         #expect(nineteen.first { $0.id == "send-feedback" }?.requirement == WhatsNewRequirement(feature: .sendFeedback))
         #expect(nineteen.filter { $0.place != nil }.isEmpty)
         #expect(nineteen.filter { !$0.points.isEmpty }.map(\.id) == ["build-19-fixes"])
@@ -230,6 +231,7 @@ struct WhatsNewTests {
             "add-to-home-screen": WhatsNewRequirement(feature: .addToHomeScreen),
             "send-feedback": WhatsNewRequirement(feature: .sendFeedback),
             "screen-area": WhatsNewRequirement(feature: .screenArea),
+            "jit": WhatsNewRequirement(feature: .jit),
         ])
     }
 

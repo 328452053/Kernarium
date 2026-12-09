@@ -399,6 +399,8 @@ struct WhatsNewCatalogTests {
         #expect(mail.first?.entries.first?.requirement == WhatsNewRequirement(feature: .sendFeedback))
         let area = try decode(notes(entry: entry + #", "requirement": {"feature": "screenArea"}"#))
         #expect(area.first?.entries.first?.requirement == WhatsNewRequirement(feature: .screenArea))
+        let jit = try decode(notes(entry: entry + #", "requirement": {"feature": "jit"}"#))
+        #expect(jit.first?.entries.first?.requirement == WhatsNewRequirement(feature: .jit))
         // A word that is not a feature, and one that no longer is, refuse the notes.
         for feature in [#""Pad""#, #""120Hz""#, #""highRefresh""#, #""""#, "3", "null", #"["addToHomeScreen"]"#, "true"] {
             #expect(throws: (any Error).self, "\(feature)") {
