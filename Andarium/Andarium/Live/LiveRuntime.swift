@@ -2269,32 +2269,22 @@ final class LiveRuntime: RuntimeDriver {
 
     // MARK: Statistics
 
-    /// Both readings are made on one serial queue of their own: the memory
-    /// request waits for the guest and neither runs on the main thread or on
-    /// the cooperative pool, and two never overlap.
-    private let statsQueue = DispatchQueue(label: "com.imxieyi.andarium.stats", qos: .utility)
+    private let readings = GuestReadings(queueLabel: "com.imxieyi.andarium.stats")
 
     func readStatistics() async -> StatsSample? {
-        await withCheckedContinuation { continuation in
-            statsQueue.async { continuation.resume(returning: Self.statisticsReading()) }
-        }
+        await readings.readStatistics()
     }
 
     func readGraphicsRefusals() async -> UInt64? {
-        await withCheckedContinuation { continuation in
-            statsQueue.async { continuation.resume(returning: Self.graphicsRefusalsReading()) }
-        }
+        await readings.readGraphicsRefusals()
+    }
+
+    func readGuestMemory() async -> GuestMemorySample? {
+        await readings.readGuestMemory()
     }
 
     func readGraphicsMemory(minimumIdle: Duration, minimumBytes: UInt64) async -> GraphicsMemoryReading? {
-        let (seconds, attoseconds) = minimumIdle.components
-        let idle = UInt32(clamping: max(seconds, 0) * 1000 + max(attoseconds, 0) / 1_000_000_000_000_000)
-        return await withCheckedContinuation { continuation in
-            statsQueue.async {
-                continuation.resume(
-                    returning: Self.graphicsMemoryReading(minimumIdleMilliseconds: idle, minimumBytes: minimumBytes))
-            }
-        }
+        await readings.readGraphicsMemory(minimumIdle: minimumIdle, minimumBytes: minimumBytes)
     }
 
     func reclaimGraphicsMemory(_ reading: GraphicsMemoryReading, using policy: GraphicsReclaim) async
@@ -2308,7 +2298,7 @@ final class LiveRuntime: RuntimeDriver {
     /// thread from the runtime, and it asks the guest only while the guest can
     /// be asked.
     func makeHeldGPUFreezing() -> HeldGPUFreezeSession {
-        let queue = statsQueue
+        let queue = readings.queue
         // Read off the main actor with no hop to it: the main actor may be
         // busy with an edge's own work when the freezer asks.
         let askability = pause.askability
@@ -2321,38 +2311,6 @@ final class LiveRuntime: RuntimeDriver {
             },
             guestCanBeAsked: { askability.canBeAsked },
             log: { print($0) })
-    }
-
-    func readGuestMemory() async -> GuestMemorySample? {
-        await withCheckedContinuation { continuation in
-            statsQueue.async { continuation.resume(returning: Self.guestMemoryReading()) }
-        }
-    }
-
-    private nonisolated static func graphicsMemoryReading(
-        minimumIdleMilliseconds: UInt32, minimumBytes: UInt64
-    ) -> GraphicsMemoryReading? {
-        var reading = kernarium_runtime_graphics_memory()
-        reading.struct_size = UInt32(MemoryLayout<kernarium_runtime_graphics_memory>.size)
-        reading.minimum_idle_ms = minimumIdleMilliseconds
-        reading.minimum_holder_bytes = minimumBytes
-        guard kernarium_runtime_loader_read_graphics_memory(&reading) == 0 else { return nil }
-        let count = Int(min(reading.holder_count, UInt32(KERNARIUM_RUNTIME_GRAPHICS_HOLDERS)))
-        let holders = withUnsafeBytes(of: &reading.holders) { raw -> [GraphicsHolder] in
-            let table = raw.bindMemory(to: kernarium_runtime_graphics_holder.self)
-            return (0..<count).map { index in
-                var entry = table[index]
-                let name = withUnsafeBytes(of: &entry.name) { bytes in
-                    String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
-                }
-                return GraphicsHolder(
-                    pid: entry.pid, contexts: entry.context_count, bytes: entry.bytes,
-                    idle: .milliseconds(entry.idle_ms), name: name)
-            }
-        }
-        return GraphicsMemoryReading(
-            budgetBytes: reading.budget_bytes, usageBytes: reading.usage_bytes, contextBytes: reading.context_bytes,
-            refusals: reading.memory_refusals, guestReclaims: reading.guest_reclaims != 0, holders: holders)
     }
 
     /// The processes with a request waiting behind the held GPU: the guest's
@@ -2374,33 +2332,6 @@ final class LiveRuntime: RuntimeDriver {
             }
         }
         return GPUWaiterReading(held: reading.held != 0, waiters: waiters)
-    }
-
-    private nonisolated static func graphicsRefusalsReading() -> UInt64? {
-        var reading = kernarium_runtime_statistics()
-        reading.struct_size = UInt32(MemoryLayout<kernarium_runtime_statistics>.size)
-        guard kernarium_runtime_loader_read_statistics(&reading) == 0 else { return nil }
-        return reading.gpu_memory_refusals
-    }
-
-    private nonisolated static func statisticsReading() -> StatsSample? {
-        var reading = kernarium_runtime_statistics()
-        reading.struct_size = UInt32(MemoryLayout<kernarium_runtime_statistics>.size)
-        guard kernarium_runtime_loader_read_statistics(&reading) == 0 else { return nil }
-        return StatsSample(
-            bootIndex: reading.boot_index, processorCount: reading.processor_count,
-            timestampNanoseconds: reading.timestamp_ns, processorTimeNanoseconds: reading.processor_time_ns,
-            presentedFrames: reading.presented_frames, ramBytes: reading.memory_bytes,
-            ramHeldBytes: reading.memory_held_bytes, gpuMemoryBudgetBytes: reading.gpu_memory_budget_bytes,
-            gpuMemoryUsedBytes: reading.gpu_memory_used_bytes
-        )
-    }
-
-    private nonisolated static func guestMemoryReading() -> GuestMemorySample? {
-        var reading = kernarium_runtime_guest_memory()
-        reading.struct_size = UInt32(MemoryLayout<kernarium_runtime_guest_memory>.size)
-        guard kernarium_runtime_loader_read_guest_memory(&reading) == 0 else { return nil }
-        return GuestMemorySample(totalBytes: reading.total_bytes, availableBytes: reading.available_bytes)
     }
 
     // MARK: Thermal state

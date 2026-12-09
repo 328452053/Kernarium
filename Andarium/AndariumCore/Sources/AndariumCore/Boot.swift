@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 import Foundation
+import GuestHostCore
 
 /// How far a boot has got, in the order a boot passes through it.
 public enum BootMilestone: Int, Comparable, Sendable {
@@ -28,10 +29,9 @@ public enum BootMilestone: Int, Comparable, Sendable {
 /// keeps the unfinished line.
 public struct ConsoleScanner: Sendable {
     /// A line longer than this is dropped: no marker is that long.
-    static let maximumLine = 4096
+    static let maximumLine = ConsoleLineSplitter.maximumLineBytes
 
-    private var pending = ""
-    private var discarding = false
+    private var lines = ConsoleLineSplitter()
     private let retainOutput: Bool
     private var quote: ConsoleQuote?
     /// Up to 4 KiB of whole lines from this boot. A line the scanner drops
@@ -107,40 +107,31 @@ public struct ConsoleScanner: Sendable {
     }
 
     private mutating func scan(_ text: String) -> [Report] {
+        // Move the splitter out while the line callback updates this scanner.
+        var splitter = ConsoleLineSplitter()
+        swap(&splitter, &lines)
         var found: [Report] = []
-        // Scalars, not characters: "\r\n" is one character.
-        for scalar in text.unicodeScalars {
-            if scalar == "\n" || scalar == "\r" {
-                if !discarding {
-                    var report = Report()
-                    report.milestone = Self.milestone(in: pending)
-                    let completed = bootCompletedCount
-                    noteCompletion(in: pending)
-                    report.bootCompleted = bootCompletedCount > completed
-                    if pending.contains(Self.recoveryLine) {
-                        recoveryStartedCount += 1
-                        report.recoveryStarted = true
-                    }
-                    if Self.isRecord(pending, Self.shutdownRecord) {
-                        shutdownStartedCount += 1
-                        report.shutdownStarted = true
-                    }
-                    if Self.isRecord(pending, Self.zygoteStartRecord) {
-                        zygoteStartedCount += 1
-                        report.zygoteStarted = true
-                    }
-                    if !report.isEmpty { found.append(report) }
-                }
-                pending.removeAll(keepingCapacity: true)
-                discarding = false
-            } else if !discarding {
-                pending.unicodeScalars.append(scalar)
-                if pending.utf8.count > Self.maximumLine {
-                    pending.removeAll(keepingCapacity: true)
-                    discarding = true
-                }
+        splitter.feed(text) { line in
+            var report = Report()
+            report.milestone = Self.milestone(in: line)
+            let completed = bootCompletedCount
+            noteCompletion(in: line)
+            report.bootCompleted = bootCompletedCount > completed
+            if line.contains(Self.recoveryLine) {
+                recoveryStartedCount += 1
+                report.recoveryStarted = true
             }
+            if Self.isRecord(line, Self.shutdownRecord) {
+                shutdownStartedCount += 1
+                report.shutdownStarted = true
+            }
+            if Self.isRecord(line, Self.zygoteStartRecord) {
+                zygoteStartedCount += 1
+                report.zygoteStarted = true
+            }
+            if !report.isEmpty { found.append(report) }
         }
+        swap(&splitter, &lines)
         return found
     }
 
@@ -190,9 +181,8 @@ public struct ConsoleScanner: Sendable {
     /// leave the next boot's completion looking like the old one's. The counts
     /// only grow, as a reader that compares them expects.
     public mutating func beginBoot() {
-        pending.removeAll(keepingCapacity: true)
+        lines.reset()
         quote = retainOutput ? ConsoleQuote() : nil
-        discarding = false
         completedByApex = false
         completionCounted = false
     }

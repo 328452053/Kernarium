@@ -279,6 +279,22 @@ uml_add_unit_test(NAME kernarium-loader-publish
     COMMAND uml_kernarium_loader_memory_pressure_tests --publish
     TIMEOUT 60
     LABELS kernarium)
+uml_add_unit_test(NAME kernarium-loader-console
+    COMMAND uml_kernarium_loader_memory_pressure_tests --console
+    TIMEOUT 60
+    LABELS kernarium)
+
+add_executable(uml_kernarium_console_output_relay_tests console_output_relay_tests.mm)
+target_include_directories(uml_kernarium_console_output_relay_tests PRIVATE
+    ${PROJECT_SOURCE_DIR}/GuestHost/Sources
+    ${PROJECT_SOURCE_DIR}/darwin/api/include)
+target_link_libraries(uml_kernarium_console_output_relay_tests PRIVATE
+    "-framework Foundation" "-framework MetalKit")
+uml_add_unit_test(NAME kernarium-console-output-relay
+    COMMAND uml_kernarium_console_output_relay_tests
+    TIMEOUT 60
+    LABELS kernarium)
+
 uml_add_unit_test(NAME kernarium-loader-api-table
     COMMAND uml_kernarium_loader_memory_pressure_tests --table
     TIMEOUT 60
@@ -312,7 +328,22 @@ add_executable(uml_kernarium_image_boot_tests image_boot_tests.cpp)
 target_include_directories(uml_kernarium_image_boot_tests PRIVATE
     ${PROJECT_SOURCE_DIR}/Kernarium/Runtime
     ${PROJECT_SOURCE_DIR}/darwin/device)
-target_link_libraries(uml_kernarium_image_boot_tests PRIVATE UML::ImageBoot)
+target_link_libraries(uml_kernarium_image_boot_tests PRIVATE
+    UML::ApiContract UML::ImageBoot "-framework CoreFoundation")
 uml_add_unit_test(NAME kernarium-image-boot
     COMMAND uml_kernarium_image_boot_tests
+    LABELS kernarium)
+
+add_executable(uml_kernarium_restart_endpoint_tests restart_endpoint_tests.cpp)
+target_include_directories(uml_kernarium_restart_endpoint_tests PRIVATE
+    ${PROJECT_SOURCE_DIR}/Kernarium/Runtime
+    ${PROJECT_SOURCE_DIR}/darwin
+    ${PROJECT_SOURCE_DIR}/darwin/runtime
+    ${PROJECT_SOURCE_DIR}/tests/unit/emulator)
+target_link_libraries(uml_kernarium_restart_endpoint_tests PRIVATE
+    UML::ConsoleDevice
+    UML::MemorySharedBacking
+    uml_emulator_test_variant)
+uml_add_unit_test(NAME kernarium-restart-endpoints
+    COMMAND uml_kernarium_restart_endpoint_tests
     LABELS kernarium)

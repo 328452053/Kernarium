@@ -11,8 +11,10 @@
 #include "platform/apple/host_features.hpp"
 #include "platform/run_routing.hpp"
 #include "require.hpp"
+#include "refused_device_run.hpp"
 #include "run_window_slot.hpp"
 #include "runtime/context.hpp"
+#include "runtime/execution_engine.hpp"
 #include "scratch_backing.hpp"
 #include "testing.hpp"
 #include "uml_darwin_cpu.h"
@@ -76,6 +78,7 @@ struct NativeShadowKernelState final {
 NativeShadowKernelState native_shadow_a;
 NativeShadowKernelState native_shadow_b;
 
+using uml::testing::refused_device_run;
 using uml::testing::require;
 
 void test_c_api_rejects_inconsistent_creation_inputs()
@@ -268,6 +271,10 @@ using uml::testing::make_emulator;
 
 void test_capabilities_describe_the_kernel()
 {
+	const char *missing_handle[]{"uml-test-null-handle"};
+	require(refused_device_run(nullptr, missing_handle) ==
+			-UML_EMULATOR_INVALID_ARGUMENT,
+		"a null emulator handle was accepted");
 	const auto empty = create_emulator({
 		.abi_version = UML_EMULATOR_ABI_VERSION,
 		.struct_size = sizeof(uml_emulator_config),
@@ -282,7 +289,7 @@ void test_capabilities_describe_the_kernel()
 		capabilities.platform != nullptr,
 		"a handle without a kernel misreported its capabilities");
 	const char *arguments[]{"uml-test"};
-	require(uml_emulator_run(empty.get(), 1, arguments, nullptr) ==
+	require(refused_device_run(empty.get(), arguments) ==
 			-UML_EMULATOR_UNSUPPORTED,
 		"a handle without a kernel did not refuse to run");
 
@@ -362,8 +369,7 @@ void test_run_the_host_cannot_hold_fails_before_the_kernel_starts()
 	const char *arguments[]{"uml-test", "--execution-engine=gadgets"};
 	uml::emulator::testing::place_native_kernel_window(
 		beyond_the_address_space);
-	const int refused =
-		uml_emulator_run(emulator.get(), 2, arguments, nullptr);
+	const int refused = refused_device_run(emulator.get(), arguments);
 	uml::emulator::testing::place_native_kernel_window(
 		uml::testing::native_test_window_start);
 	require(refused == -UML_EMULATOR_OUT_OF_MEMORY,
@@ -484,26 +490,35 @@ void test_run_boundary()
 		"the sequential JIT run did not enter the kernel, or kept "
 		"the previous run's top-byte-ignore off switch");
 
+	require(refused_device_run(emulator.get(), jit_arguments, environment,
+			uml::testing::fail_next_allocation) == -UML_EMULATOR_OUT_OF_MEMORY,
+		"an argument allocation failure escaped the public run boundary");
+	require(uml::runtime::acquire_translation_cache_run_session(),
+		"could not reserve a JIT session before the test run");
+	const int refused_session =
+		refused_device_run(emulator.get(), jit_arguments, environment);
+	uml::runtime::release_translation_cache_run_session();
+	require(refused_session == -UML_EMULATOR_RUNTIME_ERROR,
+		"the run started with the JIT session already held");
+
 	const char *invalid_arguments[]{
 		"uml-test", "--execution-engine=invalid"};
-	require(uml_emulator_run(
-			emulator.get(), 2, invalid_arguments, environment) ==
+	require(refused_device_run(emulator.get(), invalid_arguments, environment) ==
 		-UML_EMULATOR_INVALID_ARGUMENT,
 		"invalid execution engine was accepted");
 	const char *invalid_fallback[]{
 		"uml-test", "--jit-gadget-fallback=off"};
-	require(uml_emulator_run(
-			emulator.get(), 2, invalid_fallback, environment) ==
+	require(refused_device_run(emulator.get(), invalid_fallback, environment) ==
 		-UML_EMULATOR_INVALID_ARGUMENT,
 		"removed JIT gadget fallback option was accepted");
 	const char *below_minimum_budget[]{
 		"uml-test", "--execution-engine=jit", "--jit-cache-budget=1K"};
-	require(uml_emulator_run(emulator.get(), 3, below_minimum_budget,
+	require(refused_device_run(emulator.get(), below_minimum_budget,
 			environment) == -UML_EMULATOR_RUNTIME_ERROR,
 		"below-minimum JIT budget did not fail launch clearly");
 	const char *incompatible_budget[]{
 		"uml-test", "--execution-engine=jit", "--jit-cache-budget=1G"};
-	require(uml_emulator_run(emulator.get(), 3, incompatible_budget,
+	require(refused_device_run(emulator.get(), incompatible_budget,
 			environment) == -UML_EMULATOR_RUNTIME_ERROR,
 		"sequentially incompatible JIT budget did not fail launch clearly");
 }

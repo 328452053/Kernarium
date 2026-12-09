@@ -59,6 +59,53 @@ class AcknowledgementsTests(unittest.TestCase):
     def test_the_resource_covers_what_the_app_embeds(self) -> None:
         self.assertEqual(self.problems(self.document), [])
 
+    def test_rendered_digests_reject_edits_to_the_bundled_resource(self) -> None:
+        digests = json.loads(ack.RENDERED_DIGESTS.read_bytes())
+        self.assertEqual(ack.check_rendered(self.document, digests), [])
+        for name, edit in (
+            ("libffi", lambda texts: texts[0].update(text=texts[0]["text"].replace("granted", "denied", 1))),
+            ("pcre2", lambda texts: texts[0].update(text=texts[0]["text"][:500])),
+            ("libslirp", lambda texts: texts.pop(1)),
+        ):
+            with self.subTest(project=name):
+                document = copy.deepcopy(self.document)
+                project = next(row for row in document["projects"] if row["id"] == name)
+                edit(project["texts"])
+                self.assertEqual(self.problems(document), [])
+                self.assertEqual(ack.check_rendered(document, digests),
+                                 [f"project {name}: rendered notice differs from the verified digest"])
+
+    def test_shipped_host_notices_include_verbatim_attributions_and_terms(self) -> None:
+        # Digests of the source notice spans and the pinned LLVM archive
+        # members, independent of the generated digest file.
+        expected = (
+            ("mesa", "KosmicKrisp", "b0f7fbe70f6d8e5be4defae0f6bb857ad0d810bd6cfd6e8a90410979d2d4087c"),
+            ("mesa", "KosmicKrisp", "8d91c47ba3d45ba9ae72f5b454fd0e53eb586267c96d52545d64fca72e79a3d8"),
+            ("mesa", "KosmicKrisp", "705cc62bcb39b4c18da5b04c639b330ee006572c4551899f2cb1fcea915daf2d"),
+            ("mesa", None, "5e440b642bce3465837714c8efae0415b9410be043ef47d1c3a7cf4f623cc21c"),
+            ("mesa", None, "e3dd8f67eab9869c1fc4937d718a76d7e8954621dbf67909d002eebca3589d91"),
+            ("mesa", None, "7686e44bc0755c24cd38c687d024ada13325ecbb4689dad85ab7af30eca8e7d1"),
+            ("mesa", None, "34b3730785f1a6d2386ce6a3b88be56978a57fc8531b63bdf3d7006492922fc7"),
+            ("mesa", None, "31279e12ebd426fb9c4a8e379e7d5d7a718c95276d1698b0f43f5abaeb1d1cc8"),
+            ("mesa", None, "64ff347a61e8f111098afc7d01b15b09ec1029bbe180953e538f9f18854f145c"),
+            ("mesa", None, "6a94bedb8b707ed97f6e310d0d015ab14e0683ffa0a612b02958581b9cc9fc0e"),
+            ("virglrenderer", None, "8d91c47ba3d45ba9ae72f5b454fd0e53eb586267c96d52545d64fca72e79a3d8"),
+            ("libslirp", None, "eacc5db76b5a668e2f6614f3cc7ddfd36e1034165d20cb581ac7a87aba0f0b42"),
+            ("libslirp", None, "845e3335aaf4d5c29ee762f3be835208f2c07f1e62605046be1c2038cf729bfa"),
+            ("llvm", "Lavapipe", "8d85c1057d742e597985c7d4e6320b015a9139385cff4cbae06ffc0ebe89afee"),
+            ("llvm", "Lavapipe", "c66aa20ba642ec682ba33135277d3ec39cd76e02b30d04ba78474694f6ce4ee6"),
+            ("llvm", "Lavapipe", "b1cf8c131fde359482a311e7392deb93e5f6c4823af202458848f6acef6c3af5"),
+        )
+        projects = {project["id"]: project for project in self.document["projects"]}
+        for name, framework, digest in expected:
+            with self.subTest(project=name, digest=digest):
+                project = projects[name]
+                self.assertEqual(
+                    [text.get("requires_framework", project.get("requires_framework"))
+                     for text in project["texts"] if hashlib.sha256(text["text"].encode()).hexdigest() == digest],
+                    [framework],
+                )
+
     def test_the_inputs_are_not_empty(self) -> None:
         # A checker that finds nothing to check proves nothing.
         self.assertGreaterEqual(len(self.frameworks), 5)
@@ -128,26 +175,26 @@ class AcknowledgementsTests(unittest.TestCase):
         for expected in ("Android Open Source Project", "LineageOS", "Linux", "Mesa", "virglrenderer"):
             self.assertIn(expected, names)
 
-    def test_a_simulator_only_framework_is_covered_by_its_project_and_not_listed(self) -> None:
-        # The application embeds the Simulator's Vulkan driver, and the resource every product bundles
-        # does not name it.
+    def test_a_simulator_only_framework_gates_its_notices(self) -> None:
         self.assertIn("Lavapipe", self.frameworks)
         self.assertEqual(ack.SIMULATOR_ONLY_FRAMEWORKS, {"Lavapipe": "mesa"})
-        self.assertNotIn("Lavapipe", ack.RESOURCE.read_text(encoding="utf-8"))
         mesa = next(project for project in self.document["projects"] if project["id"] == "mesa")
         self.assertEqual(mesa["frameworks"], ["MesaEGL", "MesaGallium", "KosmicKrisp"])
+        llvm = next(project for project in self.document["projects"] if project["id"] == "llvm")
+        self.assertEqual(llvm["requires_framework"], "Lavapipe")
         self.assertEqual(self.problems(self.document), [])
 
     def test_a_simulator_only_framework_needs_its_entry_its_project_and_its_embedding(self) -> None:
         def problems(frameworks, table):
             return ack.check_document(self.document, frameworks, self.components, table)
 
-        self.assertEqual(problems(self.frameworks, {}), ["embedded framework Lavapipe has no acknowledgement"])
+        self.assertIn("embedded framework Lavapipe has no acknowledgement", problems(self.frameworks, {}))
         found = problems(self.frameworks, {"Lavapipe": "no-such-project"})
         self.assertIn("Simulator-only framework Lavapipe: 'no-such-project' is not a project", found)
-        self.assertEqual(problems(self.frameworks - {"Lavapipe"}, ack.SIMULATOR_ONLY_FRAMEWORKS),
-                         ["acknowledged framework Lavapipe is not embedded"])
-        self.assertEqual(problems(self.frameworks - {"Lavapipe"}, {}), [])
+        self.assertIn("acknowledged framework Lavapipe is not embedded",
+                      problems(self.frameworks - {"Lavapipe"}, ack.SIMULATOR_ONLY_FRAMEWORKS))
+        self.assertIn("llvm: requires framework Lavapipe that the application does not embed",
+                      problems(self.frameworks - {"Lavapipe"}, {}))
 
     def test_the_command_line_check_passes(self) -> None:
         result = subprocess.run(
@@ -214,7 +261,9 @@ class TranslatedLibrariesTests(unittest.TestCase):
             notices, _ = ack.translated_notices(self.artifact(libraries))
         self.assertEqual([n["title"] for n in notices],
                          ["Apache License", "Permission is hereby granted, free of charge.", "Z notice"])
-        self.assertEqual(notices[0]["text"].split(), apache.split())
+        self.assertEqual(notices[0]["text"], min(apache, padded))
+        self.assertEqual(notices[1]["text"], "Permission is hereby granted, free of charge.\n")
+        self.assertEqual(notices[2]["text"], "=====\nZ notice\n")
         # The same notice under one identifier with texts that differ in white space: one entry.
         with mock.patch.object(ack.release_artifact, "verify", return_value={}):
             self.assertEqual(ack.translated_notices(self.artifact(list(reversed(libraries))))[0], notices)
@@ -303,20 +352,6 @@ class GeneratedFromTests(unittest.TestCase):
             _, digest = ack.translated_notices(directory)
         self.assertEqual(digest, hashlib.sha256((directory / "licences.json").read_bytes()).hexdigest())
 
-    def test_the_generator_writes_the_digest_it_was_given(self) -> None:
-        class Texts:
-            """Any license file, with the placeholder the MIT template fills."""
-
-            def read(self, source, relative, **options):
-                return "Permission is granted.\n\nCopyright (c) <year> <copyright holders>\n"
-
-            def agreeing(self, copies):
-                return self.read(*copies[0])
-
-        document = ack.build(Texts(), [{"title": "Notice", "text": "Notice"}], "cd" * 32)  # type: ignore[arg-type]
-        self.assertEqual(document[ack.GENERATED_FROM], {ack.AOT_LICENCES_KEY: "cd" * 32})
-        self.assertEqual(json.loads(ack.render(document))[ack.GENERATED_FROM], document[ack.GENERATED_FROM])
-
     def test_the_archive_check_reads_the_keys_the_generator_writes(self) -> None:
         spec = importlib.util.spec_from_file_location(
             "check_embedded_artifacts", REPOSITORY / "scripts/check-embedded-artifacts.py")
@@ -380,37 +415,99 @@ class RootProjectsTests(unittest.TestCase):
 
     def test_the_gpl3_text_is_taken_only_from_copies_that_agree(self) -> None:
         root = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
-        for name, data in (("one", b"GNU GENERAL PUBLIC LICENSE\r\nVersion 3\r\n"), ("two", b"GNU GENERAL PUBLIC LICENSE\nVersion 3\n"),
-                           ("three", b"GNU GENERAL PUBLIC LICENSE\nVersion 3.\n")):
+        original = b"GNU GENERAL PUBLIC LICENSE\r\nVersion 3\r\n"
+        pins = {}
+        for name, data in (("one", original), ("two", original), ("three", original.replace(b"\r\n", b"\n"))):
             (root / name).mkdir()
             (root / name / "COPYING").write_bytes(data)
-        texts = ack.Texts(root, None)
-        # Line endings are normalised away; nothing else is.
-        self.assertEqual(texts.agreeing((("one", "COPYING"), ("two", "COPYING"))).split(), ["GNU", "GENERAL", "PUBLIC", "LICENSE", "Version", "3"])
-        with self.assertRaises(ack.Problem) as raised:
+            pins[f"{name}/COPYING"] = hashlib.sha256(data).hexdigest()
+        texts = ack.Texts(root, None, pins)
+        self.assertEqual(texts.agreeing((("one", "COPYING"), ("two", "COPYING"))).encode(), original)
+        with self.assertRaisesRegex(ack.Problem, "copies of one license text differ"):
             texts.agreeing((("one", "COPYING"), ("three", "COPYING")))
-        self.assertIn("differ", str(raised.exception))
-        self.assertEqual(len(ack.GPL3_COPIES), 2)
-        self.assertEqual(len({source for source, _ in ack.GPL3_COPIES}), 2)
 
 
-class ReflowTests(unittest.TestCase):
-    def test_hard_wrapped_paragraphs_join_and_blocks_stay(self) -> None:
-        wrapped = (
-            "The licenses for most software are designed to take away your freedom to\n"
-            "share and change it.  By contrast, the GNU General Public License is\n"
-            "intended to guarantee your freedom to share and change free software."
-        )
-        block = "Juha Pirkola.\nGregory M. Christy.\nThe Regents of the University of California."
-        text = f"{wrapped}\n\n{block}"
-        result = ack.reflow(text)
-        self.assertEqual(result.split("\n\n")[0].count("\n"), 0)
-        self.assertEqual(result.split("\n\n")[1], block)
-        self.assertEqual(result.split(), text.split())
+class VerbatimNoticesTests(unittest.TestCase):
+    # Independent source files, including whitespace, metadata and code that
+    # must not be confused with the notice itself.
+    MIT_TERMS = "Permission is hereby granted\nwith conditions.\n"
+    MESA_NOTICE = "Mesa fixture\n============\n\nCopyright Example Author.\n"
+    MESA_HEADER = "/*\n * Notice for Mesa core.\n */"
+    VENUS_HEADER = "/*\n * Copyright 2020 Example Author.\n * SPDX-License-Identifier: MIT\n */"
+    VENUS_XML = "\n  Copyright protocol authors.\n  SPDX-License-Identifier: MIT\n"
+    VIRGL_NOTICE = (
+        "Copyright (c) Example Authors.\r\n\r\n"
+        "\tPermission is hereby granted, free of charge, to any person obtaining\r\n"
+        "\ta copy of this software and its associated documentation files, with\r\n"
+        "\tthe conditions given below.  \r\n"
+    )
+    EPOXY_NOTICE = "/*\n * Example libepoxy notice.\n * Copyright Example Author <author@example.org>.\n */\n"
+    PCRE_NOTICE = "PCRE2 fixture\n\n| File | SPDX identifier |\n| pcre2.c | BSD-3-Clause |\n"
+    GVDB_NOTICE = "   GVDB's own LGPL copy\n"
+    GPL3_NOTICE = "   Independent GPL-3 text\n"
+    SOURCES = {
+        "mesa/docs/license.rst": MESA_NOTICE,
+        "mesa/src/mesa/main/context.c": MESA_HEADER + "\nvoid render(void);\n",
+        "mesa/licenses/MIT": "License-Text:\nCopyright (c) <year> <copyright holders>\n\n" + MIT_TERMS,
+        "venus-protocol/templates/common.h": VENUS_HEADER + "\nint fixture;\n",
+        "venus-protocol/xmls/VK_MESA_venus_protocol.xml": f"<registry><comment>{VENUS_XML}</comment></registry>",
+        "virglrenderer/COPYING": VIRGL_NOTICE,
+        "libepoxy/COPYING": EPOXY_NOTICE,
+        "vulkan-headers/LICENSES/MIT.txt": "  Vulkan Headers MIT licence.\n",
+        "vulkan-headers/LICENSES/Apache-2.0.txt": "   Shared Apache licence.\n",
+        "linux/LICENSES/preferred/GPL-2.0": "Meta: GPL\nLicense-Text:\n\n GPL text\n",
+        "linux/LICENSES/exceptions/Linux-syscall-note": "License-Text:\nLinux syscall terms\n",
+        "glib-ios/LICENSES/LGPL-2.1-or-later.txt": "   GLib's LGPL text\n",
+        "gvdb/COPYING": GVDB_NOTICE,
+        "gawk/COPYING": GPL3_NOTICE,
+        "libiconv/COPYING": GPL3_NOTICE,
+        "libffi/LICENSE": "   libffi terms\n",
+        "libslirp/LICENSE": "libslirp conditions\n",
+        "libslirp/COPYRIGHT": "libslirp contributors\n",
+        "pcre2/LICENCE.md": PCRE_NOTICE,
+        "proxy-libintl/COPYING": "\tProxy libintl terms\n",
+    }
 
-    def test_a_changed_word_is_refused(self) -> None:
-        with self.assertRaises(ack.Problem):
-            ack.clean("one two three", original="one two four")
+    def setUp(self) -> None:
+        self.root = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        pins = {}
+        for relative, text in self.SOURCES.items():
+            path = self.root / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(text.encode())
+            pins[relative] = hashlib.sha256(text.encode()).hexdigest()
+        self.texts = ack.Texts(self.root, self.root / "linux", pins)
+
+    def generate(self) -> tuple[dict, dict]:
+        llvm = ack.project_entry(id="llvm", texts=[{"text": "Synthetic LLVM permission.\n"}])
+        table = ack.build(self.texts, [{"title": "Notice", "text": "Notice"}], "cd" * 32, llvm, "BLAKE3 terms")
+        document = json.loads(ack.render(table))
+        return document, {project["id"]: project for project in document["projects"]}
+
+    def test_hard_wraps_and_whitespace_survive_json(self) -> None:
+        document, projects = self.generate()
+        self.assertEqual(projects["virglrenderer"]["texts"], [{"text": self.VIRGL_NOTICE}])
+        self.assertEqual(projects["libepoxy"]["texts"], [{"text": self.EPOXY_NOTICE}])
+        self.assertEqual(projects["pcre2"]["texts"], [{"text": self.PCRE_NOTICE}])
+        gvdb_license = projects["gvdb"]["licenses"][0]
+        self.assertEqual(document["licenses"][gvdb_license]["text"], self.GVDB_NOTICE)
+        self.assertEqual(document["licenses"]["gpl-2.0"]["text"], "\n GPL text\n")
+        self.assertEqual(document[ack.GENERATED_FROM], {ack.AOT_LICENCES_KEY: "cd" * 32})
+
+    def test_graphics_use_original_notices_not_a_filled_template(self) -> None:
+        document, projects = self.generate()
+        self.assertEqual(projects["mesa"]["texts"],
+                         [{"text": self.MESA_NOTICE}, {"text": self.MESA_HEADER}, {"text": "BLAKE3 terms"}])
+        venus = projects["venus-protocol"]
+        self.assertEqual(venus["texts"], [{"text": self.VENUS_HEADER}, {"text": self.VENUS_XML}])
+        self.assertEqual(venus["licenses"], ["mit"])
+        self.assertEqual(document["licenses"]["mit"]["text"], self.MIT_TERMS)
+
+    def test_changed_source_bytes_do_not_match_the_reviewed_digest(self) -> None:
+        relative = "virglrenderer/COPYING"
+        (self.root / relative).write_bytes(self.VIRGL_NOTICE.encode() + b"\n")
+        with self.assertRaisesRegex(ack.Problem, f"{relative} does not match its pinned notice digest"):
+            self.generate()
 
 
 if __name__ == "__main__":

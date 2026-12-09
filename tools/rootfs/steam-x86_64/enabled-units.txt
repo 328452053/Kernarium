@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Units build.sh enables in the image, one per line. The gamepad relay's unit
-# (the guest half of the on-screen and physical controllers) joins this list
-# with its file under overlay/etc/systemd/system/.
+# Units build.sh enables in the image, one per line.
 systemd-networkd.service
 systemd-resolved.service
 steam-gaming.service
+kernarium-steam-progress.path
 steam-shutdown.service

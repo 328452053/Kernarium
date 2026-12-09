@@ -33,19 +33,21 @@ of what was fetched.
 
 `resolve-pins.py` proposes a lock from the live services and changes nothing;
 `prepare-inputs.py` is the only network stage of a build: it downloads the
-installer package the lock names, verifies it, and builds the Debian base and
-builder roots from the snapshot with `mmdebstrap`; it removes the inputs of
-earlier locks that this one no longer names. A fetched payload is checked
-against the lock before it takes its name, and a fetched source clone before it
-takes its place. `prepare-base.sh` records the digests of the root archives as
-it makes them; a kept archive is reused only when its sums file names exactly the
-archives and their package lists, each once and none a link, in strict
-checksum syntax (a bare name is no row), and all still match. Any other root is rebuilt, never reused or extracted, and only recorded
-digests are receipted. The roots are made for one policy digest, which covers
-the lock, the package lists, `prepare-base.sh`, `run-in-root.sh` and
+pinned installer and graphics inputs, and builds the Debian base and builder
+roots from the snapshot with `mmdebstrap`. The build-only Wayland protocols
+archive is pinned in [`../vulkan/archives.tsv`](../vulkan/archives.tsv). Fetched
+payloads and source clones are checked against their pins before publication.
+`prepare-base.sh` records the digests of the root archives as it makes them;
+a kept archive is reused only when its sums file names exactly the archives
+and their package lists, each once and none a link, in strict checksum syntax
+(a bare name is no row), and all still match. Any other root is rebuilt,
+never reused or extracted, and only recorded digests are receipted. The roots
+are made for one policy digest, which covers the lock, the package lists,
+`prepare-base.sh`, `run-in-root.sh` and
 `steam_inputs.py`. `prepare-inputs.py --root PATH --verify` (or `--no-fetch`)
 re-hashes every prepared payload and reads every prepared source without the
-network, and reports what is missing.
+network. Payload names in the receipt are relative to the prepared root, so a
+verified cache can be relocated.
 Preparation takes an exclusive lock on the resolved input cache and fails
 immediately when it is busy. Verification uses the existing cache lock in
 shared, read-only mode to avoid reading an in-progress publication.
@@ -67,14 +69,13 @@ tools/rootfs/steam-x86_64/prepare-inputs.py --root /work/inputs
 tools/rootfs/steam-x86_64/build-graphics.sh --inputs /work/inputs --work /work/graphics \
   --output /work/graphics-out
 tools/rootfs/steam-x86_64/build.sh --inputs /work/inputs --graphics /work/graphics-out \
-  --work /work/image --output-dir /work/candidate
+  --installer-notice /work/installer-notice.json --work /work/image --output-dir /work/candidate
 ```
 
 `build-graphics.sh` builds the guest Venus/Zink runtime inside the builder root
-from the pinned sources, through `../vulkan/build-runtime.py`; only the sources
-the lock names enter the builder. The replay commits there carry the author and
-committer Git resolves for the user running the script, so that user needs a
-configured identity. `build.sh`
+through [`../vulkan/build-runtime.py`](../vulkan/README.md#relocatable-guest-runtime).
+The replay commits carry the author and committer Git resolves for the user
+running the script, so that user needs a configured identity. `build.sh`
 assembles the root, places the installer (`install-installer.py`, which reads
 the binary out of the pinned package and writes it through no link) and seals
 the image in the compression variants `build.sh --variants` names (`zstd3-1m`,
@@ -109,7 +110,9 @@ publisher hashes the image once as it stages it and refuses the candidate unless
 that digest is the candidate's sum and the receipt's, the receipt names this
 commit's audit script and lock, the image's superblock accounts for the whole
 file, and the build consumed exactly this commit's input files and built the
-guest graphics runtime from the pinned sources. Accepting is the commit of
+guest graphics runtime from the pinned sources. New verification and acceptance
+require schema 4. A schema 3 release can be installed against its committed
+acceptance descriptor. Accepting is the commit of
 [`metadata/accepted-release.env`](metadata/accepted-release.env), whose text
 `--print-acceptance` prints: the release ID, the digests of the manifest, the
 image and the installer, the data layout, the kernel and the Git object ID of
@@ -119,6 +122,35 @@ accepted release below `.build/deckarium/releases`, and
 `stage-system-image.py` stages it as `.build/deckarium-system` (the manifest,
 the image, `guest/disk-policy.json` and the licence inventory), which an
 application bundles as `deckarium-system`.
+The licence inventory identifies installed Debian packages and directly
+installed components. The Wayland protocols archive and private prefix are
+build-only inputs, not shipped components. The graphics receipt carries the
+notices measured from the Mesa Venus and Vulkan Loader source trees. Assembly
+verifies these against the prepared pinned Git objects. The sealed image audit records the version,
+identifier and notice digest for each directly installed component with a
+notice in the image. Publication compares those records with the licence
+inventory, the pinned graphics provenance and the tracked project notices.
+Schema 4 releases reconcile licence rows against the package inventory and
+bind these three files through the release manifest.
+
+| File | Contract |
+| --- | --- |
+| `inventory/packages.tsv` | Tab-separated header and columns `package`, `version`, `architecture`. One row per installed dpkg tuple. |
+| `inventory/licences.tsv` | Tab-separated header and columns `package`, `version`, `architecture`, `licences`, `notice_sha256`. The dpkg tuples match the package inventory. Direct components use architecture `-`. |
+| `inventory/copyrights.tar.gz` | Gzip-compressed tar with one regular file per distinct notice, named by its lowercase SHA-256. File contents are the exact notice bytes. |
+
+Canonical licence identifiers or expressions appear in `licences`, with
+multiple declarations separated by semicolons. For dpkg rows these come from
+the short `License` fields in DEP-5 copyright files. A blank dpkg licence name
+means catalogue review is pending and the row still names its original notice
+digest. In build output the three inventories are in `common/` with the same
+basenames. The test-only build option `--pending-installer-notice` leaves both
+licence fields empty for `steam-client-installer` and lists that row in
+`pending_licences` in `common/candidate-manifest.json`. The schema 4 release
+manifest carries the same field. Publication and acceptance require an empty
+`pending_licences` list. The normal build uses the
+release-approved distribution notice and licence identifier for the pinned
+Valve installer member.
 `scripts/check-embedded-artifacts.py --deckarium-image` compares the installed,
 staged and packaged copies with the descriptor and the work tree. A change to an
 input that the accepted release does not carry is pending until a release
@@ -134,9 +166,7 @@ Gamescope, which only then moves its cursor; the launcher moves the cursor out
 of Gamescope's parking pixel so the keyboard reaches Big Picture before any
 click). A further rule keeps the runtime's absolute "Kernarium Pointer" from
 libinput, so the runtime's relative mouse is the only mouse Gamescope sees.
-`enabled-units.txt` lists the units
-the build enables; the gamepad relay's unit joins it with its file under
-`overlay/etc/systemd/system/`. `splash/` is the C++20 Kernarium boot and
+`enabled-units.txt` lists the units the build enables. `splash/` is the C++20 Kernarium boot and
 installation renderer. The audit (`verify-image.py`) requires Gamescope, the
 splash renderer, the guest graphics runtime and the VA-API backend with its
 session wiring and the installer, and refuses everything else of Valve's: a file
@@ -219,13 +249,41 @@ package contents are trusted as the pinned snapshot's packages installed them.
 - **Data-disk safety.** The image-owned init formats only a new partition
   carrying the launcher's initialization marker, repairs existing ext4 with
   `e2fsck -p`, and stops boot with a visible recovery message rather than
-  erasing an unrecognized disk. Later boots never replace an existing home's files.
+  erasing an unrecognized disk. Before systemd starts, the storage stage grows
+  ext4 online only on its own exclusive mount, after a successful check and
+  layout validation. It leaves a filesystem that already fits its partition
+  alone. It logs a failed growth attempt and continues on its mounted disk.
+  Recognized filesystems whose geometry exceeds the partition are refused
+  before preen can write. Later boots never replace an existing home's files.
 - **Session.** `steam-gaming.service` starts a Gamescope session as the
   image-owned `uml` user. The session is ready when the X window
   `Steam Big Picture Mode` becomes viewable.
+- **Controllers.** The `/dev/uhid` udev event activates
+  `kernarium-gamepad.service` under a dedicated unprivileged account with
+  access to that device. It uses the shared
+  [Android relay sources](../../../android/lineage-24/overlay/gamepad) and
+  their AGP1 protocol on vsock port 5558. Only the host CID can connect.
+  Host HID descriptors and reports create the guest controllers, and HID output
+  reports return to the host for rumble. The relay carries its Apache-2.0 notice.
 - **Shutdown.** `steam-shutdown.service` stops before the session and asks the
   client to exit (`steam -shutdown`, at most 40 seconds) before systemd powers
   the machine off.
+
+The host scans raw guest console bytes for a record separator (hex 1E),
+the exact ASCII payload below, and a unit separator (hex 1F). A fresh record
+separator starts a new frame even in the middle of console output. Match only
+the six payloads with both delimiters and preserve incomplete frames across
+reads. These records convey progress. Steam emits each of its stages once per
+gaming session, including sessions that retry bootstrap.
+
+| Stage | Frame payload (between 1E and 1F) | When emitted |
+| --- | --- | --- |
+| Disk growth | `DECKARIUM disk-growth grown` | The checked ext4 filesystem's block count increased. |
+| Disk growth | `DECKARIUM disk-growth unchanged` | Ext4 already occupies all whole blocks in the partition. |
+| Disk growth | `DECKARIUM disk-growth refused` | The disk could not be checked, mounted or accepted, or the growth attempt failed. |
+| Game disk ready | `DECKARIUM stage game-disk-ready` | The storage stage has prepared the data disk and its bind mounts. |
+| Steam starting | `DECKARIUM stage steam-starting` | The supervisor starts the first client process. |
+| Steam ready | `DECKARIUM stage steam-ready` | The supervisor first sees the Big Picture window viewable. |
 
 ## Video decode
 

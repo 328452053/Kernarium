@@ -35,9 +35,12 @@ __import__("sys").dont_write_bytecode = True
 
 import concurrent.futures
 import contextlib
+import ctypes
 import dataclasses
+import errno
 import os
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
@@ -71,14 +74,45 @@ def interrupt(_signal, _frame) -> None:
     interrupted = True
 
 
+if sys.platform == "darwin":
+    sysctl = ctypes.CDLL(None, use_errno=True).sysctl
+    sysctl.argtypes = (ctypes.POINTER(ctypes.c_int), ctypes.c_uint, ctypes.c_void_p,
+                       ctypes.POINTER(ctypes.c_size_t), ctypes.c_void_p, ctypes.c_size_t)
+    CTL_KERN, KERN_PROC, KERN_PROC_PGRP = 1, 14, 2  # <sys/sysctl.h>
+    SZOMB = 5  # <sys/proc.h>
+    # The 64-bit Darwin kinfo_proc has p_stat at byte 36 and p_pid at byte 40.
+    KINFO_PROC = struct.Struct("=36xB3xi604x")
+
+
+def live_group_members(group: int, deadline: float) -> list[int]:
+    if sys.platform != "darwin":
+        listing = subprocess.check_output(
+            ["/bin/ps", "-axo", "pid=,pgid=,stat="], text=True, timeout=5)
+        return [int(pid) for pid, pgid, state in map(str.split, listing.splitlines())
+                if int(pgid) == group and not state.startswith("Z")]
+
+    # Read the group's PIDs and states together, without spawning a process.
+    mib = (ctypes.c_int * 4)(CTL_KERN, KERN_PROC, KERN_PROC_PGRP, group)
+    size = ctypes.c_size_t()
+    while True:
+        if sysctl(mib, len(mib), None, ctypes.byref(size), None, 0) != 0:
+            error = ctypes.get_errno()
+            raise OSError(error, f"cannot size shell group {group}: {os.strerror(error)}")
+        records = ctypes.create_string_buffer(size.value)
+        if sysctl(mib, len(mib), records, ctypes.byref(size), None, 0) == 0:
+            return [pid for state, pid in KINFO_PROC.iter_unpack(memoryview(records)[:size.value])
+                    if state != SZOMB]
+        error = ctypes.get_errno()
+        # The group can grow between sizing and reading it.
+        if error != errno.ENOMEM or time.monotonic() >= deadline:
+            raise OSError(error, f"cannot read shell group {group}: {os.strerror(error)}")
+
+
 def wait_for_empty_group(group: int) -> None:
     """Check for live processes while the unreaped leader still owns the ID."""
     deadline = time.monotonic() + 5
     while True:
-        listing = subprocess.check_output(
-            ["/bin/ps", "-axo", "pid=,pgid=,stat="], text=True, timeout=5)
-        live = [int(pid) for pid, pgid, state in map(str.split, listing.splitlines())
-                if int(pgid) == group and not state.startswith("Z")]
+        live = live_group_members(group, deadline)
         if not live:
             return
         remaining = deadline - time.monotonic()

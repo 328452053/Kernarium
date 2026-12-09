@@ -7,8 +7,12 @@
  * block, at an offset that is not a page: the addresses its cold paths return
  * to must still be the ones in the unit. A host that fixes the code buffer's
  * size may also give a unit less room than it needs, and the guest block
- * then runs as shorter ones with the same result. Every case ends in the
- * stack and registers that a model of ENTER leaves. */
+ * then runs as shorter ones with the same result. The cases that finish end
+ * in the stack and registers that a model of ENTER leaves.
+ *
+ * One more case runs the stack out early in the unit, at an access whose cold
+ * path returns through a branch of its own, and checks which instruction the
+ * fault names, how many ran before it and what they stored. */
 #include "cpu/execution_types.hpp"
 #include "cpu/x86_64/cpu_state.hpp"
 #include "cpu/x86_64/jit/fex_engine.hpp"
@@ -34,6 +38,9 @@ constexpr std::uint64_t stack_base = 0x200000;
 constexpr std::size_t stack_size = 0x40000;
 constexpr std::uint64_t stack_top = stack_base + 0x3f000;
 constexpr unsigned enters = 300;
+/* The faulting case's unit is longer, so that its early accesses stay well
+ * out of a short address's reach. */
+constexpr unsigned fault_enters = 450;
 
 int failures;
 
@@ -86,20 +93,9 @@ struct Outcome {
 	std::uint64_t splits{};
 };
 
-Outcome run_case(const x86_64::jit::FexEngineOptions &options,
-	bool after_the_preamble = true)
+/* The preamble block and the unit of `length` ENTERs. */
+void write_code(std::byte *code, unsigned length)
 {
-	uml::testing::FlatMemory memory;
-	auto *code = memory.add_region(code_base, 0x4000, true);
-	auto *stack = memory.add_region(stack_base, stack_size, false);
-	Model model;
-	model.bytes.resize(stack_size);
-	for (std::size_t index = 0; index < stack_size; ++index)
-		model.bytes[index] = static_cast<std::uint8_t>(index * 7 + (index >> 8) + 3);
-	std::memcpy(stack, model.bytes.data(), stack_size);
-	for (unsigned count = 0; count < enters; ++count)
-		model.enter_31();
-
 	/* The preamble is a small block: mov eax, 1; jmp unit. */
 	const std::uint8_t first[] = {0xb8, 1, 0, 0, 0, 0xe9};
 	std::memcpy(code + (preamble - code_base), first, sizeof first);
@@ -107,7 +103,7 @@ Outcome run_case(const x86_64::jit::FexEngineOptions &options,
 		unit - (preamble + sizeof first + 4));
 	std::memcpy(code + (preamble - code_base) + sizeof first, &displacement, 4);
 	std::size_t offset = unit - code_base;
-	for (unsigned count = 0; count < enters; ++count) {
+	for (unsigned count = 0; count < length; ++count) {
 		code[offset++] = std::byte{0xc8};
 		code[offset++] = std::byte{0x00};
 		code[offset++] = std::byte{0x00};
@@ -115,9 +111,23 @@ Outcome run_case(const x86_64::jit::FexEngineOptions &options,
 	}
 	code[offset++] = std::byte{0x0f};
 	code[offset++] = std::byte{0x05};
+}
 
-	x86_64::jit::FexEngine engine{
-		uml::platform::apple::probed_host_capabilities(), options};
+/* A stack of known bytes, and the model that starts from them. */
+Model fill_stack(std::byte *stack, std::uint64_t rsp)
+{
+	Model model;
+	model.rsp = rsp;
+	model.bytes.resize(stack_size);
+	for (std::size_t index = 0; index < stack_size; ++index)
+		model.bytes[index] = static_cast<std::uint8_t>(index * 7 + (index >> 8) + 3);
+	std::memcpy(stack, model.bytes.data(), stack_size);
+	return model;
+}
+
+uml::cpu::ExecutionResult run_guest(x86_64::jit::FexEngine &engine,
+	uml::testing::FlatMemory &memory, x86_64::CpuState &cpu)
+{
 	constexpr unsigned long generation = 1;
 	std::uint64_t seen_mapping = 0;
 	std::uint64_t seen_code = 0;
@@ -126,21 +136,37 @@ Outcome run_case(const x86_64::jit::FexEngineOptions &options,
 		engine.apply_changes(generation, x86_64::ExecutionMode::long64,
 			{.mapping_sequence = 1, .code_sequence = 1}, false);
 	uml::cpu::InterruptToken interrupt{};
-	x86_64::CpuState cpu{};
-	cpu.rip = after_the_preamble ? preamble : unit;
-	cpu.rflags = 0x202;
-	cpu.gpr(x86_64::Register::rsp) = stack_top;
-	cpu.gpr(x86_64::Register::rbp) = stack_top;
-	const auto result = engine.run(cpu, memory, {
+	return engine.run(cpu, memory, {
 		.generation = generation,
 		.instruction_budget = 1000,
 		.execution_context = nullptr,
 		.interrupt = &interrupt,
 		.orders_stores = false,
-	});
+	}).execution;
+}
+
+Outcome run_case(const x86_64::jit::FexEngineOptions &options,
+	bool after_the_preamble = true)
+{
+	uml::testing::FlatMemory memory;
+	auto *code = memory.add_region(code_base, 0x4000, true);
+	auto *stack = memory.add_region(stack_base, stack_size, false);
+	auto model = fill_stack(stack, stack_top);
+	for (unsigned count = 0; count < enters; ++count)
+		model.enter_31();
+	write_code(code, enters);
+
+	x86_64::jit::FexEngine engine{
+		uml::platform::apple::probed_host_capabilities(), options};
+	x86_64::CpuState cpu{};
+	cpu.rip = after_the_preamble ? preamble : unit;
+	cpu.rflags = 0x202;
+	cpu.gpr(x86_64::Register::rsp) = stack_top;
+	cpu.gpr(x86_64::Register::rbp) = stack_top;
+	const auto result = run_guest(engine, memory, cpu);
 	Outcome outcome;
 	outcome.ended_in_the_system_call =
-		result.execution.reason == uml::cpu::ExitReason::system_call;
+		result.reason == uml::cpu::ExitReason::system_call;
 	outcome.rax = cpu.gpr(x86_64::Register::rax);
 	if (!after_the_preamble)
 		outcome.rax = 1;
@@ -165,6 +191,45 @@ void check(const char *label, const x86_64::jit::FexEngineOptions &options,
 	expect(splits < 0 || (outcome.splits != 0) == (splits != 0), label);
 }
 
+/* ENTER number `faulting`, counted from none, runs out of stack on its sixth
+ * push; every one before it has run. */
+void check_fault(const char *label, unsigned faulting)
+{
+	uml::testing::FlatMemory memory;
+	auto *code = memory.add_region(code_base, 0x4000, true);
+	auto *stack = memory.add_region(stack_base, stack_size, false);
+	/* An ENTER 0, 31 pushes 32 quadwords. */
+	const std::uint64_t rsp = stack_base + faulting * 32U * 8U + 5U * 8U;
+	auto model = fill_stack(stack, rsp);
+	for (unsigned count = 0; count < faulting; ++count)
+		model.enter_31();
+	write_code(code, fault_enters);
+
+	x86_64::jit::FexEngine engine{uml::platform::apple::probed_host_capabilities(),
+		{.code_buffer_bytes = 8U * 1024U * 1024U}};
+	x86_64::CpuState cpu{};
+	cpu.rip = preamble;
+	cpu.rflags = 0x202;
+	cpu.gpr(x86_64::Register::rsp) = rsp;
+	cpu.gpr(x86_64::Register::rbp) = stack_top;
+	const auto result = run_guest(engine, memory, cpu);
+	std::printf("%s: reason=%d rip=%llx retired=%zu fault=%llx/%d\n", label,
+		static_cast<int>(result.reason),
+		static_cast<unsigned long long>(cpu.rip), result.retired_instructions,
+		static_cast<unsigned long long>(result.fault.address),
+		static_cast<int>(result.fault.access));
+	expect(result.reason == uml::cpu::ExitReason::memory_fault, label);
+	expect(result.fault.address == stack_base - 8, label);
+	expect(result.fault.access == uml::memory::MemoryAccess::write, label);
+	expect(cpu.rip == unit + 4U * faulting, label);
+	/* The preamble's two instructions, then the ENTERs. */
+	expect(result.retired_instructions == 2U + faulting, label);
+	const auto kept = model.rsp - stack_base;
+	expect(std::memcmp(stack + kept, model.bytes.data() + kept,
+		stack_size - kept) == 0, label);
+	expect(engine.code_buffer_splits() == 0, label);
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -186,6 +251,8 @@ int main(int argc, char **argv)
 		/* The unit first in the buffer starts on a page. */
 		check("the unit runs first in a fixed buffer with room for it",
 			{.code_buffer_bytes = 8U * 1024U * 1024U}, false, 0);
+	if (only == 0 || only == 5)
+		check_fault("a fault early in the unit names its instruction", 2);
 	if (failures != 0)
 		return 1;
 	std::puts("x86-64 JIT large unit tests passed");

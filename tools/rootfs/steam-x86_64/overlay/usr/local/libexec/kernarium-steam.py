@@ -12,7 +12,10 @@ import re
 import signal
 import stat
 import subprocess
+import sys
 import time
+
+from kernarium_markers import STEAM_PROGRESS
 
 
 STEAM_COMMAND = "/usr/local/bin/steam"
@@ -222,7 +225,7 @@ def installed(binary: Path) -> bool:
 
 def start(argv: list[str]) -> subprocess.Popen:
     """Start a child in its own session and process group, so the whole group can be stopped."""
-    return subprocess.Popen(argv, start_new_session=True)
+    return subprocess.Popen(argv, start_new_session=True, stdout=2)
 
 
 def signal_group(process: subprocess.Popen, number: int) -> bool:
@@ -258,6 +261,13 @@ def terminate(number: int, frame: object) -> None:
     raise SystemExit(128 + number)
 
 
+def mark(stage: str) -> None:
+    try:
+        (STEAM_PROGRESS / stage).touch()
+    except OSError as error:
+        print(f"Kernarium: could not queue progress marker: {error}", file=sys.stderr, flush=True)
+
+
 def main() -> int:
     steam = Path.home() / ".local/share/Steam"
     state = Path(os.environ["XDG_RUNTIME_DIR"]) / "kernarium-install.status"
@@ -282,6 +292,7 @@ def main() -> int:
     log = steam / "logs/bootstrap_log.txt"
     try:
         restarts = 0
+        starting_reported = ready_reported = False
         while restarts < 4:
             if screen.poll() is not None:
                 screen = start([SCREEN_COMMAND, "--status", str(state)])
@@ -293,6 +304,9 @@ def main() -> int:
             reader = LogReader(log)
             startup = Startup(time.monotonic())
             client = start([STEAM_COMMAND, *options])
+            if not starting_reported:
+                mark("steam-starting")
+                starting_reported = True
             visible = False
             unparked_until = 0.0
 
@@ -313,6 +327,9 @@ def main() -> int:
                     return 1
                 if not visible and big_picture_visible():
                     visible = True
+                    if not ready_reported:
+                        mark("steam-ready")
+                        ready_reported = True
                     stop(screen)
                     unparked_until = time.monotonic() + POINTER_SETTLE_SECONDS
                 if visible and time.monotonic() < unparked_until:

@@ -162,6 +162,7 @@ target_link_libraries(KernariumRuntime PRIVATE
     UML::VirtioInput
     UML::NetworkProvider
     "-framework Foundation"
+    "-framework CoreFoundation"
     "-framework Metal"
     "-framework MetalKit"
     "-framework UIKit")

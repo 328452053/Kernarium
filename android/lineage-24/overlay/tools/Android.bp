@@ -200,6 +200,7 @@ cc_binary {
         "kernarium_wide_render_targets.cpp",
         "kernarium_wide_render_targets_reader.cpp",
         "kernarium_wide_render_targets_window.cpp",
+        "kernarium_wide_render_targets_yuv.cpp",
     ],
     header_libs: ["vulkan_headers"],
     shared_libs: [

@@ -72,8 +72,10 @@ final class FailedStartUITests: XCTestCase {
             text(app, containing: "See How\u{00A0}to\u{00A0}fix to install Andarium again with this capability. Or close Andarium")
                 .exists)
         XCTAssertTrue(text(app, containing: "lower memory with Edit under Virtual machine").exists)
-        // The figure keeps its unit: a no-break space joins 2.5 and GiB, as on the Home card.
-        XCTAssertTrue(text(app, containing: "couldn’t get 2.5\u{00A0}GiB of memory").exists, "the size can split across lines")
+        // The figure keeps its unit: a no-break space joins it and GiB, as on the Home card. It is the preview
+        // guest's own size, what a new guest gets on the mock device: 2.5 GiB on a phone, 3.5 GiB on an iPad.
+        let size = UIDevice.current.userInterfaceIdiom == .pad ? "3.5" : "2.5"
+        XCTAssertTrue(text(app, containing: "couldn’t get \(size)\u{00A0}GiB of memory").exists, "the size can split across lines")
         XCTAssertTrue(howToFix(app).exists)
     }
 

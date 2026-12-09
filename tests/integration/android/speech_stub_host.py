@@ -20,6 +20,7 @@ from typing import BinaryIO
 PORT = 5564
 MAX_FRAME = 16384
 MAX_PCM = 8192
+STUB_PCM_BYTES = 4096
 SAMPLE_RATE = 22050
 HEADER = struct.Struct("<I4sBBHIII")
 MAGIC = b"KSPH"
@@ -254,6 +255,7 @@ class Trial:
     marker: int = 0
     phase: str = ""
     byte_count: int = 0
+    confirmed_bytes: int = 0
     pcm_sha256: str = ""
     acknowledged: bool = False
     stopped: bool = False
@@ -345,6 +347,12 @@ class StubHost:
         available = False
         window = 0
         last_available = 0.0
+        pcm_start = 0
+
+        def abort(trial: Trial) -> None:
+            # Abort the TCP leg even if there happens to be no unread CREDIT.
+            active.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            trial.phase = "killed"
 
         def write(kind: Kind, body: bytes, trial: Trial | None = None) -> None:
             header = (trial.request, trial.chunk) if trial is not None else (0, 0)
@@ -361,7 +369,7 @@ class StubHost:
             nonlocal sent
             digest = hashlib.sha256()
             for _ in range(frames):
-                payload = tone(trial.request, trial.byte_count // 2, 4096 // 2)
+                payload = tone(trial.request, trial.byte_count // 2, STUB_PCM_BYTES // 2)
                 if not violate_credit and sent - credited + len(payload) > window:
                     raise ProtocolError("stub normal render exceeded its credit window")
                 write(Kind.PCM, payload, trial)
@@ -416,6 +424,12 @@ class StubHost:
                     if not credited <= consumed <= sent:
                         raise ProtocolError("guest credit")
                     credited = consumed
+                    if (current is not None and current.mode in ("kill-after-pcm", "kill-before-done")
+                            and credited - pcm_start >= 2 * STUB_PCM_BYTES):
+                        # Keep both post-PCM rows anchored to audio the guest consumed.
+                        current.confirmed_bytes = credited - pcm_start
+                        abort(current)
+                        return
                 elif frame.code == Kind.STOP:
                     ids = frame.request, frame.chunk
                     if ids > newest:
@@ -455,14 +469,14 @@ class StubHost:
                     else:
                         current = trial
                         if mode == "kill-before-ack":
-                            trial.phase = "killed"
+                            abort(trial)
                             return
                         if mode in ("never-ack", "flush-before-ack"):
                             continue
                         ack(trial, 0, 1 if mode.startswith("flush-") else 0)
                         trial.phase = "ack"
                         if mode == "kill-before-pcm":
-                            trial.phase = "killed"
+                            abort(trial)
                             return
                         if mode in ("stall-before-pcm", "flush-before-pcm"):
                             continue
@@ -488,12 +502,11 @@ class StubHost:
                             if mode == "range-ahead":
                                 trial.phase = "killed"
                                 return
+                            pcm_start = sent
                             pcm(trial, 2 if mode in ("stall-after-pcm", "kill-after-pcm", "flush-after-pcm") else 3)
                             trial.phase = "pcm"
-                            if mode in ("kill-after-pcm", "kill-before-done"):
-                                trial.phase = "killed"
-                                return
-                            if mode in ("stall-after-pcm", "stall-before-done", "flush-after-pcm", "flush-before-done"):
+                            if mode in ("kill-after-pcm", "kill-before-done", "stall-after-pcm",
+                                        "stall-before-done", "flush-after-pcm", "flush-before-done"):
                                 continue
                             done(trial, 2 if mode in ("truncate", "truncate-start") else 0)
                         trial.phase = "done"
