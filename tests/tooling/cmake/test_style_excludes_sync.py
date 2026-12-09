@@ -27,6 +27,7 @@ ACK_RECORD = "Andarium/scripts/acknowledgements-rendered-digests.json"
 ACK_SOURCES = "scripts/acknowledgements-source-digests.json"
 DECKARIUM_ACK = "Deckarium/Deckarium/Shared/Acknowledgements.json"
 DIGEST = "1" * 64
+REFRESH = "python3 tools/style/sync-excludes.py --write"
 
 FIXTURE = {
     ANDROID: "input\tandroid/build\tAndroid producer\n"
@@ -88,32 +89,6 @@ def excluded_paths(root):
     }
 
 
-def editor_eligibility(root):
-    paths = run(root, "git", "ls-files", "-z", check=True).stdout.rstrip("\0").split("\0")
-    excluded = excluded_paths(root)
-    ignored = [
-        ".build/target.cpp", "Andarium/.build/Derived.swift", "external/vendor/main.py",
-        "linux/kernel/example.c", "tmp/draft.sh",
-    ]
-    if set(paths).intersection(ignored):
-        raise ValueError("an EditorConfig ignored-tree probe is tracked")
-    extensions = {
-        ".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".ipp", ".m", ".mm",
-        ".swift", ".py", ".sh", ".cmake",
-    }
-    eligible = {
-        p for p in paths if p not in excluded
-        and (PurePosixPath(p).suffix in extensions or PurePosixPath(p).name == "CMakeLists.txt")
-    }
-    sections = editor_sections((root / ".editorconfig").read_text())
-    active = {p for p in paths + ignored if editor_properties(sections, p)}
-    unexpected = sorted(active - eligible)
-    if unexpected:
-        raise ValueError(f"EditorConfig rewriting properties outside eligibility: {unexpected}")
-    print(f"EditorConfig rewriting properties outside eligible files: {len(unexpected)} "
-          f"({len(paths)} tracked paths, {len(ignored)} ignored-tree probes).", flush=True)
-
-
 class ExclusionTests(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory(dir=OPTIONS.scratch)
@@ -147,19 +122,21 @@ class ExclusionTests(unittest.TestCase):
         self.git("add", "--", path)
         return target
 
-    def command(self, *args, error=None, root=None):
+    def command(self, *args, error=None, root=None, refresh=False):
         result = run(root or self.root, sys.executable, "-B", str(OPTIONS.sync), *args)
         if error is None:
             self.assertEqual(result.returncode, 0, result.stderr)
         else:
             self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
             self.assertIn(error, result.stderr)
+            if refresh:
+                self.assertIn(REFRESH, result.stderr)
         return result.stdout
 
     def assert_missing_exclusion(self, path, kind, content=""):
         self.command("--write")
         self.track(path, content)
-        self.command("--verify", error=f"missing exclusion: {path}")
+        self.command("--verify", error=f"missing exclusion: {path}", refresh=True)
         self.command("--write")
         manifest = (self.root / MANIFEST).read_text()
         self.assertIn(f"{kind}\t{path}\t", manifest)
@@ -174,7 +151,6 @@ class ExclusionTests(unittest.TestCase):
     def test_other_permanent_exclusion_rules(self):
         paths = {
             "darwin/include/uml_darwin_bridge.h": "",
-            f"{OVERLAY}/camera/generated/nested/view.bin": "",
             "tests/integration/gpu/vulkan_cts_receipt.json": json.dumps({
                 "mustpass": {"mandatory": {"sha256": DIGEST}},
                 "runner_oracle": {"file": {"sha256": DIGEST}},
@@ -210,8 +186,37 @@ class ExclusionTests(unittest.TestCase):
                 self.assertIn(f"permanent\t{path}\t", manifest)
         self.command("--verify")
 
-    def test_new_android_overlay_file(self):
-        self.assert_missing_exclusion(f"{OVERLAY}/product/new/unknown-format", "overlay")
+    def test_new_eligible_sources_require_no_refresh(self):
+        editor = self.put(".editorconfig", "root = true\n\n[*.py]\nindent_size = 4\n")
+        before = editor.read_bytes()
+        self.command("--write")
+        self.track("nested/new-helper.py")
+        self.track("nested/another.swift")
+        self.track("nested/build.sh", "#!/bin/sh\n")
+        self.command("--verify")
+        self.command("--write")
+        self.assertEqual(editor.read_bytes(), before)
+
+    def test_new_android_overlay_sources_require_no_refresh(self):
+        self.command("--write")
+        self.track(f"{OVERLAY}/product/new/example.cpp")
+        self.track(f"{OVERLAY}/product/new/example.swift")
+        self.command("--verify")
+        self.assertIn(f"{OVERLAY}/", excluded_paths(self.root))
+        for tool in ("clang", "swift"):
+            projection = (self.root / f".{tool}-format-ignore").read_text().splitlines()
+            self.assertIn(f"{OVERLAY}/**", projection)
+
+    def test_new_generated_tree_member_requires_no_refresh(self):
+        self.command("--write")
+        corpus = "tests/unit/x86_64/corpus/source"
+        camera = f"{OVERLAY}/camera/generated"
+        self.track(f"{corpus}/new.jsonl")
+        self.track(f"{camera}/nested/view.bin")
+        self.command("--verify")
+        exclusions = excluded_paths(self.root)
+        self.assertIn("tools/instruction-corpus/source.py", exclusions[corpus + "/"])
+        self.assertIn("android/lineage-24/tools/camera_layouts.py", exclusions[camera + "/"])
 
     def assert_corpus_script(self, metadata, script):
         self.command("--write")
@@ -239,10 +244,23 @@ class ExclusionTests(unittest.TestCase):
     def test_android_input_excluded_subrow_still_hashed(self):
         self.command("--write")
         manifest = (self.root / MANIFEST).read_text()
-        self.assertIn("deferred\tandroid/build/preflight.sh\t", manifest)
+        self.assertIn("deferred\tandroid/build/\t", manifest)
+        path = "android/build/preflight.sh"
+        self.commit(*FIXTURE)
+        self.put(path, "#!/bin/sh\n# changed\n")
+        self.commit(path)
+        self.command("--verify-commit", "HEAD", error=f"hashed release input touched: {path}")
 
-    def test_steam_input_added_below_hashed_tree(self):
-        self.assert_missing_exclusion("steam/inputs/nested/new.txt", "deferred")
+    def test_new_hashed_tree_sources_require_no_refresh(self):
+        self.command("--write")
+        self.track("steam/inputs/nested/new.cpp")
+        self.track("steam/inputs/nested/new.swift")
+        self.track("steam/inputs/nested/sourced.sh", "# no dialect needed under a tree hold\n")
+        self.command("--verify")
+        self.assertIn("steam/inputs/", excluded_paths(self.root))
+        for tool in ("clang", "swift"):
+            projection = (self.root / f".{tool}-format-ignore").read_text().splitlines()
+            self.assertIn("steam/inputs/**", projection)
 
     def test_stale_row(self):
         path = "tests/unit/gpu/shaders/example_spirv.hpp"
@@ -250,7 +268,19 @@ class ExclusionTests(unittest.TestCase):
         self.commit(path)
         self.command("--write")
         self.git("rm", "--", path)
-        self.command("--verify", error=f"stale exclusion: {path}")
+        self.command("--verify", error=f"stale exclusion: {path}", refresh=True)
+        self.command("--write")
+        self.command("--verify")
+
+    def test_renaming_listed_file_requires_refresh(self):
+        path = "tests/unit/gpu/shaders/old_spirv.hpp"
+        self.put(path)
+        self.commit(path)
+        self.command("--write")
+        self.git("mv", "--", path, "tests/unit/gpu/shaders/new_spirv.hpp")
+        self.command("--verify", error=f"stale exclusion: {path}", refresh=True)
+        self.command("--write")
+        self.command("--verify")
 
     def test_malformed_release_list(self):
         self.put(STEAM, "misspelled\tsteam/inputs\treason\n")
@@ -271,6 +301,27 @@ class ExclusionTests(unittest.TestCase):
         self.git("add", "--", link)
         self.command("--write")
         self.assertIn(f"permanent\t{link}\ttracked symlink", (self.root / MANIFEST).read_text())
+
+    def test_generic_metadata_aliases_are_excluded_without_reading_targets(self):
+        self.put("data.json", "{}")
+        self.put("records.sha256", DIGEST + "\n")
+        self.commit(*FIXTURE, "data.json", "records.sha256")
+        aliases = {"alias.json": "data.json", "alias.sha256": "records.sha256"}
+        for link, target in aliases.items():
+            (self.root / link).symlink_to(target)
+        self.commit(*aliases)
+        self.command("--write")
+        for link in aliases:
+            self.assertEqual(excluded_paths(self.root)[link], "tracked symlink")
+        self.command("--verify")
+        self.command("--verify-commit", "HEAD")
+
+    def test_mandatory_metadata_alias_is_refused(self):
+        self.put("data.json", "{}")
+        (self.root / "provenance.json").symlink_to("data.json")
+        self.commit(*FIXTURE, "data.json", "provenance.json")
+        for args in (("--verify",), ("--verify-commit", "HEAD")):
+            self.command(*args, error="expected a tracked regular file: provenance.json")
 
     def test_symlink_input_refused_before_read(self):
         target = self.put("alternate.tsv", FIXTURE[ANDROID])
@@ -300,25 +351,17 @@ class ExclusionTests(unittest.TestCase):
         self.put(".swift-format-ignore")
         self.command("--verify", error=".swift-format-ignore is out of sync")
 
-    def test_editor_only_selects_eligible_tracked_paths(self):
-        allowed = "nested/eligible.py"
-        self.track(allowed)
-        excluded = [
-            "aot/generator.py", f"{OVERLAY}/nested/excluded.cpp",
-            "steam/inputs/nested/also-excluded.swift", "first_party/code.S",
-            "first_party/data.inc", "first_party/manual.md",
-        ]
-        for path in excluded[1:]:
-            self.track(path)
-        self.command("--write")
-        sections = editor_sections((self.root / ".editorconfig").read_text())
-        self.assertEqual(editor_properties(sections, allowed)["indent_size"], "4")
-        for path in excluded + ["external/vendor/example.py", "linux/host.c", ".build/new.swift"]:
-            with self.subTest(path=path):
-                self.assertEqual(editor_properties(sections, path), {})
-        ruff = tomllib.loads((self.root / "ruff.toml").read_text())
-        self.assertIn("aot/generator.py", ruff["extend-exclude"])
-        self.assertFalse((self.root / "pyproject.toml").exists())
+    def test_editorconfig_has_only_nonrewriting_hints(self):
+        path = OPTIONS.source_root / ".editorconfig"
+        self.assertFalse(path.is_symlink())
+        sections = editor_sections(path.read_text())
+        keys = {key for _, _, values in sections for key in values}
+        self.assertTrue(sections)
+        rewriting = keys - {"indent_style", "indent_size", "max_line_length", "charset"}
+        self.assertEqual(rewriting, set())
+        for name in ("source.S", "source.s", "macro.inc"):
+            self.assertEqual(editor_properties(sections, name), {})
+        print(f"EditorConfig rewriting properties: {len(rewriting)}.", flush=True)
 
     def record_acknowledgements(self):
         self.track(ACK_GENERATOR, "# edited after the recorded digest\n")
@@ -339,7 +382,10 @@ class ExclusionTests(unittest.TestCase):
         self.command("--write")
         for owner in (ACK_RECORD, DECKARIUM_ACK):
             self.assertIn(owner, excluded_paths(self.root)[ACK_GENERATOR])
-        self.assertIn(ACK_GENERATOR, (self.root / "ruff.toml").read_text())
+        ruff = tomllib.loads((self.root / "ruff.toml").read_text())
+        self.assertIn(ACK_GENERATOR, ruff["extend-exclude"])
+        self.assertFalse((self.root / "pyproject.toml").exists())
+        self.assertEqual(excluded_paths(self.root)[ACK_SOURCES], f"byte-pinned by {ACK_RECORD}")
         self.command("--verify")
 
     def test_generic_golden_path_digest(self):
@@ -349,9 +395,10 @@ class ExclusionTests(unittest.TestCase):
         self.track("tests/fixture-golden.json", json.dumps({
             "record": {"repository_path": script, "sha256": DIGEST},
         }))
-        self.command("--verify", error=f"missing exclusion: {script}")
+        self.command("--verify", error=f"missing exclusion: {script}", refresh=True)
         self.command("--write")
         self.assertEqual(excluded_paths(self.root)[script], "byte-pinned by tests/fixture-golden.json")
+        self.command("--verify")
 
     def test_sha256sum_golden_pins_tracked_source(self):
         self.command("--write")
@@ -495,5 +542,4 @@ if __name__ == "__main__":
     if verification.returncode:
         sys.exit(verification.stderr)
     print(verification.stdout, end="", flush=True)
-    editor_eligibility(OPTIONS.source_root)
     unittest.main(argv=[sys.argv[0]])

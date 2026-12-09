@@ -2,24 +2,20 @@
 
 # Style policy
 
-`excludes.tsv` records the tracked paths outside the repository style tools'
-scope. Permanent exclusions cover generated or carried files, byte-copied
-kernel headers, and paths owned by other tooling. The Android overlay, release
-inputs, and byte-pinned sources are excluded while their owning workflows depend
-on their bytes. An exclusion records every applicable hold.
+The style runners use `excludes.tsv` for generated, carried and byte-pinned
+inputs and release holds. A path ending in `/` covers that tree. Exact rows
+record any independent holds. Tool ignore files use tree patterns as well.
 
-After a tracked exclusion changes, run `python3 tools/style/sync-excludes.py --write`
-to refresh the manifest and the editor and tool settings. EditorConfig applies
-to eligible tracked sources. The `repository-style-excludes-sync` tooling test
-checks the generated settings against the tracked tree.
+Adding eligible source or files covered solely by an existing tree row needs
+no exclusion refresh. After adding an independently excluded generated output
+or a digest record pinning source, or renaming or deleting a listed file, run
+`python3 tools/style/sync-excludes.py --write`. The
+`repository-style-excludes-sync` tooling test checks the manifest and tool
+projections. The static root EditorConfig supplies editing hints.
 
 `sync-excludes.py --verify-commit <revision>` checks a commit for changes to
 [Android release](../../android/lineage-24/README.md),
 [Deckarium image](../rootfs/steam-x86_64/README.md),
 [AOT artifact](../../docs/architecture.md#ahead-of-time-code), and other
-byte-pinned inputs. Release trees expand to their tracked files. Digest records
-identify pinned source paths even when those sources have drifted.
-
-`shell-dialects.tsv` gives the dialect of sourced scripts that have no
-shebang. The [lint tools prefix](../../dependencies/README.md) owns the
-formatter and linter versions.
+byte-pinned inputs. `shell-dialects.tsv` gives the dialect of sourced scripts.
+The [lint tools prefix](../../dependencies/README.md) owns the tool versions.

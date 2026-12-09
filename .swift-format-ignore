@@ -5,12 +5,17 @@ Andarium/AndariumCore/Sources/AndariumFeedbackLogic/**
 Andarium/AndariumCore/Sources/AndariumFollowXLogic/**
 android/lineage-24/build/**
 android/lineage-24/overlay/**
+android/lineage-24/overlay/camera/generated/**
 android/lineage-24/patches/**
 android/lineage-24/third_party/**
 dependencies/patches/espeak-ng/**
 dependencies/patches/mesa/**
 dependencies/patches/talkback/**
 dependencies/patches/virglrenderer/**
+tests/unit/arm64/aarch32_corpus/source/**
+tests/unit/arm64/corpus/source/**
+tests/unit/x86_64/corpus/source/**
+tests/unit/x86_64/masked_flags/source/**
 tools/rootfs/steam-x86_64/overlay/**
 tools/rootfs/steam-x86_64/packages/**
 tools/rootfs/steam-x86_64/relay/**
