@@ -1594,6 +1594,7 @@ final class AppModel {
             case .sendFeedback: offersSendFeedback
             case .screenArea: offersScreenArea
             case .jit: offersJit
+            case .updateNotice: offersUpdateNotice
             }
         }
     }
@@ -1607,6 +1608,12 @@ final class AppModel {
         true
         #endif
     }
+
+    /// The build names an update source, so Home can show the update notice
+    /// and the notes about it say so (`WhatsNewFeature.updateNotice`). The
+    /// launch states it from the build's Info (`AppEntry`); every entry is
+    /// listed until it has.
+    var offersUpdateNotice = true
 
     /// Send feedback is in this build and names a receiver: what an entry of
     /// the notes about it asks (`WhatsNewFeature.sendFeedback`).

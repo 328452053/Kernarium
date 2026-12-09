@@ -175,6 +175,35 @@
         }
       }
     },
+    "Opens once JIT is ready." : {
+      "comment" : "The text of the card that holds a request to open an Android app while Home's call to StikDebug waits for a debugger: the app opens once JIT is ready. JIT is a name and stays as it is.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se abrirá cuando JIT esté listo."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JITの準備ができたら開きます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT准备就绪后打开。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT準備就緒後打開。"
+          }
+        }
+      }
+    },
     "Opens the JIT notes on GitHub." : {
       "comment" : "VoiceOver hint of Home's JIT status while JIT is off: the row opens the project's wiki page about JIT. JIT and GitHub are names.",
       "localizations" : {

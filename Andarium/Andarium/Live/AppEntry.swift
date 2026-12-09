@@ -456,6 +456,7 @@ struct AppEntry {
             }
             #endif
         }
+        stateUpdateSource(on: model)
         announceWhatsNew(
             on: model, hasGuest: guest != nil, vCPUs: guest?.cores ?? host.processorCount)
         model.appUpdate = makeAppUpdate(on: model)

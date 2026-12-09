@@ -154,9 +154,11 @@ AltStore, for the AltStore PAL marketplace, is archived by the
 differs in these ways only: the bundle identifier is Release's with `.pal`
 appended, the app icon is `DuskEmber`, the `ALTSTORE` and `NO_JIT` conditions
 leave out `JitDebugger`, the StikDebug link, every JIT surface of the app
-(Home's row and card, the boot question, the Stats tag, the JIT strings) and
-the `stikdebug` scheme of `Info.plist`, there is no update notice (so no
-`altstore` or `sidestore` scheme), and every feedback report names the
+(Home's row and card, the boot question, the Stats tag) and the `stikdebug`
+scheme of `Info.plist`, the files that hold the JIT's words (`JIT.xcstrings`,
+`WhatsNewJIT.xcstrings`, `WhatsNewJIT.json`) are not in the bundle, there is
+no update notice (so no `altstore` or `sidestore` scheme), What's New lists
+no entry about a feature the build lacks, and every feedback report names the
 configuration and the install source `AltStore PAL` without the picker. The
 runtime frameworks are Release's: the JIT engine inside them, GuestHostCore's
 `Jit/` sources and the loader's JIT entry points remain, and nothing in the
@@ -335,7 +337,12 @@ controls are gated on runtime `Capabilities`.
 - **Release notes.** Stored in `Shared/WhatsNew.json` and
   `Localization/WhatsNew.xcstrings` (`WhatsNewRules`, `WhatsNewStore`). Home
   shows a launch-limited ribbon for eligible device/feature entries up to the
-  current build, suppressed in harness/test launches.
+  current build, suppressed in harness/test launches. An entry names the
+  feature it is about in its `requirement`; Info's history and the ribbon leave
+  out an entry about a feature the build lacks (`WhatsNewFeature.decidedByBuild`:
+  the JIT, the update notice). The notes about the JIT are an addition file,
+  `Shared/WhatsNewJIT.json` (`WhatsNewAddition`), with its own table, which
+  the AltStore configuration leaves out.
 
 ## Runtime
 

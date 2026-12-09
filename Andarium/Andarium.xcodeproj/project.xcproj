@@ -78,6 +78,12 @@
             "AndariumPreview/resources",
           ],
         }, {
+          "path": "WhatsNewJIT.xcstrings",
+          "target-membership": [
+            "Andarium/resources",
+            "AndariumPreview/resources",
+          ],
+        }, {
           "path": "Feedback.xcstrings",
           "target-membership": [
             "Andarium/resources",

@@ -7,8 +7,9 @@
 // - The app icon is DuskEmber (Shared/DuskEmber.icon).
 // - The build has no JIT of its own: the NO_JIT compilation condition leaves
 //   out the StikDebug link and every surface that offers JIT, the JIT string
-//   table and the stikdebug URL scheme of Info.plist. The runtime frameworks
-//   are Release's, and the engine stays inside them, unreachable.
+//   tables and notes (JIT.xcstrings, WhatsNewJIT.xcstrings, WhatsNewJIT.json)
+//   and the stikdebug URL scheme of Info.plist. The runtime frameworks are
+//   Release's, and the engine stays inside them, unreachable.
 // - The feedback sheet does not ask how Andarium was installed: the ALTSTORE
 //   condition makes every report say "AltStore PAL" and name this
 //   configuration.
@@ -22,4 +23,4 @@ BUNDLE_IDENTIFIER_SUFFIX = .pal
 APP_ICON_NAME = DuskEmber
 DISTRIBUTION_CONDITIONS = ALTSTORE NO_JIT
 DISTRIBUTION_PLIST_DEFINITION = NO_JIT=1
-DISTRIBUTION_EXCLUDED_SOURCE_FILE_NAMES = JIT.xcstrings
+DISTRIBUTION_EXCLUDED_SOURCE_FILE_NAMES = JIT.xcstrings WhatsNewJIT.xcstrings WhatsNewJIT.json

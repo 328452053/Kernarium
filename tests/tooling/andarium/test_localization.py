@@ -29,6 +29,7 @@ SCRIPT = REPOSITORY / "Andarium/scripts/localization.py"
 BOUND_SECONDS = 120
 
 NOTE = "Browse the virtual machine’s storage."
+JIT_NOTE = "Start with JIT from StikDebug."
 PERMISSION = "Andarium records from the microphone only when you turn on Microphone."
 LANGS = ("ja", "zh-Hans", "zh-Hant", "es")
 PHRASE = "Open ${target} in ${applicationName}"
@@ -128,6 +129,10 @@ class Tree:
                     ja="ストレージを参照します。", zh_Hans="浏览存储空间。", zh_Hant="瀏覽儲存空間。",
                     es="Explora el almacenamiento de la máquina virtual.")},
             }),
+            "WhatsNewJIT": catalog({
+                JIT_NOTE: {"extractionState": "manual", **entry(
+                    ja="JITを使えます。", zh_Hans="可以使用JIT。", zh_Hant="可以使用JIT。", es="Puedes usar JIT.")},
+            }),
         }
         self.english_only = {
             "identical": [{"catalog": "Localizable", "key": "Retina", "reason": "a name"}],
@@ -137,6 +142,7 @@ class Tree:
         }
         self.sources = {"Andarium/Andarium/Shared/Dev.swift": 'Text(verbatim: "JIT")\n'}
         self.whats_new = [{"entries": [{"text": NOTE}]}]
+        self.whats_new_jit = [{"build": 1, "entries": [{"text": JIT_NOTE}]}]
         self.project = (
             '{ "localizations": { "development": "en", "supported": [ "Base", "es", "ja", "zh-Hans", "zh-Hant", ], },\n'
             '  "targets": [ {\n  "name": "Andarium",\n  "id": "A1",\n  "settings": {\n'
@@ -148,7 +154,8 @@ class Tree:
         for name, relative in self.script.CATALOGS.items():
             self.put(relative, json.dumps(self.files[name], ensure_ascii=False, indent=2))
         self.put(self.script.ENGLISH_ONLY, json.dumps(self.english_only, indent=2))
-        self.put(self.script.WHATS_NEW, json.dumps(self.whats_new, ensure_ascii=False))
+        self.put(self.script.NOTE_FILES["WhatsNew"], json.dumps(self.whats_new, ensure_ascii=False))
+        self.put(self.script.NOTE_FILES["WhatsNewJIT"], json.dumps(self.whats_new_jit, ensure_ascii=False))
         self.put(self.script.PROJECT, self.project)
         for relative, text in self.sources.items():
             self.put(relative, text)
@@ -1250,9 +1257,28 @@ class CheckTests(unittest.TestCase):
 
     def test_a_missing_notes_file(self) -> None:
         self.tree.write()
-        relative = self.script.WHATS_NEW
-        (self.tree.root / relative).unlink()
-        self.assertTrue(any(relative in problem and "is missing" in problem for problem in self.script.check(self.tree.root)))
+        for relative in self.script.NOTE_FILES.values():
+            (self.tree.root / relative).unlink()
+            self.assertTrue(
+                any(relative in problem and "is missing" in problem for problem in self.script.check(self.tree.root)))
+            self.tree.write()
+
+    def test_a_note_of_the_jit_file_needs_an_entry_in_its_own_table(self) -> None:
+        self.tree.whats_new_jit[0]["entries"].append({"title": "More", "points": ["A new JIT point"]})
+        self.assertFinds("WhatsNewJIT.xcstrings")
+        self.assertFinds("has no entry for the note 'A new JIT point'")
+
+    def test_a_jit_note_in_the_table_of_the_other_file_is_no_note_of_it(self) -> None:
+        self.tree.files["WhatsNew"]["strings"][JIT_NOTE] = {"extractionState": "manual", **entry(
+            ja="a", zh_Hans="b", zh_Hant="c", es="d")}
+        self.assertFinds("is no note of")
+
+    def test_the_jit_notes_table_is_shown_as_written(self) -> None:
+        note = "JIT does 100%% of the work."
+        self.tree.files["WhatsNewJIT"]["strings"][note] = {"extractionState": "manual", **entry(
+            ja="a", zh_Hans="b", zh_Hant="c", es="d")}
+        self.tree.whats_new_jit[0]["entries"].append({"title": "More", "text": note})
+        self.assertFinds("has `%%` in a table that is shown as written")
 
     def test_a_catalog_in_another_source_language(self) -> None:
         self.tree.files["AndariumCore"]["sourceLanguage"] = "de"
