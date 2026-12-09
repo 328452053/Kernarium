@@ -214,10 +214,10 @@ struct LocalizationTests {
         #expect(Set(said + alerts + hints) == approved)
     }
 
-    /// The notes that every language writes as English does: a term and a unit.
-    /// `Localization/english-only.json` lists them as identical (the check of
-    /// `scripts/localization.py` refuses any other that is).
-    private static let notesEveryLanguageKeeps: Set<String> = ["AOT", "JIT", "120 Hz"]
+    /// The notes that every language writes as English does: a term, a product
+    /// name and a unit. `Localization/english-only.json` lists them as identical
+    /// (the check of `scripts/localization.py` refuses any other that is).
+    private static let notesEveryLanguageKeeps: Set<String> = ["AOT", "JIT", "120 Hz", "Apple Pencil"]
     /// The notes that only Japanese writes as English does: none in the notes
     /// shipped now.
     private static let notesJapaneseKeeps: Set<String> = []

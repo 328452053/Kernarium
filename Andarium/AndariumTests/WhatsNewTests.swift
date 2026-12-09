@@ -146,7 +146,10 @@ struct WhatsNewTests {
         // The 1.1 entry about 120 Hz says where the switch is now.
         let highRefresh = try #require(releases.first { $0.build == 16 }?.entries.first { $0.id == "high-refresh" })
         #expect(highRefresh.text?.hasSuffix("It is off until you turn it on in Display on Home.") == true)
-        #expect(!releases.flatMap(\.entries).contains { $0.text?.contains("Performance on Home") == true })
+        // No note about 120 Hz still sends the reader to Performance (the JIT's own note does, rightly).
+        #expect(!releases.flatMap(\.entries).contains {
+            $0.text?.contains("120 Hz") == true && $0.text?.contains("Performance on Home") == true
+        })
         // Build 19 has six entries: five features, and the fixes as
         // nine points under a title with no sentence of their own. Bluetooth
         // LE is not offered in this version, so no entry names it.
@@ -868,7 +871,7 @@ struct WhatsNewTests {
                 == Self.buildSixteenIDs + Self.buildTwelveIDs + Self.buildElevenIDsOnAnIPhone
                     + ["file-browser", "stability-fixes"])
             // Info lists the notes as written.
-            #expect(model.whatsNew.releases.map(\.entries.count) == [6, 9, 2, 9, 3])
+            #expect(model.whatsNew.releases.map(\.entries.count) == [7, 6, 9, 2, 9, 3])
         }
     }
 
