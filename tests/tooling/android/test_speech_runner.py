@@ -392,12 +392,42 @@ class SpeechRunnerTest(unittest.TestCase):
         with self.assertRaisesRegex(runner.Failure, "missed the independent caller"):
             runner.verify_sink(array.array("h", [0] * 4096), rate, 0, 0, stopped)
 
+    def test_stub_aborts_tcp_before_done_after_consumption_credit(self):
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            stub = wire.StubHost(listener.getsockname()[1])
+            try:
+                listener.settimeout(5)
+                trial = stub.plan("kill-before-done")
+                peer, _ = listener.accept()
+                with peer, peer.makefile("rb") as stream:
+                    peer.settimeout(5)
+                    hello = wire.Frame(wire.Kind.HELLO_G, 0, 0, 0, struct.pack("<HHI", 1, 0, 32768))
+                    peer.sendall(hello.encode())
+                    for kind in (wire.Kind.HELLO_H, wire.Kind.VOICES, wire.Kind.AVAIL):
+                        self.assertEqual(wire.read_frame(stream, from_host=True).code, kind)
+                    speak = struct.pack("<HHB", 100, 100, 5) + b"en-US" + struct.pack("<H", 6) + b"Hello."
+                    peer.sendall(wire.Frame(wire.Kind.SPEAK, 1, 1, 1, speak).encode())
+                    for kind in (wire.Kind.ACK, wire.Kind.RANGE, *([wire.Kind.PCM] * 3)):
+                        self.assertEqual(wire.read_frame(stream, from_host=True).code, kind)
+                    runner.phase_reached(stub, trial, "pcm")
+                    consumed = 2 * wire.STUB_PCM_BYTES
+                    credit = wire.Frame(wire.Kind.CREDIT, 1, 0, 0, struct.pack("<Q", consumed))
+                    peer.sendall(credit.encode())
+                    with self.assertRaises(ConnectionResetError):
+                        wire.read_frame(stream, from_host=True)
+                    self.assertEqual(trial.phase, "killed")
+                    self.assertEqual(trial.confirmed_bytes, consumed)
+            finally:
+                stub.close()
+
     def test_recovery_requires_its_exact_prefix_and_independent_suffix(self):
         prefix = wire.tone(1, 0, 2048)
         wanted = wire.tone(2, 0, 2048) * 2 + bytes(4096)
         drifted = wanted[:-20]
         trial = wire.Trial("kill-after-pcm", byte_count=len(prefix), pcm_sha256=hashlib.sha256(prefix).hexdigest())
-        self.assertEqual(runner.verify_recovery_pcm(prefix + drifted, trial, wanted), 20)
+        self.assertEqual(runner.verify_recovery_pcm(prefix + drifted, trial, wanted), (len(prefix), 20))
         with self.assertRaisesRegex(runner.Failure, "exact host prefix"):
             runner.verify_recovery_pcm(bytes(len(prefix)) + drifted, trial, wanted)
         with self.assertRaisesRegex(runner.Failure, "does not match"):
@@ -408,6 +438,28 @@ class SpeechRunnerTest(unittest.TestCase):
             except runner.Failure as failed:
                 self.assertIn("suffix duration", str(failed))
                 raise
+
+    def test_recovery_requires_credited_pcm_before_fallback(self):
+        frame = wire.STUB_PCM_BYTES
+        full = wire.tone(1, 0, frame) + wire.tone(1, frame, frame // 2)
+        confirmed = full[:2 * frame]
+        suffix = wire.tone(2, 0, 4096)
+        trial = wire.Trial("kill-before-done", request=1, byte_count=len(full),
+                           confirmed_bytes=len(confirmed), pcm_sha256=hashlib.sha256(full).hexdigest())
+        for prefix in (confirmed, full):
+            try:
+                recovery = runner.verify_recovery_pcm(prefix + suffix, trial, suffix)
+            except runner.Failure as error:
+                self.fail(str(error))
+            self.assertEqual(recovery, (len(prefix), 0))
+        for bad in (full[:frame], full[frame:2 * frame] + full[:frame]):
+            with self.assertRaisesRegex(runner.Failure, "exact host prefix"):
+                runner.verify_recovery_pcm(bad + suffix, trial, suffix)
+        with self.assertRaisesRegex(runner.Failure, "partial host PCM frame"):
+            runner.verify_recovery_pcm(full[:2 * frame + 32] + suffix, trial, suffix)
+        trial.confirmed_bytes = len(full)
+        with self.assertRaisesRegex(runner.Failure, "exact host prefix"):
+            runner.verify_recovery_pcm(confirmed + suffix, trial, suffix)
 
     def test_flush_requires_each_callers_own_pcm(self):
         trials = [wire.Trial("normal", text_sha256=hashlib.sha256(text).hexdigest(), byte_count=8192,
@@ -785,8 +837,15 @@ def mutants() -> None:
          "test_engine_page_row_requires_status_bars_that_follow_night_mode"),
         ("read another window's appearance", "{re.escape(ENGINE_PAGE)}", "[^}}]+",
          "test_light_status_bars_are_the_engine_page_windows_own"),
-        ("accept an inexact recovery prefix", "hashlib.sha256(prefix).hexdigest() == trial.pcm_sha256", "True",
+        ("accept an inexact recovery prefix",
+         "hashlib.sha256(actual[:prefix_bytes]).hexdigest() != trial.pcm_sha256", "False",
          "test_recovery_requires_its_exact_prefix_and_independent_suffix"),
+        ("require all PCM written before abort", 'require(trial.mode == "kill-before-done" and',
+         "require(False and", "test_recovery_requires_credited_pcm_before_fallback"),
+        ("ignore consumption credit for the last frame", "confirmed = trial.confirmed_bytes",
+         "confirmed = 2 * STUB_PCM_BYTES", "test_recovery_requires_credited_pcm_before_fallback"),
+        ("accept a partial uncredited PCM frame", "not actual.startswith(tone(trial.request, prefix_bytes // 2, 16), prefix_bytes)",
+         "True", "test_recovery_requires_credited_pcm_before_fallback"),
         ("accept the wrong recovery words", "min(errors) <= total * 0.15", "True",
          "test_recovery_requires_its_exact_prefix_and_independent_suffix"),
         ("accept the wrong recovery duration", "difference * 1000 <= PCM_TOLERANCE_MS * SAMPLE_RATE * 2", "True",

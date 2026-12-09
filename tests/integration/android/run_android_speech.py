@@ -29,7 +29,8 @@ sys.dont_write_bytecode = True
 import run_android_video_suspend as guest_tools
 import run_android_root_safe_mode as root_tools
 import run_android_sms as sms_tools
-from speech_stub_host import PORT as SPEECH_PORT, SAMPLE_RATE, ProtocolError, StubHost, Trial, idle_hold, tone_frequency
+from speech_stub_host import PORT as SPEECH_PORT
+from speech_stub_host import SAMPLE_RATE, STUB_PCM_BYTES, ProtocolError, StubHost, Trial, idle_hold, tone, tone_frequency
 
 boot_android = guest_tools.boot_android
 Failure = guest_tools.Failure
@@ -814,11 +815,22 @@ def pcm_envelope(pcm: bytes) -> list[float]:
             for start in range(0, len(samples), block)]
 
 
-def verify_recovery_pcm(actual: bytes, trial: Trial, expected_suffix: bytes) -> int:
-    prefix = actual[:trial.byte_count]
-    require(not trial.byte_count or (len(prefix) == trial.byte_count
-            and hashlib.sha256(prefix).hexdigest() == trial.pcm_sha256), "recovery did not preserve the exact host prefix")
-    suffix = actual[trial.byte_count:]
+def verify_recovery_pcm(actual: bytes, trial: Trial, expected_suffix: bytes) -> tuple[int, int]:
+    prefix_bytes = trial.byte_count
+    if prefix_bytes and (len(actual) < prefix_bytes
+                         or hashlib.sha256(actual[:prefix_bytes]).hexdigest() != trial.pcm_sha256):
+        # Only the third frame of this abort can be missing. CREDIT for it
+        # makes it mandatory too, even though the stub never sent DONE.
+        confirmed = trial.confirmed_bytes
+        require(trial.mode == "kill-before-done" and confirmed == 2 * STUB_PCM_BYTES
+                and prefix_bytes == 3 * STUB_PCM_BYTES
+                and actual.startswith(tone(trial.request, 0, confirmed // 2)),
+                "recovery did not preserve the exact host prefix")
+        prefix_bytes = confirmed
+        # Detect a clipped frame even when it fits within the fallback's duration tolerance.
+        require(not actual.startswith(tone(trial.request, prefix_bytes // 2, 16), prefix_bytes),
+                "recovery delivered a partial host PCM frame")
+    suffix = actual[prefix_bytes:]
     difference = abs(len(expected_suffix) - len(suffix))
     require(bool(suffix) and difference * 1000 <= PCM_TOLERANCE_MS * SAMPLE_RATE * 2,
             f"recovery suffix duration differs from the direct substring by {difference} PCM bytes")
@@ -835,7 +847,7 @@ def verify_recovery_pcm(actual: bytes, trial: Trial, expected_suffix: bytes) -> 
         errors.append(sum(abs(left - right) for left, right in zip(
             expected + [0.0] * (count - len(expected)), aligned + [0.0] * (count - len(aligned)))))
     require(min(errors) <= total * 0.15, "recovery suffix does not match the direct substring's audio")
-    return difference
+    return prefix_bytes, difference
 
 
 def verify_later_callers(result: dict[str, str], rendered: list[Trial]) -> None:
@@ -860,6 +872,8 @@ def host_storm(guest: Guest, probe: Probe, host: StubHost, private: Path, *, row
         trial = host.plan(mode)
         answer, pcm = capture_host_pcm(guest, probe, private, "host-recovery-pcm")
         require(trial.request > 0 and int(answer["bytes"]) > 0, f"{mode} did not qualify a host request and terminal")
+        if mode.startswith("kill-"):
+            require(trial.phase == "killed", f"{mode} did not abort the host connection")
         if mode == "truncate":
             continued = host.observed()[first:]
             require(len(continued) == 2 and continued[1].request == trial.request
@@ -876,11 +890,11 @@ def host_storm(guest: Guest, probe: Probe, host: StubHost, private: Path, *, row
             require(len(host.observed()[first:]) == 1, f"{mode} submitted a second host chunk")
             require(trial.marker in (0, HOST_SAMPLE.index(b" ") + 1), "stub set an unexpected recovery checkpoint")
             expected = direct_suffix if trial.marker else direct_full
-            difference = verify_recovery_pcm(pcm, trial, expected)
-            proof = (f"hostPrefix={trial.byte_count} delegatedSuffix={len(pcm) - trial.byte_count} "
+            prefix_bytes, difference = verify_recovery_pcm(pcm, trial, expected)
+            proof = (f"hostPrefix={prefix_bytes} delegatedSuffix={len(pcm) - prefix_bytes} "
                      f"directSuffix={len(expected)} delta={difference}")
             ranges = json.loads(answer["ranges"])
-            require(ranges.count(trial.marker) >= (2 if trial.byte_count else 1),
+            require(ranges.count(trial.marker) >= (2 if prefix_bytes else 1),
                     f"{mode} did not resume at the expected text offset {trial.marker}: {ranges}")
         if mode in ("stall-before-pcm", "stall-after-pcm", "stall-before-done"):
             require(trial.stopped, f"{mode} did not send STOP before fallback")

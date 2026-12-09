@@ -23,6 +23,10 @@ Android's speech settings lookup, with night mode off and on. The sink check use
 MediaProjection permission in the disposable guest. The
 `--allow-playback-capture` option authorizes that prompt for this test.
 
+The host-loss rows abort the TCP connection before speech completion. The
+post-PCM rows wait for guest consumption credit so they can check that
+acknowledged PCM plays before fallback.
+
 The capture check uses the probe's `record-start` and `record-stop`
 commands after granting the probe microphone access. It records up to
 three minutes of 48 kHz mono signed 16-bit little-endian PCM into the
