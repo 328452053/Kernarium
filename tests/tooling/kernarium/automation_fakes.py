@@ -94,6 +94,10 @@ import tempfile
 import time
 from contextlib import contextmanager
 
+# `ps` where the system keeps it. The reaper runs after its owner has gone, and
+# a PATH that names a directory the owner removed (the tool guard) finds no `ps`.
+PS = shutil.which("ps", path=os.confstr("CS_PATH")) or "/bin/ps"
+
 # The block xcodebuild prints when the connection to the device is lost, as its
 # log shows it (the launch report ids, the pointers and the device are left
 # out); `{stamp}` is the line's time and `{pid}` the pid of the xcodebuild that
@@ -707,15 +711,38 @@ class FakeDevice:
         except PermissionError:
             return True
         shown = subprocess.run(
-            ["ps", "-o", "stat=", "-p", str(pid)], stdout=subprocess.PIPE,
+            [PS, "-o", "stat=", "-p", str(pid)], stdout=subprocess.PIPE,
             text=True).stdout.strip()
         return bool(shown) and not shown.startswith("Z")
+
+    def owns(self, command: str) -> bool:
+        """Whether a command line is one of this fixture's own: a fake tool, or
+        the script working in the fixture's state directory. The root is made
+        for this fixture alone, so no other process carries it."""
+        return (command.startswith(f"{sys.executable} {self.bin}/")
+                or ("ipad-automation.py " in command and f" --state-dir {self.root}/" in command))
+
+    def is_a_live_process_of_the_fixture(self, pid: int) -> bool:
+        """Whether `pid` now is a process the fixture started. A pid in a record
+        outlives its process, and the system gives it to another one (a gate
+        runs many tests): the live process must carry the fixture's root and
+        have started after the root was made. What cannot be shown is no."""
+        try:
+            shown = subprocess.run(
+                [PS, "-ww", "-o", "lstart=", "-o", "command=", "-p", str(pid)],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
+                env=dict(os.environ, LC_ALL="C"), check=True, timeout=10).stdout.rstrip("\n")
+            started = time.mktime(time.strptime(shown[:24], "%a %b %d %H:%M:%S %Y"))
+            made = self.root.stat().st_birthtime
+        except (AttributeError, OSError, ValueError, subprocess.SubprocessError):
+            return False
+        return self.owns(shown[25:].strip()) and started >= made - 2
 
     def live_processes(self, groups: set[int], known: dict[int, str]) -> dict[int, str]:
         # Look at argv as well as the groups it identifies. A host can be
         # starting up (before it records an invocation), or already orphaned.
         rows = subprocess.run(
-            ["ps", "-axww", "-o", "pid=,ppid=,pgid=,stat=,command="],
+            [PS, "-axww", "-o", "pid=,ppid=,pgid=,stat=,command="],
             stdin=subprocess.DEVNULL, capture_output=True, text=True,
             errors="replace", check=True, timeout=5).stdout.splitlines()
         processes = {}
@@ -729,9 +756,7 @@ class FakeDevice:
                 continue
             pid, parent, group = int(pid), int(parent), int(group)
             processes[pid] = (parent, group, command)
-            if (command.startswith(f"{sys.executable} {self.bin}/")
-                    or ("ipad-automation.py " in command
-                        and f" --state-dir {self.root}/" in command)):
+            if self.owns(command):
                 owned.add(pid)
                 if pid == group:
                     # The group can outlive its identified leader.
@@ -767,11 +792,20 @@ class FakeDevice:
                 continue
             if isinstance(pid, int) and path.name == f"supervisor-{nonce}.json":
                 known[pid] = pid
+        # A watch the script detached leads a session of its own, and its lock
+        # file names it.
+        for path in self.root.rglob("watch.lock"):
+            try:
+                pid = json.loads(path.read_text().splitlines()[0]).get("pid")
+            except (OSError, ValueError, IndexError, AttributeError):
+                continue
+            if isinstance(pid, int):
+                known[pid] = pid
         for pid, group in known.items():
             if pid <= 1 or pid == os.getpid():
                 continue
             try:
-                if os.getpgid(pid) == group:
+                if os.getpgid(pid) == group and self.is_a_live_process_of_the_fixture(pid):
                     os.kill(pid, signal.SIGKILL)
             except (ProcessLookupError, PermissionError):
                 pass

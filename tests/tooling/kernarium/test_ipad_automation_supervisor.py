@@ -53,23 +53,35 @@ automation.record_automation_enable = fail
 raise SystemExit(automation.main(sys.argv[2:]))
 """
 
-# A test that starts a host with `start`, as the watch tests do, and then waits
-# to be killed with no chance to run its cleanup.
+# A test that starts a host with `start` and a watch with `watch --detach`, as
+# the watch tests do, and then waits to be killed with no chance to run its
+# cleanup. Its tool guard is gone by then, as when an interrupt unwinds a test
+# before its fixture's pipe closes. It ends when its stdin does, so that it
+# does not outlive the test that runs it.
 ABANDONING_OWNER = """
-import subprocess, sys, tempfile, time
+import os, shutil, subprocess, sys, tempfile
+from pathlib import Path
 sys.path.insert(0, sys.argv[1])
-from automation_fakes import FakeDevice
+import automation_fakes
 tempfile.tempdir = sys.argv[3]
-device = FakeDevice()
-subprocess.run([sys.executable, sys.argv[2], "--device", device.udid,
-                "--state-dir", str(device.state_dir), "--derived-data", str(device.derived),
-                "start", "--hours", "1", "--wait", "60",
-                "--device-reports-dir", str(device.reports), "--leave-device-reports"],
-               env=device.environment, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-               stderr=subprocess.DEVNULL, check=True, timeout=120)
+guard = tempfile.mkdtemp(prefix="automation-tool-guard-")
+automation_fakes.populate_tool_guard(Path(guard), os.environ["PATH"])
+os.environ["PATH"] = guard
+device = automation_fakes.FakeDevice()
+for words in (["start", "--hours", "1", "--wait", "60"],
+              ["watch", "--detach", "--hours", "1", "--wait", "30"]):
+    subprocess.run([sys.executable, sys.argv[2], "--device", device.udid,
+                    "--state-dir", str(device.state_dir), "--derived-data", str(device.derived),
+                    *words, "--device-reports-dir", str(device.reports), "--leave-device-reports"],
+                   env=device.environment, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL, check=True, timeout=40)
+shutil.rmtree(guard)
 print(device.root, flush=True)
-time.sleep(600)
+sys.stdin.read()
 """
+# Below the registered timeout of the test, so that an owner that never serves
+# fails the test and is not what the timeout kills.
+OWNER_READY_SECONDS = 50
 
 
 def no_host_send(options, command, timeout):
@@ -361,23 +373,105 @@ class AbandonedFixtureTests(unittest.TestCase):
 
     def killed(self, number: int) -> None:
         scratch = self.enterContext(tempfile.TemporaryDirectory())
-        # The owner and its fixture are bounded by the owner's own timeouts:
-        # it prints the fixture's root once the host serves, or it ends.
+        # The owner holds the fixture's pipe and ends when its stdin, which
+        # this test holds, closes: killing this test ends it too.
         owner = subprocess.Popen(
             [sys.executable, "-c", ABANDONING_OWNER, str(Path(__file__).resolve().parent),
-             str(SCRIPT), scratch], stdout=subprocess.PIPE, text=True)
+             str(SCRIPT), scratch], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.addCleanup(owner.wait)
         self.addCleanup(owner.kill)
         self.addCleanup(owner.stdout.close)
-        root = owner.stdout.readline().strip()
-        self.assertTrue(root, "the owner's fixture serves a host")
+        self.addCleanup(owner.stdin.close)
+        import select
+        ready, _, _ = select.select([owner.stdout], [], [], OWNER_READY_SECONDS)
+        root = owner.stdout.readline().strip() if ready else ""
+        self.assertTrue(root, f"the owner serves a host and a watch within {OWNER_READY_SECONDS} s")
         fixture = FakeDevice.of(root)
         self.addCleanup(fixture.reap)
+        # What the fixture recorded, whether or not a census sees it.
+        recorded = {int(path.name) for path in (fixture.root / "processes").glob("*")}
+        for path in fixture.root.rglob("watch.lock"):
+            recorded.add(json.loads(path.read_text().splitlines()[0])["pid"])
+        for path in fixture.root.rglob("supervisor-*.json"):
+            recorded.add(json.loads(path.read_text())["pid"])
+        running = {pid for pid in recorded if fixture.alive(pid)}
         self.assertTrue(fixture.live_processes(set(), {}), "the host runs")
+        self.assertGreaterEqual(len(running), 3, "a supervisor, a host and a watch run")
         os.kill(owner.pid, number)
         owner.wait(timeout=30)
-        fixture.wait(lambda: not fixture.live_processes(set(), {}), 60,
+        fixture.wait(lambda: not any(fixture.alive(pid) for pid in running)
+                     and not fixture.live_processes(set(), {}), 60,
                      "the fixture's processes end with their owner")
+
+
+class RecordedProcessTests(unittest.TestCase):
+    """What the reaper ends when its owner is gone: the processes of the
+    fixture, and no other."""
+
+    def setUp(self) -> None:
+        self.device = FakeDevice()
+        self.addCleanup(self.device.cleanup)
+        self.processes: list[subprocess.Popen] = []
+        self.addCleanup(self.end_processes)
+        self.directory = self.device.state_dir / self.device.udid
+        self.directory.mkdir(parents=True)
+
+    def end_processes(self) -> None:
+        for process in self.processes:
+            process.kill()
+            process.wait(timeout=10)
+
+    def lead_a_session(self, *arguments: str) -> subprocess.Popen:
+        process = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(600)", *arguments],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True)
+        self.processes.append(process)
+        return process
+
+    def watch(self) -> subprocess.Popen:
+        """A watch of the fixture's: it works in the fixture's state directory.
+        Returns once `ps` shows that, which a framework Python's launcher
+        delays until it has re-executed the interpreter."""
+        watch = self.lead_a_session("ipad-automation.py", "--device", self.device.udid,
+                                    "--state-dir", str(self.device.state_dir), "watch")
+        self.device.wait(lambda: watch.pid in self.device.live_processes(set(), {}), 10,
+                         "ps shows the watch's arguments")
+        return watch
+
+    def test_a_recorded_pid_that_another_process_holds_now_is_left_alone(self) -> None:
+        # A gate runs many tests, and a pid is given again once its process is
+        # gone: this one leads a session, as a supervisor does, and is not the
+        # fixture's.
+        other = self.lead_a_session()
+        (self.directory / f"supervisor-{NONCE}.json").write_text(json.dumps(
+            {"pid": other.pid, "pgid": other.pid, "nonce": NONCE, "started": time.time()}))
+        failing = subprocess.TimeoutExpired("ps", 5)
+        with mock.patch.object(self.device, "live_processes", side_effect=failing):
+            self.device.reap()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            other.wait(timeout=2)
+
+    def test_a_watch_that_was_detached_is_ended_when_the_census_fails(self) -> None:
+        watch = self.watch()
+        (self.directory / "watch.lock").write_text(json.dumps(
+            {"pid": watch.pid, "start": "", "device": self.device.udid}) + "\n")
+        failing = subprocess.TimeoutExpired("ps", 5)
+        with mock.patch.object(self.device, "live_processes", side_effect=failing):
+            self.device.reap()
+        self.assertEqual(watch.wait(timeout=10), -signal.SIGKILL)
+
+    def test_the_census_needs_no_path_to_find_ps(self) -> None:
+        # The reaper's PATH is the tool guard of a test, which is gone when an
+        # interrupt has unwound the test.
+        watch = self.watch()
+        subprocess.run(
+            [sys.executable, "-S", "-E", "-B", "-c",
+             "import sys; sys.path.insert(0, sys.argv[1]); import automation_fakes; "
+             "automation_fakes.FakeDevice.of(sys.argv[2]).reap()",
+             str(Path(__file__).resolve().parent), str(self.device.root)],
+            env={"PATH": str(self.device.root / "no-such-directory")}, check=True, timeout=30)
+        self.assertEqual(watch.wait(timeout=10), -signal.SIGKILL)
 
 
 if __name__ == "__main__":
