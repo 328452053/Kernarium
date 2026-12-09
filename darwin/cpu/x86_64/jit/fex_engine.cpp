@@ -1012,15 +1012,21 @@ std::optional<FEXCore::ExecutableFileSectionInfo> EmbeddedSyscallHandler::Lookup
 
 /* An exit from inside a unit: RIP names the instruction it stopped at, and
  * that instruction and the rest of its unit, whose entry charged the budget
- * for them, have not retired. */
+ * for them, have not retired. A missed access passes no RIP but miss_return,
+ * the host address its miss path returns to. */
 struct ExitAt final {
 	std::uint64_t rip;
 	std::uint64_t unretired;
+	std::uint64_t miss_return{};
 };
 
 void record_exit(Core::CpuStateFrame &frame, ExitAt at) noexcept
 {
-	frame.State.rip = at.rip;
+	/* The word before the return address is the missed instruction's, which
+	 * the unit's RIP entries name. Only an exit pays for reading them, never
+	 * a miss that resumes. */
+	frame.State.rip = at.miss_return == 0 ? at.rip :
+		frame.Thread->CTX->RestoreRIPFromHostPC(frame.Thread, at.miss_return - 4);
 	frame.Embedder.Unretired += static_cast<std::int64_t>(at.unretired);
 }
 
@@ -1201,7 +1207,7 @@ uintptr_t translate_miss(Core::CpuStateFrame *frame, std::uint64_t address, std:
 	const bool ordered = (info & Core::EMBEDDER_ACCESS_ORDERED) != 0;
 	const bool granule_split = (address & 15U) + size > 16U;
 	const auto access = writes ? MemoryAccess::write : MemoryAccess::read;
-	const ExitAt at{frame->Embedder.AccessRIP, info >> Core::EMBEDDER_ACCESS_UNRETIRED_SHIFT};
+	const ExitAt at{0, info >> Core::EMBEDDER_ACCESS_UNRETIRED_SHIFT, frame->Embedder.MissReturn};
 
 	/* The COMMIT call passes the bounce address, which is no guest
 	 * address; it is recognised by its flag alone. */
