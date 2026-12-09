@@ -56,7 +56,7 @@ final class SendFeedbackModel {
     var form: SendFeedbackForm
     /// The tool the person installed Andarium with, as the picker shows it: the last one chosen on this
     /// device until another is, nil when none was. It goes into the mail's information block and is
-    /// never needed to send.
+    /// never needed to send. A build that states its own install source (`offersInstallChoice`) has none.
     private(set) var installMethod: SendFeedbackInstallMethod?
     private(set) var thumbnails: [UUID: UIImage] = [:]
     /// The overlay of a file that cannot be used where it is while it is copied;
@@ -106,7 +106,13 @@ final class SendFeedbackModel {
         folder = staging.makeFolder()
         scopes = SendFeedbackScopes(system: app.feedbackServices.files)
         form = SendFeedbackForm(mailAvailable: app.feedbackServices.canSendMail(), running: app.virtualMachineRuns)
-        installMethod = app.feedbackServices.installPreference.method
+        installMethod = app.feedbackServices.installChannel == nil ? app.feedbackServices.installPreference.method : nil
+    }
+
+    /// The sheet asks how Andarium was installed: not in a build that states the source itself, whose
+    /// mail says it whatever another build kept on the device.
+    var offersInstallChoice: Bool {
+        app.feedbackServices.installChannel == nil
     }
 
     deinit {
@@ -144,13 +150,14 @@ final class SendFeedbackModel {
         if form.sent, let mailedInformation { return mailedInformation }
         var information = app.feedbackInformation()
         information.installMethod = installMethod
+        information.installChannel = app.feedbackServices.installChannel
         return information
     }
 
     /// The person chose how Andarium was installed, or nothing: the block says it and the next sheet offers
     /// it again. Only the choice is kept on the device; nothing is asked of it before Send.
     func chooseInstallMethod(_ method: SendFeedbackInstallMethod?) {
-        guard !closed, !form.sent else { return }
+        guard !closed, !form.sent, offersInstallChoice else { return }
         installMethod = method
         app.feedbackServices.installPreference.keep(method)
     }
