@@ -37,8 +37,12 @@ def parse_args():
     parser.add_argument("fixture_parent", metavar="FIXTURE_PARENT")
     parser.add_argument("ssh_alias", metavar="FIXTURE_SSH_ALIAS")
     parser.add_argument("--only", metavar="L5,L17")
+    parser.add_argument("--repeat", type=int, metavar="N")
     parser.add_argument("--keep-failed", action="store_true")
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.repeat is not None and (args.only is None or args.repeat < 1):
+        parser.error("--repeat needs --only and a positive count")
+    return args
 
 
 ARGS = parse_args() if __name__ == "__main__" else None
@@ -3285,7 +3289,21 @@ def select_rows(rows, only):
     return tuple(row for row in rows if row[0] in requested)
 
 
-def main(parent, ssh_alias, only=None, keep_failed=False):
+def run_repeated(root, alias, rows, repeat, make_live=Live, *, keep_failed=False):
+    labels = ",".join(row[0] for row in rows)
+    for iteration in range(1, repeat + 1):
+        started = time.monotonic()
+        rc = run_rows(root, alias, rows, make_live, keep_failed=keep_failed, selected=True)
+        elapsed = time.monotonic() - started
+        status = "FAIL" if rc else "PASS"
+        print(f"LIVE {labels} repeat {iteration}/{repeat} {status} {elapsed:.1f}s", flush=True)
+        if rc:
+            return rc
+    print(f"R38 r4 LIVE REPEATED COMPLETE {repeat}/{repeat}", flush=True)
+    return 0
+
+
+def main(parent, ssh_alias, only=None, keep_failed=False, repeat=None):
     if sys.platform != "linux" or os.getuid() == 0:
         raise SystemExit("fixtures require the unprivileged build host user manager")
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", ssh_alias):
@@ -3349,10 +3367,13 @@ def main(parent, ssh_alias, only=None, keep_failed=False):
                 f"PASS fixture executables: {' '.join(dict.fromkeys(ROW_TOOLS))}; coredumpctl optional ({optional})",
                 flush=True,
             )
+            selected = select_rows(rows, only)
+            if repeat is not None:
+                return run_repeated(root, ssh_alias, selected, repeat, keep_failed=keep_failed)
             return run_rows(
                 root,
                 ssh_alias,
-                select_rows(rows, only),
+                selected,
                 keep_failed=keep_failed,
                 selected=only is not None,
             )
@@ -3366,4 +3387,4 @@ def main(parent, ssh_alias, only=None, keep_failed=False):
 
 if __name__ == "__main__":
     PREFLIGHT.check()
-    sys.exit(main(ARGS.fixture_parent, ARGS.ssh_alias, ARGS.only, ARGS.keep_failed))
+    sys.exit(main(ARGS.fixture_parent, ARGS.ssh_alias, ARGS.only, ARGS.keep_failed, ARGS.repeat))

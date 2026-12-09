@@ -161,6 +161,43 @@ def repeated_rows(root):
     print("PASS r4g non-command row failure includes the last traceback frame")
 
 
+def selected_repetitions(root):
+    allocations = []
+    cleaned = set()
+
+    class Row(live.Live):
+        def scenario(self, mutant):
+            assert not list(self.root.iterdir())
+            host = self.fresh("repeat")
+            allocations.append(host.token)
+            assert len(set(allocations)) == len(allocations)
+            return not mutant
+
+        def cleanup(self):
+            cleaned.update(self.tokens)
+
+    rows = [("L26", "scenario"), ("L27", "scenario")]
+    out = io.StringIO()
+    with redirect_stdout(out):
+        assert live.run_repeated(root, "fixture", rows, 3, Row) == 0
+    assert len(allocations) == 12 and set(allocations) == cleaned and not list(root.iterdir())
+    lines = out.getvalue().splitlines()
+    assert lines[-1] == "R38 r4 LIVE REPEATED COMPLETE 3/3"
+    assert any(line.startswith("LIVE L26,L27 repeat 3/3 PASS ") for line in lines)
+
+    class Failed(Row):
+        def cleanup(self):
+            raise RuntimeError("fixture not idle")
+
+    out = io.StringIO()
+    with redirect_stdout(out):
+        assert live.run_repeated(root, "fixture", [rows[0]], 3, Failed) == 1
+    assert (root / "L26").is_dir()
+    assert any(line.startswith("LIVE L26 repeat 1/3 FAIL ") for line in out.getvalue().splitlines())
+    assert "repeat 2/3" not in out.getvalue()
+    print("PASS r4k selected repetitions use fresh tokens and stop on unverified teardown")
+
+
 def failing_unit_logs(root):
     class Row(live.Live):
         def scenario(self, mutant):
@@ -318,7 +355,9 @@ def wait_without_invocation(root):
 
         def run(argv, *_args, **_kwargs):
             assert "--wait" in argv
-            assert ("--collect" in argv) == (step in ("probe2", "probe-containment", "probe-stop"))
+            assert ("--collect" in argv) == (
+                step in ("probe2", "probe3", "probe-containment", "probe-stop")
+            )
             if claim is not None:
                 assert H.unit_claim(host, step, words, claim, host.cgroup_name(step)) == (
                     step != "probe3"
@@ -593,6 +632,9 @@ if __name__ == "__main__":
         rows.mkdir()
         repeated_rows(rows)
         failing_unit_logs(rows)
+        repeat = root / "repeat"
+        repeat.mkdir()
+        selected_repetitions(repeat)
         token_cleanup(root)
         unit_environments(root)
         install_stage(root)

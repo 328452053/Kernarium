@@ -62,6 +62,7 @@ MANAGER_REFUSAL = re.compile(rf"manager environment refused(?:: {ENV_NAME}(?: {E
 UNSET = "LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT GLIBC_TUNABLES BASH_ENV ENV " + " ".join(
     MANAGER_EXTRAS
 )
+UNIT_ENDED = ("inactive", "failed")
 LIMIT_ROWS = {
     "Max cpu time": "CPU",
     "Max file size": "FSIZE",
@@ -319,6 +320,34 @@ def show(name, *properties):
     return fields(systemctl("show", name, *[f"--property={p}" for p in properties]))
 
 
+def unit_observation(host, name):
+    if name not in host.units():
+        return None, None
+    try:
+        data = show(name, "LoadState", "ActiveState", "InvocationID", "Result")
+    except subprocess.CalledProcessError:
+        if name not in host.units():
+            return None, None
+        raise
+    # list-units and show are separate calls. A collected unit can be returned
+    # by name as an unloaded stub, which provides no evidence about RUN's unit.
+    if data.get("LoadState") == "not-found":
+        return None, None
+    if data.get("LoadState") != "loaded":
+        raise Unknown("unit load state")
+    active, inv = data.get("ActiveState"), data.get("InvocationID", "")
+    if not active:
+        raise Unknown("incomplete unit status")
+    if inv in ("", "0" * 32):
+        return active, None
+    require(HEX.fullmatch(inv), "unit invocation ID")
+    return active, {"InvocationID": inv, "Result": data.get("Result", "")}
+
+
+def unit_observation_ended(active, live):
+    return active is None or (active in UNIT_ENDED and bool(live and live["Result"]))
+
+
 def unit_name(step, token, final=False):
     return "r38-" + step + "-" + token + ("-final" if final else "") + ".service"
 
@@ -360,6 +389,7 @@ class Host:
         require(HEX.fullmatch(token), "invalid token")
         self.work = Path(work)
         self.token = token
+        self.probe_close_token = digest((token + "/probe3").encode())[:32]
         self.state = self.work / "kg-state"
         self.runs = self.work / "r38-runs"
         self.run = self.runs / token
@@ -380,14 +410,18 @@ class Host:
     def cgroup_name(self, step):
         return "/" + str((self.slice / unit_name(step, self.token)).relative_to("/sys/fs/cgroup"))
 
+    def owns_unit(self, name):
+        return unit_matches(name, self.token) or name in {
+            unit_name(step, self.probe_close_token) for step in ("probe3", "m-p6", "m-p6-submit")
+        }
+
     def cgroups(self, mutation=False):
         try:
             with directory(self.slice) as fd:
                 return [
                     name
                     for name in os.listdir(fd)
-                    if unit_matches(name, self.token)
-                    and (not mutation or name.startswith("r38-m-"))
+                    if self.owns_unit(name) and (not mutation or name.startswith("r38-m-"))
                 ]
         except FileNotFoundError:
             require(Path("/sys/fs/cgroup/cgroup.controllers").is_file(), "cgroup mount unknown")
@@ -433,7 +467,7 @@ class Host:
         return {
             parts[0]: parts[2]
             for row in listing.splitlines()
-            if len(parts := row.split()) >= 3 and unit_matches(parts[0], self.token)
+            if len(parts := row.split()) >= 3 and self.owns_unit(parts[0])
         }
 
     def jobs(self):
@@ -441,13 +475,11 @@ class Host:
         return {
             parts[0]: parts[1]
             for row in listing.splitlines()
-            if len(parts := row.split()) >= 2
-            and parts[0].isdigit()
-            and unit_matches(parts[1], self.token)
+            if len(parts := row.split()) >= 2 and parts[0].isdigit() and self.owns_unit(parts[1])
         }
 
     def idle(self, names=None):
-        active = {u for u, state in self.units().items() if state not in ("inactive", "failed")}
+        active = {u for u, state in self.units().items() if state not in UNIT_ENDED}
         pending = set(self.jobs().values())
         selected = set(self.cgroups()) if names is None else set(names)
         return not ((active | pending) if names is None else (active | pending) & selected) and all(
@@ -494,8 +526,8 @@ class Host:
                 return "no"
             try:
                 return "yes" if self.idle(names) else "no"
-            except (OSError, subprocess.SubprocessError):
-                return "yes"
+            except (OSError, Refusal, subprocess.SubprocessError):
+                return "unknown"
 
         return {
             "key pathname": pathname,
@@ -537,7 +569,7 @@ class Host:
                 name: "empty" if self.empty(name) else "populated" for name in self.cgroups()
             }
             idle = (
-                all(value in ("inactive", "failed") for value in units.values())
+                all(value in UNIT_ENDED for value in units.values())
                 and not jobs
                 and all(result == "empty" for result in cgroups.values())
             )
@@ -795,21 +827,42 @@ def closed_claim(raw):
     return match[1]
 
 
-def U2(raw, inv, manager=None, result="success", main="exited/0", rc_zero=True):
+def final_refused(raw):
+    return raw is not None and re.fullmatch(
+        r"(?:start-refused rc=[0-9]+|closed|props-mismatch) end\n", raw
+    )
+
+
+def final_observation(raw, manager, active=None):
     match = re.fullmatch(
         r"inv=([a-f0-9]{32}) result=([a-z-]+) main=([a-z]+/\d+) rc=(\d+) end\n", raw
     )
     if not match:
-        if re.fullmatch(r"(?:start-refused rc=[0-9]+|closed|props-mismatch) end\n", raw):
+        if final_refused(raw):
             raise Refusal("U2")
         raise Unknown("U2")
-    require(match.group(1, 2, 3) == (inv, result, main) and (match[4] == "0") == rc_zero, "U2")
     if manager is not None:
-        require(manager == {"InvocationID": inv, "Result": result}, "U2 manager")
+        require(
+            isinstance(manager, dict)
+            and manager.keys() == {"InvocationID", "Result"}
+            and manager["InvocationID"] == match[1],
+            "U2 manager",
+        )
+        if active is None or (active in UNIT_ENDED and manager["Result"]):
+            require(manager["Result"] == match[2], "U2 manager")
+    return match
+
+
+def U2(raw, inv, manager=None, result="success", main="exited/0", rc_zero=True, *, active=None):
+    match = final_observation(raw, manager, active)
+    require(match.group(1, 2, 3) == (inv, result, main) and (match[4] == "0") == rc_zero, "U2")
 
 
 def U3(host, names):
-    require(host.idle(names), "U3")
+    deadline = time.monotonic() + 25
+    while not host.idle(names):
+        require(time.monotonic() < deadline, "U3")
+        time.sleep(0.25)
 
 
 def U4(raw):
@@ -820,8 +873,8 @@ def G1(host, args, inv):
     require(U1(read(host.run / "claim.sign"), args, host.cgroup_name("sign")) == inv, "G1")
 
 
-def G2(host, inv, live=None):
-    U2(read(host.run / "final.sign"), inv, live)
+def G2(host, inv, live=None, active=None):
+    U2(read(host.run / "final.sign"), inv, live, active=active)
 
 
 def G3(host):
@@ -836,10 +889,19 @@ def G3(host):
 
 
 def G4(host):
-    state = path_state(host.runtime / f"r38-sign-{host.token}")
-    if state == "unknown":
-        raise Unknown("G4")
-    require(state == "absent", "G4")
+    wait_runtime_absent(host.runtime / f"r38-sign-{host.token}", "G4")
+
+
+def wait_runtime_absent(path, label):
+    deadline = time.monotonic() + 25
+    while True:
+        state = path_state(path)
+        if state == "unknown":
+            raise Unknown(label)
+        if state == "absent":
+            return
+        require(time.monotonic() < deadline, label)
+        time.sleep(0.25)
 
 
 def G5(host, inv, size, archive, manifest):
@@ -1690,6 +1752,25 @@ def process_start(pid):
     return fields[19]
 
 
+def write_heartbeat(path, data):
+    # The manager can kill the writer at any instruction. A reader sees the
+    # last complete sample even if a later write never reaches the rename.
+    with directory(path.parent) as parent:
+        pending = "." + path.name
+        fd = os.open(
+            pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent
+        )
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+        os.replace(pending, path.name, src_dir_fd=parent, dst_dir_fd=parent)
+
+
+def heartbeat_sample(host):
+    sample = file_bytes(host.run / "probe/probe2.heartbeat")
+    require(re.fullmatch(rb"[0-9]+(?:\.[0-9]+)?\n", sample), "invalid probe heartbeat")
+    return digest(sample)
+
+
 def pulse_payload(host, step):
     child = os.fork()
     if child == 0:
@@ -1710,8 +1791,9 @@ def pulse_payload(host, step):
                 + "\n"
             ).encode(),
         )
+        heartbeat = host.run / "probe" / (step + ".heartbeat")
         while True:
-            (host.run / "probe" / (step + ".heartbeat")).write_text(str(time.monotonic()))
+            write_heartbeat(heartbeat, f"{time.monotonic():.9f}\n".encode())
             time.sleep(0.1)
     while True:
         time.sleep(1)
@@ -1840,7 +1922,7 @@ def holder(host, step, packed):
         D2(host.run / f"final.{step}", b"props-mismatch end\n")
         return
     flags = ["--wait"]
-    if step in ("probe2", "probe-containment", "probe-stop"):
+    if step in ("probe2", "probe3", "probe-containment", "probe-stop"):
         flags.append("--collect")
     result = command(
         systemd(expected["unit"], expected["properties"], expected["argv"], *flags),
@@ -1914,31 +1996,42 @@ def watch(host, step):
         except FileNotFoundError:
             return None
 
-    actual = host.token
-    if step == "probe3":
-        actual = digest((host.token + "/probe3").encode())[:32]
-    unit = unit_name(step, actual)
-    units = host.units()
-    if actual != host.token:
-        units.update(Host(host.work, actual).units())
-    active = units.get(unit)
-    live = show(unit, "InvocationID", "Result") if active else None
+    # Sample the publication markers before anything they attest. In particular,
+    # a manager sample taken before final cannot describe the terminal invocation.
+    final_path = host.run / f"final.{step}"
+    final = maybe(final_path)
+    ready = maybe(host.run / f"{step}.ready") if final is None else None
+    claim = maybe(host.run / f"claim.{step}")
+    fp = maybe(host.run / "probe" / f"fp.{step}")
+    actual = host.probe_close_token if step == "probe3" else host.token
+    unit, holder = unit_name(step, actual), unit_name(step, host.token, True)
+    active, live = unit_observation(host, unit)
+    idle = unit_observation_ended(active, live) and host.idle([unit, holder])
+    if ready is not None and maybe(final_path) is not None:
+        # A finished sign invocation supersedes readiness. Resample its final
+        # record and prerequisites together on the next watch.
+        ready = None
     log = host.run / "logs" / "probe3.out"
-    payload = path_state(log) != "absent" and bool(file_bytes(log)) if step == "probe3" else None
+    payload = None
+    if step == "probe3" and final is not None:
+        try:
+            payload = bool(file_bytes(log))
+        except FileNotFoundError:
+            payload = False
     print(
         json.dumps(
             {
                 "boot": boot(),
-                "claim": maybe(host.run / f"claim.{step}"),
-                "result": maybe(host.run / f"final.{step}"),
-                "fp": maybe(host.run / "probe" / f"fp.{step}"),
-                "ready": maybe(host.run / f"{step}.ready"),
+                "claim": claim,
+                "result": final,
+                "fp": fp,
+                "ready": ready,
                 "active": active,
                 "live": live,
                 "payload": payload,
                 "probe_live": maybe(host.run / "probe/live.probe1") if step == "probe1" else None,
-                "idle": host.idle([unit, unit_name(step, host.token, True)]),
-                "keys": host.key_fields(),
+                "outcome": maybe(host.run / "outcome.probe2") if step == "probe2" else None,
+                "idle": idle,
             }
         )
     )
@@ -2158,8 +2251,15 @@ def invoke(host, verb, words):
 
         def second():
             name = unit_name("sign", host.token)
-            manager = show(name, "InvocationID", "Result") if name in host.units() else None
-            G2(host, inv, manager)
+            deadline = time.monotonic() + 25
+            while True:
+                active, manager = unit_observation(host, name)
+                G2(host, inv, manager, active)
+                if unit_observation_ended(active, manager):
+                    return
+                if time.monotonic() >= deadline:
+                    raise Unknown("G2")
+                time.sleep(0.25)
 
         checks = (
             ("G1", lambda: G1(host, args, inv)),
@@ -2189,7 +2289,13 @@ def invoke(host, verb, words):
     elif verb in ("probe-pids", "probe-pids-gone"):
         step, *expected = words
         require(step in ("probe-containment", "probe-stop"), "invalid probe")
-        identities = read(host.run / "probe" / f"{step}.pids").split()
+        try:
+            identities = read(host.run / "probe" / f"{step}.pids").split()
+        except FileNotFoundError:
+            if verb == "probe-pids":
+                print("pending")
+                return
+            raise
         require(
             len(identities) == 2
             and all(re.fullmatch(r"[1-9][0-9]*:[0-9]+", entry) for entry in identities),
@@ -2218,17 +2324,22 @@ def invoke(host, verb, words):
                 raise Refusal("P2/P3 recorded process still exists")
     elif verb == "probe-fs":
         print(read(host.run / "probe/fs").strip())
+    elif verb == "probe-close-drained":
+        require(not words, "invalid close probe")
+        derived = Host(host.work, host.probe_close_token)
+        require(path_state(derived.closed) == "present", "P6 closed marker")
+        deadline = time.monotonic() + 25
+        while derived.units() or not derived.idle():
+            require(time.monotonic() < deadline, "P6 derived token did not drain")
+            time.sleep(0.25)
     elif verb == "probe-runtime-absent":
         (step,) = words
         require(step in ("probe-stop", "shape-sign"), "invalid runtime probe")
-        require(
-            path_state(host.runtime / f"r38-{step}-{host.token}") == "absent",
-            "runtime did not disappear",
-        )
+        wait_runtime_absent(host.runtime / f"r38-{step}-{host.token}", "runtime did not disappear")
     elif verb == "manager-env":
         manager_environment(systemctl("show-environment"))
     elif verb == "probe-heartbeat":
-        print(digest(file_bytes(host.run / "probe/probe2.heartbeat")))
+        print(heartbeat_sample(host))
     else:
         raise Refusal("unknown H verb")
 

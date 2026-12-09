@@ -296,7 +296,11 @@ def reboot_events(info, step, expected_boot):
     events = ["reboot"]
     final = info.get("result")
     if final is not None:
-        expected = {"probe2": "timeout", "probe-containment": "signal"}.get(step, "success")
+        expected = {
+            "probe2": "timeout",
+            "probe-stop": "timeout",
+            "probe-containment": "signal",
+        }.get(step, "success")
         result = re.search(r"\bresult=([a-z-]+)\b", final)
         if (
             result
@@ -306,8 +310,6 @@ def reboot_events(info, step, expected_boot):
             events.append("fail")
         elif result is None:
             events.append("unknown")
-    elif info.get("idle") and info.get("claim"):
-        events.append("unknown")
     return events
 
 
@@ -522,7 +524,7 @@ class Transport:
             data,
             run,
             stream,
-            mac_bound=60 if verb == "watch" else None,
+            mac_bound=bound + 10 if verb == "watch" else None,
         )
 
     def fenced(self, token, label, verb, *words, bound=300, data=None, run=None, stream=None):
@@ -722,14 +724,19 @@ class Job:
         return args
 
     def poll(self, step, condition, *, deadline=None):
-        limit = time.monotonic() + H.STEPS[step] + 330
+        last = time.monotonic()
+        limit = last + H.STEPS[step] + 330
         if deadline is not None:
             limit = min(limit, deadline)
-        last = time.monotonic()
         while time.monotonic() < limit:
             self.check_abort()
+            remaining = limit - time.monotonic()
+            if remaining <= 0:
+                break
             try:
-                info = json.loads(self.remote("watch", step, record=False))
+                info = json.loads(
+                    self.remote("watch", step, bound=min(50, remaining), record=False)
+                )
             except (H.Refusal, OSError, subprocess.SubprocessError, ValueError):
                 if time.monotonic() - last >= 600:
                     raise H.Unknown("watch unavailable") from None
@@ -739,19 +746,29 @@ class Job:
                     raise RunEvents(events)
                 last = time.monotonic()
                 if condition(info):
-                    H.require(deadline is None or last < limit, "bound")
+                    H.require(last < limit, "bound")
                     return info
-            time.sleep(15)
+            remaining = limit - time.monotonic()
+            if remaining > 0:
+                time.sleep(min(15, remaining))
         raise H.Refusal("bound")
 
     def validate_unit(self, info, step, args, result="success", main="exited/0", rc_zero=True):
+        final = info.get("result")
+        if H.final_refused(final):
+            raise H.Refusal("U2")
         claim = info.get("claim")
         if step == "probe3":
             inv = check_row("U1", [claim], lambda: H.closed_claim(claim))
         else:
             inv = check_row("U1", [claim], lambda: H.U1(claim, args, self.helper.cgroup_name(step)))
-        final = info.get("result")
-        check_row("U2", [final], lambda: H.U2(final, inv, info.get("live"), result, main, rc_zero))
+        check_row(
+            "U2",
+            [final],
+            lambda: H.U2(
+                final, inv, info.get("live"), result, main, rc_zero, active=info.get("active")
+            ),
+        )
         if step == "probe1":
             live = info.get("probe_live")
             check_row("U2", [live], lambda: H.U2(final, inv, json.loads(live)))
@@ -770,12 +787,24 @@ class Job:
             fp = info.get("fp")
             check_row("U4", [fp], lambda: H.U4(fp))
 
+    @staticmethod
+    def work_finished(info, label):
+        final = info["result"]
+        if final is None:
+            return False
+        # Keep an attributable conflict even if the next poll could see the
+        # unit collected. An idle sample is required to accept the final.
+        check_row(
+            label, [final], lambda: H.final_observation(final, info.get("live"), info.get("active"))
+        )
+        return info["idle"]
+
     def unit_gate(
         self, step, args, result="success", main="exited/0", rc_zero=True, *, deadline=None
     ):
         info = self.poll(
             step,
-            lambda data: data["idle"] and (data["result"] is not None or data["claim"] is not None),
+            lambda data: self.work_finished(data, "U2"),
             deadline=deadline,
         )
         self.validate_unit(info, step, args, result, main, rc_zero)
@@ -813,21 +842,27 @@ class Job:
     def descendant_probe(self, step, method):
         runtime_deadline = time.monotonic() + H.STEPS[step]
         args = self.begin(step, [])
-        self.poll(step, lambda data: data["fp"] is not None)
-        until = time.monotonic() + 30
-        while True:
-            try:
-                identities = self.remote("probe-pids", step).decode().split()
-                H.require(
-                    len(identities) == 2
-                    and all(re.fullmatch(r"[1-9][0-9]*:[0-9]+", value) for value in identities),
-                    "P2/P3 process identity reply",
-                )
+        launched = self.poll(
+            step,
+            lambda data: data["fp"] is not None or data["result"] is not None,
+            deadline=runtime_deadline,
+        )
+        H.require(launched["result"] is None, "probe ended before process observation")
+        until = min(time.monotonic() + 30, runtime_deadline)
+        while (remaining := until - time.monotonic()) > 0:
+            reply = self.remote("probe-pids", step, bound=remaining)
+            H.require(time.monotonic() < until, "bound")
+            if reply != b"pending\n":
+                identities = reply.decode().split()
                 break
-            except H.Refusal:
-                if time.monotonic() >= until:
-                    raise
-                time.sleep(1)
+            time.sleep(min(1, remaining))
+        else:
+            raise H.Refusal("bound")
+        H.require(
+            len(identities) == 2
+            and all(re.fullmatch(r"[1-9][0-9]*:[0-9]+", value) for value in identities),
+            "P2/P3 process identity reply",
+        )
         self.intent(method + "-" + step)
         if method == "kill":
             self.machine("kill", "--kill-whom=main", "--signal=SIGKILL", H.unit_name(step, self.T))
@@ -852,7 +887,8 @@ class Job:
 
     def P4(self):
         args = self.begin("probe2", ["probe-deadline"])
-        self.unit_gate("probe2", args, "timeout", "killed/15", False)
+        report = self.unit_gate("probe2", args, "timeout", "killed/15", False)
+        H.require(report["outcome"] == "ok\n", "P4 payload outcome")
 
     def P5(self):
         heartbeat = self.remote("probe-heartbeat")
@@ -874,6 +910,7 @@ class Job:
             else:
                 raise H.Refusal("P6 mutation accepted")
         self.unit("probe3", [Tp])
+        self.remote("probe-close-drained")
 
     def P7(self):
         keys = import_file("archive", ROOT / "host/key-archive.py")
@@ -884,8 +921,7 @@ class Job:
             "shape-sign",
             [self.id, "71", "0" * 64, "0" * 64, str(len(archive)), H.digest(archive), checksum],
         )
-        ready = self.poll("shape-sign", lambda d: d["ready"] is not None)
-        fields = dict(pair.split("=", 1) for pair in ready["ready"].split())
+        fields = self.sign_ready("shape-sign", args, checksum)
         shape = [fields["inv"], fields["fifo"], str(len(archive)), f"r38-shape-sign-{self.T}"]
         for case in ("file", "link", "inode"):
             wrong = [H.shape_identity(fields["inv"], case), *shape[1:]]
@@ -1095,6 +1131,32 @@ class Job:
         self.fact("build-receipt", self.receipt)
         self.fact("unsigned", self.unsigned)
 
+    def sign_ready(self, step, args, manifest):
+        def decided(info):
+            return info["result"] is not None or (
+                info["ready"] is not None
+                and info["active"] == "active"
+                and info["live"] is not None
+            )
+
+        reply = self.poll(step, decided)
+        H.require(reply["result"] is None, "sign ended before transfer")
+        # watch reads ready before these prerequisite records. Missing or
+        # contradictory prerequisites after a ready observation are errors.
+        inv = H.U1(reply["claim"] or "", args, self.helper.cgroup_name(step))
+        H.U4(reply["fp"])
+        ready = H.fields(reply["ready"].replace(" ", "\n"))
+        H.require(
+            reply["live"] == {"InvocationID": inv, "Result": "success"}
+            and ready.get("inv") == inv
+            and ready.get("manifest") == manifest
+            and ready.get("fingerprint") == "equal"
+            and ready.get("preflight") == "pass"
+            and re.fullmatch(r"\d+:\d+", ready.get("fifo", "")),
+            "sign not ready",
+        )
+        return ready
+
     def SIGN(self):
         self.t.check_producer()
         self.t.local(["bash", ROOT / "host/chain-io.sh", "sign-request-check"], 300, run=self.r)
@@ -1137,25 +1199,8 @@ class Job:
             seal,
         ]
         self.sign_args = self.begin("sign", self.sign_words)
-        reply = self.poll("sign", lambda d: d["ready"] is not None or d["result"] is not None)
-        self.inv = H.U1(reply["claim"] or "", self.sign_args, self.helper.cgroup_name("sign"))
-        H.U4(reply["fp"])
-        H.require(
-            reply["active"] == "active" and reply["live"]["InvocationID"] == self.inv,
-            "sign invocation inactive",
-        )
-        ready = (
-            dict(pair.split("=", 1) for pair in reply["ready"].split()) if reply["ready"] else {}
-        )
-        H.require(
-            ready.get("inv") == self.inv
-            and ready.get("manifest") == seal
-            and ready.get("fingerprint") == "equal"
-            and ready.get("preflight") == "pass"
-            and re.fullmatch(r"\d+:\d+", ready.get("fifo", "")),
-            "sign not ready",
-        )
-        self.fifo = ready["fifo"]
+        ready = self.sign_ready("sign", self.sign_args, seal)
+        self.inv, self.fifo = ready["inv"], ready["fifo"]
         H.require(
             b"PASS frozen publisher reached signing boundary without accessing keys\n"
             in self.t.ssh(
@@ -1185,8 +1230,8 @@ class Job:
             )
         finally:
             self.archive = None
-        self.poll("sign", lambda d: d["result"] is not None and d["idle"])
         try:
+            self.poll("sign", lambda d: self.work_finished(d, "G2"))
             self.remote(
                 "gate",
                 self.id,

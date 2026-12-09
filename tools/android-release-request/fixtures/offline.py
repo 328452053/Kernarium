@@ -246,6 +246,9 @@ def X2():
                         next(case for case in ("file", "link", "inode") if "-" + case + "-" in unit)
                     )
                 self.record(unit)
+                for writer, signer in (("shape-keys", "shape-sign"), ("keys", "sign")):
+                    if unit == "--unit=" + H.unit_name(writer, T):
+                        self.completed.add(signer)
                 return b""
             if words[:3] == ["systemctl", "--user", "kill"] or words[:3] == [
                 "systemctl",
@@ -253,6 +256,7 @@ def X2():
                 "stop",
             ]:
                 self.record("probe-" + words[2])
+                self.completed.add("probe-containment" if words[2] == "kill" else "probe-stop")
                 return b""
             if words[0] == "sha256sum":
                 return (A + "  fixture\n").encode()
@@ -299,16 +303,21 @@ def X2():
                     "probe-stop": "timeout main=killed/15 rc=1",
                     "probe2": "timeout main=killed/15 rc=1",
                 }.get(step, "success main=exited/0 rc=0")
+                waiting = (
+                    step in ("sign", "shape-sign", "probe-containment", "probe-stop")
+                    and step not in self.completed
+                )
                 info = {
                     "boot": self.login["boot"],
-                    "idle": True,
-                    "active": "active",
+                    "idle": not waiting,
+                    "active": "active" if waiting else "inactive",
                     "live": {"InvocationID": INV, "Result": outcome.split()[0]},
                     "probe_live": json.dumps({"InvocationID": INV, "Result": "success"}),
-                    "result": f"inv={INV} result={outcome} end\n",
+                    "result": None if waiting else f"inv={INV} result={outcome} end\n",
                     "payload": False,
                     "claim": claim,
                     "fp": "shared=equal step=valid\n",
+                    "outcome": "ok\n" if step == "probe2" else None,
                 }
                 info["ready"] = (
                     "inv="
@@ -352,6 +361,7 @@ def X2():
     def setup(root, trace, mode="release"):
         transport = FixtureTransport(root, trace)
         transport.mode = mode
+        transport.completed = set()
         run = transport.run
         for folder in (transport.A, transport.work, run.parent, run, run / "logs"):
             H.D1(folder)
@@ -719,13 +729,17 @@ def X4():
                 else:
                     rejected(label, "unknown" if mutation == "missing" else None)
                 path.write_bytes(content)
-        with patch.object(host, "idle", return_value=False):
+        with (
+            patch.object(host, "idle", return_value=False),
+            patch.object(H.time, "monotonic", side_effect=(0, 0, 26)),
+        ):
             rejected("G3", "fail")
         with patch.object(host, "idle", side_effect=PermissionError("fixture")):
             rejected("G3", "unknown")
         hold = host.runtime / f"r38-sign-{T}"
         hold.mkdir()
-        rejected("G4", "fail")
+        with patch.object(H.time, "monotonic", side_effect=(0, 0, 0, 26)):
+            rejected("G4", "fail")
         hold.rmdir()
         actual_path = H.path_state
         with patch.object(
@@ -2949,9 +2963,10 @@ def S1():
         calls = []
         job = D.Job.__new__(D.Job)
         job.T = T
-        job.begin = job.poll = job.intent = job.machine = job.unit_gate = lambda *_, **_kw: None
+        job.begin = job.intent = job.machine = job.unit_gate = lambda *_, **_kw: None
+        job.poll = lambda *_, **_kw: {"result": None}
 
-        def remote(verb, *_args):
+        def remote(verb, *_args, **_kwargs):
             calls.append(verb)
             return b"11:100 12:200\n" if verb == "probe-pids" else b"still running\n"
 

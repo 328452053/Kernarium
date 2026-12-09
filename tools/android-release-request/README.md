@@ -16,7 +16,8 @@ transport shims. The live fixtures use the builder's user manager and run
 under the operator's job lock. The loopback challenge samples the SSH login
 context for local substitutes, and each row reports its result after its own
 teardown. Selected qualification rows and retained failure logs support
-diagnosis without qualifying a partial run.
+diagnosis without qualifying a partial run. Selected rows can be repeated
+with fresh tokens after each verified teardown.
 
 Live qualification runs the release probe sequence through the builder's user
 manager and exercises the post-probe unit gates with generated artifacts.
