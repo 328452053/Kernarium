@@ -1393,7 +1393,9 @@ def process_options(command):
     (python, then its flags or a wrapper script, then this script), so a shell
     that holds the command line as an argument is not one either. `ps` prints
     a framework build as `.../Python.app/Contents/MacOS/Python`: the name is
-    compared without its case."""
+    compared without its case. The parser says nothing for another
+    process's words: a command line that asks for help would print it, and a
+    refused one prints its usage."""
     words = command.split()
     names = [os.path.basename(word) for word in words]
     if SCRIPT.name not in names or not names[0].lower().startswith("python"):
@@ -1402,7 +1404,7 @@ def process_options(command):
     if any(not (word.startswith("-") or word.endswith(".py")) for word in words[1:at]):
         return None
     try:
-        with contextlib.redirect_stderr(io.StringIO()):
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             return parse(words[at + 1:])
     except SystemExit:
         return None

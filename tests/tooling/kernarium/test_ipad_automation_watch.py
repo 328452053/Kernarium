@@ -4491,8 +4491,12 @@ class CountingTests(WatchTestCase):
         first = self.watch_over_host()
         self.device.control(first, "die")
         self.watching(restarts=1)
+        # The watch's thread takes its snapshot after the write that the line
+        # above saw in the record's file.
+        self.device.wait(lambda: any(item.get("restarts") == 1 for item in list(snapshots)), 30,
+                         "the update that counts the replacement is read")
         pending = None
-        for snapshot in snapshots:
+        for snapshot in list(snapshots):
             if snapshot.get("pending"):
                 pending = snapshot["pending"]
             elif pending is not None:
@@ -6025,6 +6029,23 @@ class StartingWatchTests(unittest.TestCase):
         # watch or print its job and take no lock, are not one.
         self.assertEqual(sorted(item["pid"] for item in found), [11, 20, 22])
         self.assertAlmostEqual(found[0]["age_s"], 100, delta=5)
+
+    def test_a_process_that_asks_for_help_is_no_watch_and_prints_nothing_here(self) -> None:
+        # `status` prints one JSON document: the help another process asks for
+        # (a test, or a person, running the script at that moment) is not part
+        # of it.
+        script = f"/x/{SCRIPT.name}"
+        self.rows = [
+            self.row(31, f"python3 {script} --device dev-1 --state-dir /state watch --help"),
+            self.row(32, f"python3 {script} --help"),
+            self.row(33, f"python3 {script} --device dev-1 --state-dir /state watch -h"),
+            self.row(34, f"python3 {script} --device dev-1 --state-dir /state watch --hours"),
+        ]
+        shown, refused = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(shown), contextlib.redirect_stderr(refused):
+            found = self.scan()
+        self.assertEqual(found, [])
+        self.assertEqual((shown.getvalue(), refused.getvalue()), ("", ""))
 
     def test_the_process_that_holds_the_lock_and_the_caller_are_not_starting(self) -> None:
         script = f"/x/{SCRIPT.name}"
