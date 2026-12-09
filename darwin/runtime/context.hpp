@@ -159,16 +159,11 @@ private:
  * foundation, never on each other. */
 class ActiveRunRouteScope final {
 public:
-	struct DeferredPublication final {};
-
-	ActiveRunRouteScope(Context &context, void *network,
-		DeferredPublication) noexcept;
+	ActiveRunRouteScope(Context &context, void *network) noexcept;
 	~ActiveRunRouteScope();
 
 	ActiveRunRouteScope(const ActiveRunRouteScope &) = delete;
 	ActiveRunRouteScope &operator=(const ActiveRunRouteScope &) = delete;
-
-	void commit() noexcept;
 
 private:
 	::uml::routing::ActiveRouteScope route_;
@@ -189,12 +184,9 @@ private:
 	bool entered_;
 };
 
-/* A kernel-created vCPU thread has no public handle parameter. It may use a
- * genuinely sole active context as a fallback. While runs overlap, unbound
- * callers receive nullptr and fail closed rather than borrowing either
- * handle's state. Ambiguity remains sticky for the surviving route until the
- * complete overlapping cohort retires. With no active route, every caller
- * receives nullptr. */
+/* A kernel-created vCPU thread has no public handle parameter and resolves the
+ * published active context. Process admission admits at most one run at a time;
+ * with no active route, every caller receives nullptr. */
 [[nodiscard]] Context *current_context() noexcept;
 
 /* The host the virtual CPU presents through `engine`: the prober's
