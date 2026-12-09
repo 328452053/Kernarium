@@ -74,8 +74,8 @@ uml_add_tooling_test(
     LABELS andarium
     TIMEOUT 60)
 
-# Send feedback is compiled in exactly when the build names a receiver, in Debug
-# and Release alike, and the preview never takes it: the resolved build settings
+# Send feedback is compiled in exactly when the build names a receiver, in Debug,
+# Release and AltStore alike, and the preview never takes it: the resolved build settings
 # of the tracked project with and without a receiver.
 uml_add_tooling_test(
     NAME andarium-feedback-receiver-setting
@@ -85,7 +85,19 @@ uml_add_tooling_test(
     LABELS andarium
     TIMEOUT 240)
 
-# Bluetooth for the guest is compiled into Debug and Release alike, with the
+# The AltStore configuration is Release with the differences it names and no
+# others (bundle identifier suffix, icon, the ALTSTORE and NO_JIT conditions, no
+# update source), and its Info.plist, read through the preprocessor, has no
+# stikdebug or update key: the resolved build settings of the tracked project.
+uml_add_tooling_test(
+    NAME andarium-altstore-configuration
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_altstore_configuration.py
+        --root ${PROJECT_SOURCE_DIR}
+    LABELS andarium
+    TIMEOUT 300)
+
+# Bluetooth for the guest is compiled into every configuration, with the
 # usage text beside it, and the preview has the condition and no usage text: the
 # resolved build settings of the tracked project.
 uml_add_tooling_test(
@@ -100,7 +112,7 @@ uml_add_tooling_test(
 # archives; the fixtures build a repository, a staged system and an application
 # with a kernel carrying a banner and a configuration, and change one thing each.
 # An unsigned proof image, in the staged or the packaged system, stops the build
-# phase of an archive of Release and no other build's.
+# phase of an archive of Release or AltStore and no other build's.
 uml_add_tooling_test(
     NAME andarium-embedded-artifacts
     COMMAND ${Python3_EXECUTABLE} -B

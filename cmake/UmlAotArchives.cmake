@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
-# The one switch for the archive of Andarium's Release configuration and the
-# device runtimes it embeds: android/lineage-24/metadata/accepted-aot.env says
+# The one switch for the archive of Andarium's Release or AltStore configuration
+# and the device runtimes it embeds: android/lineage-24/metadata/accepted-aot.env says
 # whether the accepted AOT artifact may be in them
 # (LINEAGE24_ACCEPTED_AOT_ARCHIVES). uml_aot_accepted_artifact, which
 # darwin/cpu/CMakeLists.txt calls, takes the accepted artifact into an iOS
