@@ -377,9 +377,9 @@ def rekey_transitions(root, tools, language, before_rev, after_rev):
         path, rule, _ = key
         before_fps = before_groups.get(key, Counter())
         after_fps = after_groups.get(key, Counter())
-        if sum(before_fps.values()) != sum(after_fps.values()):
+        if sum(after_fps.values()) > sum(before_fps.values()):
             raise ValueError(
-                f"{label}: {path}: {rule} findings changed "
+                f"{label}: {path}: {rule} findings increased "
                 f"({sum(before_fps.values())} -> {sum(after_fps.values())})"
             )
         common = before_fps & after_fps
@@ -466,7 +466,8 @@ def apply_transitions(base, transitions, target):
     return +allowed
 
 
-def verify_shrinkage(root, tools, language, filename, allowances, merge_cap=None):
+def verify_shrinkage(root, tools, language, filename, allowances, merge_cap=None,
+                     extra_ignored=None):
     verify_history_complete(root, filename)
     history = baseline_commits(root, filename)
     entry = git(root, "ls-tree", "-z", "HEAD", "--", filename)
@@ -481,7 +482,7 @@ def verify_shrinkage(root, tools, language, filename, allowances, merge_cap=None
     cap = tracked if merge_cap is None else merge_cap
     if grew(allowances, cap):
         raise ValueError(f"{filename}: working baseline grew relative to HEAD")
-    ignored = ignore_revs(root)
+    ignored = ignore_revs(root) | (extra_ignored or set())
     blob_cache = {}
     rekey_cache = {}
     for commit, parents in history:
@@ -564,7 +565,11 @@ def main():
                         help="atomically remove stale allowances in place")
     output.add_argument("--rekey", action="store_true",
                         help="atomically re-key allowances changed only by formatting")
+    parser.add_argument("--pending-sweep", action="append", default=[],
+                        help="with --rekey, treat an earlier sweep commit as pending ignore")
     args = parser.parse_args()
+    if args.pending_sweep and not args.rekey:
+        parser.error("--pending-sweep requires --rekey")
     root = Path(os.fsdecode(git(Path.cwd(), "rev-parse", "--show-toplevel").rstrip(b"\n")))
     filename = BASELINES[args.language]
     tools = FORMAT["verify_tools"](root, args.tools_prefix)
@@ -576,6 +581,7 @@ def main():
     original = None
     merging = False
     rekey_count = 0
+    dropped_count = 0
     if args.initialize:
         verify_history_complete(root, filename)
         if ((root / filename).exists() or (root / filename).is_symlink()
@@ -590,7 +596,9 @@ def main():
             raise ValueError(f"{filename}: baseline merge conflict. Refresh with: {refresh}")
         if not merging:
             allowances = baseline(original.decode())
-        verify_shrinkage(root, tools, args.language, filename, allowances, merge_cap)
+        pending = {FORMAT["revision"](root, rev).lower() for rev in args.pending_sweep}
+        verify_shrinkage(root, tools, args.language, filename, allowances, merge_cap,
+                         extra_ignored=pending)
         if args.rekey:
             if args.language not in FORMAT["LANGUAGES"]:
                 raise ValueError(f"{args.language}: re-key requires a pinned formatter")
@@ -603,6 +611,10 @@ def main():
             transitions = rekey_transitions(root, tools, args.language, "HEAD", None)
             allowances = apply_transitions(tracked, transitions, Counter())
             rekey_count = sum(sum(new_fps.values()) for _, new_fps in transitions)
+            dropped_count = sum(
+                sum(old_fps.values()) - sum(new_fps.values())
+                for old_fps, new_fps in transitions
+            )
     size, current, locations = collect(selection, tools, args.language)
     new = current - allowances
     stale = allowances - current
@@ -613,7 +625,8 @@ def main():
         updated = render(allowances).encode()
         if updated != original:
             FORMAT["replace_source"](root, filename, original, updated)
-        print(f"{filename}: re-keyed {rekey_count} allowances")
+        suffix = f", dropped {dropped_count}" if dropped_count else ""
+        print(f"{filename}: re-keyed {rekey_count} allowances{suffix}")
         return 0
     if args.refresh and not new:
         updated = render(current).encode()

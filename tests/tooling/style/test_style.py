@@ -946,6 +946,92 @@ class LintCases(RepoCase):
         self.commit("Merge sweep into shrink", baseline_path, ".git-blame-ignore-revs")
         self.linter("python", text="0 new, 0 stale")
 
+    def test_rekey_accepts_formatter_dropped_rows_and_refuses_added_rows(self):
+        before = (
+            "from os import (\n"
+            "  getcwd,\n"
+            "  sep,\n"
+            ")\n\n"
+            "def f( ):\n"
+            "    x=1\n"
+            "    return getcwd() + sep\n"
+        )
+        pure_drop = (
+            "from sys import (\n"
+            "  argv,\n"
+            "  platform,\n"
+            ")\n\n"
+            "def g():\n"
+            "    return (argv, platform)\n"
+        )
+        self.put("imp.py", before)
+        self.put("only_drop.py", pure_drop)
+        self.commit("Add import-lint Python fixtures", "imp.py", "only_drop.py")
+        baseline_path, original = self.enroll_language("python")
+        base_commit = self.git("rev-parse", "HEAD")
+
+        # Added row in the same formatter commit (extra row or retained dropped row) is refused.
+        self.git("switch", "-c", "add-row-with-drop", base_commit)
+        self.run_cli(
+            FORMAT["main"], FORMATTER,
+            ("--language", "python", "--mode", "fix", "--scope", "paths", "--paths", "imp.py"),
+            0, None,
+        )
+        self.linter("python", "--rekey", text="re-keyed 1 allowances, dropped 1")
+        rekeyed = (self.repo / baseline_path).read_text()
+        self.put(baseline_path, rekeyed + "F401\t" + ("b" * 64) + "\t1\n")
+        bad_added = self.commit("Format imp.py and add extra row", "imp.py", baseline_path)
+        self.put(".git-blame-ignore-revs", f"{bad_added}\n")
+        self.commit("List bad-added", ".git-blame-ignore-revs")
+        self.linter("python", expected=1, text="committed baseline grew")
+
+        self.git("switch", "-c", "keep-dropped-row", base_commit)
+        self.run_cli(
+            FORMAT["main"], FORMATTER,
+            ("--language", "python", "--mode", "fix", "--scope", "paths", "--paths", "imp.py"),
+            0, None,
+        )
+        dropped_rows = [line for line in original.splitlines() if line.startswith("I001\t")]
+        self.assertEqual(len(dropped_rows), 2)
+        self.put(baseline_path, rekeyed + dropped_rows[0] + "\n")
+        bad_kept = self.commit("Format imp.py without dropping resolved row", "imp.py", baseline_path)
+        self.put(".git-blame-ignore-revs", f"{bad_kept}\n")
+        self.commit("List bad-kept", ".git-blame-ignore-revs")
+        self.linter("python", expected=1, text="committed baseline grew")
+
+        # Hand-edit alongside formatting fails even when findings only shrink.
+        self.git("switch", "-c", "hand-edit-drop", base_commit)
+        self.put("imp.py", "from os import getcwd, sep\n\ndef f():\n    x = 1\n    return getcwd() + sep\n")
+        self.put(baseline_path, self.linter_baseline_snapshot("python"))
+        bad_hand = self.commit("Hand-edit imp.py", "imp.py", baseline_path)
+        self.put(".git-blame-ignore-revs", f"{bad_hand}\n")
+        self.commit("List bad-hand", ".git-blame-ignore-revs")
+        self.linter("python", expected=1, text="committed baseline grew")
+
+        # Clean formatter-only sweeps that drop resolved rows (with or without re-keys) pass,
+        # including chained sweeps before .git-blame-ignore-revs is updated at enforcement.
+        self.git("switch", "-c", "clean-drops", base_commit)
+        self.run_cli(
+            FORMAT["main"], FORMATTER,
+            ("--language", "python", "--mode", "fix", "--scope", "paths", "--paths", "imp.py"),
+            0, None,
+        )
+        self.linter("python", "--rekey", text="re-keyed 1 allowances, dropped 1")
+        sweep1 = self.commit("Format imp.py", "imp.py", baseline_path)
+        self.run_cli(
+            FORMAT["main"], FORMATTER,
+            ("--language", "python", "--mode", "fix", "--scope", "paths", "--paths", "only_drop.py"),
+            0, None,
+        )
+        self.linter("python", "--rekey", "--pending-sweep", sweep1,
+                    text="re-keyed 0 allowances, dropped 1")
+        sweep2 = self.commit("Format only_drop.py", "only_drop.py", baseline_path)
+        self.linter("python", expected=1, text="committed baseline grew")
+        self.linter("python", "--pending-sweep", sweep1, expected=2, subprocess_cli=True)
+        self.put(".git-blame-ignore-revs", f"{sweep1}\n{sweep2}\n")
+        self.commit("List both Python sweeps", ".git-blame-ignore-revs")
+        self.linter("python", text="0 new, 0 stale")
+
 
 class BranchCases(RepoCase):
     def test_diverged_overlapping_history_keeps_both_refs_and_scope(self):
