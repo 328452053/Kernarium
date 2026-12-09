@@ -378,6 +378,10 @@ class EquivalenceCases(RepoCase):
             ("#!/bin/sh\nif true; then\n\tcat <<-'EOF'\n\t$value\n\t  indented\n\tEOF\nfi\n",
              "#!/bin/sh\nif true; then\n\tcat <<-'EOF'\n\t\t$value\n"
              "\t\t  indented\n\tEOF\nfi\n"),
+            ("#!/bin/sh\ncat <<-EOF\n\t\\\\\n\tb\nEOF\n",
+             "#!/bin/sh\ncat <<-EOF\n\t\t\\\\\n\t\tb\nEOF\n"),
+            ("#!/bin/sh\ncat <<-'EOF'\n\t\\\n\tb\n\tEOF\n",
+             "#!/bin/sh\ncat <<-'EOF'\n\t\t\\\n\t\tb\n\t\tEOF\n"),
         )
         for original, reformatted in equal_cases:
             with self.subTest(kind="equal", original=original):
@@ -400,6 +404,14 @@ class EquivalenceCases(RepoCase):
              "#!/bin/sh\ncat <<-'EOF'\n\t  a\n\tEOF\n"),
             ("#!/bin/sh\ncat <<-EOF\n\t \ta\n\tEOF\n",
              "#!/bin/sh\ncat <<-EOF\n\t \t\ta\n\tEOF\n"),
+            ("#!/bin/sh\ncat <<-EOF\n\\\nb\nEOF\n",
+             "#!/bin/sh\ncat <<-EOF\n\t\\\n\tb\nEOF\n"),
+            ("#!/bin/sh\nif true; then\n\tcat <<-EOF\n\t\\\n\tb\n\tEOF\nfi\n",
+             "#!/bin/sh\nif true; then\n\tcat <<-EOF\n\t\t\\\n\t\tb\n\tEOF\nfi\n"),
+            ("#!/bin/sh\ncat <<-EOF\n\\\n\tb\nEOF\n",
+             "#!/bin/sh\ncat <<-EOF\n\t\\\n\tb\nEOF\n"),
+            ("#!/bin/sh\ncat <<-EOF\n\\\n\tb\nEOF\n",
+             "#!/bin/sh\ncat <<-EOF\n\\\n\t\tb\nEOF\n"),
         )
         for original, mutant in different_cases:
             with self.subTest(kind="different", original=original):
@@ -658,7 +670,7 @@ class LintCases(RepoCase):
 
         # (a) Commit adds a finding (even if listed in .git-blame-ignore-revs).
         self.put("one.py", "def f():\n    x = 1\n    z = 2\n    return 0\n")
-        self.linter("python", "--rekey", expected=1, text="findings changed")
+        self.linter("python", "--rekey", expected=1, text="new")
         self.assertEqual((self.repo / baseline_path).read_text(), original)
 
         # Build a commit that adds a finding + updates baseline, listed in ignore-revs.
@@ -668,38 +680,38 @@ class LintCases(RepoCase):
         bad_add = self.commit("Add finding in sweep", "one.py", baseline_path)
         self.put(".git-blame-ignore-revs", f"{bad_add}\n")
         self.commit("List bad-add", ".git-blame-ignore-revs")
-        self.linter("python", expected=1, text="findings changed")
+        self.linter("python", expected=1, text="committed baseline grew")
 
         # (b) Commit moves finding to another rule (F841 -> F401) in same file.
         self.git("switch", "-c", "bad-rule", base_commit)
         self.put("one.py", "import math\ndef f():\n    return 0\n")
-        self.linter("python", "--rekey", expected=1, text="findings changed")
+        self.linter("python", "--rekey", expected=1, text="new")
         self.put(baseline_path, self.linter_baseline_snapshot("python"))
         bad_rule = self.commit("Trade rule in sweep", "one.py", baseline_path)
         self.put(".git-blame-ignore-revs", f"{bad_rule}\n")
         self.commit("List bad-rule", ".git-blame-ignore-revs")
-        self.linter("python", expected=1, text="findings changed")
+        self.linter("python", expected=1, text="committed baseline grew")
 
         # (c) Commit moves finding to another file (one.py -> two.py), same rule.
         self.git("switch", "-c", "bad-file", base_commit)
         self.put("one.py", "def f():\n    return 0\n")
         self.put("two.py", "def g():\n    x = 1\n    return 0\n")
-        self.linter("python", "--rekey", expected=1, text="findings changed")
+        self.linter("python", "--rekey", expected=1, text="new")
         self.put(baseline_path, self.linter_baseline_snapshot("python"))
         bad_file = self.commit("Move finding across files", "one.py", "two.py", baseline_path)
         self.put(".git-blame-ignore-revs", f"{bad_file}\n")
         self.commit("List bad-file", ".git-blame-ignore-revs")
-        self.linter("python", expected=1, text="findings changed")
+        self.linter("python", expected=1, text="committed baseline grew")
 
         # (d) Commit changes diagnostic description under same file and rule (x -> y in F841).
         self.git("switch", "-c", "bad-desc", base_commit)
         self.put("one.py", "def f():\n    y = 1\n    return 0\n")
-        self.linter("python", "--rekey", expected=1, text="findings changed")
+        self.linter("python", "--rekey", expected=1, text="new")
         self.put(baseline_path, self.linter_baseline_snapshot("python"))
         bad_desc = self.commit("Change finding description", "one.py", baseline_path)
         self.put(".git-blame-ignore-revs", f"{bad_desc}\n")
         self.commit("List bad-desc", ".git-blame-ignore-revs")
-        self.linter("python", expected=1, text="findings changed")
+        self.linter("python", expected=1, text="committed baseline grew")
 
         # (e) Listed formatter commit also keeps old row alongside new row in baseline.
         self.git("switch", "-c", "bad-extra-row", base_commit)
@@ -714,6 +726,104 @@ class LintCases(RepoCase):
         self.put(".git-blame-ignore-revs", f"{bad_extra}\n")
         self.commit("List bad-extra", ".git-blame-ignore-revs")
         self.linter("python", expected=1, text="committed baseline grew")
+
+    def test_rekey_refuses_mixed_edit_and_hand_edit_in_listed_commit(self):
+        # Reviewer's mixed-edit case: quote an enrolled SC2086 site and unquote another
+        # in the same file (same rule and description).
+        clean_before = "#!/bin/sh\na=${1-}\nif true; then\nmkdir -p /tmp/x && \\\necho \"$a\" || echo fail\nfi\n"
+        mixed_before = '#!/bin/sh\ndir=${1-}\ncache=${2-}\necho $dir\nmkdir -p "$cache"\n'
+        mixed_after = '#!/bin/sh\ndir=${1-}\ncache=${2-}\necho "$dir"\nmkdir -p $cache\n'
+        self.put("clean.sh", clean_before)
+        self.put("mixed.sh", mixed_before)
+        self.commit("Add shell scripts", "clean.sh", "mixed.sh")
+        baseline_path, original = self.enroll_language("shell")
+        base_commit = self.git("rev-parse", "HEAD")
+
+        # Pure mixed edit in one file: --rekey and listed commit both refuse.
+        self.put("mixed.sh", mixed_after)
+        self.linter("shell", "--rekey", expected=1, text="1 new, 1 stale")
+        self.assertEqual((self.repo / baseline_path).read_text(), original)
+
+        self.git("switch", "-c", "listed-mixed", base_commit)
+        self.put("mixed.sh", mixed_after)
+        self.put(baseline_path, self.linter_baseline_snapshot("shell"))
+        mixed_commit = self.commit("Mixed quote swap", "mixed.sh", baseline_path)
+        self.put(".git-blame-ignore-revs", f"{mixed_commit}\n")
+        self.commit("List mixed commit", ".git-blame-ignore-revs")
+        self.linter("shell", expected=1, text="committed baseline grew")
+
+        # Listed commit formats clean.sh while hand-editing mixed.sh (even after shfmt):
+        # clean.sh keeps its transition, while mixed.sh gets no re-key and fails.
+        self.git("switch", "-c", "listed-with-hand-edit", base_commit)
+        self.run_cli(
+            FORMAT["main"], FORMATTER,
+            ("--language", "shell", "--mode", "fix", "--scope", "paths", "--paths", "clean.sh"),
+            0, None,
+        )
+        self.put("mixed.sh", mixed_after)
+        self.run_cli(
+            FORMAT["main"], FORMATTER,
+            ("--language", "shell", "--mode", "fix", "--scope", "paths",
+             "--paths", "mixed.sh", "--allow-dirty"),
+            0, None,
+        )
+        self.linter("shell", "--rekey", expected=1, text="mixed.sh:5: SC2086:")
+        self.put(baseline_path, self.linter_baseline_snapshot("shell"))
+        combo_commit = self.commit(
+            "Format clean.sh and hand-edit mixed.sh", "clean.sh", "mixed.sh", baseline_path,
+        )
+        self.put(".git-blame-ignore-revs", f"{combo_commit}\n")
+        self.commit("List combo commit", ".git-blame-ignore-revs")
+        self.linter("shell", expected=1, text="committed baseline grew")
+
+    def test_lint_fails_loudly_on_shallow_grafted_and_replace_history(self):
+        self.put("a.py", "def f():\n    x = 1\n    return 0\n")
+        self.commit("Add Python file", "a.py")
+        baseline_path, _ = self.enroll_language("python")
+        enrolled_commit = self.git("rev-parse", "HEAD")
+
+        # Unlisted illegal baseline replacement on top of enrolled_commit.
+        self.put("a.py", "def f():\n    y = 1\n    return 0\n")
+        self.put(baseline_path, self.linter_baseline_snapshot("python"))
+        illegal = self.commit("Unlisted baseline swap", "a.py", baseline_path)
+
+        # Verify full history catches it first.
+        self.linter("python", expected=1, text="committed baseline grew")
+
+        # Shallow depth-1 clone fails loudly rather than passing silently.
+        shallow = self.root / "shallow-clone"
+        self.run_command(
+            "/usr/bin/git", "clone", "-q", "--depth=1", f"file://{self.repo}", str(shallow),
+        )
+        saved_repo = self.repo
+        try:
+            self.repo = shallow
+            self.linter("python", expected=1,
+                        text="shallow repository lacks full baseline ancestry")
+        finally:
+            self.repo = saved_repo
+
+        # git replace --graft to make illegal a parentless root fails loudly.
+        self.git("replace", "--graft", illegal)
+        self.linter("python", expected=1, text="replace refs obscure baseline ancestry")
+        self.git("replace", "-d", illegal)
+
+        # .git/info/grafts making illegal parentless fails loudly.
+        grafts = self.repo / ".git/info/grafts"
+        grafts.parent.mkdir(parents=True, exist_ok=True)
+        grafts.write_text(f"{illegal}\n")
+        self.linter("python", expected=1, text="graft file obscures baseline ancestry")
+        grafts.unlink()
+
+        # Orphan parentless root commit carrying a non-empty baseline fails loudly.
+        self.git("checkout", "--orphan", "orphan-root", illegal)
+        orphan = self.commit(
+            "Orphan baseline", "a.py", baseline_path, ".gersemirc",
+            "fixture-commands.cmake", MANIFEST, DIALECTS,
+            *sorted(set(FORMAT["CONFIG"].values()) | set(LINT["CONFIG"].values())),
+        )
+        self.assertNotEqual(orphan, enrolled_commit)
+        self.linter("python", expected=1, text="lacks parent baseline history")
 
     def linter_baseline_snapshot(self, language):
         selection = LINT["Selection"](self.repo)

@@ -5,6 +5,7 @@
 
 import argparse
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 import hashlib
 import json
@@ -303,19 +304,9 @@ def committed_baseline(root, rev, filename, cache):
     return result
 
 
-def select_changed(root, language, changed, *, rev=None):
-    if not changed:
-        return []
-    ordered = sorted(changed)
-    selection = Selection(
-        root, scope="all",
-        rev_range=(f"{rev}..{rev}" if rev is not None else None),
-        paths=ordered,
-    )
-    return [job for job in selection.select([language]) if job[0] in changed]
-
-
 def rekey_transitions(root, tools, language, before_rev, after_rev):
+    if language not in FORMAT["LANGUAGES"]:
+        return []
     if after_rev is None:
         changed = FORMAT["diff_paths"](root, before_rev)
         label = "working tree"
@@ -324,17 +315,63 @@ def rekey_transitions(root, tools, language, before_rev, after_rev):
         label = after_rev
     if not changed:
         return []
-    for guarded in (CONFIG[language], POLICY["MANIFEST"], POLICY["DIALECTS"]):
-        if guarded in changed:
-            raise ValueError(f"{label}: re-key cannot modify {guarded}")
-    before_jobs = select_changed(root, language, changed, rev=before_rev)
-    after_jobs = select_changed(root, language, changed, rev=after_rev)
+    guarded = {CONFIG[language], POLICY["MANIFEST"], POLICY["DIALECTS"]}
+    if language in FORMAT["CONFIG"]:
+        guarded.add(FORMAT["CONFIG"][language])
+    for protected in sorted(guarded):
+        if protected in changed:
+            raise ValueError(f"{label}: re-key cannot modify {protected}")
+    ordered = sorted(changed)
+    before_selection = Selection(
+        root, scope="all", rev_range=f"{before_rev}..{before_rev}", paths=ordered,
+    )
+    after_selection = Selection(
+        root, scope="all",
+        rev_range=(f"{after_rev}..{after_rev}" if after_rev is not None else None),
+        paths=ordered,
+    )
+    before_jobs = [job for job in before_selection.select([language]) if job[0] in changed]
+    after_jobs = [job for job in after_selection.select([language]) if job[0] in changed]
     if not before_jobs and not after_jobs:
         return []
-    if {path for path, _, _ in before_jobs} != {path for path, _, _ in after_jobs}:
-        raise ValueError(f"{label}: re-key changed the set of {language} files")
-    _, _, _, before_groups = collect_for(root, tools, language, before_jobs, rev=before_rev)
-    _, _, _, after_groups = collect_for(root, tools, language, after_jobs, rev=after_rev)
+    before_map = {job[0]: job for job in before_jobs}
+    after_map = {job[0]: job for job in after_jobs}
+    candidates = [
+        before_map[path]
+        for path in sorted(before_map.keys() & after_map.keys())
+        if before_map[path] == after_map[path]
+        and before_selection.tracked.get(path) == after_selection.tracked.get(path)
+    ]
+    if not candidates:
+        return []
+    if language == "swift":
+        FORMAT["verify_swift"](root)
+    fmt_config_name = FORMAT["CONFIG"].get(language)
+    with (tempfile.TemporaryDirectory(dir=scratch_parent(root), prefix="check-lint-fmt-")
+          if fmt_config_name else nullcontext()) as temp_dir:
+        if fmt_config_name:
+            fmt_config_path = Path(temp_dir) / fmt_config_name
+            fmt_config_path.write_bytes(git_blobs(root, before_rev, [fmt_config_name])[fmt_config_name])
+            fmt_config = str(fmt_config_path)
+        else:
+            fmt_config = None
+
+        def is_formatter_only(job):
+            try:
+                _, _, formatted = FORMAT["format_one"](
+                    before_selection, tools, job, (), fmt_config,
+                )
+            except ValueError:
+                return False
+            return after_selection.read(job[0]) == formatted
+
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            flags = list(executor.map(is_formatter_only, candidates))
+    fmt_jobs = [job for job, matched in zip(candidates, flags, strict=True) if matched]
+    if not fmt_jobs:
+        return []
+    _, _, _, before_groups = collect_for(root, tools, language, fmt_jobs, rev=before_rev)
+    _, _, _, after_groups = collect_for(root, tools, language, fmt_jobs, rev=after_rev)
     transitions = []
     for key in sorted(before_groups.keys() | after_groups.keys()):
         path, rule, _ = key
@@ -356,10 +393,30 @@ def rekey_transitions(root, tools, language, before_rev, after_rev):
     return transitions
 
 
+def verify_history_complete(root, filename):
+    if git(root, "rev-parse", "--is-shallow-repository").strip() == b"true":
+        raise ValueError(f"{filename}: shallow repository lacks full baseline ancestry")
+    graft_candidates = [os.fsdecode(git(root, "rev-parse", "--git-path", "info/grafts").rstrip(b"\n"))]
+    env_graft = os.environ.get("GIT_GRAFT_FILE")
+    if env_graft:
+        graft_candidates.append(env_graft)
+    for candidate in graft_candidates:
+        graft_path = Path(candidate) if Path(candidate).is_absolute() else root / candidate
+        if graft_path.is_file() and any(
+            line.strip() and not line.lstrip().startswith("#")
+            for line in graft_path.read_text(errors="replace").splitlines()
+        ):
+            raise ValueError(f"{filename}: graft file obscures baseline ancestry")
+    replace_base = os.environ.get("GIT_REPLACE_REF_BASE", "refs/replace/")
+    if git(root, "for-each-ref", replace_base).strip():
+        raise ValueError(f"{filename}: replace refs obscure baseline ancestry")
+
+
 def baseline_commits(root, filename):
     raw = git(
-        root, "log", "--full-history", "-m", "--format=__COMMIT__%n%H %P%n",
-        "--raw", "--no-abbrev", "--no-renames", "-z", "HEAD", "--", filename,
+        root, "--no-replace-objects", "log", "--full-history", "-m",
+        "--format=__COMMIT__%n%H %P%n", "--raw", "--no-abbrev", "--no-renames",
+        "-z", "HEAD", "--", filename,
     )
     commits = {}
     for chunk in raw.split(b"__COMMIT__\n")[1:]:
@@ -374,14 +431,17 @@ def baseline_commits(root, filename):
 
 
 def commit_parents(root, rev):
-    fields = git(root, "rev-list", "--parents", "-n", "1", rev).decode().split()
+    fields = git(root, "--no-replace-objects", "rev-list", "--parents", "-n", "1", rev).decode().split()
     return tuple(fields[1:])
 
 
 def topo_sweeps_between(root, parent, commit, ignored):
     if not ignored:
         return []
-    revs = git(root, "rev-list", "--reverse", "--topo-order", f"{parent}..{commit}").decode().splitlines()
+    revs = git(
+        root, "--no-replace-objects", "rev-list", "--reverse", "--topo-order",
+        f"{parent}..{commit}",
+    ).decode().splitlines()
     return [rev for rev in revs if rev in ignored]
 
 
@@ -407,12 +467,15 @@ def apply_transitions(base, transitions, target):
 
 
 def verify_shrinkage(root, tools, language, filename, allowances, merge_cap=None):
+    verify_history_complete(root, filename)
     history = baseline_commits(root, filename)
     entry = git(root, "ls-tree", "-z", "HEAD", "--", filename)
     if not entry:
         if history:
             raise ValueError(f"{filename}: committed baseline was deleted")
         return
+    if not history:
+        raise ValueError(f"{filename}: committed baseline history is unavailable")
     tracked_oid = entry.split(b"\t", 1)[0].split()[2].decode()
     tracked = baseline_blob(root, tracked_oid)
     cap = tracked if merge_cap is None else merge_cap
@@ -423,6 +486,8 @@ def verify_shrinkage(root, tools, language, filename, allowances, merge_cap=None
     rekey_cache = {}
     for commit, parents in history:
         current = committed_baseline(root, commit, filename, blob_cache)
+        if not parents and current:
+            raise ValueError(f"{filename}: root commit {commit[:12]} lacks parent baseline history")
         for parent in parents:
             previous = committed_baseline(root, parent, filename, blob_cache)
             if previous is None:
@@ -512,6 +577,7 @@ def main():
     merging = False
     rekey_count = 0
     if args.initialize:
+        verify_history_complete(root, filename)
         if ((root / filename).exists() or (root / filename).is_symlink()
                 or baseline_commits(root, filename)):
             raise ValueError(f"{filename}: baseline already exists")
@@ -526,6 +592,8 @@ def main():
             allowances = baseline(original.decode())
         verify_shrinkage(root, tools, args.language, filename, allowances, merge_cap)
         if args.rekey:
+            if args.language not in FORMAT["LANGUAGES"]:
+                raise ValueError(f"{args.language}: re-key requires a pinned formatter")
             head_entry = git(root, "ls-tree", "-z", "HEAD", "--", filename)
             if not head_entry:
                 raise ValueError(f"{filename}: re-key requires a committed baseline")
