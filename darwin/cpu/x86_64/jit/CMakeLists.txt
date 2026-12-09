@@ -5,23 +5,27 @@
 # x86-64 guest and has one may create this target (UML_BUILD_X86_64_JIT). Its
 # engine kind lets it link the shared x86 target and the executable-memory
 # owner, never the gadget engine.
-add_library(uml_x86_64_jit OBJECT
+add_library(
+    uml_x86_64_jit
+    OBJECT
     code_memory.cpp
     fex_engine.cpp
     jit_cache_geometry.cpp
     jit_memory_preparation.cpp
-    translated_code_store.cpp)
+    translated_code_store.cpp
+)
 uml_declare_architecture_target(uml_x86_64_jit cpu native)
-target_link_libraries(uml_x86_64_jit
+target_link_libraries(
+    uml_x86_64_jit
     PUBLIC uml_x86_64_target
-    PRIVATE
-        UML::CpuContract
-        uml_cpu_executable_memory
-        UML::ThirdPartyFEXCore)
-target_include_directories(uml_x86_64_jit PUBLIC
-    ${PROJECT_SOURCE_DIR}/darwin)
+    PRIVATE UML::CpuContract uml_cpu_executable_memory UML::ThirdPartyFEXCore
+)
+target_include_directories(uml_x86_64_jit PUBLIC ${PROJECT_SOURCE_DIR}/darwin)
 if(UML_X86_TRANSLATED_CODE_MEASUREMENT)
-    target_compile_definitions(uml_x86_64_jit PRIVATE
-        UML_X86_TRANSLATED_CODE_MEASUREMENT=1
-        UML_X86_TRANSLATED_CODE_REFERENCE=$<BOOL:${UML_X86_TRANSLATED_CODE_REFERENCE}>)
+    target_compile_definitions(
+        uml_x86_64_jit
+        PRIVATE
+            UML_X86_TRANSLATED_CODE_MEASUREMENT=1
+            UML_X86_TRANSLATED_CODE_REFERENCE=$<BOOL:${UML_X86_TRANSLATED_CODE_REFERENCE}>
+    )
 endif()

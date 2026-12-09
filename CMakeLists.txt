@@ -352,17 +352,30 @@ if(UML_BUILD_ANDROID17_CLI AND NOT UML_TARGET_MACOS)
     message(FATAL_ERROR "The Android 17 CLI is supported only on macOS")
 endif()
 
-option(UML_X86_TRANSLATED_CODE_MEASUREMENT
-    "Build the test observer for x86 translated code" OFF)
-option(UML_X86_TRANSLATED_CODE_REFERENCE
-    "Include the x86 translated-code reference compiler in a host test build" OFF)
+option(UML_X86_TRANSLATED_CODE_MEASUREMENT "Build the test observer for x86 translated code" OFF)
+option(
+    UML_X86_TRANSLATED_CODE_REFERENCE
+    "Include the x86 translated-code reference compiler in a host test build"
+    OFF
+)
 set(UML_X86_TEST_FEX_ARCHIVE "" CACHE FILEPATH "Private instrumented FEXCore archive")
 if(UML_X86_TRANSLATED_CODE_MEASUREMENT)
-    if(NOT UML_BUILD_X86_64_JIT OR
-       (NOT UML_TARGET_MACOS AND
-        (NOT UML_APPLE_PLATFORM STREQUAL "ios" OR NOT UML_X86_64_USERSPACE_ONLY OR
-         NOT UML_BUILD_KERNARIUM_RUNTIME OR NOT UML_KERNARIUM_AUTOMATION_HARNESS)))
-        message(FATAL_ERROR "The x86 store observer requires a Mac JIT test build or device x86 automation")
+    if(
+        NOT UML_BUILD_X86_64_JIT
+        OR (
+            NOT UML_TARGET_MACOS
+            AND (
+                NOT UML_APPLE_PLATFORM STREQUAL "ios"
+                OR NOT UML_X86_64_USERSPACE_ONLY
+                OR NOT UML_BUILD_KERNARIUM_RUNTIME
+                OR NOT UML_KERNARIUM_AUTOMATION_HARNESS
+            )
+        )
+    )
+        message(
+            FATAL_ERROR
+            "The x86 store observer requires a Mac JIT test build or device x86 automation"
+        )
     endif()
     if(UML_X86_TRANSLATED_CODE_REFERENCE AND NOT UML_TARGET_MACOS)
         message(FATAL_ERROR "The translated-code reference compiler is host test-only")
