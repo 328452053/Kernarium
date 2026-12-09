@@ -33,7 +33,7 @@ def main(argv: list[str] | None = None) -> int:
         arguments.release.resolve(), arguments.repository.resolve(), descriptor=arguments.acceptance,
         kernel_descriptor=arguments.kernel_descriptor)
     print(f"verified Deckarium image release {manifest['release_id']} "
-          f"({manifest['image']['compression']['variant']}, installer {manifest['installer']['member_sha256'][:12]})")
+          f"({manifest['image']['compression']['variant']})")
     return 0
 
 

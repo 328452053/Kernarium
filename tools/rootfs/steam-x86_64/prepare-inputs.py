@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Prepare and verify the Deckarium image's inputs. The producer's network stage.
 
-The lock (`sources.json`) pins the signed Debian indexes and their snapshots,
-Valve's installer package, and the guest graphics Git sources. The graphics
+The lock (`sources.json`) pins the signed Debian indexes and their snapshots
+and the guest graphics Git sources. The graphics
 archive manifest pins the build-only Wayland protocols. `--verify` reads
 nothing from the network and re-hashes every recorded payload.
 """
@@ -20,7 +20,6 @@ import json
 import os
 from pathlib import Path
 import platform
-import re
 import shutil
 import stat
 import subprocess
@@ -112,20 +111,9 @@ def download(url: str, path: Path, expected: str | None = None, *, size: int | N
     return {"url": url, "file": str(path), "sha256": digest}
 
 
-def installer_path(root: Path, lock: dict) -> Path:
-    return root / "steam-installer" / lock["steam_installer_package"]
-
-
 def wayland_protocols_spec() -> tuple[str, str, str, None]:
     name, url, digest = wayland_protocols_pin(GRAPHICS_ARCHIVES)
     return (url, f"graphics-archives/{name}", digest, None)
-
-
-def payload_specs(lock: dict) -> list[tuple[str, str, str, int | None]]:
-    """(url, cache-relative file, sha256, size) of the pinned downloads."""
-    return [(f"{lockfile.CLIENT_CDN}/{lock['steam_installer_package']}", installer_path(Path(), lock).as_posix(),
-             lock["steam_installer_package_sha256"], lock["steam_installer_package_size"]),
-            wayland_protocols_spec()]
 
 
 def payload_path(root: Path, name: str) -> Path:
@@ -187,21 +175,8 @@ def validate_lock(lock: dict) -> str:
     for suite, digest in indexes.items():
         if not isinstance(digest, str) or lockfile.SHA256.fullmatch(digest) is None:
             raise RuntimeError(f"{suite} InRelease digest is not a SHA-256")
-    for key in ("steam_installer_package_sha256", "steam_installer_member_sha256",
-                "guest_graphics_sources_sha256"):
-        if lockfile.SHA256.fullmatch(lock[key]) is None:
-            raise RuntimeError(f"{key} is not a SHA-256")
-    if lock["steam_installer_member"] != lockfile.INSTALLER_MEMBER:
-        raise RuntimeError("the lock's installer is not Valve's native client binary")
-    if lock["steam_installer_manifest"] != f"steam_client_{lockfile.INSTALLER_PLATFORM}":
-        raise RuntimeError("the installer comes from a manifest other than the stable native client's")
-    if not lock["steam_installer_manifest_version"].isdigit():
-        raise RuntimeError("the installer's manifest version is not a number")
-    if re.fullmatch(r"steam_steamrt_[a-z0-9]+\.zip\.[0-9a-f]{40}", lock["steam_installer_package"]) is None:
-        raise RuntimeError("the installer package name is not a steam_steamrt package of the client CDN")
-    for key in ("steam_installer_package_size", "steam_installer_member_size"):
-        if not isinstance(lock[key], int) or isinstance(lock[key], bool) or lock[key] <= 0:
-            raise RuntimeError(f"{key} is not a positive integer")
+    if lockfile.SHA256.fullmatch(lock["guest_graphics_sources_sha256"]) is None:
+        raise RuntimeError("guest_graphics_sources_sha256 is not a SHA-256")
     if lockfile.sha256_file(lockfile.GRAPHICS_SOURCES) != lock["guest_graphics_sources_sha256"]:
         raise RuntimeError("guest graphics sources differ from the lock: pin the current list")
     policy = hashlib.sha256()
@@ -220,11 +195,6 @@ def inrelease_sums(lock: dict) -> str:
         name = f"{uri.removeprefix('https://')}/dists/{suite}/InRelease".replace("/", "_")
         rows.append(f"{lock['debian_inrelease_sha256'][suite]}  {name}\n")
     return "".join(rows)
-
-
-def verify_installer(root: Path, lock: dict) -> None:
-    """The cached installer package holds the one binary the lock pins."""
-    lockfile.check_installer_member(lockfile.read_installer_member(installer_path(root, lock)), lock)
 
 
 def run_git(*arguments: str, cwd: Path | None = None) -> str:
@@ -306,18 +276,17 @@ def verify_inputs(root: Path, lock: dict, policy: str) -> None:
         raise RuntimeError("prepared input policy differs; run preparation with the current lock")
     payloads = recorded["payloads"]
     paths = {entry["file"]: payload_path(root, entry["file"]) for entry in payloads}
-    specs = {name: (digest, size) for _, name, digest, size in payload_specs(lock)}
-    if paths.keys() != set(ROOT_FILES) | specs.keys() or len(paths) != len(payloads):
+    _, archive, archive_digest, _ = wayland_protocols_spec()
+    if paths.keys() != set(ROOT_FILES) | {archive} or len(paths) != len(payloads):
         raise RuntimeError("prepared payload receipt does not name the required files exactly once; run preparation")
     for entry in payloads:
         name, digest = entry["file"], entry["sha256"]
         if not isinstance(digest, str) or lockfile.SHA256.fullmatch(digest) is None:
             raise RuntimeError(f"prepared payload receipt lacks a SHA-256: {name}")
-        expected, size = specs.get(name, (digest, None))
+        expected = archive_digest if name == archive else digest
         if digest != expected:
             raise RuntimeError(f"prepared payload receipt differs from its pin: {name}")
-        download(entry["url"], paths[name], expected, size=size, fetch=False)
-    verify_installer(root, lock)
+        download(entry["url"], paths[name], expected, fetch=False)
     for row in graphics_rows():
         fetch_graphics_source(row, root / "graphics-sources" / GRAPHICS_DIRECTORIES[row["component"]],
                               fetch=False)
@@ -326,8 +295,7 @@ def verify_inputs(root: Path, lock: dict, policy: str) -> None:
 def prepare_inputs(root: Path, lock: dict, policy: str, descriptor: int) -> None:
     recorded = dict(lock)
     recorded["policy_sha256"] = policy
-    recorded["payloads"] = [prepare_payload(root, *spec) for spec in payload_specs(lock)]
-    verify_installer(root, lock)
+    recorded["payloads"] = [prepare_payload(root, *wayland_protocols_spec())]
     for name in prune_superseded(root):
         print(f"Removed superseded Steam input {name}", flush=True)
     recorded["graphics_sources"] = [

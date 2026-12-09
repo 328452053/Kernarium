@@ -7,7 +7,7 @@ the system image, the disk policy, the inventories and the receipt of the audit
 of the sealed image. The manifest records a candidate and the digest of every
 payload. The accepted descriptor (`metadata/accepted-release.env`) names the one
 release a build of the application may carry, by the digests of its manifest, its
-image and the installer it carries, and the Git object IDs of the paths that
+image and the Git object IDs of the paths that
 decide them: committing it is the acceptance. Publishing, accepting, staging and
 the archive check all read a release through this module.
 """
@@ -58,8 +58,10 @@ INPUT_LIST = f"{METADATA}/input-paths.tsv"
 DISK_POLICY = f"{METADATA}/disk-policy.json"
 LOCK = f"{PRODUCER}/sources.json"
 KERNEL_DESCRIPTOR = "kernel/mainline-6.18/slices/x86_64/artifacts/accepted-4k.env"
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
+LICENCE_ARCHIVE_SCHEMA = 4
 LEGACY_SCHEMA_VERSION = 3
+SUPPORTED_SCHEMAS = (LEGACY_SCHEMA_VERSION, LICENCE_ARCHIVE_SCHEMA, SCHEMA_VERSION)
 PRODUCT_FAMILY = "deckarium-debian13-x86_64-4k"
 DIRECTORY_PREFIX = "deckarium-debian13-x86_64-4k-"
 MANIFEST = "release-manifest.json"
@@ -90,7 +92,7 @@ LEGACY_TOP_LEVEL_KEYS = {
     "schema_version", "release_id", "directory_name", "product_family", "acceptance",
     "published_at_utc", "kernel", "image", "installer", "source", "outer", "producer", "inventory",
 }
-TOP_LEVEL_KEYS = LEGACY_TOP_LEVEL_KEYS | {"pending_licences"}
+TOP_LEVEL_KEYS = (LEGACY_TOP_LEVEL_KEYS - {"installer"}) | {"pending_licences"}
 KERNEL_KEYS = {"slice", "family", "release_id", "release", "page_size", "abi_version",
                "abi_fingerprint", "final_tree"}
 IMAGE_KEYS = {"compression", "data_layout", "system"}
@@ -121,7 +123,7 @@ EROFS_INODE_BYTES = 32
 PREFIX = "DECKARIUM_IMAGE_ACCEPTED_"
 ACCEPTANCE_FIELDS = (
     ("SCHEMA", True), ("RELEASE_ID", False), ("DIRECTORY_NAME", False), ("PRODUCT_FAMILY", False),
-    ("MANIFEST_SHA256", False), ("SYSTEM_SHA256", False), ("INSTALLER_SHA256", False), ("DATA_LAYOUT", True),
+    ("MANIFEST_SHA256", False), ("SYSTEM_SHA256", False), ("DATA_LAYOUT", True),
     ("KERNEL_RELEASE_ID", False), ("KERNEL_FINAL_TREE", False), ("OUTER_REVISION", False),
     ("PAGE_SIZE", True), ("INPUT_TREES", False),
 )
@@ -164,26 +166,29 @@ def file_record(value: object, label: str) -> None:
     require_integer(record["size"], f"{label} size", minimum=1)
 
 
-def pending_licences(value: object) -> list[str]:
-    if value not in ([], [licences.INSTALLER_ROW]):
+def pending_licences(value: object, *, legacy: bool = False) -> list[str]:
+    if value != [] and not (legacy and value == [licences.INSTALLER_ROW]):
         fail("invalid pending_licences in manifest")
     return value
 
 
 def require_no_pending_licences(manifest: dict) -> None:
-    pending = pending_licences(manifest.get("pending_licences", []))
+    pending = pending_licences(manifest.get("pending_licences", []),
+                               legacy=manifest.get("schema_version") == LICENCE_ARCHIVE_SCHEMA)
     if pending:
         fail(f"pending licence: {', '.join(pending)}")
 
 
 def validate_manifest(value: object) -> dict:
     schema = value.get("schema_version") if isinstance(value, dict) else None
-    if type(schema) is not int or schema not in (LEGACY_SCHEMA_VERSION, SCHEMA_VERSION):
+    if type(schema) is not int or schema not in SUPPORTED_SCHEMAS:
         fail("release manifest schema version is unsupported")
     keys = TOP_LEVEL_KEYS if schema == SCHEMA_VERSION else LEGACY_TOP_LEVEL_KEYS
+    if schema == LICENCE_ARCHIVE_SCHEMA:
+        keys = keys | {"pending_licences"}
     manifest = require_exact_keys(value, keys, "release manifest")
-    if schema == SCHEMA_VERSION:
-        pending_licences(manifest["pending_licences"])
+    if schema >= LICENCE_ARCHIVE_SCHEMA:
+        pending_licences(manifest["pending_licences"], legacy=schema == LICENCE_ARCHIVE_SCHEMA)
     release_id = require_string(manifest["release_id"], "release ID")
     if RELEASE_ID_RE.fullmatch(release_id) is None:
         fail("release ID has an unsafe format")
@@ -217,14 +222,15 @@ def validate_manifest(value: object) -> dict:
     require_integer(image["data_layout"], "data layout", minimum=1)
     file_record(image["system"], "image.system")
 
-    installer = require_exact_keys(manifest["installer"], INSTALLER_KEYS, "installer")
-    for key in ("manifest", "manifest_version", "package"):
-        require_string(installer[key], f"installer.{key}")
-    if installer["member"] != "steamrt64/steam":
-        fail("installer is not Valve's native client binary")
-    require_integer(installer["member_size"], "installer size", minimum=1)
-    for key in ("package_sha256", "member_sha256"):
-        require_hex(installer[key], 64, f"installer.{key}")
+    if schema < SCHEMA_VERSION:
+        installer = require_exact_keys(manifest["installer"], INSTALLER_KEYS, "installer")
+        for key in ("manifest", "manifest_version", "package"):
+            require_string(installer[key], f"installer.{key}")
+        if installer["member"] != "steamrt64/steam":
+            fail("installer is not Valve's native client binary")
+        require_integer(installer["member_size"], "installer size", minimum=1)
+        for key in ("package_sha256", "member_sha256"):
+            require_hex(installer[key], 64, f"installer.{key}")
 
     source = require_exact_keys(manifest["source"], SOURCE_KEYS, "source")
     for key in ("debian_snapshot", "debian_security_snapshot"):
@@ -261,7 +267,7 @@ def validate_manifest(value: object) -> dict:
     if not isinstance(inventory, list):
         fail("release inventory must be an array")
     seen: list[str] = []
-    payloads = PAYLOADS if manifest["schema_version"] == SCHEMA_VERSION else LEGACY_PAYLOADS
+    payloads = PAYLOADS if schema >= LICENCE_ARCHIVE_SCHEMA else LEGACY_PAYLOADS
     for index, raw in enumerate(inventory):
         entry = require_exact_keys(raw, INVENTORY_KEYS, f"inventory entry {index}")
         path = safe_relative(entry["path"], f"inventory entry {index} path")
@@ -329,11 +335,8 @@ def verify_tracked_identity(manifest: dict, repository: Path, release_root: Path
         for key, value in expected.items():
             if manifest[section][key] != value:
                 fail(f"release {section} identity differs from tracked {key}")
-    # The installer and the snapshots are the lock's, field by field.
+    # The snapshots are the lock's, field by field.
     lock = json.loads((repository / LOCK).read_text(encoding="utf-8"))
-    for key in INSTALLER_KEYS:
-        if manifest["installer"][key] != lock[f"steam_installer_{key}"]:
-            fail(f"release installer differs from the lock: {key}")
     for key in ("debian_snapshot", "debian_security_snapshot"):
         if manifest["source"][key] != lock[key]:
             fail(f"release source differs from the lock: {key}")
@@ -350,21 +353,23 @@ def verify_tracked_identity(manifest: dict, repository: Path, release_root: Path
 def acceptance_values(manifest: dict, manifest_sha256: str) -> dict[str, str]:
     """The descriptor's values: `manifest_sha256` is the digest of the manifest file, which binds every field."""
     require_no_pending_licences(manifest)
-    return {PREFIX + key: value for key, value in {
+    fields = {
         "SCHEMA": str(manifest["schema_version"]),
         "RELEASE_ID": manifest["release_id"],
         "DIRECTORY_NAME": manifest["directory_name"],
         "PRODUCT_FAMILY": manifest["product_family"],
         "MANIFEST_SHA256": manifest_sha256,
         "SYSTEM_SHA256": manifest["image"]["system"]["sha256"],
-        "INSTALLER_SHA256": manifest["installer"]["member_sha256"],
         "DATA_LAYOUT": str(manifest["image"]["data_layout"]),
         "KERNEL_RELEASE_ID": manifest["kernel"]["release_id"],
         "KERNEL_FINAL_TREE": manifest["kernel"]["final_tree"],
         "OUTER_REVISION": manifest["outer"]["revision"],
         "PAGE_SIZE": str(manifest["kernel"]["page_size"]),
         "INPUT_TREES": release_inputs.render_trees(manifest["outer"]["input_trees"]),
-    }.items()}
+    }
+    if manifest["schema_version"] < SCHEMA_VERSION:
+        fields["INSTALLER_SHA256"] = manifest["installer"]["member_sha256"]
+    return {PREFIX + key: value for key, value in fields.items()}
 
 
 def render_acceptance(manifest: dict, manifest_sha256: str) -> str:
@@ -391,13 +396,15 @@ def render_no_release() -> str:
 def read_acceptance(path: Path) -> dict[str, str] | None:
     """The descriptor's values, or None when it records that nothing is accepted."""
     values = parse_assignments(path, error)
-    if values.get(PREFIX + "SCHEMA") not in (str(LEGACY_SCHEMA_VERSION), str(SCHEMA_VERSION)):
+    schema = values.get(PREFIX + "SCHEMA")
+    if schema not in {str(version) for version in SUPPORTED_SCHEMAS}:
         fail("accepted descriptor has an unsupported schema")
     if values.get(PREFIX + "RELEASE_ID") == "":
         if set(values) != {PREFIX + "SCHEMA", PREFIX + "RELEASE_ID"}:
             fail("accepted descriptor names no release but carries other fields")
         return None
-    if set(values) != ACCEPTANCE_KEYS:
+    keys = ACCEPTANCE_KEYS | ({PREFIX + "INSTALLER_SHA256"} if int(schema) < SCHEMA_VERSION else set())
+    if set(values) != keys:
         fail("accepted descriptor keys differ from the fixed contract")
     return values
 
@@ -550,9 +557,18 @@ def verify_licence_inventory(release_root: Path, manifest: dict, receipt: dict, 
         licences.verify_inventory(release_root / "inventory/packages.tsv",
                                   release_root / "inventory/licences.tsv",
                                   release_root / licences.COPYRIGHTS,
-                                  manifest["installer"]["manifest_version"], components)
+                                  components, legacy_installer_version=
+                                  manifest.get("installer", {}).get("manifest_version"))
     except (ValueError, OSError, tarfile.TarError) as exc:
         fail(f"invalid release licence inventory: {exc}")
+
+
+def verify_disk_policy(root: Path, manifest: dict) -> None:
+    policy = contract_checks.parse_json_object(
+        read_manifest_bytes(root / "guest/disk-policy.json"), "the disk policy", error)
+    layout = require_integer(policy.get("data_layout"), "disk policy data layout", minimum=1)
+    if layout != manifest["image"]["data_layout"]:
+        fail("the disk policy's data layout differs from the manifest's")
 
 
 def verify_semantics(release_root: Path, manifest: dict, digests: dict[str, str] | None = None,
@@ -560,16 +576,17 @@ def verify_semantics(release_root: Path, manifest: dict, digests: dict[str, str]
     digests = digests or {entry["path"]: sha256_file(release_root / entry["path"]) for entry in manifest["inventory"]}
     check_image(release_root, manifest, "guest/system.erofs", "the system image", digests["guest/system.erofs"])
     receipt = verify_audit(release_root, manifest, digests, repository)
-    policy = json.loads((release_root / "guest/disk-policy.json").read_text(encoding="utf-8"))
-    if policy.get("data_layout") != manifest["image"]["data_layout"]:
-        fail("the disk policy's data layout differs from the manifest's")
+    verify_disk_policy(release_root, manifest)
     provenance = json.loads((release_root / "inventory/provenance.json").read_text(encoding="utf-8"))
-    carried = provenance.get("steam_installer", {})
-    if carried.get("member_sha256") != manifest["installer"]["member_sha256"]:
-        fail("the provenance records another installer than the manifest")
-    if provenance.get("steam_installer_manifest_version") != manifest["installer"]["manifest_version"]:
-        fail("the provenance names another installer manifest version than the manifest")
-    if manifest["schema_version"] == SCHEMA_VERSION:
+    if manifest["schema_version"] < SCHEMA_VERSION:
+        carried = provenance.get("steam_installer", {})
+        if carried.get("member_sha256") != manifest["installer"]["member_sha256"]:
+            fail("the provenance records another installer than the manifest")
+        if provenance.get("steam_installer_manifest_version") != manifest["installer"]["manifest_version"]:
+            fail("the provenance names another installer manifest version than the manifest")
+    elif any(key.startswith("steam_installer") for key in provenance):
+        fail("current provenance records a bundled installer")
+    if manifest["schema_version"] >= LICENCE_ARCHIVE_SCHEMA:
         verify_licence_inventory(release_root, manifest, receipt, provenance, repository)
 
 
@@ -606,7 +623,7 @@ def verify_release(release_root: Path, repository: Path, *, descriptor: Path | N
     require_no_pending_licences(manifest)
     if descriptor is None:
         require_current_schema(manifest)
-    elif manifest["schema_version"] == LEGACY_SCHEMA_VERSION:
+    elif manifest["schema_version"] < SCHEMA_VERSION:
         require_committed_descriptor(descriptor, repository)
     if release_root.name != manifest["directory_name"]:
         fail("release directory basename differs from its manifest")
@@ -649,6 +666,7 @@ def verify_staged(staged: Path, release_root: Path | None = None) -> dict:
         digests[relative] = sha256_file(staged / relative)
         if digests[relative] != entries[relative]["sha256"]:
             fail(f"the staged {relative} differs in digest from the manifest's")
+    verify_disk_policy(staged, manifest)
     check_image(staged, manifest, "guest/system.erofs", "the system image", digests["guest/system.erofs"])
     if release_root is not None:
         for relative in STAGED_FILES:

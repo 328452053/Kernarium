@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Audit the Deckarium image: the system tree holds no file of Valve's but the installer.
+"""Audit the Deckarium image: the system tree holds no file of Valve's.
 
 The tree is the extraction of the sealed image (`build.sh` audits both the tree it
 seals and the sealed file). Beyond the contract checks the audit accounts for every
@@ -39,9 +39,10 @@ REQUIRED_ELF = (
     "usr/games/gamescope",
     "usr/games/gamescopereaper",
 )
-# The one file of Valve's the image carries: the native client's own installer.
-INSTALLER_DIRECTORY = "usr/share/uml-steam/installer"
-INSTALLER = f"{INSTALLER_DIRECTORY}/{lockfile.INSTALLER_MEMBER}"
+# Also catch the old image's installer if it was copied to an unrecognizable path.
+FORMER_INSTALLER_SIZE = 11917320
+FORMER_INSTALLER_SHA256 = "bfe832f9f5883d3114425a53b7a170f11784508641a0ae407f237848fa33c387"
+FORMER_INSTALLER_DIRECTORY = "usr/share/uml-steam/installer"
 REQUIRED_LIBRARIES = (
     "usr/lib/x86_64-linux-gnu/libcairo.so.2",
     "usr/lib/x86_64-linux-gnu/libX11.so.6",
@@ -52,8 +53,7 @@ REQUIRED_LIBRARIES = (
     # The image's own VA-API backend over the Virtio video decoder.
     "usr/lib/x86_64-linux-gnu/dri/uml_drv_video.so",
 )
-# Names only Valve's client carries. The system image holds none of them but
-# the installer's own path: the client is downloaded onto the data disk.
+# Names only Valve's client carries. The client is downloaded onto the data disk.
 VALVE_NAMES = frozenset({
     "steamwebhelper", "steamclient.so", "steamclient64.so", "libcef.so", "libsteam_api.so",
     "chromehtml.so", "steamerrorreporter", "steam.sh", "steam_msg.sh", "steamrt64", "steamrt32",
@@ -70,11 +70,13 @@ PRIVILEGED = {
     "usr/bin/sudo": 0o4755, "usr/bin/umount": 0o4755, "usr/lib/polkit-1/polkit-agent-helper-1": 0o4755,
 }
 # Regular files belong to root, and to one of these groups where a package says so (the shadow
-# database, the login records, the system bus's helper). The uml user owns only its own home.
+# database, the login records, the system bus's helper). The login user owns only its own home.
 FILE_GROUPS = ("shadow", "utmp", "messagebus")
 # The one group a file may be writable by besides its owner: the login records.
 WRITABLE_GROUP = "utmp"
-HOME_PATHS = ("home/uml", "usr/share/uml-steam/home-skel/uml")
+LOGIN_USER = "deck"
+OLD_LOGIN_USER = "uml"
+HOME_PATHS = (f"home/{LOGIN_USER}", f"usr/share/uml-steam/home-skel/{LOGIN_USER}")
 HOME_UID = HOME_GID = 1000
 # Directories may also belong to the system account of the package that owns them (below this id).
 SYSTEM_IDS = 1000
@@ -84,11 +86,8 @@ PROGRAM_DIRECTORIES = ("usr/bin", "usr/sbin", "usr/games", "usr/libexec", "usr/l
 # What the build puts in the tree that no package, the overlay or the Vulkan runtime's record names.
 BUILD_OUTPUTS = (
     *(path for path, _, _ in licences.LOCAL_COMPONENTS.values() if path is not None),
-    INSTALLER,
     "usr/share/uml-steam/data-layout",
-    "usr/share/uml-steam/home-skel/uml/.bash_logout",
-    "usr/share/uml-steam/home-skel/uml/.bashrc",
-    "usr/share/uml-steam/home-skel/uml/.profile",
+    *(f"{HOME_PATHS[1]}/{file}" for file in (".bash_logout", ".bashrc", ".profile")),
     "usr/share/uml-vulkan/guest-runtime.json",
 )
 PACKAGE_SCRIPT = re.compile(r"^var/lib/dpkg/info/[^/]+\.(preinst|postinst|prerm|postrm|config)$")
@@ -133,50 +132,28 @@ def walk_elf(root: Path) -> dict[str, str]:
     return observed
 
 
-def check_installer(root: Path, lock: dict) -> None:
-    """The installer is the one binary the lock pins, and the only file in its directory."""
-    directory = root / INSTALLER_DIRECTORY
-    if directory.is_symlink() or not directory.is_dir():
-        raise RuntimeError("the image has no installer directory")
-    found = sorted(path.relative_to(directory).as_posix() for path in directory.rglob("*"))
-    if found != ["steamrt64", "steamrt64/steam"]:
-        raise RuntimeError(f"the installer directory holds more than the installer: {found}")
-    installer = root / INSTALLER
-    status = installer.lstat()
-    if not stat.S_ISREG(status.st_mode) or stat.S_IMODE(status.st_mode) != 0o755:
-        raise RuntimeError("the installer is not a regular executable file")
-    if entry_ids(status, INSTALLER) != (0, 0):
-        raise RuntimeError("the installer is not owned by root")
-    data = installer.read_bytes()
-    try:
-        lockfile.check_installer_member(data, lock)
-    except RuntimeError:
-        raise RuntimeError("the image's installer is not the binary the lock pins") from None
-
-
 def valve_files(root: Path) -> list[str]:
-    """Every path whose name only Valve's client carries, except the installer's own."""
-    allowed = {INSTALLER, str(Path(INSTALLER).parent)}
+    """Every path whose name only Valve's client carries."""
     found = []
     for directory, directories, names in os.walk(root, followlinks=False):
         for name in (*directories, *names):
             relative = (Path(directory) / name).relative_to(root).as_posix()
-            if name in VALVE_NAMES and relative not in allowed:
+            if name in VALVE_NAMES or relative == FORMER_INSTALLER_DIRECTORY:
                 found.append(relative)
     return sorted(found)
 
 
-def installer_copies(root: Path, lock: dict) -> list[str]:
-    """Every file but the installer itself that is byte for byte the installer, whatever its name."""
+def installer_copies(root: Path) -> list[str]:
+    """Every file that is byte for byte the former installer, whatever its name."""
     found = []
     for directory, _, names in os.walk(root, followlinks=False):
         for name in names:
             path = Path(directory) / name
             relative = path.relative_to(root).as_posix()
             status = path.lstat()
-            if (relative != INSTALLER and stat.S_ISREG(status.st_mode)
-                    and status.st_size == lock["steam_installer_member_size"]
-                    and lockfile.sha256_file(path) == lock["steam_installer_member_sha256"]):
+            if (stat.S_ISREG(status.st_mode)
+                    and status.st_size == FORMER_INSTALLER_SIZE
+                    and lockfile.sha256_file(path) == FORMER_INSTALLER_SHA256):
                 found.append(relative)
     return sorted(found)
 
@@ -211,6 +188,7 @@ def check_contract(root: Path) -> None:
         source = licences.LOCAL_NOTICE_SOURCES[relative]
         if notice.is_symlink() or not notice.is_file() or notice.read_bytes() != (repository / source).read_bytes():
             raise RuntimeError(f"the image lacks the {label} notice")
+    check_login(root)
     check_relay(root)
     progress = "kernarium-steam-progress.path"
     unit_dir = "/etc/systemd/system"
@@ -237,10 +215,22 @@ def check_contract(root: Path) -> None:
     for name in USER_VAR:
         if not (root / "var" / name).is_dir():
             raise RuntimeError(f"the data disk's /var/{name} has no mount point in the image")
-    if not (root / "usr/share/uml-steam/home-skel/uml/.steam/steam").is_symlink():
+    if not (root / HOME_PATHS[1] / ".steam/steam").is_symlink():
         raise RuntimeError("the home skeleton lacks Steam's links")
     if (root / "var/lib/dpkg").is_symlink():
         raise RuntimeError("the package database must stay in the image's own /var")
+
+
+def check_login(root: Path) -> None:
+    users = [line.split(":") for line in (root / "etc/passwd").read_text().splitlines()]
+    accounts = [fields for fields in users if len(fields) == 7 and fields[2] == str(HOME_UID)]
+    if (len(accounts) != 1 or accounts[0][0] != LOGIN_USER or accounts[0][3] != str(HOME_GID)
+            or accounts[0][5] != f"/{HOME_PATHS[0]}" or any(fields[0] == OLD_LOGIN_USER for fields in users)):
+        raise RuntimeError("the image has an unexpected login user or home")
+    for relative in HOME_PATHS:
+        home = root / relative
+        if home.is_symlink() or not home.is_dir() or os.path.lexists(home.with_name(OLD_LOGIN_USER)):
+            raise RuntimeError("the image has an unexpected login home")
 
 
 def check_relay(root: Path) -> None:
@@ -343,7 +333,7 @@ def unaccounted_programs(root: Path, recorded: dict) -> list[str]:
 
 def check_ownership(root: Path) -> None:
     """Privilege and ownership: setuid and setgid files are the listed ones, nothing is writable beyond its
-    owner, and an entry belongs to root, the system account of the package that owns it, or the uml user's home.
+    owner, and an entry belongs to root, the system account of the package that owns it, or the login user's home.
 
     The home is exempt from the ownership rule only: its type, privilege and write bits are checked
     like any other entry's, and the checks come first."""
@@ -382,19 +372,16 @@ def check_ownership(root: Path) -> None:
                     raise RuntimeError(f"unexpected owner of link {relative}: {uid}:{gid}")
 
 
-def inventory(root: Path, lock: dict) -> list[tuple[str, str, str]]:
+def inventory(root: Path) -> list[tuple[str, str, str]]:
     """Audit the system tree; return the rows of the binary inventory."""
     observed = walk_elf(root)
     entries = [(relative, "ELF", machine) for relative, machine in observed.items()]
     leaked = valve_files(root)
     if leaked:
-        raise RuntimeError(f"the system image holds files of Valve's besides the installer: {leaked[:5]}")
-    copies = installer_copies(root, lock)
+        raise RuntimeError(f"the system image holds files of Valve's: {leaked[:5]}")
+    copies = installer_copies(root)
     if copies:
-        raise RuntimeError(f"the installer is also elsewhere in the image: {copies[:5]}")
-    check_installer(root, lock)
-    if observed.get(INSTALLER) != "AMD64":
-        raise RuntimeError("the installer is absent or foreign")
+        raise RuntimeError(f"the former installer is in the image: {copies[:5]}")
     for relative in REQUIRED_ELF:
         if observed.get(relative) != "AMD64" or not (root / relative).stat().st_mode & 0o111:
             raise RuntimeError(f"required native Linux executable is absent or foreign: {relative}")
@@ -479,7 +466,7 @@ def main() -> None:
     if any(receipt_options) and not all(receipt_options):
         parser.error("--sealed-image, --sealed-image-sha256, --extractor and --receipt go together")
     root = args.root.resolve(strict=True)
-    entries = inventory(root, lockfile.read_lock())
+    entries = inventory(root)
     args.output.write_text("path\tformat\tarchitecture\n" + "".join("\t".join(row) + "\n" for row in entries))
     if args.receipt:
         write_receipt(args.receipt, args.sealed_image, args.sealed_image_sha256, args.output, len(entries),

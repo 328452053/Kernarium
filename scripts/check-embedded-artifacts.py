@@ -832,6 +832,12 @@ def check_deckarium(repo, report, staged, app, acknowledgements=False, release=T
     release_id = values[image.PREFIX + "RELEASE_ID"]
     label = f"the Deckarium image release {release_id}"
 
+    if release and values[image.PREFIX + "SCHEMA"] != str(image.SCHEMA_VERSION):
+        report.pend(
+            release_id,
+            f"{label} needs a schema {image.SCHEMA_VERSION} replacement for release archives",
+        )
+
     installed = repo / INSTALLED_DECKARIUM / values[image.PREFIX + "DIRECTORY_NAME"]
     installed_ok = False
     if not installed.exists() and not installed.is_symlink():

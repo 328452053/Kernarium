@@ -40,6 +40,7 @@ PACKAGE_HEADER = "package\tversion\tarchitecture"
 LICENCE_HEADER = PACKAGE_HEADER + "\tlicences\tnotice_sha256"
 IMAGE_PROGRAMS = ("kernarium-screen", "uml-va-v4l2", "kernarium-gamepad")
 INSTALLER_ROW = "steam-client-installer"
+CLIENT_DOWNLOAD_NOTICE = "Steam is downloaded from Valve at first start under Valve’s terms."
 LICENCE_NAMES = "scripts/deckarium-image-licence-names.tsv"
 HOST_DIGEST = "scripts/deckarium-acknowledgements-host.sha256"
 BOOT_BASE_DESCRIPTOR = "tools/rootfs/boot-ramdisk/accepted-x86_64.env"
@@ -269,12 +270,11 @@ def image_graphics(manifest: dict, location: Path) -> dict:
     return runtime
 
 
-def image_component_versions(manifest: dict, graphics: dict, schema4: bool) -> dict[str, str | None]:
-    versions = {
-        "deckarium-image-files": "-",
-        INSTALLER_ROW: manifest["installer"]["manifest_version"],
-    }
-    if schema4:
+def image_component_versions(manifest: dict, graphics: dict, has_notice_archive: bool) -> dict[str, str | None]:
+    versions = {"deckarium-image-files": "-"}
+    if manifest["schema_version"] < image_release.SCHEMA_VERSION:
+        versions[INSTALLER_ROW] = manifest["installer"]["manifest_version"]
+    if has_notice_archive:
         versions.update(dict.fromkeys(IMAGE_PROGRAMS, "-"))
     for name, key in GRAPHICS_ROWS.items():
         version = graphics.get(key, {}).get("release")
@@ -293,10 +293,12 @@ def pending_installer(row: list[str]) -> bool:
 
 def copyright_notices(manifest: dict, location: Path, rows: list[list[str]]) -> dict[str, bytes]:
     data, _ = authenticated_payload(manifest, location, COPYRIGHTS)
-    pending = [row[0] for row in rows if pending_installer(row)]
+    pending = []
+    if manifest["schema_version"] == image_release.LICENCE_ARCHIVE_SCHEMA:
+        pending = [row[0] for row in rows if pending_installer(row)]
     if manifest.get("pending_licences", []) != pending:
         raise ack.Problem(f"{INVENTORY}: pending installer row differs from the manifest")
-    remaining = {row[4] for row in rows if not pending_installer(row)}
+    remaining = {row[4] for row in rows if not (pending and pending_installer(row))}
     if any(not re.fullmatch(r"[0-9a-f]{64}", digest) for digest in remaining):
         raise ack.Problem(f"{INVENTORY}: invalid notice SHA-256")
     notices = {}
@@ -328,17 +330,21 @@ def graphics_notice_problem(name: str, graphics: dict, terms: str, checksum: str
 
 def read_inventory(repo: Path, manifest: dict, location: Path) -> ImageInventory:
     schema = manifest["schema_version"]
-    if schema not in (3, 4):
+    if schema not in image_release.SUPPORTED_SCHEMAS:
         raise ack.Problem(f"unsupported image licence inventory schema {schema}")
-    schema4 = schema == 4
+    has_notice_archive = schema >= image_release.LICENCE_ARCHIVE_SCHEMA
+    has_legacy_installer_notice = schema == image_release.LICENCE_ARCHIVE_SCHEMA
     contents, digest = authenticated_payload(manifest, location, INVENTORY)
-    packages = installed_packages(authenticated_payload(manifest, location, PACKAGES)[0], schema4)
+    packages = installed_packages(authenticated_payload(manifest, location, PACKAGES)[0], has_notice_archive)
     graphics = image_graphics(manifest, location)
-    versions = image_component_versions(manifest, graphics, schema4)
-    licences, exceptions = licence_names(repo, schema4=schema4)
-    rows = tsv_rows(contents, INVENTORY, 5 if schema4 else 3,
-                    LICENCE_HEADER if schema4 else "package\tversion\tlicences")
-    copyrights = copyright_notices(manifest, location, rows) if schema4 else {}
+    versions = image_component_versions(manifest, graphics, has_notice_archive)
+    licences, exceptions = licence_names(repo, schema4=has_notice_archive)
+    rows = tsv_rows(contents, INVENTORY, 5 if has_notice_archive else 3,
+                    LICENCE_HEADER if has_notice_archive else "package\tversion\tlicences")
+
+    if schema == image_release.SCHEMA_VERSION and any(row[0] == INSTALLER_ROW for row in rows):
+        raise ack.Problem(f"{INVENTORY}: current image carries an installer licence row")
+    copyrights = copyright_notices(manifest, location, rows) if has_notice_archive else {}
     missing_packages = packages.copy()
     seen_direct = set()
     seen_packages = set()
@@ -347,7 +353,7 @@ def read_inventory(repo: Path, manifest: dict, location: Path) -> ImageInventory
     producer_pending = []
     for fields in rows:
         package, version = fields[:2]
-        if schema4:
+        if has_notice_archive:
             arch, names, checksum = fields[2:]
             name = package_name(package)
             direct = arch == "-"
@@ -376,14 +382,14 @@ def read_inventory(repo: Path, manifest: dict, location: Path) -> ImageInventory
         if expected is not None and version != expected:
             problems.append(f"{title}: licence row version differs from installed {expected}")
             continue
-        if schema4 and pending_installer(fields):
+        if has_legacy_installer_notice and pending_installer(fields):
             producer_pending.append(f"{title}: distribution notice pending")
             continue
         tokens = [token.strip() for token in names.split(";")]
         named = [token for token in tokens if named_licence(token, licences, exceptions)
-                 or (schema4 and direct and name == INSTALLER_ROW
+                 or (has_legacy_installer_notice and direct and name == INSTALLER_ROW
                      and re.fullmatch(r"LicenseRef-[A-Za-z0-9][A-Za-z0-9.-]*", token))]
-        if schema4 and not names.strip():
+        if has_notice_archive and not names.strip():
             producer_pending.append(f"{title}: catalogue review needed for notice {checksum}")
         elif len(named) != len(tokens):
             problems.append(f"{title}: unnamed licence or catalogue review needed in {INVENTORY}: "
@@ -391,7 +397,7 @@ def read_inventory(repo: Path, manifest: dict, location: Path) -> ImageInventory
         if expected is None:
             producer_pending.append(f"{name}: missing producer version in {PROVENANCE}")
             continue
-        if schema4:
+        if has_notice_archive:
             if name in GRAPHICS_ROWS and direct:
                 problem = graphics_notice_problem(name, graphics, names, checksum)
                 if problem is not None:
@@ -410,16 +416,19 @@ def read_inventory(repo: Path, manifest: dict, location: Path) -> ImageInventory
         problems.append(f"{label}: missing licence row in {INVENTORY}")
     for name in sorted(set(versions) - seen_direct):
         message = f"{name}: missing licence row in {INVENTORY}"
-        if name in GRAPHICS_ROWS or (schema4 and name == INSTALLER_ROW):
+        if name in GRAPHICS_ROWS or (has_legacy_installer_notice and name == INSTALLER_ROW):
             producer_pending.append(message)
         else:
             problems.append(message)
     # An image inventory has individual package holders and terms. The
     # aggregate project has no single holder.
+    texts = sorted(notices, key=lambda notice: notice["title"])
+    if schema == image_release.SCHEMA_VERSION:
+        texts.insert(0, {"text": CLIENT_DOWNLOAD_NOTICE})
     project = ack.project_entry(
         id=IMAGE_PROJECT, group="system", name="Deckarium system image",
         copyright="", license="Package licences", spdx="NOASSERTION",
-        texts=sorted(notices, key=lambda notice: notice["title"]),
+        texts=texts,
     )
     return ImageInventory(project, digest, problems, producer_pending)
 

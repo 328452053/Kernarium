@@ -1,7 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Seal the Deckarium image from prepared inputs: the system image, which holds
-# Valve's installer and no other file of Valve's, in each compression variant.
+# Seal the Deckarium image from prepared inputs in each compression variant.
 # The sealed file is extracted and audited, and its receipt names its digest.
 set -euo pipefail
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -14,18 +13,15 @@ fail()
 usage()
 {
 	printf '%s\n' 'Usage: build.sh --inputs PATH --graphics PATH --work ABSENT_PATH --output-dir ABSENT_PATH' \
-		'                (--installer-notice FILE | --pending-installer-notice)' \
 		'                [--variants "NAME ..."]'
 	printf '%s\n' 'Variants: zstd3-1m zstd15-64k zstd15-16k (default: zstd15-64k)'
 }
 . "$here/../producer.sh"
-inputs= graphics= installer_notice= pending_installer= work_dir= output_dir= variants=zstd15-64k
+inputs= graphics= work_dir= output_dir= variants=zstd15-64k
 while [ "$#" -gt 0 ]; do
 	case "$1" in
 	--inputs) inputs=$2; shift 2 ;;
 	--graphics) graphics=$2; shift 2 ;;
-	--installer-notice) installer_notice=$2; shift 2 ;;
-	--pending-installer-notice) pending_installer=yes; shift ;;
 	--work) work_dir=$2; shift 2 ;;
 	--output-dir) output_dir=$2; shift 2 ;;
 	--variants) variants=$2; shift 2 ;;
@@ -34,12 +30,6 @@ while [ "$#" -gt 0 ]; do
 	esac
 done
 case "$inputs:$graphics:$work_dir:$output_dir" in /*:/*:/*:/*) ;; *) usage >&2; exit 2 ;; esac
-case "$pending_installer:$installer_notice" in
-yes:) notice_args=(--pending-installer-notice) ;;
-:/*) notice_args=(--installer-notice "$installer_notice")
-	python3 -B "$here/licences.py" --verify-installer "$installer_notice" ;;
-*) usage >&2; exit 2 ;;
-esac
 # One mkfs.erofs option string per variant: the compressor and its level, and the
 # size of a physical cluster, which a guest page fault decompresses whole.
 variant_options()
@@ -69,28 +59,30 @@ sudo -n tar --zstd -xf "$inputs/base.tar.zst" -C "$root"
 # The overlay belongs to root in the image whoever owns the checkout.
 sudo -n cp -a --no-preserve=ownership "$here/overlay/." "$root/"
 sudo -n install -D -m 0644 "$repository/LICENSE" "$root/usr/share/doc/deckarium-image/copyright"
-sudo -n chroot "$root" useradd -m -s /bin/bash -u 1000 -U uml
+login_user=deck
+login_home="/home/$login_user"
+sudo -n chroot "$root" useradd -m -d "$login_home" -s /bin/bash -u 1000 -U "$login_user"
 sudo -n chroot "$root" groupadd --system uhid
 sudo -n chroot "$root" useradd --system --gid uhid --no-create-home --home-dir /nonexistent \
 	--shell /usr/sbin/nologin kernarium-gamepad
-sudo -n chroot "$root" passwd -d uml
+sudo -n chroot "$root" passwd -d "$login_user"
 for group in sudo video audio input render; do
 	if sudo -n chroot "$root" getent group "$group" >/dev/null; then
-		sudo -n chroot "$root" usermod -a -G "$group" uml
+		sudo -n chroot "$root" usermod -a -G "$group" "$login_user"
 	fi
 done
 # What a new home holds besides Steam: the links Valve's client publishes its
 # redistributable SDK through. The init copies this skeleton once.
-sudo -n mkdir -p "$root/home/uml/.steam" "$root/home/uml/.local/share"
+sudo -n mkdir -p "$root$login_home/.steam" "$root$login_home/.local/share"
 for name in steam root; do
-	sudo -n ln -s ../.local/share/Steam "$root/home/uml/.steam/$name"
+	sudo -n ln -s ../.local/share/Steam "$root$login_home/.steam/$name"
 done
-sudo -n ln -s ../.local/share/Steam/linux32 "$root/home/uml/.steam/sdk32"
-sudo -n ln -s ../.local/share/Steam/linux64 "$root/home/uml/.steam/sdk64"
-sudo -n chown -R 1000:1000 "$root/home/uml"
+sudo -n ln -s ../.local/share/Steam/linux32 "$root$login_home/.steam/sdk32"
+sudo -n ln -s ../.local/share/Steam/linux64 "$root$login_home/.steam/sdk64"
+sudo -n chown -R 1000:1000 "$root$login_home"
 sudo -n install -d "$root/usr/share/uml-steam/home-skel" "$root/userdata"
-sudo -n mv "$root/home/uml" "$root/usr/share/uml-steam/home-skel/uml"
-sudo -n install -d -m 0755 -o 1000 -g 1000 "$root/home/uml"
+sudo -n mv "$root$login_home" "$root/usr/share/uml-steam/home-skel/$login_user"
+sudo -n install -d -m 0755 -o 1000 -g 1000 "$root$login_home"
 python3 -B -c 'import json,sys; print(json.load(open(sys.argv[1]))["data_layout"])' \
 	"$here/metadata/disk-policy.json" | write_root_file "$root/usr/share/uml-steam/data-layout" 0644
 # The directories the init binds from the data disk exist in the image.
@@ -113,9 +105,8 @@ write_root_file "$root/etc/fstab" 0644 <<'FSTAB'
 /dev/ubda / erofs ro 0 0
 none /tmp tmpfs mode=1777,nosuid,nodev 0 0
 FSTAB
-write_root_file "$root/etc/sudoers.d/uml" 0440 <<'SUDOERS'
-uml ALL=(ALL:ALL) NOPASSWD: ALL
-SUDOERS
+printf '%s ALL=(ALL:ALL) NOPASSWD: ALL\n' "$login_user" |
+	write_root_file "$root/etc/sudoers.d/$login_user" 0440
 write_root_file "$root/etc/systemd/network/20-wired.network" 0644 <<'NETWORK'
 [Match]
 Name=eth* en*
@@ -123,10 +114,10 @@ Name=eth* en*
 DHCP=yes
 IPv6AcceptRA=yes
 NETWORK
-write_root_file "$root/etc/systemd/system/serial-getty@ttyS0.service.d/autologin.conf" 0644 <<'GETTY'
+write_root_file "$root/etc/systemd/system/serial-getty@ttyS0.service.d/autologin.conf" 0644 <<GETTY
 [Service]
 ExecStart=
-ExecStart=-/sbin/agetty --autologin uml --noclear %I $TERM
+ExecStart=-/sbin/agetty --autologin $login_user --noclear %I \$TERM
 GETTY
 write_root_file "$root/etc/locale.gen" 0644 <<'LOCALE'
 en_US.UTF-8 UTF-8
@@ -191,9 +182,6 @@ sudo -n python3 -B "$repository/tools/rootfs/vulkan/install-runtime.py" \
 	--architecture amd64 --source "$graphics/runtime" \
 	--receipt "$graphics/runtime.receipt.json" --root "$root"
 
-# Valve's installer, the one file of Valve's the image carries.
-sudo -n python3 -B "$here/install-installer.py" --inputs "$inputs" --root "$root"
-
 test -z "$(sudo -n chroot "$root" dpkg --audit)"
 test -z "$(sudo -n chroot "$root" dpkg --print-foreign-architectures)"
 sudo -n find "$root/var/log" -type f -exec truncate -s 0 '{}' +
@@ -213,7 +201,7 @@ sudo -n python3 -B "$here/verify-image.py" --root "$root" --output "$stage/commo
 } > "$stage/common/packages.tsv"
 python3 -B "$here/licences.py" --root "$root" --packages "$stage/common/packages.tsv" \
 	--output "$stage/common/licences.tsv" --copyrights "$stage/common/copyrights.tar.gz" \
-	--candidate-manifest "$stage/common/candidate-manifest.json" "${notice_args[@]}"
+	--candidate-manifest "$stage/common/candidate-manifest.json"
 python3 -B - "$stage/common/builder.json" <<'BUILDER'
 import json, platform, re, subprocess, sys
 first = lambda command: (lambda r: (r.stdout + r.stderr).strip().splitlines()[0])(

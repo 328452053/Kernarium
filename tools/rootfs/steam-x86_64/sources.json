@@ -1,5 +1,5 @@
 {
-  "schema": 4,
+  "schema": 5,
   "debian_suite": "trixie",
   "debian_architecture": "amd64",
   "debian_snapshot": "20261203T144808Z",
@@ -10,13 +10,5 @@
     "trixie-backports": "56ec1fae45ed97915b9bea230d7beea3f8fb2c941f5d8227b013d5616611140b",
     "trixie-security": "996a51ee436733765f95410c43dac04b1f49880c3307d38d2b124ecf386dc14a"
   },
-  "steam_installer_manifest": "steam_client_steamrt64",
-  "steam_installer_manifest_version": "1794536281",
-  "steam_installer_package": "steam_steamrt_steamrt64.zip.77d2f4ba16eb3e03e900484d817ad0754f628193",
-  "steam_installer_package_size": 4734637,
-  "steam_installer_package_sha256": "8750ea51f0542a4900502e80a99865c010ba6e674009747f82a1f76ee421ba2e",
-  "steam_installer_member": "steamrt64/steam",
-  "steam_installer_member_size": 11917320,
-  "steam_installer_member_sha256": "bfe832f9f5883d3114425a53b7a170f11784508641a0ae407f237848fa33c387",
   "guest_graphics_sources_sha256": "01f3437e51a646f4131743fdc493e463e00f9f7879e35b8372f077e8fdb0db92"
 }

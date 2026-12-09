@@ -4,10 +4,8 @@
 
 The image is two block devices: the system image (read-only root) and the data
 disk (one ext4 partition). The data disk holds the home, so Valve's client
-lives there: the system image carries only Valve's installer, which this
-script copies into a home that has no client binary. The data disk's layout is
-versioned (DATA_LAYOUT); only this script changes it, and only by raising the
-version.
+lives there. The data disk's layout is versioned (DATA_LAYOUT); only this
+script changes it, and only by raising the version.
 """
 
 from __future__ import annotations
@@ -21,34 +19,36 @@ import re
 import shutil
 import stat
 import subprocess
+import tempfile
 import time
+import uuid
 
 from kernarium_markers import emit
 
 IMAGE = Path("/usr/share/uml-steam")
-INSTALLER = IMAGE / "installer"
-CLIENT_BINARY = Path("steamrt64/steam")
 DATA = Path("/userdata")
-STATUS = Path("/run/kernarium-progress.status")
+DBUS_STATE = Path("/var/lib/dbus")
+RUNTIME = Path("/run")
+STATUS = RUNTIME / "kernarium-progress.status"
 MOUNTINFO = Path("/proc/self/mountinfo")
+DISK_LABEL = "kernarium-data"
 NEW_DISK = b"KERNARIUM NEW USER DATA v1\n"
+OLD_DISK_MESSAGE = "Game disk is from an earlier system image. Use Erase Game Disk on Home."
 REPAIR_MESSAGE = "Your data needs filesystem repair. The disk has been preserved; it was not erased."
-# The data disk's layout version. The host records the same number
-# (metadata/disk-policy.json) and refuses a disk of a newer layout.
-#   1: the prototype, which bound the whole of /var from the disk.
-#   2: only the user-owned subtrees below are bound; the rest of /var belongs
-#      to the image and changes with it. Steam's client is a plain directory
-#      of the home.
-DATA_LAYOUT = 2
+# Keep in sync with metadata/disk-policy.json. Layout 3 uses the deck home and
+# refuses earlier layouts before any write to the data disk.
+DATA_LAYOUT = 3
 LAYOUT_FILE = ".layout"
+REFUSAL_TARGET = "kernarium-storage-refused.target"
+SYSTEMD = "/lib/systemd/systemd"
 USER_VAR = ("log", "cache", "tmp", "spool", "lib/systemd", "lib/private", "lib/dbus", "lib/polkit-1")
 # What a /var subtree the disk cannot supply becomes for one start: a tmpfs of this size seeded from the
 # image. The image's subtrees are a few MiB together; the bound caps what a session may write into each.
 VAR_TMPFS_SIZE = "32m"
 VAR_SCRATCH = Path("/run/kernarium-var")
 USER = (1000, 1000)
-USER_NAME = "uml"
-STEAM = Path("home/uml/.local/share/Steam")
+USER_NAME = "deck"
+OLD_USER_NAME = "uml"
 # A lookup that fails for any reason but "not there" is retried this often, this far apart, and then stops the boot.
 LOOKUP_ATTEMPTS = 3
 LOOKUP_PAUSE = 0.5
@@ -150,33 +150,50 @@ def seed_tree(source: Path, destination: Path, caption: str) -> None:
     os.sync()
 
 
-def check_filesystem(device: Path) -> None:
-    identified = subprocess.run(["blkid", "-p", "-s", "TYPE", "-o", "value", str(device)],
-                                capture_output=True, text=True, timeout=15)
-    # blkid may identify the enclosing GPT entry successfully while returning
-    # no TYPE for an unformatted partition. Only our marker permits mkfs.
-    if identified.returncode in (0, 2) and not identified.stdout.strip():
-        with device.open("rb") as stream:
-            stream.seek(1024)
-            marker = stream.read(len(NEW_DISK))
-        if marker != NEW_DISK:
-            raise RuntimeError("User-data filesystem is unrecognized. The disk has been preserved for repair.")
+def check_filesystem(device: Path) -> bool:
+    try:
+        # A read-only ext4 mount can still perform orphan cleanup on a writable
+        # block device. Keep the partition read-only until the probe is unmounted.
+        run("blockdev", "--setro", str(device), timeout=15)
+        identified = subprocess.run(["blkid", "-p", "-s", "TYPE", "-o", "value", str(device)],
+                                    capture_output=True, text=True, timeout=15)
+        filesystem = identified.stdout.strip()
+        new = identified.returncode in (0, 2) and not filesystem
+        if not new:
+            identified.check_returncode()
+        unfinished = False
+        if new:
+            with device.open("rb") as stream:
+                stream.seek(1024)
+                marker = stream.read(len(NEW_DISK))
+            if marker != NEW_DISK:
+                raise RuntimeError("User-data filesystem is unrecognized. The disk has been preserved for repair.")
+        elif filesystem != "ext4":
+            raise RuntimeError("User-data partition is not ext4. The disk has been preserved.")
+        else:
+            # Preen can write even when it later diagnoses truncated geometry.
+            try:
+                checked_geometry(device)
+            except (RuntimeError, ValueError) as error:
+                raise DiskUnreadable(str(error)) from error
+            unfinished = probe_layout(device)
+        run("blockdev", "--setrw", str(device), timeout=15)
+    except (DiskUnreadable, OSError, subprocess.SubprocessError) as error:
+        print(f"Kernarium: data disk check refused: {error}", flush=True)
+        raise RuntimeError(REPAIR_MESSAGE) from error
+
+    if new:
         status("Creating your data partition")
-        run("mkfs.ext4", "-q", "-b", "4096", "-m", "0", "-L", "kernarium-data",
-            "-E", "lazy_itable_init=1,lazy_journal_init=1", str(device))
-    elif identified.returncode != 0 or identified.stdout.strip() != "ext4":
-        raise RuntimeError("User-data partition is not ext4. The disk has been preserved.")
-    else:
-        # Preen can write even when it later diagnoses truncated geometry.
-        try:
-            checked_geometry(device)
-        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
-            print(f"Kernarium: data disk geometry refused: {error}", flush=True)
-            raise RuntimeError(REPAIR_MESSAGE) from error
+        # Write the layout during mkfs so even the first mount knows the layout.
+        with tempfile.TemporaryDirectory(dir=RUNTIME) as template:
+            (Path(template) / LAYOUT_FILE).write_text(f"{DATA_LAYOUT}\n")
+            run("mkfs.ext4", "-q", "-b", "4096", "-m", "0", "-L", DISK_LABEL, "-d", template,
+                "-E", "lazy_itable_init=1,lazy_journal_init=1", str(device))
     status("Checking your data")
     checked = subprocess.run(["e2fsck", "-p", str(device)], timeout=180)
     if checked.returncode not in (0, 1):
         raise RuntimeError(REPAIR_MESSAGE)
+    return unfinished
 
 
 def device_mounts(device: Path) -> list[list[str]]:
@@ -189,12 +206,17 @@ def device_mounts(device: Path) -> list[list[str]]:
             if (fields := line.split())[2] == number]
 
 
-def filesystem_size(device: Path) -> tuple[int, int]:
+def filesystem_header(device: Path) -> str:
     result = subprocess.run(["dumpe2fs", "-h", str(device)], check=True,
                             capture_output=True, text=True, timeout=15,
                             env={**os.environ, "LC_ALL": "C"})
-    count = re.findall(r"^Block count:[ \t]+([1-9][0-9]*)$", result.stdout, re.MULTILINE)
-    size = re.findall(r"^Block size:[ \t]+([1-9][0-9]*)$", result.stdout, re.MULTILINE)
+    return result.stdout
+
+
+def filesystem_size(device: Path) -> tuple[int, int]:
+    header = filesystem_header(device)
+    count = re.findall(r"^Block count:[ \t]+([1-9][0-9]*)$", header, re.MULTILINE)
+    size = re.findall(r"^Block size:[ \t]+([1-9][0-9]*)$", header, re.MULTILINE)
     if len(count) != 1 or len(size) != 1:
         raise RuntimeError("could not read the ext4 block count and size")
     return int(count[0]), int(size[0])
@@ -279,38 +301,79 @@ def write_record(directory: Path, name: str, text: str) -> None:
             stream.flush()
             os.fsync(stream.fileno())
         os.rename(staged, name, src_dir_fd=descriptor, dst_dir_fd=descriptor)
+        os.fsync(descriptor)
     finally:
         os.close(descriptor)
 
 
-def settle_layout(data: Path) -> int:
-    """Return the layout the disk had, and record DATA_LAYOUT on it.
-
-    A disk without a marker is a new one (0), or a version 1 disk that has a
-    home. A disk of a newer layout is refused untouched. Only a record that is not
-    there means "no marker": one that cannot be looked up or read stops the boot.
-    """
+def disk_layout(data: Path) -> int:
     marker = data / LAYOUT_FILE
     info = lookup(marker)
-    if info is not None:
-        if not stat.S_ISREG(info.st_mode):
-            raise RuntimeError("The data layout record is not a regular file. The disk has been preserved.")
-        try:
-            found = int(read_record(marker).strip())
-        except ValueError:
-            raise RuntimeError("The data layout record is unreadable. The disk has been preserved.") from None
-    else:
-        found = 1 if present(data / "home") else 0
+    if info is None:
+        return 0
+    if not stat.S_ISREG(info.st_mode):
+        raise RuntimeError("The data layout record is not a regular file. The disk has been preserved.")
+    try:
+        return int(read_record(marker).strip())
+    except ValueError:
+        raise RuntimeError("The data layout record is unreadable. The disk has been preserved.") from None
+
+
+def require_layout(data: Path, found: int) -> None:
     if found > DATA_LAYOUT:
         raise RuntimeError("This data disk is from a newer version. Update the app to use it.")
+    if found in (1, 2):
+        raise RuntimeError(OLD_DISK_MESSAGE)
+    home = data / "home"
+    if present(home):
+        real_directory(home)
+        old_home = lookup(home / OLD_USER_NAME)
+        if old_home is not None and stat.S_ISDIR(old_home.st_mode):
+            raise RuntimeError(OLD_DISK_MESSAGE)
+        if old_home is not None:
+            raise RuntimeError(REPAIR_MESSAGE)
     if found != DATA_LAYOUT:
-        # Version 1 to 2 moves nothing: version 2 reuses the paths it shares
-        # with version 1 and leaves the rest of the old var in place, unused. A full disk
-        # cannot take the record: that is logged and the boot goes on, and a later start writes it.
-        try:
-            write_record(data, LAYOUT_FILE, f"{DATA_LAYOUT}\n")
-        except OSError as error:
-            print(f"Kernarium: the data layout record was not written: {error}", flush=True)
+        raise RuntimeError(REPAIR_MESSAGE)
+
+
+def empty_filesystem(data: Path) -> bool:
+    if {entry.name for entry in data.iterdir()} != {"lost+found"}:
+        return False
+    directory = data / "lost+found"
+    return stat.S_ISDIR(directory.lstat().st_mode) and next(directory.iterdir(), None) is None
+
+
+def unfinished_filesystem(device: Path, data: Path) -> bool:
+    if not empty_filesystem(data):
+        return False
+    # An unreplayed journal can hide files. Only a clean filesystem with our
+    # formatter's label can be completed from the unmarked, empty state.
+    header = filesystem_header(device)
+    features = re.search(r"^Filesystem features:[ \t]+(.+)$", header, re.MULTILINE)
+    return (features is not None and "needs_recovery" not in features[1].split()
+            and re.search(r"^Filesystem state:[ \t]+clean$", header, re.MULTILINE) is not None
+            and re.search(rf"^Filesystem volume name:[ \t]+{DISK_LABEL}$", header, re.MULTILINE) is not None)
+
+
+def probe_layout(device: Path) -> bool:
+    run("mount", "-t", "ext4", "-o", "ro,noload,noatime,nodev,nosuid,noexec", str(device), str(DATA))
+    try:
+        found = disk_layout(DATA)
+        if found == 0 and unfinished_filesystem(device, DATA):
+            return True
+        require_layout(DATA, found)
+        return False
+    finally:
+        run("umount", str(DATA))
+
+
+def settle_layout(data: Path, *, unfinished: bool = False) -> int:
+    found = disk_layout(data)
+    if unfinished and found == 0 and empty_filesystem(data):
+        # Publish before seeding a home so an older image refuses this disk.
+        write_record(data, LAYOUT_FILE, f"{DATA_LAYOUT}\n")
+    else:
+        require_layout(data, found)
     return found
 
 
@@ -493,122 +556,13 @@ def bind_user_var(data: Path, var: Path = Path("/var"), scratch: Path = VAR_SCRA
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 
 
-def open_directory(parent: int, name: str) -> int:
-    """Open the directory `name` below `parent` without following a link; make it, owned by the user, if absent."""
-    try:
-        return os.open(name, DIRECTORY_FLAGS, dir_fd=parent)
-    except FileNotFoundError:
-        os.mkdir(name, 0o755, dir_fd=parent)
-        descriptor = os.open(name, DIRECTORY_FLAGS, dir_fd=parent)
-        os.fchown(descriptor, *USER)
-        return descriptor
-
-
-def session_groups() -> frozenset[int]:
-    """The groups of the session user as the image defines them: its primary group and every group of the
-    image's /etc/group that lists it, which is the list the session's login gives it."""
-    try:
-        return frozenset(os.getgrouplist(USER_NAME, USER[1]))
-    except OSError:
-        return frozenset({USER[1]})
-
-
-def runnable_by_user(info: os.stat_result) -> bool:
-    """Whether the session user may execute the file `info` describes.
-
-    The class that decides is the user's own (owner), else any of its groups (the primary and the
-    supplementary ones), else everyone else; an execute bit of another class does not count. The
-    stage is root and cannot ask the kernel as the user, so it applies the same rule the kernel does.
-    """
-    if info.st_uid == USER[0]:
-        return bool(info.st_mode & stat.S_IXUSR)
-    if info.st_gid in session_groups():
-        return bool(info.st_mode & stat.S_IXGRP)
-    return bool(info.st_mode & stat.S_IXOTH)
-
-
-def usable_client(parent: int, name: str) -> bool | None:
-    """Whether the leaf `name` is a client the stage leaves alone: a regular, non-empty file the user can execute.
-
-    None is an entry the stage cannot replace by renaming a file over it (a directory).
-    A link, an empty file, or a file the session user may not execute (no execute
-    bit of the class that applies to it) is not a client Steam could run, and Steam
-    itself creates none; the stage replaces it. A client that Steam updated is a
-    regular file the user can execute, and is never overwritten.
-    """
-    try:
-        info = os.stat(name, dir_fd=parent, follow_symlinks=False)
-    except FileNotFoundError:
-        return False
-    if stat.S_ISDIR(info.st_mode):
-        return None
-    return stat.S_ISREG(info.st_mode) and info.st_size > 0 and runnable_by_user(info)
-
-
-def place_installer(data: Path) -> None:
-    """Put Valve's installer in a home that has no usable client binary.
-
-    That is a new home, or one whose client was removed. The client's own
-    updater downloads and installs everything else when it starts; a home that
-    has a client binary is left alone, since the client replaces the installer
-    by updating itself.
-
-    The home belongs to the user and this runs as root, so no entry below it is
-    followed through a link: each directory is opened from its parent with
-    O_NOFOLLOW, the staging file is created exclusively, and its owner and mode are
-    set through its descriptor before it is renamed into place. A failure (a full
-    disk, a directory or a special file where an entry belongs) is logged, leaves no
-    partial binary, and does not stop the boot; the launcher then says that Steam
-    has no installer.
-    """
-    staged = "." + CLIENT_BINARY.name + ".kernarium-installer"
-    descriptors: list[int] = []
-    try:
-        current = os.open(data, DIRECTORY_FLAGS & ~os.O_NOFOLLOW)
-        descriptors.append(current)
-        for part in (*STEAM.parts, *CLIENT_BINARY.parts[:-1]):
-            current = open_directory(current, part)
-            descriptors.append(current)
-        leaf = CLIENT_BINARY.name
-        usable = usable_client(current, leaf)
-        if usable:
-            return
-        if usable is None:
-            raise RuntimeError(f"{leaf} is a directory")
-        status("Preparing Steam")
-        with contextlib.suppress(FileNotFoundError):
-            os.unlink(staged, dir_fd=current)
-        out = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o700,
-                      dir_fd=current)
-        try:
-            with open(INSTALLER / CLIENT_BINARY, "rb") as source, os.fdopen(out, "wb", closefd=False) as sink:
-                shutil.copyfileobj(source, sink, 1 << 20)
-            os.fchown(out, *USER)
-            os.fchmod(out, 0o755)
-            os.fsync(out)
-            os.rename(staged, leaf, src_dir_fd=current, dst_dir_fd=current)
-        except BaseException:
-            with contextlib.suppress(OSError):
-                os.unlink(staged, dir_fd=current)
-            raise
-        finally:
-            os.close(out)
-        os.fsync(current)
-    except (OSError, RuntimeError) as error:
-        print(f"Kernarium: Valve's installer was not placed on the data disk: {error}", flush=True)
-    finally:
-        for descriptor in reversed(descriptors):
-            os.close(descriptor)
-
-
 def prepare_home(data: Path) -> bool:
-    """The home is a real directory of the disk, holds its skeleton, and has the installer.
+    """The home is a real directory of the disk, and holds its skeleton.
 
     The skeleton is what a new home holds besides Steam itself: a few links.
     True means `data/home` may be bound at /home. False means the disk could
     not supply it (a full disk, logged): nothing is to be bound, so the image's
-    own empty home stays, the session starts, and the launcher says that Steam
-    has no installer. The next boot does all of it again. A disk whose home is
+    own empty home stays and the session starts. The next boot does all of it again. A disk whose home is
     not a real directory is not ours, and one whose home cannot be looked up is
     unreadable: both raise, so the empty home never covers a library.
     """
@@ -619,15 +573,14 @@ def prepare_home(data: Path) -> bool:
         print(f"Kernarium: the home was not made on the data disk: {error}", flush=True)
         return False
     try:
-        seed_tree(IMAGE / "home-skel/uml", home / "uml", "Preparing your home")
+        seed_tree(IMAGE / "home-skel" / USER_NAME, home / USER_NAME, "Preparing your home")
     except OSError as error:
         print(f"Kernarium: the home skeleton was not placed on the data disk: {error}", flush=True)
         return False
-    info = lookup(home / "uml")
+    info = lookup(home / USER_NAME)
     if info is None or not stat.S_ISDIR(info.st_mode):
         print("Kernarium: the user's home on the data disk is not a directory; it is left as it is", flush=True)
         return False
-    place_installer(data)
     return True
 
 
@@ -642,7 +595,7 @@ def prepare_root(data: Path) -> bool:
 
 
 def bind_persistent(data: Path, home: Path = Path("/home"), root: Path = Path("/root"),
-                    machine_id: Path = Path("/var/lib/dbus/machine-id")) -> None:
+                    machine_id: Path = DBUS_STATE / "machine-id") -> None:
     """Bind the user's home and the root home from the disk, each only when the disk supplied it.
 
     A full disk binds nothing it could not fill and never stops the boot: the
@@ -657,7 +610,6 @@ def bind_persistent(data: Path, home: Path = Path("/home"), root: Path = Path("/
     try:
         # A machine id that cannot be looked up or read is not a missing one: that stops the boot, unchanged.
         if lookup(machine_id) is None or not read_record(machine_id).strip():
-            import uuid
             machine_id.parent.mkdir(parents=True, exist_ok=True)
             machine_id.write_text(uuid.uuid4().hex + "\n")
     except OSError as error:
@@ -676,9 +628,9 @@ def prepare() -> None:
         if device_mounts(device):
             print("Kernarium: the data disk is already mounted", flush=True)
             raise RuntimeError(REPAIR_MESSAGE)
-        check_filesystem(device)
+        unfinished = check_filesystem(device)
         run("mount", "-t", "ext4", "-o", "noatime", str(device), str(DATA))
-        settle_layout(DATA)
+        settle_layout(DATA, unfinished=unfinished)
     except Exception:
         # main logs the reason and leaves the existing recovery path in charge.
         emit("disk-growth refused")
@@ -695,21 +647,36 @@ def prepare() -> None:
     status("Starting Steam")
 
 
+def boot_refusal() -> None:
+    # The image's /etc/machine-id points into this subtree. Supply a transient
+    # identity while keeping the refused disk and the read-only root untouched.
+    run("mount", "-t", "tmpfs", "-o", "mode=0755,nosuid,nodev,noexec", "tmpfs", str(DBUS_STATE))
+    write_record(DBUS_STATE, "machine-id", uuid.uuid4().hex + "\n")
+    # The normal logind state lives under /var. A rejected disk may leave /var
+    # on the read-only root. Leave linger state unset for this boot; logind
+    # still has /run for session state and can handle the ordinary power key.
+    drop_in = RUNTIME / "systemd/system/systemd-logind.service.d"
+    drop_in.mkdir(parents=True, exist_ok=True)
+    (drop_in / "storage-refused.conf").write_text("[Service]\nStateDirectory=\n")
+    os.execv(SYSTEMD, [SYSTEMD, f"--unit={REFUSAL_TARGET}"])
+
+
 def main() -> None:
     status("Starting Kernarium")
-    Path("/run/kernarium-cache").mkdir(exist_ok=True)
+    cache = RUNTIME / "kernarium-cache"
+    cache.mkdir(exist_ok=True)
     splash = subprocess.Popen(["/usr/local/libexec/kernarium-screen", "--framebuffer"],
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                              env={**os.environ, "XDG_CACHE_HOME": "/run/kernarium-cache"})
-    Path("/run/kernarium-splash.pid").write_text(str(splash.pid))
+                              env={**os.environ, "XDG_CACHE_HOME": str(cache)})
+    (RUNTIME / "kernarium-splash.pid").write_text(str(splash.pid))
     try:
         prepare()
     except Exception as error:
         status(str(error))
         print(f"Kernarium boot failed: {error}", flush=True)
-        # Keep the error visible while exposing recovery on the serial console.
-        os.execv("/bin/sh", ["/bin/sh"])
-    os.execv("/lib/systemd/systemd", ["/lib/systemd/systemd"])
+        boot_refusal()
+    else:
+        os.execv(SYSTEMD, [SYSTEMD])
 
 
 if __name__ == "__main__":
