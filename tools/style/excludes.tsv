@@ -351,6 +351,7 @@ permanent	dependencies/patches/fex/Embedding-RDRAND-and-RDSEED-read-the-host-s-r
 permanent	dependencies/patches/fex/Embedding-a-host-bounds-the-lookup-cache.patch	carried patch or generated series
 permanent	dependencies/patches/fex/Embedding-a-host-can-publish-a-store-into-guest-code-after-it-lands.patch	carried patch or generated series
 permanent	dependencies/patches/fex/Embedding-a-host-sizes-the-code-buffer-and-starts-it-over-when-full.patch	carried patch or generated series
+permanent	dependencies/patches/fex/Embedding-a-locked-bit-operation-faults-on-the-whole-operand-it-name.patch	carried patch or generated series
 permanent	dependencies/patches/fex/Embedding-a-masked-stack-underflow-leaves-the-indefinite-in-its-regi.patch	carried patch or generated series
 permanent	dependencies/patches/fex/Embedding-a-misaligned-CMPXCHG16B-raises-GP.patch	carried patch or generated series
 permanent	dependencies/patches/fex/Embedding-a-misaligned-extended-state-image-raises-GP.patch	carried patch or generated series
