@@ -15,6 +15,9 @@
 // limitations under the License.
 //
 
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
 
 // A check of CPU reads through ImageReader and Image.getPlanes(): it reads an
 // RGBA half-float image, and as controls 8-bit RGBA, 10-bit RGBA and YUV 4:2:0

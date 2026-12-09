@@ -371,7 +371,7 @@ if(TARGET uml_x86_64_jit)
     uml_add_unit_test(
         NAME x86-64-jit-code-buffer-split${_n}
         COMMAND uml_x86_64_fex_asm_jit_runner${_t} --exclusions "${_exclusions}"
-            --code-buffer-bytes 65536 --require-splits 20 "${_corpus}"
+            --code-buffer-bytes 49152 --require-splits 20 "${_corpus}"
         LABELS cpu;x86-64
         TIMEOUT 300)
     # No block FEXCore emits for the corpus names x18, which Darwin clears
@@ -506,6 +506,26 @@ if(TARGET uml_x86_64_jit)
         COMMAND uml_x86_64_jit_large_unit_tests${_t}
         LABELS cpu;x86-64
         TIMEOUT 300)
+    # The guest state a dispatch leaves from inside a unit, and from units
+    # all over the largest fixed code buffer and one just over a direct
+    # branch's reach.
+    uml_add_x86_64_test_binary(uml_x86_64_jit_exit_state_tests${_t}
+        x86_64_jit_exit_state_tests.cpp JIT ${_region})
+    uml_add_unit_test(
+        NAME x86-64-jit-exit-state${_n}
+        COMMAND uml_x86_64_jit_exit_state_tests${_t}
+        LABELS cpu;x86-64
+        TIMEOUT 300)
+    # The prepared region is smaller than these buffers.
+    if(NOT _region)
+        foreach(_far_bytes IN ITEMS 134217728 134234112)
+            uml_add_unit_test(
+                NAME x86-64-jit-exit-state-far-${_far_bytes}
+                COMMAND uml_x86_64_jit_exit_state_tests far ${_far_bytes}
+                LABELS cpu;x86-64
+                TIMEOUT 600)
+        endforeach()
+    endif()
     # The sizes a host sets for the code buffer and the lookup cache are
     # checked in a release build, and a bad one stops the process with a
     # message.
