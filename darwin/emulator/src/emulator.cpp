@@ -864,11 +864,9 @@ public:
 			virtual_jetsam = ::uml::runtime::start_virtual_jetsam_watch(
 				gadget_cache_budget);
 		/* One opaque route publishes CPU and network endpoints under one lock.
-		 * Its intrusive storage and commit are allocation-free. */
-		::uml::runtime::ActiveRunRouteScope route_scope{
-			runtime_, &network_context_,
-			::uml::runtime::ActiveRunRouteScope::DeferredPublication{}};
-		route_scope.commit();
+		 * Its intrusive storage and publication are allocation-free. */
+		const ::uml::runtime::ActiveRunRouteScope route_scope{
+			runtime_, &network_context_};
 
 		/* An informational run prints and returns: it ran no guest, so it
 		 * has no end to record. */

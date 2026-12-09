@@ -602,70 +602,83 @@ void test_active_registries_are_allocation_free_and_transactional()
 	require(context_a.set_execution_engine(
 			uml::runtime::ExecutionEngine::gadgets) == 0,
 		"could not select registry test engine");
-	uml::runtime::RunScope run_a{context_a};
-	require(run_a.entered(), "registry test run was not admitted");
-	uml::routing::ActiveRouteScope active_a{&context_a, &provider_a};
+	require(context_b.set_execution_engine(
+			uml::runtime::ExecutionEngine::gadgets) == 0,
+		"could not select second registry test engine");
 
-	const auto a_is_still_unbound_fallback = [&] {
+	const auto unbound_sees = [](uml::runtime::ExecutionEngine expected_engine,
+					  int expected_open,
+					  unsigned int expected_mtu) {
 		bool valid = false;
 		std::thread sample{[&] {
 			unsigned char mac[6]{};
 			unsigned int mtu{};
-			valid = current_execution_engine() ==
-					uml::runtime::ExecutionEngine::gadgets &&
-				darwin_uml_net_open(mac, &mtu) == 0 && mtu == 1701;
+			const int result = darwin_uml_net_open(mac, &mtu);
+			valid = current_execution_engine() == expected_engine &&
+				result == expected_open &&
+				(expected_open != 0 || mtu == expected_mtu);
 		}};
 		sample.join();
 		return valid;
 	};
-	require(a_is_still_unbound_fallback(),
-		"handle A was not the initial unbound fallback");
 
-	/* The route reservation used by Emulator::run() is allocation-free. A
-	 * pending pair stays invisible and rolls back without mutating the
-	 * established one-run fallback. */
-	uml::testing::fail_next_allocation();
+	/* Route publication and retirement used by Emulator::run() are
+	 * allocation-free across sequential runs. */
 	{
-		uml::routing::ActiveRouteScope pending_b{
-			&context_b, &provider_b,
-			uml::routing::ActiveRouteScope::DeferredPublication{}};
+		uml::runtime::RunScope run_a{context_a};
+		require(run_a.entered(), "registry test run A was not admitted");
+		uml::testing::fail_next_allocation();
+		{
+			uml::routing::ActiveRouteScope active_a{&context_a, &provider_a};
+			require(uml::testing::cancel_pending_allocation_failure(),
+				"route publication unexpectedly allocated");
+			unsigned char mac[6]{};
+			unsigned int mtu{};
+			require(current_execution_engine() ==
+					uml::runtime::ExecutionEngine::gadgets &&
+				darwin_uml_net_open(mac, &mtu) == 0 && mtu == 1701,
+				"bound thread did not observe handle A");
+			require(unbound_sees(
+					uml::runtime::ExecutionEngine::gadgets, 0, 1701),
+				"unbound thread did not observe handle A");
+			uml::testing::fail_next_allocation();
+		}
 		require(uml::testing::cancel_pending_allocation_failure(),
-			"route reservation unexpectedly allocated");
+			"route retirement unexpectedly allocated");
 	}
-	require(a_is_still_unbound_fallback(),
-		"pending route did not roll back exactly");
-
-	require(context_b.set_execution_engine(
-			uml::runtime::ExecutionEngine::gadgets) == 0,
-		"could not select retry engine for context B");
 	{
-		uml::routing::ActiveRouteScope retry_b{
-			&context_b, &provider_b,
-			uml::routing::ActiveRouteScope::DeferredPublication{}};
-		retry_b.commit();
 		unsigned char mac[6]{};
 		unsigned int mtu{};
 		require(current_execution_engine() ==
-				uml::runtime::ExecutionEngine::gadgets &&
-			darwin_uml_net_open(mac, &mtu) == 0 && mtu == 1702,
-			"context/provider B could not retry after rollback");
-
-		bool unbound_failed_closed = false;
-		std::thread sample{[&] {
-			unsigned char unbound_mac[6]{};
-			unsigned int unbound_mtu{};
-			unbound_failed_closed =
-				current_execution_engine() ==
-					uml::runtime::ExecutionEngine::automatic &&
-				darwin_uml_net_open(unbound_mac, &unbound_mtu) ==
-					-ENETDOWN;
-		}};
-		sample.join();
-		require(unbound_failed_closed,
-			"committed overlap did not fail closed");
+				uml::runtime::ExecutionEngine::automatic &&
+			darwin_uml_net_open(mac, &mtu) == -ENETDOWN,
+			"retired handle A did not fail closed on bound thread");
+		require(unbound_sees(
+				uml::runtime::ExecutionEngine::automatic, -ENETDOWN, 0),
+			"retired handle A did not fail closed on unbound thread");
 	}
-	require(!a_is_still_unbound_fallback(),
-		"committed overlap incorrectly restored A's fallback");
+	{
+		uml::runtime::RunScope run_b{context_b};
+		require(run_b.entered(), "registry test run B was not admitted");
+		uml::testing::fail_next_allocation();
+		{
+			uml::routing::ActiveRouteScope active_b{&context_b, &provider_b};
+			require(uml::testing::cancel_pending_allocation_failure(),
+				"second route publication unexpectedly allocated");
+			unsigned char mac[6]{};
+			unsigned int mtu{};
+			require(current_execution_engine() ==
+					uml::runtime::ExecutionEngine::gadgets &&
+				darwin_uml_net_open(mac, &mtu) == 0 && mtu == 1702,
+				"bound thread did not observe handle B");
+			require(unbound_sees(
+					uml::runtime::ExecutionEngine::gadgets, 0, 1702),
+				"unbound thread did not observe handle B");
+		}
+	}
+	require(unbound_sees(
+			uml::runtime::ExecutionEngine::automatic, -ENETDOWN, 0),
+		"retired handle B did not fail closed on unbound thread");
 }
 
 #if UML_EMULATOR_TEST_HAS_SLIRP
