@@ -68,12 +68,20 @@ with fewer than ten vCPUs); launcher defaults follow the
 ```sh
 cmake --workflow --preset check-unit        # the ordinary host check
 cmake --workflow --preset check-tooling     # tooling tests alone
+cmake --workflow --preset check-style       # pinned formatters and lint baselines
 cmake --workflow --preset check-integration # see below
 cmake --workflow --preset check-gpu
 cmake --workflow --preset check-gpu-asan-ubsan
 cmake --workflow --preset check-loader-asan-ubsan
 cmake --workflow --preset check-unit-census # after a gadget cache or census change
 ```
+
+The style workflow registers tooling tests only with `UML_BUILD_STYLE_TESTS`.
+The five formatter checks compare the working tree to HEAD during rollout.
+Each family switches to a full tracked-tree check after its sweep. The lint
+checks compare all eligible files against committed, shrink-only baselines.
+See the [style policy](../tools/style/README.md) and the
+[verified lint tools prefix](../dependencies/README.md#prepare-build-and-verify).
 
 Full sanitizer suites run separately (`macos-unit-asan-ubsan`/`unit-asan-ubsan`
 and `macos-unit-tsan`/`unit-tsan`, instrumenting Objective-C++ too). Sanitized
