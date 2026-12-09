@@ -87,6 +87,9 @@ constexpr std::size_t maximum_t32_validation_units =
 constexpr std::uint64_t tag_key_mask =
 	(std::uint64_t{1} << gadget_cache::tag_owner_shift) - 1U;
 constexpr unsigned a64_key_bits = 47;
+static_assert(DARWIN_UML_GUEST_ADDRESS_LIMIT ==
+	(std::uint64_t{1} << a64_key_bits),
+	"every fetchable A64 PC fits in compact_tag_key");
 constexpr std::uint64_t aarch32_flag = std::uint64_t{1} << a64_key_bits;
 constexpr std::uint64_t thumb_flag = std::uint64_t{1} << (a64_key_bits - 1U);
 constexpr std::uint64_t aarch32_address_mask =
@@ -2075,9 +2078,8 @@ public:
 		assert(state.changes == changes);
 		const auto tag = tag_of(pc);
 		/* Nothing is stored under a key with no compact form, which no
-		 * slot can name. The callers build such a key unlinked and run
-		 * it once (build_uncached()), so this only refuses one that
-		 * arrives anyway: the copy it hands back owns its words. */
+		 * slot can name: if one arrives anyway, hand back the unstored
+		 * copy that owns its words. */
 		if (tag == unmatchable_tag)
 			return result;
 		auto *body = state.space->publish(result, validation,
@@ -3349,18 +3351,6 @@ std::optional<BuildResult> GadgetExecutor::find(
 
 namespace {
 
-/* The translation of a key no slot can name (compact_tag_key), built for one
- * run: unlinked, so that it makes no link record or indirect site in its
- * address space, which nothing would ever sweep or charge against the budget,
- * and in memory of its own, which its caller drops with it. */
-[[nodiscard]] BuildResult build_uncached(std::uint64_t pc,
-	std::span<const std::uint32_t> window,
-	const arm64::gadgets::BuildOptions &options)
-{
-	return arm64::gadgets::Builder{}.build(pc, window, {},
-		std::pmr::get_default_resource(), {}, options);
-}
-
 /* A store whose link sweep released records may have released one the return
  * ring names. The ring only predicts, so it starts again empty. */
 void forget_returns(arm64::CpuState &cpu) noexcept
@@ -3414,8 +3404,7 @@ void note_exit_histogram(GadgetCacheDiagnostics &d, Programs &programs,
 BuildResult GadgetExecutor::translate(
 	std::uint64_t pc, std::span<const std::uint32_t> window)
 {
-	if (compact_tag_key(pc) == unmatchable_tag)
-		return build_uncached(pc, window, build_options_);
+	assert(compact_tag_key(pc) != unmatchable_tag);
 	const auto decoded = arm64::gadgets::Builder{}.build(
 		pc, window,
 		[this](std::uint64_t target) {
@@ -3772,25 +3761,22 @@ std::optional<::uml::cpu::EngineEvent> GadgetExecutor::run_aot(
 		++cache_diagnostics_.translations;
 		auto options = build_options_;
 		options.svcr = mode;
-		if (compact_tag_key(cpu.pc) == unmatchable_tag) {
-			selected.emplace(build_uncached(cpu.pc, window, options));
-		} else {
-			const auto decoded = arm64::gadgets::Builder{}.build(
-				cpu.pc, window,
-				[&programs](std::uint64_t target) {
-					return programs.link(target);
-				},
-				programs.program_storage(),
-				[&programs](std::uint64_t source_pc) {
-					return programs.indirect_link(source_pc);
-				},
-				options);
-			const auto sweeps = cache_diagnostics_.link_sweeps;
-			selected.emplace(programs.store(cpu.pc, decoded, window,
-				code_changes, cache_diagnostics_));
-			if (cache_diagnostics_.link_sweeps != sweeps)
-				forget_returns(cpu);
-		}
+		assert(compact_tag_key(cpu.pc) != unmatchable_tag);
+		const auto decoded = arm64::gadgets::Builder{}.build(
+			cpu.pc, window,
+			[&programs](std::uint64_t target) {
+				return programs.link(target);
+			},
+			programs.program_storage(),
+			[&programs](std::uint64_t source_pc) {
+				return programs.indirect_link(source_pc);
+			},
+			options);
+		const auto sweeps = cache_diagnostics_.link_sweeps;
+		selected.emplace(programs.store(cpu.pc, decoded, window,
+			code_changes, cache_diagnostics_));
+		if (cache_diagnostics_.link_sweeps != sweeps)
+			forget_returns(cpu);
 	}
 	const auto &built = *selected;
 	if (built.program.instruction_count() == 0) {

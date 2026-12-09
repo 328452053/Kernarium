@@ -7,6 +7,7 @@
 
 #include <TargetConditionals.h>
 #include <libkern/OSCacheControl.h>
+#include <mach/vm_param.h>
 #include <os/lock.h>
 #include <pthread.h>
 #include <unistd.h>
@@ -197,6 +198,8 @@ public:
 private:
 	/* The host page on every Apple arm64 product. */
 	static constexpr std::size_t granule = 16U * 1024U;
+	static_assert((std::size_t{1} << PAGE_MAX_SHIFT) <= granule,
+		"host page size exceeds executable window granule");
 	static constexpr std::size_t step_bytes = 64U * 1024U * 1024U;
 	static constexpr std::size_t max_bytes = 24U * step_bytes;
 	static constexpr std::uintptr_t prediction_block = std::uintptr_t{1} << 29U;
@@ -214,8 +217,6 @@ private:
 		if (claimed_)
 			return;
 		claimed_ = true;
-		if (static_cast<std::size_t>(getpagesize()) > granule)
-			return;
 		/* Any function of this image locates it. */
 		const auto image = reinterpret_cast<std::uintptr_t>(
 			&::uml::cpu::jit_memory::allocate);
