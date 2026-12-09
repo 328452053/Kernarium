@@ -20,12 +20,14 @@ foreach(_manifest IN ITEMS MANIFEST LLVM_MANIFEST)
 endforeach()
 
 execute_process(
-    COMMAND /bin/sh "${_dependencies}/build-lint-tools.sh" --verify-only
-        --prefix "${PREFIX}"
+    COMMAND /bin/sh "${_dependencies}/build-lint-tools.sh" --verify-only --prefix "${PREFIX}"
     RESULT_VARIABLE _result
     ERROR_VARIABLE _error
-    OUTPUT_QUIET)
+    OUTPUT_QUIET
+)
 if(NOT "${_result}" STREQUAL "0")
-    message(FATAL_ERROR
-        "Lint-tools prefix verification failed. See dependencies/README.md.\n${_error}")
+    message(
+        FATAL_ERROR
+        "Lint-tools prefix verification failed. See dependencies/README.md.\n${_error}"
+    )
 endif()
