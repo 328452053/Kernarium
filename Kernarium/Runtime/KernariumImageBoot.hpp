@@ -4,9 +4,11 @@
 #include "KernariumRuntime.h"
 #include "block/image_data_disk.hpp"
 #include "block/ubd_path.hpp"
+#include "uml/emulator.h"
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <deque>
 #include <filesystem>
 #include <optional>
@@ -14,7 +16,9 @@
 #include <system_error>
 #include <vector>
 
+#include <CoreFoundation/CoreFoundation.h>
 #include <limits.h>
+#include <unistd.h>
 
 namespace kernarium::imageboot {
 
@@ -84,7 +88,7 @@ namespace detail {
 
 } // namespace detail
 
-/* The fields appended in runtime API 61 and session_record_path, each read
+/* The image fields and session_record_path, each read
  * only after the request covers it; a field the request does not cover reads
  * as not stated. Nothing else in this file reads one of them. */
 [[nodiscard]] inline const char* imagePath(const kernarium_runtime_boot* boot)
@@ -122,6 +126,13 @@ namespace detail {
         ? boot->seed_path : nullptr;
 }
 
+[[nodiscard]] inline std::uint32_t dataLayout(const kernarium_runtime_boot* boot)
+{
+    return detail::covers(boot, offsetof(kernarium_runtime_boot, data_layout),
+                          sizeof(boot->data_layout))
+        ? boot->data_layout : 0U;
+}
+
 [[nodiscard]] inline const char* sessionRecordPath(
     const kernarium_runtime_boot* boot)
 {
@@ -134,7 +145,8 @@ namespace detail {
 /* The shapes `boot` fills in: any of rootfs_path and overlay_path is the Linux
  * shape; any of android_release_path and android_data_disk_path the Android
  * one; any of image_path, image_init, data_disk_path, seed_path and a nonzero
- * data_gib, as far as the request's struct_size covers them, the image one.
+ * data_gib or data_layout, as far as the request's struct_size covers them,
+ * the image one.
  * The other words of a shape, such as the Android knobs a Linux guest has
  * always ignored, state no shape. The caller has checked that struct_size
  * covers the fields before the image ones. */
@@ -148,7 +160,7 @@ namespace detail {
         shapes |= androidShape;
     if (imagePath(boot) != nullptr || imageInit(boot) != nullptr ||
         dataDiskPath(boot) != nullptr || dataGiB(boot) != 0U ||
-        seedPath(boot) != nullptr)
+        seedPath(boot) != nullptr || dataLayout(boot) != 0U)
         shapes |= imageShape;
     return shapes;
 }
@@ -193,6 +205,7 @@ struct ImageRequest {
     std::string dataDisk;
     /* The capacity the request states, 0 for the default. */
     std::uint32_t dataGiB {};
+    std::uint32_t dataLayout = uml::block::imageDataLegacyLayout;
     /* Empty for none. */
     std::string seed;
     /* The session record the request names, as stated; empty for none. */
@@ -291,8 +304,8 @@ inline constexpr int mostResolvedLinks = 40;
 /* Whether two paths are one file: the same text, the same file as the file
  * system sees it (links, hard links, a name that differs in case where the
  * volume ignores it) when both exist, or the same name once each is resolved
- * (resolvedName). Two names that differ in a way the file system ignores are
- * seen to be one file only when both exist (see sessionRecordNamesADisk). */
+ * (resolvedName). For absent leaves in one directory, compare their names
+ * using the volume's case rule. */
 [[nodiscard]] inline bool sameFile(
     const std::string& left, const std::string& right)
 {
@@ -305,7 +318,27 @@ inline constexpr int mostResolvedLinks = 40;
     const std::filesystem::path second {right};
     if (std::filesystem::equivalent(first, second, failure) && !failure)
         return true;
-    return resolvedName(first) == resolvedName(second);
+    const auto resolvedFirst = resolvedName(first);
+    const auto resolvedSecond = resolvedName(second);
+    if (resolvedFirst == resolvedSecond)
+        return true;
+    if (!std::filesystem::equivalent(resolvedFirst.parent_path(),
+                                     resolvedSecond.parent_path(), failure) || failure)
+        return false;
+    const auto firstName = resolvedFirst.filename();
+    const auto secondName = resolvedSecond.filename();
+    const auto firstString = CFStringCreateWithFileSystemRepresentation(nullptr, firstName.c_str());
+    const auto secondString = CFStringCreateWithFileSystemRepresentation(nullptr, secondName.c_str());
+    CFStringCompareFlags options = kCFCompareNonliteral;
+    if (pathconf(resolvedFirst.parent_path().c_str(), _PC_CASE_SENSITIVE) != 1)
+        options = static_cast<CFStringCompareFlags>(options | kCFCompareCaseInsensitive);
+    const bool equal = firstString && secondString &&
+        CFStringCompare(firstString, secondString, options) == kCFCompareEqualTo;
+    if (firstString)
+        CFRelease(firstString);
+    if (secondString)
+        CFRelease(secondString);
+    return equal;
 }
 
 } // namespace detail
@@ -316,12 +349,8 @@ inline constexpr const char* sessionRecordRefusal =
     "image";
 
 /* Whether the session record of `request` is its image, its data disk or its
- * seed. The runtime opens the record for writing and cuts it to nothing before
- * the guest starts, so a disk of the guest must never be it. Asked twice: when
- * the request is read, where a data disk that is not there yet is compared by
- * its resolved name, and again once the data disk is made, because a name that
- * differs from the record's only in a way the file system ignores (case, on a
- * volume that ignores it) is one file only when both exist. */
+ * seed. The runtime truncates the record before the guest starts. It checks
+ * aliases both before disk preparation and before opening the recorder. */
 [[nodiscard]] inline bool sessionRecordNamesADisk(const ImageRequest& request)
 {
     if (request.sessionRecord.empty())
@@ -393,6 +422,8 @@ inline constexpr const char* sessionRecordRefusal =
         }
     }
     request.dataGiB = dataGiB(boot);
+    if (const auto layout = dataLayout(boot); layout != 0U)
+        request.dataLayout = layout;
     if (request.dataGiB != 0U &&
         (request.dataGiB < minimumDataGiB || request.dataGiB > maximumDataGiB)) {
         error = "data_gib " + std::to_string(request.dataGiB) +
@@ -440,6 +471,76 @@ inline constexpr const char* sessionRecordRefusal =
         return "the seed image does not exist or is not a regular file: " +
             request.seed;
     return {};
+}
+
+/* Disallow request files in the reserved recovery directory, including
+ * symlinks to its contents. Compare ancestors by filesystem identity so
+ * case aliases of an existing stage cannot bypass the check. */
+[[nodiscard]] inline bool namesStageInput(const ImageRequest& request)
+{
+    const auto stage = uml::block::diskStagePath(request.dataDisk);
+    for (const auto* path : {&request.image, &request.seed, &request.dataDisk}) {
+        if (path->empty())
+            continue;
+        const auto insideStage = [&](std::filesystem::path candidate) {
+            for (;;) {
+                if (detail::sameFile(stage.native(), candidate.native()))
+                    return true;
+                auto parent = candidate.parent_path();
+                if (parent.empty() || parent == candidate)
+                    return false;
+                candidate = std::move(parent);
+            }
+        };
+        if (insideStage(*path) || insideStage(detail::resolvedName(*path)))
+            return true;
+    }
+    return false;
+}
+
+/* The image boot preflight runs before the guest has any devices. Keep its
+ * result distinct from the general emulator's errors. */
+[[nodiscard]] inline int prepareRequest(const kernarium_runtime_boot* boot,
+                                        std::optional<ImageRequest>& image)
+{
+    std::string reason;
+    image = readImageRequest(boot, reason);
+    if (image) {
+        if (namesStageInput(*image))
+            reason = "image, seed and data disk paths must be outside the data disk staging directory";
+        else
+            reason = missingInput(*image);
+    }
+    if (!image || !reason.empty()) {
+        std::fprintf(stderr, "Kernarium: %s\n", reason.c_str());
+        return -UML_EMULATOR_INVALID_ARGUMENT;
+    }
+    try {
+        const auto prepared = uml::block::prepareImageDataDisk(
+            image->dataDisk, image->dataGiB, image->dataLayout);
+        if (prepared.change != uml::block::DiskChange::none)
+            std::printf("Kernarium: %s the data disk, %u GiB\n",
+                        prepared.change == uml::block::DiskChange::created
+                            ? "created" : "grew",
+                        prepared.capacityGiB);
+    } catch (const uml::block::ImageDataDiskError& error) {
+        std::fprintf(stderr, "Kernarium: cannot prepare the data disk: %s\n",
+                     error.what());
+        switch (error.failure) {
+        case uml::block::ImageDataDiskFailure::noSpace:
+            return KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_NO_SPACE;
+        case uml::block::ImageDataDiskFailure::layoutMismatch:
+            return KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_LAYOUT_MISMATCH;
+        case uml::block::ImageDataDiskFailure::unusable:
+            return KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_UNUSABLE;
+        }
+    }
+    /* Recheck file identity before opening the recorder. */
+    if (sessionRecordNamesADisk(*image)) {
+        std::fprintf(stderr, "Kernarium: %s\n", sessionRecordRefusal);
+        return -UML_EMULATOR_INVALID_ARGUMENT;
+    }
+    return 0;
 }
 
 /* The kernel arguments of an image boot, after the ones every boot has: the
