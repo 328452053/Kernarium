@@ -8,4 +8,5 @@ uml_add_unit_test(NAME guest-host-core
         --package-path ${PROJECT_SOURCE_DIR}/GuestHost/Core
         --scratch-path ${CMAKE_BINARY_DIR}/guest-host-core-swiftpm
     LABELS guesthost
-    TIMEOUT 600)
+    TIMEOUT 600
+)
