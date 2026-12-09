@@ -22,6 +22,10 @@ with fresh tokens after each verified teardown.
 Live qualification runs the release probe sequence through the builder's user
 manager and exercises the post-probe unit gates with generated artifacts.
 
+`run-release.sh preflight-observe` reports the launch preflight and read-only
+admission checks against the current builder and operator state without taking
+release locks, installing the helper, or opening signing key contents.
+
 The manager may carry `QT_ACCESSIBILITY`, `GPG_AGENT_INFO` and
 `SSH_AUTH_SOCK`. Every unit clears these names before its first executable
 starts, and the payload fingerprint still requires the exact declared

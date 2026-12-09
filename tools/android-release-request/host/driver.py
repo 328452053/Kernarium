@@ -382,15 +382,36 @@ class Transport:
         self.bind_remote = {key: bindings[key] for key in H.BIND}
 
     def ssh(self, argv, bound=50, data=None, run=None, stream=None, mac_bound=None):
+        return self.ssh_command(argv, bound, data, run, stream, mac_bound)
+
+    def ssh_command(self, argv, bound, data, run, stream, mac_bound, *, observe=False):
         quoted = shlex.join(["timeout", "-k", "10", str(bound), *map(str, argv)])
         cap = mac_bound if mac_bound is not None else bound + 30
+        options = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=20"]
+        if observe:
+            options += [
+                "-T",
+                "-o",
+                "ControlMaster=no",
+                "-o",
+                "StrictHostKeyChecking=yes",
+                "-o",
+                "UpdateHostKeys=no",
+                "-o",
+                "ClearAllForwardings=yes",
+                "-o",
+                "PermitLocalCommand=no",
+                "-o",
+                "RemoteCommand=none",
+                "-o",
+                "ForwardAgent=no",
+                "-o",
+                "ForwardX11=no",
+            ]
         return self.local(
             [
                 "ssh",
-                "-o",
-                "BatchMode=yes",
-                "-o",
-                "ConnectTimeout=20",
+                *options,
                 self.bindings["REMOTE_ALIAS"],
                 quoted,
             ],
@@ -466,9 +487,7 @@ class Transport:
             if remote and diagnostic:
                 error = H.Unknown if diagnostic[2] == b"unknown" else H.Refusal
                 raise error(diagnostic[1].decode())
-            preflight = re.fullmatch(
-                rb"preflight-refused check=(line-[0-9]+|release-destination)\n", out
-            )
+            preflight = re.fullmatch(rb"preflight-refused check=([a-z0-9-]+)\n", out)
             if remote and preflight:
                 raise H.Refusal("preflight-" + preflight[1].decode())
             if remote and child.returncode == 1 and out.endswith(b"\n"):
@@ -491,8 +510,11 @@ class Transport:
     def producer_tools(self, run):
         return producer_source.tools_at(self.repo, PIN["PRODUCER"], PIN["PRODUCER_TREE"], run)
 
-    def install_H(self):
+    def check_connection(self):
         self.local(["ssh", "-O", "check", self.bindings["REMOTE_ALIAS"]], 20)
+
+    def install_H(self):
+        self.check_connection()
         response = self.ssh(
             [
                 "/usr/bin/python3",
@@ -998,13 +1020,7 @@ class Job:
         return results, baseline
 
     def inventory(self):
-        source = (ROOT / "requests/cmp-stage/inventory-r37.py").read_bytes()
-        return self.t.ssh(
-            ["python3", "-B", "-", self.t.work / f"rel-{PIN['BASELINE_ID']}"],
-            285,
-            source,
-            run=self.r,
-        )
+        return baseline_inventory(self.t, run=self.r)
 
     def PREFLIGHT(self):
         self.advance("PREFLIGHT", "builder")
@@ -1021,29 +1037,8 @@ class Job:
                 self.record["publisher"],
             ]
         else:
-            values = [
-                PIN["BASELINE_STAMP_SHA256"],
-                PIN["BASELINE_PRODUCER"],
-                self.id,
-                b["REMOTE_SDK"],
-                "launch",
-                "64",
-            ]
-        self.t.ssh(
-            [
-                "bash",
-                "-s",
-                "--",
-                self.t.work,
-                b["REMOTE_TREE"],
-                b["REMOTE_PRODUCER"],
-                b["REMOTE_SYNC"],
-                *values,
-            ],
-            900,
-            (ROOT / "host/preflight.sh").read_bytes(),
-            run=self.r,
-        )
+            values = baseline_preflight(b, "launch")
+        builder_preflight(self.t, values, run=self.r)
         self.advance("PREFLIGHT", "units")
         self.remote("p10")
         if self.mode == "verify":
@@ -1533,7 +1528,7 @@ class Job:
         if not getattr(self, "binding_verified", True):
             lines.append("Binding unverified")
         if detail is not None and (
-            re.fullmatch(r"[GU][1-8]|preflight-(?:line-[0-9]+|release-destination)", detail)
+            re.fullmatch(r"[GU][1-8]|preflight-[a-z0-9-]+", detail)
             or H.MANAGER_REFUSAL.fullmatch(detail)
             or detail == "signing set or approved certificate inventory failed validation"
             or re.fullmatch(
@@ -1761,31 +1756,87 @@ def new_record(t, token, mode, publisher):
     return dict(record, self=H.digest(encode(record)))
 
 
+def check_release_day():
+    H.require(
+        datetime.date.today().strftime("%Y%m%d") == PIN["RELEASE_ID"][:8], "release day changed"
+    )
+
+
+def check_previous_run(authority):
+    last = authority / ".r38-last"
+    if H.path_state(last) == "absent":
+        return
+    match = re.fullmatch(r"runs=(\S+) token=([a-f0-9]{32})\n", H.read(last))
+    H.require(match, "invalid last run")
+    previous = Path(match[1]) / match[2]
+    try:
+        state = state_read(previous)["state"]
+    except ERRORS:
+        state = "unreadable or incomplete"
+    H.require(
+        state == "COMPLETE" or state == "HELD" and H.path_state(previous / "settled") == "present",
+        f"no run started; run {match[2]} is {state}",
+    )
+
+
+def baseline_inventory(transport, *, run=None, ssh=None):
+    if ssh is None:
+        ssh = transport.ssh
+    return ssh(
+        ["python3", "-B", "-", transport.work / f"rel-{PIN['BASELINE_ID']}"],
+        285,
+        (ROOT / "requests/cmp-stage/inventory-r37.py").read_bytes(),
+        **({"run": run} if run is not None else {}),
+    )
+
+
+def baseline_preflight(bindings, mode):
+    return [
+        PIN["BASELINE_STAMP_SHA256"],
+        PIN["BASELINE_PRODUCER"],
+        PIN["RELEASE_ID"],
+        bindings["REMOTE_SDK"],
+        mode,
+        PIN["BASELINE_BUILD_NUMBER"],
+        "",
+    ]
+
+
+def builder_preflight(transport, values, *, run=None, ssh=None, extra=b""):
+    bindings = transport.bindings
+    argv = [
+        "env",
+        "-u",
+        "BASH_ENV",
+        "-u",
+        "ENV",
+        "bash",
+        "--noprofile",
+        "--norc",
+        "-s",
+        "--",
+        transport.work,
+        bindings["REMOTE_TREE"],
+        bindings["REMOTE_PRODUCER"],
+        bindings["REMOTE_SYNC"],
+        *values,
+    ]
+    payload = (ROOT / "host/preflight.sh").read_bytes() + extra
+    if ssh is None:
+        return transport.ssh(argv, 900, payload, run=run)
+    return ssh(argv, 1200, payload)
+
+
 # I2: one admission across kit copies. I3: pass the acquired writer lock.
 def admit(t, publisher):
     t.check_producer()
     mode = "verify" if publisher != "-" else "release"
     if mode == "release":
-        H.require(
-            datetime.date.today().strftime("%Y%m%d") == PIN["RELEASE_ID"][:8], "release day changed"
-        )
+        check_release_day()
     try:
         with H.flock(t.A / ".r38-admission", 0):
+            check_previous_run(t.A)
             last = t.A / ".r38-last"
-            if H.path_state(last) != "absent":
-                m = re.fullmatch(r"runs=(\S+) token=([a-f0-9]{32})\n", H.read(last))
-                H.require(m, "invalid last run")
-                previous = Path(m[1]) / m[2]
-                try:
-                    state = state_read(previous)["state"]
-                except ERRORS:
-                    state = "unreadable or incomplete"
-                H.require(
-                    state == "COMPLETE"
-                    or state == "HELD"
-                    and H.path_state(previous / "settled") == "present",
-                    f"no run started; run {m[2]} is {state}",
-                )
             if mode == "verify":
                 original = RUNS / publisher
                 prior = token_read(original)
@@ -2135,6 +2186,9 @@ def validate_cli(action, words):
     if action == "inventory":
         H.require(len(args) == 5 and H.SHA.fullmatch(args[2]), "invalid inventory command")
         return
+    if action == "preflight-observe":
+        H.require(len(args) == 3 and H.SHA.fullmatch(args[2]), "invalid preflight observation")
+        return
     if action == "start" and args[:1] == ["--verify"]:
         H.require(len(args) == 5 and H.HEX.fullmatch(args[1]), "invalid verify start")
         args = args[2:]
@@ -2197,6 +2251,10 @@ def main(argv):
     validate_cli(action, words)
     if action == "inventory":
         return inventory_command(*words)
+    if action == "preflight-observe":
+        repo, settings, seal = words
+        observer = import_file("preflight_observe", ROOT / "host/preflight-observe.py")
+        return observer.run(sys.modules[__name__], Transport(repo, bind(settings), seal))
     if action == "status" and len(words) <= 2:
         if len(words) == 2:
             H.require(H.HEX.fullmatch(words[1]), "invalid token")

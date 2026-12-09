@@ -20,7 +20,7 @@ from signing_crypto import avb_digest, prove, public_key  # noqa: E402
 from signing_identities import certificate_fields  # noqa: E402
 
 
-def records(path):
+def records(path, *, metadata_only=False):
     root = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
     try:
         info = os.fstat(root)
@@ -32,6 +32,9 @@ def records(path):
             if stat.S_ISLNK(info.st_mode):
                 result[name] = (True, os.readlink(name, dir_fd=root))
             elif stat.S_ISREG(info.st_mode) and not info.st_mode & 0o077:
+                if metadata_only:
+                    result[name] = (False, b"")
+                    continue
                 with os.fdopen(
                     os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=root), "rb"
                 ) as f:
@@ -141,7 +144,7 @@ def dummy(seed):
     return result
 
 
-def archive(members):
+def validate_members(members):
     if sum(link for link, _ in members.values()) != 2 or len(members) != 136:
         raise ValueError("key member count")
     for name, (link, value) in members.items():
@@ -151,6 +154,10 @@ def archive(members):
             or (link and (value not in members or members[value][0]))
         ):
             raise ValueError("key member or link shape")
+
+
+def archive(members):
+    validate_members(members)
     out = io.BytesIO()
     with tarfile.open(fileobj=out, mode="w", format=tarfile.USTAR_FORMAT) as bundle:
         for name, (link, value) in sorted(members.items()):

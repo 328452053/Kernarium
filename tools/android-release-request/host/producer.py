@@ -17,6 +17,7 @@ def git(repo, *args, allow_local=False):
     env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
     env.update(
         GIT_NO_LAZY_FETCH="1",
+        GIT_OPTIONAL_LOCKS="0",
         GIT_ALLOW_PROTOCOL="file" if allow_local else "none",
         GIT_NO_REPLACE_OBJECTS="1",
         GIT_CONFIG_NOSYSTEM="1",

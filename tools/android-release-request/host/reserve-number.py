@@ -35,6 +35,11 @@ def ledger(data, token):
     )
 
 
+def check_reservation(data, token):
+    numbers, status = ledger(data, token)
+    require(status == "no-71" and max(numbers, default=0) == 70, "number inventory floor")
+
+
 def reserve(A, path, day, token):
     require(
         re.fullmatch(r"[a-f0-9]{32}", token) and re.fullmatch(r"[0-9]{8}", day),
@@ -50,8 +55,7 @@ def reserve(A, path, day, token):
             os.open(path, os.O_RDWR | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK), "rb"
         ) as stream:
             require(stat.S_ISREG(os.fstat(stream.fileno()).st_mode), "invalid ledger")
-            numbers, status = ledger(stream.read(), token)
-            require(status == "no-71" and max(numbers, default=0) == 70, "number inventory floor")
+            check_reservation(stream.read(), token)
             D3(stream.fileno(), f"71 # reserved {day} {token}\n".encode())
 
 

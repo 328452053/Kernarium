@@ -51,7 +51,7 @@ unset BASH_ENV ENV
 CDPATH= cd -- "$(dirname "$0")"
 root=$(pwd -P)
 usage() {
-	echo "usage: run-release.sh start|status|abort|hand|inventory ..." >&2
+	echo "usage: run-release.sh start|status|abort|hand|inventory|preflight-observe ..." >&2
 	exit 64
 }
 validate_arguments() {
@@ -60,6 +60,11 @@ validate_arguments() {
 	shift
 	seal=
 	case "$action" in
+	preflight-observe)
+		[ "$#" = 3 ] && [[ $3 =~ ^[0-9a-f]{64}$ ]] || usage
+		seal=$3
+		return
+		;;
 	inventory)
 		[ "$#" = 5 ] && [[ $3 =~ ^[0-9a-f]{64}$ ]] || usage
 		seal=$3
