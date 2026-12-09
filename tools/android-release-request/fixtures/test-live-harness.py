@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Offline regression checks for the live fixture harness."""
 
+import hashlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -13,9 +15,27 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-kit = Path(sys.argv[1]).resolve()
-sys.path.insert(0, str(kit / "fixtures"))
-live = import_module("live")
+
+def import_live(kit):
+    sys.argv[1] = str(kit)
+    sys.path.insert(0, str(kit / "fixtures"))
+    return import_module("live")
+
+
+def fixture_kit(source, destination):
+    """Supply a synthetic pin and minimal manifests to the checked-in kit sources."""
+    shutil.copytree(source, destination)
+    (destination / "REQUEST.env").write_text(
+        "RELEASE_ID=20000102-los24-r38\n"
+        "BASELINE_ID=20000101-los24-r37\n"
+        f"PRODUCER={'1' * 40}\n"
+        f"BASELINE_STAMP_SHA256={'2' * 64}\n"
+    )
+    (destination / "SHA256SUMS").write_text("fixture seal\n")
+    helper = destination / "requests/unit-kit/unit.py"
+    digest = hashlib.sha256(helper.read_bytes()).hexdigest()
+    helper.with_name("SHA256SUMS").write_text(f"{digest}  ./unit.py\n")
+    return destination
 
 
 def login_and_clients(root):
@@ -586,20 +606,37 @@ def install_stage(root):
 def verify_settlement(root):
     H = live.H
     fixture = live.Live(root)
+    bind_local = live.FixtureTransport.local.__get__
+    helper_calls = []
 
-    def remote(transport, token, verb, *words, **_kwargs):
-        if verb == "login":
-            return H.canonical({"uid": os.getuid(), "boot": H.boot()})
-        host = H.Host(transport.work, token)
-        host.runtime = transport.work / "fixture-runtime"
-        H.D1(host.runtime, existing=True)
-        with redirect_stdout(io.StringIO()) as stdout:
-            H.invoke(host, verb, list(map(str, words)))
-        return stdout.getvalue().encode()
+    def fixture_command(transport, argv, *args, **kwargs):
+        words = list(map(str, argv))
+        local = bind_local(transport)
+        if words[0] == "/usr/bin/python3":
+            # Run the actual helper installer with the fixture interpreter.
+            assert words[5] == live.D.INSTALLER
+            return local([sys.executable, *argv[1:]], *args, **kwargs)
+        if words[0] == "env" and H.LOADER in words:
+            # At the builder command boundary, substitute Linux's manager,
+            # cgroups, login and boot observation. Keep the driver transport.
+            loader = words.index(H.LOADER)
+            path, digest, verb, work, token, *operands = words[loader + 1 :]
+            assert Path(path) == transport.remote_helper
+            assert H.digest(Path(path).read_bytes()) == digest == transport.hash
+            helper_calls.append(verb)
+            if verb == "login":
+                return H.canonical({"uid": os.getuid(), "boot": H.boot()})
+            host = H.Host(work, token)
+            host.runtime = transport.work / "fixture-runtime"
+            H.D1(host.runtime, existing=True)
+            with redirect_stdout(io.StringIO()) as stdout:
+                H.invoke(host, verb, operands)
+            return stdout.getvalue().encode()
+        # In particular, preflight goes to the actual shell with streamed stdin.
+        return local(argv, *args, **kwargs)
 
     with (
-        patch.object(live.FixtureTransport, "install_H"),
-        patch.object(live.FixtureTransport, "remote", remote),
+        patch.object(live.FixtureTransport, "local", fixture_command),
         patch.object(H, "boot", return_value="b" * 16),
         patch.object(H.Host, "units", return_value={}),
         patch.object(H.Host, "jobs", return_value={}),
@@ -608,7 +645,9 @@ def verify_settlement(root):
     ):
         assert fixture.L21(), fixture.failures
         assert fixture.L21(True) is False
-    print("PASS r4m L21 settles and verifies through the current preflight transport")
+    assert helper_calls.count("build-receipt-check") == 1
+    assert helper_calls.count("lock-release") >= 1
+    print("PASS L21 offline: complete with real Bash; stamp, inventory and receipt refuse")
 
 
 def token_cleanup(root):
@@ -650,8 +689,21 @@ def token_cleanup(root):
 
 
 if __name__ == "__main__":
+    source = Path(sys.argv[1]).resolve()
+    if sys.argv[2:] == ["--l21-only"]:
+        with tempfile.TemporaryDirectory(prefix="release-l21-") as scratch:
+            root = Path(scratch).resolve()
+            kit = (
+                source if (source / "REQUEST.env").is_file() else fixture_kit(source, root / "kit")
+            )
+            live = import_live(kit)
+            verify_settlement(root)
+        sys.exit(0)
+
+    kit = source
+    live = import_live(kit)
     live.PREFLIGHT.check()
-    with tempfile.TemporaryDirectory(dir=kit.parent, prefix="r4f-fixture-") as scratch:
+    with tempfile.TemporaryDirectory(dir=source.parent, prefix="r4f-fixture-") as scratch:
         root = Path(scratch)
         commands = root / "commands"
         commands.mkdir()

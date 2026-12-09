@@ -25,7 +25,9 @@ import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext, redirect_stdout
+from functools import wraps
 from importlib import import_module
+from inspect import signature
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -1033,7 +1035,81 @@ class Live:
                         return False
         return self.L10(False, ("step",))
 
+    def published_builder(self, fixture, alteration):
+        transport, work = fixture.transport, fixture.host.work
+        tree = Path(transport.bindings["REMOTE_TREE"])
+        producer = Path(transport.bindings["REMOTE_PRODUCER"])
+        sync = Path(transport.bindings["REMOTE_SYNC"])
+        sdk = Path(transport.bindings["REMOTE_SDK"])
+        tools = fixture.root / "builder-bin"
+        H.D1(tools)
+        H.D1(sdk)
+        for path, value in (
+            (work / "stamp-prepared", b"new prepared fixture producer"),
+            (work / "u6-build.number", b"71\n"),
+            (work / "u6-prep.done", b"rc=0\n"),
+            (work / "u6-build.done", b"rc=0\n"),
+            (work / "prep-out/heads.txt", b"fixture\n"),
+            (sync / "sync.done", b"rc=0\n"),
+            (tree / "out-andarium-user/.lineage24-build-variant", b"user\n"),
+            (Path(fixture.job.target), b"fixture target files\n"),
+        ):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            H.D2(path, value)
+        for phase in ("check", "pin", "mesa", "access", "preflight", "apply", "port"):
+            H.D2(work / f"stamp-{phase}", b"ok\n")
+        verifiers = producer / "android/lineage-24/tools"
+        verifiers.mkdir(parents=True)
+        for tool in ("verify-aosp-patches", "verify-mesa-venus-source"):
+            H.D2(verifiers / f"{tool}.py", b"raise SystemExit(0)\n")
+        for name, script in (
+            (
+                "git",
+                'case "$3" in rev-parse) printf "%s\\n" "$FIXTURE_HEAD";; status) ;; *) exit 2;; esac',
+            ),
+            ("getent", 'printf "builder:x:5:5::%s:/bin/bash\\n" "$FIXTURE_HOME"'),
+            ("df", 'printf "header\\nfixture 900000000 0 800000000 1%% /\\n"'),
+        ):
+            H.D2(tools / name, f"#!/bin/sh\n{script}\n".encode(), mode=0o700)
+        transport.env.update(
+            PATH=str(tools) + os.pathsep + transport.env["PATH"],
+            FIXTURE_HEAD=D.PIN["PRODUCER"],
+            FIXTURE_HOME=str(fixture.root),
+        )
+        if alteration == "stamp":
+            H.D2(work / "stamp-prepared", b"changed prepared stamp\n", replace=True)
+
     def L21(self, mutant=False):
+        def verify_ssh(real_ssh, preflight_source, baseline, probes, preflight_calls):
+            ssh_signature = signature(real_ssh)
+
+            @wraps(real_ssh)
+            def ssh(*args, **kwargs):
+                call = ssh_signature.bind(*args, **kwargs)
+                words = list(map(str, call.arguments["argv"]))
+                preflight = call.arguments.get("data") == preflight_source
+                if preflight:
+                    preflight_calls.append("verify")
+                    if mutant:
+                        argv = list(call.arguments["argv"])
+                        argv[-7] = D.PIN["BASELINE_STAMP_SHA256"]
+                        argv[-2] = "64"
+                        call.arguments["argv"] = argv
+                    result = real_ssh(*call.args, **call.kwargs)
+                    H.require(
+                        result == b"PASS published build-71 baseline and prepared sources\n",
+                        "verify preflight missing builder evidence",
+                    )
+                    probes.append("verify-preflight")
+                    return result
+                if words[0] == "grep" and "partition and file comparison captured" in words[2]:
+                    return b"fixture comparison captured\n"
+                if words[:3] == ["python3", "-B", "-"]:
+                    return baseline
+                return real_ssh(*args, **kwargs)
+
+            return ssh
+
         for alteration in ("none", "stamp", "inventory", "receipt"):
             fixture = self.driver_fixture("l21", "INSTALL")
             publisher = fixture.job
@@ -1041,22 +1117,29 @@ class Live:
             self.fixture_locks(fixture)
             invocation = "8" * 32
             _, args = self.prep_install(
-                host, invocation, f"inv={invocation} result=success main=exited/0 rc=0 end\n"
+                host,
+                invocation,
+                f"inv={invocation} result=success main=exited/0 rc=0 end\n",
             )
             baseline = b"complete fixture baseline\n"
             stamp = H.digest(b"new prepared fixture producer")
-            receipt = H.digest(b"fixture build receipt")
+            self.published_builder(fixture, alteration)
+            build_receipt = H.build_receipt(host, publisher.target)
+            H.D2(host.state / "build-receipt", build_receipt)
             H.D2(fixture.run / "baseline-before", baseline)
             publisher.fact("baseline-before", "sha256=" + H.digest(baseline))
             publisher.fact("producer", D.PIN["PRODUCER"])
-            publisher.fact(
-                "stamp-prepared", "sha256=" + ("4" * 64 if alteration == "stamp" else stamp)
-            )
-            publisher.fact("build-receipt", receipt)
+            publisher.fact("stamp-prepared", "sha256=" + stamp)
+            publisher.fact("build-receipt", H.digest(build_receipt))
             H.install(host, ID, invocation, args)
             dest = host.work / f"rel-{ID}"
+            H.D2(dest / "release.sha256", b"fixture release digests\n")
             if alteration == "inventory":
-                H.D2(fixture.run / "baseline-before", b"altered inventory\n", replace=True)
+                H.D2(
+                    fixture.run / "baseline-before",
+                    b"altered inventory\n",
+                    replace=True,
+                )
             if alteration == "receipt":
                 H.D2(dest / "publish-receipt", H.publication("9" * 32, ID), replace=True)
             # The release run is interrupted after atomic install, and an operator settles it.
@@ -1087,6 +1170,7 @@ class Live:
             )
             job = D.Job(fixture.transport, run, record)
             probes = []
+            preflight_calls = []
 
             def stub_probe(job=job, probes=probes):
                 job.t.read_login(job.T)
@@ -1109,66 +1193,15 @@ class Live:
 
             real_remote = fixture.transport.remote
 
-            def remote(
-                token, verb, *words, host=host, real_remote=real_remote, receipt=receipt, **kwargs
-            ):
+            def remote(token, verb, *words, real_remote=real_remote, **kwargs):
                 if verb == "p10":
                     return b"PASS P10 fixture\n"
-                if verb == "build-receipt-check":
-                    H.require(
-                        words[-1] == receipt and H.Host(host.work, token).owner() == "held by T",
-                        "fixture build receipt",
-                    )
-                    return b""
                 return real_remote(token, verb, *words, **kwargs)
 
             real_ssh = fixture.transport.ssh
-            preflight_fixture = b"fixture preflight\n"
-
-            def ssh(
-                argv,
-                bound=50,
-                data=None,
-                *,
-                baseline=baseline,
-                dest=dest,
-                fixture=fixture,
-                preflight_fixture=preflight_fixture,
-                probes=probes,
-                real_ssh=real_ssh,
-                stamp=stamp,
-                **kwargs,
-            ):
-                # The synthetic program identifies the preflight request.
-                # The shell launcher may add environment arguments before it.
-                if data == preflight_fixture:
-                    observed = list(map(str, argv[-7:]))
-                    wanted = [
-                        stamp,
-                        D.PIN["PRODUCER"],
-                        ID,
-                        fixture.transport.bindings["REMOTE_SDK"],
-                        "verify",
-                        "71",
-                        fixture.token,
-                    ]
-                    if mutant:
-                        observed[0] = D.PIN["BASELINE_STAMP_SHA256"]
-                        observed[5] = "64"
-                    H.require(
-                        observed == wanted
-                        and H.file_bytes(dest / "publish-receipt")
-                        == H.publication(fixture.token, ID),
-                        "verify preflight differs from published fixture",
-                    )
-                    probes.append("verify-preflight")
-                    return b""
-                words = list(map(str, argv))
-                if words[0] == "grep" and "partition and file comparison captured" in words[2]:
-                    return b"fixture comparison captured\n"
-                if words[:3] == ["python3", "-B", "-"]:
-                    return baseline
-                return real_ssh(argv, bound, data, **kwargs)
+            preflight_source = (KIT / "host/preflight.sh").read_bytes()
+            ssh = verify_ssh(real_ssh, preflight_source, baseline, probes, preflight_calls)
+            assert signature(ssh) == signature(D.Transport.ssh.__get__(fixture.transport))
 
             staged = fixture.root / "fixture-kit"
             for folder in (
@@ -1181,7 +1214,7 @@ class Live:
             ):
                 (staged / folder).mkdir(parents=True, exist_ok=True)
             (staged / "requests/build-stage/SHA256SUMS").write_text("fixture seal\n")
-            (staged / "host/preflight.sh").write_bytes(preflight_fixture)
+            (staged / "host/preflight.sh").write_bytes(preflight_source)
             (staged / "requests/cmp-stage/inventory-r37.py").write_text("fixture inventory\n")
             (staged / "proof70/SHA256SUMS").write_text(f"{H.digest(b'fixture')}  ./image\n")
             for script in ("local-lock.py", "reserve-number.py"):
@@ -1266,9 +1299,36 @@ class Live:
                 and current["state"] == "COMPLETE"
                 and current["publisher"] == fixture.token
                 and probes
-                == ["probe", "verify-preflight", "fetch", "cmp-proof70", "cmp-r37", "capture"]
+                == [
+                    "probe",
+                    "verify-preflight",
+                    "fetch",
+                    "cmp-proof70",
+                    "cmp-r37",
+                    "capture",
+                ]
             )
-            if accepted != (alteration == "none"):
+            if not accepted and not mutant and alteration != "none":
+                H.require(
+                    current["state"] == "HELD"
+                    and current["at"] == "PREFLIGHT"
+                    and current["at-sub"] == "builder"
+                    and current["reason"] == "fail",
+                    f"L21 {alteration} refused at the wrong check",
+                )
+                if alteration == "inventory":
+                    H.require(not preflight_calls, "L21 altered inventory reached builder")
+                else:
+                    expected = {
+                        "stamp": "preflight-prepared-digest",
+                        "receipt": "preflight-published-receipt-identity",
+                    }[alteration]
+                    H.require(
+                        preflight_calls == ["verify"]
+                        and f"Failed check: {expected}\n" in H.read(run / "held.txt"),
+                        f"L21 {alteration} lost builder diagnostic",
+                    )
+            elif accepted != (alteration == "none"):
                 return False
             if mutant:
                 break
