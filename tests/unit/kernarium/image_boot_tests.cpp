@@ -7,6 +7,7 @@
 #include "scratch_directory.hpp"
 
 #include <algorithm>
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -20,6 +21,8 @@
 #include <vector>
 
 #include <limits.h>
+#include <sys/clonefile.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace {
@@ -47,6 +50,8 @@ void aGadgetRunChargesPendingPreparationWithoutWaitingForIt()
 }
 
 namespace fs = std::filesystem;
+
+int cloneError = 0;
 
 /* A request of the current layout that states nothing. */
 kernarium_runtime_boot empty()
@@ -139,6 +144,9 @@ void aRequestIsOfTheShapeItsPathsFillIn()
     require(shapesOf(boot) == imageShape);
     boot = empty();
     boot.data_gib = 32;
+    require(shapesOf(boot) == imageShape);
+    boot = empty();
+    boot.data_layout = 3;
     require(shapesOf(boot) == imageShape);
     /* The words a Linux guest has always ignored state no shape. */
     boot = empty();
@@ -254,15 +262,18 @@ void aCompleteImageRequestIsRead()
     require(request->dataDisk == "/data/disk.img");
     require(request->init.empty() && request->seed.empty() &&
             request->dataGiB == 0U);
+    require(request->dataLayout == 2U);
 
     boot.image_init = "/usr/local/libexec/kernarium-init";
     boot.seed_path = "/data/seed.erofs";
     boot.data_gib = 48;
+    boot.data_layout = 3;
     request = readImageRequest(boot, error);
     require(request.has_value());
     require(request->init == "/usr/local/libexec/kernarium-init");
     require(request->seed == "/data/seed.erofs");
     require(request->dataGiB == 48U);
+    require(request->dataLayout == 3U);
 }
 
 void aPathTheCommandLineCannotCarryIsRefusedByName()
@@ -433,6 +444,7 @@ void everyShorterRequestIsReadWithinItsOwnBytes()
     full.image_init = "/sbin/init";
     full.data_gib = 48;
     full.seed_path = "/data/seed.erofs";
+    full.data_layout = 3;
     full.session_record_path = "/data/record";
     const auto covered = [](std::size_t size, std::size_t offset,
                             std::size_t width) { return size >= offset + width; };
@@ -449,14 +461,17 @@ void everyShorterRequestIsReadWithinItsOwnBytes()
             size, offsetof(kernarium_runtime_boot, data_gib), sizeof(std::uint32_t));
         const bool seed = covered(
             size, offsetof(kernarium_runtime_boot, seed_path), sizeof(char*));
+        const bool layout = covered(
+            size, offsetof(kernarium_runtime_boot, data_layout), sizeof(std::uint32_t));
         require((imagePath(boot) != nullptr) == image);
         require((imageInit(boot) != nullptr) == init);
         require((dataDiskPath(boot) != nullptr) == disk);
         require((dataGiB(boot) != 0U) == gib);
         require((seedPath(boot) != nullptr) == seed);
+        require(dataLayout(boot) == (layout ? 3U : 0U));
         require(sessionRecordPath(boot) != nullptr);
         require(kernarium::imageboot::shapesOf(boot) ==
-                (image || init || disk || gib || seed ? imageShape : 0U));
+                (image || init || disk || gib || seed || layout ? imageShape : 0U));
         std::string error;
         const auto read = kernarium::imageboot::readImageRequest(boot, error);
         if (!image || !disk) {
@@ -469,6 +484,7 @@ void everyShorterRequestIsReadWithinItsOwnBytes()
         require(read->init == (init ? "/sbin/init" : ""));
         require(read->dataGiB == (gib ? 48U : 0U));
         require(read->seed == (seed ? "/data/seed.erofs" : ""));
+        require(read->dataLayout == (layout ? 3U : 2U));
     }
 }
 
@@ -837,37 +853,53 @@ void resolvingAPathIsBounded()
     require(resolves(linked / "a" / ".." / "x"));
 }
 
-/* Case on a volume that ignores it: two names of a file that is not there yet
- * differ, and are one file only once it is, which the second question sees. */
+/* Refuse a case alias while both destination names are still absent. */
 void aSessionRecordThatDiffersInCaseIsADiskOnceTheDiskIsMade()
 {
     const uml::testing::ScratchSubdirectory scratch {"uml-image-boot-tests.XXXXXX"};
-    if (pathconf(scratch.path().c_str(), _PC_CASE_SENSITIVE) != 0) {
-        std::fputs("skipped: the volume of the scratch directory is case "
-                   "sensitive, so a name that differs in case is another file\n",
-                   stderr);
+    if (pathconf(scratch.path().c_str(), _PC_CASE_SENSITIVE) == 1)
         return;
-    }
     const auto image = scratch.path() / "image.erofs";
-    {
-        std::ofstream stream {image};
-        stream << "x";
-    }
+    require(static_cast<bool>(std::ofstream {image}));
     const auto disk = scratch.path() / "data.img";
     const auto record = scratch.path() / "DATA.IMG";
     auto boot = imageRequest(image.c_str(), disk.c_str());
-    const auto recordName = record.string();
-    boot.session_record_path = recordName.c_str();
-    std::string error;
-    /* Neither is there: the first question cannot know. */
-    auto request = readImageRequest(boot, error);
-    require(request.has_value());
-    require(!sessionRecordNamesADisk(*request));
-    uml::block::prepareImageDataDisk(disk, 16);
-    require(sessionRecordNamesADisk(*request));
-    /* And the next start is refused when the request is read. */
-    require(!readImageRequest(boot, error));
-    require(contains(error, "session_record_path"));
+    boot.session_record_path = record.c_str();
+    std::optional<ImageRequest> request;
+    require(prepareRequest(&boot, request) == -UML_EMULATOR_INVALID_ARGUMENT);
+    require(!fs::exists(disk) && !fs::exists(record));
+}
+
+void requestFilesInsideTheStageAreRefusedBeforeRecovery()
+{
+    const uml::testing::ScratchSubdirectory scratch {"uml-image-boot-stage.XXXXXX"};
+    const auto disk = scratch.path() / "data.img";
+    const auto image = scratch.path() / "image.erofs";
+    const auto stage = scratch.path() / ".data.img.stage";
+    require(mkdir(stage.c_str(), 0700) == 0);
+    const auto payload = stage / "disk";
+    std::ofstream {payload} << "caller data";
+    require(static_cast<bool>(std::ofstream {image}));
+    const auto alias = scratch.path() / "alias";
+    fs::create_symlink(payload, alias);
+    for (const auto& seed : {payload, alias}) {
+        auto boot = imageRequest(image.c_str(), disk.c_str());
+        boot.seed_path = seed.c_str();
+        std::optional<ImageRequest> request;
+        require(prepareRequest(&boot, request) == -UML_EMULATOR_INVALID_ARGUMENT,
+                "stage seed must be refused before recovery");
+        require(fs::exists(payload) && !fs::exists(disk));
+    }
+    auto boot = imageRequest(payload.c_str(), disk.c_str());
+    std::optional<ImageRequest> request;
+    require(prepareRequest(&boot, request) == -UML_EMULATOR_INVALID_ARGUMENT,
+            "stage image must be refused before recovery");
+    require(fs::exists(payload) && !fs::exists(disk));
+    fs::create_symlink(payload, disk);
+    boot = imageRequest(image.c_str(), disk.c_str());
+    require(prepareRequest(&boot, request) == -UML_EMULATOR_INVALID_ARGUMENT,
+            "data disk pointing into its stage must be refused before recovery");
+    require(fs::exists(payload) && fs::is_symlink(disk));
 }
 
 void theKernelArgumentsNameTheThreeDisksInOrder()
@@ -888,7 +920,69 @@ void theKernelArgumentsNameTheThreeDisksInOrder()
         "init=/sbin/init"}));
 }
 
+void imagePreflightReportsTheRunStatus()
+{
+    const uml::testing::ScratchSubdirectory scratch {"image-preflight.XXXXXX"};
+    const auto imagePath = scratch.path() / "image.erofs";
+    const auto diskPath = scratch.path() / "data.img";
+    require(static_cast<bool>(std::ofstream {imagePath}));
+    auto boot = imageRequest(imagePath.c_str(), diskPath.c_str());
+    std::optional<ImageRequest> image;
+
+    boot.data_gib = 15;
+    require(prepareRequest(&boot, image) == -UML_EMULATOR_INVALID_ARGUMENT,
+            "malformed request status");
+    require(!fs::exists(diskPath));
+
+    boot.data_gib = 16;
+    require(prepareRequest(&boot, image) == 0);
+    boot.data_gib = 32;
+    cloneError = ENOSPC;
+    require(prepareRequest(&boot, image) == KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_NO_SPACE,
+            "disk space refusal status");
+    cloneError = ENOTSUP;
+    require(prepareRequest(&boot, image) == KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_UNUSABLE,
+            "growth unsupported status");
+    cloneError = 0;
+
+    fs::resize_file(diskPath, 1);
+    require(prepareRequest(&boot, image) == KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_UNUSABLE,
+            "foreign layout refusal status");
+    require(fs::file_size(diskPath) == 1);
+}
+
+void imagePreflightRefusesADifferentDataLayout()
+{
+    const uml::testing::ScratchSubdirectory scratch {"image-layout.XXXXXX"};
+    const auto imagePath = scratch.path() / "image.erofs";
+    require(static_cast<bool>(std::ofstream {imagePath}));
+    for (const unsigned diskLayout : {2U, 3U}) {
+        const auto diskPath = scratch.path() / (std::to_string(diskLayout) + ".img");
+        auto boot = imageRequest(imagePath.c_str(), diskPath.c_str());
+        boot.data_layout = diskLayout;
+        boot.data_gib = 16;
+        std::optional<ImageRequest> image;
+        require(prepareRequest(&boot, image) == 0);
+        boot.data_layout = diskLayout == 2U ? 3U : 2U;
+        for (const unsigned gib : {16U, 32U}) {
+            boot.data_gib = gib;
+            require(prepareRequest(&boot, image) ==
+                    KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_LAYOUT_MISMATCH,
+                    "data layout mismatch status");
+            require(fs::file_size(diskPath) == 16U * uml::android::gibibyte);
+        }
+    }
+}
+
 } // namespace
+
+/* The preflight creates the disk normally. Only the requested growth fails. */
+extern "C" int fclonefileat(int, int, const char*, uint32_t)
+{
+    require(cloneError != 0, "unexpected clone in the image boot test");
+    errno = cloneError;
+    return -1;
+}
 
 int main()
 {
@@ -929,8 +1023,13 @@ int main()
         {"a-dot-dot-after-a-link-to-a-directory-of-the-same-parent-is-still-the-disk",
          aDotDotAfterALinkToADirectoryOfTheSameParentIsStillTheDisk},
         {"resolving-a-path-is-bounded", resolvingAPathIsBounded},
+        {"request-files-inside-the-stage-are-refused-before-recovery",
+         requestFilesInsideTheStageAreRefusedBeforeRecovery},
         {"the-kernel-arguments-name-the-three-disks-in-order",
          theKernelArgumentsNameTheThreeDisksInOrder},
+        {"image-preflight-reports-the-run-status", imagePreflightReportsTheRunStatus},
+        {"image-preflight-refuses-a-different-data-layout",
+         imagePreflightRefusesADifferentDataLayout},
     };
     return uml::testing::runNamedTests(tests);
 }

@@ -17,8 +17,9 @@
  * KERNARIUM_RUNTIME_ANDROID_HOST_CLIPBOARD to the Android host options;
  * 60 adds the x86-64 guest flavour; 61 adds the image boot request's
  * fields to the boot request; 62 adds set_memory_planning_limit at the
- * end of the table; 63 adds port forwarding. */
-#define KERNARIUM_RUNTIME_API_VERSION 63U
+ * end of the table; 63 adds port forwarding; 64 adds the image data layout
+ * to the boot request; 65 adds the image data layout mismatch result. */
+#define KERNARIUM_RUNTIME_API_VERSION 65U
 
 #if defined(__OBJC__)
 @class MTKView;
@@ -148,13 +149,14 @@ enum {
  *
  * Image guests (runtime API 61) supply image_path, an EROFS image that the
  * guest mounts read-only as its root, and data_disk_path, the guest's
- * persistent disk. The guest boots the image's own init, image_init (an
+ * persistent disk. A data disk supports one runtime process, and iOS-family
+ * hosts do not detect a second. The guest boots the image's own init, image_init (an
  * absolute path inside the image, or null for the kernel's own search), with no
  * boot ramdisk and no writable layer of the runtime's. The guest has exactly
  * these block devices, in this order: the image (ubda), the data disk (ubdb)
  * and, when seed_path is not null, a further read-only image (ubdc). The
  * runtime creates a data disk that is absent as a sparse GPT disk of data_gib
- * GiB (32 when that is 0) holding one `kernarium-data` partition and the
+ * GiB (32 when that is 0) holding one data partition and the
  * marker that tells the image's init to format it, grows one that exists to
  * data_gib GiB when that is larger (a smaller value keeps the disk as it is),
  * and never shrinks, formats or otherwise rewrites one. A disk whose table is
@@ -164,7 +166,10 @@ enum {
  * image, the seed or the data disk. The runtime reads these fields only from a
  * request whose struct_size covers them. It writes the data disk's partition
  * table and nothing else: the filesystem, its growth into a grown partition and
- * the seeding of it are the image's own init's.
+ * the seeding of it are the image's own init's. data_layout is the image's
+ * data layout number. Zero or a request that ends before the field means 2.
+ * The runtime refuses a disk of another data layout with
+ * KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_LAYOUT_MISMATCH before changing it.
  *
  * Android guests supply the release directory (guest/system.img, the read-only system
  * disk; guest/partition-layout.json; boot/kernel-command-line.txt), the path of
@@ -350,6 +355,7 @@ typedef struct kernarium_runtime_boot {
     const char* data_disk_path;
     uint32_t data_gib;
     const char* seed_path;
+    uint32_t data_layout;
 } kernarium_runtime_boot;
 
 /* The value of kernarium_runtime_boot.use_jit. */
@@ -387,9 +393,9 @@ typedef struct kernarium_runtime_gpu_budget {
  * booted again inside this call, on the same view, disk and network, so the
  * call returns only when the guest powers off, the application stops it, a run
  * fails, or the restart-loop guard ends the loop. It returns the guest's own
- * status (0 for a power-off or a stop), a negated uml_emulator error constant
- * for a run or start-up that failed, KERNARIUM_RUNTIME_RESULT_MEMORY_REFUSED
- * or KERNARIUM_RUNTIME_RESULT_RESTART_LOOP.
+ * status (0 for a power-off or a stop), a negated uml_emulator error constant,
+ * or one of the KERNARIUM_RUNTIME_RESULT_* values below. A malformed image
+ * request returns -UML_EMULATOR_INVALID_ARGUMENT.
  * For Android, 0 means the guest powered off cleanly and all its resources have
  * been released: another run may start in this process. A host stop or an
  * unreported shutdown returns an error. */
@@ -398,6 +404,15 @@ typedef int (*kernarium_runtime_run_function)(
     const kernarium_runtime_boot* boot);
 
 enum {
+    /* The host ran out of space or storage quota creating or growing the
+     * image boot's data disk. No guest was started. */
+    KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_NO_SPACE = -103,
+    /* The image boot's data disk could not be prepared or was in use.
+     * This includes growth on a volume without file cloning. No guest
+     * was started. */
+    KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_UNUSABLE = -104,
+    /* The disk's data layout differs from the image's. No guest was started. */
+    KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_LAYOUT_MISMATCH = -105,
     /* An x86-64 image run left the process's guest claimed. Reopen the app
      * before starting again. The runtime logs the run's original status. */
     KERNARIUM_RUNTIME_RESULT_IMAGE_GUEST_SPENT = -102,

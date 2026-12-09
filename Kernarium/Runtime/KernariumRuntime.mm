@@ -2920,42 +2920,10 @@ int runtimeRun(
             return -UML_EMULATOR_INVALID_ARGUMENT;
         }
         if (shapes == kernarium::imageboot::imageShape) {
-            std::string reason;
-            auto image = kernarium::imageboot::readImageRequest(boot, reason);
-            if (image)
-                reason = kernarium::imageboot::missingInput(*image);
-            if (!image || !reason.empty()) {
-                std::fprintf(stderr, "Kernarium: %s\n", reason.c_str());
-                return -UML_EMULATOR_INVALID_ARGUMENT;
-            }
-            /* The data disk is made or grown here and never rewritten; a disk
-             * of another layout, or one a guest holds, is a failed start with
-             * the disk as it was. */
-            try {
-                const auto prepared = uml::block::prepareImageDataDisk(
-                    image->dataDisk, image->dataGiB);
-                if (prepared.change != uml::block::DiskChange::none)
-                    std::printf(
-                        "Kernarium: %s the data disk, %u GiB\n",
-                        prepared.change == uml::block::DiskChange::created
-                            ? "created" : "grew",
-                        prepared.capacityGiB);
-            } catch (const std::exception& error) {
-                std::fprintf(
-                    stderr, "Kernarium: cannot prepare the data disk: %s\n",
-                    error.what());
-                return -UML_EMULATOR_INVALID_ARGUMENT;
-            }
-            /* A record named through a name the file system ignores (case)
-             * is one file with the data disk only now that it is there; the
-             * recorder has not opened anything yet. */
-            if (kernarium::imageboot::sessionRecordNamesADisk(*image)) {
-                std::fprintf(
-                    stderr, "Kernarium: %s\n",
-                    kernarium::imageboot::sessionRecordRefusal);
-                return -UML_EMULATOR_INVALID_ARGUMENT;
-            }
-            request.image = std::move(*image);
+            const int status = kernarium::imageboot::prepareRequest(
+                boot, request.image);
+            if (status != 0)
+                return status;
         } else {
             const char* const rootfs = boot->rootfs_path;
             const char* const overlayPath = boot->overlay_path;
