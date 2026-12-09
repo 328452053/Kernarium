@@ -5,6 +5,7 @@ Run with the job lock held. Both paths are explicit, and the SSH alias must
 already authenticate back to this host so L5 can cut an actual connection.
 """
 
+import argparse
 import datetime
 import io
 import json
@@ -23,13 +24,25 @@ import threading
 import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, redirect_stdout
+from contextlib import contextmanager, nullcontext, redirect_stdout
 from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-KIT = Path(sys.argv[1]).resolve()
+
+def parse_args():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("kit", metavar="KIT")
+    parser.add_argument("fixture_parent", metavar="FIXTURE_PARENT")
+    parser.add_argument("ssh_alias", metavar="FIXTURE_SSH_ALIAS")
+    parser.add_argument("--only", metavar="L5,L17")
+    parser.add_argument("--keep-failed", action="store_true")
+    return parser.parse_args()
+
+
+ARGS = parse_args() if __name__ == "__main__" else None
+KIT = Path(ARGS.kit if ARGS is not None else sys.argv[1]).resolve()
 sys.path.insert(0, str(KIT / "requests/unit-kit"))
 H = import_module("unit")
 
@@ -62,6 +75,26 @@ FIXTURE_DAY = datetime.datetime.strptime(ID[:8], "%Y%m%d").date()
 
 
 PREFLIGHT = D.import_file("fixture_preflight", Path(__file__).with_name("preflight.py"))
+BOOTSTRAP_TOOLS = ("/usr/bin/python3", "/usr/bin/timeout", "ssh")
+# Includes commands reached through the production helpers and the controls.
+ROW_TOOLS = (
+    *BOOTSTRAP_TOOLS,
+    "/bin/false",
+    "/bin/sleep",
+    "/bin/true",
+    "/usr/bin/env",
+    "/usr/bin/touch",
+    sys.executable,
+    "busctl",
+    "env",
+    "loginctl",
+    "mv",
+    "ps",
+    "sha256sum",
+    "systemctl",
+    "systemd-run",
+    "timeout",
+)
 LOGIN_ENV = (
     "PATH",
     "HOME",
@@ -124,6 +157,28 @@ def error_location(error):
     return f"{Path(frame.filename).name}:{frame.lineno}"
 
 
+def check_tools(tools):
+    missing = [tool for tool in dict.fromkeys(tools) if shutil.which(tool) is None]
+    for tool in missing:
+        print(f"fixture preflight: missing executable {tool}", file=sys.stderr, flush=True)
+    if missing:
+        raise SystemExit(1)
+
+
+def redacted_tail(data, values):
+    start = max(0, len(data) - 600)
+    if not values:
+        return data[start:]
+    pattern = b"|".join(map(re.escape, values))
+    pieces = []
+    for match in re.finditer(pattern, data):
+        if match.end() > start:
+            pieces.extend((data[start : match.start()], b"<binding>"))
+            start = match.end()
+    pieces.append(data[start:])
+    return b"".join(pieces)
+
+
 class FixtureDate(datetime.date):
     @classmethod
     def today(cls):
@@ -174,6 +229,15 @@ class FixtureTransport(D.Transport):
         )
 
 
+class FixtureJob(D.Job):
+    def unit_gate(self, step, *args, **kwargs):
+        try:
+            return super().unit_gate(step, *args, **kwargs)
+        except H.Refusal as error:
+            error.fixture_unit = (self.t.path(self.T), step)
+            raise
+
+
 def environment_units(host, transport):
     login, helper, sha = transport.login, transport.remote_helper, transport.hash
     for step in ("shape-prep", "probe1", "keys"):
@@ -182,6 +246,28 @@ def environment_units(host, transport):
     with patch.object(transport, "ssh", side_effect=lambda argv, *_args, **_kwargs: argv):
         yield D.Transport.fenced(transport, host.token, "fixture-manager-env", "boot", bound=20)
     yield H.F(host, "probe1", "{}", login["env"], helper, sha)
+
+
+def synced_after(action, transition, paths):
+    """Observe successful syncs of the named inodes after the mutation is visible."""
+
+    def identity(info):
+        return info.st_dev, info.st_ino
+
+    pending = {identity(path.stat()) for path in paths}
+    H.require(not transition(), "L17 transition already visible before mutation")
+    owner, name = (H.fcntl, "fcntl") if sys.platform == "darwin" else (os, "fsync")
+    original = getattr(owner, name)
+
+    def observe(fd, *args):
+        result = original(fd, *args)
+        if (not args or args == (H.fcntl.F_FULLFSYNC,)) and transition():
+            pending.discard(identity(os.fstat(fd)))
+        return result
+
+    with patch.object(owner, name, observe):
+        action()
+    return not pending
 
 
 class Live:
@@ -193,6 +279,7 @@ class Live:
         self.tokens = set()
         self.failures = []
         self.children = []
+        self.unit_runs = {}
 
     def R(self, argv, bound=30):
         try:
@@ -219,6 +306,56 @@ class Live:
             child = subprocess.Popen(argv, stderr=stderr, **kwargs)
         self.children.append((child, argv, log))
         return child
+
+    def unit_tails(self, unit=None):
+        if unit is None:
+            # Outside a unit gate, use the latest log from this fixture case.
+            latest = None
+            for run in self.unit_runs:
+                try:
+                    with H.directory(run / "logs") as parent:
+                        for name in os.listdir(parent):
+                            if not re.fullmatch(r"[a-z0-9-]+\.(out|final)", name):
+                                continue
+                            info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+                            if stat.S_ISREG(info.st_mode) and (
+                                latest is None or info.st_mtime_ns > latest[0]
+                            ):
+                                latest = info.st_mtime_ns, run, name.split(".")[0]
+                except OSError:
+                    continue
+            if latest is None:
+                return ""
+            unit = latest[1:]
+        run, step = unit
+        bindings = self.unit_runs[run]
+        secrets_to_mask = sorted(
+            {os.fsencode(value) for value in bindings if value}, key=len, reverse=True
+        )
+        overlap = max(map(len, secrets_to_mask), default=0)
+        parts = []
+        with H.directory(run / "logs") as parent:
+            for extension in ("out", "final"):
+                name = f"{step}.{extension}"
+                text = "<absent or unreadable>"
+                try:
+                    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+                    try:
+                        info = os.fstat(fd)
+                        if stat.S_ISREG(info.st_mode):
+                            offset = max(0, info.st_size - 600 - overlap)
+                            data = os.pread(fd, 600 + overlap, offset)
+                            text = repr(
+                                redacted_tail(data, secrets_to_mask).decode(
+                                    "utf-8", errors="replace"
+                                )
+                            )
+                    finally:
+                        os.close(fd)
+                except OSError:
+                    pass
+                parts.append(f"{name}={text}")
+        return " ".join(parts)
 
     def unit(self, label, argv, properties=None, wait=False):
         name = f"r38-fixture-{label}-{secrets.token_hex(16)}"
@@ -430,6 +567,7 @@ class Live:
             },
         )
         host = H.Host(root / "work", token)
+        self.unit_runs[host.run] = tuple(bindings.values())
         if bootstrap:
             transport.install_H()
             host.parents()
@@ -441,7 +579,7 @@ class Live:
             transport=transport,
             run=run,
             host=host,
-            job=D.Job(transport, run, record),
+            job=FixtureJob(transport, run, record),
             ledger=ledger,
             token=token,
             keys=root / "keys",
@@ -899,6 +1037,9 @@ class Live:
             H.D1(run)
             H.D1(run / "logs")
             record = D.new_record(fixture.transport, token, "verify", fixture.token)
+            self.unit_runs[fixture.transport.path(token)] = tuple(
+                fixture.transport.bindings.values()
+            )
             H.D2(run / "token", D.encode(record))
             D.state_write(
                 run,
@@ -2177,70 +2318,66 @@ class Live:
     def L17_host(self, mutant=False):
         fixture = self.driver_fixture("l17")
         host = fixture.host
-        transport = fixture.transport
         H.D2(host.work / "u6-build.number", b"71\n")
         H.D2(host.work / "u6-build.done", b"rc=0\n")
         target = host.work / "target"
         H.D2(target, b"fixture target\n")
         inv = "7" * 32
         _, args = self.prep_install(host, inv, f"inv={inv} result=success main=exited/0 rc=0 end\n")
+        staged = host.run / "stage"
+        release = host.work / ("rel-" + ID)
+        retired = host.state / ("retired-" + host.token)
+        lock = host.state / "lock"
+        receipt = host.state / "build-receipt"
         mutations = [
-            ("acquire", ["fenced", "lock", "--", "lock-acquire", ID], "renameat2(", host.state),
+            (
+                "acquire",
+                ["fenced", "lock", "--", "lock-acquire", ID],
+                lambda: lock.is_dir(),
+                (host.state,),
+            ),
             (
                 "receipt",
                 ["fenced", "receipt", "--", "receipt", str(target)],
-                "renameat(",
-                host.state,
+                receipt.is_file,
+                (host.state,),
             ),
             (
                 "install",
                 ["fenced", "install", "--", "install", ID, inv, args],
-                "renameat2(",
-                host.work,
+                lambda: release.is_dir() and not (staged / release.name).exists(),
+                (host.work, staged),
             ),
-            ("close", ["close"], ".closed", host.runs),
-            ("release", ["lock-release"], "renameat2(", host.state),
+            ("close", ["close"], host.closed.is_file, (host.runs,)),
+            (
+                "release",
+                ["lock-release"],
+                lambda: retired.is_dir() and not lock.exists(),
+                (host.state,),
+            ),
         ]
-        if mutant == "old-receipt":
-            self.helper_variant(
-                fixture,
-                '    D2(host.state / "build-receipt", data, replace=True)',
-                '    (host.state/"build-receipt").write_bytes(data)',
-            )
-        elif mutant is True:
-            self.helper_variant(
-                fixture,
-                "def lock_acquire(host, ident):",
-                "def lock_acquire(host,ident):\n    globals()['D4']=lambda _fd: None",
-            )
-        for tag, verb, event, path in mutations:
-            log = host.run / (tag + ".trace")
-            command = H.loader(
-                transport.remote_helper,
-                transport.hash,
-                verb[0],
-                str(host.work),
-                host.token,
-                *verb[1:],
-            )
-            result = self.R(
-                ["strace", "-f", "-yy", "-o", log, "-e", "trace=%file,%desc", *command], 30
-            )
-            if result.returncode:
-                raise RuntimeError("L17 traced command failed: " + tag)
-            records = log.read_text().splitlines()
-            mutation_points = [
-                i
-                for i, line in enumerate(records)
-                if event in line
-                and str(path) in line
-                and ("= 0" in line or event == ".closed" and "O_EXCL" in line)
-            ]
-            if not mutation_points or not any(
-                "fsync(" in line and f"<{path}>" in line
-                for line in records[max(mutation_points) + 1 :]
-            ):
-                return False
+
+        def legacy_replace(path, data, **kwargs):
+            if path == receipt:
+                path.write_bytes(data)
+            else:
+                original_write(path, data, **kwargs)
+
+        original_write = H.D2
+        for tag, verb, transition, paths in mutations:
+            overrides = {}
+            if mutant == "old-receipt" and tag == "receipt":
+                overrides["D2"] = legacy_replace
+            elif mutant is True and tag == "acquire":
+                overrides["D4"] = lambda _fd: None
+            with patch.multiple(H, **overrides) if overrides else nullcontext():
+                if not synced_after(
+                    lambda verb=verb: H.invoke(host, verb[0], verb[1:]), transition, paths
+                ):
+                    if mutant:
+                        return False
+                    raise H.Refusal(f"L17 {tag} missing post-mutation directory sync")
+        H.require(not lock.exists() and not retired.exists(), "L17 lock retirement")
         fixture.ledger.write_bytes(b"70\n7")
         if mutant == "old-ledger":
             with fixture.ledger.open("ab") as legacy:
@@ -2806,6 +2943,10 @@ def run_attempt(live, case, mutant):
     finally:
         pending = sys.exception()
         try:
+            tails = live.unit_tails(getattr(failure, "fixture_unit", None))
+        except OSError:
+            tails = "unit logs unavailable"
+        try:
             live.cleanup()
         except Exception as error:  # noqa: BLE001 - retain scratch when teardown is unverified
             if isinstance(pending, (SystemExit, KeyboardInterrupt)):
@@ -2818,18 +2959,18 @@ def run_attempt(live, case, mutant):
                 else ""
             )
             raise CleanupFailed(
-                f"{case.__name__}: cleanup failed: {error} at {error_location(error)}{prior} {detail}".rstrip()
+                f"{case.__name__}: cleanup failed: {error} at {error_location(error)}{prior} {detail} {tails}".rstrip()
             ) from error
     if failure is not None:
         notes = getattr(failure, "__notes__", ())
         detail = notes[-1] if notes else live.failures[-1] if live.failures else ""
         where = "" if notes else f" at {error_location(failure)}"
         raise RuntimeError(
-            f"{case.__name__}: {failure or type(failure).__name__}{where} {detail}".rstrip()
+            f"{case.__name__}: {failure or type(failure).__name__}{where} {detail} {tails}".rstrip()
         ) from failure
 
 
-def run_rows(root, alias, rows, make_live=Live):
+def run_rows(root, alias, rows, make_live=Live, *, keep_failed=False, selected=False):
     failed = []
     for label, *cases in rows:
         row_root = root / label
@@ -2860,6 +3001,7 @@ def run_rows(root, alias, rows, make_live=Live):
         except OSError as error:
             failure = f"{error} at {error_location(error)}"
         finally:
+            retain |= keep_failed and failure is not None
             if sys.exception() is None and created and not retain:
                 try:
                     shutil.rmtree(row_root)
@@ -2871,22 +3013,34 @@ def run_rows(root, alias, rows, make_live=Live):
         else:
             failed.append(label)
             reason = " ".join(failure.splitlines())
-            if retain:
+            if retain and created:
                 reason += f"; retained row {row_root}"
             print(f"{label} FAIL {reason}", flush=True)
     passed = f"{len(rows) - len(failed)}/{len(rows)}"
+    label = "R38 r4 LIVE SELECTED" if selected else "R38 r4 LIVE"
     if failed:
-        print(f"R38 r4 LIVE INCOMPLETE {passed}: {', '.join(failed)}", flush=True)
+        print(f"{label} INCOMPLETE {passed}: {', '.join(failed)}", flush=True)
         return 1
-    print(f"R38 r4 LIVE COMPLETE {passed}", flush=True)
+    print(f"{label} COMPLETE {passed}", flush=True)
     return 0
 
 
-def main(parent, ssh_alias):
+def select_rows(rows, only):
+    if only is None:
+        return rows
+    requested = only.split(",")
+    labels = {row[0] for row in rows}
+    if len(set(requested)) != len(requested) or not set(requested) <= labels:
+        raise SystemExit("fixture --only needs distinct row names from L1 through L25")
+    return tuple(row for row in rows if row[0] in requested)
+
+
+def main(parent, ssh_alias, only=None, keep_failed=False):
     if sys.platform != "linux" or os.getuid() == 0:
         raise SystemExit("fixtures require the unprivileged build host user manager")
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", ssh_alias):
         raise SystemExit("invalid fixture SSH alias")
+    check_tools(BOOTSTRAP_TOOLS)
     parent = Path(parent).resolve(strict=True)
     prefix = "design-r4-fixture-"
     root = Path(tempfile.mkdtemp(dir=parent, prefix=prefix))
@@ -2902,7 +3056,7 @@ def main(parent, ssh_alias):
         H.D2(challenge, value.encode())
         query = ["/usr/bin/python3", "-I", "-B", "-c", LOGIN_QUERY, str(challenge), *LOGIN_ENV]
         echo = Live(root).R(
-            [*SSH_CLIENT, ssh_alias, shlex.join(["timeout", "-k", "2", "5", *query])], 14
+            [*SSH_CLIENT, ssh_alias, shlex.join(["/usr/bin/timeout", "-k", "2", "5", *query])], 14
         )
         if echo.returncode:
             raise H.Refusal(failure_text(["ssh"], echo.returncode, echo.stderr))
@@ -2937,7 +3091,19 @@ def main(parent, ssh_alias):
         )
 
         with login_context(sample, root):
-            return run_rows(root, ssh_alias, rows)
+            check_tools(ROW_TOOLS)
+            optional = "available" if shutil.which("coredumpctl") else "unavailable"
+            print(
+                f"PASS fixture executables: {' '.join(dict.fromkeys(ROW_TOOLS))}; coredumpctl optional ({optional})",
+                flush=True,
+            )
+            return run_rows(
+                root,
+                ssh_alias,
+                select_rows(rows, only),
+                keep_failed=keep_failed,
+                selected=only is not None,
+            )
     except (H.Refusal, ValueError, KeyError, OSError, subprocess.SubprocessError) as error:
         raise SystemExit(f"fixture login preflight: {error}") from None
     finally:
@@ -2948,6 +3114,4 @@ def main(parent, ssh_alias):
 
 if __name__ == "__main__":
     PREFLIGHT.check()
-    if len(sys.argv) != 4:
-        raise SystemExit("usage: live.py KIT FIXTURE_PARENT FIXTURE_SSH_ALIAS")
-    sys.exit(main(sys.argv[2], sys.argv[3]))
+    sys.exit(main(ARGS.fixture_parent, ARGS.ssh_alias, ARGS.only, ARGS.keep_failed))

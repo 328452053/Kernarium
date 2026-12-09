@@ -7,7 +7,7 @@ import os
 import subprocess
 import sys
 import tempfile
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
@@ -108,10 +108,10 @@ def login_and_clients(root):
 
 
 def repeated_rows(root):
-    class Row:
+    class Row(live.Live):
         def __init__(self, path):
+            super().__init__(path)
             self.path = path
-            self.failures = []
 
         def scenario(self, mutant):
             label = self.path.parent.name
@@ -159,6 +159,169 @@ def repeated_rows(root):
         "PASS r4f failed rows continue, negative controls stay fatal to their row, and unsafe cleanup retains only its row"
     )
     print("PASS r4g non-command row failure includes the last traceback frame")
+
+
+def failing_unit_logs(root):
+    class Row(live.Live):
+        def scenario(self, mutant):
+            if mutant:
+                return False
+            run = self.root / "run"
+            logs = run / "logs"
+            logs.mkdir(parents=True)
+            binding = "/fixture/long-private-value"
+            self.unit_runs[run] = (binding,)
+            (logs / "probe1.out").write_bytes(
+                b"OLD" + binding.encode() + b"a" * 565 + b"unit hooks present or unreadable"
+            )
+            (logs / "probe1.final").write_text(f"{binding} holder failed\n")
+            raise RuntimeError("U2")
+
+        def cleanup(self):
+            for run in self.unit_runs:
+                for path in (run / "logs").iterdir():
+                    path.write_text("TEARDOWN")
+
+    rows = (("L1", "scenario"), ("L5", "scenario"))
+    selected = live.select_rows(rows, "L5")
+    assert selected == (rows[1],)
+    for invalid in ("L5,L5", "L25", "L5,"):
+        try:
+            live.select_rows(rows, invalid)
+        except SystemExit:
+            pass
+        else:
+            raise AssertionError("invalid row selection accepted")
+    out = io.StringIO()
+    with redirect_stdout(out):
+        assert live.run_rows(root, "fixture", selected, Row, keep_failed=True, selected=True) == 1
+    lines = out.getvalue().splitlines()
+    fail = next(line for line in lines if line.startswith("L5 FAIL"))
+    assert "probe1.out=" in fail and "unit hooks present or unreadable" in fail
+    assert "probe1.final='<binding> holder failed" in fail
+    assert "TEARDOWN" not in fail and "OLD" not in fail and "private-value" not in fail
+    assert "retained row " in fail and (root / "L5").is_dir()
+    assert not (root / "L1").exists() and lines[-1] == "R38 r4 LIVE SELECTED INCOMPLETE 0/1: L5"
+    print(
+        "PASS r4h selected rows retain failed scratch and report redacted unit tails before teardown"
+    )
+
+
+def manager_readback(root):
+    H = live.H
+    host = H.Host(root, "a" * 32)
+    log = host.run / "logs/probe1.out"
+    log.parent.mkdir(parents=True)
+    facts = {"env": {}, "limits": {"NOFILE": [1024, 524288], "AS": [-1, -1]}}
+    expected = H.E(host, "probe1", ["probe"], facts, {}, root / "helper", "b" * 64)
+    show = (
+        "Type=exec\nRuntimeDirectory=r38-probe1-" + host.token + "\n"
+        "ExitType=main\nKillMode=control-group\nSendSIGKILL=yes\n"
+        "TimeoutStopUSec=30s\nRuntimeMaxUSec=2min\nRestart=no\nNice=10\nUMask=0077\n"
+        f"WorkingDirectory={host.run}\n"
+        "LimitCORE=0\nLimitCORESoft=0\nTasksMax=infinity\nOOMPolicy=stop\n"
+        "UnsetEnvironment=SSH_AUTH_SOCK QT_ACCESSIBILITY ENV BASH_ENV "
+        "GPG_AGENT_INFO LD_AUDIT GLIBC_TUNABLES LD_LIBRARY_PATH LD_PRELOAD\n"
+        "LimitNOFILE=524288\nLimitNOFILESoft=1024\nLimitAS=infinity\nLimitASSoft=infinity\n"
+        "StandardOutput=append\nStandardError=append\n"
+        "RuntimeDirectoryMode=0700\nRuntimeDirectoryPreserve=no\n"
+    )
+    fields = H.expected_readback(expected["properties"])
+    try:
+        H.check_readback(fields, H.fields(show))
+    except H.Refusal as error:
+        assert str(error) == "incomplete unit property readback"
+    else:
+        raise AssertionError("71j omission control passed")
+
+    native_fstat = os.fstat
+    native_fcntl = H.fcntl.fcntl
+    hooks = "a(sasbttttuii) 0\n" * 2
+    with log.open("ab") as stream:
+
+        def log_fd(fd):
+            return stream.fileno() if fd in (1, 2) else fd
+
+        with (
+            patch.object(H, "systemctl", return_value=show) as manager,
+            patch.object(H, "output", return_value=hooks) as bus,
+            patch.object(H.os, "fstat", side_effect=lambda fd: native_fstat(log_fd(fd))),
+            patch.object(
+                H.fcntl, "fcntl", side_effect=lambda fd, how: native_fcntl(log_fd(fd), how)
+            ),
+        ):
+            assert H.validate_properties(expected)["ExecStopPost"] == ""
+            assert "--property=ExecStartPre" not in manager.call_args.args
+            assert "--property=ExecStopPost" not in manager.call_args.args
+            assert bus.call_args.args[0][-4:] == [
+                "/org/freedesktop/systemd1/unit/r38_2dprobe1_2d" + host.token + "_2eservice",
+                "org.freedesktop.systemd1.Service",
+                "ExecStartPre",
+                "ExecStopPost",
+            ]
+            for bad in ("", 'a(sasbttttuii) 1 "/bin/true"\na(sasbttttuii) 0\n'):
+                bus.return_value = bad
+                try:
+                    H.validate_properties(expected)
+                except H.Refusal as error:
+                    assert str(error) == "unit hooks present or unreadable"
+                else:
+                    raise AssertionError("missing or nonempty typed hooks accepted")
+            bus.return_value = hooks
+            manager.return_value = show.replace("SSH_AUTH_SOCK ", "")
+            try:
+                H.validate_properties(expected)
+            except H.Refusal as error:
+                assert str(error) == "unit property mismatch: UnsetEnvironment"
+            else:
+                raise AssertionError("incomplete environment scrub accepted")
+    inv = "1" * 32
+    for rc, result, status in ((0, "success", "SUCCESS"), (1, "exit-code", "FAILURE")):
+        output = (
+            f"Running as unit: r38-fixture.service; invocation ID: {inv}\n"
+            f"Finished with result: {result}\n"
+            f"Main processes terminated with: code=exited, status={rc}/{status}\n"
+            "Service runtime: 4ms\nCPU time consumed: 4ms\nMemory peak: 1.7M (swap: 0B)\n"
+        )
+        assert (
+            H.final_record(output, rc)
+            == f"inv={inv} result={result} main=exited/{rc} rc={rc} end\n"
+        )
+    print(
+        "PASS r4h systemd 257 readback, typed empty hooks, strict scrub and captured wait formats"
+    )
+
+
+def durability_without_tracer(root):
+    fixture = live.Live(root)
+    host = live.H.Host
+    keys = {"key pathname": "absent", "signer ended": "yes", "writer ended": "yes"}
+    with (
+        patch.object(live.FixtureTransport, "install_H"),
+        patch.object(host, "cgroups", return_value=[]),
+        patch.object(host, "idle", return_value=True),
+        patch.object(host, "key_fields", return_value=keys),
+    ):
+        assert fixture.L17_host()
+        for mutant in (True, "old-receipt", "old-ledger"):
+            assert fixture.L17_host(mutant) is False
+    print("PASS r4h L17 real file operations and sync ordering; all three controls fail")
+
+
+def missing_tools():
+    err = io.StringIO()
+    with redirect_stderr(err), patch.object(live.shutil, "which", return_value=None):
+        try:
+            live.check_tools(("busctl", "systemctl"))
+        except SystemExit as error:
+            assert error.code == 1
+        else:
+            raise AssertionError("missing tool accepted")
+    assert err.getvalue().splitlines() == [
+        "fixture preflight: missing executable busctl",
+        "fixture preflight: missing executable systemctl",
+    ]
+    print("PASS r4h executable preflight reports one line per missing tool")
 
 
 def unit_environments(root):
@@ -259,9 +422,13 @@ if __name__ == "__main__":
         rows = root / "rows"
         rows.mkdir()
         repeated_rows(rows)
+        failing_unit_logs(rows)
         token_cleanup(root)
         unit_environments(root)
         install_stage(root)
+        manager_readback(root)
+        durability_without_tracer(root)
+        missing_tools()
     with patch.object(os, "supports_dir_fd", set()):
         try:
             live.PREFLIGHT.check()

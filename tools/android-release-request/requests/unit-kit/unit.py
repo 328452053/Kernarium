@@ -1503,10 +1503,37 @@ def expected_readback(properties):
     return fields
 
 
+def readback(unit, fields):
+    hooks = ("ExecStartPre", "ExecStopPost")
+    observed = show(unit, *(name for name in fields if name not in hooks))
+    # systemctl show omits empty Exec* arrays even when explicitly requested.
+    label = "".join(
+        chr(byte) if chr(byte).isalnum() and byte < 128 else f"_{byte:02x}"
+        for byte in unit.encode("ascii")
+    )
+    raw = output(
+        [
+            "env",
+            f"XDG_RUNTIME_DIR=/run/user/{os.getuid()}",
+            "busctl",
+            "--user",
+            "--no-pager",
+            "get-property",
+            "org.freedesktop.systemd1",
+            "/org/freedesktop/systemd1/unit/" + label,
+            "org.freedesktop.systemd1.Service",
+            *hooks,
+        ]
+    )
+    require(raw == "a(sasbttttuii) 0\n" * len(hooks), "unit hooks present or unreadable")
+    observed.update(dict.fromkeys(hooks, ""))
+    return observed
+
+
 def validate_properties(expected):
     wanted = expected["properties"]
     fields = expected_readback(wanted)
-    observed = show(expected["unit"], *fields)
+    observed = readback(expected["unit"], fields)
     check_readback(fields, observed)
     for name, fd in (("StandardOutput", 1), ("StandardError", 2)):
         if name in wanted:

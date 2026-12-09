@@ -15,7 +15,8 @@ the seal before qualification. The offline fixtures use generated data and
 transport shims. The live fixtures use the builder's user manager and run
 under the operator's job lock. The loopback challenge samples the SSH login
 context for local substitutes, and each row reports its result after its own
-teardown.
+teardown. Selected qualification rows and retained failure logs support
+diagnosis without qualifying a partial run.
 
 The manager may carry `QT_ACCESSIBILITY`, `GPG_AGENT_INFO` and
 `SSH_AUTH_SOCK`. Every unit clears these names before its first executable
