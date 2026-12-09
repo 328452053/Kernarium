@@ -849,12 +849,14 @@ final class AppModel {
         runEngine = engine
         runOnJit = jitAvailable ? engine == .jit : nil
     }
+    #if !NO_JIT
     /// The row's look for that state, where a runtime that cannot prepare
     /// JIT memory says so (it has nothing to be mended by).
     var jitLook: JitStatusLook {
         let state = jitStatus.state
         return state == .failed && jitCoordinator.preparationUnsupported ? .unsupported : state.look
     }
+    #endif
     /// Reads whether a debugger that serves the request is attached now. The
     /// preview and a test without a driver play one through `jit` itself.
     func refreshJit() { jitCoordinator.refresh() }
@@ -1594,9 +1596,27 @@ final class AppModel {
             case .addToHomeScreen: hostOffersAddToHomeScreen
             case .sendFeedback: offersSendFeedback
             case .screenArea: offersScreenArea
+            case .jit: offersJit
+            case .updateNotice: offersUpdateNotice
             }
         }
     }
+
+    /// The JIT is in this build, which Home's status and the notes about it
+    /// say (`WhatsNewFeature.jit`): not the AltStore configuration's (`NO_JIT`).
+    var offersJit: Bool {
+        #if NO_JIT
+        false
+        #else
+        true
+        #endif
+    }
+
+    /// The build names an update source, so Home can show the update notice
+    /// and the notes about it say so (`WhatsNewFeature.updateNotice`). The
+    /// launch states it from the build's Info (`AppEntry`); every entry is
+    /// listed until it has.
+    var offersUpdateNotice = true
 
     /// Send feedback is in this build and names a receiver: what an entry of
     /// the notes about it asks (`WhatsNewFeature.sendFeedback`).
@@ -3021,7 +3041,9 @@ final class AppModel {
             runEnded(RunEnd(result: 0, stoppedByUser: true, beforeRuntime: true), uptimeSeconds: nil)
         }
         jitRowFocusPending = true
+        #if !NO_JIT
         announce(jitLook.spoken)
+        #endif
     }
 
     func factoryReset() {
@@ -3819,13 +3841,17 @@ extension AppModel: JitCoordinatorHost {
     var jitHomeShowingWithGuest: Bool { phase == .home && guest != nil }
     var jitApplicationActive: Bool { applicationActive }
     func jitAnnounceTimeout() {
+        #if !NO_JIT
         announce(JitStatusLook.timedOut.spoken)
+        #endif
         androidAppsStikDebugWaitEnded()
     }
     /// The wait ended because a debugger attached and a preparation began (or
     /// it was prepared already): Start is back, and the row says where JIT is.
     func jitAnnounceWaitEnded() {
+        #if !NO_JIT
         announce(jitLook.spoken)
+        #endif
         androidAppsStikDebugWaitEnded()
     }
     /// The wait ended with nothing to say (the JIT stopped being offered, the

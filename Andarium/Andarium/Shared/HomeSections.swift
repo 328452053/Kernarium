@@ -792,7 +792,9 @@ extension View {
 /// translated libraries are always on. "120 Hz" is in the Display sheet.
 struct HomePerformanceSection: View {
     @Environment(AppModel.self) private var model
+    #if !NO_JIT
     @AccessibilityFocusState private var jitRowFocused: Bool
+    #endif
 
     /// A row of the section, top to bottom.
     enum Row: CaseIterable {
@@ -801,21 +803,24 @@ struct HomePerformanceSection: View {
 
     /// The rows the build and the state draw; the section is these and nothing
     /// else, so a row that is left out here is left out of the section, and no
-    /// row leaves no section.
-    static func rows(jitAvailable: Bool) -> [Row] {
+    /// row leaves no section. The JIT row needs a build that has the JIT
+    /// (`AppModel.offersJit`: not the AltStore configuration's) and a runtime
+    /// that offers it.
+    static func rows(jitAvailable: Bool, offersJit: Bool) -> [Row] {
         Row.allCases.filter { row in
             switch row {
-            case .jit: jitAvailable
+            case .jit: offersJit && jitAvailable
             }
         }
     }
 
     var body: some View {
-        let rows = Self.rows(jitAvailable: model.jitAvailable)
+        let rows = Self.rows(jitAvailable: model.jitAvailable, offersJit: model.offersJit)
         if model.guest != nil, !rows.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Performance").homeSectionHeading()
                 VStack(alignment: .leading, spacing: Self.groupSpacing) {
+                    #if !NO_JIT
                     if rows.contains(.jit) {
                         JitStatusGroup(
                             look: model.jitLook,
@@ -834,6 +839,7 @@ struct HomePerformanceSection: View {
                                 model.jitRowFocusPending = false
                             }
                     }
+                    #endif
                 }
             }
             .id("performance")

@@ -16,7 +16,8 @@ script neither builds nor signs anything.
 A developer build can stage an unsigned proof image instead (`--release DIR
 --unsigned-proof`): the proof of a change before a release carries it, built
 from unsigned target files. It is staged with a manifest that still says it is
-an unsigned proof, and an archive of the Release configuration refuses it
+an unsigned proof, and an archive of the Release or AltStore configuration
+refuses it
 (`scripts/check-embedded-artifacts.py`). Staging completes the proof's
 manifest, so the manifest records the digest of the one it was staged from
 (`proof_staging.original_manifest_sha256`), when the proof commits to its system

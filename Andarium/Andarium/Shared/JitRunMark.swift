@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#if !NO_JIT
+
 import AndariumCore
 import SwiftUI
 import UIKit
@@ -85,3 +87,5 @@ struct JitTag: View {
         }
     }
 }
+
+#endif

@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-#include "cpu/arm64/gadgets/sme_support.hpp"
 #include "cpu/arm64/sme_profile.hpp"
 #include "cpu/engine_factory.hpp"
 #include "platform/apple/host_features.hpp"
@@ -76,9 +75,9 @@ void pstate_survives_boundary()
 	 * is undefined and the kernel's PSTATE.SSBS passes through untouched.
 	 * Without SME, SVCR comes back zero and SMSTART is undefined. When the
 	 * run implements SME (the policy on a host with the profile), the
-	 * static runtime's gadget engine runs SMSTART at sme_support control
-	 * and above: a task without SME storage asks for it and retires
-	 * nothing, and with storage the guest SVCR survives the boundary. */
+	 * static runtime's gadget engine runs SMSTART: a task without SME
+	 * storage asks for it and retires nothing, and with storage the guest
+	 * SVCR survives the boundary. */
 	constexpr unsigned long generation = 201;
 	constexpr std::uint64_t base = 0x51'0000;
 	constexpr std::uint32_t pstate_ssbs = 0x0000'1000U;
@@ -96,9 +95,7 @@ void pstate_survives_boundary()
 	registers.pc = base;
 	registers.pstate = pstate_ssbs;
 	const bool sme = sme_vector_length() != 0;
-	const bool smstart = sme &&
-		uml::cpu::arm64::gadgets::sme_support !=
-			uml::cpu::arm64::SmeSupport::none;
+	const bool smstart = sme;
 	registers.svcr = sme ? 0 : 3;
 
 	require(enter(registers, fp, generation) == DARWIN_UML_EVENT_SYSCALL);

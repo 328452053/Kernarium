@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#if !NO_JIT
+
 import GuestHostCore
 import SwiftUI
 import UIKit
@@ -72,3 +74,5 @@ final class JitDisplayFrame {
         }
     }
 }
+
+#endif

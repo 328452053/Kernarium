@@ -229,8 +229,17 @@ struct HomePerformanceTests {
     /// row leaves no section, heading included, on a screen that shows 120 Hz
     /// as on one that does not (the 120 Hz row is the Display sheet's).
     @Test func withNoRowThereIsNoSection() async throws {
-        #expect(HomePerformanceSection.rows(jitAvailable: true) == [.jit])
-        #expect(HomePerformanceSection.rows(jitAvailable: false).isEmpty)
+        #expect(HomePerformanceSection.rows(jitAvailable: true, offersJit: true) == [.jit])
+        #expect(HomePerformanceSection.rows(jitAvailable: false, offersJit: true).isEmpty)
+        // A build without the JIT (the AltStore configuration's `NO_JIT`) has no JIT row, whatever the runtime
+        // offers, and no 120 Hz row either: on a screen that shows 120 Hz it has no Performance section at all.
+        #expect(HomePerformanceSection.rows(jitAvailable: true, offersJit: false).isEmpty)
+        #expect(HomePerformanceSection.rows(jitAvailable: false, offersJit: false).isEmpty)
+        #if NO_JIT
+        #expect(!model(highRefresh: true, jit: true, aot: true).offersJit, "the build has no JIT")
+        #else
+        #expect(model(highRefresh: true, jit: true, aot: true).offersJit, "the build has the JIT")
+        #endif
         let lease = try await HostWindow.take()
         defer { lease.give() }
         // The translated libraries are no row: a build that carries them and has

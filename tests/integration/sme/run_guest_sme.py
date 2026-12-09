@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Run the guest SME tests on one execution engine.
 
-The tests need a host with SME and an engine at SmeSupport control or better
-(the SME control core). While the host or the
+The tests need a host with SME and an engine at SmeSupport::complete or
+better. While the host or the
 engine falls short, the runner names the test, says why it is skipped and
 exits with CTest's skip status. Otherwise it runs, with the guest-SME policy
 at its default (on), in order:
@@ -49,10 +49,9 @@ from guest import ConsoleProcess, Guest, GuestFile, emulator_arguments  # noqa: 
 
 
 SKIP = 77
-SUPPORT_LEVELS = ("none", "control", "complete", "sme2")
+SUPPORT_LEVELS = ("complete", "sme2")
 PROBE_MODES = ("kernel", "spin", "engine", "engine-spin")
 SME_MODES = (*PROBE_MODES, "terminate", "glibc")
-ENGINE_MODES = ("engine", "engine-spin", "glibc")
 # Each terminating signal and the emulator's status after it: the kernel's
 # fatal handlers exit 128 + n for SIGINT and SIGTERM, and SIGHUP takes its
 # default action. SIGQUIT is blocked on the carriers with them and takes the
@@ -166,8 +165,8 @@ def main() -> int:
     parser.add_argument("--probe", required=True, type=pathlib.Path)
     parser.add_argument("--glibc-probe", required=True, type=pathlib.Path)
     parser.add_argument("--engine-support-tool", type=pathlib.Path)
-    parser.add_argument("--minimum-support", choices=SUPPORT_LEVELS,
-                        default="control")
+    parser.add_argument("--minimum-support", choices=("none", *SUPPORT_LEVELS),
+                        default="complete")
     parser.add_argument("--modes", default=",".join(SME_MODES),
                         help='SME modes, comma-separated, or "off" alone')
     parser.add_argument("--ncpus", type=int, default=2)
@@ -202,8 +201,6 @@ def main() -> int:
                   f"support is {level}; these tests need "
                   f"{arguments.minimum_support}")
             return SKIP
-        if level == "none":
-            modes = [mode for mode in modes if mode not in ENGINE_MODES]
 
     os.environ.pop("DARWIN_UML_GUEST_SME", None)
     failures = 0

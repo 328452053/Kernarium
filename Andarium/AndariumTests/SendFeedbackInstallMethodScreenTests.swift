@@ -124,6 +124,59 @@ struct SendFeedbackInstallMethodScreenTests {
         sheet.close()
     }
 
+    // MARK: A build that states its source
+
+    @Test func aDebugBuildStatesNoSourceAndAsksThePerson() {
+        let fixture = fixture()
+        defer { fixture.tearDown() }
+        #expect(SendFeedbackConfiguration.installChannel == nil, "only the AltStore configuration states one")
+        #expect(fixture.app.feedbackServices.installChannel == nil)
+        let sheet = fixture.sheet()
+        #expect(sheet.offersInstallChoice)
+        sheet.close()
+    }
+
+    @Test func aBuildThatStatesItsSourceSaysItWhateverAnotherBuildKeptAndTakesNoChoice() throws {
+        let fixture = fixture()
+        defer { fixture.tearDown() }
+        SendFeedbackInstallPreference(defaults: fixture.defaults).keep(.sideStore)
+        fixture.app.feedbackServices.installChannel = SendFeedbackInstallChannel.altStorePAL
+        let sheet = fixture.sheet()
+        #expect(!sheet.offersInstallChoice)
+        #expect(sheet.installMethod == nil, "the stored tool is not read")
+        #expect(sheet.information.lines[1] == "Installed with: AltStore PAL")
+        sheet.chooseInstallMethod(.feather)
+        #expect(sheet.installMethod == nil && fixture.stored == "sideStore", "a choice changes nothing and is not kept")
+        sheet.form.problem = "It stops"
+        sheet.form.details = "Every time."
+        sheet.sendAnyway()
+        let request = try #require(fixture.composer.request)
+        #expect(request.body.contains("\nInstalled with: AltStore PAL\n"))
+        #expect(!request.body.contains("SideStore") && !request.body.contains("Feather") && !request.body.contains("not stated"))
+        sheet.close()
+    }
+
+    @Test func theSheetOfABuildThatStatesItsSourceHasNoPicker() async throws {
+        let fixture = fixture()
+        defer { fixture.tearDown() }
+        fixture.app.feedbackServices.installChannel = SendFeedbackInstallChannel.altStorePAL
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        var shown: SendFeedbackModel?
+        let controller = hostSheet(fixture, in: lease, prepare: { shown = $0 })
+        // The fields below the picker's place are drawn: the sheet is whole, and has no row to say how it was installed.
+        let drawn = await eventually {
+            controller.view.setNeedsLayout()
+            controller.view.layoutIfNeeded()
+            let words = nodes(in: controller.view).compactMap(\.accessibilityLabel)
+            return shown != nil && words.contains("What went wrong?") && words.contains("What did you do, and what happened?")
+        }
+        try #require(drawn, "the sheet was not drawn; is ApplicationAccessibilityEnabled on?")
+        let words = nodes(in: controller.view).compactMap(\.accessibilityLabel)
+        #expect(!words.contains("Installed with"), "\(words)")
+        shown?.close()
+    }
+
     // MARK: Remembered
 
     @Test func theLastChoiceIsOfferedAgainByTheNextSheetAndNotChosenForgetsIt() {

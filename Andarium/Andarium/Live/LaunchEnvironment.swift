@@ -299,10 +299,16 @@ extension AppEntry {
     /// The settings, besides those `LaunchOverrides` reads, that a harness or a
     /// developer's launch states: the JIT, the engine, the debugger that serves
     /// it and the haptics. A person's launch states none of them.
+    #if !NO_JIT
     private static let harnessSettings = [
         JitLaunchPolicy.jitSetting, JitLaunchPolicy.engineSetting, JitDebugger.servesSetting,
         HapticsLaunch.environmentName,
     ]
+    #else
+    private static let harnessSettings = [
+        JitLaunchPolicy.jitSetting, JitLaunchPolicy.engineSetting, HapticsLaunch.environmentName,
+    ]
+    #endif
 
     /// Whether the launch removes the value earlier versions stored for the
     /// JIT switch (`RetiredJitSwitch`). Only a person's own launch does, and

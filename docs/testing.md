@@ -290,8 +290,9 @@ xcodebuild test -project Andarium/Andarium.xcodeproj -scheme Andarium \
 - Tooling CTests (`ctest -N -L tooling`) cover privacy manifests, touch
   feedback, acknowledgements, local xcconfig ignores, the shared `GuestHost/UI`
   folder's membership in each application and preview target, Send
-  feedback/Bluetooth settings, copy-mode document pickers, Release archive
-  checks (`andarium-release-archive`), and the iOS JIT debugger
+  feedback/Bluetooth settings, the AltStore configuration
+  (`andarium-altstore-configuration`), copy-mode document pickers, Release
+  archive checks (`andarium-release-archive`), and the iOS JIT debugger
   (`run_ios_device_android.py --engine jit` is the device JIT lane).
 
 ### UI automation on a device

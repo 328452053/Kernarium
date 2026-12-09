@@ -63,7 +63,7 @@ AOT artifact (--aot):
   - without an accepted descriptor (android/lineage-24/metadata/accepted-aot.env)
     an application that packages UmlArm64Aot.framework fails. The descriptor's
     archive field (LINEAGE24_ACCEPTED_AOT_ARCHIVES) is the one switch that lets
-    an archive of Andarium's Release configuration carry the component: a framework in an
+    an archive of Andarium's Release or AltStore configuration carry the component: a framework in an
     archive while it is "no" fails, and so does an archive without one while
     it is "yes";
   - a packaged runtime framework whose load commands name UmlArm64Aot.framework

@@ -90,6 +90,35 @@ struct WhatsNewSheetTests {
         return look()
     }
 
+    /// Info's history page as it is mounted draws an entry for each feature the build has, and none for a
+    /// feature it lacks: the JIT's and the update notice's are left out of a build without them (the
+    /// AltStore configuration), which still draws the entries that a device decides, as written.
+    @Test func theHistoryPageDrawsNoEntryAboutAFeatureTheBuildLacks() async throws {
+        func drawn(lacking: Set<WhatsNewFeature>) async throws -> [String] {
+            let model = updatedModel()
+            let rule = model.whatsNew.showsFeature
+            model.whatsNew.showsFeature = { lacking.contains($0) ? false : rule($0) }
+            let lease = try await HostWindow.take()
+            defer { lease.give() }
+            let controller = UIHostingController(rootView: WhatsNewHistoryPage().environment(model))
+            lease.window.rootViewController = controller
+            controller.view.layoutIfNeeded()
+            let found = await eventually { () -> [String]? in
+                let ids = entryIDs(in: controller.view)
+                return ids.contains("build-19-fixes") ? ids : nil
+            }
+            return try #require(found, "the page is up: is application accessibility on in this Simulator?")
+        }
+        let full = try await drawn(lacking: [])
+        #expect(full.contains("jit") && full.contains("update-notice"), "\(full)")
+        let without = try await drawn(lacking: [.jit, .updateNotice])
+        #expect(!without.contains("jit") && !without.contains("update-notice"), "\(without)")
+        #expect(without == full.filter { $0 != "jit" && $0 != "update-notice" }, "\(without)")
+        for id in ["send-feedback", "keep-media-playing", "add-to-home-screen", "build-16-fixes"] {
+            #expect(without.contains(id), Comment(rawValue: id))
+        }
+    }
+
     /// The sheet as it is mounted, opened before the scene's first reading: it shows the rest of the release,
     /// then Screen area when the reading comes, with no new sheet.
     @Test func aSheetOpenedBeforeTheSceneReadsTheScreenShowsScreenAreaWhenItComes() async throws {

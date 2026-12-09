@@ -413,8 +413,10 @@ final class LiveRuntime: RuntimeDriver {
     private var thermalObserver: NSObjectProtocol?
     /// The sink of the run's console; a test sets its own.
     var console: ConsoleSink?
+    #if !NO_JIT
     /// The debugger side of the JIT, as the launch's environment sets it.
     private let jitDebugger: JitDebugger
+    #endif
     #if DEBUG
     /// The engine the last launch stated to the runtime (a test reads it).
     private(set) var statedEngine: StartEngine?
@@ -427,7 +429,9 @@ final class LiveRuntime: RuntimeDriver {
         keyboardMouse: KeyboardMouse? = nil, thermalOpener: (any GuestStreamOpener)? = nil,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) {
+        #if !NO_JIT
         self.jitDebugger = JitDebugger(environment: environment)
+        #endif
         #if ANDARIUM_BLUETOOTH && DEBUG
         bluetoothReportConsole = BluetoothReportConsole(period: BluetoothReportLaunch.stated(in: environment))
         #endif
@@ -896,6 +900,7 @@ final class LiveRuntime: RuntimeDriver {
         }
     }
 
+    #if !NO_JIT
     func jitDebuggerAttached() -> Bool {
         #if DEBUG
         if let jitAttachedOverride { return jitAttachedOverride() }
@@ -913,6 +918,13 @@ final class LiveRuntime: RuntimeDriver {
         #endif
         return await jitDebugger.prepare(wanted: wanted, shape: shape, flavor: Self.androidFlavor)
     }
+    #else
+    // A build without the JIT has no debugger: nothing is attached, no prepared
+    // memory holds a guest, and a request is never made (`jitAvailable` stays false).
+    func jitDebuggerAttached() -> Bool { false }
+    func jitMemoryFits(_ shape: JitShape) -> Bool { false }
+    func prepareJit(wanted: Bool, shape: JitShape) async -> JitAnswer { .disabled }
+    #endif
 
     private func preparingDisk(_ fraction: Double) {
         guard preparing, let model else { return }
