@@ -26,3 +26,5 @@ allowance. A fixed or deleted finding leaves a stale allowance. The lint
 check prints the in-place refresh command for that family. During a merge,
 the refresh can resolve baseline contents once the source files are merged
 and only keeps allowances present on both sides of a baseline conflict.
+Replacing a finding with an identical occurrence in another file in the same
+change passes because counts are path-independent.

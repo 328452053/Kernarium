@@ -222,6 +222,38 @@ class FormattingCases(RepoCase):
                     self.assertEqual(self.git("show", f":{path}"), "value=1")
                     self.git("update-index", f"--no-{flag}", "--", path)
 
+    def test_save_after_final_check_survives_exchange(self):
+        source = self.put("case.py", "value=1\n")
+        other = self.put("other.py", "value=2\n")
+        self.commit("Add unformatted sources", source.name, other.name)
+        scope = FORMAT["replace_source"].__globals__
+        exchange = scope["exchange_paths"]
+        saved = False
+
+        def save_in_window(directory, temporary, name):
+            nonlocal saved
+            if not saved and name == source.name:
+                saved = True
+                self.run_command(sys.executable, "-c", """
+import os
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+temporary = path.with_suffix(".saving")
+temporary.write_text("value=999\\n")
+os.replace(temporary, path)
+""", source)
+            exchange(directory, temporary, name)
+
+        with patch.dict(scope, exchange_paths=save_in_window):
+            self.formatter("--language", "python", "--mode", "fix", expected=1,
+                           text="case.py: write conflict")
+        self.assertTrue(saved)
+        self.assertEqual(source.read_text(), "value=999\n")
+        self.assertEqual(other.read_text(), "value = 2\n")
+        self.assertEqual(list(self.repo.glob(".format-*")), [])
+
     def test_exclusions_and_symlink_targets_never_written(self):
         held = (MOPS, "generated/nested/new.py")
         for file in (*held, "directory/member.py", "substituted.py", "safe.py"):
@@ -319,12 +351,26 @@ class EquivalenceCases(RepoCase):
         for family, original, formatting, mutant in cases:
             with self.subTest(family=family, original=original):
                 tool = ROOT / f"tools/style/verify-{family}-equivalence.py"
+                context = ("--standalone",) if family == "cpp" else ()
                 before = self.put("before", original)
                 after = self.put("after", formatting)
-                self.run_command(sys.executable, tool, before, after, text="equivalent")
+                self.run_command(sys.executable, tool, before, after, *context, text="equivalent")
                 self.put("after", mutant)
-                self.run_command(sys.executable, tool, before, after, expected=1,
+                self.run_command(sys.executable, tool, before, after, *context, expected=1,
                                  text="differ beyond formatting")
+
+    def test_cpp_self_comparison_and_missing_compile_context(self):
+        tool = ROOT / "tools/style/verify-cpp-equivalence.py"
+        header = ROOT / "tests/unit/arm64/arm64_jit_v2_rows.hpp"
+        self.run_command(sys.executable, tool, header, header, text="equivalent")
+        before = self.put("before.cpp", "#include <assert.h>\nvoid f(int a, int b) { assert(a+b); }\n")
+        after = self.put("after.cpp", before.read_text().replace("a+b", "a + b"))
+        self.run_command(sys.executable, tool, before, after, expected=2,
+                         text="unverified: preprocessing requires the owning compile commands")
+        self.put("before.cpp", '#include "missing-fixture.hpp"\nint n=1;\n')
+        self.put("after.cpp", before.read_text().replace("n=1", "n = 1"))
+        self.run_command(sys.executable, tool, before, after, "--standalone", expected=2,
+                         text="unverified: standalone preprocessing failed")
 
 
 class LintCases(RepoCase):
@@ -452,6 +498,31 @@ class LintCases(RepoCase):
                 self.linter("python", text="0 new, 0 stale")
                 self.assertEqual(len((self.repo / self.BASELINE).read_text().splitlines()),
                                  len(enrolled.splitlines()) - 2)
+
+    def test_descendant_keeps_second_parent_baseline_cap(self):
+        self.put("first.py", "import math\n")
+        self.put("second.py", "import os\n")
+        self.commit("Add two findings", "first.py", "second.py")
+        self.enroll()
+        self.git("switch", "-c", "topic")
+        self.put("first.py", "value = 1\n")
+        self.linter("python", "--refresh")
+        self.commit("Shrink topic baseline", "first.py", self.BASELINE)
+        ours = (self.repo / self.BASELINE).read_text()
+        self.git("switch", "main")
+        self.put("second.py", "value = 2\n")
+        self.linter("python", "--refresh")
+        self.commit("Shrink main baseline", "second.py", self.BASELINE)
+        self.git("switch", "topic")
+        self.run_command("/usr/bin/git", "-c", "commit.gpgsign=false", "merge",
+                         "--no-edit", "main", expected=1, text="CONFLICT")
+        self.put(self.BASELINE, ours)
+        self.put("second.py", "import os\n")
+        self.commit("Reintroduce a finding in the merge", self.BASELINE, "second.py")
+        self.put("unrelated.txt", "Another commit\n")
+        self.commit("Add unrelated file", "unrelated.txt")
+        self.linter("python", "--refresh", expected=1, text="committed baseline grew")
+        self.assertEqual((self.repo / self.BASELINE).read_text(), ours)
 
     def test_lint_excludes_corpus_script_and_tree(self):
         for path in (MOPS, "generated/new.py", "fresh.py"):

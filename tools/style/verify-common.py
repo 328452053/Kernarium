@@ -13,6 +13,10 @@ FORMAT = runpy.run_path(str(SOURCE / "scripts/check-formatting.py"))
 invoke = FORMAT["invoke"]
 
 
+class Unverified(ValueError):
+    """The supplied inputs lack the context needed to finish the proof."""
+
+
 def read(path):
     path = path.absolute()
     return FORMAT["POLICY"]["regular_path"](Path(path.anchor), path.as_posix()[1:]).read_bytes()
@@ -28,6 +32,9 @@ def main(verify, options=None):
     try:
         if not verify(read(args.before), read(args.after), args):
             raise ValueError("inputs differ beyond formatting")
+    except Unverified as error:
+        print(f"{parser.prog}: unverified: {error}", file=sys.stderr)
+        sys.exit(2)
     except (OSError, ValueError, SyntaxError, subprocess.TimeoutExpired) as error:
         sys.exit(f"{parser.prog}: {error}")
     print(f"{parser.prog}: equivalent")

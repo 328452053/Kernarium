@@ -6,7 +6,10 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+import ctypes
 import difflib
+import errno
+from functools import cache
 import hashlib
 import os
 from pathlib import Path
@@ -267,6 +270,59 @@ def dirty_paths(root, changes):
     return dirty
 
 
+class WriteConflict(ValueError):
+    pass
+
+
+@cache
+def exchange_function():
+    # Darwin's descriptor-relative renamex_np and Linux's renameat2 use
+    # the same argument types and flag value for their exchange operation.
+    if sys.platform == "darwin":
+        symbol = "renameatx_np"
+    elif sys.platform == "linux":
+        symbol = "renameat2"
+    else:
+        raise ValueError("write mode requires atomic file exchange on this platform")
+    library = ctypes.CDLL(None, use_errno=True)
+    try:
+        exchange = getattr(library, symbol)
+    except AttributeError as error:
+        raise ValueError(f"write mode requires atomic file exchange ({symbol} unavailable)") from error
+    exchange.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p,
+                         ctypes.c_uint]
+    exchange.restype = ctypes.c_int
+    return exchange
+
+
+def exchange_paths(directory, temporary, name):
+    if exchange_function()(directory, os.fsencode(temporary), directory, os.fsencode(name), 2):
+        error = ctypes.get_errno()
+        if error in {errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EINVAL}:
+            raise ValueError("write mode requires atomic file exchange on the target filesystem")
+        raise OSError(error, os.strerror(error), name)
+
+
+def still_published(directory, name, formatted_stat):
+    try:
+        found = os.stat(name, dir_fd=directory, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    return os.path.samestat(found, formatted_stat)
+
+
+def restore_displaced(directory, temporary, name, formatted_stat):
+    if not still_published(directory, name, formatted_stat):
+        return False
+    exchange_paths(directory, temporary, name)
+    if still_published(directory, temporary, formatted_stat):
+        return True
+    # Another save raced with rollback. Put it back and keep the older
+    # save under the temporary name; neither inode can be discarded.
+    exchange_paths(directory, temporary, name)
+    return False
+
+
 def replace_source(root, path, original, formatted):
     # Open each directory relative to its already-open parent. A hard link
     # to the source is safe because the original inode is never overwritten.
@@ -283,26 +339,44 @@ def replace_source(root, path, original, formatted):
         with os.fdopen(fd, "rb") as source:
             source_stat = os.fstat(source.fileno())
             if not stat.S_ISREG(source_stat.st_mode) or source.read() != original:
-                raise ValueError(f"source changed during formatting: {path}")
+                raise WriteConflict(f"source changed during formatting: {path}")
         # NamedTemporaryFile cannot open relative to a directory descriptor.
         temporary = f".format-{os.urandom(12).hex()}"
         fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600,
                      dir_fd=directory)
+        output = handles.enter_context(os.fdopen(fd, "wb"))
+        formatted_stat = os.fstat(output.fileno())
+        discard_temporary = False
         try:
-            with os.fdopen(fd, "wb") as output:
-                output.write(formatted)
-                os.fchmod(output.fileno(), stat.S_IMODE(source_stat.st_mode))
+            output.write(formatted)
+            output.flush()
+            os.fchmod(output.fileno(), stat.S_IMODE(source_stat.st_mode))
             current = os.stat(name, dir_fd=directory, follow_symlinks=False)
             if (current.st_ino, current.st_dev, current.st_mtime_ns, current.st_ctime_ns) != (
                     source_stat.st_ino, source_stat.st_dev, source_stat.st_mtime_ns,
                     source_stat.st_ctime_ns):
-                raise ValueError(f"source changed during formatting: {path}")
-            os.replace(temporary, name, src_dir_fd=directory, dst_dir_fd=directory)
-        finally:
+                raise WriteConflict(f"source changed during formatting: {path}")
+            exchange_paths(directory, temporary, name)
             try:
-                os.unlink(temporary, dir_fd=directory)
-            except FileNotFoundError:
+                fd = os.open(temporary, nofollow | os.O_NONBLOCK, dir_fd=directory)
+                with os.fdopen(fd, "rb") as displaced:
+                    mode = os.fstat(displaced.fileno()).st_mode
+                    discard_temporary = mode == source_stat.st_mode and displaced.read() == original
+            except OSError:
                 pass
+            if not discard_temporary:
+                recovery = str(Path(path).with_name(temporary))
+                message = f"source changed during formatting: {path}"
+                try:
+                    discard_temporary = restore_displaced(directory, temporary, name, formatted_stat)
+                except (OSError, ValueError):
+                    raise WriteConflict(f"{message}; displaced file kept at {recovery}") from None
+                if not discard_temporary:
+                    message += f"; displaced file kept at {recovery}"
+                raise WriteConflict(message)
+        finally:
+            if discard_temporary or still_published(directory, temporary, formatted_stat):
+                os.unlink(temporary, dir_fd=directory)
 
 
 def line_range(value):
@@ -343,6 +417,8 @@ def parse_args():
 
 def main():
     args = parse_args()
+    if args.mode == "fix":
+        exchange_function()
     root = Path(os.fsdecode(git(Path.cwd(), "rev-parse", "--show-toplevel").rstrip(b"\n")))
     tools = verify_tools(root, args.tools_prefix)
     languages = LANGUAGES if args.language == "all" else (args.language,)
@@ -364,13 +440,18 @@ def main():
             lambda job: format_one(selection, tools, job, args.line_range, configs[job[1]]),
             jobs,
         ) if result[1] != result[2]]
+    conflicted = False
     if args.mode == "fix":
         if changes and not args.allow_dirty:
             dirty = sorted(dirty_paths(root, changes) & {path for path, _, _ in changes})
             if dirty:
                 raise ValueError("refusing to format dirty paths: " + ", ".join(dirty))
         for path, original, formatted in changes:
-            replace_source(root, path, original, formatted)
+            try:
+                replace_source(root, path, original, formatted)
+            except (WriteConflict, FileNotFoundError) as error:
+                print(f"{path}: write conflict: {error}", file=sys.stderr)
+                conflicted = True
     elif args.mode == "diff":
         for path, original, formatted in changes:
             lines = difflib.diff_bytes(
@@ -387,7 +468,7 @@ def main():
             print(f"{path}: formatting differs")
     print(f"{args.language}: {len(jobs)} eligible files, {len(changes)} formatting differences "
           f"({args.scope}, {args.mode})", file=sys.stderr)
-    return int(bool(changes) and args.mode != "fix" and not args.report_only)
+    return int(conflicted or (bool(changes) and args.mode != "fix" and not args.report_only))
 
 
 if __name__ == "__main__":

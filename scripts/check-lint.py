@@ -155,10 +155,8 @@ def baseline(text, *, legacy=False):
     return entries
 
 
-def committed_baseline(root, ref, filename):
-    if not git(root, "ls-tree", "-z", ref, "--", filename):
-        return None
-    text = git(root, "show", f"{ref}:{filename}").decode()
+def baseline_blob(root, oid):
+    text = git(root, "cat-file", "blob", oid).decode()
     return baseline(text, legacy=LEGACY_COLUMNS in text.splitlines())
 
 
@@ -179,28 +177,33 @@ def grew(current, previous):
     return bool(current - previous)
 
 
-def previously_committed(root, ref, filename):
-    previous = git(root, "log", "--first-parent", "--diff-filter=AM", "-1",
-                   "--format=%H", ref, "--", filename).decode().strip()
-    return committed_baseline(root, previous, filename) if previous else None
+def baseline_history(root, filename):
+    # Full path history and per-parent merge diffs retain the cap from a
+    # merged branch even if the resolution matches the first parent's file.
+    entries = git(root, "log", "--full-history", "-m", "--format=", "--raw",
+                  "--no-abbrev", "--no-renames", "-z", "--", filename)
+    objects = set()
+    for metadata in entries.rstrip(b"\0").split(b"\0")[::2]:
+        for oid in metadata.split()[2:4]:
+            if oid.strip(b"0"):
+                objects.add(oid.decode())
+    return objects
 
 
 def verify_shrinkage(root, filename, allowances):
-    tracked = committed_baseline(root, "HEAD", filename)
-    if tracked is None:
-        if previously_committed(root, "HEAD", filename) is not None:
+    history = baseline_history(root, filename)
+    entry = git(root, "ls-tree", "-z", "HEAD", "--", filename)
+    if not entry:
+        if history:
             raise ValueError(f"{filename}: committed baseline was deleted")
         return
+    tracked_oid = entry.split(b"\t", 1)[0].split()[2].decode()
+    tracked = baseline_blob(root, tracked_oid)
     if grew(allowances, tracked):
         raise ValueError(f"{filename}: working baseline grew relative to HEAD")
-    parents = git(root, "log", "--first-parent", "-1", "--format=%P", "--", filename).split()
-    tip_parents = git(root, "show", "-s", "--format=%P", "HEAD").split()
-    if len(tip_parents) > 1:
-        parents.extend(tip_parents)
-    for parent in dict.fromkeys(parents):
-        previous = previously_committed(root, parent.decode(), filename)
-        if grew(tracked, previous):
-            raise ValueError(f"{filename}: committed baseline grew relative to its previous version")
+    for oid in history - {tracked_oid}:
+        if grew(tracked, baseline_blob(root, oid)):
+            raise ValueError(f"{filename}: committed baseline grew relative to an earlier version")
 
 
 def merge_allowances(root, filename):
@@ -240,7 +243,7 @@ def main():
     merging = False
     if args.initialize:
         if ((root / filename).exists() or (root / filename).is_symlink()
-                or previously_committed(root, "HEAD", filename) is not None):
+                or baseline_history(root, filename)):
             raise ValueError(f"{filename}: baseline already exists")
         allowances = Counter()
     else:

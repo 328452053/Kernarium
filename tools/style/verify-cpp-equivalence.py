@@ -53,34 +53,33 @@ def signature(data, language):
     return tokens
 
 
-def stringifies(tokens):
-    return any(
-        len(directive) > 3 and directive[0][0] == b"hash"
-        and directive[1] == (b"raw_identifier", b"define")
-        and any(kind == b"hash" for kind, _ in directive[3:])
-        for directive in tokens
-        if directive and isinstance(directive[0], tuple)
-    )
-
-
 def verify(before, after, args):
+    if before == after:
+        return True
     tokens = signature(before, args.language)
     if tokens != signature(after, args.language):
         return False
-    if not stringifies(tokens):
-        return True
     # Whitespace between tokens is observable after macro stringification.
-    # Ask Clang to expand macros, then compare the resulting token spellings.
+    # Includes, compiler flags and generated definitions can all introduce
+    # stringifying macros. Only an explicitly standalone input can use stdin.
+    unverified = COMMON["Unverified"]
+    if not args.standalone:
+        raise unverified("preprocessing requires the owning compile commands")
     command = ["/usr/bin/xcrun", "clang", "-E", "-P", "-x", args.language, "-"]
     root = COMMON["SOURCE"]
     expand = COMMON["invoke"]
-    return signature(expand(command, root, before), args.language) == signature(
-        expand(command, root, after), args.language)
+    try:
+        return signature(expand(command, root, before), args.language) == signature(
+            expand(command, root, after), args.language)
+    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+        raise unverified(f"standalone preprocessing failed: {error}") from error
 
 
 def options(parser):
     parser.add_argument("--language", choices=("c", "c++", "objective-c", "objective-c++"),
                         default="c++")
+    parser.add_argument("--standalone", action="store_true",
+                        help="preprocess self-contained snippets without project compile flags")
 
 
 if __name__ == "__main__":
