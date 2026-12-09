@@ -51,7 +51,10 @@ lists the handover exclusion; x86 guest runners accept `UML_TEST_JIT_TIER=N`.
   4 GiB, uses `INT 0x80` and raises `#UD` on `SYSCALL`/`SYSENTER`.
 - Inline software TLB misses call into the engine (preserving all live
   registers); page/granule crossings use a bounce buffer, and cross-granule
-  locked operands use `../split_operand_lock.hpp`.
+  locked operands use `../split_operand_lock.hpp`. A locked operand reports
+  every fault as a write, including one met while it is copied, and a locked
+  bit operation probes the whole operand that holds its bit before it changes
+  a byte.
 - The engine registers each frame and acquires a settled
   [page-registry hold](../code_page_registry.hpp) before decoding. It
   declines a fetch when a hold is unavailable. An unsettled page-registry

@@ -33,6 +33,9 @@ void record_fault(NativeExecutionContext &context, std::uint64_t address,
 	} else {
 		context.fault = {address, access};
 	}
+	/* A locked operand faults as a write even while loading its old value. */
+	if (context.split_lock)
+		context.fault.access = ::uml::memory::MemoryAccess::write;
 }
 
 void invalidate_cached_code(NativeExecutionContext &context,

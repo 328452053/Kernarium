@@ -11705,6 +11705,10 @@ void faulting_split_operand_releases_the_lock()
 	const auto faulted = gadgets::execute(built.program, cpu, memory, 64);
 	require(faulted.event == uml::cpu::EngineEvent::memory_fault,
 		"a locked operand past the end of memory did not fault");
+	/* Its old value is read first, but x86 reports a locked operand as a
+	 * write. */
+	require(faulted.fault.access == uml::memory::MemoryAccess::write,
+		"a locked operand past the end of memory did not fault as a write");
 	std::atomic<bool> finished{false};
 	std::atomic<bool> completed{false};
 	std::thread successor{[&] {

@@ -32,6 +32,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <fstream>
 #include <initializer_list>
 #include <iomanip>
@@ -2928,7 +2929,8 @@ struct RetirementCase final {
 		 * operand runs off its page; nop; hlt */
 		{"split-locked-fault", {0x48, 0xc7, 0xc7, 0xfc, 0x0f, 0x00, 0x20,
 			0x90, 0xf0, 0x48, 0x01, 0x07, 0x90, 0xf4}, {{data, data + 0x1000}},
-			"memory_fault", 2, code_address + 8},
+			"memory_fault", 2, code_address + 8, {}, long64, {}, {}, {}, {},
+			write_at(data + page_size)},
 		/* mov $0x32, %eax; mov $0x11111123, %ebx; 8 x nop;
 		 * lock xor %rbx, 1f+1(%rip); 1: mov $0x11111111, %eax; hlt: a
 		 * locked operand across a granule rewrites the block it runs in. */
@@ -3118,6 +3120,66 @@ struct RetirementCase final {
 				.address = code_address + 15,
 				.stop_state = {.xmm0 = 0x1234},
 				.fault = next_page});
+		}
+	}
+	/* A locked read-modify-write whose operand runs off its page reports a
+	 * write at the first byte of the next page, though its old value is
+	 * read first, and that page may be absent or present but read-only. The
+	 * operand and the registers stay as they were. `reach` is how many of
+	 * the operand's bytes lie on the first page; RAX starts at `rax`, which
+	 * a compare-exchange compares with the zero memory. */
+	struct LockedSplit {
+		std::string_view name;
+		std::vector<std::uint8_t> instruction;
+		std::uint64_t reach;
+		std::uint8_t rax;
+	};
+	const LockedSplit locked_splits[]{
+		{"add", {0xf0, 0x48, 0x01, 0x0f}, 4, 0},
+		{"add-32-bit", {0xf0, 0x01, 0x0f}, 2, 0},
+		{"add-16-bit", {0x66, 0xf0, 0x01, 0x0f}, 1, 0},
+		{"xadd", {0xf0, 0x48, 0x0f, 0xc1, 0x0f}, 4, 0},
+		{"xchg", {0x48, 0x87, 0x0f}, 4, 0},
+		{"cmpxchg-equal", {0xf0, 0x48, 0x0f, 0xb1, 0x0f}, 4, 0},
+		{"cmpxchg-unequal", {0xf0, 0x48, 0x0f, 0xb1, 0x0f}, 4, 1},
+		{"cmpxchg8b-unequal", {0xf0, 0x0f, 0xc7, 0x0f}, 4, 1},
+		{"bts", {0xf0, 0x48, 0x0f, 0xab, 0x0f}, 4, 0},
+		{"btr", {0xf0, 0x48, 0x0f, 0xb3, 0x0f}, 4, 0},
+		{"btc", {0xf0, 0x48, 0x0f, 0xbb, 0x0f}, 4, 0},
+		{"bts-32-bit-immediate", {0xf0, 0x0f, 0xba, 0x2f, 0x02}, 2, 0},
+	};
+	/* The cases name themselves by view, so the names outlive this call. */
+	static std::deque<std::string> locked_names;
+	for (const auto &locked : locked_splits) {
+		for (const bool read_only : {false, true}) {
+			const std::string_view name = locked_names.emplace_back(
+				std::string{"locked-split-"} + std::string{locked.name} +
+				(read_only ? "-read-only" : "-absent"));
+			const auto operand = le32(data + page_size - locked.reach);
+			/* mov $operand, %rdi; mov $2, %ecx, a bit offset and a value;
+			 * mov $rax, %eax, unless zero */
+			std::vector<std::uint8_t> code{0x48, 0xc7, 0xc7, operand[0],
+				operand[1], operand[2], operand[3], 0xb9, 2, 0, 0, 0};
+			if (locked.rax != 0)
+				code.insert(code.end(), {0xb8, locked.rax, 0, 0, 0});
+			const auto at = code_address + code.size();
+			const std::size_t before = locked.rax != 0 ? 3 : 2;
+			code.insert(code.end(), locked.instruction.begin(),
+				locked.instruction.end());
+			code.push_back(0xf4);
+			cases.push_back({.name = name,
+				.code = std::move(code),
+				.regions = {{data, data + (read_only ? 2 : 1) * page_size}},
+				.status = "memory_fault",
+				.retired = before,
+				.address = at,
+				.stop_rax = locked.rax,
+				.read_only = read_only ?
+					std::vector<Region>{{data + page_size, data + 2 * page_size}} :
+					std::vector<Region>{},
+				.fault = write_at(data + page_size),
+				.expected_memory = {{data + page_size - 8,
+					std::vector<std::byte>(8)}}});
 		}
 	}
 	return cases;
