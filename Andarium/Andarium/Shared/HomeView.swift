@@ -256,7 +256,7 @@ struct HomeView: View {
         .frame(maxWidth: .infinity)
     }
 
-    /// Performance (120 Hz and JIT), right below Virtual machine, and Background
+    /// Performance (JIT), right below Virtual machine, and Background
     /// (what Android does when Andarium is left) below it.
     @ViewBuilder
     private var developmentSections: some View {

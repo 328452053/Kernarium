@@ -4,36 +4,42 @@ import AndariumCore
 import SwiftUI
 import UIKit
 
-/// What Home's Display row and its sheet say of their own. The sheet's two
-/// parts keep their words (`ScreenAreaWords`, `ResolutionWords`).
+/// What Home's Display row and its sheet say of their own. The sheet's parts
+/// keep their words (`ScreenAreaWords`, `ResolutionWords`, `HighRefreshWords`).
 enum DisplayWords {
     static let title = String(localized: "Display")
     static let change = String(localized: "Change")
     static let changeAccessibility = String(localized: "Change display settings")
     static let footer = String(localized: "Takes effect at the next start.")
 
-    /// The row's line under its title: "804 × 1748 · Whole screen", the screen
-    /// area only where the device offers the choice. Neither known: a blank
-    /// that holds the line's height. A narrow line breaks after the dot, never
-    /// inside the area's name.
-    static func summary(layout: GuestDisplayLayout?, area: ScreenArea?) -> String {
+    /// The row's line under its title: "804 × 1748 · Whole screen · 120 Hz",
+    /// the screen area only where the device offers the choice and 120 Hz only
+    /// while the next start asks for it (`AppModel.asksForHighRefresh`).
+    /// Nothing known: a blank that holds the line's height. A narrow line
+    /// breaks after a dot, never inside a name.
+    static func summary(layout: GuestDisplayLayout?, area: ScreenArea?, highRefresh: Bool) -> String {
         let name = area.map { ScreenAreaWords.name(of: $0).replacingOccurrences(of: " ", with: "\u{00A0}") }
-        let parts = [layout.map { ResolutionWords.pixels($0) }, name].compactMap { $0 }
+        let rate = highRefresh ? HighRefreshWords.title.replacingOccurrences(of: " ", with: "\u{00A0}") : nil
+        let parts = [layout.map { ResolutionWords.pixels($0) }, name, rate].compactMap { $0 }
         return parts.isEmpty ? "\u{00A0}" : ResolutionWords.joined(parts)
     }
 
     /// What VoiceOver reads for the row.
-    static func spokenSummary(layout: GuestDisplayLayout?, area: ScreenArea?) -> String {
-        let parts = [layout.map { ResolutionWords.spokenPixels($0) }, area.map { ScreenAreaWords.name(of: $0) }]
+    static func spokenSummary(layout: GuestDisplayLayout?, area: ScreenArea?, highRefresh: Bool) -> String {
+        let parts = [
+            layout.map { ResolutionWords.spokenPixels($0) }, area.map { ScreenAreaWords.name(of: $0) },
+            highRefresh ? HighRefreshWords.title : nil,
+        ]
         return ([title] + parts.compactMap { $0 }).joined(separator: ", ")
     }
 }
 
 /// The guest's display, as a row of Virtual machine in the shape of its others:
-/// the pixels the guest will get and, where the device offers the choice
-/// (`AppModel.offersScreenArea`), how much of the screen it takes, with Change
-/// opening the sheet that changes both (`DisplaySheet`). Where neither has
-/// anything to choose, the capsule dims.
+/// the pixels the guest will get, where the device offers the choice
+/// (`AppModel.offersScreenArea`) how much of the screen it takes, and "120 Hz"
+/// while the next start asks for it, with Change opening the sheet that
+/// changes them (`DisplaySheet`). Where none has anything to choose, the
+/// capsule dims.
 struct DisplayRow: View {
     static let symbol = "rectangle.inset.filled"
 
@@ -42,15 +48,16 @@ struct DisplayRow: View {
     var body: some View {
         let layout = model.resolutionLayout
         let area = model.offersScreenArea ? model.screenAreaTicked : nil
+        let highRefresh = model.asksForHighRefresh
         SystemRow(
             symbol: Self.symbol, title: DisplayWords.title,
-            subtitle: DisplayWords.summary(layout: layout, area: area),
-            spoken: DisplayWords.spokenSummary(layout: layout, area: area),
+            subtitle: DisplayWords.summary(layout: layout, area: area, highRefresh: highRefresh),
+            spoken: DisplayWords.spokenSummary(layout: layout, area: area, highRefresh: highRefresh),
             button: SystemRowButton(
                 title: DisplayWords.change, identifier: "home-display-change",
                 accessibilityName: DisplayWords.changeAccessibility,
                 inputLabels: [DisplayWords.change, DisplayWords.changeAccessibility],
-                isEnabled: model.resolutionChoices.hasChoice || model.offersScreenArea,
+                isEnabled: model.resolutionChoices.hasChoice || model.offersScreenArea || model.highRefreshOffered,
                 action: { model.sheet = .display }
             )
         )
@@ -85,11 +92,19 @@ struct PresentedDisplaySheet: View {
     }
 }
 
+/// What the sheet's "120 Hz" row says: the name and the note under it.
+enum HighRefreshWords {
+    static let title = String(localized: "120 Hz")
+    static let note = String(localized: "Smoother motion, more battery use.")
+}
+
 /// Change on the Display row: the screen area's choices for the display, each
 /// with a picture of where Android goes and a line, then every resolution, the
-/// sharpest first, with its pixels for the area ticked and its density. One
-/// Save keeps what was changed and nothing else; both take effect when the
-/// guest next starts.
+/// sharpest first, with its pixels for the area ticked and its density, then
+/// "120 Hz" where the screen can show it at the display those choices give
+/// (`AppModel.highRefreshOffered(displaySize:)`). One Save keeps what was
+/// changed and nothing else; all take effect when the guest next starts (the
+/// sheet opens from Home, which shows only while no guest runs).
 struct DisplaySheet: View {
     let voiceOver: Bool
 
@@ -104,6 +119,8 @@ struct DisplaySheet: View {
     /// The resolution picked; nil until a row is. A scale and not a row, as the screen's choices can change under
     /// the sheet (a phone that unfolds).
     @State private var resolution: GuestDisplayScale?
+    /// The "120 Hz" switch as picked; nil until it is touched.
+    @State private var highRefresh: Bool?
     @State private var detent = PresentationDetent.large
     /// VoiceOver has run with the sheet up.
     @State private var voiceOverRan = false
@@ -122,15 +139,31 @@ struct DisplaySheet: View {
         resolution.map { model.resolutionChoices.index(nearest: $0) } ?? model.resolutionIndex
     }
 
+    /// The "120 Hz" switch as the sheet shows it.
+    private var shownHighRefresh: Bool { highRefresh ?? model.highRefreshOn }
+
     private var areaChanged: Bool { area != nil && area != baseline }
     private var resolutionChanged: Bool { shownResolution != model.resolutionIndex }
+    /// The size in points of the display the ticked choices give, which the pixels of a row and the offer follow.
+    private var shownPoints: CGSize? { shownArea.map { model.displayPoints(for: $0) } ?? model.displayPoints }
+    /// Whether the row is drawn: "120 Hz" is on offer for the display the ticked choices give. A 12.9- or 13-inch
+    /// iPad Pro has it at 1.5 and not at its native size, so ticking either shows or takes away the row.
+    private var highRefreshOffered: Bool {
+        let layout = model.resolutionLayout(of: model.resolutionChoices.scale(at: shownResolution), points: shownPoints)
+        return model.highRefreshOffered(displaySize: layout.map { ($0.width, $0.height) })
+    }
+    /// A switch that is not drawn (the ticked choices give a display that cannot show 120 Hz, or the screen changed
+    /// under the sheet) keeps what it was: what was switched before the row went is not written.
+    private var highRefreshChanged: Bool { highRefreshOffered && shownHighRefresh != model.highRefreshOn }
+    private var changed: Bool { areaChanged || resolutionChanged || highRefreshChanged }
 
     var body: some View {
         let isPad = UIDevice.current.userInterfaceIdiom == .pad
         let areas = model.offersScreenArea ? model.screenAreaDisplay.map(ScreenArea.choices(on:)) ?? [] : []
         // An iPad's sheet keeps the whole screen once VoiceOver ran with it up, as a phone's stays at full height.
         let page = voiceOver || (isPad && voiceOverRan)
-        let height = Self.height(areas: areas.count, resolutions: model.resolutionChoices.count)
+        let height = Self.height(
+            areas: areas.count, resolutions: model.resolutionChoices.count, highRefresh: highRefreshOffered)
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
@@ -141,6 +174,10 @@ struct DisplaySheet: View {
                     }
                     heading(ResolutionWords.title)
                     group { resolutionRows() }
+                    if highRefreshOffered {
+                        group { highRefreshRow() }
+                            .padding(.top, 6)
+                    }
                     Text(DisplayWords.footer)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
@@ -164,7 +201,7 @@ struct DisplaySheet: View {
                         dismiss()
                     }
                     .fontWeight(.semibold)
-                    .disabled(!areaChanged && !resolutionChanged)
+                    .disabled(!changed)
                     .accessibilityIdentifier("display-save")
                 }
             }
@@ -174,7 +211,7 @@ struct DisplaySheet: View {
         .presentationDetents(page ? [.large] : isPad ? [.height(height)] : [.medium, .large], selection: $detent)
         .presentationSizing(DisplaySheetSizing(page: page, height: height))
         // A stray swipe down loses nothing: Cancel is what drops the picks.
-        .interactiveDismissDisabled(areaChanged || resolutionChanged)
+        .interactiveDismissDisabled(changed)
         // VoiceOver runs as the sheet opens or turns on with it up. A phone's sheet stays at the full height when
         // VoiceOver turns off again, until it is dragged down.
         .onChange(of: voiceOver, initial: true) { _, on in
@@ -186,20 +223,23 @@ struct DisplaySheet: View {
     }
 
     private func save() {
-        // Read before either is kept: keeping one changes what is shown.
+        // Read before any is kept: keeping one changes what is shown.
         let choices = model.resolutionChoices
         let picked = resolutionChanged ? choices.scale(at: shownResolution) : nil
+        let refresh = highRefreshChanged ? shownHighRefresh : nil
         if let area, let baseline, let stored = ScreenArea.stored(picked: area, opened: baseline) {
             model.setScreenArea(stored)
         }
         if let picked { model.chooseResolution(picked) }
+        if let refresh { model.setHighRefresh(refresh) }
     }
 
-    /// The bar and the margins are 72 points, a heading 30, a screen area's row 84 and a resolution's 61, and the
-    /// footer with the bottom margin 50.
-    private static func height(areas: Int, resolutions: Int) -> CGFloat {
+    /// The bar and the margins are 72 points, a heading 30, a screen area's row 84 and a resolution's 61, the
+    /// "120 Hz" row and its gap 66, and the footer with the bottom margin 50.
+    private static func height(areas: Int, resolutions: Int, highRefresh: Bool) -> CGFloat {
         let areaPart: CGFloat = areas > 0 ? 30 + CGFloat(areas) * 84 + 14 + 8 : 0
-        return min(72 + areaPart + 30 + CGFloat(resolutions) * 61 + 50, 820)
+        let refreshPart: CGFloat = highRefresh ? 66 : 0
+        return min(72 + areaPart + 30 + CGFloat(resolutions) * 61 + refreshPart + 50, 820)
     }
 
     private func heading(_ text: String) -> some View {
@@ -268,12 +308,25 @@ struct DisplaySheet: View {
         .contentShape(.rect)
     }
 
+    // MARK: 120 Hz
+
+    /// The switch is a pick like the others: Save keeps it, Cancel drops it.
+    private func highRefreshRow() -> some View {
+        OptionRow(title: HighRefreshWords.title, symbol: "speedometer", detail: HighRefreshWords.note) {
+            Toggle(HighRefreshWords.title, isOn: Binding(get: { shownHighRefresh }, set: { highRefresh = $0 }))
+                .labelsHidden()
+                .accessibilityIdentifier("display-high-refresh-switch")
+        }
+        // Voice Control matches the name alone, as it is on the screen.
+        .accessibilityInputLabels([HighRefreshWords.title])
+    }
+
     // MARK: The resolution
 
     private func resolutionRows() -> some View {
         let choices = model.resolutionChoices
         let chosen = shownResolution
-        let points = shownArea.map { model.displayPoints(for: $0) } ?? model.displayPoints
+        let points = shownPoints
         let order = Array((0..<choices.count).reversed())
         // A row takes everything from `choices`: the screen's list can shrink while a row of the old one is drawn.
         return ForEach(order, id: \.self) { index in
