@@ -4,7 +4,8 @@
  * engine, each named limit holding at its edges, the budget published once,
  * the engines admitted to the region's capacity, and the region a debugger
  * prepares sized from the geometry. The same source runs on the macOS route,
- * where there is no region and nothing is published, and (UML_X86_JIT_REGION)
+ * which publishes a run-scoped plan without preparing a region, and
+ * (UML_X86_JIT_REGION)
  * on the owner's region route, which a host test reaches without a debugger
  * and which takes the process's one region from the test. */
 #include "cpu/jit_memory/executable_memory.hpp"

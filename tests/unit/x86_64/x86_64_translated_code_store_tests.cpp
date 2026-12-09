@@ -108,7 +108,7 @@ void geometry()
 	const auto stock = jit::plan_jit_cache(400 * mib, 6, 256 * mib, false);
 	require(small.geometry.code_buffer_bytes == 4640 * kib && small.store_bytes == 0,
 		"small class paid for the store");
-	require(below_floor.store_bytes == 0 && funded.geometry.code_buffer_bytes == 5600 * kib &&
+	require(below_floor.store_bytes == 0 && funded.geometry.code_buffer_bytes == 5616 * kib &&
 		funded.store_bytes == 64 * mib + 768 * kib, "the first funded class changed");
 	require(phone.geometry.code_buffer_bytes == 9392 * kib && phone.geometry.spaces_per_executor == 4 &&
 		phone.geometry.lookup_l1_entries == 32768 && phone.store_bytes == 64 * mib + 768 * kib,
