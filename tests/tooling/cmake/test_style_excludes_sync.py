@@ -157,8 +157,8 @@ class ExclusionTests(unittest.TestCase):
             }),
             "corpora/subtree/provenance.json": "{}",
             "corpora/subtree/source/index.json": "{}",
-            "dependencies/patches/example/subtree/file.patch": "",
-            "dependencies/patches/example/series.tsv": "",
+            "mixed/fixture.patch": "",
+            "mixed/series.tsv": "",
             "kernel/common/abi/darwin_uml_abi.h": "",
             "kernel/common/video/virtio_video_v4l2_ids.h": "",
             "tests/unit/x86_64/masked_flags/data.jsonl": "",
@@ -196,6 +196,33 @@ class ExclusionTests(unittest.TestCase):
         self.command("--verify")
         self.command("--write")
         self.assertEqual(editor.read_bytes(), before)
+
+    def test_new_carried_patches_need_no_refresh(self):
+        trees = (
+            "dependencies/patches/fex",
+            "kernel/common/patches",
+            "kernel/example/slices/x86_64/patches/series",
+            "android/lineage-24/patches/projects/example/series",
+            "android/lineage-24/third_party/mesa-venus/series",
+            "android/lineage-24/third_party/meson2hermetic/series",
+            "tools/rootfs/vulkan/patches/mesa",
+        )
+        for tree in trees:
+            self.track(f"{tree}/existing.patch")
+            self.track(f"{tree}/series.tsv")
+        self.command("--write")
+        manifest = self.root / MANIFEST
+        before = manifest.read_bytes()
+        rows = excluded_paths(self.root)
+        for tree in trees:
+            with self.subTest(tree=tree):
+                self.assertTrue(any(prefix.endswith("/") and tree.startswith(prefix.rstrip("/"))
+                                    and "carried patch or generated series" in reason
+                                    for prefix, reason in rows.items()))
+                self.assertNotIn(f"{tree}/existing.patch", rows)
+                self.track(f"{tree}/new-topic.patch")
+        self.command("--verify")
+        self.assertEqual(manifest.read_bytes(), before)
 
     def test_new_android_overlay_sources_require_no_refresh(self):
         self.command("--write")

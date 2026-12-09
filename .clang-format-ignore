@@ -8,6 +8,8 @@ android/lineage-24/overlay/**
 android/lineage-24/overlay/camera/generated/**
 android/lineage-24/patches/**
 android/lineage-24/third_party/**
+android/lineage-24/third_party/mesa-venus/series/**
+android/lineage-24/third_party/meson2hermetic/series/**
 darwin/api/include/uml/abi_identity.h
 darwin/cpu/arm64/aarch32/a32_encodings.cpp
 darwin/cpu/arm64/aarch32/a32_encodings.hpp
@@ -22,6 +24,7 @@ darwin/include/uml_darwin_cpu.h
 darwin/include/uml_darwin_host.h
 darwin/include/uml_darwin_memory.h
 darwin/include/uml_darwin_network.h
+dependencies/patches/**
 dependencies/patches/espeak-ng/**
 dependencies/patches/mesa/**
 dependencies/patches/talkback/**
@@ -35,8 +38,11 @@ kernel/common/abi/darwin_uml_network.h
 kernel/common/abi/uml_tlb_sync_ranges.h
 kernel/common/gpu/virtio_gpu_uml.h
 kernel/common/input/virtio_input_uml.h
+kernel/common/patches/**
 kernel/common/video/virtio_video.h
 kernel/common/video/virtio_video_v4l2_ids.h
+kernel/mainline-6.18/patches/**
+kernel/mainline-6.18/slices/x86_64/patches/**
 tests/perf/shaders/rgb32_texel_spirv.hpp
 tests/unit/arm64/aarch32_corpus/source/**
 tests/unit/arm64/aarch32_decoder/operands_digest.hpp
@@ -58,6 +64,7 @@ tools/rootfs/steam-x86_64/overlay/**
 tools/rootfs/steam-x86_64/packages/**
 tools/rootfs/steam-x86_64/relay/**
 tools/rootfs/steam-x86_64/splash/**
+tools/rootfs/vulkan/patches/**
 tools/rootfs/vulkan/patches/mesa/**
 tools/rootfs/vulkan/patches/venus-protocol/**
 tools/video/va-v4l2/chromium.d/**
