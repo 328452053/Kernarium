@@ -9,27 +9,24 @@ toolchain="$project_root/cmake/toolchains/Apple.cmake"
 dependency_prefix=${UML_DEPENDENCY_PREFIX:-"$project_root/.build/dependencies/macos-arm64-27"}
 xcframework_stager="$project_root/scripts/create-apple-xcframework.py"
 
-fail()
-{
+fail() {
 	printf '%s\n' "scripts/build-xcframework.sh: $*" >&2
 	exit 1
 }
 
-canonical_destination()
-{
+canonical_destination() {
 	destination=$1
 	parent=$(dirname -- "$destination")
 	leaf=$(basename -- "$destination")
 	case "$leaf" in
-	''|.|..|/) fail "refusing unsafe package destination: $destination" ;;
+	'' | . | .. | /) fail "refusing unsafe package destination: $destination" ;;
 	esac
 	mkdir -p -- "$parent"
 	parent=$(CDPATH= cd -- "$parent" && pwd -P)
 	printf '%s/%s\n' "$parent" "$leaf"
 }
 
-clean_build_environment()
-{
+clean_build_environment() {
 	env \
 		CFLAGS= \
 		CXXFLAGS= \
@@ -42,8 +39,7 @@ clean_build_environment()
 
 # A packaged header tree holds exactly the public headers, as regular files
 # with their source's bytes.
-verify_public_headers()
-{
+verify_public_headers() {
 	header_root=$1
 	symlink=$(find "$header_root" -type l -print -quit)
 	[ -z "$symlink" ] || fail "public header tree contains a symlink: $symlink"
@@ -58,8 +54,7 @@ verify_public_headers()
 	done
 }
 
-verify_archive()
-{
+verify_archive() {
 	platform=$1
 	archive=$2
 	audit_dir=$3
@@ -70,7 +65,7 @@ verify_archive()
 		fail "$platform archive has unexpected architectures: $architectures"
 
 	mkdir -p -- "$audit_dir"
-	xcrun nm -gU "$archive" > "$audit_dir/global-defined.txt"
+	xcrun nm -gU "$archive" >"$audit_dir/global-defined.txt"
 	# The functions the public headers declare are the whole API.
 	python3 -B "$project_root/scripts/check-public-api.py" \
 		--headers "$project_root/darwin/api/include/uml" \
@@ -80,7 +75,7 @@ verify_archive()
 	# A product that runs a guest force-loads the archive, because the kernel
 	# reaches the host bridge through dlsym(). Every first-party symbol that
 	# any member references must therefore be defined by another member.
-	xcrun nm -g -P "$archive" > "$audit_dir/global-symbols.txt"
+	xcrun nm -g -P "$archive" >"$audit_dir/global-symbols.txt"
 	awk '
 		NF >= 2 && $2 == "U" { undefined[$1] = 1; next }
 		NF >= 2 { defined[$1] = 1 }
@@ -117,8 +112,7 @@ verify_archive()
 
 # Configure and build the external consumers against the package the
 # trailing -D options name, and run them where the host can.
-build_consumer()
-{
+build_consumer() {
 	platform=$1
 	generator=$2
 	consumer_dir=$3
@@ -135,8 +129,8 @@ build_consumer()
 		"$@"
 	cmake --build "$consumer_dir" --config Release \
 		--target uml-emulator-external-consumer \
-			uml-emulator-external-c-consumer \
-			uml-emulator-external-objc-consumer --parallel
+		uml-emulator-external-c-consumer \
+		uml-emulator-external-objc-consumer --parallel
 	if [ "$platform" = macos ]; then
 		binaries=$consumer_dir
 		[ "$generator" = Ninja ] || binaries="$consumer_dir/Release"
@@ -146,8 +140,7 @@ build_consumer()
 	fi
 }
 
-build_slice()
-{
+build_slice() {
 	platform=$1
 	build_dir="$work_root/$platform"
 	network_provider=OFF
@@ -208,8 +201,7 @@ build_slice()
 	esac
 }
 
-verify_final_slice()
-{
+verify_final_slice() {
 	platform=$1
 	identifier=$2
 	slice_root="$staged_output/$identifier"
@@ -230,7 +222,7 @@ if [ "$(basename -- "$output")" != UMLEmulator.xcframework ]; then
 	fail "XCFramework output must be named UMLEmulator.xcframework: $output"
 fi
 case "$build_root" in
-"$output"|"$output"/*)
+"$output" | "$output"/*)
 	fail "XCFramework output may not contain its slice build root: $output"
 	;;
 esac
@@ -238,8 +230,7 @@ mkdir -p -- "$build_root"
 
 work_root=''
 package_stage=''
-cleanup()
-{
+cleanup() {
 	if [ -n "$work_root" ] && [ -d "$work_root" ]; then
 		rm -rf -- "$work_root"
 	fi

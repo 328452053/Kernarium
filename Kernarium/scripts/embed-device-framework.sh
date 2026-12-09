@@ -38,8 +38,7 @@
 # rather than at the first launch.
 set -eu
 
-fail()
-{
+fail() {
 	printf '%s\n' "embed-device-framework.sh: $*" >&2
 	exit 1
 }
@@ -76,8 +75,7 @@ STAMP="$TARGET_TEMP_DIR/embed-device-framework-$NAME.stamp"
 
 # linking_framework: the first embedded framework, other than this one, whose
 # load commands name it. It is empty when none does.
-linking_framework()
-{
+linking_framework() {
 	for candidate in "$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH"/*.framework; do
 		[ -d "$candidate" ] || continue
 		candidate_name=$(basename -- "$candidate" .framework)
@@ -107,8 +105,7 @@ fi
 # tree_digest DIRECTORY: one digest of the mode, content and path of every
 # file and link below DIRECTORY that is embedded, in a fixed order. The names
 # are those the copy below leaves out.
-tree_digest()
-{
+tree_digest() {
 	(
 		CDPATH= cd -- "$1"
 		find . \( -name .DS_Store -o -name Headers -o -name PrivateHeaders \
@@ -127,8 +124,7 @@ tree_digest()
 
 # The framework as embedded: its content, the signing it gets, and this
 # script, which decides both.
-embed_request()
-{
+embed_request() {
 	printf '%s\n%s\n%s\n%s\n%s\n' "$(tree_digest "$SLICE")" \
 		"${CODE_SIGNING_ALLOWED:-YES}" "${EXPANDED_CODE_SIGN_IDENTITY:-}" \
 		"${OTHER_CODE_SIGN_FLAGS:-}" "$(/usr/bin/shasum -a 256 <"$0" | cut -c1-64)" |
@@ -137,8 +133,7 @@ embed_request()
 
 # embedded_up_to_date REQUEST: the stamp names this request and the embedded
 # framework still holds what that embedding left.
-embedded_up_to_date()
-{
+embedded_up_to_date() {
 	[ -f "$STAMP" ] && [ -d "$DESTINATION" ] || return 1
 	[ "$(cat -- "$STAMP")" = "$1 $(tree_digest "$DESTINATION")" ]
 }

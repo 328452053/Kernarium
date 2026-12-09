@@ -40,21 +40,18 @@ cp "$ROOT_DIR/dependencies/manifest.tsv" "$FIXTURE_ROOT/dependencies/"
 cp "$ROOT_DIR/dependencies/patches/fex/series.tsv" \
 	"$FIXTURE_ROOT/dependencies/patches/fex/"
 
-verify()
-{
+verify() {
 	cmake -DPREFIX="$1" -DSOURCE_ROOT="${3:-$FIXTURE_ROOT}" -DPLATFORM="$2" \
 		-P "$VERIFIER"
 }
 
-series_tree()
-{
+series_tree() {
 	awk -F '\t' '$1 == "tree" { print $2 }' \
 		"$ROOT_DIR/dependencies/patches/$1/series.tsv"
 }
 
 # sentinels NAME: the symbols the checked-in device receipt binds to NAME.
-sentinels()
-{
+sentinels() {
 	awk -F '\t' -v name="defines:$1" '$1 == name { print $2 }' \
 		"$ROOT_DIR/dependencies/platforms/ios-device-x86-arm64.tsv" |
 		tr , ' '
@@ -63,8 +60,7 @@ sentinels()
 # archive OUTPUT SDK TARGET [OBJECT...]: a static archive for TARGET holding a
 # member that defines the symbols the checked-in receipt binds to OUTPUT's name
 # and a placeholder, and each OBJECT.
-archive()
-{
+archive() {
 	output=$1
 	sdk=$2
 	target=$3
@@ -83,20 +79,23 @@ archive()
 }
 
 # make_prefix PREFIX PLATFORM: a prefix that passes verification.
-make_prefix()
-{
+make_prefix() {
 	prefix=$1
 	archives=$ARCHIVES
 	headers=$HEADERS
 	licenses=$LICENSES
 	case "$2" in
-	ios) sdk=iphoneos target=arm64-apple-ios26.0
+	ios)
+		sdk=iphoneos target=arm64-apple-ios26.0
 		receipt=ios-device-x86-arm64.tsv
 		archives="$ARCHIVES $FEXCORE_ARCHIVES"
 		headers="$HEADERS $FEXCORE_HEADERS $UNNAMED_HEADERS"
-		licenses="$LICENSES $FEXCORE_LICENSES" ;;
-	ios-simulator) sdk=iphonesimulator target=arm64-apple-ios26.0-simulator
-		receipt=ios-simulator-x86-arm64.tsv ;;
+		licenses="$LICENSES $FEXCORE_LICENSES"
+		;;
+	ios-simulator)
+		sdk=iphonesimulator target=arm64-apple-ios26.0-simulator
+		receipt=ios-simulator-x86-arm64.tsv
+		;;
 	esac
 	mkdir -p "$prefix/lib" "$prefix/share/uml-dependencies"
 	for name in $archives; do
@@ -125,8 +124,7 @@ make_prefix()
 	} >"$prefix/share/uml-dependencies/source-trees.tsv"
 }
 
-copy_fixture()
-{
+copy_fixture() {
 	cp -R "$DEVICE" "$1"
 }
 
@@ -155,8 +153,7 @@ verify "$SIMULATOR" ios-simulator >/dev/null ||
 CASE="$TEST_ROOT/relative-extra-archive"
 copy_fixture "$CASE"
 archive "$CASE/lib/libz.a" iphoneos arm64-apple-ios26.0
-relative_verify()
-{
+relative_verify() {
 	(CDPATH= cd -- "$TEST_ROOT" && cmake -DPREFIX=relative-extra-archive \
 		-DSOURCE_ROOT=source -DPLATFORM=ios -P "$VERIFIER")
 }

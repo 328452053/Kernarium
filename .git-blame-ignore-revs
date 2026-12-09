@@ -2,3 +2,6 @@
 
 # Reformat eligible CMake files to 100 columns
 486ac3f02e4167a130bc51a6ac03efa35282525d
+
+# Reformat eligible shell scripts with tabs
+8d7ccef9ef1d6a0565c3fe1ce0e4639d93f1c6c4

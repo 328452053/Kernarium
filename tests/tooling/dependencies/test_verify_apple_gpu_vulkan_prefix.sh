@@ -12,23 +12,20 @@ BASE_PREFIX="$TEST_ROOT/prefix"
 TEST_NAME=test-verify-apple-gpu-vulkan-prefix.sh
 . "$(dirname -- "$0")/../support/expect.sh"
 
-verify()
-{
+verify() {
 	platform=${2:-macos}
 	cmake -DPREFIX="$1" -DSOURCE_ROOT="$ROOT_DIR" \
 		-DPLATFORM="$platform" -P "$VERIFIER"
 }
 
-copy_fixture()
-{
+copy_fixture() {
 	cp -R "$BASE_PREFIX" "$1"
 }
 
 # make_framework PREFIX FRAMEWORK SOURCE [CLANG-ARGUMENT...]: build a fixture
 # framework into PREFIX. INSTALL_NAME and MINIMUM_OS override its install name
 # and Info.plist deployment target.
-make_framework()
-{
+make_framework() {
 	prefix=$1
 	framework=$2
 	source=$3
@@ -55,8 +52,7 @@ EOF
 # a copy of the fixture whose FRAMEWORK is rebuilt from SOURCE must be
 # rejected with DIAGNOSTIC.
 FRAMEWORK_CASE=0
-expect_framework_rejection()
-{
+expect_framework_rejection() {
 	diagnostic=$1
 	shift
 	FRAMEWORK_CASE=$((FRAMEWORK_CASE + 1))
@@ -158,8 +154,7 @@ cp "$ROOT_DIR/dependencies/manifest.tsv" \
 	"$BASE_PREFIX/share/uml-dependencies/manifest.tsv"
 cp "$ROOT_DIR/dependencies/platforms/macos-gpu-vulkan-arm64.tsv" \
 	"$BASE_PREFIX/share/uml-dependencies/macos-gpu-vulkan-arm64.tsv"
-series_tree()
-{
+series_tree() {
 	awk -F '\t' '$1 == "tree" { print $2 }' "$1/series.tsv"
 }
 {
@@ -193,9 +188,18 @@ copy_fixture "$CASE_PREFIX"
 mkdir -p "$CASE_PREFIX/dSYMs"
 for framework in KosmicKrisp MesaGallium MesaEGL; do
 	case $framework in
-	KosmicKrisp) source=kosmickrisp; dependency= ;;
-	MesaGallium) source=mesa-gallium; dependency=KosmicKrisp ;;
-	MesaEGL) source=mesa-egl; dependency=MesaGallium ;;
+	KosmicKrisp)
+		source=kosmickrisp
+		dependency=
+		;;
+	MesaGallium)
+		source=mesa-gallium
+		dependency=KosmicKrisp
+		;;
+	MesaEGL)
+		source=mesa-egl
+		dependency=MesaGallium
+		;;
 	esac
 	xcrun --sdk macosx clang -arch arm64 -mmacosx-version-min=27.0 -g \
 		-c "$TEST_ROOT/$source.c" -o "$TEST_ROOT/$framework.debug.o"
@@ -283,8 +287,7 @@ grep -q 'provenance does not match' "$TEST_ROOT/rejected-$FAILURE_NUMBER.err" ||
 # over tab-separated fields.
 RECEIPT_PREFIX="$TEST_ROOT/receipt-cases"
 copy_fixture "$RECEIPT_PREFIX"
-receipt_case()
-{
+receipt_case() {
 	awk -F '\t' -v OFS='\t' "${1:-1}" \
 		"$BASE_PREFIX/share/uml-dependencies/build-receipt.tsv" \
 		>"$RECEIPT_PREFIX/share/uml-dependencies/build-receipt.tsv"

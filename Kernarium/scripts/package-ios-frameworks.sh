@@ -76,8 +76,7 @@ set -eu
 ROOT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 OUTPUT=${KERNARIUM_XCFRAMEWORK_OUTPUT:-"$ROOT_DIR/.build/kernarium-xcframeworks"}
 
-fail()
-{
+fail() {
 	printf '%s\n' "Kernarium/scripts/package-ios-frameworks.sh: $*" >&2
 	exit 1
 }
@@ -127,8 +126,7 @@ x86_64)
 *) fail "--runtimes takes all, android or x86_64: $RUNTIMES" ;;
 esac
 
-find_tool()
-{
+find_tool() {
 	variable=$1
 	shift
 	for candidate in "$@"; do
@@ -142,8 +140,7 @@ find_tool()
 }
 
 [ -n "$SDKS" ] || SDKS=device
-has_sdk()
-{
+has_sdk() {
 	case " $SDKS " in
 	*" $1 "*) return 0 ;;
 	esac
@@ -307,8 +304,7 @@ fi
 	fail "a runtime is not compiled for the runtime API version of KernariumRuntime.h"
 
 # links_aot BINARY: whether a runtime binary loads the ahead-of-time framework.
-links_aot()
-{
+links_aot() {
 	"$OTOOL" -L "$1" | LC_ALL=C grep -q "@rpath/$AOT_FRAMEWORK.framework/$AOT_FRAMEWORK"
 }
 AOT_DEVICE=0
@@ -349,8 +345,7 @@ mkdir -p -- "$OUTPUT_PARENT"
 OUTPUT_PARENT=$(CDPATH= cd -- "$OUTPUT_PARENT" && pwd -P)
 OUTPUT="$OUTPUT_PARENT/$(basename -- "$OUTPUT")"
 STAGE=$(mktemp -d "$OUTPUT_PARENT/.kernarium-xcframeworks.XXXXXX")
-cleanup()
-{
+cleanup() {
 	if [ -n "${STAGE:-}" ] && [ -d "$STAGE" ]; then
 		"$CMAKE" -E remove_directory "$STAGE"
 	fi
@@ -360,8 +355,7 @@ trap cleanup EXIT HUP INT TERM
 # create_xcframework NAME DEVICE-FRAMEWORK SIMULATOR-FRAMEWORK DEVICE-DSYM SIMULATOR-DSYM:
 # each selected slice carries its original dSYM so Xcode copies it into an
 # archive. An empty framework leaves its SDK out.
-create_xcframework()
-{
+create_xcframework() {
 	name=$1
 	device_framework=$2
 	simulator_framework=$3
@@ -385,12 +379,10 @@ create_xcframework()
 }
 
 # A framework's slice of an SDK, empty for an SDK that is not packaged.
-device_slice()
-{
+device_slice() {
 	if has_sdk device; then printf '%s' "$1"; fi
 }
-simulator_slice()
-{
+simulator_slice() {
 	if has_sdk simulator; then printf '%s' "$1"; fi
 }
 
@@ -458,8 +450,7 @@ fi
 # install_privacy_manifest FRAMEWORK MANIFEST: the manifest goes into every
 # slice of the framework's XCFramework.
 PRIVACY_MANIFESTS="$ROOT_DIR/Kernarium/PrivacyManifests"
-install_privacy_manifest()
-{
+install_privacy_manifest() {
 	for slice_framework in "$STAGE/$1.xcframework"/*/"$1.framework"; do
 		[ -d "$slice_framework" ] || fail "$1 XCFramework has no framework slice"
 		cp -- "$PRIVACY_MANIFESTS/$2.xcprivacy" \
@@ -469,8 +460,7 @@ install_privacy_manifest()
 }
 # strip_debug_maps FRAMEWORK...: removes the debug stabs from every slice of
 # each XCFramework, once its dSYM has been taken into the XCFramework.
-strip_debug_maps()
-{
+strip_debug_maps() {
 	for stripped_framework in "$@"; do
 		for slice_framework in "$STAGE/$stripped_framework.xcframework"/*/"$stripped_framework.framework"; do
 			[ -f "$slice_framework/$stripped_framework" ] ||
@@ -527,8 +517,7 @@ fi
 # The two archives serve KernariumTests: each slice is the archive of the
 # runtime tree of its SDK, and an SDK that is not packaged leaves its slice out.
 # create_archive_xcframework NAME HEADER... -- DEVICE-ARCHIVE SIMULATOR-ARCHIVE
-create_archive_xcframework()
-{
+create_archive_xcframework() {
 	name=$1
 	shift
 	headers="$STAGE/$name-headers"
@@ -564,8 +553,7 @@ else
 		"$(simulator_slice "$SIMULATOR_HOST_VIDEO_ENCODER")"
 fi
 
-packaged_frameworks()
-{
+packaged_frameworks() {
 	slice=$1
 	case "$slice" in
 	ios-arm64)
