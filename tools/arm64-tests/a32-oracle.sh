@@ -32,8 +32,8 @@ while [[ $# -gt 0 ]]; do
 	*) break ;;
 	esac
 done
-if [[ $# -ne 3 || ! $prefix =~ ^[A-Za-z0-9._-]+$ || ! $parent =~ ^([A-Za-z0-9._-]+/)*$
-	|| $parent == *../* ]]; then
+if [[ $# -ne 3 || ! $prefix =~ ^[A-Za-z0-9._-]+$ || ! $parent =~ ^([A-Za-z0-9._-]+/)*$ ||
+	$parent == *../* ]]; then
 	echo "usage: $0 [--prefix NAME] [--directory DIRECTORY] [--runner COMMAND] HOST REQUEST OUTPUT" >&2
 	exit 64
 fi
