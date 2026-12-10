@@ -33,20 +33,28 @@ add_custom_target(uml-guest-pauth-compat DEPENDS "${_compat_probe}")
 add_dependencies(integration-test-binaries uml-guest-pauth-compat)
 
 foreach(_engine IN ITEMS gadgets jit)
-    uml_add_guest_integration_test(
-        NAME guest-pauth-${_engine}
-        SCRIPT run_guest_pauth.py
-        ARGS
-            --engine
-            "${_engine}"
-            --expect
-            after
-            --probe
-            "${UML_GUEST_PAUTH_PROBE}"
-            --compat
-            "${_compat_probe}"
-        LABELS guest;pauth;kernel;${_engine}
-        TIMEOUT 300
-        CPUS 2
-    )
+    foreach(_tbi IN ITEMS on off)
+        set(_name "guest-pauth-${_engine}")
+        if(_tbi STREQUAL "off")
+            string(APPEND _name "-no-tbi")
+        endif()
+        uml_add_guest_integration_test(
+            NAME "${_name}"
+            SCRIPT run_guest_pauth.py
+            ARGS
+                --engine
+                "${_engine}"
+                --expect
+                after
+                --data-tbi
+                "${_tbi}"
+                --probe
+                "${UML_GUEST_PAUTH_PROBE}"
+                --compat
+                "${_compat_probe}"
+            LABELS guest;pauth;kernel;${_engine}
+            TIMEOUT 300
+            CPUS 2
+        )
+    endforeach()
 endforeach()

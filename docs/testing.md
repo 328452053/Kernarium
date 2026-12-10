@@ -110,7 +110,7 @@ test's header holds the mechanics.
 | `guest-v4l2-encode` | `UML_V4L2_ENCODE_PROBE_BINARY` | the Virtio video encoder |
 | `guest-v4l2-mmap-capture` | `UML_V4L2_MMAP_CAPTURE_PROBE_BINARY` | blob-backed capture buffer allocation on an idle guest |
 | `guest-futex-atomic` | `UML_FUTEX_PROBE_BINARY` | futex contract in the [common kernel README](../kernel/common/README.md) |
-| `guest-pauth-gadgets`, `guest-pauth-jit` | `UML_TEST_ARM64_PAUTH` | [disabled-address-key PAuth](../kernel/common/README.md) and compat controls |
+| `guest-pauth-gadgets`, `guest-pauth-jit` (and their `-no-tbi` variants) | `UML_TEST_ARM64_PAUTH` | [disabled-address-key PAuth](../kernel/common/README.md), compat controls, and the PAC masks for each data TBI setting |
 | `guest-gbm-dmabuf` | `UML_GBM_DMABUF_PROBE_BINARY` | virtio-gpu dma-buf contract |
 | `guest-drm-vblank` | `UML_DRM_FLIP_PROBE_BINARY` | Virtio-GPU vblank pacing across idle gaps |
 | `guest-aarch32-kernel` | built from `tests/integration/aarch32/` | kernel AArch32 task support (needs `python3`, `as`, `ld` in rootfs) |

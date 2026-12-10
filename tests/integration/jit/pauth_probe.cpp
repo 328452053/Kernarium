@@ -267,17 +267,18 @@ struct IoVec {
 	unsigned long length;
 };
 
-void check_regsets(long child)
+void check_regsets(long child, bool data_tbi)
 {
 	constexpr long get_regset = 0x4204, set_regset = 0x4205;
 	constexpr long pac_mask = 0x406, pac_enabled = 0x40a;
 	constexpr unsigned long lower = 0x007f800000000000UL;
 	constexpr unsigned long upper = 0xff00000000000000UL;
+	const auto data_mask = data_tbi ? lower : (lower | upper);
 	unsigned long masks[2]{};
 	IoVec io{masks, sizeof(masks)};
 	check(call(ptrace, get_regset, child, pac_mask, address(&io)) == 0 &&
 			io.length == sizeof(masks) && masks[1] == (lower | upper) &&
-			(masks[0] == lower || masks[0] == (lower | upper)),
+			masks[0] == data_mask,
 		"PAC mask regset");
 	unsigned long enabled = ~0UL;
 	io = {&enabled, sizeof(enabled)};
@@ -298,16 +299,18 @@ bool equal(const char* left, const char* right)
 	return *left == *right;
 }
 
-bool expected_before(const unsigned long* stack)
+template<unsigned N>
+bool expected_setting(const unsigned long *stack, const char *when_true,
+		      const char *when_false, const char (&missing)[N])
 {
 	for (const auto* env = stack + 2 + stack[0]; *env != 0; ++env) {
 		const auto* value = reinterpret_cast<const char*>(*env);
-		if (equal(value, "PAUTH_PROBE_ARM=before"))
+		if (equal(value, when_true))
 			return true;
-		if (equal(value, "PAUTH_PROBE_ARM=after"))
+		if (equal(value, when_false))
 			return false;
 	}
-	check(false, "PAUTH_PROBE_ARM must select before or after");
+	check(false, missing);
 	finish(1);
 }
 
@@ -357,7 +360,8 @@ extern "C" [[noreturn]] void pauth_probe_start(const unsigned long *stack)
 		finish(0);
 	}
 
-	const bool before = expected_before(stack);
+	const bool before = expected_setting(stack, "PAUTH_PROBE_ARM=before",
+		"PAUTH_PROBE_ARM=after", "PAUTH_PROBE_ARM must select before or after");
 	const auto caps = (hwcap(stack) >> 30) & 3;
 	check(caps == (before ? 0UL : 3UL), "unexpected PACA/PACG for requested arm");
 	if (!before) {
@@ -416,7 +420,9 @@ extern "C" [[noreturn]] void pauth_probe_start(const unsigned long *stack)
 	}
 	int status = -1;
 	check(call(wait4, child, address(&status)) == child && status == 0x137f, "ptrace stop");
-	check_regsets(child);
+	const bool data_tbi = expected_setting(stack, "PAUTH_PROBE_TBI=on",
+		"PAUTH_PROBE_TBI=off", "PAUTH_PROBE_TBI must select on or off");
+	check_regsets(child, data_tbi);
 	check(call(ptrace, 17, child) == 0, "detach tracee");
 	check(call(wait4, child, address(&status)) == child && status == 0,
 		"compat rejected PAuth controls");

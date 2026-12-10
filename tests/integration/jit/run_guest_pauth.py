@@ -25,6 +25,7 @@ def main() -> int:
     parser.add_argument("--rootfs", required=True, type=pathlib.Path)
     parser.add_argument("--engine", choices=("jit", "gadgets"), required=True)
     parser.add_argument("--expect", choices=MARKERS, required=True)
+    parser.add_argument("--data-tbi", choices=("on", "off"), default="on")
     parser.add_argument("--probe", required=True, type=pathlib.Path)
     parser.add_argument("--compat", type=pathlib.Path)
     parser.add_argument("--timeout", type=int, default=240)
@@ -37,7 +38,13 @@ def main() -> int:
         emulator,
         args.rootfs.resolve(),
         "1G",
-        ("ncpus=2", "console=tty0", "console=ttyS0", f"PAUTH_PROBE_ARM={args.expect}"),
+        (
+            "ncpus=2",
+            "console=tty0",
+            "console=ttyS0",
+            f"PAUTH_PROBE_ARM={args.expect}",
+            f"PAUTH_PROBE_TBI={args.data_tbi}",
+        ),
         engine=args.engine,
         guest_files=files,
     )
@@ -46,6 +53,7 @@ def main() -> int:
         f"--guest-init={args.probe.resolve()}",
         "--audio-output=null",
         "--no-network",
+        "--guest-top-byte-ignore" if args.data_tbi == "on" else "--guest-no-top-byte-ignore",
     ]
     with ConsoleProcess(command) as guest:
         exited = guest.wait_for_exit(args.timeout)
