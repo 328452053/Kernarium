@@ -246,7 +246,7 @@ def listed_state(listing: str, serial: str) -> str:
 def wait_for(
     description: str,
     probe: Callable[[], bool],
-    seconds: int,
+    seconds: float,
     guest: subprocess.Popen | None = None,
     *,
     sample_report: pathlib.Path | None = None,
@@ -275,7 +275,7 @@ def boot_id(device: Device) -> str:
 
 def wait_booted(
     device: Device,
-    seconds: int,
+    seconds: float,
     guest: subprocess.Popen | None,
     previous_boot: str | None = None,
     *,

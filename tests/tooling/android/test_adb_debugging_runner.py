@@ -340,12 +340,15 @@ class RootAnswerTopicTests(unittest.TestCase):
 
 class OwnedLauncherDeadlineTests(unittest.TestCase):
     def test_late_first_adb_stops_the_child_at_the_wrapper_deadline(self) -> None:
-        self.check_first_adb_timeout(replacement_boot=False)
+        self.check_launch(replacement_boot=False)
 
     def test_late_replacement_adb_samples_the_live_child_before_cleanup(self) -> None:
-        self.check_first_adb_timeout(replacement_boot=True)
+        self.check_launch(replacement_boot=True)
 
-    def check_first_adb_timeout(self, replacement_boot: bool) -> None:
+    def test_boot_just_inside_the_row_budget_passes(self) -> None:
+        self.check_launch(replacement_boot=False, boot_within_budget=True)
+
+    def check_launch(self, replacement_boot: bool, *, boot_within_budget: bool = False) -> None:
         support = runner.android_test_launcher
         boot = support.boot_android
         now = 0
@@ -355,8 +358,13 @@ class OwnedLauncherDeadlineTests(unittest.TestCase):
             now += seconds
 
         def adb(command, **_):
-            state = "device" if now >= 400 else "offline"
+            state = "device" if boot_within_budget or now >= 400 else "offline"
             return subprocess.CompletedProcess(command, 0, state)
+
+        def plan(*_):
+            if boot_within_budget:
+                sleep(0.6)
+            return mock.Mock(action="create")
 
         def sample(process, report):
             self.assertIsNone(process.poll())
@@ -371,19 +379,26 @@ class OwnedLauncherDeadlineTests(unittest.TestCase):
         child = mock.Mock()
         child.poll.return_value = None
         events = []
-        wait_booted = mock.Mock()
+        device = mock.Mock()
+        device.getprop.side_effect = lambda _: "1" if now >= 899 else ""
+        wait_booted = mock.Mock(
+            side_effect=(lambda seconds, process: runner.wait_booted(device, seconds, process))
+            if boot_within_budget
+            else None
+        )
         with tempfile.TemporaryDirectory() as scratch:
             instance = Path(scratch) / "instance"
             log = Path(scratch) / "launcher.log"
             with (
                 mock.patch.object(support, "time", clock),
                 mock.patch.object(boot, "time", clock),
+                mock.patch.object(runner, "time", clock),
                 mock.patch.object(boot, "release_path"),
                 mock.patch.object(boot.android_instance, "read_release"),
                 mock.patch.object(boot.android_instance, "apply"),
                 mock.patch.object(boot.android_instance, "booted") as booted,
                 mock.patch.object(boot, "resolve_executable", return_value=Path("fake")),
-                mock.patch.object(boot, "plan_start", return_value=mock.Mock(action="create")),
+                mock.patch.object(boot, "plan_start", side_effect=plan),
                 mock.patch.object(boot, "data_capacity"),
                 mock.patch.object(boot, "emulator_command", return_value=["fake"]),
                 mock.patch.object(boot, "ensure_loopback_port_available"),
@@ -394,17 +409,26 @@ class OwnedLauncherDeadlineTests(unittest.TestCase):
                 mock.patch.object(support, "sample_launcher", side_effect=sample),
                 mock.patch.object(boot.subprocess, "Popen", return_value=child),
                 mock.patch.object(boot.subprocess, "run", side_effect=adb),
-                self.assertRaisesRegex(
-                    boot.LauncherError, "ADB did not become ready within 300 seconds"
-                ),
             ):
-                support.launch(
-                    ["--instance", str(instance)],
-                    log,
-                    wait_booted,
-                    replacement_boot=replacement_boot,
-                )
+                try:
+                    support.launch(
+                        ["--instance", str(instance)],
+                        log,
+                        wait_booted,
+                        replacement_boot=replacement_boot,
+                    )
+                except boot.LauncherError as error:
+                    if boot_within_budget:
+                        raise
+                    self.assertRegex(str(error), "ADB did not become ready within 300 seconds")
+                else:
+                    self.assertTrue(boot_within_budget, "expected first-ADB timeout")
             self.assertIn(f"Instance {instance}: create.", log.read_text())
+        if boot_within_budget:
+            self.assertAlmostEqual(now, 899.6)
+            booted.assert_called_once()
+            self.assertEqual(events, ["disconnect"])
+            return
         self.assertEqual(now, 300)
         booted.assert_not_called()
         wait_booted.assert_not_called()

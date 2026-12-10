@@ -21,7 +21,7 @@ from launcher_sample import sample_launcher  # noqa: E402
 def launch(
     arguments: list[str],
     log: Path,
-    wait_booted: Callable[[int, subprocess.Popen], None],
+    wait_booted: Callable[[float, subprocess.Popen], None],
     *,
     replacement_boot: bool = False,
 ) -> tuple[subprocess.Popen, boot_android.android_instance.Release]:
@@ -55,9 +55,9 @@ def launch(
         )
     try:
         try:
-            adb_budget = max(0, min(options.adb_timeout, int(deadline - time.monotonic())))
+            adb_budget = max(0, min(options.adb_timeout, deadline - time.monotonic()))
             boot_android.wait_for_adb(adb, serial, process, adb_budget)
-            wait_booted(max(0, int(deadline - time.monotonic())), process)
+            wait_booted(max(0, deadline - time.monotonic()), process)
         except RuntimeError:
             if replacement_boot:
                 sample_launcher(process, log.with_suffix(".sample.txt"))
