@@ -869,6 +869,59 @@ class SpeechRunnerTest(unittest.TestCase):
         self.assertFalse(runner.talkback_failed_over(DIRECT_BIND, {3021}))
         self.assertFalse(runner.talkback_failed_over(WRAPPER_BIND, {3020}))
 
+    def locked_wake(self, shown_after_polls: int | None):
+        shown = (
+            "12-10 13:47:02.824   870   870 I KeyguardTransitionRepository: FINISHED transition: "
+            "TransitionStep(from=OFF, to=LOCKSCREEN, value=1.0, transitionState=FINISHED)\n"
+        )
+        spoke = "12-10 13:47:04.000 522 612 I tts_speak_success: [android.kernarium.speech,10083,990,11,eng,100,100,0,0,0]\n"
+        state = {"events": "", "polls": 0}
+        commands = []
+
+        def since(start, end=None):
+            state["polls"] += 1
+            if shown_after_polls is not None and state["polls"] == shown_after_polls:
+                state["events"] += shown
+            return state["events"][start:end]
+
+        def shell(guest, command, timeout=15):
+            commands.append(command)
+            if command.startswith("dumpsys -t 3 activity -a services"):
+                return "requested=true received=true hasBound=true"
+            if command.startswith("pm list packages"):
+                return f"package:{runner.TALKBACK} uid:10083"
+            if command.startswith("pidof"):
+                return "990"
+            if command == "input keyevent KEYCODE_SLEEP":
+                state["shown_at_sleep"] = shown in state["events"]
+            if command == "input keyevent KEYCODE_WAKEUP":
+                state["events"] += spoke
+            return ""
+
+        log = Mock()
+        log.since.side_effect = since
+        log.mark.side_effect = lambda _: len(state["events"])
+        clock = iter(range(0, 10_000))
+        with (
+            patch.object(runner, "shell", side_effect=shell),
+            patch.object(runner.time, "sleep"),
+            patch.object(runner.time, "monotonic", side_effect=lambda: next(clock)),
+        ):
+            result = runner.speech_from_talkback(Mock(), log, locked=True)
+        return result, commands, state
+
+    def test_locked_wake_waits_for_the_lock_screen(self):
+        pids, commands, state = self.locked_wake(shown_after_polls=3)
+        self.assertEqual(pids, {990})
+        self.assertEqual(
+            commands[-2:], ["input keyevent KEYCODE_SLEEP", "input keyevent KEYCODE_WAKEUP"]
+        )
+        self.assertTrue(state["shown_at_sleep"])
+
+    def test_locked_wake_requires_the_lock_screen(self):
+        with self.assertRaisesRegex(runner.Failure, "lock screen shown"):
+            self.locked_wake(shown_after_polls=None)
+
     def test_talkback_checks_switch_after_playback_until_disabled(self):
         events = WRAPPER_BIND
         log = Mock()
@@ -1232,6 +1285,16 @@ def mutants() -> None:
             '    check_talkback_switches(log, start, log.mark("talkback-disabled"), pids)\n'
             '    talkback(guest, False)\n    shell(guest, f"am force-stop --user 0 {TALKBACK}")',
             "test_talkback_checks_switch_after_playback_until_disabled",
+        ),
+        (
+            "wake before the lock screen is shown",
+            "until(\n"
+            '            "lock screen shown",\n'
+            "            20,\n"
+            "            lambda: True if LOCK_SCREEN_SHOWN.search(log.since(0)) else None,\n"
+            "        )",
+            "pass",
+            "test_locked_wake_waits_for_the_lock_screen",
         ),
         (
             "exactly one space in audit denial",
