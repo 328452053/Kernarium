@@ -3,6 +3,7 @@
 
 #include "cpu/arm64/detail/instruction_primitives.hpp"
 #include "cpu/arm64/detail/memory_copy_set.hpp"
+#include "cpu/arm64/detail/pauth.hpp"
 #include "cpu/arm64/detail/simd_floating_classes.hpp"
 #include "cpu/arm64/detail/sm0_vector_length.hpp"
 #include "cpu/arm64/jit/jit_sme_support.hpp"
@@ -67,6 +68,8 @@ enum class Kind : std::uint8_t {
 	fp_data,
 	/* A FEAT_CSSC word on a host without the extension (v2_cssc.hpp). */
 	cssc,
+	pacga,
+	xpac,
 	/* A system word, and one that ends its unit (MSR FPCR, SVC, BRK). */
 	system,
 	system_end,
@@ -359,16 +362,30 @@ struct Decoded final {
 	/* TBZ, TBNZ. */
 	if ((word & 0x7e00'0000U) == 0x3600'0000U)
 		return Decoded{Kind::test_branch, {.rn = z}};
-	/* BR, RET; BLR. The authenticated forms differ in bits 15:10. */
+	/* Disabled-key branches share the plain branch exits. */
+	const auto plain = detail::plain_pauth_branch(word);
+	if (plain != word)
+		return Decoded{
+			.kind = (plain & 0xffff'fc1fU) == 0xd63f'0000U
+				? Kind::branch_register_link : Kind::branch_register,
+			.shape = {.rn = z},
+			.equivalent = plain,
+		};
+	/* BR, RET; BLR. */
 	if ((word & 0xffff'fc1fU) == 0xd61f'0000U ||
 	    (word & 0xffff'fc1fU) == 0xd65f'0000U)
 		return Decoded{Kind::branch_register, {.rn = z}};
 	if ((word & 0xffff'fc1fU) == 0xd63f'0000U)
 		return Decoded{Kind::branch_register_link, {.rn = z}};
+	if (detail::disabled_pauth_data(word))
+		return Decoded{Kind::hint, {}};
+	if (detail::is_pacga(word))
+		return Decoded{Kind::pacga, {.rd = z, .rn = z, .rm = s}};
+	if (detail::is_xpac(word) || word == detail::xpaclri)
+		return Decoded{Kind::xpac, {.rd = z, .rd_read = true}};
 	/* HINT #imm7: NOP, YIELD, WFE, WFI, SEV, SEVL, the pointer-authentication
 	 * and branch-target hints (PACIASP, AUTIASP, BTI) and every other
-	 * immediate. The guest profile has none of the extensions they belong
-	 * to, so each does nothing. */
+	 * immediate. Address keys are disabled and BTI is absent. */
 	/* The extended hint space is also a NOP in the virtual CPU profile. */
 	if ((word & 0xffff'f01fU) == 0xd503'201fU ||
 	    (word & 0xffd8'f000U) == 0xd500'2000U)
@@ -410,7 +427,8 @@ struct Decoded final {
 	       kind != Kind::streaming_data && kind != Kind::streaming_movprfx &&
 	       kind != Kind::streaming_memory && kind != Kind::streaming_fp_memory &&
 	       kind != Kind::fp_data &&
-	       kind != Kind::cssc && kind != Kind::system && kind != Kind::hint;
+	       kind != Kind::cssc && kind != Kind::system && kind != Kind::hint &&
+	       kind != Kind::pacga && kind != Kind::xpac;
 }
 
 /* B.cond, CBZ, CBNZ, TBZ and TBNZ: a unit goes on past them. */
@@ -726,6 +744,65 @@ void lower_hint(UnitBuilder &unit, std::uint32_t word) noexcept
 	unit.emit(native ? word : encode::nop);
 }
 
+void lower_pacga(UnitBuilder &unit, std::uint32_t word) noexcept
+{
+	const unsigned rd = word & 31U;
+	if (rd == 31U)
+		return;
+	unsigned rn = (word >> 5) & 31U;
+	unsigned rm = (word >> 16) & 31U;
+	if (is_virtual(rn)) {
+		unit.load_guest(scratch0, rn);
+		rn = scratch0;
+	}
+	if (rm == 31U) {
+		rm = host_guest_sp;
+	} else if (is_virtual(rm)) {
+		unit.load_guest(scratch1, rm);
+		rm = scratch1;
+	}
+	unit.emit(encode::load_sp(scratch2, UML_V2_SLOT_CPU));
+	unit.emit(encode::load_x(scratch2, scratch2, UML_ARM64_CPU_PACGA_KEY));
+	unit.emit(encode::eor_shifted_right(scratch0, rn, scratch2, 0));
+	unit.emit(encode::load_sp(scratch2, UML_V2_SLOT_CPU));
+	unit.emit(encode::load_x(scratch2, scratch2, UML_ARM64_CPU_PACGA_KEY + 8));
+	unit.emit(encode::eor_shifted_right(scratch1, rm, scratch2, 0));
+	/* Match the data-only gadget: mix the keyed modifier into the keyed
+	 * input, multiply, then fold the high bits back before truncating. */
+	unit.emit(0x93c0'0000U | (scratch1 << 16U) | (17U << 10U) |
+		  (scratch1 << 5U) | scratch1); // ROR #17
+	unit.emit(encode::add_shifted(scratch0, scratch0, scratch1, 0));
+	unit.emit(encode::eor_shifted_right(scratch0, scratch0, scratch0, 29));
+	unit.load_constant(scratch2, UML_ARM64_PACGA_MULTIPLIER);
+	unit.emit(0x9b00'7c00U | (scratch2 << 16U) | (scratch0 << 5U) |
+		  scratch0); // MUL
+	unit.emit(encode::eor_shifted_right(scratch0, scratch0, scratch0, 27));
+	const unsigned destination = guest_in_host(rd) ? rd : scratch0;
+	unit.emit(0x9260'7c00U | (scratch0 << 5U) | destination);
+	if (!guest_in_host(rd))
+		unit.store_guest(destination, rd);
+}
+
+void lower_xpac(UnitBuilder &unit, std::uint32_t word) noexcept
+{
+	const unsigned rd = word == detail::xpaclri ? 30U : word & 31U;
+	if (rd == 31U)
+		return;
+	const unsigned target = guest_in_host(rd) ? rd : scratch0;
+	if (!guest_in_host(rd))
+		unit.load_guest(target, rd);
+	const bool data_tbi = word != detail::xpaclri &&
+		(word & 0x400U) != 0 && unit.tbi();
+	const unsigned top = data_tbi ? 56U : 64U;
+	unit.emit(0x9340'0000U | (detail::pac_range_bit << 16U) |
+		  (detail::pac_range_bit << 10U) | (target << 5U) | scratch1);
+	unit.emit(0xb340'0000U | ((64U - detail::pac_address_bits) << 16U) |
+		  ((top - detail::pac_address_bits - 1U) << 10U) |
+		  (scratch1 << 5U) | target);
+	if (!guest_in_host(rd))
+		unit.store_guest(target, rd);
+}
+
 void lower_pc_relative(UnitBuilder &unit, std::uint32_t word,
 		       std::uint64_t pc) noexcept
 {
@@ -823,6 +900,8 @@ void lower_branch(UnitBuilder &unit, std::uint32_t word, const Decoded &decoded,
 	case Kind::cssc:
 	case Kind::system:
 	case Kind::hint:
+	case Kind::pacga:
+	case Kind::xpac:
 	case Kind::system_end:
 	case Kind::mops_end:
 	case Kind::exclusive:
@@ -1166,6 +1245,12 @@ void lower_unit(UnitBuilder &unit,
 			ended = true;
 			continue;
 		}
+		case Kind::pacga:
+			lower_pacga(unit, word);
+			break;
+		case Kind::xpac:
+			lower_xpac(unit, word);
+			break;
 		case Kind::hint:
 			lower_hint(unit, words[index]);
 			break;
@@ -1183,7 +1268,7 @@ void lower_unit(UnitBuilder &unit,
 					 !back_target(words[index], index));
 			break;
 		default:
-			lower_branch(unit, words[index], *decoded, index);
+			lower_branch(unit, word, *decoded, index);
 			ended = true;
 			break;
 		}

@@ -328,6 +328,8 @@ enum class Field : std::uint8_t {
   fp_dirty,
   svcr = 38,
   tpidr2,
+  pacga_key_low = 41,
+  pacga_key_high,
 };
 
 [[nodiscard]] std::size_t field_size(std::uint8_t identifier) {
@@ -340,6 +342,8 @@ enum class Field : std::uint8_t {
   case Field::exclusive_value2:
   case Field::exclusive_version:
   case Field::tpidr2:
+  case Field::pacga_key_low:
+  case Field::pacga_key_high:
     return 8;
   case Field::nzcv:
   case Field::fpcr:
@@ -559,6 +563,12 @@ void apply_sparse(arm64::CpuState &state, std::span<const std::byte> encoded,
       break;
     case Field::tpidr2:
       state.tpidr2 = reader.u64();
+      break;
+    case Field::pacga_key_low:
+      state.pacga_key[0] = reader.u64();
+      break;
+    case Field::pacga_key_high:
+      state.pacga_key[1] = reader.u64();
       break;
     default:
       throw CorpusError{"unknown state field " + std::to_string(identifier)};

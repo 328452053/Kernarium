@@ -174,6 +174,7 @@ Lveneer_\symbol:
 
 	gadget_bank_bounds begin
 #include "engine/core_integer.inc"
+#include "engine/pauth.inc"
 #include "engine/afp_twin.inc"
 #include "engine/floating_simd.inc"
 #include "engine/system_atomic.inc"

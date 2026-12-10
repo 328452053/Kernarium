@@ -762,26 +762,16 @@ void native_translation_preserves_fault_prefixes()
 	require(executor.fault_access() == uml::memory::Access::execute);
 }
 
-/* The virtual CPU does not implement FEAT_PAuth: every non-hint PAC, AUT,
- * XPAC, PACGA, LDRA, and authenticated-branch encoding is UNDEFINED, and the
- * hint-space forms retire as NOPs. */
-void pointer_authentication_instructions_are_undefined()
+/* Reserved operand encodings still end a unit before taking SIGILL. */
+void reserved_pointer_authentication_encodings_trap()
 {
 	constexpr unsigned long generation = 19'705U;
 	constexpr std::uint64_t base = 0x450'0000U;
 	constexpr std::array unavailable{
-		0xdac1'0020U, // pacia x0, x1
-		0xdac1'23e0U, // paciza x0
-		0xdac1'43e0U, // xpaci x0
-		0x9ac2'3020U, // pacga x0, x1, x2
-		0xf820'0420U, // ldraa x0, [x1]
-		0xf8a0'0420U, // ldrab x0, [x1]
-		0xd71f'0801U, // braa x0, x1
-		0xd71f'0c01U, // brab x0, x1
-		0xd73f'0801U, // blraa x0, x1
-		0xd61f'081fU, // braaz x0
-		0xd65f'0bffU, // retaa
-		0xd65f'0fffU, // retab
+		0xdac1'2020U, // PACIZA with reserved Rn
+		0xdac1'4400U, // XPACD with reserved Rn
+		0xd61f'0800U, // BRAAZ with reserved Rm
+		0xd69f'0bffU, // ERETAA at EL0
 	};
 	JitBacking backing{1};
 	for (std::size_t index = 0; index < unavailable.size(); ++index) {
@@ -790,7 +780,7 @@ void pointer_authentication_instructions_are_undefined()
 		backing.put32(index * 16U + 8U, system_call);
 	}
 	constexpr std::array hints{
-		7U, 8U, 10U, 12U, 14U, 24U, 25U, 26U, 27U, 28U, 29U, 30U, 31U,
+		8U, 10U, 12U, 14U, 24U, 25U, 26U, 27U, 28U, 29U, 30U, 31U,
 		39U,
 	};
 	constexpr auto hint_offset = unavailable.size() * 16U;
@@ -815,8 +805,7 @@ void pointer_authentication_instructions_are_undefined()
 		require(run.executed == 0 && cpu.pc == base + index * 16U + 4U);
 		require(cpu.registers[0] == base && cpu.registers[9] == 61);
 	}
-	/* Every hint-space form is a NOP: no signing, authentication, or
-	 * stripping of X30, X17, or SP-relative state. */
+	/* PAC and AUT hints leave their register and stack operands alone. */
 	cpu.pc = base + hint_offset;
 	cpu.registers[16] = 0x0012'3456'789a'bcdeU;
 	cpu.registers[17] = base + 0x40U;
@@ -1228,7 +1217,7 @@ int main()
 	single_instruction_dispatches_are_counted_once();
 	aarch32_single_instruction_dispatches_are_counted_once();
 	a_peer_reservation_counts_for_the_other_executors_dispatches();
-	pointer_authentication_instructions_are_undefined();
+	reserved_pointer_authentication_encodings_trap();
 	aarch32_blocks_are_counted_like_aarch64_ones();
 	geometry_stays_inside_representative_budgets();
 	private_cache_retains_its_bounded_working_set();

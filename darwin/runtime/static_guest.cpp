@@ -118,6 +118,7 @@ void load_cpu(arm64::CpuState &cpu,
 	      bool top_byte_ignore)
 {
 	cpu.tbi_enabled = top_byte_ignore;
+	cpu.pacga_key = {registers.pacga_key[0], registers.pacga_key[1]};
 	std::copy(std::begin(registers.x), std::end(registers.x),
 		  cpu.registers.begin());
 	cpu.registers[29] = registers.fp;

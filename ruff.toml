@@ -61,6 +61,7 @@ extend-exclude = [
     "tools/arm64-tests/lse2-alignment-corpus.py",
     "tools/arm64-tests/mops-resume-corpus.py",
     "tools/arm64-tests/ordered-inline-corpus.py",
+    "tools/arm64-tests/pauth-disabled-corpus.py",
     "tools/arm64-tests/retire-16k-corpus.py",
     "tools/arm64-tests/sm0-vl-corpus.py",
     "tools/arm64-tests/sme-native-corpus.py",

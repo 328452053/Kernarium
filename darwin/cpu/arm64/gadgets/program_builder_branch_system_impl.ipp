@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "program_builder_decode.hpp"
+#include "cpu/arm64/detail/pauth.hpp"
 #include "gadget_selection.hpp"
 
 namespace uml::cpu::arm64::gadgets::builder_detail {
@@ -42,7 +43,7 @@ namespace {
 DecodeResult decode_branch_system(DecodeContext &context)
 {
 	const auto address = context.address;
-	const auto instruction = context.instruction;
+	const auto instruction = detail::plain_pauth_branch(context.instruction);
 	auto &compiled = context.compiled;
 	auto &words = context.words;
 	const auto &resolve_link = context.resolve_link;
@@ -174,12 +175,6 @@ DecodeResult decode_branch_system(DecodeContext &context)
 		}
 		++compiled;
 		return DecodeResult::terminal;
-	} else if ((instruction & 0xfedf'f800U) == 0xd61f'0800U ||
-		   (instruction & 0xffff'fbffU) == 0xd65f'0bffU) {
-		/* BRAA, BRAB, BLRAA, BLRAB, their zero-modifier forms, RETAA and
-		 * RETAB need FEAT_PAuth, which the virtual CPU does not
-		 * implement. */
-		return illegal_instruction(context);
 	} else if ((instruction & 0xffff'fc1fU) == 0xd61f'0000U ||
 		   (instruction & 0xffff'fc1fU) == 0xd63f'0000U ||
 		   (instruction & 0xffff'fc1fU) == 0xd65f'0000U) {
@@ -381,6 +376,9 @@ DecodeResult decode_branch_system(DecodeContext &context)
 		/* SB with a nonzero CRm is reserved, and DSB nXS needs
 		 * FEAT_XS, which the virtual CPU does not implement. */
 		return illegal_instruction(context);
+	} else if (instruction == detail::xpaclri) {
+		emit(words, uml_arm64_gadget_xpac_instruction);
+		emit(words, arithmetic_register_offset(30U));
 	} else if ((instruction & 0xffff'f01fU) == 0xd503'201fU) {
 		emit(words, architectural_hint_gadget(instruction));
 	} else if ((instruction & 0xffd8'f000U) == 0xd500'2000U) {

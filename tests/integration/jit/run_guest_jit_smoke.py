@@ -38,6 +38,8 @@ HWCAP_ATOMICS = 1 << 8
 HWCAP_FPHP = 1 << 9
 HWCAP_ASIMDHP = 1 << 10
 HWCAP_CPUID = 1 << 11
+HWCAP_PACA = 1 << 30
+HWCAP_PACG = 1 << 31
 HWCAP_ASIMDRDM = 1 << 12
 HWCAP_JSCVT = 1 << 13
 HWCAP_FCMA = 1 << 14
@@ -531,7 +533,7 @@ def main() -> int:
         # WFE timing below checks.
         expected = expected_hwcap(
             OPTIONAL_HWCAPS,
-            HWCAP_FP | HWCAP_ASIMD | HWCAP_EVTSTRM | HWCAP_CPUID,
+            HWCAP_FP | HWCAP_ASIMD | HWCAP_EVTSTRM | HWCAP_CPUID | HWCAP_PACA | HWCAP_PACG,
         )
         if actual_hwcap != expected:
             raise RuntimeError(f"AT_HWCAP mismatch: expected 0x{expected:x}, got {actual_hwcap!r}")

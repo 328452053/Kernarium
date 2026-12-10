@@ -252,6 +252,7 @@ struct CpuState final {
 	/* The JIT's account of the open software reservation, appended so that
 	 * no earlier offset moves. */
 	JitReservationLife jit_reservation{};
+	std::array<std::uint64_t, 2> pacga_key{};
 	[[nodiscard]] std::uint64_t untag_data_address(
 		std::uint64_t address) const noexcept
 	{

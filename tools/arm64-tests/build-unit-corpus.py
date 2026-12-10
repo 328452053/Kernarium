@@ -155,6 +155,8 @@ STATE_FIELDS = (
     # only in a record with an SVL.
     (38, "svcr", "B"),
     (39, "tpidr2", "Q"),
+    (41, "pacga_key_low", "Q"),
+    (42, "pacga_key_high", "Q"),
 )
 SME_FIELDS = frozenset({"svcr", "tpidr2"})
 SVCR_SM = 1
@@ -166,9 +168,9 @@ ZT0_BYTES = 64
 # SVL, and the sparse remainder of most others.
 NO_SME = ((), (), (), None)
 
-# The virtual CPU implements no FEAT_MTE, FEAT_GCS, FEAT_CPA, FEAT_PAuth,
+# The virtual CPU implements no FEAT_MTE, FEAT_GCS, FEAT_CPA,
 # FEAT_LS64, FEAT_FP8, FEAT_SSBS, or FEAT_SME. Producer exports and packs made
-# before their removal still carry these option, event, state, allocation-tag,
+# before their removal or the disabled-key PAuth profile still carry these option, event, state, allocation-tag,
 # and validator slots, so they stay readable; the absent-feature-corpus.py
 # rewrite removes them, and the pack encoder refuses them. Their pack ids and
 # codes stay reserved.
@@ -2157,6 +2159,9 @@ def check(options: argparse.Namespace) -> int:
         and sha256((REPOSITORY / conditional["script"]).read_bytes()) != conditional["sha256"]
     ):
         stale.append(conditional["script"] + " (not the BC.cond records' script)")
+    pauth = corpus.meta.get("pauth_disabled")
+    if pauth is not None and sha256((REPOSITORY / pauth["script"]).read_bytes()) != pauth["sha256"]:
+        stale.append(pauth["script"] + " (not the disabled-key PAuth records' script)")
     if stale:
         fail("stale corpus files: " + ", ".join(stale))
     # Every inventory entry has a case, or an illegal-instruction case.

@@ -110,18 +110,20 @@ index 1f8ca002428d50244d6501cdb626447b08556dea..fc4b11b5702854b92f7a626abd660ac5
 -	def_bool y
 +	def_bool !UML_X86_64_USERSPACE_ONLY
 diff --git a/arch/arm64/um/Makefile b/arch/arm64/um/Makefile
-index ca874d4168ca7dc7bcf426ffe7c868a094c21211..3e3d617851f7c6299fd5402158d87c6d38fa4b9f 100644
+index ea194ac4aa506e65c3d33e2482c0c24de15b8d9f..786b0401ddfb057bb2b33cb36f9ac861a0c50475 100644
 --- a/arch/arm64/um/Makefile
 +++ b/arch/arm64/um/Makefile
-@@ -1,12 +1,29 @@
+@@ -1,7 +1,8 @@
  # SPDX-License-Identifier: GPL-2.0
  
  obj-y := bugs.o delay.o fault.o mem.o mmap.o ptrace.o registers.o setjmp.o \
 -	signal.o subarch.o syscall_table.o syscalls.o sysrq.o tls.o
 +	signal.o subarch.o syscall_table.o syscalls.o sysrq.o tls.o \
 +	x86_64_syscalls.o
- obj-$(CONFIG_UML_ARM64_SME) += sme.o sme_signal.o
- obj-$(CONFIG_UML_ARM64_TAGGED_ADDR_ABI) += tagged_addr.o
+ ifeq ($(CONFIG_UML_X86_64_USERSPACE_ONLY),)
+ obj-y += pauth.o
+ endif
+@@ -10,6 +11,22 @@ obj-$(CONFIG_UML_ARM64_TAGGED_ADDR_ABI) += tagged_addr.o
  obj-$(CONFIG_UML_ARM64_VDSO) += vdso/
  obj-$(CONFIG_UML_ARM64_AARCH32) += aarch32.o aarch32_pages.o \
  	armv8_deprecated.o ptrace32.o signal32.o sys32.o sys_compat.o
@@ -377,10 +379,10 @@ index 1a0753af906d05cc1aac2c220670cccb2623c84c..af84948ee10bbe8423bd3cc0b4f7ca5e
  
  #ifdef UML_HOST_DARWIN
 diff --git a/arch/arm64/um/asm/processor.h b/arch/arm64/um/asm/processor.h
-index 17a153aa95c1ea04362efa00f564a8f5ff89543f..67a7fc597878391b267036cfcf1de5f97e8d9e4f 100644
+index 671010bf6166182db6cb5c207c1b469e1b9e103b..0155e4216f661fab4c9dfda8007f35da0903a031 100644
 --- a/arch/arm64/um/asm/processor.h
 +++ b/arch/arm64/um/asm/processor.h
-@@ -62,8 +62,9 @@ extern void uml_arm64_tagged_addr_flush_thread(void);
+@@ -75,8 +75,9 @@ extern void uml_arm64_tagged_addr_flush_thread(void);
  
  /* Seccomp exposes KSTK_EIP as si_call_addr, so use the guest user PC. */
  #define KSTK_EIP(task) UPT_IP(&(task)->thread.regs.regs)
@@ -392,7 +394,7 @@ index 17a153aa95c1ea04362efa00f564a8f5ff89543f..67a7fc597878391b267036cfcf1de5f9
  
  #ifdef UML_HOST_DARWIN
  void darwin_cpu_relax(void);
-@@ -98,6 +99,14 @@ static __always_inline void cpu_relax(void)
+@@ -111,6 +112,14 @@ static __always_inline void cpu_relax(void)
  	PAGE_ALIGN(UML_COMPAT_TASK_SIZE / 4)
  #endif
  
@@ -1185,7 +1187,7 @@ index 3c972ab22c74179fdb56ab2d0e80038fc567cc17..9b5193e03c41bc20f551bb236f9d96f7
 +	return &uml_x86_64_view;
  }
 diff --git a/arch/arm64/um/shared/sysdep/ptrace.h b/arch/arm64/um/shared/sysdep/ptrace.h
-index 977ed7b1df90a8da0b90cfef6a2aae70bd61019e..d233d6e25a6672ef1f94c0df52d51b1be3d230de 100644
+index 962e0799006f9cd6472aef27483a0f000df068a3..4c2b1f5b3f7a4a1324ded4909d0ed190ef82a628 100644
 --- a/arch/arm64/um/shared/sysdep/ptrace.h
 +++ b/arch/arm64/um/shared/sysdep/ptrace.h
 @@ -22,45 +22,25 @@
@@ -1253,7 +1255,7 @@ index 977ed7b1df90a8da0b90cfef6a2aae70bd61019e..d233d6e25a6672ef1f94c0df52d51b1b
  
  struct uml_pt_regs {
  	unsigned long gp[MAX_REG_NR];
-@@ -85,70 +65,135 @@ struct uml_pt_regs {
+@@ -85,7 +65,8 @@ struct uml_pt_regs {
  	unsigned long compat_tls[3][2];
  	/*
  	 * TPIDRURO of an AArch32 task, in bits 31:0, which the host reads and
@@ -1262,6 +1264,8 @@ index 977ed7b1df90a8da0b90cfef6a2aae70bd61019e..d233d6e25a6672ef1f94c0df52d51b1b
 +	 * bridge ABI.
  	 */
  	unsigned long tpidrro;
+ 	/* Generic PAuth key, inherited with the task register prefix. */
+@@ -93,64 +74,128 @@ struct uml_pt_regs {
  	unsigned long fp[];
  };
  
@@ -3036,7 +3040,7 @@ index bdc58cc1bded808980bea44f8f0eec6619cf5d4f..bfbb6178818d74edd57d3a4c11349182
  	*args++ = UPT_SYSCALL_ENTRY_ARG1(r);
  	*args++ = UPT_SYSCALL_ARG2(r);
 diff --git a/arch/um/kernel/exec.c b/arch/um/kernel/exec.c
-index 4809ef1346de85e2dd9d082bfcaff912f33b2ea3..f9036e4c308119c8829f14bdc53758fb0af1440a 100644
+index a8358f6c2dd8c635b2dde04aa2be1a2cf03a508b..fff132a5e0c76dcba8ee67229f0c047aa82d4e4f 100644
 --- a/arch/um/kernel/exec.c
 +++ b/arch/um/kernel/exec.c
 @@ -38,7 +38,12 @@ void flush_thread(void)
@@ -3111,10 +3115,10 @@ index 4f6054efa435cad2ef29cb147806058cff96109e..5e9fd804f83a415c87a74bffca82986c
  		printk(KERN_ERR "Attempted to relay unknown signal %d (si_code = %d) with errno %d\n",
  		       sig, code, err);
 diff --git a/arch/um/os-Darwin/skas/process.c b/arch/um/os-Darwin/skas/process.c
-index 922bba7dd13a2fc9cc86ef2388fae4369bd80924..75091df1b171906e6b18a402da77ed221fcde2b0 100644
+index b5c8b342ddd0d7ba690ea57ae5cf82599696c149..ded61771c1902f4f8a797d202952bab8e58028da 100644
 --- a/arch/um/os-Darwin/skas/process.c
 +++ b/arch/um/os-Darwin/skas/process.c
-@@ -85,12 +85,24 @@ _Static_assert(UML_ARM64_SME_P_OFFSET(64, 3) ==
+@@ -88,12 +88,24 @@ _Static_assert(UML_ARM64_SME_P_OFFSET(64, 3) ==
  #define DARWIN_GUEST_SIGBUS 7
  /* Linux asm-generic/siginfo.h values differ from Darwin's floating-point
   * si_code values, so keep the guest ABI numbers explicit at this boundary. */
@@ -3139,7 +3143,7 @@ index 922bba7dd13a2fc9cc86ef2388fae4369bd80924..75091df1b171906e6b18a402da77ed22
  /* PSTATE.SS, and the ESR exception class of the software-step exception it
   * raises: the engine retires one instruction and reports that class. */
  #define DARWIN_GUEST_PSTATE_SS (1UL << 21)
-@@ -387,6 +399,39 @@ static int floating_point_signal_code(unsigned int syndrome)
+@@ -390,6 +402,39 @@ static int floating_point_signal_code(unsigned int syndrome)
  	return DARWIN_GUEST_FPE_FLTUNK;
  }
  
@@ -3179,7 +3183,7 @@ index 922bba7dd13a2fc9cc86ef2388fae4369bd80924..75091df1b171906e6b18a402da77ed22
  void userspace(struct uml_pt_regs *registers)
  {
  	/* Deliver the host timer only at kernel/guest boundaries.  Allowing a
-@@ -490,7 +535,7 @@ void userspace(struct uml_pt_regs *registers)
+@@ -493,7 +538,7 @@ void userspace(struct uml_pt_regs *registers)
  			if (registers->svcr & UML_ARM64_SVCR_SM)
  				uml_arm64_sme_syscall_enter();
  #endif
@@ -3188,7 +3192,7 @@ index 922bba7dd13a2fc9cc86ef2388fae4369bd80924..75091df1b171906e6b18a402da77ed22
  			handle_syscall(registers);
  			/* copy_mm() records the parent's COW protection changes in
  			 * UML's normal TLB synchronization state.  The next userspace
-@@ -524,6 +569,10 @@ void userspace(struct uml_pt_regs *registers)
+@@ -527,6 +572,10 @@ void userspace(struct uml_pt_regs *registers)
  				if (retry > 0)
  					break;
  			}
@@ -3199,7 +3203,7 @@ index 922bba7dd13a2fc9cc86ef2388fae4369bd80924..75091df1b171906e6b18a402da77ed22
  			segv(registers->faultinfo, UPT_IP(registers), 1,
  			     registers, NULL);
  			if (fault >= 4096 && uml_darwin_guest_range(fault, 1)) {
-@@ -561,13 +610,24 @@ void userspace(struct uml_pt_regs *registers)
+@@ -564,13 +613,24 @@ void userspace(struct uml_pt_regs *registers)
  		case DARWIN_UML_EVENT_FLOATING_POINT_TRAP:
  		{
  			siginfo_t signal_info = { 0 };
@@ -3224,7 +3228,7 @@ index 922bba7dd13a2fc9cc86ef2388fae4369bd80924..75091df1b171906e6b18a402da77ed22
  			signal_info.si_addr = (void *)UPT_IP(registers);
  			registers->is_user = 1;
  			block_signals_trace();
-@@ -590,7 +650,14 @@ void userspace(struct uml_pt_regs *registers)
+@@ -593,7 +653,14 @@ void userspace(struct uml_pt_regs *registers)
  			 */
  			registers->faultinfo.error_code = 0;
  			registers->faultinfo.cr2 = UPT_IP(registers);
@@ -3239,7 +3243,7 @@ index 922bba7dd13a2fc9cc86ef2388fae4369bd80924..75091df1b171906e6b18a402da77ed22
  #ifdef CONFIG_UML_ARM64_AARCH32
  			if (UPT_AARCH32(registers)) {
  				/* The three encodings a debugger plants on an
-@@ -684,16 +751,52 @@ void userspace(struct uml_pt_regs *registers)
+@@ -687,16 +754,52 @@ void userspace(struct uml_pt_regs *registers)
  			int stepped = registers->faultinfo.trap_no ==
  				DARWIN_GUEST_SOFTWARE_STEP;
  

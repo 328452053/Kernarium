@@ -262,12 +262,10 @@ void these_words_are_left_to_the_legacy_backend()
 		Word{0x6900'0000U, "stpsw"},
 		Word{0x6900'0420U, "stpsw x0, x1, [x1]"},
 		Word{0xf862'0820U, "ldr x0, [x1, x2, uxtb]"},
-		Word{0xf862'6c20U, "ldraa x0, [x1, #0]!"},
 		Word{0xf9c0'0000U, "load/store size 3, opc 3"},
 		Word{0xb9c0'0000U, "load/store size 2, opc 3"},
 		/* Authenticated branches. */
-		Word{0xd61f'0800U, "braaz x0"},
-		Word{0xd65f'0bffU, "retaa"},
+		Word{0xd61f'0800U, "BRAAZ with reserved Rm"},
 		Word{0xd69f'03e0U, "eret"},
 		/* Reserved floating-point encodings. */
 		Word{0x1ea0'2800U, "fadd with type 2"},
