@@ -51,12 +51,25 @@ namespace uml::gpu {
 namespace {
 
 using WaitClock = std::chrono::steady_clock;
+constexpr auto startupReportPeriod = std::chrono::seconds {30};
 
 #if UML_VHOST_USER_WAIT_TESTING
 std::atomic<WaitClock::time_point (*)() noexcept> testingWaitClock {nullptr};
 std::atomic<std::int64_t> testingWaitBoundMilliseconds {0};
 std::atomic<int> testingWaitIntervalMilliseconds {0};
+std::atomic<std::int64_t> testingStartupReportMilliseconds {0};
 #endif
+
+[[nodiscard]] WaitClock::duration startupReportInterval() noexcept
+{
+#if UML_VHOST_USER_WAIT_TESTING
+    if (const auto milliseconds = testingStartupReportMilliseconds.load();
+        milliseconds > 0) {
+        return std::chrono::milliseconds {milliseconds};
+    }
+#endif
+    return startupReportPeriod;
+}
 
 /* Whether the server says, when a closed gate opens, what its requests were
  * (`logWaitingRequests`). A debug aid for the study of what a held guest
@@ -522,6 +535,11 @@ void setBackendWaitTiming(
         bound.count(), std::memory_order_release);
     testingWaitIntervalMilliseconds.store(
         pollIntervalMilliseconds, std::memory_order_release);
+}
+
+void setStartupReportInterval(std::chrono::milliseconds interval) noexcept
+{
+    testingStartupReportMilliseconds.store(interval.count());
 }
 
 } // namespace testing
@@ -3296,7 +3314,15 @@ InProcessVhostUserService::InProcessVhostUserService(
     thread_ = std::thread([this] { run(); });
 
     std::unique_lock lock(stateMutex_);
-    stateChanged_.wait(lock, [this] { return ready_ || failure_; });
+    const auto interval = startupReportInterval();
+    auto waited = std::chrono::seconds::zero();
+    while (!stateChanged_.wait_for(lock, interval, [this] { return ready_ || failure_; })) {
+        waited += startupReportPeriod;
+        lock.unlock();
+        std::fprintf(stderr, "%s service still starting after %lld s\n",
+                     label_.c_str(), static_cast<long long>(waited.count()));
+        lock.lock();
+    }
     if (failure_) {
         lock.unlock();
         thread_.join();

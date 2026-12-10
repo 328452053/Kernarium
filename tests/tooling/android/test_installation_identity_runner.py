@@ -435,6 +435,7 @@ class MaskTests(unittest.TestCase):
 
 class FakeProcess:
     def __init__(self) -> None:
+        self.pid = 123
         self.alive = True
         self.signals = 0
 
@@ -454,6 +455,16 @@ class FakeProcess:
 
 class RunnerLifecycleTests(unittest.TestCase):
     """main() with the guests replaced: what it prints on a failure and what it stops."""
+
+    def setUp(self) -> None:
+        self.enterContext(
+            mock.patch.object(
+                runner.boot_android,
+                "signal_guest",
+                side_effect=lambda process, signum: process.send_signal(signum),
+            )
+        )
+        self.enterContext(mock.patch.object(runner.boot_android, "remove_emulator_run_directories"))
 
     def run_main(self, guest_class) -> tuple[int | None, str, bool]:
         escaped = False

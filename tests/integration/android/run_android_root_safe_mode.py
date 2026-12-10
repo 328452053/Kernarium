@@ -53,6 +53,7 @@ from dataclasses import dataclass
 HERE = pathlib.Path(__file__).resolve().parent
 REPOSITORY = HERE.parents[2]
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
+from launcher_sample import sample_launcher  # noqa: E402
 import slot_ports  # noqa: E402
 
 
@@ -259,18 +260,27 @@ def stop(guest: Launch) -> None:
     boot_android.stop_guest(guest.process)
 
 
-def wait_until(what: str, seconds: float, ready, guest: Launch) -> None:
+def wait_until(
+    what: str, seconds: float, ready, guest: Launch, *, replacement_boot: bool = False
+) -> None:
     """Polls `ready()` until it holds; a launcher that ended meanwhile is a failure."""
     deadline = time.monotonic() + seconds
     while True:
         guest.check_no_illegal_instruction()
-        if ready():
-            return
+        try:
+            if ready():
+                return
+        except subprocess.TimeoutExpired:
+            if replacement_boot:
+                sample_launcher(guest.process, guest.log)
+            raise
         if guest.process.poll() is not None:
             raise Failure(
                 f"the launcher ended with status {guest.process.returncode} while waiting for {what}"
             )
         if time.monotonic() >= deadline:
+            if replacement_boot:
+                sample_launcher(guest.process, guest.log)
             raise Failure(f"{what} did not happen within {seconds:.0f} s")
         time.sleep(POLL_SECONDS)
 
@@ -288,9 +298,18 @@ def power_off(guest: Launch) -> None:
     stop(guest)
 
 
-def boot_to_completion(guest: Launch, seconds: float = BOOT_SECONDS) -> None:
-    boot_android.wait_for_adb(guest.adb, guest.serial, guest.process, int(seconds))
-    wait_until("sys.boot_completed", seconds, guest.completed, guest)
+def boot_to_completion(
+    guest: Launch, seconds: float = BOOT_SECONDS, *, replacement_boot: bool = False
+) -> None:
+    try:
+        boot_android.wait_for_adb(guest.adb, guest.serial, guest.process, int(seconds))
+    except boot_android.LauncherError:
+        if replacement_boot:
+            sample_launcher(guest.process, guest.log)
+        raise
+    wait_until(
+        "sys.boot_completed", seconds, guest.completed, guest, replacement_boot=replacement_boot
+    )
 
 
 def root_apk(release: pathlib.Path) -> pathlib.Path:
@@ -524,8 +543,9 @@ def restart_in_run(guest: Launch) -> None:
             BOOT_SECONDS,
             lambda: guest.kernel_starts() > starts,
             guest,
+            replacement_boot=True,
         )
-        boot_to_completion(guest)
+        boot_to_completion(guest, replacement_boot=True)
         if (
             guest.prop("ro.boot.kernarium.safe_mode") != ""
             or guest.root_prop("ro.sys.safemode") != ""
@@ -570,9 +590,13 @@ def reinstall(options: argparse.Namespace, adb: str, private: pathlib.Path) -> N
         if guest.run("reboot", timeout=30).returncode != 0:
             raise Failure("adb did not take the reboot")
         wait_until(
-            "the restarted boot to start", BOOT_SECONDS, lambda: guest.kernel_starts() > 1, guest
+            "the restarted boot to start",
+            BOOT_SECONDS,
+            lambda: guest.kernel_starts() > 1,
+            guest,
+            replacement_boot=True,
         )
-        boot_to_completion(guest)
+        boot_to_completion(guest, replacement_boot=True)
         installed = guest.run("install", "-r", str(root_apk(options.release)), timeout=300)
         if b"Success" not in installed.stdout:
             raise Failure(
@@ -641,8 +665,9 @@ def main() -> int:
     finally:
         if options.log_dir is not None:
             options.log_dir.mkdir(parents=True, exist_ok=True)
-            for log in private.glob("launcher-*.log"):
-                shutil.copy(log, options.log_dir / log.name)
+            for pattern in ("launcher-*.log", "launcher-*.sample.txt"):
+                for log in private.glob(pattern):
+                    shutil.copy(log, options.log_dir / log.name)
         shutil.rmtree(private, ignore_errors=True)
     if failure is not None:
         print(f"FAIL: {failure}", file=sys.stderr)

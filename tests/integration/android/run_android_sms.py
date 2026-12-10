@@ -92,6 +92,7 @@ from dataclasses import dataclass
 HERE = pathlib.Path(__file__).resolve().parent
 REPOSITORY = HERE.parents[2]
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
+from launcher_sample import sample_launcher  # noqa: E402
 import slot_ports  # noqa: E402
 
 SPEC = importlib.util.spec_from_file_location(
@@ -1441,7 +1442,9 @@ def wait_until(
     raise Failure(f"{description}: {message} (after {seconds:.0f} s)")
 
 
-def vsock_forward_port(log: pathlib.Path, process: subprocess.Popen, guest_port: int) -> int:
+def vsock_forward_port(
+    log: pathlib.Path, process: subprocess.Popen, guest_port: int, *, replacement_boot: bool = False
+) -> int:
     """The host port the launcher chose for the forward to a guest vsock port."""
     deadline = time.monotonic() + FORWARD_SECONDS
     while time.monotonic() < deadline:
@@ -1454,6 +1457,8 @@ def vsock_forward_port(log: pathlib.Path, process: subprocess.Popen, guest_port:
             if int(found) == guest_port:
                 return int(port)
         time.sleep(0.2)
+    if replacement_boot:
+        sample_launcher(process, log)
     raise Failure(f"the launcher reported no vsock forward to guest port {guest_port}")
 
 
@@ -2267,7 +2272,7 @@ def restart_instance(run: Run) -> None:
     boot_android.disconnect_adb(guest.adb, guest.serial)
     boot_android.stop_guest(guest.process)
     again = argparse.Namespace(**{**vars(run.options), "instance": guest.instance})
-    run.guest = start_guest(again, guest.adb, guest.private)
+    run.guest = start_guest(again, guest.adb, guest.private, replacement_boot=True)
     run.host = Host(run.guest.forward_port)
 
 
@@ -2643,7 +2648,9 @@ def run_rows(run: Run, rows: list[Row]) -> dict[str, str]:
 # ---- Starting and stopping the guest.
 
 
-def start_guest(options: argparse.Namespace, adb: str, private: pathlib.Path) -> Guest:
+def start_guest(
+    options: argparse.Namespace, adb: str, private: pathlib.Path, *, replacement_boot: bool = False
+) -> Guest:
     instance = options.instance or private / "instance"
     boot_options = boot_android.parse_arguments(
         [
@@ -2707,10 +2714,23 @@ def start_guest(options: argparse.Namespace, adb: str, private: pathlib.Path) ->
     # main's cleanup owns the emulator only once this returns, so a failure from here on stops it here.
     try:
         guest = Guest(
-            adb, serial, process, log, vsock_forward_port(log, process, SMS_PORT), private, instance
+            adb,
+            serial,
+            process,
+            log,
+            vsock_forward_port(log, process, SMS_PORT, replacement_boot=replacement_boot),
+            private,
+            instance,
         )
-        boot_android.wait_for_adb(adb, serial, process, options.boot_timeout)
+        try:
+            boot_android.wait_for_adb(adb, serial, process, options.boot_timeout)
+        except boot_android.LauncherError:
+            if replacement_boot:
+                sample_launcher(process, log)
+            raise
         if not boot_android.wait_for_boot_completed(adb, serial, process, options.boot_timeout):
+            if replacement_boot:
+                sample_launcher(process, log)
             raise Failure("Android did not reach sys.boot_completed")
         if identity is not None:
             boot_android.android_instance.booted(instance, identity)

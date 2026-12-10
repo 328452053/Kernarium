@@ -42,6 +42,7 @@ REPOSITORY = pathlib.Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
 
 from guest import Guest  # noqa: E402
+from launcher_sample import sample_launcher  # noqa: E402
 
 
 RESTARTS = 2
@@ -317,7 +318,7 @@ def run_engine(arguments: argparse.Namespace, engine: str) -> None:
         )
         for restart in range(1, RESTARTS + 1):
             started = time.monotonic()
-            guest.restart_to_shell(300)
+            guest.restart_to_shell(300, sample_log=audit / "launcher.log")
             if guest.process_id != process_id or guest.return_code is not None:
                 raise RuntimeError(f"{engine}: restart {restart} ended the process")
             current = settled(channel, f"boot{restart + 1}", first)
@@ -367,26 +368,32 @@ def run_loop_guard(arguments: argparse.Namespace, engine: str) -> None:
         "ncpus=1",
     ]
     started = time.monotonic()
-    try:
-        done = subprocess.run(
-            command,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            timeout=LOOP_GUARD_SECONDS,
-            check=False,
-        )
-    except subprocess.TimeoutExpired as error:
-        raise RuntimeError(
-            f"{engine}: a guest that restarts at once was still booting "
-            f"after {LOOP_GUARD_SECONDS} s"
-        ) from error
-    output = done.stdout.decode(errors="replace")
+    with tempfile.TemporaryDirectory(prefix="uml-rs-guard-") as evidence:
+        log = pathlib.Path(evidence) / "launcher.log"
+        with (
+            log.open("wb") as stream,
+            subprocess.Popen(
+                command, stdin=subprocess.DEVNULL, stdout=stream, stderr=subprocess.STDOUT
+            ) as launcher,
+        ):
+            try:
+                status = launcher.wait(timeout=LOOP_GUARD_SECONDS)
+            except subprocess.TimeoutExpired as error:
+                try:
+                    sample_launcher(launcher, log)
+                finally:
+                    launcher.kill()
+                    launcher.wait(timeout=30)
+                raise RuntimeError(
+                    f"{engine}: a guest that restarts at once was still booting "
+                    f"after {LOOP_GUARD_SECONDS} s"
+                ) from error
+        output = log.read_text(errors="replace")
     restarts = len(re.findall(r"^guest restarting \(command ", output, re.M))
-    if done.returncode != LOOP_GUARD_STATUS:
+    if status != LOOP_GUARD_STATUS:
         raise RuntimeError(
             f"{engine}: the loop guard did not end the launch with status "
-            f"{LOOP_GUARD_STATUS}: {done.returncode}\n{output[-2000:]}"
+            f"{LOOP_GUARD_STATUS}: {status}\n{output[-2000:]}"
         )
     if restarts != EARLY_RESTARTS - 1:
         raise RuntimeError(
@@ -398,7 +405,7 @@ def run_loop_guard(arguments: argparse.Namespace, engine: str) -> None:
     print(
         f"{engine}: a guest that restarts at once was booted {restarts + 1} "
         f"times in {time.monotonic() - started:.1f} s, then the launch ended "
-        f"with status {done.returncode}"
+        f"with status {status}"
     )
 
 

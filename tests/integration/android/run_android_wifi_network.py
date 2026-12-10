@@ -181,6 +181,7 @@ BOOT_SCRIPT = (
 )
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
 import gpu_suspend_log  # noqa: E402
+from launcher_sample import sample_launcher  # noqa: E402
 import slot_ports  # noqa: E402
 
 
@@ -1006,6 +1007,8 @@ def wait_for(
     check: Callable[[], str | None],
     guest: "Guest | None" = None,
     interval: float = 2.0,
+    *,
+    replacement_boot: bool = False,
 ) -> None:
     """Calls `check` until it returns None (done); its last message is the failure."""
     deadline = time.monotonic() + seconds
@@ -1017,6 +1020,8 @@ def wait_for(
         if message is None:
             return
         time.sleep(interval)
+    if replacement_boot and guest is not None:
+        sample_launcher(guest.process, guest.log)
     raise Failure(f"{description}: {message} (after {seconds:.0f} s)")
 
 
@@ -1815,7 +1820,9 @@ class Guest:
                 return "the guest does not answer"
             return None
 
-        wait_for("the guest restarts", BOOT_SECONDS, rebooted, self, interval=3.0)
+        wait_for(
+            "the guest restarts", BOOT_SECONDS, rebooted, self, interval=3.0, replacement_boot=True
+        )
 
 
 # ---- Starting and stopping a guest.

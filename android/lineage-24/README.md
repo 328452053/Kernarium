@@ -618,7 +618,9 @@ OTA slots, or DLKM partitions.
 boot-image-v4 ramdisks; the kernel stays outside the disk. Boot mode `auto`
 honors `misc` (`boot-recovery`, `bootonce-bootloader`). Guest reboots restart
 in-process; repeated rapid or unfinished reboot loops terminate with exit
-status 3. `build/assemble-image.sh` and `tools/verify-lineage-recovery.py` own
+status 3. The host logs the service label and elapsed wait every 30 seconds
+while an in-process device service is still starting.
+`build/assemble-image.sh` and `tools/verify-lineage-recovery.py` own
 assembly and recovery checks.
 
 ## Release installation

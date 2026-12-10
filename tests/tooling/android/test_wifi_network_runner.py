@@ -3161,7 +3161,11 @@ class CrashEvidenceAcrossARestartTests(unittest.TestCase):
         self,
     ) -> None:
         self.guest.adb_answers = lambda: "no answer"
-        self.report.section("restarts", self.guest, self.guest.restart)
+        self.guest.process = mock.Mock()
+        self.guest.log = Path("launcher.log")
+        with mock.patch.object(runner, "sample_launcher") as sample:
+            self.report.section("restarts", self.guest, self.guest.restart)
+        sample.assert_called_once_with(self.guest.process, self.guest.log)
         self.assertEqual(len(self.report.failures), 1)
         self.assertIn("the guest restarts", self.report.failures[0])
 
