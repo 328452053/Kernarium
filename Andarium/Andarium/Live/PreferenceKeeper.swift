@@ -4,8 +4,8 @@ import AndariumCore
 import Foundation
 import Observation
 
-/// Keeps what the person sets across launches: Home's "120 Hz" row,
-/// the display options chosen on Home, the screen area of its Display
+/// Keeps what the person sets across launches: the Display sheet's "120 Hz"
+/// row, the display options chosen on Home, the screen area of its Display
 /// sheet, and Settings' "Show on screen", "Use the pointer as touch", "Side
 /// keys opacity when idle" and "When hot".
 /// Each is written when it changes. A value the launch decided for its own run

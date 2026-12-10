@@ -27,6 +27,7 @@ the runner is told to end.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -89,7 +90,7 @@ def drew(lines: list[str]) -> str | None:
     listed = [index for index, line in enumerate(lines) if LISTED in line and DRIVER in line]
     if not listed:
         return "names no Vulkan device of the Simulator's driver"
-    for line in lines[listed[0] + 1:]:
+    for line in lines[listed[0] + 1 :]:
         counted = PRESENTED.search(line)
         if counted and int(counted[1]) > 0 and counted[1] == counted[2]:
             return None
@@ -102,8 +103,8 @@ def judge(tests: dict, output: str) -> None:
     for line in lines:
         if BIND_REFUSAL in line:
             raise Failure(
-                "the Vulkan driver refused to bind an image to Android's memory: "
-                + line.strip())
+                "the Vulkan driver refused to bind an image to Android's memory: " + line.strip()
+            )
     selected = [node for node in cases(tests.get("testNodes", [])) if node.get("name") == CASE]
     if not selected:
         raise Failure(f"the result bundle holds no case named {CASE}")
@@ -130,11 +131,22 @@ def log_text(section: object) -> str:
     return ""
 
 
-def run(command: list[str], *, timeout: float, environment: dict[str, str] | None = None,
-        capture: bool = False) -> subprocess.CompletedProcess:
+def run(
+    command: list[str],
+    *,
+    timeout: float,
+    environment: dict[str, str] | None = None,
+    capture: bool = False,
+) -> subprocess.CompletedProcess:
     process = subprocess.Popen(
-        command, cwd=REPOSITORY, env=environment, stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE if capture else None, text=True, start_new_session=True)
+        command,
+        cwd=REPOSITORY,
+        env=environment,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE if capture else None,
+        text=True,
+        start_new_session=True,
+    )
     try:
         output, _ = process.communicate(timeout=timeout)
     except BaseException as stopped:
@@ -152,7 +164,9 @@ def run(command: list[str], *, timeout: float, environment: dict[str, str] | Non
 
 
 def read_bundle(tool: list[str], bundle: pathlib.Path, *arguments: str) -> object:
-    read = run([*tool, "get", *arguments, "--path", str(bundle), "--compact"], timeout=300, capture=True)
+    read = run(
+        [*tool, "get", *arguments, "--path", str(bundle), "--compact"], timeout=300, capture=True
+    )
     if read.returncode != 0:
         raise Failure(f"xcresulttool get {' '.join(arguments)} failed with {read.returncode}")
     try:
@@ -163,13 +177,22 @@ def read_bundle(tool: list[str], bundle: pathlib.Path, *arguments: str) -> objec
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--device", required=True, help="identifier of the Simulator device to run in")
-    parser.add_argument("--derived-data", type=pathlib.Path, help="xcodebuild's derived data directory")
-    parser.add_argument("--result-bundle", type=pathlib.Path,
-                        help="where to leave the result bundle (default: a temporary directory, removed)")
+    parser.add_argument(
+        "--device", required=True, help="identifier of the Simulator device to run in"
+    )
+    parser.add_argument(
+        "--derived-data", type=pathlib.Path, help="xcodebuild's derived data directory"
+    )
+    parser.add_argument(
+        "--result-bundle",
+        type=pathlib.Path,
+        help="where to leave the result bundle (default: a temporary directory, removed)",
+    )
     parser.add_argument("--timeout", type=float, default=40 * 60, help="seconds xcodebuild may run")
     parser.add_argument("--xcodebuild", default="xcodebuild", help="the xcodebuild command")
-    parser.add_argument("--xcresulttool", default="xcrun xcresulttool", help="the xcresulttool command")
+    parser.add_argument(
+        "--xcresulttool", default="xcrun xcresulttool", help="the xcresulttool command"
+    )
     arguments = parser.parse_args()
     # A runner told to end takes xcodebuild with it.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(128 + signal.SIGTERM))
@@ -179,12 +202,19 @@ def main() -> int:
         if bundle.exists():
             parser.error(f"the result bundle already exists: {bundle}")
         command = [
-            *shlex.split(arguments.xcodebuild), "test",
-            "-project", "Andarium/Andarium.xcodeproj", "-scheme", "Andarium",
-            "-destination", f"platform=iOS Simulator,id={arguments.device}",
-            "-parallel-testing-enabled", "NO",
+            *shlex.split(arguments.xcodebuild),
+            "test",
+            "-project",
+            "Andarium/Andarium.xcodeproj",
+            "-scheme",
+            "Andarium",
+            "-destination",
+            f"platform=iOS Simulator,id={arguments.device}",
+            "-parallel-testing-enabled",
+            "NO",
             f"-only-testing:{SUITE}",
-            "-resultBundlePath", str(bundle),
+            "-resultBundlePath",
+            str(bundle),
         ]
         if arguments.derived_data:
             command += ["-derivedDataPath", str(arguments.derived_data)]

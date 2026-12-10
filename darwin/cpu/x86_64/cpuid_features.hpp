@@ -20,6 +20,7 @@ struct CpuidFeature final {
 
 /* Test profiles can select these bits individually. Production enables only
  * the instruction features qualified on both engines. */
+// clang-format off
 inline constexpr CpuidFeature proposed_cpuid_features[] = {
 	{"vaes",          7, 0, &CpuidResult::ecx, 1U << 9},
 	{"vpclmulqdq",    7, 0, &CpuidResult::ecx, 1U << 10},
@@ -33,6 +34,7 @@ inline constexpr CpuidFeature proposed_cpuid_features[] = {
 	{"clzero",        0x8000'0008U, 0, &CpuidResult::ebx, 1U << 0},
 	{"sse4a",         0x8000'0001U, 0, &CpuidResult::ecx, 1U << 6},
 };
+// clang-format on
 
 inline constexpr std::size_t proposed_cpuid_feature_count =
 	sizeof(proposed_cpuid_features) / sizeof(CpuidFeature);

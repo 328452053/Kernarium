@@ -7,6 +7,7 @@
 
 #include <TargetConditionals.h>
 #include <libkern/OSCacheControl.h>
+#include <mach/vm_param.h>
 #include <os/lock.h>
 #include <pthread.h>
 #include <unistd.h>
@@ -87,8 +88,7 @@ namespace {
 #if UML_JIT_MEMORY_REGION_ROUTE
 /* The region's pages are written through their alias: no write window. */
 constexpr void jit_write_protect(int) {}
-#elif defined(__APPLE__) && defined(__aarch64__) && defined(MAP_JIT) && \
-	!defined(__IPHONE_OS_VERSION_MAX_ALLOWED)
+#elif !defined(__IPHONE_OS_VERSION_MAX_ALLOWED)
 void jit_write_protect(int enable)
 {
 	pthread_jit_write_protect_np(enable);
@@ -198,6 +198,8 @@ public:
 private:
 	/* The host page on every Apple arm64 product. */
 	static constexpr std::size_t granule = 16U * 1024U;
+	static_assert((std::size_t{1} << PAGE_MAX_SHIFT) <= granule,
+		"host page size exceeds executable window granule");
 	static constexpr std::size_t step_bytes = 64U * 1024U * 1024U;
 	static constexpr std::size_t max_bytes = 24U * step_bytes;
 	static constexpr std::uintptr_t prediction_block = std::uintptr_t{1} << 29U;
@@ -215,8 +217,6 @@ private:
 		if (claimed_)
 			return;
 		claimed_ = true;
-		if (static_cast<std::size_t>(getpagesize()) > granule)
-			return;
 		/* Any function of this image locates it. */
 		const auto image = reinterpret_cast<std::uintptr_t>(
 			&::uml::cpu::jit_memory::allocate);
@@ -1159,7 +1159,6 @@ bool available() noexcept
 	return region.ready();
 #else
 	static const bool supported = [] {
-#if defined(__APPLE__) && defined(__aarch64__) && defined(MAP_JIT)
 		/* A successful MAP_JIT mapping is necessary but not sufficient:
 		 * without a W^X toggle the first store into it faults. Requiring
 		 * the publication route keeps this from promising an engine that
@@ -1175,9 +1174,6 @@ bool available() noexcept
 		(void)munmap(mapping, 16U * 1024U);
 		window.claim();
 		return true;
-#else
-		return false;
-#endif
 	}();
 	return supported;
 #endif

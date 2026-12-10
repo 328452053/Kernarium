@@ -125,7 +125,7 @@ enum WhatsNewPreview {
             model.plan = .update(from: PreviewData.previousSystemRelease, to: PreviewData.systemRelease)
         }
         // What the system offers decides the entry about Add to Home Screen;
-        // the screen's rate shows on Home's 120 Hz switch.
+        // the screen's rate shows in the Display sheet's 120 Hz switch.
         let shown = !unsupportedScreens.contains(screen)
         model.statedMaximumFramesPerSecond = shown ? 120 : 60
         model.screenDidChange(nativeScale: model.screenNativeScale, maximumFramesPerSecond: shown ? 120 : 60)

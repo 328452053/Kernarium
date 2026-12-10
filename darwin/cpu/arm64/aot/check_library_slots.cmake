@@ -14,9 +14,11 @@ if(_count EQUAL 0)
     message(FATAL_ERROR "${LIBRARIES} names no unit")
 endif()
 if(_count GREATER SLOTS)
-    message(FATAL_ERROR
+    message(
+        FATAL_ERROR
         "${LIBRARIES} names ${_count} units (libraries, boot images and test "
         "fixtures), more than the ${SLOTS} the diagnostics report keeps "
         "counters for: raise library_slots in "
-        "darwin/cpu/arm64/aot/aot_diagnostics.hpp")
+        "darwin/cpu/arm64/aot/aot_diagnostics.hpp"
+    )
 endif()

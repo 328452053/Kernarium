@@ -54,9 +54,7 @@ PROGRESS_INTERVAL = 60
 # is gone will never reach its final frame, and the guest has been observed to
 # stop printing entirely at that moment, so waiting out the stall guard costs
 # half an hour and yields nothing the console did not already hold.
-GUEST_OOM_KILL = re.compile(
-    r"Out of memory: Killed process \d+ \(([^)]+)\)"
-)
+GUEST_OOM_KILL = re.compile(r"Out of memory: Killed process \d+ \(([^)]+)\)")
 # What the guest's own exit trap needs to transport its last QPA segment and
 # its summary, when it still can.
 OOM_GRACE_SECONDS = 180
@@ -107,7 +105,10 @@ def stage_payload(options: argparse.Namespace) -> str:
     )
     name = kernarium.payload_name(written)
     ios_device.copy_to_device(
-        options.device, kernarium.APPLICATION, written, name,
+        options.device,
+        kernarium.APPLICATION,
+        written,
+        name,
         options.install_timeout,
     )
     options.systemd_unit = campaign.unit
@@ -137,7 +138,7 @@ def launch_environment(options: argparse.Namespace) -> dict[str, str]:
                 "UML_GPU_CAPABILITY_REPORT": "1",
                 "UML_GPU_FRAME_STATS": "1",
             },
-        )
+        ),
     )
 
 
@@ -218,10 +219,7 @@ def validate_non_mustpass_report(
     if transport_report is not None:
         fail("the Vulkan transport was lost")
     if rejected:
-        fail(
-            "the host rejected transported artifacts: "
-            + ",".join(sorted(rejected))
-        )
+        fail("the host rejected transported artifacts: " + ",".join(sorted(rejected)))
 
     transfer = summary.get("qpa_transfer")
     missing = summary.get("qpa_missing_bytes")
@@ -242,16 +240,10 @@ def validate_non_mustpass_report(
         fail("device QPA transfer has no host artifact")
     if qpa is not None:
         results = cts.parse_qpa(cts.decode_qpa(qpa))
-        receipt = vulkan.receipt_contract.validate_receipt(
-            vulkan.RECEIPT_PATH
-        )
-        nonaccepted = vulkan.classify_released_results(
-            results, receipt["runner_oracle"]
-        )
+        receipt = vulkan.receipt_contract.validate_receipt(vulkan.RECEIPT_PATH)
+        nonaccepted = vulkan.classify_released_results(results, receipt["runner_oracle"])
         cts_rc = summary.get("cts_rc")
-        if (bool(nonaccepted) and cts_rc != "1") or (
-            not nonaccepted and cts_rc != "0"
-        ):
+        if (bool(nonaccepted) and cts_rc != "1") or (not nonaccepted and cts_rc != "0"):
             fail("CTS exit status disagrees with its delivered QPA")
     return summary
 
@@ -264,8 +256,7 @@ def artifact_frame_offset(line: bytes) -> int | None:
     frame = cts.artifact_marker(line.decode("utf-8", errors="replace"))
     if frame is None:
         return None
-    for syntax in (cts.BEGIN_ARTIFACT, cts.CHUNK_ARTIFACT,
-                   cts.END_ARTIFACT, cts.ACK_ARTIFACT):
+    for syntax in (cts.BEGIN_ARTIFACT, cts.CHUNK_ARTIFACT, cts.END_ARTIFACT, cts.ACK_ARTIFACT):
         match = syntax.fullmatch(frame)
         if match is None:
             continue
@@ -299,8 +290,14 @@ def run_campaign(
     Returns the original transcript, the reaper's line, and a filtered backend diagnostic.
     """
     command = device_command(
-        "device", "process", "launch", "--device", options.device,
-        "--console", "--terminate-existing", BUNDLE_ID,
+        "device",
+        "process",
+        "launch",
+        "--device",
+        options.device,
+        "--console",
+        "--terminate-existing",
+        BUNDLE_ID,
     )
     deadline = time.monotonic() + options.timeout
     stall_deadline = time.monotonic() + options.stall_timeout
@@ -311,7 +308,9 @@ def run_campaign(
     transport_report: str | None = None
     with log.open("wb") as output:
         capture = ios_device.DeviceLog(
-            output, redact, retain=True,
+            output,
+            redact,
+            retain=True,
             keep=artifact_frame_offset,
         )
         process = capture.start(command, env=launch_environment(options))
@@ -355,10 +354,7 @@ def run_campaign(
                             flush=True,
                         )
                 if now >= deadline:
-                    fail(
-                        f"the campaign exceeded {options.timeout} seconds; "
-                        f"see {log}"
-                    )
+                    fail(f"the campaign exceeded {options.timeout} seconds; see {log}")
                 if grace_deadline is not None and now >= grace_deadline:
                     # Not a failure of this lane: the executed prefix is in the
                     # transcript and the caller decodes and reports it.
@@ -370,8 +366,7 @@ def run_campaign(
                     )
                 if now >= next_update:
                     print(
-                        f"{options.campaign} is running; "
-                        f"console_bytes={size}",
+                        f"{options.campaign} is running; console_bytes={size}",
                         flush=True,
                     )
                     next_update = now + PROGRESS_INTERVAL
@@ -444,13 +439,8 @@ def report(
             if transport_report is not None:
                 fail("the Vulkan transport was lost")
             if rejected:
-                fail(
-                    "the host rejected transported artifacts: "
-                    + ",".join(sorted(rejected))
-                )
-            validation = validate_device_mustpass_attempt(
-                campaign or "", transcript, artifacts
-            )
+                fail("the host rejected transported artifacts: " + ",".join(sorted(rejected)))
+            validation = validate_device_mustpass_attempt(campaign or "", transcript, artifacts)
         except cts.CampaignError as error:
             validation_error = str(error)
     else:
@@ -469,10 +459,7 @@ def report(
             print(f"{status}={count}")
     elif qpa is not None:
         statuses = Counter(
-            match.decode("ascii")
-            for match in re.findall(
-                rb'StatusCode="([A-Za-z]+)"', qpa
-            )
+            match.decode("ascii") for match in re.findall(rb'StatusCode="([A-Za-z]+)"', qpa)
         )
         for status, count in sorted(statuses.items()):
             print(f"{status}={count}")
@@ -508,39 +495,42 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         allow_abbrev=False,
     )
     parser.add_argument(
-        "--device", required=True,
+        "--device",
+        required=True,
         help="devicectl device identifier, UDID, or name",
     )
     parser.add_argument(
-        "--campaign", required=True,
+        "--campaign",
+        required=True,
         help="a Vulkan campaign kernarium_campaigns.py builds",
     )
     parser.add_argument(
-        "--app", type=Path,
+        "--app",
+        type=Path,
         help="the automation .app bundle to install",
     )
     parser.add_argument(
-        "--rootfs", type=Path,
+        "--rootfs",
+        type=Path,
         help="stage this image before launching; omit when it is already there",
     )
     parser.add_argument("--rootfs-filename", default=DEFAULT_ROOTFS_FILENAME)
     parser.add_argument("--cpus", type=int, default=4)
     parser.add_argument("--memory-mib", type=int)
-    parser.add_argument("--engine", choices=("gadgets", "jit"),
-                        default="gadgets")
-    parser.add_argument("--initramfs-tool", type=Path,
-                        default=kernarium.DEFAULT_INITRAMFS_TOOL,
-                        help="uml-initramfs, which writes the boot payload")
+    parser.add_argument("--engine", choices=("gadgets", "jit"), default="gadgets")
+    parser.add_argument(
+        "--initramfs-tool",
+        type=Path,
+        default=kernarium.DEFAULT_INITRAMFS_TOOL,
+        help="uml-initramfs, which writes the boot payload",
+    )
     parser.add_argument("--timeout", type=int, default=86400)
     parser.add_argument("--stall-timeout", type=int, default=1800)
     parser.add_argument("--install-timeout", type=int, default=600)
-    parser.add_argument("--artifact-root", type=Path,
-                        default=DEFAULT_ARTIFACT_ROOT)
+    parser.add_argument("--artifact-root", type=Path, default=DEFAULT_ARTIFACT_ROOT)
     ios_device_reports.add_arguments(parser)
     options = parser.parse_args(argv)
-    if options.cpus < 1 or (
-        options.memory_mib is not None and options.memory_mib < 512
-    ):
+    if options.cpus < 1 or (options.memory_mib is not None and options.memory_mib < 512):
         parser.error("guest CPU and memory settings are invalid")
     if options.timeout < 1 or options.stall_timeout < 1:
         parser.error("timeouts must be positive")
@@ -553,10 +543,7 @@ def main(argv: list[str] | None = None) -> int:
         fail("this lane drives an iOS device from macOS")
     campaigns = vulkan.apple_campaigns()
     if options.campaign not in campaigns:
-        fail(
-            f"no Vulkan campaign {options.campaign}; there are "
-            + ", ".join(campaigns)
-        )
+        fail(f"no Vulkan campaign {options.campaign}; there are " + ", ".join(campaigns))
     apply_campaign_profile(options)
     if options.artifact_root.exists():
         fail(f"artifact directory already exists: {options.artifact_root}")
@@ -564,8 +551,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         ios_device_reports.preflight(options, [kernarium.APPLICATION])
     except ios_device_reports.ReportsShort as short:
-        print("run_ios_device_vk_cts.py: "
-              f"{ios_device_reports.refusal_line(short)}", file=sys.stderr)
+        print(
+            f"run_ios_device_vk_cts.py: {ios_device_reports.refusal_line(short)}", file=sys.stderr
+        )
         return ios_device_reports.EXIT_REPORTS_SHORT
     # Created only once the count passed: a refused campaign leaves no
     # directory, so the same command can be run again.
@@ -577,8 +565,11 @@ def main(argv: list[str] | None = None) -> int:
         ios_device.install_app(options.device, app, options.install_timeout)
     if options.rootfs is not None:
         ios_device.copy_to_device(
-            options.device, kernarium.APPLICATION, options.rootfs.resolve(),
-            options.rootfs_filename, options.install_timeout,
+            options.device,
+            kernarium.APPLICATION,
+            options.rootfs.resolve(),
+            options.rootfs_filename,
+            options.install_timeout,
         )
     options.payload = stage_payload(options)
 
@@ -589,9 +580,7 @@ def main(argv: list[str] | None = None) -> int:
     kernarium.require_automation_boot(transcript)
     kernarium.report_payload_removal(transcript, options.payload)
     rejected: list[str] = []
-    artifacts = cts.decode_artifacts(
-        transcript, partial=True, rejected=rejected
-    )
+    artifacts = cts.decode_artifacts(transcript, partial=True, rejected=rejected)
     cts.write_artifacts(artifacts, options.artifact_root / "artifacts")
     print(f"artifacts: {options.artifact_root / 'artifacts'}")
     return report(
@@ -607,8 +596,6 @@ def main(argv: list[str] | None = None) -> int:
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
-    except (
-        cts.CampaignError, kernarium.KernariumError, ios_device.DeviceError
-    ) as error:
+    except (cts.CampaignError, kernarium.KernariumError, ios_device.DeviceError) as error:
         print(f"run_ios_device_vk_cts.py: {error}", file=sys.stderr)
         raise SystemExit(1) from error

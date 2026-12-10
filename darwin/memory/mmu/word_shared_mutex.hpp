@@ -180,9 +180,7 @@ private:
 	static void wait(unsigned attempt) noexcept
 	{
 		if (attempt < 64) {
-#if defined(__aarch64__)
 			__asm__ volatile("isb");
-#endif
 			return;
 		}
 		if (attempt < 4096) {

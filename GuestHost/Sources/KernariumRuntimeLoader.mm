@@ -2,6 +2,7 @@
 
 #import "KernariumRuntimeLoader.h"
 
+#include "ConsoleOutputRelay.hpp"
 #include "../../darwin/device/camera/camera_tiers.hpp"
 #include "../../darwin/platform/apple/os_address_space.hpp"
 #include "../../darwin/platform/apple/os_memory_limit.hpp"
@@ -32,20 +33,17 @@ std::atomic<const kernarium_runtime_api*> selectedApi;
 uint32_t selectedFlavor;
 bool selectionAttempted;
 /* The runtime relay can still call into the loader while exit() destroys
- * ordinary statics. Keep its lock and retained handler alive together. */
-struct ConsoleOutputHandlerState final {
+ * ordinary statics. Keep its lock and retained handlers alive together. */
+guesthost::ConsoleOutputRelay& consoleOutput = *new guesthost::ConsoleOutputRelay(
+    ^(dispatch_block_t block) { dispatch_async(dispatch_get_main_queue(), block); });
+std::mutex consoleRegistrationMutex;
+/* The restart forwarder, like the console relay, can run until process exit. */
+struct RestartHandlerState final {
     std::mutex mutex;
-    KernariumConsoleOutputHandler handler {nil};
+    KernariumRestartHandler handler {nil};
 };
-ConsoleOutputHandlerState& consoleOutput = *new ConsoleOutputHandlerState;
-/* The handler is read on the runtime's callback path, under the runtime's own
- * lock, so it has a mutex of its own that is held only to copy it. Changing
- * the registration, which takes the runtime's lock, is serialized by the
- * other one, which the callback path never takes. */
-std::mutex restartHandlerMutex;
-std::mutex restartRegistrationMutex;
-KernariumRestartHandler restartHandler;
-/* The same shape for the receiver-power events. */
+RestartHandlerState& restart = *new RestartHandlerState;
+/* Receiver-power delivery and runtime registration have separate locks. */
 std::mutex locationHandlerMutex;
 std::mutex locationRegistrationMutex;
 KernariumLocationReceiverHandler locationHandler;
@@ -99,57 +97,36 @@ void forwardConsoleOutput(
     const void* buffer,
     std::size_t length)
 {
-    if (buffer == nullptr || length == 0U)
-        return;
-    NSData* data = [NSData dataWithBytes:buffer length:length];
-    KernariumConsoleOutputHandler handler;
-    {
-        std::lock_guard lock(consoleOutput.mutex);
-        handler = consoleOutput.handler;
-    }
-    if (handler == nil)
-        return;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        handler(data);
-    });
+    consoleOutput.forward(buffer, length);
 }
 
 void updateConsoleOutputForwarder(const kernarium_runtime_api* runtime)
 {
-    std::lock_guard lock(consoleOutput.mutex);
+    std::lock_guard registration(consoleRegistrationMutex);
     runtime->set_console_output_callback(
-        consoleOutput.handler == nil ? nullptr : forwardConsoleOutput,
-        nullptr);
+        consoleOutput.hasHandler() ? forwardConsoleOutput : nullptr, nullptr);
 }
 
-/* Runs on a runtime thread, inside the runtime's call, so it only hands the
- * event to the main queue. */
+/* Observe the console boundary before forwarding the application's notice. */
 void forwardRestart(
     void*,
     uint32_t event,
     uint32_t restartCount)
 {
+    // The runtime joins the old console relay before publishing BEGAN and
+    // only starts the next relay after this call returns.
+    if (event == KERNARIUM_RUNTIME_RESTART_BEGAN)
+        consoleOutput.runtimeRestarted();
     KernariumRestartHandler handler;
     {
-        std::lock_guard lock(restartHandlerMutex);
-        handler = restartHandler;
+        std::lock_guard lock(restart.mutex);
+        handler = restart.handler;
     }
     if (handler == nil)
         return;
     dispatch_async(dispatch_get_main_queue(), ^{
         handler(event, restartCount);
     });
-}
-
-void updateRestartForwarder(const kernarium_runtime_api* runtime)
-{
-    std::lock_guard registration(restartRegistrationMutex);
-    bool wanted;
-    {
-        std::lock_guard lock(restartHandlerMutex);
-        wanted = restartHandler != nil;
-    }
-    runtime->set_restart_callback(wanted ? forwardRestart : nullptr, nullptr);
 }
 
 /* Runs on a runtime thread, inside the runtime's call, so it only hands the
@@ -337,21 +314,12 @@ void updateInputStatusForwarder(const kernarium_runtime_api* runtime)
         wanted ? forwardInputStatus : nullptr, nullptr);
 }
 
-[[noreturn]] void guestTimerMaskFailure() noexcept
-{
-    static constexpr char message[] =
-        "Kernarium: unable to isolate the UML timer signal\n";
-    (void)::write(STDERR_FILENO, message, sizeof(message) - 1U);
-    _exit(127);
-}
-
 void blockGuestTimer() noexcept
 {
     sigset_t blocked;
-    if (sigemptyset(&blocked) != 0 ||
-        sigaddset(&blocked, SIGALRM) != 0 ||
-        ::pthread_sigmask(SIG_BLOCK, &blocked, nullptr) != 0)
-        guestTimerMaskFailure();
+    (void)sigemptyset(&blocked);
+    (void)sigaddset(&blocked, SIGALRM);
+    (void)::pthread_sigmask(SIG_BLOCK, &blocked, nullptr);
 }
 
 /*
@@ -513,9 +481,9 @@ __attribute__((constructor)) void isolateGuestTimerFromApplicationThreads()
 }
 
 /* Makes the runtime the selected one and gives it the handlers the application
- * has set. The audio activity forwarder is registered once, before the runtime
- * is published, so that no call of the application reaches a runtime that has
- * none, and the application's handler setter never calls the runtime. The rest
+ * has set. The restart and audio activity forwarders are registered once,
+ * before publication, so the runtime always reports those events to the loader.
+ * Application handlers can change without changing either forwarder. The rest
  * is published first: a setter that stores its handler after the registrations
  * below have read it finds the runtime published and registers it itself, and
  * one that finds none stored its handler before the publication, so the
@@ -525,9 +493,9 @@ __attribute__((constructor)) void isolateGuestTimerFromApplicationThreads()
 void publishRuntime(const kernarium_runtime_api* api)
 {
     api->set_audio_activity_callback(forwardAudioActivity, nullptr);
+    api->set_restart_callback(forwardRestart, nullptr);
     selectedApi.store(api, std::memory_order_seq_cst);
     updateConsoleOutputForwarder(api);
-    updateRestartForwarder(api);
     updateLocationReceiverForwarder(api);
     updateCameraStateForwarder(api);
     updateMemoryPressureForwarder(api);
@@ -1193,25 +1161,31 @@ extern "C" void kernarium_runtime_loader_send_key(uint16_t code, int pressed)
 extern "C" void kernarium_runtime_loader_set_console_output_handler(
     KernariumConsoleOutputHandler handler)
 {
-    {
-        std::lock_guard lock(consoleOutput.mutex);
-        consoleOutput.handler = [handler copy];
-    }
-    const kernarium_runtime_api* runtime = api();
-    if (runtime != nullptr)
+    consoleOutput.replace(handler);
+    if (const auto* runtime = api())
         updateConsoleOutputForwarder(runtime);
+}
+
+extern "C" void kernarium_runtime_loader_set_bounded_console_output_handler(
+    KernariumConsoleReadHandler read,
+    KernariumBoundedConsoleOutputHandler deliver)
+{
+    consoleOutput.replace(nil, read, deliver);
+    if (const auto* runtime = api())
+        updateConsoleOutputForwarder(runtime);
+}
+
+extern "C" void kernarium_runtime_loader_mark_console_boundary(void)
+{
+    consoleOutput.markBoundary();
 }
 
 extern "C" void kernarium_runtime_loader_set_restart_handler(
     KernariumRestartHandler handler)
 {
-    {
-        std::lock_guard lock(restartHandlerMutex);
-        restartHandler = [handler copy];
-    }
-    const kernarium_runtime_api* runtime = api();
-    if (runtime != nullptr)
-        updateRestartForwarder(runtime);
+    KernariumRestartHandler next = [handler copy];
+    std::lock_guard lock(restart.mutex);
+    std::swap(restart.handler, next);
 }
 
 extern "C" void kernarium_runtime_loader_set_location_receiver_handler(

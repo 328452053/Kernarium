@@ -20,6 +20,7 @@ from typing import BinaryIO
 PORT = 5564
 MAX_FRAME = 16384
 MAX_PCM = 8192
+STUB_PCM_BYTES = 4096
 SAMPLE_RATE = 22050
 HEADER = struct.Struct("<I4sBBHIII")
 MAGIC = b"KSPH"
@@ -59,8 +60,12 @@ class Frame:
         size = HEADER.size + len(self.body)
         if size > MAX_FRAME:
             raise ProtocolError("length")
-        return HEADER.pack(size - 4, MAGIC, VERSION, self.code, 0,
-                           self.generation, self.request, self.chunk) + self.body
+        return (
+            HEADER.pack(
+                size - 4, MAGIC, VERSION, self.code, 0, self.generation, self.request, self.chunk
+            )
+            + self.body
+        )
 
 
 def idle_hold(connection: socket.socket, seconds: float) -> float:
@@ -80,8 +85,10 @@ def tone(request: int, offset: int, samples: int) -> bytes:
     if offset < 0 or not 1 <= samples <= MAX_PCM // 2:
         raise ValueError("speech stub tone bounds")
     step = 2 * math.pi * tone_frequency(request) / SAMPLE_RATE
-    return struct.pack(f"<{samples}h", *(round(6000 * math.sin(step * index))
-                                        for index in range(offset, offset + samples)))
+    return struct.pack(
+        f"<{samples}h",
+        *(round(6000 * math.sin(step * index)) for index in range(offset, offset + samples)),
+    )
 
 
 def read_exact(input_file: BinaryIO, size: int, *, first: bool = False) -> bytes:
@@ -100,7 +107,7 @@ def read_frame(input_file: BinaryIO, *, from_host: bool) -> Frame | None:
     prefix = read_exact(input_file, 4, first=True)
     if not prefix:
         return None
-    length, = struct.unpack("<I", prefix)
+    (length,) = struct.unpack("<I", prefix)
     if not HEADER.size - 4 <= length <= MAX_FRAME - 4:
         raise ProtocolError("length")
     data = prefix + read_exact(input_file, length)
@@ -113,7 +120,7 @@ def read_frame(input_file: BinaryIO, *, from_host: bool) -> Frame | None:
         raise ProtocolError("flags")
     if code in (0, 0x80) or bool(code & 0x80) != from_host:
         raise ProtocolError("direction")
-    frame = Frame(code, generation, request, chunk, data[HEADER.size:])
+    frame = Frame(code, generation, request, chunk, data[HEADER.size :])
     if body_fields(frame) is not None:
         if (generation == 0) != (code == Kind.HELLO_G):
             raise ProtocolError("generation")
@@ -142,7 +149,7 @@ def tags(payload: bytes, *, voices: bool) -> tuple[str, ...]:
         end = offset + 1 + payload[offset]
         if end > len(payload):
             raise ProtocolError("body")
-        name = payload[offset + 1:end]
+        name = payload[offset + 1 : end]
         if TAG.fullmatch(name) is None:
             raise ProtocolError("tag")
         names.append(name.decode("ascii"))
@@ -162,8 +169,8 @@ def encode_tags(names: tuple[str, ...]) -> bytes:
 def speak_fields(payload: bytes) -> tuple[int, int, bytes, bytes]:
     rate, pitch, count = struct.unpack_from("<HHB", payload)
     end = 5 + count
-    text_length, = struct.unpack_from("<H", payload, end)
-    text = payload[end + 2:]
+    (text_length,) = struct.unpack_from("<H", payload, end)
+    text = payload[end + 2 :]
     if len(text) != text_length:
         raise ProtocolError("body")
     return rate, pitch, payload[5:end], text
@@ -171,7 +178,9 @@ def speak_fields(payload: bytes) -> tuple[int, int, bytes, bytes]:
 
 def speak_in_bounds(payload: bytes) -> bool:
     rate, pitch, tag, text = speak_fields(payload)
-    if not (10 <= rate <= 600 and 25 <= pitch <= 400 and TAG.fullmatch(tag) and 1 <= len(text) <= 4096):
+    if not (
+        10 <= rate <= 600 and 25 <= pitch <= 400 and TAG.fullmatch(tag) and 1 <= len(text) <= 4096
+    ):
         return False
     try:
         return len(text.decode("utf-8").encode("utf-16-le")) <= 600
@@ -188,7 +197,7 @@ def body_fields(frame: Frame) -> tuple | None:
             if major != 1:
                 return major, minor, data[4:]
             if frame.code == Kind.HELLO_G:
-                window, = struct.unpack("<I", data[4:])
+                (window,) = struct.unpack("<I", data[4:])
                 if window % 2 or not 8192 <= window <= 32768:
                     raise ProtocolError("window")
                 return major, minor, window
@@ -201,14 +210,14 @@ def body_fields(frame: Frame) -> tuple | None:
         if frame.code == Kind.STOP:
             return struct.unpack("<", data)
         if frame.code == Kind.CREDIT:
-            consumed, = struct.unpack("<Q", data)
+            (consumed,) = struct.unpack("<Q", data)
             if consumed % 2:
                 raise ProtocolError("value")
             return (consumed,)
         if frame.code in (Kind.PREWARM, Kind.VOICES):
             return (tags(data, voices=frame.code == Kind.VOICES),)
         if frame.code == Kind.READER:
-            on, = struct.unpack("<B", data)
+            (on,) = struct.unpack("<B", data)
             if on > 1:
                 raise ProtocolError("value")
             return (on,)
@@ -254,6 +263,7 @@ class Trial:
     marker: int = 0
     phase: str = ""
     byte_count: int = 0
+    confirmed_bytes: int = 0
     pcm_sha256: str = ""
     acknowledged: bool = False
     stopped: bool = False
@@ -314,7 +324,9 @@ class StubHost:
         try:
             while not self.closing.is_set():
                 try:
-                    with (held or socket.create_connection(("127.0.0.1", self.port), timeout=4)) as active:
+                    with held or socket.create_connection(
+                        ("127.0.0.1", self.port), timeout=4
+                    ) as active:
                         held = None
                         active.settimeout(4)
                         self.connection = active
@@ -345,6 +357,12 @@ class StubHost:
         available = False
         window = 0
         last_available = 0.0
+        pcm_start = 0
+
+        def abort(trial: Trial) -> None:
+            # Abort the TCP leg even if there happens to be no unread CREDIT.
+            active.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            trial.phase = "killed"
 
         def write(kind: Kind, body: bytes, trial: Trial | None = None) -> None:
             header = (trial.request, trial.chunk) if trial is not None else (0, 0)
@@ -361,7 +379,7 @@ class StubHost:
             nonlocal sent
             digest = hashlib.sha256()
             for _ in range(frames):
-                payload = tone(trial.request, trial.byte_count // 2, 4096 // 2)
+                payload = tone(trial.request, trial.byte_count // 2, STUB_PCM_BYTES // 2)
                 if not violate_credit and sent - credited + len(payload) > window:
                     raise ProtocolError("stub normal render exceeded its credit window")
                 write(Kind.PCM, payload, trial)
@@ -371,7 +389,12 @@ class StubHost:
             trial.pcm_sha256 = digest.hexdigest()
 
         while not self.closing.is_set():
-            if self.restore.is_set() and window and not available and time.monotonic() - last_available >= 1:
+            if (
+                self.restore.is_set()
+                and window
+                and not available
+                and time.monotonic() - last_available >= 1
+            ):
                 write(Kind.AVAIL, b"\x01\x00")
                 available = True
                 last_available = time.monotonic()
@@ -412,15 +435,28 @@ class StubHost:
                 if frame.generation != self.generation or frame.code == Kind.HELLO_G:
                     raise ProtocolError("guest generation")
                 if frame.code == Kind.CREDIT:
-                    consumed, = struct.unpack("<Q", frame.body)
+                    (consumed,) = struct.unpack("<Q", frame.body)
                     if not credited <= consumed <= sent:
                         raise ProtocolError("guest credit")
                     credited = consumed
+                    if (
+                        current is not None
+                        and current.mode in ("kill-after-pcm", "kill-before-done")
+                        and credited - pcm_start >= 2 * STUB_PCM_BYTES
+                    ):
+                        # Keep both post-PCM rows anchored to audio the guest consumed.
+                        current.confirmed_bytes = credited - pcm_start
+                        abort(current)
+                        return
                 elif frame.code == Kind.STOP:
                     ids = frame.request, frame.chunk
                     if ids > newest:
                         raise ProtocolError("guest STOP passed its highest SPEAK")
-                    if current is not None and frame.request == current.request and frame.chunk in (0, current.chunk):
+                    if (
+                        current is not None
+                        and frame.request == current.request
+                        and frame.chunk in (0, current.chunk)
+                    ):
                         if not current.acknowledged:
                             ack(current, 0, 0)
                         done(current, 1)
@@ -439,7 +475,9 @@ class StubHost:
                         self.next_trial = None
                         trial.request, trial.chunk = ids
                         trial.tag = tag.decode("ascii", errors="replace")
-                        trial.units = len(text.decode("utf-8", errors="replace").encode("utf-16-le")) // 2
+                        trial.units = (
+                            len(text.decode("utf-8", errors="replace").encode("utf-16-le")) // 2
+                        )
                         trial.text_sha256 = hashlib.sha256(text).hexdigest()
                         trial.phase = "speak"
                         self.history.append(trial)
@@ -455,23 +493,37 @@ class StubHost:
                     else:
                         current = trial
                         if mode == "kill-before-ack":
-                            trial.phase = "killed"
+                            abort(trial)
                             return
                         if mode in ("never-ack", "flush-before-ack"):
                             continue
                         ack(trial, 0, 1 if mode.startswith("flush-") else 0)
                         trial.phase = "ack"
                         if mode == "kill-before-pcm":
-                            trial.phase = "killed"
+                            abort(trial)
                             return
                         if mode in ("stall-before-pcm", "flush-before-pcm"):
                             continue
-                        second_word = next((index + 1 for index, char in enumerate(text)
-                                            if char == 32 and index + 1 < trial.units), 0)
-                        marker = second_word if mode in ("truncate", "stall-after-pcm", "kill-after-pcm") else 0
+                        second_word = next(
+                            (
+                                index + 1
+                                for index, char in enumerate(text)
+                                if char == 32 and index + 1 < trial.units
+                            ),
+                            0,
+                        )
+                        marker = (
+                            second_word
+                            if mode in ("truncate", "stall-after-pcm", "kill-after-pcm")
+                            else 0
+                        )
                         trial.marker = marker
-                        payload = struct.pack("<III", marker, min(marker + 1, trial.units),
-                                              6500 if mode == "range-ahead" else 0)
+                        payload = struct.pack(
+                            "<III",
+                            marker,
+                            min(marker + 1, trial.units),
+                            6500 if mode == "range-ahead" else 0,
+                        )
                         if mode == "withdraw":
                             write(Kind.AVAIL, b"\x00\x02")
                             available = False
@@ -488,12 +540,22 @@ class StubHost:
                             if mode == "range-ahead":
                                 trial.phase = "killed"
                                 return
-                            pcm(trial, 2 if mode in ("stall-after-pcm", "kill-after-pcm", "flush-after-pcm") else 3)
+                            pcm_start = sent
+                            pcm(
+                                trial,
+                                2
+                                if mode in ("stall-after-pcm", "kill-after-pcm", "flush-after-pcm")
+                                else 3,
+                            )
                             trial.phase = "pcm"
-                            if mode in ("kill-after-pcm", "kill-before-done"):
-                                trial.phase = "killed"
-                                return
-                            if mode in ("stall-after-pcm", "stall-before-done", "flush-after-pcm", "flush-before-done"):
+                            if mode in (
+                                "kill-after-pcm",
+                                "kill-before-done",
+                                "stall-after-pcm",
+                                "stall-before-done",
+                                "flush-after-pcm",
+                                "flush-before-done",
+                            ):
                                 continue
                             done(trial, 2 if mode in ("truncate", "truncate-start") else 0)
                         trial.phase = "done"

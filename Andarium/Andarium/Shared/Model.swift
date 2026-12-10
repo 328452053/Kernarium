@@ -199,6 +199,29 @@ final class AppModel {
     var releaseMaximumGiB = Limits.capacityRangeGiB.upperBound
     /// The sizes the storage rulers offer, in steps of 4 GiB.
     var capacityStopsGiB: [Int] { Limits.capacityStopsGiB(releaseMaximumGiB: releaseMaximumGiB) }
+    /// Storage only grows, so a guest at the last of `capacityStopsGiB` has
+    /// nothing for Resize to offer.
+    var guestIsAtLargestStorageSize: Bool {
+        guard let guest else { return false }
+        return guest.capacityGiB >= (capacityStopsGiB.last ?? Limits.capacityRangeGiB.upperBound)
+    }
+    /// The size Home names when Resize is asked at the largest size: the last
+    /// stop, which is below the ruler's end where the release or the device
+    /// allows no more.
+    var largestStorageGiB: Int {
+        capacityStopsGiB.last ?? guest?.capacityGiB ?? Limits.capacityRangeGiB.upperBound
+    }
+    /// Resize was asked at the largest size and Home says so (an alert).
+    var largestStorageSizeShowing = false
+    /// Home's Resize: the sheet where there is a larger size to choose, the
+    /// alert where there is none.
+    func resizeStorage() {
+        if guestIsAtLargestStorageSize {
+            largestStorageSizeShowing = true
+        } else {
+            sheet = .resize
+        }
+    }
     var sheet: SheetKind? {
         didSet { if oldValue == nil, sheet != nil, refusesSheets { sheet = nil } }
     }
@@ -849,12 +872,14 @@ final class AppModel {
         runEngine = engine
         runOnJit = jitAvailable ? engine == .jit : nil
     }
+    #if !NO_JIT
     /// The row's look for that state, where a runtime that cannot prepare
     /// JIT memory says so (it has nothing to be mended by).
     var jitLook: JitStatusLook {
         let state = jitStatus.state
         return state == .failed && jitCoordinator.preparationUnsupported ? .unsupported : state.look
     }
+    #endif
     /// Reads whether a debugger that serves the request is attached now. The
     /// preview and a test without a driver play one through `jit` itself.
     func refreshJit() { jitCoordinator.refresh() }
@@ -1486,14 +1511,17 @@ final class AppModel {
     var hostOffersHighRefresh: Bool {
         host.idiom != .mac && padAppHost.hasHomeScreen
     }
-    /// Whether Home offers "120 Hz": the screen shows at least 100 frames a
-    /// second, the host is an iPhone or an iPad, and the display the next
-    /// start gives the guest is a size whose 120 Hz mode the EDID can state (a
-    /// 12.9- or 13-inch iPad Pro at its native size is not, and is offered the
-    /// setting again at a smaller resolution).
-    var highRefreshOffered: Bool {
+    /// Whether "120 Hz" is on offer: the screen shows at least 100 frames a
+    /// second, the host is an iPhone or an iPad, and the display the next start
+    /// gives the guest is a size whose 120 Hz mode the EDID can state (a 12.9-
+    /// or 13-inch iPad Pro at its native size is not). Home's Display row and
+    /// its Change button read it for the size that is saved; the Display sheet
+    /// asks for the size its ticked choices give.
+    var highRefreshOffered: Bool { highRefreshOffered(displaySize: nextDisplaySize) }
+    /// The same for a display of a known size: the size a start boots at.
+    func highRefreshOffered(displaySize: (width: Int, height: Int)?) -> Bool {
         HighRefresh.isOffered(
-            maximumFramesPerSecond: screenMaximumFramesPerSecond, displaySize: nextDisplaySize,
+            maximumFramesPerSecond: screenMaximumFramesPerSecond, displaySize: displaySize,
             hostIsMacOrVision: !hostOffersHighRefresh)
     }
     /// The size in pixels of the display the next start lays out, once Home has
@@ -1501,7 +1529,7 @@ final class AppModel {
     private var nextDisplaySize: (width: Int, height: Int)? {
         resolutionLayout.map { ($0.width, $0.height) }
     }
-    /// Home's "120 Hz" in Performance: whether the next Android start asks
+    /// The Display sheet's "120 Hz": whether the next Android start asks
     /// for a 120 Hz display. Off is the default. Kept for the install
     /// (`HighRefreshPreference`).
     var highRefreshOn = false
@@ -1526,8 +1554,8 @@ final class AppModel {
     /// granted it, which no change of the setting alters until Android next
     /// starts. False until the runtime has said.
     private(set) var runHasHighRefresh = false
-    /// Home's "120 Hz". It applies at the next start (Home shows only while no
-    /// guest runs).
+    /// The Display sheet's "120 Hz". It applies at the next start (the sheet
+    /// opens from Home, which shows only while no guest runs).
     func setHighRefresh(_ on: Bool) {
         guard on != highRefreshOn else { return }
         highRefreshOn = on
@@ -1591,9 +1619,27 @@ final class AppModel {
             case .addToHomeScreen: hostOffersAddToHomeScreen
             case .sendFeedback: offersSendFeedback
             case .screenArea: offersScreenArea
+            case .jit: offersJit
+            case .updateNotice: offersUpdateNotice
             }
         }
     }
+
+    /// The JIT is in this build, which Home's status and the notes about it
+    /// say (`WhatsNewFeature.jit`): not the AltStore configuration's (`NO_JIT`).
+    var offersJit: Bool {
+        #if NO_JIT
+        false
+        #else
+        true
+        #endif
+    }
+
+    /// The build names an update source, so Home can show the update notice
+    /// and the notes about it say so (`WhatsNewFeature.updateNotice`). The
+    /// launch states it from the build's Info (`AppEntry`); every entry is
+    /// listed until it has.
+    var offersUpdateNotice = true
 
     /// Send feedback is in this build and names a receiver: what an entry of
     /// the notes about it asks (`WhatsNewFeature.sendFeedback`).
@@ -3018,7 +3064,9 @@ final class AppModel {
             runEnded(RunEnd(result: 0, stoppedByUser: true, beforeRuntime: true), uptimeSeconds: nil)
         }
         jitRowFocusPending = true
+        #if !NO_JIT
         announce(jitLook.spoken)
+        #endif
     }
 
     func factoryReset() {
@@ -3816,13 +3864,17 @@ extension AppModel: JitCoordinatorHost {
     var jitHomeShowingWithGuest: Bool { phase == .home && guest != nil }
     var jitApplicationActive: Bool { applicationActive }
     func jitAnnounceTimeout() {
+        #if !NO_JIT
         announce(JitStatusLook.timedOut.spoken)
+        #endif
         androidAppsStikDebugWaitEnded()
     }
     /// The wait ended because a debugger attached and a preparation began (or
     /// it was prepared already): Start is back, and the row says where JIT is.
     func jitAnnounceWaitEnded() {
+        #if !NO_JIT
         announce(jitLook.spoken)
+        #endif
         androidAppsStikDebugWaitEnded()
     }
     /// The wait ended with nothing to say (the JIT stopped being offered, the

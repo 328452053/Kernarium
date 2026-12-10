@@ -100,7 +100,6 @@ def main() -> None:
     if args.graphics_receipt is not None:
         recorded["vulkan_runtime_receipt_sha256"] = digest(args.graphics_receipt)
     # What the image carries of Valve's, read from the tree rather than the lock.
-    recorded["steam_installer"] = {"member_sha256": digest(args.root / "usr/share/uml-steam/installer" / recorded["steam_installer_member"])}
     args.output.write_text(json.dumps(recorded, indent=2) + "\n")
 
 

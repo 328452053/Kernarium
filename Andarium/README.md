@@ -25,7 +25,8 @@ views both targets build in `../GuestHost/UI`.
 
 `Andarium.xcodeproj/project.xcproj` uses Xcode 27's JSON format; run
 `xcrun xcprojformatter --update Andarium/Andarium.xcodeproj` after any hand
-edit. All configurations inherit from `Config/Andarium.xcconfig`, which
+edit. All configurations inherit from `Config/Andarium.xcconfig` (Release from
+`Config/Release.xcconfig`, which AltStore includes), which
 includes `../GuestHost/Config/Signing.xcconfig`; the signing team stays in the
 ignored `Signing.local.xcconfig`
 ([`GuestHost/README.md`](../GuestHost/README.md#signing)).
@@ -137,7 +138,7 @@ Simulator destinations and Mac Designed-for-iPad derived-data rules.
 
 ### Configurations
 
-Both Debug and Release support launch automation variables, harness console
+Debug, Release and AltStore support launch automation variables, harness console
 reports, and copy-mode document picking (`Shared/CopyDocumentPicker.swift`,
 enforced by the "Check document pickers" build phase running
 [`scripts/check-document-pickers.py`](scripts/check-document-pickers.py),
@@ -146,8 +147,24 @@ startup). JIT policy and UI live in the app target (`Shared/Jit.swift`,
 `Live/JitDebugger.swift`), not `AndariumCore`.
 
 Release is used by Archive (`xcodebuild -project Andarium/Andarium.xcodeproj
--scheme Andarium archive`, app icon `DuskJade`). On Release install/archive
-actions, two gates run:
+-scheme Andarium archive`, app icon `DuskJade`).
+
+AltStore, for the AltStore PAL marketplace, is archived by the
+`AndariumAltStore` scheme. `Config/AltStore.xcconfig` includes Release and
+differs in these ways only: the bundle identifier is Release's with `.pal`
+appended, the app icon is `DuskEmber`, the `ALTSTORE` and `NO_JIT` conditions
+leave out `JitDebugger`, the StikDebug link, every JIT surface of the app
+(Home's row and card, the boot question, the Stats tag) and the `stikdebug`
+scheme of `Info.plist`, the files that hold the JIT's words (`JIT.xcstrings`,
+`WhatsNewJIT.xcstrings`, `WhatsNewJIT.json`) are not in the bundle, there is
+no update notice (so no `altstore` or `sidestore` scheme), What's New lists
+no entry about a feature the build lacks, and every feedback report names the
+configuration and the install source `AltStore PAL` without the picker. The
+runtime frameworks are Release's: the JIT engine inside them, GuestHostCore's
+`Jit/` sources and the loader's JIT entry points remain, and nothing in the
+application turns JIT on.
+
+On Release and AltStore install/archive actions, two gates run:
 
 - [`scripts/check-embedded-artifacts.py`](../scripts/check-embedded-artifacts.py)
   verifies the accepted Android release, kernel (neutral `kernarium@kernarium`
@@ -160,7 +177,8 @@ actions, two gates run:
 - [`scripts/check-release-archive.py`](scripts/check-release-archive.py)
   rejects invalid or placeholder X handles, feedback receivers (including RFC
   2606/6761 domains), or update hosts; private host paths or debug maps in
-  binaries/frameworks; linked test frameworks or `AndariumCoreTestSupport`;
+  binaries/frameworks; linked test frameworks or test-support modules
+  (`AndariumCoreTestSupport`, `GuestHostCoreTestSupport`);
   Simulator-only `KERNARIUM_AUDIO_OUTPUT`; and enforces `CoreBluetooth` /
   `NSBluetoothAlwaysUsageDescription` presence while forbidding peripheral
   usage, Bluetooth background modes, or Bluetooth required-device capabilities.
@@ -174,7 +192,7 @@ which `PrivacyInfo.xcprivacy` does not currently declare.
 
 ### Send feedback
 
-Compiled in under `FEEDBACK_MAIL` (Debug and Release) only when ignored
+Compiled in under `FEEDBACK_MAIL` (every configuration) only when ignored
 `Config/Feedback.local.xcconfig` (copied from `.example`) sets
 `FEEDBACK_RECEIVER` into `Info.plist` (tests/captures pass
 `FEEDBACK_ADDRESS=feedback@example.com` on the `xcodebuild` command line;
@@ -191,7 +209,7 @@ retained after the sheet closes.
 
 ### Follow developer on X
 
-Compiled in under `FOLLOW_X` in Release builds only when ignored
+Compiled in under `FOLLOW_X` in Release and AltStore builds only when ignored
 `Config/Developer.local.xcconfig` sets `DEVELOPER_X_HANDLE` (handle only, never
 a URL) and ignored `Config/Local/x-logo.svg` is present (neither is tracked;
 build and archive gates verify both). Debug tests/captures enable it with
@@ -204,11 +222,11 @@ badge or stored state (`Shared/FollowX/`, `FollowX` string table).
 Uses [GuestHost's Update notice](../GuestHost/README.md#update-notice) with
 Andarium's AltStore source at `sideload/source.json` (served from `main`,
 updated after each release is published, validated by `guest-host-core`).
-Compiled in under `UPDATE_NOTICE` in Release builds only when ignored
+Compiled in under `UPDATE_NOTICE` in Release builds only (AltStore has none) when ignored
 `GuestHost/Config/Update.local.xcconfig` names a host (Debug tests pass
 `UPDATE_SOURCE_HOST` / `UPDATE_SOURCE_PATH`; `AndariumPreview` uses a mock
 file). Adds `altstore` and `sidestore` to `LSApplicationQueriesSchemes` (every
-build declares `stikdebug`), checks at most once daily on Home when idle and
+build declares `stikdebug` but AltStore), checks at most once daily on Home when idle and
 never during runs, tests, or Low Data Mode (`Live/AppUpdateLaunch.swift`).
 
 ### Home toolbar menu
@@ -319,7 +337,12 @@ controls are gated on runtime `Capabilities`.
 - **Release notes.** Stored in `Shared/WhatsNew.json` and
   `Localization/WhatsNew.xcstrings` (`WhatsNewRules`, `WhatsNewStore`). Home
   shows a launch-limited ribbon for eligible device/feature entries up to the
-  current build, suppressed in harness/test launches.
+  current build, suppressed in harness/test launches. An entry names the
+  feature it is about in its `requirement`; Info's history and the ribbon leave
+  out an entry about a feature the build lacks (`WhatsNewFeature.decidedByBuild`:
+  the JIT, the update notice). The notes about the JIT are an addition file,
+  `Shared/WhatsNewJIT.json` (`WhatsNewAddition`), with its own table, which
+  the AltStore configuration leaves out.
 
 ## Runtime
 
@@ -380,15 +403,16 @@ show the end screen and require reopening the app.
 - **Heat and 120 Hz.** Reports only iOS `critical` thermal state over vsock
   5559 (`ThermalProtocol`, hysteresis in `ThermalPolicy`) to cap guest frame
   rate unless Settings' "When hot" is set to Full frame rate
-  (`HeatLimitPreference`, `ANDARIUM_HEAT_LIMIT`). Home offers "120 Hz"
-  (`HighRefreshPreference`, `ANDARIUM_HIGH_REFRESH`) on `>= 100 Hz` screens
-  whose boot size fits EDID
+  (`HeatLimitPreference`, `ANDARIUM_HEAT_LIMIT`). The Display sheet offers
+  "120 Hz" (`HighRefreshPreference`, `ANDARIUM_HIGH_REFRESH`) on `>= 100 Hz`
+  screens, at the resolution ticked, where the boot size fits EDID
   ([Display refresh rate](../Kernarium/README.md#display-refresh-rate)),
   throttling to 60 Hz (`MODERATE`) in Low Power Mode or on `< 100 Hz` displays.
 - **Game controllers.** Foreground-only HID relay over vsock 5558
   (`GamepadProtocol`) exposing connected controllers (DualSense, DualShock 4,
   Xbox, generic HID) with rumble/light/player LEDs; button presses wake a
-  self-suspended guest.
+  self-suspended guest. [GuestHost](../GuestHost/README.md#rules) owns the
+  host controller and rumble implementation.
 - **Key store wire.** The guest's key services reach the host over vsock 700
   (KeyMint), 702 (Weaver), 703 (fingerprint) and 704 (bootstrap) in KNKS
   frames (`GuestKeyStoreProtocol`, with its bounds in `GuestKeyStoreRules`
@@ -437,7 +461,8 @@ show the end screen and require reopening the app.
   steps, and Native (`ResolutionChoices`, `DisplayOptions`); native host
   allocations share the iOS process memory limit.
 - **JIT and AOT.** On iPhone/iPad (never Simulator, Mac, or Vision Pro), Home's
-  JIT status prepares executable memory when StikDebug attaches (or via
+  JIT status (absent from the AltStore configuration) prepares executable memory
+  when StikDebug attaches (or via
   `stikdebug://enable-jit`, `Jit.swift`, `JitDebugger.swift`; Debug builds
   require `ANDARIUM_JIT_DEBUGGER=1` and Release builds honor `=0` for Xcode),
   falling back to gadgets when unprepared; JIT cold code runs slower on
@@ -563,11 +588,11 @@ number; builds without a feedback address report in the issue alone.
 
 The [shared acknowledgements model and views](../GuestHost/README.md#home-and-start)
 use Andarium's resource and catalog.
-Info lists every library linked by the app (`Andarium/Shared/Acknowledgements.json`,
-generated by `scripts/acknowledgements.py` from verified dependency sources and
-kernel licenses; `--verify` checks parity, and a tooling test fails on any
-unattributed embedded framework or prefix component). Magisk and BusyBox appear
-only when the bundled release carries root (`requires_root`). AOT translated
+Info covers linked libraries, including LLVM on the Simulator. The
+`scripts/acknowledgements.py --verify` check compares the bundled notices
+with pinned sources and accepted artifact records. The tooling test checks
+the rendered digests and framework and prefix coverage. Magisk and BusyBox
+appear only when the bundled release carries root (`requires_root`). AOT translated
 library notices come from the AOT artifact's `licences.json` ("Translated
 system libraries" under AOSP, shown only when `UmlArm64Aot.framework` is
 embedded) and their digest is verified at archive time.

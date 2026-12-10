@@ -51,6 +51,15 @@
       }
     },
     {
+      "name": "macos-style",
+      "displayName": "macOS repository style checks",
+      "inherits": "macos-tooling",
+      "cacheVariables": {
+        "UML_BUILD_TOOLING_TESTS": false,
+        "UML_BUILD_STYLE_TESTS": true
+      }
+    },
+    {
       "name": "macos-integration",
       "displayName": "macOS guest integration tests",
       "inherits": "macos-unit",
@@ -223,6 +232,14 @@
       }
     },
     {
+      "name": "kernarium-ios-device-x86_64-measurement",
+      "inherits": "kernarium-ios-device-x86_64-automation",
+      "binaryDir": "${sourceDir}/.build/kernarium-runtime-ios-device-x86_64-4k-measurement",
+      "cacheVariables": {
+        "UML_X86_TRANSLATED_CODE_MEASUREMENT": true
+      }
+    },
+    {
       "name": "kernarium-ios-simulator",
       "displayName": "Kernarium iOS Simulator runtime (software GPU)",
       "inherits": "ios-simulator",
@@ -386,6 +403,11 @@
       "targets": ["KernariumRuntime", "architecture-audit"]
     },
     {
+      "name": "kernarium-ios-device-x86_64-measurement",
+      "configurePreset": "kernarium-ios-device-x86_64-measurement",
+      "targets": ["KernariumRuntimeMeasurements"]
+    },
+    {
       "name": "kernarium-ios-simulator",
       "configurePreset": "kernarium-ios-simulator",
       "targets": ["KernariumRuntime", "architecture-audit"]
@@ -522,6 +544,20 @@
       }
     },
     {
+      "name": "style",
+      "inherits": "test-defaults",
+      "configurePreset": "macos-style",
+      "filter": {
+        "include": {
+          "name": "^style-"
+        }
+      },
+      "execution": {
+        "jobs": 8,
+        "noTestsAction": "error"
+      }
+    },
+    {
       "name": "tooling-unit",
       "inherits": "tooling",
       "configurePreset": "macos-unit"
@@ -623,6 +659,13 @@
         {"type": "build", "name": "unit-test-binaries"},
         {"type": "test", "name": "unit"},
         {"type": "test", "name": "tooling-unit"}
+      ]
+    },
+    {
+      "name": "check-style",
+      "steps": [
+        {"type": "configure", "name": "macos-style"},
+        {"type": "test", "name": "style"}
       ]
     },
     {

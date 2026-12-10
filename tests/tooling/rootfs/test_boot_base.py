@@ -47,8 +47,9 @@ def elf(machine: int, *, interpreter: bool = False, alignment: int = 0x10000) ->
     return bytes(header) + segments + b"\0" * 64
 
 
-def newc(entries: list[tuple[str, int, bytes, tuple[int, int]]],
-         *, owner: int | None = None) -> bytes:
+def newc(
+    entries: list[tuple[str, int, bytes, tuple[int, int]]], *, owner: int | None = None
+) -> bytes:
     output = bytearray()
     for inode, (name, mode, contents, (major, minor)) in enumerate(
         [*entries, ("TRAILER!!!", 0, b"", (0, 0))], start=1
@@ -56,8 +57,19 @@ def newc(entries: list[tuple[str, int, bytes, tuple[int, int]]],
         encoded = name.encode() + b"\0"
         uid = owner if owner is not None else (33 if name == "var/www" else 0)
         fields = (
-            inode, mode, uid, uid, 1, 0, len(contents), 0, 0, major, minor,
-            len(encoded), 0,
+            inode,
+            mode,
+            uid,
+            uid,
+            1,
+            0,
+            len(contents),
+            0,
+            0,
+            major,
+            minor,
+            len(encoded),
+            0,
         )
         output += b"070701" + b"".join(b"%08X" % field for field in fields)
         output += encoded
@@ -68,8 +80,7 @@ def newc(entries: list[tuple[str, int, bytes, tuple[int, int]]],
 
 
 BASE_INIT = (
-    b"#!/bin/sh\necho \"UML_BOOT_BASE_ERROR:no per-run /init followed the base "
-    b"archive\"\nexit 1\n"
+    b'#!/bin/sh\necho "UML_BOOT_BASE_ERROR:no per-run /init followed the base archive"\nexit 1\n'
 )
 
 
@@ -82,8 +93,7 @@ def base_entries(machine: int) -> list[tuple[str, int, bytes, tuple[int, int]]]:
         ("bin", directory, b"", (0, 0)),
         ("bin/busybox", 0o104755, elf(machine), (0, 0)),
     ]
-    for applet in ("[", "cp", "echo", "mkdir", "mount", "printf", "sh",
-                   "sleep", "sync", "umount"):
+    for applet in ("[", "cp", "echo", "mkdir", "mount", "printf", "sh", "sleep", "sync", "umount"):
         entries.append((f"bin/{applet}", link, b"busybox", (0, 0)))
     entries += [
         ("dev", directory, b"", (0, 0)),
@@ -139,9 +149,7 @@ def main() -> int:
     import verify_base  # pylint: disable=import-outside-toplevel
 
     for architecture in verify_base.ELF_MACHINES:
-        values = verify_base.read_descriptor(
-            boot_ramdisk / f"accepted-{architecture}.env"
-        )
+        values = verify_base.read_descriptor(boot_ramdisk / f"accepted-{architecture}.env")
         require(values["ARCHITECTURE"] == architecture, "descriptor architecture")
 
     init = boot_ramdisk / "init"
@@ -198,10 +206,9 @@ def main() -> int:
         ),
         (
             "missing switch_root",
-            lambda: gzip.compress(newc([
-                entry for entry in base_entries(machine)
-                if entry[0] != "sbin/switch_root"
-            ])),
+            lambda: gzip.compress(
+                newc([entry for entry in base_entries(machine) if entry[0] != "sbin/switch_root"])
+            ),
             "sbin/switch_root is missing",
         ),
         (
@@ -211,10 +218,14 @@ def main() -> int:
         ),
         (
             "extra setuid program",
-            lambda: gzip.compress(newc([
-                *base_entries(machine),
-                ("bin/extra", 0o104755, elf(machine), (0, 0)),
-            ])),
+            lambda: gzip.compress(
+                newc(
+                    [
+                        *base_entries(machine),
+                        ("bin/extra", 0o104755, elf(machine), (0, 0)),
+                    ]
+                )
+            ),
             "bin/extra: unexpected archive entry",
         ),
         (

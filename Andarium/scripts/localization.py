@@ -9,6 +9,7 @@ English is the development language and its text is the key. The strings live in
   Andarium/Localization/Localizable.xcstrings   the application's screens
   Andarium/Localization/InfoPlist.xcstrings     the permission explanations
   Andarium/Localization/WhatsNew.xcstrings      the release notes, Shared/WhatsNew.json
+  Andarium/Localization/WhatsNewJIT.xcstrings   the release notes about the JIT, Shared/WhatsNewJIT.json (table "WhatsNewJIT")
   Andarium/Localization/JIT.xcstrings           the JIT texts (table "JIT")
   Andarium/Localization/Feedback.xcstrings      the texts of Send feedback (table "Feedback"), carried by the builds that name a receiver only
   Andarium/Localization/FollowX.xcstrings       the text of Follow developer on X (table "FollowX"), carried by the builds that name a handle only
@@ -125,6 +126,7 @@ CATALOGS = {
     "Localizable": "Andarium/Localization/Localizable.xcstrings",
     "InfoPlist": "Andarium/Localization/InfoPlist.xcstrings",
     "WhatsNew": "Andarium/Localization/WhatsNew.xcstrings",
+    "WhatsNewJIT": "Andarium/Localization/WhatsNewJIT.xcstrings",
     "JIT": "Andarium/Localization/JIT.xcstrings",
     "Feedback": "Andarium/Localization/Feedback.xcstrings",
     "FollowX": "Andarium/Localization/FollowX.xcstrings",
@@ -133,8 +135,12 @@ CATALOGS = {
     "GuestHostCore": GUEST_HOST_CATALOG,
 }
 ENGLISH_ONLY = "Andarium/Localization/english-only.json"
-# The release notes the What's New table holds.
-WHATS_NEW = "Andarium/Andarium/Shared/WhatsNew.json"
+# The release notes each What's New table holds. The JIT's are a file and a table of their own, which the
+# AltStore configuration leaves out with the rest of the JIT.
+NOTE_FILES = {
+    "WhatsNew": "Andarium/Andarium/Shared/WhatsNew.json",
+    "WhatsNewJIT": "Andarium/Andarium/Shared/WhatsNewJIT.json",
+}
 PROJECT = "Andarium/Andarium.xcodeproj/project.xcproj"
 # Where Andarium's catalogs are: every `.xcstrings` file under these is in CATALOGS. The shared catalog of the
 # GuestHost core is Andarium's too, as it ships in it.
@@ -143,7 +149,7 @@ CATALOG_ROOTS = ("Andarium", "GuestHost/Core")
 BUILD_DIRECTORIES = {"build", "DerivedData", "node_modules"}
 # The tables whose texts are looked up by their text and shown as written, never formatted: a `%` in
 # them is a percent sign, `%%` would be shown as two, and nothing in them is a format specifier.
-UNFORMATTED_TABLES = ("WhatsNew",)
+UNFORMATTED_TABLES = tuple(NOTE_FILES)
 # The target of the application: its settings name the permission texts.
 APPLICATION_TARGET = "Andarium"
 # The name no language translates: a localized bundle name is this text, or none.
@@ -203,7 +209,9 @@ GOOGLE_NOTICE_KEYS = {
         "Install apps from files; many work without them.",
     },
 }
-GOOGLE_NOTICE_NAMES = re.compile(r"Google Play(?: services|服务|服務|開発者サービス)|Google(?! ?[A-Z])")
+GOOGLE_NOTICE_NAMES = re.compile(
+    r"Google Play(?: services|服务|服務|開発者サービス)|Google(?! ?[A-Z])"
+)
 
 
 def names_google(text: str, notice: bool) -> bool:
@@ -302,7 +310,9 @@ def text_of(unit: dict) -> str | None:
 def substitution_identity(name: str, substitution: dict) -> tuple:
     """What a substitution counts, whatever its local name: the argument and the way it formats it; the name only
     when it states neither."""
-    if isinstance(substitution, dict) and ("argNum" in substitution or "formatSpecifier" in substitution):
+    if isinstance(substitution, dict) and (
+        "argNum" in substitution or "formatSpecifier" in substitution
+    ):
         return (str(substitution.get("argNum")), str(substitution.get("formatSpecifier")))
     return (name,)
 
@@ -316,14 +326,26 @@ def walk(localization: dict, place: str = "", path: tuple = ()):
     # An App Shortcut's phrases: one unit for each, in the state of the set.
     string_set = localization.get("stringSet", {})
     for index, value in enumerate(string_set.get("values", []), start=1):
-        yield f"{place}/phrase {index}", {"state": string_set.get("state"), "value": value}, None, path + (("phrase", str(index)),)
+        yield (
+            f"{place}/phrase {index}",
+            {"state": string_set.get("state"), "value": value},
+            None,
+            path + (("phrase", str(index)),),
+        )
     for name, substitution in localization.get("substitutions", {}).items():
         segment = ("substitution", substitution_identity(name, substitution))
         yield from walk(substitution, f"{place}/substitution {name}", path + (segment,))
     for kind, cases in localization.get("variations", {}).items():
         for case, inner in cases.items():
-            for where, unit, category, inner_path in walk(inner, f"{place}/{kind} {case}", path + ((kind, case),)):
-                yield where, unit, case if kind == "plural" and category is None else category, inner_path
+            for where, unit, category, inner_path in walk(
+                inner, f"{place}/{kind} {case}", path + ((kind, case),)
+            ):
+                yield (
+                    where,
+                    unit,
+                    case if kind == "plural" and category is None else category,
+                    inner_path,
+                )
 
 
 def leaves(localization: dict):
@@ -334,6 +356,7 @@ def leaves(localization: dict):
 
 class Shape(typing.NamedTuple):
     """Where a localization varies by plural: how to say so, and each case it has with whether it holds a string unit."""
+
     shown: str
     cases: dict[str, bool]
 
@@ -414,7 +437,9 @@ WORD_CHARACTER = rf"[^\W{CJK}]"
 def holds_term(term: str, text: str) -> bool:
     """Whether `text` holds `term` as the English writes it, as a whole word: no letter, digit or underscore touches
     either end (Rootear and `%lld dpix` hold neither Root nor dpi)."""
-    return re.search(rf"(?<!{WORD_CHARACTER}){re.escape(term)}(?!{WORD_CHARACTER})", text) is not None
+    return (
+        re.search(rf"(?<!{WORD_CHARACTER}){re.escape(term)}(?!{WORD_CHARACTER})", text) is not None
+    )
 
 
 def required_terms(rules: list[dict], catalog: str, key: str, english_text: str) -> list[str]:
@@ -436,10 +461,23 @@ def has_words(text: str) -> bool:
     return bool(re.search(r"[A-Za-z]{3}", SPECIFIER.sub("", text)))
 
 
-def check_value(tag: str, language: str, key: str, source: str, forms: list[str], category: str | None,
-                value: str, allowed_identical: set[str], used_identical: set[str], problems: Problems,
-                notice: bool = False, unformatted: bool = False) -> None:
-    if category is not None and category not in PLURAL_CATEGORIES[language] | OPTIONAL_PLURAL_CATEGORIES.get(language, set()):
+def check_value(
+    tag: str,
+    language: str,
+    key: str,
+    source: str,
+    forms: list[str],
+    category: str | None,
+    value: str,
+    allowed_identical: set[str],
+    used_identical: set[str],
+    problems: Problems,
+    notice: bool = False,
+    unformatted: bool = False,
+) -> None:
+    if category is not None and category not in PLURAL_CATEGORIES[
+        language
+    ] | OPTIONAL_PLURAL_CATEGORIES.get(language, set()):
         problems.add(tag, f"uses the plural category {category!r}, which {language} does not have")
     if names_google(value, notice):
         problems.add(tag, "names a Google product; no string of Andarium does")
@@ -455,16 +493,25 @@ def check_value(tag: str, language: str, key: str, source: str, forms: list[str]
         if term.casefold() in value.casefold():
             problems.add(tag, f"says {term}, which the glossary retired")
     if CJK_LATIN_SPACE.search(value):
-        problems.add(tag, "has a space between Chinese or Japanese text and a Latin word or number; iOS writes none")
+        problems.add(
+            tag,
+            "has a space between Chinese or Japanese text and a Latin word or number; iOS writes none",
+        )
     if CJK_ASCII_PUNCTUATION.search(value):
-        problems.add(tag, "has a half-width ? ! , or ; after Chinese or Japanese text; use the full-width mark")
+        problems.add(
+            tag,
+            "has a half-width ? ! , or ; after Chinese or Japanese text; use the full-width mark",
+        )
     stripped = value.strip()
     for form in forms:
         if stripped == form.strip():
             if key in allowed_identical:
                 used_identical.add(key)
             elif has_words(form):
-                problems.add(tag, f"is an English form of the key; translate it, or list the key in {ENGLISH_ONLY}")
+                problems.add(
+                    tag,
+                    f"is an English form of the key; translate it, or list the key in {ENGLISH_ONLY}",
+                )
             break
         if has_words(form) and stripped.lower() == form.strip().lower():
             problems.add(tag, f"differs from the English text {form!r} only in case")
@@ -485,8 +532,13 @@ def check_plural_cases(tag: str, language: str, shape: Shape, problems: Problems
         problems.add(tag, f"has the plural {categories(empty)} with no string value")
 
 
-def check_catalog(name: str, path: pathlib.Path, english_only: dict, problems: Problems,
-                  languages: tuple[str, ...] = LANGUAGES) -> set[str]:
+def check_catalog(
+    name: str,
+    path: pathlib.Path,
+    english_only: dict,
+    problems: Problems,
+    languages: tuple[str, ...] = LANGUAGES,
+) -> set[str]:
     """One catalog's rules, for the languages of its application; the keys it holds."""
     where = path.name if name == "Localizable" else f"{name} ({path.name})"
     try:
@@ -495,8 +547,13 @@ def check_catalog(name: str, path: pathlib.Path, english_only: dict, problems: P
         problems.add(where, f"cannot be read: {error}")
         return set()
     if catalog.get("sourceLanguage") != SOURCE_LANGUAGE:
-        problems.add(where, f"the source language is {catalog.get('sourceLanguage')!r}, not {SOURCE_LANGUAGE!r}")
-    allowed_identical = {entry["key"] for entry in english_only.get("identical", []) if entry.get("catalog") == name}
+        problems.add(
+            where,
+            f"the source language is {catalog.get('sourceLanguage')!r}, not {SOURCE_LANGUAGE!r}",
+        )
+    allowed_identical = {
+        entry["key"] for entry in english_only.get("identical", []) if entry.get("catalog") == name
+    }
     used_identical: set[str] = set()
     keys = set(catalog.get("strings", {}))
     unformatted = name in UNFORMATTED_TABLES
@@ -514,15 +571,21 @@ def check_catalog(name: str, path: pathlib.Path, english_only: dict, problems: P
             problems.add(label, "is stale: no code uses it")
         for language in entry.get("localizations", {}):
             if language != SOURCE_LANGUAGE and language not in languages:
-                problems.add(label, f"has a {language} translation, which the application does not list "
-                                    f"({', '.join(languages)}); its catalogs are never read")
+                problems.add(
+                    label,
+                    f"has a {language} translation, which the application does not list "
+                    f"({', '.join(languages)}); its catalogs are never read",
+                )
         if name == "InfoPlist" and key in INFO_PLIST_NAMES:
             # The application's name: no language translates it. A language may leave it out, but not empty or change it.
             # The value is read as supplied: a space around the name is a different text.
             for language, localization in entry.get("localizations", {}).items():
                 for place, unit, _ in leaves(localization):
                     if text_of(unit) != APPLICATION_NAME:
-                        problems.add(f"{label} ({language}{place})", f"is {unit.get('value', '')!r}, not the name {APPLICATION_NAME!r}")
+                        problems.add(
+                            f"{label} ({language}{place})",
+                            f"is {unit.get('value', '')!r}, not the name {APPLICATION_NAME!r}",
+                        )
             continue
         if entry.get("shouldTranslate") is False:
             if key not in allowed_identical:
@@ -535,10 +598,16 @@ def check_catalog(name: str, path: pathlib.Path, english_only: dict, problems: P
         if english is not None:
             for place, unit, category, route in walk(english):
                 if category is not None and category not in PLURAL_CATEGORIES[SOURCE_LANGUAGE]:
-                    problems.add(label, f"English has the plural category {category!r}, which English does not use")
+                    problems.add(
+                        label,
+                        f"English has the plural category {category!r}, which English does not use",
+                    )
                 text = text_of(unit)
                 if text is None:
-                    problems.add(f"{label} (en{place})", f"has a value that is not text: {unit.get('value')!r}")
+                    problems.add(
+                        f"{label} (en{place})",
+                        f"has a value that is not text: {unit.get('value')!r}",
+                    )
                     continue
                 english_texts[route] = text
                 problem = format_problem(key, text)
@@ -568,19 +637,39 @@ def check_catalog(name: str, path: pathlib.Path, english_only: dict, problems: P
                 if not value.strip():
                     problems.add(tag, "is empty")
                     continue
-                check_value(tag, language, key, source, forms, category, value, allowed_identical, used_identical, problems,
-                            notice, unformatted)
+                check_value(
+                    tag,
+                    language,
+                    key,
+                    source,
+                    forms,
+                    category,
+                    value,
+                    allowed_identical,
+                    used_identical,
+                    problems,
+                    notice,
+                    unformatted,
+                )
                 # What the value of a variation keeps is what the English of that variation holds, not the English of
                 # its siblings.
                 counterpart = english_counterpart(route, english_texts, key)
-                for term in required_terms(english_only.get("required", []), name, key, counterpart):
+                for term in required_terms(
+                    english_only.get("required", []), name, key, counterpart
+                ):
                     if counterpart.strip() == term:
                         if value != term:
-                            problems.add(tag, f"does not keep {term!r} as the English writes it: the English is that label "
-                                              f"itself, so the value is it unchanged (the `required` list of {ENGLISH_ONLY})")
+                            problems.add(
+                                tag,
+                                f"does not keep {term!r} as the English writes it: the English is that label "
+                                f"itself, so the value is it unchanged (the `required` list of {ENGLISH_ONLY})",
+                            )
                     elif not holds_term(term, value):
-                        problems.add(tag, f"does not keep {term!r} as the English writes it, as a whole word "
-                                          f"(the `required` list of {ENGLISH_ONLY})")
+                        problems.add(
+                            tag,
+                            f"does not keep {term!r} as the English writes it, as a whole word "
+                            f"(the `required` list of {ENGLISH_ONLY})",
+                        )
             # A plural carries every category its language has, in each of its device branches; and where the English
             # varies by "one" and the language has a "one" form, the language varies too (a plain string says
             # "1 instantáneas").
@@ -591,13 +680,20 @@ def check_catalog(name: str, path: pathlib.Path, english_only: dict, problems: P
                 varied = {without_devices(context) for context in places}
                 for context, shape in english_plurals.items():
                     if "one" in shape.cases and without_devices(context) not in varied:
-                        problems.add(f"{label} ({language}{shape.shown})",
-                                     f"has no plural variations, as the English has; {language} has a 'one' form")
+                        problems.add(
+                            f"{label} ({language}{shape.shown})",
+                            f"has no plural variations, as the English has; {language} has a 'one' form",
+                        )
     for key in sorted(allowed_identical - used_identical - keys):
-        problems.add(where, f"the list in {ENGLISH_ONLY} names {key!r}, which is not a key of this catalog")
+        problems.add(
+            where, f"the list in {ENGLISH_ONLY} names {key!r}, which is not a key of this catalog"
+        )
     for entry in english_only.get("required", []):
         if "key" in entry and entry.get("catalog") == name and entry["key"] not in keys:
-            problems.add(where, f"the `required` list in {ENGLISH_ONLY} names {entry.get('key')!r}, which is not a key of this catalog")
+            problems.add(
+                where,
+                f"the `required` list in {ENGLISH_ONLY} names {entry.get('key')!r}, which is not a key of this catalog",
+            )
     if name == WHY_CUE_CATALOG:
         check_why_cue(where, catalog.get("strings", {}), languages, problems)
     return keys
@@ -622,7 +718,9 @@ def spacing_or_punctuation(character: str) -> bool:
     return character.isspace() or unicodedata.category(character)[0] in "PZ"
 
 
-def check_why_cue(where: str, strings: dict, languages: tuple[str, ...], problems: Problems) -> None:
+def check_why_cue(
+    where: str, strings: dict, languages: tuple[str, ...], problems: Problems
+) -> None:
     """The feedback line is the first words, nothing but the language's own spacing or punctuation, and the "Why" of
     the table, in every language: the code colours the last word, so a line that ends otherwise colours something else
     (or nothing). The line is in the table: without it the check has nothing to hold."""
@@ -635,14 +733,29 @@ def check_why_cue(where: str, strings: dict, languages: tuple[str, ...], problem
         word = language_value(strings, WHY_CUE_WORD, language)
         label = f"{where}: {WHY_CUE_LINE!r} ({language})"
         if line is None or first is None or word is None:
-            problems.add(label, f"needs {WHY_CUE_FIRST_WORDS!r} and {WHY_CUE_WORD!r} in the same language to be checked")
-        elif not (line.startswith(first) and line.endswith(word)) or len(line) < len(first) + len(word):
-            problems.add(label, f"is not its first words {first!r} and its {WHY_CUE_WORD!r} {word!r}: {line!r}")
+            problems.add(
+                label,
+                f"needs {WHY_CUE_FIRST_WORDS!r} and {WHY_CUE_WORD!r} in the same language to be checked",
+            )
+        elif not (line.startswith(first) and line.endswith(word)) or len(line) < len(first) + len(
+            word
+        ):
+            problems.add(
+                label,
+                f"is not its first words {first!r} and its {WHY_CUE_WORD!r} {word!r}: {line!r}",
+            )
         else:
-            stray = [character for character in line[len(first):len(line) - len(word)] if not spacing_or_punctuation(character)]
+            stray = [
+                character
+                for character in line[len(first) : len(line) - len(word)]
+                if not spacing_or_punctuation(character)
+            ]
             if stray:
-                problems.add(label, f"has {''.join(stray)!r} between its first words {first!r} and its {WHY_CUE_WORD!r} "
-                                    f"{word!r}, where only spacing and punctuation may lie: {line!r}")
+                problems.add(
+                    label,
+                    f"has {''.join(stray)!r} between its first words {first!r} and its {WHY_CUE_WORD!r} "
+                    f"{word!r}, where only spacing and punctuation may lie: {line!r}",
+                )
 
 
 def check_project_languages(root: pathlib.Path, problems: Problems) -> None:
@@ -658,16 +771,25 @@ def check_project_languages(root: pathlib.Path, problems: Problems) -> None:
         return
     development = re.search(r'"development":\s*"(?P<language>[^"]*)"', match["body"])
     if development is None or development["language"] != SOURCE_LANGUAGE:
-        problems.add(PROJECT, f"does not have {SOURCE_LANGUAGE!r} as its development language: "
-                              f"{development['language'] if development else None!r}")
+        problems.add(
+            PROJECT,
+            f"does not have {SOURCE_LANGUAGE!r} as its development language: "
+            f"{development['language'] if development else None!r}",
+        )
     # "Base" is Xcode's own region, and the development language is named by "development".
     listed = set(re.findall(r'"([^"]+)"', supported["items"])) - {"Base", SOURCE_LANGUAGE}
     for language in ANDARIUM_LANGUAGES:
         if language not in listed:
-            problems.add(PROJECT, f"does not list {language} among its supported localizations; its catalogs are never read")
+            problems.add(
+                PROJECT,
+                f"does not list {language} among its supported localizations; its catalogs are never read",
+            )
     for language in sorted(listed - set(ANDARIUM_LANGUAGES)):
-        problems.add(PROJECT, f"lists {language} among its supported localizations, which is no language of Andarium "
-                              f"({', '.join(ANDARIUM_LANGUAGES)}); add its catalogs and the language to this script first")
+        problems.add(
+            PROJECT,
+            f"lists {language} among its supported localizations, which is no language of Andarium "
+            f"({', '.join(ANDARIUM_LANGUAGES)}); add its catalogs and the language to this script first",
+        )
 
 
 def check_catalog_inventory(root: pathlib.Path, problems: Problems) -> None:
@@ -676,12 +798,17 @@ def check_catalog_inventory(root: pathlib.Path, problems: Problems) -> None:
     listed = {(root / relative).resolve() for relative in CATALOGS.values()}
     for directory in CATALOG_ROOTS:
         for current, names, files in os.walk(root / directory):
-            names[:] = sorted(name for name in names if not name.startswith(".") and name not in BUILD_DIRECTORIES)
+            names[:] = sorted(
+                name for name in names if not name.startswith(".") and name not in BUILD_DIRECTORIES
+            )
             for file in sorted(files):
                 path = pathlib.Path(current) / file
                 if path.suffix == ".xcstrings" and path.resolve() not in listed:
-                    problems.add(str(path.relative_to(root)), "is a String Catalog that this script does not list in CATALOGS; "
-                                                              "add it there, or it ships unchecked")
+                    problems.add(
+                        str(path.relative_to(root)),
+                        "is a String Catalog that this script does not list in CATALOGS; "
+                        "add it there, or it ships unchecked",
+                    )
 
 
 def rule_entries(data: dict, name: str, problems: Problems) -> list:
@@ -726,8 +853,15 @@ def check_english_only(root: pathlib.Path, problems: Problems) -> dict:
     rules: dict[str, list] = {}
     rules["identical"] = []
     for entry in rule_entries(data, "identical", problems):
-        if not {"catalog", "key", "reason"} <= set(entry) or not is_catalog(entry["catalog"]) or not is_text(entry["key"]):
-            problems.add(ENGLISH_ONLY, f"an 'identical' entry needs a catalog (one of {sorted(CATALOGS)}), a key and a reason: {entry}")
+        if (
+            not {"catalog", "key", "reason"} <= set(entry)
+            or not is_catalog(entry["catalog"])
+            or not is_text(entry["key"])
+        ):
+            problems.add(
+                ENGLISH_ONLY,
+                f"an 'identical' entry needs a catalog (one of {sorted(CATALOGS)}), a key and a reason: {entry}",
+            )
         else:
             rules["identical"].append(entry)
     rules["required"] = []
@@ -740,30 +874,47 @@ def check_english_only(root: pathlib.Path, problems: Problems) -> dict:
         if valid:
             rules["required"].append(entry)
         else:
-            problems.add(ENGLISH_ONLY, f"a 'required' entry needs a term and a reason, and with a key a catalog "
-                                       f"(one of {sorted(CATALOGS)}): {entry}")
+            problems.add(
+                ENGLISH_ONLY,
+                f"a 'required' entry needs a term and a reason, and with a key a catalog "
+                f"(one of {sorted(CATALOGS)}): {entry}",
+            )
     rules["english"] = []
     for entry in rule_entries(data, "english", problems):
-        if {"text", "file", "reason"} <= set(entry) and is_text(entry["text"]) and is_text(entry["file"]):
+        if (
+            {"text", "file", "reason"} <= set(entry)
+            and is_text(entry["text"])
+            and is_text(entry["file"])
+        ):
             rules["english"].append(entry)
         else:
             problems.add(ENGLISH_ONLY, f"an 'english' entry needs text, file and reason: {entry}")
     return rules
 
 
-def check_english_texts(root: pathlib.Path, english_only: dict, all_keys: dict[str, set[str]], problems: Problems) -> None:
+def check_english_texts(
+    root: pathlib.Path, english_only: dict, all_keys: dict[str, set[str]], problems: Problems
+) -> None:
     """The user-visible strings decided to stay English: each is still in its file, and none is translated.
     The notes' table holds the release notes' texts, which no code looks up, so it translates none of them."""
-    translated = set().union(*(keys for name, keys in all_keys.items() if name != "WhatsNew")) if all_keys else set()
+    translated = (
+        set().union(*(keys for name, keys in all_keys.items() if name not in NOTE_FILES))
+        if all_keys
+        else set()
+    )
     for entry in english_only.get("english", []):
         text = entry.get("text", "")
         source = root / entry.get("file", "")
         if not source.is_file():
             problems.add(ENGLISH_ONLY, f"{entry.get('file')!r} for {text!r} does not exist")
         elif text not in source.read_text(encoding="utf-8", errors="replace"):
-            problems.add(ENGLISH_ONLY, f"{text!r} is no longer in {entry['file']}; remove the entry")
+            problems.add(
+                ENGLISH_ONLY, f"{text!r} is no longer in {entry['file']}; remove the entry"
+            )
         if text in translated:
-            problems.add(ENGLISH_ONLY, f"{text!r} is listed as staying English, and a catalog translates it")
+            problems.add(
+                ENGLISH_ONLY, f"{text!r} is listed as staying English, and a catalog translates it"
+            )
 
 
 def application_permission_texts(root: pathlib.Path) -> dict[str, list[str]]:
@@ -774,7 +925,10 @@ def application_permission_texts(root: pathlib.Path) -> dict[str, list[str]]:
         return {}
     text = path.read_text(encoding="utf-8")
     # A target starts at its name and its id; the next target ends its settings.
-    markers = [(match.start(), match["name"]) for match in re.finditer(r'"name": "(?P<name>\w+)",\s*"id": "', text)]
+    markers = [
+        (match.start(), match["name"])
+        for match in re.finditer(r'"name": "(?P<name>\w+)",\s*"id": "', text)
+    ]
     block = ""
     for index, (start, name) in enumerate(markers):
         if name == APPLICATION_TARGET:
@@ -782,7 +936,9 @@ def application_permission_texts(root: pathlib.Path) -> dict[str, list[str]]:
             block = text[start:end]
     texts: dict[str, list[str]] = {}
     for match in re.finditer(
-            r'"INFOPLIST_KEY_(?P<key>NS\w+UsageDescription)(?:\[config=\w+\])?": "(?P<value>(?:[^"\\]|\\.)*)"', block):
+        r'"INFOPLIST_KEY_(?P<key>NS\w+UsageDescription)(?:\[config=\w+\])?": "(?P<value>(?:[^"\\]|\\.)*)"',
+        block,
+    ):
         texts.setdefault(match["key"], []).append(json.loads(f'"{match["value"]}"'))
     return texts
 
@@ -796,15 +952,27 @@ def check_info_plist(root: pathlib.Path, info_keys: set[str], problems: Problems
     for key, values in expected.items():
         entry = catalog.get("strings", {}).get(key)
         if entry is None:
-            problems.add("InfoPlist.xcstrings", f"has no entry for {key}, the permission text of the project")
+            problems.add(
+                "InfoPlist.xcstrings", f"has no entry for {key}, the permission text of the project"
+            )
             continue
-        english = entry.get("localizations", {}).get(SOURCE_LANGUAGE, {}).get("stringUnit", {}).get("value")
+        english = (
+            entry.get("localizations", {})
+            .get(SOURCE_LANGUAGE, {})
+            .get("stringUnit", {})
+            .get("value")
+        )
         for value in values:
             if english is not None and english != value:
                 problems.add(
-                    "InfoPlist.xcstrings", f"{key} differs from the project's text; the catalog's English is {english!r}")
+                    "InfoPlist.xcstrings",
+                    f"{key} differs from the project's text; the catalog's English is {english!r}",
+                )
     for key in sorted(info_keys - set(expected) - set(INFO_PLIST_NAMES)):
-        problems.add("InfoPlist.xcstrings", f"{key} is not a permission text of the {APPLICATION_TARGET} target")
+        problems.add(
+            "InfoPlist.xcstrings",
+            f"{key} is not a permission text of the {APPLICATION_TARGET} target",
+        )
 
 
 def whats_new_texts(root: pathlib.Path, relative: str) -> set[str]:
@@ -822,15 +990,16 @@ def whats_new_texts(root: pathlib.Path, relative: str) -> set[str]:
     return texts
 
 
-def check_whats_new(root: pathlib.Path, keys: set[str], problems: Problems) -> None:
-    """The table holds the notes: each has an entry, and every entry is a note."""
-    if not (root / WHATS_NEW).is_file():
-        problems.add(WHATS_NEW, "is missing")
-    texts = whats_new_texts(root, WHATS_NEW)
+def check_whats_new(root: pathlib.Path, table: str, keys: set[str], problems: Problems) -> None:
+    """The table holds the notes of its file: each has an entry, and every entry is a note."""
+    relative = NOTE_FILES[table]
+    if not (root / relative).is_file():
+        problems.add(relative, "is missing")
+    texts = whats_new_texts(root, relative)
     for text in sorted(texts - keys):
-        problems.add("WhatsNew.xcstrings", f"has no entry for the note {text!r} of {WHATS_NEW}")
+        problems.add(f"{table}.xcstrings", f"has no entry for the note {text!r} of {relative}")
     for key in sorted(keys - texts):
-        problems.add("WhatsNew.xcstrings", f"{key!r} is no note of {WHATS_NEW}")
+        problems.add(f"{table}.xcstrings", f"{key!r} is no note of {relative}")
 
 
 def check(root: pathlib.Path) -> list[str]:
@@ -846,7 +1015,8 @@ def check(root: pathlib.Path) -> list[str]:
     check_project_languages(root, problems)
     check_catalog_inventory(root, problems)
     check_info_plist(root, all_keys.get("InfoPlist", set()), problems)
-    check_whats_new(root, all_keys.get("WhatsNew", set()), problems)
+    for table in NOTE_FILES:
+        check_whats_new(root, table, all_keys.get(table, set()), problems)
     check_english_texts(root, english_only, all_keys, problems)
     return problems.items
 
@@ -902,7 +1072,11 @@ def empty_keys(files: list[pathlib.Path], root: pathlib.Path) -> list[str]:
         except (OSError, ValueError):
             continue
         for entries in data.get("tables", {}).values():
-            found.update(f"{source}:{entry.get('location', {}).get('startingLine', 0)}" for entry in entries if entry.get("key") == "")
+            found.update(
+                f"{source}:{entry.get('location', {}).get('startingLine', 0)}"
+                for entry in entries
+                if entry.get("key") == ""
+            )
     return sorted(found)
 
 
@@ -911,13 +1085,19 @@ def sync(root: pathlib.Path, directories: list[pathlib.Path], check_only: bool) 
     parts = partition(files, root)
     problems = Problems()
     if not any(parts.values()):
-        problems.add("sync", "no .stringsdata of the application or the package found: build with SWIFT_EMIT_LOC_STRINGS=YES first")
+        problems.add(
+            "sync",
+            "no .stringsdata of the application or the package found: build with SWIFT_EMIT_LOC_STRINGS=YES first",
+        )
         return problems.items
     empties = empty_keys([file for data in parts.values() for file in data], root)
     if empties:
         # Nothing is synced, so that no catalog gets the empty key.
-        problems.add("sync", f"the code extracts an empty string key at {', '.join(empties)}: write that title without a "
-                     'literal "" (a label closure with Text(verbatim: "")) so no empty key reaches a catalog')
+        problems.add(
+            "sync",
+            f"the code extracts an empty string key at {', '.join(empties)}: write that title without a "
+            'literal "" (a label closure with Text(verbatim: "")) so no empty key reaches a catalog',
+        )
         return problems.items
     # A feature is compiled in where the build names its receiver, identifiers or page: without its strings the
     # catalog cannot be compared.
@@ -936,7 +1116,11 @@ def sync(root: pathlib.Path, directories: list[pathlib.Path], check_only: bool) 
                 shutil.copy2(catalog, target)
             run = subprocess.run(
                 ["xcrun", "xcstringstool", "sync", str(target), "--stringsdata", *map(str, data)],
-                check=False, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=300,
+                check=False,
+                capture_output=True,
+                text=True,
+                stdin=subprocess.DEVNULL,
+                timeout=300,
             )
             if run.returncode != 0:
                 problems.add(name, f"xcstringstool sync failed: {run.stderr.strip()}")
@@ -945,7 +1129,9 @@ def sync(root: pathlib.Path, directories: list[pathlib.Path], check_only: bool) 
                 before, after = read_json(catalog)["strings"], read_json(target)["strings"]
                 added = sorted(set(after) - set(before))
                 removed = sorted(set(before) - set(after))
-                changed = sorted(key for key in set(before) & set(after) if before[key] != after[key])
+                changed = sorted(
+                    key for key in set(before) & set(after) if before[key] != after[key]
+                )
                 problems.add(
                     name,
                     f"is out of step with the code: {len(added)} to add {added[:5]}, {len(removed)} to remove {removed[:5]}, "
@@ -955,22 +1141,38 @@ def sync(root: pathlib.Path, directories: list[pathlib.Path], check_only: bool) 
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--root", type=pathlib.Path, default=pathlib.Path(__file__).resolve().parents[2],
-                        help="the repository (default: the one this script is in)")
+    common.add_argument(
+        "--root",
+        type=pathlib.Path,
+        default=pathlib.Path(__file__).resolve().parents[2],
+        help="the repository (default: the one this script is in)",
+    )
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("check", parents=[common], help="check the catalogs")
-    sync_parser = commands.add_parser("sync", parents=[common], help="merge the compiler's extracted strings into the catalogs")
-    sync_parser.add_argument("--stringsdata", type=pathlib.Path, action="append", required=True, metavar="DIR")
-    sync_parser.add_argument("--check", action="store_true", help="change nothing; fail when a catalog would change")
+    sync_parser = commands.add_parser(
+        "sync", parents=[common], help="merge the compiler's extracted strings into the catalogs"
+    )
+    sync_parser.add_argument(
+        "--stringsdata", type=pathlib.Path, action="append", required=True, metavar="DIR"
+    )
+    sync_parser.add_argument(
+        "--check", action="store_true", help="change nothing; fail when a catalog would change"
+    )
     args = parser.parse_args(argv)
     if args.command == "check":
         problems = check(args.root)
         what = "the String Catalogs are complete"
     else:
         problems = sync(args.root, args.stringsdata, args.check)
-        what = "the String Catalogs match the code" if args.check else "the String Catalogs are updated"
+        what = (
+            "the String Catalogs match the code"
+            if args.check
+            else "the String Catalogs are updated"
+        )
     for problem in problems:
         print(f"localization.py: {problem}", file=sys.stderr)
     if problems:

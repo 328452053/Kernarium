@@ -97,6 +97,7 @@ nonisolated extension JitStatus {
     }
 }
 
+#if !NO_JIT
 extension JitStatus.State {
     /// The row's look: its mark, title and the one step, with the words the
     /// design gave each state.
@@ -112,6 +113,7 @@ extension JitStatus.State {
         }
     }
 }
+#endif
 
 extension JitCoordinator.AskingStartResult {
     /// What the start record says of this decision, or nil for a start that

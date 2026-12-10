@@ -17,8 +17,16 @@ class Failure(RuntimeError):
 
 # Centers on the release proof's portrait display, including 0 in the bottom row.
 PIN_DIGITS = (
-    (360, 1093), (220, 710), (360, 710), (500, 710), (220, 838),
-    (360, 838), (500, 838), (220, 966), (360, 966), (500, 966),
+    (360, 1093),
+    (220, 710),
+    (360, 710),
+    (500, 710),
+    (220, 838),
+    (360, 838),
+    (500, 838),
+    (220, 966),
+    (360, 966),
+    (500, 966),
 )
 PIN_CONFIRM = (499, 1095)
 LAUNCHER = "com.android.launcher3/"
@@ -34,7 +42,10 @@ def require(condition, description):
 
 def unlock(shell, pin):
     require(shell("locksettings", "get-disabled") == "false", "screen lock is enabled")
-    require(shell("am", "get-started-user-state", "0") == "RUNNING_LOCKED", "retained user starts locked")
+    require(
+        shell("am", "get-started-user-state", "0") == "RUNNING_LOCKED",
+        "retained user starts locked",
+    )
     sizes = re.findall(r"size:\s*(\d+x\d+)", shell("wm", "size"))
     require(sizes and sizes[-1] == "720x1280", "PIN pad uses the 720x1280 proof viewport")
 
@@ -58,17 +69,37 @@ def unlock(shell, pin):
         raise Failure("PIN-pad confirmation did not unlock the retained user and dismiss keyguard")
 
     # Check the retained credential only after the visible pad unlock has completed.
-    require("Lock credential verified successfully" in shell("locksettings", "verify", "--old", pin).splitlines(),
-            "retained PIN verifies after the visible unlock")
+    require(
+        "Lock credential verified successfully"
+        in shell("locksettings", "verify", "--old", pin).splitlines(),
+        "retained PIN verifies after the visible unlock",
+    )
 
 
 def check_retained(shell, options):
-    require(shell("getprop", "ro.build.version.incremental") == options.build, "target build booted the old disk")
-    require(shell("settings", "get", "global", "device_provisioned") == "1", "device provisioning survived")
+    require(
+        shell("getprop", "ro.build.version.incremental") == options.build,
+        "target build booted the old disk",
+    )
+    require(
+        shell("settings", "get", "global", "device_provisioned") == "1",
+        "device provisioning survived",
+    )
     require(shell("settings", "get", "secure", "user_setup_complete") == "1", "user setup survived")
-    resolved = shell("cmd", "package", "resolve-activity", "--brief", "-a", "android.intent.action.MAIN",
-                     "-c", "android.intent.category.HOME")
-    require(any(line.startswith(LAUNCHER) for line in resolved.splitlines()), "Home resolves to the launcher")
+    resolved = shell(
+        "cmd",
+        "package",
+        "resolve-activity",
+        "--brief",
+        "-a",
+        "android.intent.action.MAIN",
+        "-c",
+        "android.intent.category.HOME",
+    )
+    require(
+        any(line.startswith(LAUNCHER) for line in resolved.splitlines()),
+        "Home resolves to the launcher",
+    )
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
         activity = shell("dumpsys", "activity", "activities")
@@ -83,16 +114,32 @@ def check_retained(shell, options):
         raise Failure("Home did not resume and take focus after the unlock")
 
     require("setupwizard" not in shell("ps", "-A").lower(), "Setup Wizard is not running")
-    require(shell("cat", "--", options.retained_file) == options.retained_text, "retained file is readable with its original contents")
-    require(shell("settings", "get", "system", "screen_off_timeout") == options.screen_timeout,
-            "retained screen timeout survived")
-    require(f"package:{options.package}" in shell("pm", "list", "packages", options.package).splitlines(),
-            "retained application is installed")
-    require("FATAL EXCEPTION" not in shell("logcat", "-d", "-b", "crash"), "no fatal exception since boot")
+    require(
+        shell("cat", "--", options.retained_file) == options.retained_text,
+        "retained file is readable with its original contents",
+    )
+    require(
+        shell("settings", "get", "system", "screen_off_timeout") == options.screen_timeout,
+        "retained screen timeout survived",
+    )
+    require(
+        f"package:{options.package}"
+        in shell("pm", "list", "packages", options.package).splitlines(),
+        "retained application is installed",
+    )
+    require(
+        "FATAL EXCEPTION" not in shell("logcat", "-d", "-b", "crash"),
+        "no fatal exception since boot",
+    )
     logs = shell("logcat", "-d", "-b", "all")
-    require(not any(CRASH.search(line) for line in logs.splitlines()
-                    if "setupwizard" in line.lower() and "adbd service requested" not in line),
-            "no Setup Wizard crash or ANR since boot")
+    require(
+        not any(
+            CRASH.search(line)
+            for line in logs.splitlines()
+            if "setupwizard" in line.lower() and "adbd service requested" not in line
+        ),
+        "no Setup Wizard crash or ANR since boot",
+    )
 
 
 def main(argv=None):
@@ -103,7 +150,9 @@ def main(argv=None):
     parser.add_argument("--retained-file", required=True)
     parser.add_argument("--retained-text", required=True)
     parser.add_argument("--screen-timeout", required=True)
-    parser.add_argument("--package", required=True, help="package installed when seeding the old disk")
+    parser.add_argument(
+        "--package", required=True, help="package installed when seeding the old disk"
+    )
     options = parser.parse_args(argv)
     pin = os.environ.get("ANDROID_UPGRADE_PIN", "")
     if not re.fullmatch("[0-9]+", pin):
@@ -112,7 +161,11 @@ def main(argv=None):
     def shell(*args):
         result = subprocess.run(
             [options.adb, "-s", options.serial, "shell", shlex.join(args)],
-            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30, check=False,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
         )
         if result.returncode:
             raise Failure(f"guest command {args[0]} exited {result.returncode}")

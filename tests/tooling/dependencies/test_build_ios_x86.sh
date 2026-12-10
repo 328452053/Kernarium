@@ -15,8 +15,7 @@ trap 'rm -rf -- "$TEST_ROOT"' EXIT HUP INT TERM
 TEST_NAME=test-build-ios-x86.sh
 . "$(dirname -- "$0")/../support/expect.sh"
 
-skip()
-{
+skip() {
 	printf '%s\n' "$TEST_NAME: skipped: $*"
 	exit 77
 }
@@ -33,8 +32,7 @@ xcrun --sdk iphonesimulator --show-sdk-path >/dev/null 2>&1 ||
 "$ROOT_DIR/dependencies/prepare.sh" --product ios-x86 --root "$SOURCES" \
 	--verify >/dev/null 2>&1 || skip "the FEX source does not verify"
 
-original_state()
-{
+original_state() {
 	git -C "$FEX" rev-parse HEAD 'HEAD^{tree}'
 	git -C "$FEX" status --porcelain --untracked-files=all --ignored
 	git -C "$FEX" ls-files -v | grep -v '^H ' || true
@@ -63,7 +61,10 @@ env CC=/usr/bin/false CXX=/usr/bin/false CFLAGS=-DFROM_THE_CALLER \
 	"$ROOT_DIR/dependencies/build-ios-x86.sh" --platform ios-simulator \
 	--source-root "$COPY" --prefix "$PREFIX" --work-root "$TEST_ROOT/work" \
 	>"$TEST_ROOT/build.out" 2>&1 ||
-	{ cat "$TEST_ROOT/build.out" >&2; fail "the build did not ignore its caller's environment and the unseen edit"; }
+	{
+		cat "$TEST_ROOT/build.out" >&2
+		fail "the build did not ignore its caller's environment and the unseen edit"
+	}
 "$ROOT_DIR/dependencies/build-ios-x86.sh" --platform ios-simulator \
 	--prefix "$PREFIX" --verify-only >/dev/null ||
 	fail "the built prefix does not verify"

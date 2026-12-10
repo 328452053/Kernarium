@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Prepare and verify the Deckarium image's inputs. The producer's network stage.
 
-Everything fetched is named by the lock (`sources.json`): the signed Debian
-indexes and their snapshots, Valve's installer package by SHA-256, and
-the guest graphics sources by commit. `--verify` reads nothing from the
-network and re-hashes every recorded payload.
+The lock (`sources.json`) pins the signed Debian indexes and their snapshots
+and the guest graphics Git sources. The graphics
+archive manifest pins the build-only Wayland protocols. `--verify` reads
+nothing from the network and re-hashes every recorded payload.
 """
 
 from __future__ import annotations
@@ -20,7 +20,6 @@ import json
 import os
 from pathlib import Path
 import platform
-import re
 import shutil
 import stat
 import subprocess
@@ -31,7 +30,11 @@ import urllib.request
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import steam_inputs as lockfile  # noqa: E402
 
+sys.path.insert(0, str(lockfile.VULKAN))
+from build_archives import wayland_protocols_pin  # noqa: E402
+
 HERE = lockfile.HERE
+GRAPHICS_ARCHIVES = lockfile.VULKAN / "archives.tsv"
 HOST_TOOLS = ("mmdebstrap", "mkfs.erofs", "unshare", "zstd", "tar", "git", "sudo")
 # Components of tools/rootfs/vulkan/sources.tsv that enter the guest runtime.
 GRAPHICS_COMPONENTS = ("venus-protocol", "mesa", "vulkan-headers", "vulkan-loader")
@@ -91,32 +94,42 @@ def download(url: str, path: Path, expected: str | None = None, *, size: int | N
         if not fetch:
             raise RuntimeError(f"prepared payload is missing: {path}")
         path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_name(path.name + ".partial")
         print(f"Downloading {url}", flush=True)
-        with urllib.request.urlopen(url, timeout=300) as response, temporary.open("wb") as output:
-            shutil.copyfileobj(response, output)
-        digest = sha256(temporary)
-        # What arrived is checked before it takes the name the cache is read by.
-        if expected and digest != expected:
-            temporary.unlink()
-            raise RuntimeError(f"downloaded checksum differs: {path.name}")
-        if size is not None and temporary.stat().st_size != size:
-            temporary.unlink()
-            raise RuntimeError(f"payload size differs from the lock: {path.name}")
-        temporary.rename(path)
+        with tempfile.TemporaryDirectory(prefix=".download-", dir=path.parent) as scratch:
+            temporary = Path(scratch) / path.name
+            with urllib.request.urlopen(url, timeout=300) as response, temporary.open("wb") as output:
+                shutil.copyfileobj(response, output)
+            digest = sha256(temporary)
+            # What arrived is checked before it takes the name the cache is read by.
+            if expected and digest != expected:
+                raise RuntimeError(f"downloaded checksum differs: {path.name}")
+            if size is not None and temporary.stat().st_size != size:
+                raise RuntimeError(f"payload size differs from the lock: {path.name}")
+            temporary.rename(path)
     if size is not None and path.stat().st_size != size:
         raise RuntimeError(f"payload size differs from the lock: {path.name}")
     return {"url": url, "file": str(path), "sha256": digest}
 
 
-def installer_path(root: Path, lock: dict) -> Path:
-    return root / "steam-installer" / lock["steam_installer_package"]
+def wayland_protocols_spec() -> tuple[str, str, str, None]:
+    name, url, digest = wayland_protocols_pin(GRAPHICS_ARCHIVES)
+    return (url, f"graphics-archives/{name}", digest, None)
 
 
-def payload_specs(root: Path, lock: dict) -> list[tuple[str, Path, str, int | None]]:
-    """(url, file, sha256, size) of every payload Valve serves: the installer package."""
-    return [(f"{lockfile.CLIENT_CDN}/{lock['steam_installer_package']}", installer_path(root, lock),
-             lock["steam_installer_package_sha256"], lock["steam_installer_package_size"])]
+def payload_path(root: Path, name: str) -> Path:
+    relative = Path(name)
+    if (relative.is_absolute() or not relative.parts or ".." in relative.parts
+            or "\x00" in name or relative.as_posix() != name):
+        raise RuntimeError(f"prepared payload needs a normalized relative path: {name!r}; run preparation")
+    path = root / relative
+    if path.resolve() != path:
+        raise RuntimeError(f"prepared payload path follows a symlink: {name}")
+    return path
+
+
+def prepare_payload(root: Path, url: str, name: str, digest: str, size: int | None = None,
+                    *, fetch: bool = True) -> dict:
+    return {**download(url, payload_path(root, name), digest, size=size, fetch=fetch), "file": name}
 
 
 def prune_superseded(root: Path) -> list[str]:
@@ -162,21 +175,8 @@ def validate_lock(lock: dict) -> str:
     for suite, digest in indexes.items():
         if not isinstance(digest, str) or lockfile.SHA256.fullmatch(digest) is None:
             raise RuntimeError(f"{suite} InRelease digest is not a SHA-256")
-    for key in ("steam_installer_package_sha256", "steam_installer_member_sha256",
-                "guest_graphics_sources_sha256"):
-        if lockfile.SHA256.fullmatch(lock[key]) is None:
-            raise RuntimeError(f"{key} is not a SHA-256")
-    if lock["steam_installer_member"] != lockfile.INSTALLER_MEMBER:
-        raise RuntimeError("the lock's installer is not Valve's native client binary")
-    if lock["steam_installer_manifest"] != f"steam_client_{lockfile.INSTALLER_PLATFORM}":
-        raise RuntimeError("the installer comes from a manifest other than the stable native client's")
-    if not lock["steam_installer_manifest_version"].isdigit():
-        raise RuntimeError("the installer's manifest version is not a number")
-    if re.fullmatch(r"steam_steamrt_[a-z0-9]+\.zip\.[0-9a-f]{40}", lock["steam_installer_package"]) is None:
-        raise RuntimeError("the installer package name is not a steam_steamrt package of the client CDN")
-    for key in ("steam_installer_package_size", "steam_installer_member_size"):
-        if not isinstance(lock[key], int) or isinstance(lock[key], bool) or lock[key] <= 0:
-            raise RuntimeError(f"{key} is not a positive integer")
+    if lockfile.SHA256.fullmatch(lock["guest_graphics_sources_sha256"]) is None:
+        raise RuntimeError("guest_graphics_sources_sha256 is not a SHA-256")
     if lockfile.sha256_file(lockfile.GRAPHICS_SOURCES) != lock["guest_graphics_sources_sha256"]:
         raise RuntimeError("guest graphics sources differ from the lock: pin the current list")
     policy = hashlib.sha256()
@@ -197,17 +197,12 @@ def inrelease_sums(lock: dict) -> str:
     return "".join(rows)
 
 
-def verify_installer(root: Path, lock: dict) -> None:
-    """The cached installer package holds the one binary the lock pins."""
-    lockfile.check_installer_member(lockfile.read_installer_member(installer_path(root, lock)), lock)
-
-
 def run_git(*arguments: str, cwd: Path | None = None) -> str:
     result = subprocess.run(
         ["git", "-c", "protocol.version=2", *arguments], cwd=cwd, text=True, check=False,
         capture_output=True, stdin=subprocess.DEVNULL,
         env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1",
-             "GIT_CONFIG_GLOBAL": os.devnull})
+             "GIT_CONFIG_GLOBAL": os.devnull, "GIT_NO_LAZY_FETCH": "1"})
     if result.returncode != 0:
         raise RuntimeError(f"git {arguments[0]} failed: {result.stderr.strip()}")
     return result.stdout.strip()
@@ -279,19 +274,19 @@ def verify_inputs(root: Path, lock: dict, policy: str) -> None:
         raise RuntimeError("prepared input identities differ from the current lock")
     if recorded.get("policy_sha256") != policy:
         raise RuntimeError("prepared input policy differs; run preparation with the current lock")
-    recorded_digests = {entry["file"]: entry["sha256"] for entry in recorded["payloads"]}
-    for _, path, digest, _ in payload_specs(root, lock):
-        if recorded_digests.get(str(path)) != digest:
-            raise RuntimeError(f"prepared payload receipt differs from the lock: {path.name}")
-    for name in ROOT_FILES:
-        if str(root / name) not in recorded_digests:
-            raise RuntimeError(f"prepared payload receipt is missing: {name}")
-    for entry in recorded["payloads"]:
-        path = Path(entry["file"])
-        if not path.is_relative_to(root):
-            raise RuntimeError("prepared payload is outside the input root")
-        download(entry["url"], path, entry["sha256"], fetch=False)
-    verify_installer(root, lock)
+    payloads = recorded["payloads"]
+    paths = {entry["file"]: payload_path(root, entry["file"]) for entry in payloads}
+    _, archive, archive_digest, _ = wayland_protocols_spec()
+    if paths.keys() != set(ROOT_FILES) | {archive} or len(paths) != len(payloads):
+        raise RuntimeError("prepared payload receipt does not name the required files exactly once; run preparation")
+    for entry in payloads:
+        name, digest = entry["file"], entry["sha256"]
+        if not isinstance(digest, str) or lockfile.SHA256.fullmatch(digest) is None:
+            raise RuntimeError(f"prepared payload receipt lacks a SHA-256: {name}")
+        expected = archive_digest if name == archive else digest
+        if digest != expected:
+            raise RuntimeError(f"prepared payload receipt differs from its pin: {name}")
+        download(entry["url"], paths[name], expected, fetch=False)
     for row in graphics_rows():
         fetch_graphics_source(row, root / "graphics-sources" / GRAPHICS_DIRECTORIES[row["component"]],
                               fetch=False)
@@ -300,9 +295,7 @@ def verify_inputs(root: Path, lock: dict, policy: str) -> None:
 def prepare_inputs(root: Path, lock: dict, policy: str, descriptor: int) -> None:
     recorded = dict(lock)
     recorded["policy_sha256"] = policy
-    recorded["payloads"] = [download(url, path, digest, size=size)
-                            for url, path, digest, size in payload_specs(root, lock)]
-    verify_installer(root, lock)
+    recorded["payloads"] = [prepare_payload(root, *wayland_protocols_spec())]
     for name in prune_superseded(root):
         print(f"Removed superseded Steam input {name}", flush=True)
     recorded["graphics_sources"] = [
@@ -321,7 +314,8 @@ def prepare_inputs(root: Path, lock: dict, policy: str, descriptor: int) -> None
         # Only roots whose digests prepare-base.sh recorded when it made them are receipted.
         sums = read_root_sums(root)
         for name in ROOT_FILES:
-            recorded["payloads"].append(download("prepared:debian-trixie-amd64", root / name, sums[name]))
+            recorded["payloads"].append(prepare_payload(root, "prepared:debian-trixie-amd64", name, sums[name],
+                                                         fetch=False))
         (root / "inputs.json").write_text(json.dumps(recorded, indent=2) + "\n")
         pending_sums.replace(root / pending_sums.name)
 
@@ -334,9 +328,14 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--validate-lock-only", action="store_true")
     parser.add_argument("--list-graphics-directories", action="store_true",
                         help="print the directory of each graphics source the build reads, one per line")
+    parser.add_argument("--wayland-protocols-archive", action="store_true",
+                        help="print the cache-relative path of the pinned Wayland protocols archive")
     args = parser.parse_args(argv)
     if args.list_graphics_directories:
         print("\n".join(GRAPHICS_DIRECTORIES[row["component"]] for row in graphics_rows()))
+        return
+    if args.wayland_protocols_archive:
+        print(wayland_protocols_spec()[1])
         return
     lock = lockfile.read_lock()
     policy = validate_lock(lock)

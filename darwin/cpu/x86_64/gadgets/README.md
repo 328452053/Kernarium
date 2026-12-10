@@ -80,7 +80,9 @@ change together) handles plain 64-bit forms without segment, address-size or
   prior iterations of a repeated string instruction).
 - The engine requires host `FEAT_LSE2`. Cross-granule/page locked operands use
   `../split_operand_lock.hpp`; a failed split `CMPXCHG` checks write
-  permissions without writing back.
+  permissions without writing back. A split locked operand checks write
+  access in operand order before it reads, so it reports every fault as a
+  write, at the first page it cannot write.
 - Every gadget touching guest memory exits through `dmb ish` for TSO
   (`x86_marks_guest_memory` in `engine/common.inc` is textual, so any new
   memory path must mark itself).

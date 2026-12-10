@@ -11,6 +11,7 @@ instead, for an image that owns its whole session.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -131,9 +132,7 @@ class StagedGuestFiles:
             raise SafetyError(f"guest file replaces the runner's own {guest_path}")
         data = content.encode("utf-8") if isinstance(content, str) else content
         digest = hashlib.sha256(data).hexdigest()
-        host = self.directory / (
-            f"{digest}-{mode:04o}-{PurePosixPath(guest_path).name}"
-        )
+        host = self.directory / (f"{digest}-{mode:04o}-{PurePosixPath(guest_path).name}")
         self.files[host] = (data, mode)
         self.arguments.append(f"--guest-file={guest_path}={host}")
 
@@ -160,9 +159,7 @@ class SerialConsoleSocket:
             raise SafetyError(f"serial socket path already exists: {path}")
         if not path.parent.is_dir():
             self.listener.close()
-            raise SafetyError(
-                f"serial socket parent is not a directory: {path.parent}"
-            )
+            raise SafetyError(f"serial socket parent is not a directory: {path.parent}")
         try:
             self.listener.bind(str(path))
             details = path.lstat()
@@ -235,10 +232,7 @@ class SerialConsoleSocket:
             details = self.path.lstat()
         except FileNotFoundError:
             return
-        if (
-            stat.S_ISSOCK(details.st_mode)
-            and (details.st_dev, details.st_ino) == self._identity
-        ):
+        if stat.S_ISSOCK(details.st_mode) and (details.st_dev, details.st_ino) == self._identity:
             self.path.unlink()
 
     def __enter__(self) -> SerialConsoleSocket:
@@ -259,12 +253,8 @@ def validate_rootfs_path(path: Path, rootfs_type: str) -> None:
         raise SafetyError(f"unsupported root filesystem type: {rootfs_type}")
     if not path.is_file():
         raise SafetyError(f"rootfs is not a regular file: {path}")
-    if rootfs_type == "ext4" and path.stat().st_mode & (
-        stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH
-    ):
-        raise SafetyError(
-            "derivative ext4 rootfs still has host write permission"
-        )
+    if rootfs_type == "ext4" and path.stat().st_mode & (stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH):
+        raise SafetyError("derivative ext4 rootfs still has host write permission")
 
 
 def validate_console_socket_paths(
@@ -285,16 +275,11 @@ def load_docker_hello_world(path: Path) -> bytes:
     try:
         payload = path.read_bytes()
     except OSError as error:
-        raise SafetyError(
-            f"cannot read Docker hello-world payload {path}: {error}"
-        ) from error
+        raise SafetyError(f"cannot read Docker hello-world payload {path}: {error}") from error
     if not payload.startswith(b"\x7fELF"):
         raise SafetyError(f"Docker hello-world payload is not an ELF file: {path}")
     if not payload or len(payload) > MAX_DOCKER_HELLO_WORLD_SIZE:
-        raise SafetyError(
-            "Docker hello-world payload has an invalid size: "
-            f"{len(payload)} bytes"
-        )
+        raise SafetyError(f"Docker hello-world payload has an invalid size: {len(payload)} bytes")
     return payload
 
 
@@ -366,15 +351,11 @@ def parse_guest_file(value: str) -> tuple[str, Path]:
     return guest_path, host_path
 
 
-def boot_parameters(
-    root_device: str, rootfs_type: str, entry: str = SESSION_GUEST_PATH
-) -> str:
+def boot_parameters(root_device: str, rootfs_type: str, entry: str = SESSION_GUEST_PATH) -> str:
     """The per-run /boot.env: the image beneath tmpfs, then ``entry``."""
     if rootfs_type not in ROOTFS_TYPES:
         raise SafetyError(f"unsupported root filesystem type: {rootfs_type}")
-    if not root_device.startswith("/dev/") or any(
-        character.isspace() for character in root_device
-    ):
+    if not root_device.startswith("/dev/") or any(character.isspace() for character in root_device):
         raise SafetyError(f"root device must be a /dev path: {root_device}")
     return (
         f"UML_BOOT_ROOT={root_device}\n"
@@ -413,17 +394,13 @@ def runner_guest_files(
             )
         }
     files = {
-        BOOT_PARAMETERS_GUEST_PATH: (
-            boot_parameters(root_device, rootfs_type).encode(), 0o644
-        ),
+        BOOT_PARAMETERS_GUEST_PATH: (boot_parameters(root_device, rootfs_type).encode(), 0o644),
         SESSION_PARAMETERS_GUEST_PATH: (SESSION_PARAMETERS.encode(), 0o644),
         TEST_SCRIPT_GUEST_PATH: (test_script.encode(), 0o755),
         TEST_UNIT_GUEST_PATH: (TEST_UNIT_TEXT.encode(), 0o644),
     }
     if docker_hello_world is not None:
-        files[DOCKER_ARCHIVE_GUEST_PATH] = (
-            make_docker_rootfs_archive(docker_hello_world), 0o644
-        )
+        files[DOCKER_ARCHIVE_GUEST_PATH] = (make_docker_rootfs_archive(docker_hello_world), 0o644)
     return files
 
 
@@ -452,9 +429,7 @@ def guest_file_arguments(
     )
     for guest_path in files:
         archive = (
-            guest_path
-            if guest_path == BOOT_PARAMETERS_GUEST_PATH
-            else f"/payload{guest_path}"
+            guest_path if guest_path == BOOT_PARAMETERS_GUEST_PATH else f"/payload{guest_path}"
         )
         pairs.append((archive, directory / runner_file_name(guest_path)))
     guest_paths = [guest for guest, _ in caller_files]
@@ -464,9 +439,7 @@ def guest_file_arguments(
     return pairs
 
 
-def write_guest_files(
-    directory: Path, files: Mapping[str, tuple[bytes, int]]
-) -> None:
+def write_guest_files(directory: Path, files: Mapping[str, tuple[bytes, int]]) -> None:
     """Write this runner's boot files where guest_file_arguments names them."""
     directory.mkdir(parents=True, exist_ok=True)
     for guest_path, (contents, mode) in files.items():
@@ -492,9 +465,7 @@ def build_command(
         raise SafetyError(f"unsupported root filesystem type: {rootfs_type}")
     if not any(guest == BOOT_PARAMETERS_GUEST_PATH for guest, _ in guest_files):
         raise SafetyError("the guest files carry no /boot.env")
-    test_session = any(
-        guest == f"/payload{TEST_UNIT_GUEST_PATH}" for guest, _ in guest_files
-    )
+    test_session = any(guest == f"/payload{TEST_UNIT_GUEST_PATH}" for guest, _ in guest_files)
     ubd_flags = "c" if rootfs_type == "erofs" else "cr"
     return [
         str(emulator.resolve()),
@@ -527,22 +498,24 @@ def make_test_script(
     root_device: str = "/dev/ubda",
 ) -> str:
     if lower_filesystem_type not in ROOTFS_TYPES:
-        raise SafetyError(
-            f"unsupported root filesystem type: {lower_filesystem_type}"
-        )
+        raise SafetyError(f"unsupported root filesystem type: {lower_filesystem_type}")
     command_parts = list(commands)
     if docker_hello_world:
         command_parts.append(make_docker_hello_world_smoke())
     command_block = "\n".join(command_parts)
-    poweroff_block = """
+    poweroff_block = (
+        """
 echo "UML_GPU_OVERLAY_TEST: requesting normal poweroff"
 # Ask systemd to enter poweroff.target without waiting for wall(1) delivery.
 # SIGRTMIN+4 is systemd's documented orderly-poweroff request and avoids
 # leaving a test guest running if its D-Bus request path is unhealthy.
 timeout 10 systemctl poweroff --no-wall --no-block || kill -RTMIN+4 1
-""" if auto_poweroff else """
+"""
+        if auto_poweroff
+        else """
 echo "UML_GPU_OVERLAY_TEST: guest left running by request"
 """
+    )
     block_read_only_check = ""
     if lower_filesystem_type == "ext4":
         block_read_only_check = (
@@ -638,9 +611,7 @@ def run_guest(
     serial_socket: Path | None = None,
 ) -> tuple[int, bool, bool]:
     artifact_socket = guest_process.SocketOwnership(command)
-    serial = (
-        SerialConsoleSocket(serial_socket) if serial_socket is not None else None
-    )
+    serial = SerialConsoleSocket(serial_socket) if serial_socket is not None else None
     try:
         master, slave = pty.openpty()
     except BaseException:
@@ -681,9 +652,15 @@ def run_guest(
                     artifact_socket.close()
 
     with guest_process.managed_child(
-        command, stop=stop_emulator, cleanup=close_resources,
+        command,
+        stop=stop_emulator,
+        cleanup=close_resources,
         journal_setting=os.environ.get(guest_process.OWNERSHIP_ENV),
-        stdin=slave, stdout=slave, stderr=slave, bufsize=0, close_fds=True,
+        stdin=slave,
+        stdout=slave,
+        stderr=slave,
+        bufsize=0,
+        close_fds=True,
     ) as process:
         # The terminal end stays open until cleanup, so the emulator's exit
         # is never its last close: Darwin discards a terminal's unread output
@@ -727,27 +704,17 @@ def run_guest(
                         read_descriptors.append(serial.client)
                         if serial.output:
                             write_descriptors.append(serial.client)
-                readable, writable, _ = select.select(
-                    read_descriptors, write_descriptors, [], 0.25
-                )
+                readable, writable, _ = select.select(read_descriptors, write_descriptors, [], 0.25)
                 if serial is not None and serial.listener in readable:
                     serial.accept(bytes(pending))
-                if (
-                    serial is not None
-                    and serial.client is not None
-                    and serial.client in readable
-                ):
+                if serial is not None and serial.client is not None and serial.client in readable:
                     data = serial.read_input()
                     if data:
                         if len(guest_input) + len(data) > MAX_SERIAL_INPUT_BACKLOG:
                             serial.close_client()
                         else:
                             guest_input.extend(data)
-                if (
-                    serial is not None
-                    and serial.client is not None
-                    and serial.client in writable
-                ):
+                if serial is not None and serial.client is not None and serial.client in writable:
                     serial.flush_output()
                 if console in writable:
                     write_pending(console, guest_input)
@@ -772,7 +739,6 @@ def run_guest(
                     break
                 record(data)
             return_code = process.wait(timeout=5)
-
 
     if return_code != 0:
         raise RuntimeError(f"emulator exited with status {return_code}")
@@ -827,10 +793,7 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
     parser.add_argument(
         "--docker-hello-world-binary",
         type=Path,
-        help=(
-            "freestanding arm64/Linux payload to import and execute in the "
-            "offline Docker smoke"
-        ),
+        help=("freestanding arm64/Linux payload to import and execute in the offline Docker smoke"),
     )
     parser.add_argument(
         "--no-auto-poweroff",
@@ -858,8 +821,7 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
         "--virtio-console-socket",
         type=Path,
         help=(
-            "attach a Virtio console and expose guest hvc0 at this "
-            "reconnectable Unix-domain socket"
+            "attach a Virtio console and expose guest hvc0 at this reconnectable Unix-domain socket"
         ),
     )
     parser.add_argument(
@@ -897,37 +859,31 @@ def main(arguments: Sequence[str] | None = None) -> int:
         raise SafetyError(f"emulator is not executable: {emulator}")
     validate_rootfs_path(rootfs, options.rootfs_type)
 
-    serial_socket = (
-        options.serial_socket.resolve()
-        if options.serial_socket is not None
-        else None
-    )
+    serial_socket = options.serial_socket.resolve() if options.serial_socket is not None else None
     virtio_console_socket = (
         options.virtio_console_socket.resolve()
         if options.virtio_console_socket is not None
         else None
     )
     virtio_serial_socket = (
-        options.virtio_serial_socket.resolve()
-        if options.virtio_serial_socket is not None
-        else None
+        options.virtio_serial_socket.resolve() if options.virtio_serial_socket is not None else None
     )
-    validate_console_socket_paths(
-        serial_socket, virtio_console_socket, virtio_serial_socket
-    )
+    validate_console_socket_paths(serial_socket, virtio_console_socket, virtio_serial_socket)
 
     docker_hello_world = None
     if options.docker_hello_world_binary is not None:
-        docker_hello_world = load_docker_hello_world(
-            options.docker_hello_world_binary.resolve()
-        )
+        docker_hello_world = load_docker_hello_world(options.docker_hello_world_binary.resolve())
     caller_files = [parse_guest_file(value) for value in options.guest_file]
-    test_script = None if options.image_init else make_test_script(
-        options.command,
-        auto_poweroff=not options.no_auto_poweroff,
-        docker_hello_world=docker_hello_world is not None,
-        lower_filesystem_type=options.rootfs_type,
-        root_device=options.root_device,
+    test_script = (
+        None
+        if options.image_init
+        else make_test_script(
+            options.command,
+            auto_poweroff=not options.no_auto_poweroff,
+            docker_hello_world=docker_hello_world is not None,
+            lower_filesystem_type=options.rootfs_type,
+            root_device=options.root_device,
+        )
     )
     boot_files = runner_guest_files(
         test_script,
@@ -936,9 +892,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
         docker_hello_world,
     )
     timestamp = time.strftime("%Y%m%d-%H%M%S")
-    artifact_directory = options.artifact_root.resolve() / (
-        f"{timestamp}-{os.getpid()}"
-    )
+    artifact_directory = options.artifact_root.resolve() / (f"{timestamp}-{os.getpid()}")
     boot_file_directory = artifact_directory / "boot-files"
     command = build_command(
         emulator,
@@ -965,9 +919,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
     if virtio_serial_socket is not None:
         result["virtio_serial_socket"] = str(virtio_serial_socket)
     if options.docker_hello_world_binary is not None:
-        result["docker_hello_world"] = str(
-            options.docker_hello_world_binary.resolve()
-        )
+        result["docker_hello_world"] = str(options.docker_hello_world_binary.resolve())
     if options.dry_run:
         print(shlex.join(command))
         return 0

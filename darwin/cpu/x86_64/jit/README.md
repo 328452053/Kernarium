@@ -36,8 +36,8 @@ prepared it. The arm64 product builds the engine only for unit tests.
 it permanently to the JIT after `N` retired instructions (default 0 runs JIT
 from the first instruction). Because neither engine keeps cross-dispatch state,
 handover drains active gadget dispatches in the space before opening the JIT
-([`x86_tier.hpp`](../../../runtime/x86_tier.hpp)). Each exec'd process compiles
-its startup path from scratch, so the LTP runner scales its bounds
+([`x86_tier.hpp`](../../../runtime/x86_tier.hpp)). Each exec starts with an empty
+executable lookup for its address space. The LTP runner scales its bounds
 ([testing](../../../../docs/testing.md#ltp)).
 [`tier_switch_exclusions.tsv`](../../../../tests/unit/x86_64/tier_switch_exclusions.tsv)
 lists the handover exclusion; x86 guest runners accept `UML_TEST_JIT_TIER=N`.
@@ -51,7 +51,11 @@ lists the handover exclusion; x86 guest runners accept `UML_TEST_JIT_TIER=N`.
   4 GiB, uses `INT 0x80` and raises `#UD` on `SYSCALL`/`SYSENTER`.
 - Inline software TLB misses call into the engine (preserving all live
   registers); page/granule crossings use a bounce buffer, and cross-granule
-  locked operands use `../split_operand_lock.hpp`.
+  locked operands use `../split_operand_lock.hpp`. A split locked operand
+  checks write access in operand order before it is copied, so it reports
+  every fault as a write, at the first page it cannot write; a locked bit
+  operation probes the whole operand that holds its bit before it changes a
+  byte.
 - The engine registers each frame and acquires a settled
   [page-registry hold](../code_page_registry.hpp) before decoding. It
   declines a fetch when a hold is unavailable. An unsettled page-registry
@@ -77,7 +81,22 @@ lists the handover exclusion; x86 guest runners accept `UML_TEST_JIT_TIER=N`.
   compiled again from fewer instructions, and only an instruction that does not
   fit stops the process (`x86-64-jit-code-buffer-wrap`,
   `x86-64-jit-code-buffer-split`, `x86-64-jit-large-unit`). A fixed buffer is
-  one thread's: a second thread on a context is refused.
+  one thread's: a second thread on a context is refused. A buffer no longer
+  than a branch reaches starts with the stubs its units' cold paths share,
+  which take part of its size and stay when it starts over.
+
+## Translated code store
+
+The x86-64 JIT shares a bounded in-memory store of relocatable units across
+its spaces and vCPUs. Placement requires a held executable destination and
+a match for every byte the decoder observed. A placed unit participates in
+the ordinary mapping and code invalidation paths.
+
+Funding starts at 272 MiB and requires at least 70% of the class's
+executable capacity to remain. The iOS device charges the store and
+per-carrier scratch before sizing its prepared executable region. macOS
+funds the store beside FEXCore's existing native cache. Code-map recording
+compiles each destination directly so every page digest is represented.
 
 ## State at every exit
 

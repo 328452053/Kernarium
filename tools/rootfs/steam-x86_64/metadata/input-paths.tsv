@@ -16,12 +16,17 @@
 # (kernel/*/artifacts); the release records its identity as provenance only.
 #
 # kind	path	why
+input	LICENSE	the notice of the producer's own image files
+input	LICENSES/Apache-2.0.txt	the notice carried with the controller relay
+input	android/lineage-24/overlay/gamepad/Relay.cpp	the shared controller relay
+input	android/lineage-24/overlay/gamepad/Relay.h	the shared controller relay interface
+input	android/lineage-24/overlay/gamepad/gamepad_protocol.hpp	the shared controller relay protocol
+input	android/lineage-24/overlay/gamepad/main.cpp	the shared controller relay entry point
 input	tools/rootfs/producer.sh	the helpers every rootfs producer shares
 input	tools/rootfs/steam-x86_64/build-graphics.sh	builds the guest graphics runtime
 input	tools/rootfs/steam-x86_64/build.sh	assembles the system root and its images
 input	tools/rootfs/steam-x86_64/enabled-units.txt	the units the image enables
 input	tools/rootfs/steam-x86_64/image_release.py	derives the manifest's tracked fields and its constants
-input	tools/rootfs/steam-x86_64/install-installer.py	places Valve's installer in the system tree
 input	tools/rootfs/steam-x86_64/licences.py	writes the licence inventory the release carries
 input	tools/rootfs/steam-x86_64/metadata/disk-policy.json	the data disk's layout version and capacity, shipped in the release as it is
 input	tools/rootfs/steam-x86_64/overlay	the files the image carries
@@ -30,8 +35,9 @@ input	tools/rootfs/steam-x86_64/prepare-base.sh	builds the Debian roots from the
 input	tools/rootfs/steam-x86_64/prepare-inputs.py	fetches and verifies the build's inputs
 input	tools/rootfs/steam-x86_64/provenance.py	writes the provenance the release carries
 input	tools/rootfs/steam-x86_64/publish-release.py	writes the manifest fields and assembles the release
+input	tools/rootfs/steam-x86_64/relay	builds the controller relay with its Linux compatibility headers
 input	tools/rootfs/steam-x86_64/run-in-root.sh	runs a command in a Debian root
-input	tools/rootfs/steam-x86_64/sources.json	the lock: the Debian snapshot, Valve's installer, the graphics source list
+input	tools/rootfs/steam-x86_64/sources.json	the lock: the Debian snapshot and the graphics source list
 input	tools/rootfs/steam-x86_64/splash	the splash renderer the image builds
 input	tools/rootfs/steam-x86_64/steam_inputs.py	the lock's parsers and package lists
 input	tools/rootfs/steam-x86_64/verify-image.py	the audit of the tree and of the sealed image, which decides what the image may carry
@@ -44,6 +50,8 @@ excluded	tools/rootfs/steam-x86_64/metadata/release-manifest.schema.json	describ
 excluded	tools/rootfs/steam-x86_64/resolve-pins.py	proposes a lock; the lock itself is the input
 excluded	tools/rootfs/steam-x86_64/stage-system-image.py	stages the accepted release for an application
 excluded	tools/rootfs/steam-x86_64/verify-release.py	verifies a release
+input	tools/rootfs/vulkan/archives.tsv	pins the build-only Wayland protocols release
+input	tools/rootfs/vulkan/build_archives.py	reads the build-only archive pin
 input	tools/rootfs/vulkan/build-runtime.py	builds the runtime from the pinned sources
 input	tools/rootfs/vulkan/install-runtime.py	imports the runtime into the image root
 input	tools/rootfs/vulkan/seal-in-vm.py	the sealer whose profile and verifiers the build uses
@@ -53,7 +61,6 @@ input	tools/rootfs/vulkan/verify-inputs.py	verifies the pinned sources and serie
 input	tools/rootfs/vulkan/patches/mesa	the Mesa series
 input	tools/rootfs/vulkan/patches/venus-protocol	the Venus protocol series
 excluded	tools/rootfs/vulkan/README.md	documentation
-excluded	tools/rootfs/vulkan/archives.tsv	the CTS image's build-root archive, which the runtime build never reads
 excluded	tools/rootfs/vulkan/exclusions.txt	the CTS image's removal set
 excluded	tools/rootfs/vulkan/patches/vk-gl-cts	the CTS series, which never enters the image
 excluded	tools/rootfs/vulkan/rebase-patches.sh	regenerates a series, which is itself the input

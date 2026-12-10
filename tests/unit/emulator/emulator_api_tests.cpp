@@ -15,7 +15,9 @@
 #include "run_window_slot.hpp"
 #include "runtime/context.hpp"
 #include "runtime/execution_engine.hpp"
+#include "runtime/session_record.hpp"
 #include "scratch_backing.hpp"
+#include "scratch_directory.hpp"
 #include "testing.hpp"
 #include "uml_darwin_cpu.h"
 #include "uml_darwin_network.h"
@@ -26,14 +28,20 @@
 #endif
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cerrno>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <filesystem>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <sys/mman.h>
 #include <thread>
@@ -602,70 +610,358 @@ void test_active_registries_are_allocation_free_and_transactional()
 	require(context_a.set_execution_engine(
 			uml::runtime::ExecutionEngine::gadgets) == 0,
 		"could not select registry test engine");
-	uml::runtime::RunScope run_a{context_a};
-	require(run_a.entered(), "registry test run was not admitted");
-	uml::routing::ActiveRouteScope active_a{&context_a, &provider_a};
+	require(context_b.set_execution_engine(
+			uml::runtime::ExecutionEngine::gadgets) == 0,
+		"could not select second registry test engine");
 
-	const auto a_is_still_unbound_fallback = [&] {
+	const auto unbound_sees = [](uml::runtime::ExecutionEngine expected_engine,
+					  int expected_open,
+					  unsigned int expected_mtu) {
 		bool valid = false;
 		std::thread sample{[&] {
 			unsigned char mac[6]{};
 			unsigned int mtu{};
-			valid = current_execution_engine() ==
-					uml::runtime::ExecutionEngine::gadgets &&
-				darwin_uml_net_open(mac, &mtu) == 0 && mtu == 1701;
+			const int result = darwin_uml_net_open(mac, &mtu);
+			valid = current_execution_engine() == expected_engine &&
+				result == expected_open &&
+				(expected_open != 0 || mtu == expected_mtu);
 		}};
 		sample.join();
 		return valid;
 	};
-	require(a_is_still_unbound_fallback(),
-		"handle A was not the initial unbound fallback");
 
-	/* The route reservation used by Emulator::run() is allocation-free. A
-	 * pending pair stays invisible and rolls back without mutating the
-	 * established one-run fallback. */
-	uml::testing::fail_next_allocation();
+	/* Route publication and retirement used by Emulator::run() are
+	 * allocation-free across sequential runs. */
 	{
-		uml::routing::ActiveRouteScope pending_b{
-			&context_b, &provider_b,
-			uml::routing::ActiveRouteScope::DeferredPublication{}};
+		uml::runtime::RunScope run_a{context_a};
+		require(run_a.entered(), "registry test run A was not admitted");
+		uml::testing::fail_next_allocation();
+		{
+			uml::routing::ActiveRouteScope active_a{&context_a, &provider_a};
+			require(uml::testing::cancel_pending_allocation_failure(),
+				"route publication unexpectedly allocated");
+			unsigned char mac[6]{};
+			unsigned int mtu{};
+			require(current_execution_engine() ==
+					uml::runtime::ExecutionEngine::gadgets &&
+				darwin_uml_net_open(mac, &mtu) == 0 && mtu == 1701,
+				"bound thread did not observe handle A");
+			require(unbound_sees(
+					uml::runtime::ExecutionEngine::gadgets, 0, 1701),
+				"unbound thread did not observe handle A");
+			uml::testing::fail_next_allocation();
+		}
 		require(uml::testing::cancel_pending_allocation_failure(),
-			"route reservation unexpectedly allocated");
+			"route retirement unexpectedly allocated");
 	}
-	require(a_is_still_unbound_fallback(),
-		"pending route did not roll back exactly");
-
-	require(context_b.set_execution_engine(
-			uml::runtime::ExecutionEngine::gadgets) == 0,
-		"could not select retry engine for context B");
 	{
-		uml::routing::ActiveRouteScope retry_b{
-			&context_b, &provider_b,
-			uml::routing::ActiveRouteScope::DeferredPublication{}};
-		retry_b.commit();
 		unsigned char mac[6]{};
 		unsigned int mtu{};
 		require(current_execution_engine() ==
-				uml::runtime::ExecutionEngine::gadgets &&
-			darwin_uml_net_open(mac, &mtu) == 0 && mtu == 1702,
-			"context/provider B could not retry after rollback");
-
-		bool unbound_failed_closed = false;
-		std::thread sample{[&] {
-			unsigned char unbound_mac[6]{};
-			unsigned int unbound_mtu{};
-			unbound_failed_closed =
-				current_execution_engine() ==
-					uml::runtime::ExecutionEngine::automatic &&
-				darwin_uml_net_open(unbound_mac, &unbound_mtu) ==
-					-ENETDOWN;
-		}};
-		sample.join();
-		require(unbound_failed_closed,
-			"committed overlap did not fail closed");
+				uml::runtime::ExecutionEngine::automatic &&
+			darwin_uml_net_open(mac, &mtu) == -ENETDOWN,
+			"retired handle A did not fail closed on bound thread");
+		require(unbound_sees(
+				uml::runtime::ExecutionEngine::automatic, -ENETDOWN, 0),
+			"retired handle A did not fail closed on unbound thread");
 	}
-	require(!a_is_still_unbound_fallback(),
-		"committed overlap incorrectly restored A's fallback");
+	{
+		uml::runtime::RunScope run_b{context_b};
+		require(run_b.entered(), "registry test run B was not admitted");
+		uml::testing::fail_next_allocation();
+		{
+			uml::routing::ActiveRouteScope active_b{&context_b, &provider_b};
+			require(uml::testing::cancel_pending_allocation_failure(),
+				"second route publication unexpectedly allocated");
+			unsigned char mac[6]{};
+			unsigned int mtu{};
+			require(current_execution_engine() ==
+					uml::runtime::ExecutionEngine::gadgets &&
+				darwin_uml_net_open(mac, &mtu) == 0 && mtu == 1702,
+				"bound thread did not observe handle B");
+			require(unbound_sees(
+					uml::runtime::ExecutionEngine::gadgets, 0, 1702),
+				"unbound thread did not observe handle B");
+		}
+	}
+	require(unbound_sees(
+			uml::runtime::ExecutionEngine::automatic, -ENETDOWN, 0),
+		"retired handle B did not fail closed on unbound thread");
+}
+
+struct RouteEntryProbe final {
+	std::mutex mutex;
+	std::condition_variable changed;
+	bool sample_requested{};
+	bool sample_done{};
+	bool stop_sampler{};
+	bool fail_post_open{};
+	std::size_t fail_post_open_index{};
+	std::size_t post_open_allocations{};
+	std::atomic_bool entered{};
+	std::atomic_bool observed_pre_entry_route{};
+	std::atomic_size_t post_open_unbound_checks{};
+	bool bound_valid{};
+	bool unbound_valid{};
+};
+
+RouteEntryProbe *active_route_entry_probe = nullptr;
+
+void observe_allocation_before_kernel_entry() noexcept
+{
+	auto *const probe = active_route_entry_probe;
+	if (probe == nullptr || probe->entered.load(std::memory_order_acquire))
+		return;
+	const auto bound = uml::routing::current_route();
+	if (bound.runtime != nullptr || bound.network != nullptr)
+		probe->observed_pre_entry_route.store(
+			true, std::memory_order_release);
+	if (!::uml::runtime::session_record_open())
+		return;
+	{
+		std::unique_lock lock{probe->mutex};
+		probe->sample_done = false;
+		probe->sample_requested = true;
+		probe->changed.notify_one();
+		probe->changed.wait(lock, [&] { return probe->sample_done; });
+	}
+	const auto index = probe->post_open_allocations++;
+	if (probe->fail_post_open && index == probe->fail_post_open_index)
+		uml::testing::fail_next_allocation();
+}
+
+int route_entry_probe_kernel(int, char *const[], char *const[])
+{
+	auto *const probe = active_route_entry_probe;
+	if (probe == nullptr)
+		return 91;
+	probe->entered.store(true, std::memory_order_release);
+	const auto bound = uml::routing::current_route();
+	unsigned char bound_mac[6]{};
+	unsigned int bound_mtu{};
+	probe->bound_valid = bound.runtime != nullptr &&
+		bound.network != nullptr &&
+		current_execution_engine() ==
+			uml::runtime::ExecutionEngine::gadgets &&
+		darwin_uml_net_open(bound_mac, &bound_mtu) == 0 &&
+		bound_mtu == 1709;
+	bool unbound_ok = false;
+	std::thread sample{[&] {
+		const auto unbound = uml::routing::current_route();
+		unsigned char mac[6]{};
+		unsigned int mtu{};
+		unbound_ok = unbound.runtime != nullptr &&
+			unbound.network != nullptr &&
+			current_execution_engine() ==
+				uml::runtime::ExecutionEngine::gadgets &&
+			darwin_uml_net_open(mac, &mtu) == 0 && mtu == 1709;
+	}};
+	sample.join();
+	probe->unbound_valid = unbound_ok;
+	return 41;
+}
+
+void test_route_publishes_only_at_kernel_entry()
+{
+	NetworkState network_state{.mtu = 1709};
+	const uml_emulator_network_callbacks callbacks{
+		.struct_size = sizeof(uml_emulator_network_callbacks),
+		.context = &network_state,
+		.open = instance_network_open,
+		.irq_fd = network_irq_fd,
+		.read = network_read,
+		.write = network_write,
+	};
+	const uml::testing::ScratchSubdirectory scratch{"route-entry-XXXXXX"};
+	const auto fail_record = scratch.path() / "stall-oom.txt";
+	const auto fail_record_text = fail_record.string();
+	const auto fail_record_arg = "--session-record=" + fail_record_text;
+
+	RouteEntryProbe probe;
+	struct ProbeScope final {
+		RouteEntryProbe *previous;
+		explicit ProbeScope(RouteEntryProbe *current) noexcept
+			: previous{active_route_entry_probe}
+		{
+			active_route_entry_probe = current;
+			uml::testing::set_allocation_observer(
+				observe_allocation_before_kernel_entry);
+		}
+		~ProbeScope()
+		{
+			uml::testing::set_allocation_observer(nullptr);
+			(void)uml::testing::cancel_pending_allocation_failure();
+			active_route_entry_probe = previous;
+		}
+	} scope{&probe};
+
+	std::thread unbound_sampler{[&] {
+		std::unique_lock lock{probe.mutex};
+		for (;;) {
+			probe.changed.wait(lock, [&] {
+				return probe.sample_requested || probe.stop_sampler;
+			});
+			if (probe.stop_sampler)
+				return;
+			probe.sample_requested = false;
+			lock.unlock();
+			const auto route = uml::routing::current_route();
+			if (route.runtime != nullptr || route.network != nullptr)
+				probe.observed_pre_entry_route.store(
+					true, std::memory_order_release);
+			probe.post_open_unbound_checks.fetch_add(
+				1, std::memory_order_relaxed);
+			lock.lock();
+			probe.sample_done = true;
+			probe.changed.notify_one();
+		}
+	}};
+	struct SamplerJoin final {
+		RouteEntryProbe &probe;
+		std::thread &thread;
+		~SamplerJoin()
+		{
+			{
+				std::lock_guard lock{probe.mutex};
+				probe.stop_sampler = true;
+			}
+			probe.changed.notify_all();
+			if (thread.joinable())
+				thread.join();
+		}
+	} join_sampler{probe, unbound_sampler};
+
+	/* 1. Fail allocation after begin_session_record() opens the record
+	 * (in start_stall_watch()): zero route publications may be observed
+	 * during the entire failed attempt. */
+	const auto emulator = make_emulator(route_entry_probe_kernel, &callbacks);
+	const char *arguments[]{
+		"uml-test", "--execution-engine=gadgets", fail_record_arg.c_str()};
+	bool saw_stall_watch_oom = false;
+	for (std::size_t target = 0; target < 16; ++target) {
+		probe.fail_post_open = true;
+		probe.fail_post_open_index = target;
+		probe.post_open_allocations = 0;
+		probe.entered.store(false, std::memory_order_release);
+		probe.observed_pre_entry_route.store(false, std::memory_order_release);
+		probe.post_open_unbound_checks.store(0, std::memory_order_relaxed);
+
+		std::atomic_bool stop_poller{false};
+		std::atomic_bool poller_saw_route{false};
+		std::thread poller{[&] {
+			while (!stop_poller.load(std::memory_order_acquire)) {
+				const auto route = uml::routing::current_route();
+				if (route.runtime != nullptr || route.network != nullptr)
+					poller_saw_route.store(true, std::memory_order_release);
+			}
+		}};
+		const int status = uml_emulator_run(
+			emulator.get(), 3, arguments, nullptr);
+		(void)uml::testing::cancel_pending_allocation_failure();
+		stop_poller.store(true, std::memory_order_release);
+		poller.join();
+
+		require(!probe.observed_pre_entry_route.load(std::memory_order_acquire),
+			"failed start published route before kernel entry");
+		if (status == -UML_EMULATOR_OUT_OF_MEMORY &&
+		    !probe.entered.load(std::memory_order_acquire) &&
+		    probe.post_open_unbound_checks.load(
+			    std::memory_order_relaxed) != 0) {
+			require(!poller_saw_route.load(std::memory_order_acquire),
+				"unbound poller saw route during failed stall-watch start");
+			saw_stall_watch_oom = true;
+			break;
+		}
+	}
+	probe.fail_post_open = false;
+	require(saw_stall_watch_oom,
+		"test did not reach post-session-record stall-watch OOM refusal");
+	require(uml::routing::current_route().runtime == nullptr &&
+		uml::routing::current_route().network == nullptr,
+		"failed stall-watch start left a route published");
+
+	/* 2. A truncated non-test kernel image fails before entry and must never
+	 * publish a route during the attempt. */
+	constexpr std::array<std::byte, 4> truncated{
+		std::byte{0x7f}, std::byte{'E'}, std::byte{'L'}, std::byte{'F'}};
+	const uml_emulator_config truncated_config{
+		.abi_version = UML_EMULATOR_ABI_VERSION,
+		.struct_size = sizeof(uml_emulator_config),
+		.rootfs_path = "/tmp/rootfs.erofs",
+		.kernel_image = truncated.data(),
+		.kernel_image_size = truncated.size(),
+		.network = &callbacks,
+	};
+	uml_emulator *raw_truncated = nullptr;
+	require(uml_emulator_create(&truncated_config, &raw_truncated) ==
+			UML_EMULATOR_OK && raw_truncated != nullptr,
+		"could not create truncated-kernel emulator");
+	const std::unique_ptr<uml_emulator, decltype(&uml_emulator_destroy)>
+		truncated_emulator{raw_truncated, uml_emulator_destroy};
+	const auto truncated_record = scratch.path() / "truncated.txt";
+	const auto truncated_record_text = truncated_record.string();
+	const auto truncated_record_arg =
+		"--session-record=" + truncated_record_text;
+	probe.post_open_allocations = 0;
+	probe.entered.store(false, std::memory_order_release);
+	probe.observed_pre_entry_route.store(false, std::memory_order_release);
+	const char *truncated_arguments[]{
+		"uml-test", "--execution-engine=gadgets",
+		truncated_record_arg.c_str()};
+	std::atomic_bool stop_truncated_poller{false};
+	std::atomic_bool truncated_poller_saw_route{false};
+	std::thread truncated_poller{[&] {
+		while (!stop_truncated_poller.load(std::memory_order_acquire)) {
+			const auto route = uml::routing::current_route();
+			if (route.runtime != nullptr || route.network != nullptr)
+				truncated_poller_saw_route.store(
+					true, std::memory_order_release);
+		}
+	}};
+	for (int attempt = 0; attempt < 16; ++attempt) {
+		const int status = uml_emulator_run(
+			truncated_emulator.get(), 3, truncated_arguments, nullptr);
+#if UML_EMULATOR_TEST_HAS_KERNEL_RUNNER
+		require(status == 126,
+			"truncated kernel image did not fail in ELF loader");
+#else
+		require(status == -UML_EMULATOR_UNSUPPORTED,
+			"truncated kernel image did not return unsupported");
+#endif
+	}
+	stop_truncated_poller.store(true, std::memory_order_release);
+	truncated_poller.join();
+	require(!probe.observed_pre_entry_route.load(std::memory_order_acquire) &&
+		!truncated_poller_saw_route.load(std::memory_order_acquire),
+		"failed truncated-kernel start published route during attempt");
+
+	/* 3. A successful entry observes zero publications during preparation,
+	 * both endpoints inside the kernel on bound and unbound threads, and
+	 * clean retirement after return. */
+	const auto ok_record = scratch.path() / "ok.txt";
+	const auto ok_record_text = ok_record.string();
+	const auto ok_record_arg = "--session-record=" + ok_record_text;
+	probe.post_open_allocations = 0;
+	probe.entered.store(false, std::memory_order_release);
+	probe.observed_pre_entry_route.store(false, std::memory_order_release);
+	probe.post_open_unbound_checks.store(0, std::memory_order_relaxed);
+	probe.bound_valid = false;
+	probe.unbound_valid = false;
+	const char *ok_arguments[]{
+		"uml-test", "--execution-engine=gadgets", ok_record_arg.c_str()};
+	require(uml_emulator_run(emulator.get(), 3, ok_arguments, nullptr) == 41,
+		"successful route-entry probe did not complete");
+	require(probe.entered.load(std::memory_order_acquire),
+		"route-entry probe never entered kernel");
+	require(probe.post_open_unbound_checks.load(std::memory_order_relaxed) != 0,
+		"route-entry probe did not sample pre-entry allocations");
+	require(!probe.observed_pre_entry_route.load(std::memory_order_acquire),
+		"successful start published route before kernel entry");
+	require(probe.bound_valid && probe.unbound_valid,
+		"successful kernel entry did not observe both route endpoints");
+	require(uml::routing::current_route().runtime == nullptr &&
+		uml::routing::current_route().network == nullptr,
+		"completed run did not retire route");
 }
 
 #if UML_EMULATOR_TEST_HAS_SLIRP
@@ -720,6 +1016,7 @@ int main()
 				native_shadow_slot);
 		}
 		test_active_registries_are_allocation_free_and_transactional();
+		test_route_publishes_only_at_kernel_entry();
 #if UML_EMULATOR_TEST_HAS_SLIRP
 		test_injected_user_network_adds_no_kernel_ip_configuration();
 #endif

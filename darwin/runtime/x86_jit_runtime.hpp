@@ -67,6 +67,8 @@ using X86JitEngine = std::unique_ptr<::uml::cpu::x86_64::jit::FexEngine,
 [[nodiscard]] bool x86_jit_set_cache_budget(std::size_t total_bytes,
 	unsigned executors, std::size_t per_executor_bytes) noexcept;
 
+void x86_jit_end_cache_run() noexcept;
+
 /* The engine of a vCPU thread, made the first time the thread's dispatch
  * selects it: what run_x86_jit does before it runs anything, so a boot that
  * finds no engine can fall back to the gadget engine. The engine is admitted

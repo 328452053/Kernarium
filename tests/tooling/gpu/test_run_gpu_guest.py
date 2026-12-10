@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -46,9 +47,7 @@ def boot_file_pairs(
         root_device,
         rootfs_type,
     )
-    return run_gpu_guest.guest_file_arguments(
-        Path("/artifacts/boot-files"), files, caller_files
-    )
+    return run_gpu_guest.guest_file_arguments(Path("/artifacts/boot-files"), files, caller_files)
 
 
 class GpuGuestSafetyTests(unittest.TestCase):
@@ -90,14 +89,17 @@ class GpuGuestSafetyTests(unittest.TestCase):
             },
         )
         self.assertIn(
-            ["/payload/usr/local/libexec/uml-session",
-             str(run_gpu_guest.SESSION_SCRIPT)],
+            ["/payload/usr/local/libexec/uml-session", str(run_gpu_guest.SESSION_SCRIPT)],
             guest_files,
         )
         with self.assertRaisesRegex(run_gpu_guest.SafetyError, "no /boot.env"):
             run_gpu_guest.build_command(
-                Path("/bin/echo"), Path("/tmp/rootfs.erofs"), "8G",
-                "multi-user.target", [], [],
+                Path("/bin/echo"),
+                Path("/tmp/rootfs.erofs"),
+                "8G",
+                "multi-user.target",
+                [],
+                [],
             )
 
     def test_ext4_lower_is_attached_block_read_only(self) -> None:
@@ -123,9 +125,7 @@ class GpuGuestSafetyTests(unittest.TestCase):
             ],
         )
         for device in ("ubda", "/dev/ubda 1", ""):
-            with self.subTest(device=device), self.assertRaises(
-                run_gpu_guest.SafetyError
-            ):
+            with self.subTest(device=device), self.assertRaises(run_gpu_guest.SafetyError):
                 run_gpu_guest.boot_parameters(device, "ext4")
 
         script = run_gpu_guest.make_test_script(
@@ -134,9 +134,7 @@ class GpuGuestSafetyTests(unittest.TestCase):
             lower_filesystem_type="ext4",
             root_device="/dev/ubda",
         )
-        self.assertIn(
-            'findmnt -n -o FSTYPE -T /.uml-lower)" ext4', script
-        )
+        self.assertIn('findmnt -n -o FSTYPE -T /.uml-lower)" ext4', script)
         self.assertIn('blockdev --getro /dev/ubda)" 1', script)
 
     def test_virtio_console_socket_is_forwarded_to_the_emulator(self) -> None:
@@ -150,15 +148,12 @@ class GpuGuestSafetyTests(unittest.TestCase):
             virtio_console_socket=Path("/tmp/uml-hvc0.sock"),
         )
         self.assertIn(
-            "--virtio-console-socket="
-            f"{Path('/tmp/uml-hvc0.sock').resolve()}",
+            f"--virtio-console-socket={Path('/tmp/uml-hvc0.sock').resolve()}",
             command,
         )
 
     def test_console_socket_paths_must_be_distinct(self) -> None:
-        with self.assertRaisesRegex(
-            run_gpu_guest.SafetyError, "must be different"
-        ):
+        with self.assertRaisesRegex(run_gpu_guest.SafetyError, "must be different"):
             run_gpu_guest.validate_console_socket_paths(
                 Path("/tmp/uml-console.sock"),
                 Path("/tmp/uml-console.sock"),
@@ -171,17 +166,13 @@ class GpuGuestSafetyTests(unittest.TestCase):
             rootfs.chmod(0o444)
             run_gpu_guest.validate_rootfs_path(rootfs, "ext4")
             rootfs.chmod(0o644)
-            with self.assertRaisesRegex(
-                run_gpu_guest.SafetyError, "host write permission"
-            ):
+            with self.assertRaisesRegex(run_gpu_guest.SafetyError, "host write permission"):
                 run_gpu_guest.validate_rootfs_path(rootfs, "ext4")
 
             run_gpu_guest.validate_rootfs_path(rootfs, "erofs")
 
     def test_unknown_lower_filesystem_is_rejected(self) -> None:
-        with self.assertRaisesRegex(
-            run_gpu_guest.SafetyError, "unsupported root filesystem type"
-        ):
+        with self.assertRaisesRegex(run_gpu_guest.SafetyError, "unsupported root filesystem type"):
             run_gpu_guest.build_command(
                 Path("/bin/echo"),
                 Path("/tmp/rootfs.unknown"),
@@ -234,13 +225,9 @@ class GpuGuestSafetyTests(unittest.TestCase):
                 "UML_SESSION_CONTAINER_STATE=tmpfs",
             ],
         )
-        self.assertEqual(
-            files[run_gpu_guest.TEST_SCRIPT_GUEST_PATH], (script.encode(), 0o755)
-        )
+        self.assertEqual(files[run_gpu_guest.TEST_SCRIPT_GUEST_PATH], (script.encode(), 0o755))
         unit = files[run_gpu_guest.TEST_UNIT_GUEST_PATH][0].decode()
-        self.assertIn(
-            f"ExecStart={run_gpu_guest.TEST_SCRIPT_GUEST_PATH}", unit
-        )
+        self.assertIn(f"ExecStart={run_gpu_guest.TEST_SCRIPT_GUEST_PATH}", unit)
         self.assertIn("Before=display-manager.service", unit)
         self.assertNotIn(run_gpu_guest.DOCKER_ARCHIVE_GUEST_PATH, files)
         # The session keeps container state out of the upper layer and the
@@ -248,9 +235,7 @@ class GpuGuestSafetyTests(unittest.TestCase):
         session = run_gpu_guest.SESSION_SCRIPT.read_text(encoding="utf-8")
         self.assertIn("/var/lib/docker /var/lib/containerd", session)
         for directory in ("/var/lib/docker", "/var/lib/containerd"):
-            self.assertIn(
-                f'findmnt -n -o FSTYPE -T {directory})" tmpfs', script
-            )
+            self.assertIn(f'findmnt -n -o FSTYPE -T {directory})" tmpfs', script)
         self.assertIn('findmnt -n -o FSTYPE -T /.uml-state)" tmpfs', script)
         for text in (script, unit):
             self.assertNotIn("getty@tty0.service", text)
@@ -260,32 +245,27 @@ class GpuGuestSafetyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             payload = b"\x7fELFtest-payload"
-            files = run_gpu_guest.runner_guest_files(
-                "#!/bin/sh\n", "/dev/ubda", "erofs", payload
-            )
+            files = run_gpu_guest.runner_guest_files("#!/bin/sh\n", "/dev/ubda", "erofs", payload)
             caller = root / "caller-file"
             caller.write_text("caller", encoding="utf-8")
             pairs = run_gpu_guest.guest_file_arguments(
-                root / "boot-files", files,
+                root / "boot-files",
+                files,
                 [("/usr/local/libexec/caller", caller)],
             )
             self.assertFalse((root / "boot-files").exists())
             run_gpu_guest.write_guest_files(root / "boot-files", files)
             by_archive = dict(pairs)
-            self.assertEqual(
-                by_archive["/payload/usr/local/libexec/caller"], caller
-            )
+            self.assertEqual(by_archive["/payload/usr/local/libexec/caller"], caller)
             for guest_path, (contents, mode) in files.items():
-                archive = (
-                    guest_path if guest_path == "/boot.env"
-                    else "/payload" + guest_path
-                )
+                archive = guest_path if guest_path == "/boot.env" else "/payload" + guest_path
                 host = by_archive[archive]
                 self.assertEqual(host.read_bytes(), contents)
                 self.assertEqual(host.stat().st_mode & 0o777, mode)
             with self.assertRaisesRegex(run_gpu_guest.SafetyError, "twice"):
                 run_gpu_guest.guest_file_arguments(
-                    root, files,
+                    root,
+                    files,
                     [("/usr/local/a", caller), ("/usr/local/a", caller)],
                 )
 
@@ -294,9 +274,7 @@ class GpuGuestSafetyTests(unittest.TestCase):
             host = Path(directory) / "launcher"
             host.write_text("#!/bin/sh\n", encoding="utf-8")
             self.assertEqual(
-                run_gpu_guest.parse_guest_file(
-                    f"/usr/local/libexec/launcher={host}"
-                ),
+                run_gpu_guest.parse_guest_file(f"/usr/local/libexec/launcher={host}"),
                 ("/usr/local/libexec/launcher", host.resolve()),
             )
             for value in (
@@ -309,9 +287,7 @@ class GpuGuestSafetyTests(unittest.TestCase):
                 f"{run_gpu_guest.TEST_SCRIPT_GUEST_PATH}={host}",
                 f"/etc/uml-session.env={host}",
             ):
-                with self.subTest(value=value), self.assertRaises(
-                    run_gpu_guest.SafetyError
-                ):
+                with self.subTest(value=value), self.assertRaises(run_gpu_guest.SafetyError):
                     run_gpu_guest.parse_guest_file(value)
 
     def test_dry_run_prints_the_command_and_writes_nothing(self) -> None:
@@ -323,12 +299,19 @@ class GpuGuestSafetyTests(unittest.TestCase):
             launcher.write_text("#!/bin/sh\n", encoding="utf-8")
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
-                status = run_gpu_guest.main([
-                    "--emulator", "/bin/echo", "--rootfs", str(rootfs),
-                    "--artifact-root", str(root / "artifacts"),
-                    "--guest-file", f"/usr/local/libexec/launcher={launcher}",
-                    "--dry-run",
-                ])
+                status = run_gpu_guest.main(
+                    [
+                        "--emulator",
+                        "/bin/echo",
+                        "--rootfs",
+                        str(rootfs),
+                        "--artifact-root",
+                        str(root / "artifacts"),
+                        "--guest-file",
+                        f"/usr/local/libexec/launcher={launcher}",
+                        "--dry-run",
+                    ]
+                )
             self.assertEqual(status, 0)
             self.assertIn(
                 f"--guest-file=/payload/usr/local/libexec/launcher={launcher.resolve()}",
@@ -353,9 +336,7 @@ class GpuGuestSafetyTests(unittest.TestCase):
             self.assertNotEqual(staged.arguments[0], mode_only.arguments[0])
             staged.write()
             for argument in staged.arguments:
-                guest, host = run_gpu_guest.parse_guest_file(
-                    argument.removeprefix("--guest-file=")
-                )
+                guest, host = run_gpu_guest.parse_guest_file(argument.removeprefix("--guest-file="))
                 contents, mode = staged.files[host]
                 self.assertEqual(host.read_bytes(), contents)
                 self.assertEqual(host.stat().st_mode & 0o777, mode)
@@ -369,8 +350,9 @@ class GpuGuestSafetyTests(unittest.TestCase):
                 run_gpu_guest.TEST_SCRIPT_GUEST_PATH,
                 run_gpu_guest.SESSION_GUEST_PATH,
             ):
-                with self.subTest(guest_path=guest_path), self.assertRaises(
-                    run_gpu_guest.SafetyError
+                with (
+                    self.subTest(guest_path=guest_path),
+                    self.assertRaises(run_gpu_guest.SafetyError),
                 ):
                     staged.add(guest_path, b"")
 
@@ -378,9 +360,7 @@ class GpuGuestSafetyTests(unittest.TestCase):
         files = run_gpu_guest.runner_guest_files(None, "/dev/ubda1", "ext4")
         self.assertEqual(list(files), [run_gpu_guest.BOOT_PARAMETERS_GUEST_PATH])
         self.assertEqual(
-            files[run_gpu_guest.BOOT_PARAMETERS_GUEST_PATH][0]
-            .decode()
-            .splitlines(),
+            files[run_gpu_guest.BOOT_PARAMETERS_GUEST_PATH][0].decode().splitlines(),
             [
                 "UML_BOOT_ROOT=/dev/ubda1",
                 "UML_BOOT_ROOT_TYPE=ext4",
@@ -399,9 +379,7 @@ class GpuGuestSafetyTests(unittest.TestCase):
             pairs,
             rootfs_type="ext4",
         )
-        self.assertFalse(
-            any(argument.startswith("systemd.wants=") for argument in command)
-        )
+        self.assertFalse(any(argument.startswith("systemd.wants=") for argument in command))
         with self.assertRaises(run_gpu_guest.SafetyError):
             run_gpu_guest.runner_guest_files(None, "/dev/ubda", "erofs", b"x")
 
@@ -410,9 +388,11 @@ class GpuGuestSafetyTests(unittest.TestCase):
             ["--no-auto-poweroff", "--command", "true"],
             [],
         ):
-            with self.subTest(extra=extra), contextlib.redirect_stderr(
-                io.StringIO()
-            ), self.assertRaises(SystemExit):
+            with (
+                self.subTest(extra=extra),
+                contextlib.redirect_stderr(io.StringIO()),
+                self.assertRaises(SystemExit),
+            ):
                 run_gpu_guest.parse_arguments(["--image-init", *extra])
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -421,12 +401,23 @@ class GpuGuestSafetyTests(unittest.TestCase):
             rootfs.chmod(0o444)
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
-                status = run_gpu_guest.main([
-                    "--emulator", "/bin/echo", "--rootfs", str(rootfs),
-                    "--rootfs-type", "ext4", "--root-device", "/dev/ubda1",
-                    "--artifact-root", str(root / "artifacts"),
-                    "--image-init", "--no-auto-poweroff", "--dry-run",
-                ])
+                status = run_gpu_guest.main(
+                    [
+                        "--emulator",
+                        "/bin/echo",
+                        "--rootfs",
+                        str(rootfs),
+                        "--rootfs-type",
+                        "ext4",
+                        "--root-device",
+                        "/dev/ubda1",
+                        "--artifact-root",
+                        str(root / "artifacts"),
+                        "--image-init",
+                        "--no-auto-poweroff",
+                        "--dry-run",
+                    ]
+                )
             self.assertEqual(status, 0)
             self.assertNotIn("uml-session", output.getvalue())
             self.assertNotIn(run_gpu_guest.TEST_UNIT, output.getvalue())
@@ -450,13 +441,11 @@ class GpuGuestSafetyTests(unittest.TestCase):
         self.assertIn('cat "$docker_hello_world_output"', script)
         self.assertIn("trap docker_hello_world_cleanup EXIT HUP INT TERM", script)
         self.assertIn(
-            'timeout 10 docker rm -f \\\n'
-            '        "$docker_hello_world_container"',
+            'timeout 10 docker rm -f \\\n        "$docker_hello_world_container"',
             script,
         )
         self.assertIn(
-            'timeout 10 docker image rm -f \\\n'
-            '        "$docker_hello_world_image"',
+            'timeout 10 docker image rm -f \\\n        "$docker_hello_world_image"',
             script,
         )
         self.assertNotIn("docker pull", script)
@@ -472,9 +461,7 @@ class GpuGuestSafetyTests(unittest.TestCase):
         # archives are made at one pinned time: a second boundary between
         # them is not a difference in the archive.
         with mock.patch.object(run_gpu_guest.time, "time", return_value=1e9):
-            files = run_gpu_guest.runner_guest_files(
-                script, "/dev/ubda", "erofs", payload
-            )
+            files = run_gpu_guest.runner_guest_files(script, "/dev/ubda", "erofs", payload)
             expected_archive = run_gpu_guest.make_docker_rootfs_archive(payload)
         archive_bytes, mode = files[run_gpu_guest.DOCKER_ARCHIVE_GUEST_PATH]
         self.assertEqual(mode, 0o644)
@@ -493,25 +480,18 @@ class GpuGuestSafetyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             payload = Path(directory) / "hello"
             payload.write_bytes(b"not an ELF")
-            with self.assertRaisesRegex(
-                run_gpu_guest.SafetyError, "is not an ELF file"
-            ):
+            with self.assertRaisesRegex(run_gpu_guest.SafetyError, "is not an ELF file"):
                 run_gpu_guest.load_docker_hello_world(payload)
 
     def test_integration_graph_builds_and_passes_the_local_payload(self) -> None:
         source = INTEGRATION_CMAKE.read_text(encoding="utf-8")
+        normalized = " ".join(source.split()).replace("( ", "(").replace(" )", ")")
         # Every guest payload joins integration-test-binaries.
+        self.assertIn("add_dependencies(integration-test-binaries uml-${NAME})", normalized)
         self.assertIn(
-            "add_dependencies(integration-test-binaries uml-${NAME})", source
+            "uml_add_guest_payload(UML_DOCKER_HELLO_WORLD docker-hello-world ", normalized
         )
-        self.assertIn(
-            "uml_add_guest_payload(UML_DOCKER_HELLO_WORLD docker-hello-world\n",
-            source,
-        )
-        self.assertIn(
-            "--docker-hello-world-binary ${UML_DOCKER_HELLO_WORLD}",
-            source,
-        )
+        self.assertIn("--docker-hello-world-binary ${UML_DOCKER_HELLO_WORLD}", normalized)
         # Ordinary acceptance must never reach a registry; the offline smoke
         # imports a locally built payload instead. A registry pull is allowed
         # only behind the external-network opt-in, so scope the prohibition to
@@ -526,9 +506,7 @@ class GpuGuestSafetyTests(unittest.TestCase):
         self.assertIn("docker run --rm hello-world", opt_in)
 
     def test_test_script_stops_at_the_first_failed_command(self) -> None:
-        script = run_gpu_guest.make_test_script(
-            ["false", "true"], auto_poweroff=True
-        )
+        script = run_gpu_guest.make_test_script(["false", "true"], auto_poweroff=True)
         self.assertIn("    (\n        set -e\nfalse\ntrue\n    )", script)
 
     def test_console_short_writes_are_retried(self) -> None:
@@ -550,9 +528,7 @@ class GpuGuestSafetyTests(unittest.TestCase):
                 "sys.stdout.flush();"
                 "raise SystemExit(9)"
             )
-            with self.assertRaisesRegex(
-                RuntimeError, "emulator exited with status 9"
-            ):
+            with self.assertRaisesRegex(RuntimeError, "emulator exited with status 9"):
                 run_gpu_guest.run_guest(
                     [sys.executable, "-c", fake_emulator],
                     Path(directory) / "console.log",
@@ -597,9 +573,7 @@ class GpuGuestSafetyTests(unittest.TestCase):
         )
         run_gpu_guest.terminate_process(process)  # type: ignore[arg-type]
 
-        self.assertEqual(
-            observed_handlers, [(signal.SIG_IGN, signal.SIG_IGN)]
-        )
+        self.assertEqual(observed_handlers, [(signal.SIG_IGN, signal.SIG_IGN)])
         self.assertEqual(process.signals, [signal.SIGTERM, signal.SIGKILL])
         self.assertEqual(
             (
@@ -636,9 +610,7 @@ class GpuGuestSafetyTests(unittest.TestCase):
                         while marker not in output:
                             chunk = client.recv(4096)
                             if not chunk:
-                                raise RuntimeError(
-                                    "serial console closed before expected output"
-                                )
+                                raise RuntimeError("serial console closed before expected output")
                             output.extend(chunk)
 
                     first = bytearray()
@@ -696,9 +668,7 @@ class GpuGuestSafetyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "serial.sock"
             path.write_text("keep", encoding="utf-8")
-            with self.assertRaisesRegex(
-                run_gpu_guest.SafetyError, "already exists"
-            ):
+            with self.assertRaisesRegex(run_gpu_guest.SafetyError, "already exists"):
                 run_gpu_guest.SerialConsoleSocket(path)
             self.assertEqual(path.read_text(encoding="utf-8"), "keep")
 

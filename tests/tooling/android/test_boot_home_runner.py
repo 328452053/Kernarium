@@ -36,13 +36,23 @@ RELRO_VERBOSE = "     8.745   867   867 V WebViewLibraryLoader: RelroFileCreator
 class FakeGuest:
     """The part of the runner's Guest that the two steps use, scripted."""
 
-    def __init__(self, *, events: str = "", properties: dict[str, str] | None = None, zygotes: list[str] | None = None,
-                 log: str = "", ps_text: str = "") -> None:
+    def __init__(
+        self,
+        *,
+        events: str = "",
+        properties: dict[str, str] | None = None,
+        zygotes: list[str] | None = None,
+        log: str = "",
+        ps_text: str = "",
+    ) -> None:
         self.ps_text = ps_text
         self.connects = 0
         self._events = events
-        self._properties = {"sys.zygote_secondary.on_demand": "1", "init.svc.zygote_secondary": "stopped",
-                            **(properties or {})}
+        self._properties = {
+            "sys.zygote_secondary.on_demand": "1",
+            "init.svc.zygote_secondary": "stopped",
+            **(properties or {}),
+        }
         self._zygotes = ["zygote64"] if zygotes is None else zygotes
         self._log = log
         self.boots = ["boot-1"]
@@ -83,19 +93,28 @@ class ReadingTests(unittest.TestCase):
     def test_the_relro_errors_are_the_loaders_error_lines_and_not_its_verbose_ones(self) -> None:
         self.assertTrue(runner.RELRO_ERRORS.search(RELRO_ERROR))
         self.assertTrue(runner.RELRO_ERRORS.search(RELRO_FAILED))
-        self.assertTrue(runner.RELRO_ERRORS.search(
-            "W WebViewUpdateServiceImpl2: Timed out waiting for relro creation, relros started 2"))
+        self.assertTrue(
+            runner.RELRO_ERRORS.search(
+                "W WebViewUpdateServiceImpl2: Timed out waiting for relro creation, relros started 2"
+            )
+        )
         self.assertFalse(runner.RELRO_ERRORS.search(RELRO_VERBOSE))
 
     def test_an_illegal_instruction_is_found_in_either_of_its_spellings(self) -> None:
-        self.assertTrue(runner.ILLEGAL.search("F libc: Fatal signal 4 (SIGILL), code 1 (ILL_ILLOPC)"))
+        self.assertTrue(
+            runner.ILLEGAL.search("F libc: Fatal signal 4 (SIGILL), code 1 (ILL_ILLOPC)")
+        )
         self.assertTrue(runner.ILLEGAL.search("kernel: Illegal instruction"))
-        self.assertFalse(runner.ILLEGAL.search("I ActivityManager: Start proc 866:WebViewLoader-arm64-v8a"))
+        self.assertFalse(
+            runner.ILLEGAL.search("I ActivityManager: Start proc 866:WebViewLoader-arm64-v8a")
+        )
 
 
 class NoSecondaryZygoteTests(unittest.TestCase):
     def test_the_good_boot_passes(self) -> None:
-        self.assertIn("only zygote64 runs", runner.no_secondary_zygote(FakeGuest(log=RELRO_VERBOSE)))
+        self.assertIn(
+            "only zygote64 runs", runner.no_secondary_zygote(FakeGuest(log=RELRO_VERBOSE))
+        )
 
     def test_each_deviation_fails_by_itself(self) -> None:
         cases = {
@@ -104,8 +123,11 @@ class NoSecondaryZygoteTests(unittest.TestCase):
             "not the 64-bit one alone": FakeGuest(zygotes=["zygote", "zygote64"]),
             "WebView relro errors": FakeGuest(log=RELRO_ERROR + RELRO_FAILED),
             "32-bit WebView relro process": FakeGuest(
-                log="I ActivityManager: Start proc 866:WebViewLoader-armeabi-v7a/1037 for"),
-            "illegal instruction": FakeGuest(log="F libc: Fatal signal 4 (SIGILL), code 1 (ILL_ILLOPC)"),
+                log="I ActivityManager: Start proc 866:WebViewLoader-armeabi-v7a/1037 for"
+            ),
+            "illegal instruction": FakeGuest(
+                log="F libc: Fatal signal 4 (SIGILL), code 1 (ILL_ILLOPC)"
+            ),
         }
         for what, guest in cases.items():
             with self.subTest(what=what), self.assertRaisesRegex(runner.Failure, what):
@@ -125,7 +147,9 @@ class LateInstallTests(unittest.TestCase):
     def good_guest(self) -> FakeGuest:
         return FakeGuest()
 
-    def run_late(self, guest: FakeGuest, *, spawn_secondary: bool = True, restart: bool = False) -> str:
+    def run_late(
+        self, guest: FakeGuest, *, spawn_secondary: bool = True, restart: bool = False
+    ) -> str:
         def install() -> float:
             return 0.7
 
@@ -140,7 +164,9 @@ class LateInstallTests(unittest.TestCase):
 
     def test_the_zygote_listing_counts_init_children_only(self) -> None:
         self.assertEqual(runner.zygotes_of(PS_BOOTED), ["zygote64"])
-        self.assertEqual(runner.zygotes_of(PS_BOOTED + "  436     1 zygote\n"), ["zygote", "zygote64"])
+        self.assertEqual(
+            runner.zygotes_of(PS_BOOTED + "  436     1 zygote\n"), ["zygote", "zygote64"]
+        )
         self.assertEqual(runner.zygotes_of(""), [])
 
     def test_a_late_install_that_starts_the_secondary_without_a_restart_passes(self) -> None:
@@ -173,18 +199,28 @@ def done(output: str = "", returncode: int = 0) -> subprocess.CompletedProcess:
 
 class BootCompletesOnceTests(unittest.TestCase):
     def test_one_phase_one_unlock_one_screen_passes(self) -> None:
-        self.assertIn("once", runner.boot_completes_once(FakeGuest(events=BOOT_EVENTS, log=BOOT_LOG)))
+        self.assertIn(
+            "once", runner.boot_completes_once(FakeGuest(events=BOOT_EVENTS, log=BOOT_LOG))
+        )
 
     def test_each_deviation_fails_by_itself(self) -> None:
         cases = {
             "2 lines of boot phase 1000": FakeGuest(events=BOOT_EVENTS, log=BOOT_LOG * 2),
             "0 lines of boot phase 1000": FakeGuest(events=BOOT_EVENTS, log=""),
-            "boot phase errors": FakeGuest(events=BOOT_EVENTS, log=BOOT_LOG
-                                           + "E AndroidRuntime: Next phase must be larger than previous\n"),
-            "unlocking 2 times": FakeGuest(events=BOOT_EVENTS + "   17.0   604   604 I ssm_user_unlocking: 0\n", log=BOOT_LOG),
-            "unlocked 0 times": FakeGuest(events=BOOT_EVENTS.replace("ssm_user_unlocked", "ssm_user_other"), log=BOOT_LOG),
-            "enabled 2 times": FakeGuest(events=BOOT_EVENTS + "   17.0   604   604 I boot_progress_enable_screen: 17000\n",
-                                         log=BOOT_LOG),
+            "boot phase errors": FakeGuest(
+                events=BOOT_EVENTS,
+                log=BOOT_LOG + "E AndroidRuntime: Next phase must be larger than previous\n",
+            ),
+            "unlocking 2 times": FakeGuest(
+                events=BOOT_EVENTS + "   17.0   604   604 I ssm_user_unlocking: 0\n", log=BOOT_LOG
+            ),
+            "unlocked 0 times": FakeGuest(
+                events=BOOT_EVENTS.replace("ssm_user_unlocked", "ssm_user_other"), log=BOOT_LOG
+            ),
+            "enabled 2 times": FakeGuest(
+                events=BOOT_EVENTS + "   17.0   604   604 I boot_progress_enable_screen: 17000\n",
+                log=BOOT_LOG,
+            ),
         }
         for what, guest in cases.items():
             with self.subTest(what=what), self.assertRaisesRegex(runner.Failure, what):
@@ -194,14 +230,19 @@ class BootCompletesOnceTests(unittest.TestCase):
 class SecondaryStateTests(unittest.TestCase):
     def test_a_secondary_that_init_is_restarting_fails(self) -> None:
         with self.assertRaisesRegex(runner.Failure, "init.svc.zygote_secondary is restarting"):
-            runner.no_secondary_zygote(FakeGuest(properties={"init.svc.zygote_secondary": "restarting"}))
+            runner.no_secondary_zygote(
+                FakeGuest(properties={"init.svc.zygote_secondary": "restarting"})
+            )
 
     def test_a_start_request_at_a_boot_with_no_package_fails(self) -> None:
         with self.assertRaisesRegex(runner.Failure, "start of the secondary zygote was requested"):
             runner.no_secondary_zygote(FakeGuest(properties={"sys.zygote_secondary.start": "1"}))
 
     def test_a_property_init_never_set_passes(self) -> None:
-        self.assertIn("stopped", runner.no_secondary_zygote(FakeGuest(properties={"init.svc.zygote_secondary": ""})))
+        self.assertIn(
+            "stopped",
+            runner.no_secondary_zygote(FakeGuest(properties={"init.svc.zygote_secondary": ""})),
+        )
 
 
 class LateStartTimingTests(unittest.TestCase):
@@ -217,27 +258,38 @@ class LateStartTimingTests(unittest.TestCase):
             sleep.assert_called_with(5)
         self.assertIn("first launch", note)
         guest._zygotes = ["zygote64"]
-        with mock.patch.object(runner.time, "sleep"), self.assertRaisesRegex(runner.Failure, "first launch took"):
+        with (
+            mock.patch.object(runner.time, "sleep"),
+            self.assertRaisesRegex(runner.Failure, "first launch took"),
+        ):
             runner.late_launch(guest, lambda: 0.5, launch, settle=5, limit=-1)
 
     def test_the_cold_start_reads_the_systems_total_time(self) -> None:
         guest = FakeGuest()
-        with mock.patch.object(guest, "adb_run", create=True, side_effect=[
-                done(), done("Status: ok\nTotalTime: 812\nWaitTime: 830\nComplete\n")]):
+        with mock.patch.object(
+            guest,
+            "adb_run",
+            create=True,
+            side_effect=[done(), done("Status: ok\nTotalTime: 812\nWaitTime: 830\nComplete\n")],
+        ):
             self.assertAlmostEqual(runner.cold_start_seconds(guest), 0.812)
 
     def test_a_cold_start_that_fails_names_what_the_system_said(self) -> None:
         guest = FakeGuest()
-        with mock.patch.object(guest, "adb_run", create=True, side_effect=[done(), done("Error type 3")]):
+        with mock.patch.object(
+            guest, "adb_run", create=True, side_effect=[done(), done("Error type 3")]
+        ):
             with self.assertRaisesRegex(runner.Failure, "a 64-bit cold start said: Error type 3"):
                 runner.cold_start_seconds(guest)
 
     def run_beside(self, alone: list[float], beside: float) -> str:
         guest = FakeGuest()
         apps = runner.Apps(Path("a.apk"), Path("d.apk"), Path("w.apk"))
-        with mock.patch.object(runner, "cold_start_seconds", side_effect=[*alone, beside]), \
-                mock.patch.object(runner, "install_package", return_value=1.0), \
-                mock.patch.object(runner.getdents, "run_probe", return_value="pointer_bytes=4"):
+        with (
+            mock.patch.object(runner, "cold_start_seconds", side_effect=[*alone, beside]),
+            mock.patch.object(runner, "install_package", return_value=1.0),
+            mock.patch.object(runner.getdents, "run_probe", return_value="pointer_bytes=4"),
+        ):
             return runner.cold_start_beside_late_start(guest, apps)
 
     def test_a_cold_start_within_half_a_second_of_its_time_alone_passes(self) -> None:
@@ -259,9 +311,14 @@ PS_APP = (
 
 class ProcessParentTests(unittest.TestCase):
     def test_a_32_bit_application_descends_from_the_secondary_zygote(self) -> None:
-        self.assertEqual(runner.process_parent(FakeGuest(ps_text=PS_APP), "org.example.andarium.getdentsprobe"),
-                         ("2100", "zygote"))
-        self.assertEqual(runner.process_parent(FakeGuest(ps_text=PS_APP), "com.android.settings"), ("2200", "zygote64"))
+        self.assertEqual(
+            runner.process_parent(FakeGuest(ps_text=PS_APP), "org.example.andarium.getdentsprobe"),
+            ("2100", "zygote"),
+        )
+        self.assertEqual(
+            runner.process_parent(FakeGuest(ps_text=PS_APP), "com.android.settings"),
+            ("2200", "zygote64"),
+        )
 
     def test_a_package_with_no_process_fails(self) -> None:
         with self.assertRaisesRegex(runner.Failure, "no process of"):
@@ -269,7 +326,9 @@ class ProcessParentTests(unittest.TestCase):
 
 
 class LateRelroTests(unittest.TestCase):
-    ABSENT = "stat: '/data/misc/shared_relro/libwebviewchromium32.relro': No such file or directory\n"
+    ABSENT = (
+        "stat: '/data/misc/shared_relro/libwebviewchromium32.relro': No such file or directory\n"
+    )
 
     def run_relro(self, replies: list[subprocess.CompletedProcess], log: str = "") -> str:
         guest = FakeGuest(log=log)
@@ -281,58 +340,86 @@ class LateRelroTests(unittest.TestCase):
         self.assertIn("2961408 bytes", self.run_relro([done("2961408\n")]))
 
     def test_the_file_is_stat_ed_by_name_and_not_counted_from_the_log(self) -> None:
-        guest = FakeGuest(log="I ActivityManager: Start proc 866:WebViewLoader-armeabi-v7a/1037 for service")
+        guest = FakeGuest(
+            log="I ActivityManager: Start proc 866:WebViewLoader-armeabi-v7a/1037 for service"
+        )
         guest.stat_replies = [done(self.ABSENT, 1)]
-        with mock.patch.object(runner.time, "sleep"), \
-                mock.patch.object(runner.time, "monotonic", side_effect=[0.0, 1.0, 100.0]), \
-                self.assertRaisesRegex(runner.Failure, "no 32-bit WebView relro file"):
+        with (
+            mock.patch.object(runner.time, "sleep"),
+            mock.patch.object(runner.time, "monotonic", side_effect=[0.0, 1.0, 100.0]),
+            self.assertRaisesRegex(runner.Failure, "no 32-bit WebView relro file"),
+        ):
             runner.late_relro_ran(guest)
         self.assertEqual(guest.sent[0], ("shell", f"stat -c %s {runner.RELRO_FILE_32}"))
 
     def test_a_file_that_appears_while_polling_passes(self) -> None:
-        self.assertIn("1024 bytes", self.run_relro([done(self.ABSENT, 1), done(self.ABSENT, 1), done("1024\n")]))
+        self.assertIn(
+            "1024 bytes",
+            self.run_relro([done(self.ABSENT, 1), done(self.ABSENT, 1), done("1024\n")]),
+        )
 
     def test_an_empty_file_does_not_count(self) -> None:
         guest = FakeGuest()
         guest.stat_replies = [done("0\n")]
-        with mock.patch.object(runner.time, "sleep"), \
-                mock.patch.object(runner.time, "monotonic", side_effect=[0.0, 1.0, 100.0]), \
-                self.assertRaisesRegex(runner.Failure, "no 32-bit WebView relro file"):
+        with (
+            mock.patch.object(runner.time, "sleep"),
+            mock.patch.object(runner.time, "monotonic", side_effect=[0.0, 1.0, 100.0]),
+            self.assertRaisesRegex(runner.Failure, "no 32-bit WebView relro file"),
+        ):
             runner.late_relro_ran(guest)
 
     def test_a_stat_that_failed_for_another_reason_is_not_an_absent_file(self) -> None:
         with self.assertRaisesRegex(runner.Failure, "could not stat"):
-            self.run_relro([done("stat: '/data/misc/shared_relro/libwebviewchromium32.relro': Permission denied\n", 1)])
+            self.run_relro(
+                [
+                    done(
+                        "stat: '/data/misc/shared_relro/libwebviewchromium32.relro': Permission denied\n",
+                        1,
+                    )
+                ]
+            )
         with self.assertRaisesRegex(runner.Failure, "could not stat"):
             self.run_relro([done("error: no devices/emulators found\n", 1)])
 
     def test_a_relro_error_fails_even_with_the_file(self) -> None:
         with self.assertRaisesRegex(runner.Failure, "relro errors after the late start"):
-            self.run_relro([done("2961408\n")], log="Start proc WebViewLoader-armeabi-v7a\n" + RELRO_FAILED)
+            self.run_relro(
+                [done("2961408\n")], log="Start proc WebViewLoader-armeabi-v7a\n" + RELRO_FAILED
+            )
 
 
 class FrameworkRestartTests(unittest.TestCase):
     def run_after_restart(self, state: str, *, zygotes: list[str]) -> str:
         guest = FakeGuest(properties={"init.svc.zygote_secondary": state}, zygotes=zygotes)
         apps = runner.Apps(Path("a.apk"), Path("d.apk"), Path("w.apk"))
-        with mock.patch.object(runner, "reset_without_secondary", return_value=""), \
-                mock.patch.object(runner, "framework_restart", return_value="system_server restarted"), \
-                mock.patch.object(runner, "install_package", return_value=1.0), \
-                mock.patch.object(runner.getdents, "run_probe", return_value="pointer_bytes=4"):
+        with (
+            mock.patch.object(runner, "reset_without_secondary", return_value=""),
+            mock.patch.object(runner, "framework_restart", return_value="system_server restarted"),
+            mock.patch.object(runner, "install_package", return_value=1.0),
+            mock.patch.object(runner.getdents, "run_probe", return_value="pointer_bytes=4"),
+        ):
             return runner.after_restart_without_package(guest, apps, 60)
 
     def test_a_secondary_that_runs_after_the_restart_is_reported_and_may_stay(self) -> None:
-        self.assertIn("runs after the restart", self.run_after_restart("running", zygotes=["zygote", "zygote64"]))
+        self.assertIn(
+            "runs after the restart",
+            self.run_after_restart("running", zygotes=["zygote", "zygote64"]),
+        )
 
     def test_a_secondary_that_stays_stopped_is_reported_too(self) -> None:
-        self.assertIn("does not run after the restart", self.run_after_restart("stopped", zygotes=["zygote", "zygote64"]))
+        self.assertIn(
+            "does not run after the restart",
+            self.run_after_restart("stopped", zygotes=["zygote", "zygote64"]),
+        )
 
     def test_a_secondary_that_init_is_restarting_fails(self) -> None:
         with self.assertRaisesRegex(runner.Failure, "is restarting after the restart"):
             self.run_after_restart("restarting", zygotes=["zygote64"])
 
     def test_a_launch_that_leaves_no_secondary_fails(self) -> None:
-        with self.assertRaisesRegex(runner.Failure, "32-bit zygote is not running after the launch"):
+        with self.assertRaisesRegex(
+            runner.Failure, "32-bit zygote is not running after the launch"
+        ):
             self.run_after_restart("stopped", zygotes=["zygote64"])
 
 
@@ -371,7 +458,14 @@ class FrameworkRestartWaitTests(unittest.TestCase):
             return done(self.states.pop(0) if len(self.states) > 1 else self.states[0])
 
     def test_the_wait_ends_when_the_user_is_unlocked(self) -> None:
-        guest = self.Guest(["BOOTING\n", "Can't find service: activity\n", "RUNNING_LOCKED\n", "RUNNING_UNLOCKED\n"])
+        guest = self.Guest(
+            [
+                "BOOTING\n",
+                "Can't find service: activity\n",
+                "RUNNING_LOCKED\n",
+                "RUNNING_UNLOCKED\n",
+            ]
+        )
         with mock.patch.object(runner.time, "sleep"), mock.patch.object(runner.subprocess, "Popen"):
             note = runner.framework_restart(guest, 600)
         self.assertEqual(guest.polls, 4)
@@ -380,9 +474,12 @@ class FrameworkRestartWaitTests(unittest.TestCase):
     def test_a_system_server_that_never_unlocks_the_user_fails_at_the_deadline(self) -> None:
         guest = self.Guest(["BOOTING\n"])
         clock = iter([0.0, 1.0, 2.0, 3.0, 1000.0, 1001.0])
-        with mock.patch.object(runner.time, "sleep"), mock.patch.object(runner.subprocess, "Popen"), \
-                mock.patch.object(runner.time, "monotonic", lambda: next(clock)), \
-                self.assertRaisesRegex(runner.Failure, "did not come back"):
+        with (
+            mock.patch.object(runner.time, "sleep"),
+            mock.patch.object(runner.subprocess, "Popen"),
+            mock.patch.object(runner.time, "monotonic", lambda: next(clock)),
+            self.assertRaisesRegex(runner.Failure, "did not come back"),
+        ):
             runner.framework_restart(guest, 600)
         self.assertGreaterEqual(guest.polls, 2)
 
@@ -394,6 +491,7 @@ class RebootTransportTests(unittest.TestCase):
         def __init__(self) -> None:
             self.connects = 0
             self.process = None
+            self.log = Path("launcher.log")
             self.replies = [done(""), done(""), done("boot-2\n"), done("1\n")]
             self.sent: list[tuple[str, ...]] = []
 
@@ -420,7 +518,12 @@ class RebootTransportTests(unittest.TestCase):
 
     def test_an_adb_error_with_a_failed_exit_is_not_a_new_boot_id(self) -> None:
         guest = self.Guest()
-        guest.replies = [done("error: closed\n", 1), done("error: closed\n", 1), done("boot-2\n"), done("1\n")]
+        guest.replies = [
+            done("error: closed\n", 1),
+            done("error: closed\n", 1),
+            done("boot-2\n"),
+            done("1\n"),
+        ]
         with mock.patch.object(runner.time, "sleep"):
             runner.reboot(guest, 600)
         shells = [a for a in guest.sent if a[0] == "shell"]
@@ -429,11 +532,19 @@ class RebootTransportTests(unittest.TestCase):
     def test_a_guest_that_never_boots_again_fails_at_the_deadline(self) -> None:
         guest = self.Guest()
         guest.replies = []
-        guest.adb_run = lambda *arguments, timeout=0: done("boot-1\n" if arguments[0] == "shell" else "")  # type: ignore
+        guest.adb_run = lambda *arguments, timeout=0: done(
+            "boot-1\n" if arguments[0] == "shell" else ""
+        )  # type: ignore
         clock = iter([0.0, 1.0, 2.0, 1000.0, 1001.0])
-        with mock.patch.object(runner.time, "sleep"), mock.patch.object(runner.time, "monotonic", lambda: next(clock)), \
-                self.assertRaisesRegex(runner.Failure, "did not boot again"):
+        guest.process = mock.Mock()
+        with (
+            mock.patch.object(runner.time, "sleep"),
+            mock.patch.object(runner.time, "monotonic", lambda: next(clock)),
+            mock.patch.object(runner, "sample_launcher") as sample,
+            self.assertRaisesRegex(runner.Failure, "did not boot again"),
+        ):
             runner.reboot(guest, 600)
+        sample.assert_called_once_with(guest.process, guest.log.with_suffix(".sample.txt"))
 
 
 class RegistrationTests(unittest.TestCase):

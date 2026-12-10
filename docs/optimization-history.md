@@ -684,6 +684,20 @@ and ID-register fields so both arms ran identical code.
 | Clear the mm-shared mark when its last sharer goes | Accepted. The mark follows the mm's live state, so a briefly shared process returns to plain loads and stores; the kernels now describe the machine in SMBIOS tables and have no `/dev/mem`. The per-entry work cost the arm64 kernels about 4 ns per guest entry, so it is built only into the x86_64 slice. |
 | Leave accesses through RSP plain in ordered code, as FEXCore does by default | Rejected as unsound; ordered code orders them. Message passing through a variable in a thread's own frame showed the forbidden outcome with the exemption and never without it. |
 
+## x86-64 JIT code size
+
+An x86-64 translation carried, for every memory access and every unit, cold
+code that is the same everywhere, while a phone's fixed code buffer fills and
+starts over many times in a large program. Sharing that code should make the
+buffer hold more translations. On a Mac at the phone's cache sizes, host bytes
+per guest byte and buffer restarts both fell.
+
+| Attempt | Disposition and lesson |
+| --- | --- |
+| Enter the miss path through a stub that each code buffer shares, and name the faulting instruction from the unit's RIP entries instead of storing its address at every access | Accepted, most of the saving. Only an exit pays to read the entries, so a miss that resumes costs nothing new. A cold path beyond a short address's reach needs a RIP entry of its own, which only a unit over a megabyte exercises. |
+| Share the budget exit of a unit's entry, and load the linker's address from the frame | Accepted. Code that no hot path runs is the cheap place to save. |
+| Judge the saving by compilations as well as bytes | Measured. Buffer restarts fell with the bytes, but compilations per instruction while navigating did not clearly fall, since the largest programs still fill the buffer; a smaller translation is not yet a faster one. |
+
 ## AArch32 gadget engine
 
 Measured on the iPad's A15 (gadget engine) with Geekbench 5 armv7 workloads
@@ -1028,3 +1042,17 @@ Shrank AArch32/T32 gadget stream words by about a fifth while keeping Geekbench 
 | --- | --- |
 | Batch arm64 slot releases by shard and use unfair x86-64 link-shard locks to reduce contention during concurrent generation retirement | Accepted. Host tests bound arm64 retirement to one acquisition per occupied shard. Filter stale slots before grouping and rebuild an overflowed list outside shard locks. |
 | Calibrate the activity clock to preserve shared translations across host counter rates | Accepted. An Android boot recorded fewer retired translations and fewer retranslations after retirement. The counter rate varies by chip, and only CNTFRQ_EL0 reports it. |
+
+## x86-64 translated unit reuse
+
+An in-memory store aimed to avoid repeated translation after native cache
+misses. Measured. Reuse reduced repeated translation within the bounded
+geometry. Equal cache charges can still produce different process footprints,
+and comparisons against the shipping Mac geometry expose a separate speed
+trade-off.
+
+A single translated-code tier shared in place by all vCPUs aimed to cut
+duplicate translation further. Measured on a lab branch and closed after
+it lost to the store at equal memory charge. A shared tier pays only with
+full-size private buffers and linked code. The store already removes the
+repeated translation work.

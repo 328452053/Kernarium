@@ -24,6 +24,8 @@ answer and status, the call to StikDebug (`StikDebugLive.swift`) with its
 bounded wait, the debugger gate, and the coordinator that prepares the memory
 off the main thread and decides what a start does). Each application supplies
 its console prefix and engine name. Each application owns its JIT display text.
+A build that defines `NO_JIT` (Andarium's AltStore configuration) leaves out the
+call to StikDebug and the display frame wait; the package's `Jit/` sources stay.
 The coordinator also owns the start's question and the remembered choice.
 Andarium and Deckarium wait for a frame of the presenting window before launch
 preparation and again after publishing the preparing state. Each wait has a
@@ -36,9 +38,12 @@ Applications configure Mesa's disk shader cache at launch, before loading a
 runtime or creating views. The cache lives below the application's cache
 directory and Mesa bounds it. Metal's cache has a separate index limit.
 
-The core package also owns the shared Linux key codes.
-`GuestHostCoreTestSupport` supplies JIT fakes to GuestHostCoreTests and
-DeckariumTests. Shared xcconfigs live in `Config/` (`Signing.xcconfig`, `Update.xcconfig`).
+The core package also owns the shared Linux key codes, pointer capture and
+session gesture policy, and the gamepad relay and haptics model.
+`GuestHostCoreTestSupport` supplies JIT fakes and gamepad relay and haptics
+fixtures to package and hosted tests. In a hosted run the test-support
+framework uses the application's `GuestHostCore` framework. Shared xcconfigs
+live in `Config/` (`Signing.xcconfig`, `Update.xcconfig`).
 
 ## Home and start
 
@@ -49,6 +54,19 @@ markers, storage policy, report reasons and localized words.
 `Sources/GuestHostDeviceProbe.swift` reads the loader's memory entitlements
 and checks the graphics requirement. `UI/` provides the ruler, storage
 panel, usage bar and acknowledgement pages.
+
+## Console output
+
+The loader's legacy handler delivers each chunk on the main queue without
+loss. The opt-in relay can tap the full stream on the runtime's console
+thread and coalesce main-queue delivery with a byte limit and a loss count.
+Registration changes and explicit boundaries discard pending bounded data.
+An in-place restart keeps the previous boot's pending batch and its loss count
+ahead of the next boot's batch. If several restarts outpace delivery, the relay
+keeps the oldest waiting restart batch and discards intervening tails.
+Both opt-in callbacks carry the console epoch, which also changes at an
+in-place runtime restart, so scanners need not infer boot boundaries from
+main-queue notification order.
 
 ## Session readings
 
@@ -104,7 +122,8 @@ team IDs.
 
 ## Rules
 
-- **Touch and accessibility.** The display forwards up to ten simultaneous
+- **Touch and accessibility.** The display follows its window's scene for
+  interactive resizing. It forwards up to ten simultaneous
   contacts (`GuestInput.swift`). Cancelled contacts (`touchesCancelled`, mode
   change, view leaving window) call `cancel_touch` rather than lifting so no
   tap or click fires
@@ -113,12 +132,21 @@ team IDs.
   (single VoiceOver element, or a direct-touch child element with
   `allowsDirectInteraction` and `silentOnTouch` so gestures reach a guest
   screen reader); Kernarium passes neither.
-- **Hardware input.** Keyboard (HID Keyboard/Keypad usages) and system pointer
-  routing (`GuestHardwareInput.swift`) are active only when an application
-  supplies `hardwareInput` (Andarium); Kernarium keeps UIKit's default behavior
-  and on-screen text path. Pointer touches remain mouse or finger for their
-  lifetime, the system pointer hides only over the display, and focus/scene
-  loss releases all held keys and buttons.
+- **Game controllers.** `GuestGameControllers` connects iOS controllers to the
+  guest HID relay. `GuestHapticsPlayer.swift` turns the core's haptic shapes
+  into Core Haptics patterns for playback. The application supplies the run
+  and foreground state and chooses whether to take system gestures.
+- **Hosting controller.** `GuestHostingController` backs the guest display in
+  black and applies the application's pointer lock and edge deferral to its
+  scene. The application owns orientation and when those preferences apply.
+- **Hardware input.** `GuestHardwareInputRuntime.swift` connects the system's
+  keyboard and mouse to the runtime. Keyboard (HID Keyboard/Keypad usages) and
+  system pointer routing (`GuestHardwareInput.swift`) are active only when an
+  application supplies `hardwareInput`. The on-screen text path can be used
+  alongside hardware input without giving up hardware focus when the keyboard
+  hides. Pointer touches remain mouse or finger for their lifetime, the system
+  pointer hides only over the display, and focus/scene loss releases all held
+  keys and buttons.
 - **Apple Pencil.** An application that supplies a `GuestStylusState`
   (`GuestStylusRuntime.swift`; both applications, on an iPad only and not on
   the iPad app running on a Mac or a Vision Pro: `GuestApplicationHost`) routes

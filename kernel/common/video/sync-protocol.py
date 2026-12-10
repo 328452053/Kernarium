@@ -7,6 +7,7 @@ as numbers. Every run, with or without --verify, also checks that each value in
 virtio_video_v4l2_ids.h is the one the tree's own UAPI headers define for the
 V4L2 symbol it names.
 """
+
 import operator
 import re
 import sys
@@ -90,7 +91,9 @@ class Expression:
             if not match:
                 raise ValueError(f"cannot evaluate '{self.text}'")
             number, name, punctuation = match.groups()
-            self.tokens.append(("number", number) if number else ("name", name) if name else ("op", punctuation))
+            self.tokens.append(
+                ("number", number) if number else ("name", name) if name else ("op", punctuation)
+            )
             position = match.end()
         self.index = 0
 
@@ -169,11 +172,18 @@ def check_v4l2_ids(table, kernel_source):
 def main():
     parser, args = parse_args(__doc__)
     source = Path(__file__).with_name("virtio_video.h")
-    sync_header(parser, args, source, "include/uapi/linux/virtio_video.h",
-                "Virtio video protocol copy is stale")
+    sync_header(
+        parser,
+        args,
+        source,
+        "include/uapi/linux/virtio_video.h",
+        "Virtio video protocol copy is stale",
+    )
     problems = check_v4l2_ids(Path(__file__).with_name(TABLE), args.kernel_source)
     if problems:
-        parser.error("Virtio video V4L2 values disagree with the kernel:\n  " + "\n  ".join(problems))
+        parser.error(
+            "Virtio video V4L2 values disagree with the kernel:\n  " + "\n  ".join(problems)
+        )
 
 
 if __name__ == "__main__":

@@ -16,6 +16,11 @@
 #endif
 #if UML_FEX_ASM_JIT
 #include "cpu/x86_64/jit/fex_engine.hpp"
+#if UML_X86_TRANSLATED_CODE_REFERENCE
+#include "cpu/x86_64/jit/translated_code_store.hpp"
+extern "C" std::uint64_t UmlX86CodeStoreChecked() noexcept;
+extern "C" std::uint64_t UmlX86CodeStoreDifferences() noexcept;
+#endif
 #include "fex_emitted_registers.hpp"
 #endif
 #if UML_FEX_ASM_GADGETS
@@ -32,6 +37,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <fstream>
 #include <initializer_list>
 #include <iomanip>
@@ -166,15 +172,10 @@ public:
 	[[nodiscard]] bool validate_access(std::uint64_t address, std::size_t size,
 		uml::memory::MemoryAccess access) override
 	{
-		if (const auto refused = first_unmapped(address, size)) {
+		if (const auto refused = first_refused(address, size,
+			access == uml::memory::MemoryAccess::write)) {
 			set_fault(*refused, access);
 			return false;
-		}
-		if (access == uml::memory::MemoryAccess::write) {
-			if (const auto refused = first_read_only(address, size)) {
-				set_fault(*refused, access);
-				return false;
-			}
 		}
 		return true;
 	}
@@ -198,11 +199,7 @@ public:
 		std::span<const std::byte> source) override
 	{
 		clobber_caller_saved_registers();
-		if (const auto refused = first_unmapped(address, source.size())) {
-			set_fault(*refused, uml::memory::MemoryAccess::write);
-			return false;
-		}
-		if (const auto refused = first_read_only(address, source.size())) {
+		if (const auto refused = first_refused(address, source.size(), true)) {
 			set_fault(*refused, uml::memory::MemoryAccess::write);
 			return false;
 		}
@@ -252,6 +249,17 @@ public:
 	 * publication moves a page's stamp and the address space's code-change
 	 * sequence, so a cached translation survives exactly the stores nobody
 	 * published. */
+#if UML_X86_TRANSLATED_CODE_REFERENCE
+	[[nodiscard]] bool extended_code_page_stamp(std::uint64_t address, void *context,
+		uml::memory::ExtendedCodePageStamp &stamp) noexcept override
+	{
+		if (!code_page_stamp(address, context, stamp.stamp))
+			return false;
+		stamp.epoch = *code_changes_;
+		return true;
+	}
+#endif
+
 	void model_code_pages(std::uint64_t *code_changes) noexcept
 	{
 		code_changes_ = code_changes;
@@ -348,6 +356,20 @@ private:
 		std::size_t size) const noexcept
 	{
 		return !first_unmapped(address, size);
+	}
+
+	/* The first byte, in address order, that an access cannot make: one that
+	 * is unmapped or, for a write, read-only. */
+	[[nodiscard]] std::optional<std::uint64_t> first_refused(
+		std::uint64_t address, std::size_t size, bool writing) const noexcept
+	{
+		auto refused = first_unmapped(address, size);
+		if (writing) {
+			if (const auto read_only = first_read_only(address, size);
+				read_only && (!refused || *read_only < *refused))
+				refused = read_only;
+		}
+		return refused;
 	}
 
 	/* The first address in [address, address + size) that is read-only. */
@@ -2033,6 +2055,13 @@ using Exclusions = std::map<std::string, std::string, std::less<>>;
 			"a larger --code-buffer-bytes");
 		++failures;
 	}
+#if UML_X86_TRANSLATED_CODE_REFERENCE
+	if (jit_options.translated_store &&
+	    (UmlX86CodeStoreChecked() == 0 || UmlX86CodeStoreDifferences() != 0)) {
+		print_result("store_reference", 0, 0, {}, "missing or different translated-code placements");
+		++failures;
+	}
+#endif
 	if (check_emitted_registers) {
 		std::cout << "emitted-registers: " << emitted_registers.summary()
 			  << '\n';
@@ -2928,7 +2957,8 @@ struct RetirementCase final {
 		 * operand runs off its page; nop; hlt */
 		{"split-locked-fault", {0x48, 0xc7, 0xc7, 0xfc, 0x0f, 0x00, 0x20,
 			0x90, 0xf0, 0x48, 0x01, 0x07, 0x90, 0xf4}, {{data, data + 0x1000}},
-			"memory_fault", 2, code_address + 8},
+			"memory_fault", 2, code_address + 8, {}, long64, {}, {}, {}, {},
+			write_at(data + page_size)},
 		/* mov $0x32, %eax; mov $0x11111123, %ebx; 8 x nop;
 		 * lock xor %rbx, 1f+1(%rip); 1: mov $0x11111111, %eax; hlt: a
 		 * locked operand across a granule rewrites the block it runs in. */
@@ -3119,6 +3149,198 @@ struct RetirementCase final {
 				.stop_state = {.xmm0 = 0x1234},
 				.fault = next_page});
 		}
+	}
+	/* A locked read-modify-write whose operand runs off its page reports a
+	 * write, though its old value is read first, at the first page the
+	 * operand cannot write: the first byte of the next page when the first
+	 * is writable, the operand's own first byte when it is not. Each page may
+	 * be absent or present but read-only. The operand and the registers stay
+	 * as they were. `reach` is how many of the operand's bytes lie on the
+	 * first page; RAX starts at `rax`, which a compare-exchange compares with
+	 * the zero memory. */
+	struct LockedSplit {
+		std::string_view name;
+		std::vector<std::uint8_t> instruction;
+		std::uint64_t reach;
+		std::uint8_t rax;
+	};
+	const LockedSplit locked_splits[]{
+		{"add", {0xf0, 0x48, 0x01, 0x0f}, 4, 0},
+		{"add-32-bit", {0xf0, 0x01, 0x0f}, 2, 0},
+		{"add-16-bit", {0x66, 0xf0, 0x01, 0x0f}, 1, 0},
+		{"xadd", {0xf0, 0x48, 0x0f, 0xc1, 0x0f}, 4, 0},
+		{"xchg", {0x48, 0x87, 0x0f}, 4, 0},
+		{"cmpxchg-equal", {0xf0, 0x48, 0x0f, 0xb1, 0x0f}, 4, 0},
+		{"cmpxchg-unequal", {0xf0, 0x48, 0x0f, 0xb1, 0x0f}, 4, 1},
+		{"cmpxchg8b-unequal", {0xf0, 0x0f, 0xc7, 0x0f}, 4, 1},
+		{"bts", {0xf0, 0x48, 0x0f, 0xab, 0x0f}, 4, 0},
+		{"btr", {0xf0, 0x48, 0x0f, 0xb3, 0x0f}, 4, 0},
+		{"btc", {0xf0, 0x48, 0x0f, 0xbb, 0x0f}, 4, 0},
+		{"bts-32-bit-immediate", {0xf0, 0x0f, 0xba, 0x2f, 0x02}, 2, 0},
+	};
+	/* How the two pages across the operand's boundary are mapped. */
+	enum class Page { writable, read_only, absent };
+	struct PageState {
+		std::string_view suffix;
+		Page lower;
+		Page upper;
+	};
+	const PageState page_states[]{
+		{"-absent", Page::writable, Page::absent},
+		{"-read-only", Page::writable, Page::read_only},
+		{"-lower-read-only-upper-absent", Page::read_only, Page::absent},
+		{"-lower-absent-upper-read-only", Page::absent, Page::read_only},
+		{"-both-absent", Page::absent, Page::absent},
+		{"-both-read-only", Page::read_only, Page::read_only},
+	};
+	/* The cases name themselves by view, so the names outlive this call. */
+	static std::deque<std::string> locked_names;
+	for (const auto &locked : locked_splits) {
+		for (const auto &state : page_states) {
+			const std::string_view name = locked_names.emplace_back(
+				std::string{"locked-split-"} + std::string{locked.name} +
+				std::string{state.suffix});
+			const auto start = data + page_size - locked.reach;
+			const auto operand = le32(start);
+			/* mov $operand, %rdi; mov $2, %ecx, a bit offset and a value;
+			 * mov $rax, %eax, unless zero */
+			std::vector<std::uint8_t> code{0x48, 0xc7, 0xc7, operand[0],
+				operand[1], operand[2], operand[3], 0xb9, 2, 0, 0, 0};
+			if (locked.rax != 0)
+				code.insert(code.end(), {0xb8, locked.rax, 0, 0, 0});
+			const auto at = code_address + code.size();
+			const std::size_t before = locked.rax != 0 ? 3 : 2;
+			code.insert(code.end(), locked.instruction.begin(),
+				locked.instruction.end());
+			code.push_back(0xf4);
+			/* A page that is there is mapped; a memory region that lies
+			 * nowhere near the operand stands in when neither is. */
+			std::vector<Region> regions;
+			std::vector<Region> read_only;
+			if (state.lower != Page::absent)
+				regions.push_back({data, data + page_size});
+			if (state.upper != Page::absent)
+				regions.push_back({data + page_size, data + 2 * page_size});
+			if (regions.empty())
+				regions.push_back({data + 2 * page_size, data + 3 * page_size});
+			if (state.lower == Page::read_only)
+				read_only.push_back({data, data + page_size});
+			if (state.upper == Page::read_only)
+				read_only.push_back({data + page_size, data + 2 * page_size});
+			/* The eight bytes below the boundary stay zero, the operand's own
+			 * and its neighbours': a faulting instruction writes nothing. */
+			std::vector<MemoryData> unchanged;
+			if (state.lower != Page::absent)
+				unchanged.push_back({data + page_size - 8,
+					std::vector<std::byte>(8)});
+			cases.push_back({.name = name,
+				.code = std::move(code),
+				.regions = std::move(regions),
+				.status = "memory_fault",
+				.retired = before,
+				.address = at,
+				.stop_rax = locked.rax,
+				.read_only = std::move(read_only),
+				.fault = write_at(state.lower == Page::writable ?
+					data + page_size : start),
+				.expected_memory = std::move(unchanged)});
+		}
+	}
+	/* A locked bit operation with a register offset works on the unit its
+	 * offset selects: a word, doubleword or quadword at the base plus the
+	 * offset's quotient, signed, times the operand's size. Only that operand
+	 * faults, and it faults for its pages whatever the base's are. Each case
+	 * is a base, an offset in RCX, and `reach` bytes of the selected unit on
+	 * the first page; the eight bytes below the boundary must stay zero. */
+	struct BitOffset {
+		std::string_view name;
+		std::vector<std::uint8_t> instruction;
+		std::uint64_t base;
+		std::int32_t offset;
+		std::uint64_t reach;
+		Page upper;
+	};
+	const BitOffset bit_offsets[]{
+		/* A base on the next page, an offset that goes back across the
+		 * boundary, or forward from a base far below it. */
+		{"bts-64-bit-negative-offset-upper-absent", {0xf0, 0x48, 0x0f, 0xab, 0x0f},
+			data + page_size + 4, -62, 4, Page::absent},
+		{"bts-64-bit-negative-offset-upper-read-only", {0xf0, 0x48, 0x0f, 0xab, 0x0f},
+			data + page_size + 4, -62, 4, Page::read_only},
+		{"bts-32-bit-negative-offset-upper-read-only", {0xf0, 0x0f, 0xab, 0x0f},
+			data + page_size + 2, -30, 2, Page::read_only},
+		{"bts-16-bit-negative-offset-upper-read-only", {0x66, 0xf0, 0x0f, 0xab, 0x0f},
+			data + page_size + 1, -14, 1, Page::read_only},
+		{"btr-64-bit-far-offset-upper-absent", {0xf0, 0x48, 0x0f, 0xb3, 0x0f},
+			data + 4, 511 * 64 + 2, 4, Page::absent},
+		{"btc-64-bit-far-offset-upper-read-only", {0xf0, 0x48, 0x0f, 0xbb, 0x0f},
+			data + 4, 511 * 64 + 2, 4, Page::read_only},
+		{"bts-64-bit-far-offset-upper-absent", {0xf0, 0x48, 0x0f, 0xab, 0x0f},
+			data + 4, 511 * 64 + 2, 4, Page::absent},
+		{"bts-32-bit-far-offset-upper-absent", {0xf0, 0x0f, 0xab, 0x0f},
+			data + 6, 1022 * 32 + 2, 2, Page::absent},
+		{"bts-16-bit-far-offset-upper-read-only", {0x66, 0xf0, 0x0f, 0xab, 0x0f},
+			data + 1, 2047 * 16 + 2, 1, Page::read_only},
+	};
+	for (const auto &bit : bit_offsets) {
+		const std::string_view name = locked_names.emplace_back(
+			std::string{"locked-split-"} + std::string{bit.name});
+		const auto base = le32(bit.base);
+		const auto offset = le32(static_cast<std::uint32_t>(bit.offset));
+		/* mov $base, %rdi; mov $offset, %rcx, sign-extended */
+		std::vector<std::uint8_t> code{0x48, 0xc7, 0xc7, base[0], base[1],
+			base[2], base[3], 0x48, 0xc7, 0xc1, offset[0], offset[1],
+			offset[2], offset[3]};
+		const auto at = code_address + code.size();
+		code.insert(code.end(), bit.instruction.begin(), bit.instruction.end());
+		code.push_back(0xf4);
+		std::vector<Region> regions{{data, data + page_size}};
+		std::vector<Region> read_only;
+		if (bit.upper != Page::absent)
+			regions.push_back({data + page_size, data + 2 * page_size});
+		if (bit.upper == Page::read_only)
+			read_only.push_back({data + page_size, data + 2 * page_size});
+		cases.push_back({.name = name,
+			.code = std::move(code),
+			.regions = std::move(regions),
+			.status = "memory_fault",
+			.retired = 2,
+			.address = at,
+			.read_only = std::move(read_only),
+			.fault = write_at(data + page_size),
+			.expected_memory = {{data + page_size - 8,
+				std::vector<std::byte>(8)}}});
+	}
+	/* A base across the boundary whose selected unit lies on the first page
+	 * entirely does not fault, and the bit lands there. */
+	const BitOffset in_page[]{
+		{"bts-64-bit-straddling-base-selects-writable-unit", {0xf0, 0x48, 0x0f, 0xab, 0x0f},
+			data + page_size - 4, -62, 12, Page::read_only},
+		{"bts-32-bit-straddling-base-selects-writable-unit", {0xf0, 0x0f, 0xab, 0x0f},
+			data + page_size - 2, -30, 6, Page::read_only},
+	};
+	for (const auto &bit : in_page) {
+		const std::string_view name = locked_names.emplace_back(
+			std::string{"locked-split-"} + std::string{bit.name});
+		const auto base = le32(bit.base);
+		const auto offset = le32(static_cast<std::uint32_t>(bit.offset));
+		std::vector<std::uint8_t> code{0x48, 0xc7, 0xc7, base[0], base[1],
+			base[2], base[3], 0x48, 0xc7, 0xc1, offset[0], offset[1],
+			offset[2], offset[3]};
+		code.insert(code.end(), bit.instruction.begin(), bit.instruction.end());
+		const auto end = code_address + code.size();
+		code.push_back(0xf4);
+		/* Bit 2 of the unit's first byte is the only one that changed. */
+		std::vector<std::byte> unit(8);
+		unit[0] = std::byte{4};
+		cases.push_back({.name = name,
+			.code = std::move(code),
+			.regions = {{data, data + 2 * page_size}},
+			.status = "passed",
+			.retired = 3,
+			.address = end,
+			.read_only = {{data + page_size, data + 2 * page_size}},
+			.expected_memory = {{data + page_size - bit.reach, std::move(unit)}}});
 	}
 	return cases;
 }
@@ -3364,6 +3586,12 @@ int main(int argc, char **argv)
 				jit_options.code_buffer_bytes =
 					static_cast<std::uint32_t>(parsed_value);
 			index += 2;
+#if UML_X86_TRANSLATED_CODE_REFERENCE
+		} else if (option == "--translated-store") {
+			static uml::cpu::x86_64::jit::TranslatedCodeStore store;
+			jit_options.translated_store = &store;
+			++index;
+#endif
 		} else if (option == "--emitted-registers") {
 			check_emitted_registers = true;
 			++index;

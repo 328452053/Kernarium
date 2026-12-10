@@ -19,6 +19,12 @@ public struct Acknowledgements: Decodable, Sendable {
     public struct Notice: Decodable, Sendable {
         public let title: String?
         public let text: String
+        public let requiresFramework: String?
+
+        private enum CodingKeys: String, CodingKey {
+            case title, text
+            case requiresFramework = "requires_framework"
+        }
     }
 
     public struct Project: Decodable, Identifiable, Hashable, Sendable {
@@ -96,8 +102,12 @@ public struct Acknowledgements: Decodable, Sendable {
     }
 
     /// The texts of a project's page, its own first, then the shared ones.
-    public func blocks(of project: Project) -> [Block] {
-        var blocks = project.texts.map { (title: $0.title, text: $0.text) }
+    public func blocks(of project: Project, in bundle: Bundle = .main) -> [Block] {
+        let required = Set(project.texts.compactMap(\.requiresFramework))
+        let embedded = required.filter { Self.carries($0, in: bundle) }
+        var blocks = project.texts
+            .filter { $0.requiresFramework.map(embedded.contains) ?? true }
+            .map { (title: $0.title, text: $0.text) }
         for id in project.licenses {
             if let license = licenses[id] { blocks.append((title: license.title, text: license.text)) }
         }

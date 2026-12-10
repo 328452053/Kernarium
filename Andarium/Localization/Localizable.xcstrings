@@ -1445,7 +1445,7 @@
       }
     },
     "120 Hz" : {
-      "comment" : "The title of a group in Home's Performance section, below JIT's status and above AOT, on a screen that can show more than 60 frames a second: the display Android gets is 120 Hz. The unit is kept by every language.",
+      "comment" : "The title of the row in the Display sheet, below the resolutions, that asks for a 120 Hz display at the next start, offered on a screen that can show more than 60 frames a second. It also ends the words of Home's Display row while it is on. The unit is kept by every language.",
       "localizations" : {
         "es" : {
           "stringUnit" : {
@@ -12819,35 +12819,6 @@
         }
       }
     },
-    "Opens once JIT is ready." : {
-      "comment" : "The text of the card that holds a request to open an Android app while Home's call to StikDebug waits for a debugger: the app opens once JIT is ready. JIT is a name and stays as it is.",
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Se abrirá cuando JIT esté listo."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "JITの準備ができたら開きます。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "JIT准备就绪后打开。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "JIT準備就緒後打開。"
-          }
-        }
-      }
-    },
     "Opens Power, volume, Back, Home and Settings" : {
       "localizations" : {
         "es" : {
@@ -13132,7 +13103,7 @@
       }
     },
     "Performance" : {
-      "comment" : "The header of two sections. In Home it is one heading over JIT's status and a group for each setting, 120 Hz and AOT, each with its note beneath its panel. In a running session's Settings, after Stats, it holds one row, When hot, which decides whether Android is told that the device is hot and so limits the frame rate.",
+      "comment" : "The header of two sections. In Home it is one heading over JIT's status and its note, and Home has it only in a build that has JIT. In a running session's Settings, after Stats, it holds one row, When hot, which decides whether Android is told that the device is hot and so limits the frame rate.",
       "localizations" : {
         "es" : {
           "stringUnit" : {
@@ -15774,7 +15745,7 @@
       }
     },
     "Smoother motion, more battery use." : {
-      "comment" : "The note beneath the 120 Hz group in Home's Performance section: what it does and what it costs, in one short line. Home shows only while Android is stopped, so the note says nothing of a restart.",
+      "comment" : "The note under the 120 Hz row in the Display sheet: what it does and what it costs, in one short line. The sheet opens only while Android is stopped and its footer says a change takes effect at the next start, so the note says nothing of a restart.",
       "localizations" : {
         "es" : {
           "stringUnit" : {

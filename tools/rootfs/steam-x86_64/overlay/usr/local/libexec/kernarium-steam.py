@@ -6,17 +6,39 @@ from __future__ import annotations
 
 __import__("sys").dont_write_bytecode = True
 
+from contextlib import ExitStack, suppress
+import fcntl
 import os
 from pathlib import Path
 import re
+import select
 import signal
 import stat
 import subprocess
+import sys
+import tempfile
 import time
+
+from kernarium_markers import CLIENT_SHOWN, STEAM_PROGRESS
 
 
 STEAM_COMMAND = "/usr/local/bin/steam"
+FETCH_COMMAND = "/usr/local/libexec/kernarium-steam-fetch.py"
+FETCH_OFFLINE, FETCH_SERVER, FETCH_CHECK_FAILED, FETCH_TLS, FETCH_OFFER_CHANGED, FETCH_DISK = range(10, 16)
+FETCH_DOWNLOAD = "Downloading the Steam installer"
+FETCH_MESSAGES = {
+    FETCH_OFFLINE: "Connect to the internet to download the Steam installer.",
+    FETCH_SERVER: "Could not reach Steam. Try again later.",
+    FETCH_CHECK_FAILED: "The Steam installer download was damaged. Try again.",
+    FETCH_TLS: "Could not connect safely to Steam. Check your network and try again.",
+    FETCH_OFFER_CHANGED: "The Steam installer changed. Check for a Deckarium update.",
+    FETCH_DISK: "Could not save the Steam installer. Free up space, then try again.",
+}
 SCREEN_COMMAND = "/usr/local/libexec/kernarium-screen"
+SUPERVISOR_PID = "supervisor.pid"
+SUPERVISOR_LOCK = "supervisor.lock"
+UPDATE_PHASES = {"download", "extract", "install"}
+LOG_READ_BYTES = 1 << 20
 # How long after Big Picture appears its pointer is kept out of Gamescope's parking pixel.
 POINTER_SETTLE_SECONDS = 60
 # The first start downloads the whole client. Startup ends after this long
@@ -112,25 +134,44 @@ class LogReader:
 
     def __init__(self, path: Path) -> None:
         self.path = path
+        self.identity: tuple[int, int] | None = None
+        self.reliable = True
         self.offset = self.size()
         self.pending = b""
 
+    def observe(self, info: os.stat_result) -> None:
+        identity = info.st_dev, info.st_ino
+        if self.identity is not None and self.identity != identity:
+            self.reliable = False
+        self.identity = identity
+
     def size(self) -> int:
         try:
-            return self.path.stat().st_size
+            info = self.path.stat()
+            self.observe(info)
+            return info.st_size
+        except FileNotFoundError:
+            self.reliable &= self.identity is None
         except OSError:
-            return 0
+            self.reliable = False
+        return 0
 
     def lines(self, final: bool = False) -> list[str]:
         if self.size() < self.offset:
+            self.reliable = False
             self.offset, self.pending = 0, b""
         out: list[bytes] = []
         while True:
             try:
                 with self.path.open("rb") as source:
+                    self.observe(os.fstat(source.fileno()))
                     source.seek(self.offset)
-                    data = source.read(1 << 20)
+                    data = source.read(LOG_READ_BYTES)
+            except FileNotFoundError:
+                self.reliable &= self.identity is None
+                break
             except OSError:
+                self.reliable = False
                 break
             if not data:
                 break
@@ -140,9 +181,27 @@ class LogReader:
             if not final:
                 break
         if final and self.pending:
+            self.reliable = False
             out.append(self.pending)
             self.pending = b""
         return [line.decode("utf-8", errors="replace").rstrip("\r") for line in out]
+
+    def complete_since(self, offset: int) -> list[str] | None:
+        """Read the unaccounted log after the client has stopped, or report uncertainty."""
+        try:
+            with self.path.open("rb") as source:
+                info = os.fstat(source.fileno())
+                self.observe(info)
+                remaining = info.st_size - offset
+                if not self.reliable or not 0 <= remaining <= LOG_READ_BYTES:
+                    return None
+                source.seek(offset)
+                data = source.read(remaining + 1)
+            if len(data) != remaining or (data and not data.endswith(b"\n")):
+                return None
+            return data.decode("utf-8").splitlines()
+        except (OSError, UnicodeError):
+            return None
 
 
 def big_picture_visible() -> bool:
@@ -206,42 +265,39 @@ def centre_parked_pointer() -> None:
 
 
 def installed(binary: Path) -> bool:
-    """Whether `binary` is a client the session can run: a regular, non-empty file this user may execute.
-
-    A directory is what the storage stage leaves where it cannot place Valve's
-    installer, and executing one ends the session with status 126; so does a
-    file whose execute bit belongs to a class that is not this user's, which the
-    kernel's own access check (this process is the session user) refuses.
-    """
+    """Check a regular, non-empty client using the session user's execute access."""
     try:
-        info = binary.stat()
+        for directory in reversed(binary.parents):
+            if not stat.S_ISDIR(directory.lstat().st_mode):
+                return False
+        info = binary.lstat()
     except OSError:
         return False
     return stat.S_ISREG(info.st_mode) and info.st_size > 0 and os.access(binary, os.X_OK)
 
 
-def start(argv: list[str]) -> subprocess.Popen:
+def start(argv: list[str], *, stdout=2) -> subprocess.Popen:
     """Start a child in its own session and process group, so the whole group can be stopped."""
-    return subprocess.Popen(argv, start_new_session=True)
+    return subprocess.Popen(argv, start_new_session=True, stdout=stdout)
 
 
-def signal_group(process: subprocess.Popen, number: int) -> bool:
-    """Send `number` to the child's process group; False when the group no longer exists or cannot be signalled.
-
-    A group of nothing but zombies reports EPERM on some systems: nothing in it is left to stop.
-    """
+def signal_group(process: subprocess.Popen, number: int) -> bool | None:
+    """Signal the group, distinguishing confirmed absence from missing permission."""
     try:
         os.killpg(process.pid, number)
-    except (ProcessLookupError, PermissionError):
+    except ProcessLookupError:
         return False
+    except PermissionError:
+        return None
     return True
 
 
-def stop(process: subprocess.Popen) -> None:
-    """Stop the child and everything it started: SIGTERM to its group, SIGKILL after five seconds."""
-    alive = signal_group(process, signal.SIGTERM)
+def stop(process: subprocess.Popen) -> bool:
+    """Stop the group, returning whether it exited cleanly in response to TERM."""
+    was_running = process.returncode is None and process.poll() is None
+    term_sent = alive = signal_group(process, signal.SIGTERM)
     deadline = time.monotonic() + 5
-    while alive and time.monotonic() < deadline:
+    while alive is True and time.monotonic() < deadline:
         process.poll()
         alive = signal_group(process, 0)
         if alive:
@@ -249,17 +305,163 @@ def stop(process: subprocess.Popen) -> None:
     if alive:
         signal_group(process, signal.SIGKILL)
     try:
-        process.wait(timeout=5)
+        code = process.wait(timeout=5)
     except subprocess.TimeoutExpired:
-        pass
+        return False
+    return was_running and term_sent is True and alive is False and code in (0, -signal.SIGTERM)
 
 
-def terminate(number: int, frame: object) -> None:
-    raise SystemExit(128 + number)
+class SessionStop(SystemExit):
+    """The session received SIGTERM or SIGHUP."""
+
+
+def process_stat(pid: int) -> tuple[str, int, int]:
+    """Return the name, parent PID and start time from Linux's process record."""
+    # The parenthesized name may itself contain spaces and parentheses.
+    name, _, tail = Path(f"/proc/{pid}/stat").read_text().rpartition(") ")
+    fields = tail.split()
+    return name.partition(" (")[2], int(fields[1]), int(fields[19])
+
+
+def publish_supervisor() -> None:
+    with suppress(OSError):
+        pid = os.getpid()
+        _, reaper, start_time = process_stat(pid)
+        name, _, reaper_start = process_stat(reaper)
+        if name == "gamescopereaper":
+            record = STEAM_PROGRESS / SUPERVISOR_PID
+            staged = record.with_suffix(".new")
+            staged.write_text(f"{pid} {start_time} {reaper} {reaper_start}\n")
+            staged.replace(record)
+
+
+def stop_supervisor() -> None:
+    """Signal the recorded primary child and wait for its reaper's own exit."""
+    with suppress(OSError, ValueError, OverflowError), ExitStack() as handles:
+        with (STEAM_PROGRESS / SUPERVISOR_PID).open("rb") as record:
+            data = record.read(128)
+        if len(data) == 128:
+            return
+        pid, start_time, reaper, reaper_start = map(int, data.split())
+        # Open both handles before checking /proc so PID reuse cannot redirect
+        # either the signal or the wait.
+        child_fd = os.pidfd_open(pid)
+        handles.callback(os.close, child_fd)
+        reaper_fd = os.pidfd_open(reaper)
+        handles.callback(os.close, reaper_fd)
+        _, parent, child_start = process_stat(pid)
+        name, _, parent_start = process_stat(reaper)
+        if (parent, child_start) != (reaper, start_time):
+            return
+        if (name, parent_start) != ("gamescopereaper", reaper_start):
+            return
+        exited = select.poll()
+        exited.register(reaper_fd, select.POLLIN)
+        signal.pidfd_send_signal(child_fd, signal.SIGTERM)
+        exited.poll(9_000)
+
+
+def mark(stage: str) -> None:
+    try:
+        (STEAM_PROGRESS / stage).touch()
+    except OSError as error:
+        print(f"Kernarium: could not queue progress marker: {error}", file=sys.stderr, flush=True)
+
+
+def mark_client(shown: bool) -> None:
+    """Keep the file that says the running client has shown Big Picture."""
+    try:
+        if shown:
+            (STEAM_PROGRESS / CLIENT_SHOWN).touch()
+        else:
+            (STEAM_PROGRESS / CLIENT_SHOWN).unlink(missing_ok=True)
+    except OSError as error:
+        print(f"Kernarium: could not keep the client state: {error}", file=sys.stderr, flush=True)
+
+
+def fetch_attempt(display, deadline: float, high_water: int) -> tuple[int, float, int]:
+    with tempfile.TemporaryFile(dir="/tmp") as progress:
+        process = start([FETCH_COMMAND], stdout=progress)
+        try:
+            offset = 0
+            while True:
+                status = process.poll()
+                data = os.pread(progress.fileno(), 4096, offset)
+                complete, separator, _ = data.rpartition(b"\n")
+                offset += len(complete) + len(separator)
+                for line in complete.splitlines():
+                    match = re.fullmatch(rb"progress ([0-9]{1,9}) ([0-9]{1,9})", line)
+                    if match:
+                        count, total = map(int, match.groups())
+                        if 0 < count <= total:
+                            display(FETCH_DOWNLOAD, count / total)
+                            if count > high_water:
+                                high_water = count
+                                deadline = time.monotonic() + STALL_SECONDS
+                if status is not None:
+                    return status, deadline, high_water
+                if time.monotonic() >= deadline:
+                    return FETCH_SERVER, deadline, high_water
+                time.sleep(0.25)
+        finally:
+            stop(process)
+
+
+def await_client(binary: Path, display) -> int:
+    deadline = time.monotonic() + STALL_SECONDS
+    high_water = failed_checks = 0
+    if installed(binary):
+        return 0
+    display(FETCH_DOWNLOAD)
+    while not installed(binary):
+        code, deadline, high_water = fetch_attempt(display, deadline, high_water)
+        if code == 0:
+            if installed(binary):
+                return 0
+            code = FETCH_DISK
+        if code not in FETCH_MESSAGES:
+            return code
+
+        display(FETCH_MESSAGES[code])
+        failed_checks += code == FETCH_CHECK_FAILED
+        if (code in (FETCH_OFFER_CHANGED, FETCH_DISK) or failed_checks >= 3
+                or (code != FETCH_OFFLINE and time.monotonic() >= deadline)):
+            # Keep the terminal state visible until the session is stopped.
+            while True:
+                time.sleep(OFFLINE_RETRY_SECONDS)
+        time.sleep(OFFLINE_RETRY_SECONDS)
+        if code == FETCH_OFFLINE:
+            deadline = time.monotonic() + STALL_SECONDS
+    return 0
 
 
 def main() -> int:
+    # The lock file stays in place so every launch locks the same inode.
+    try:
+        lock = (STEAM_PROGRESS / SUPERVISOR_LOCK).open("a")
+    except OSError:
+        return 1
+    with lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return 1
+        return run_session()
+
+
+def marker_absent(marker: Path) -> bool:
+    try:
+        marker.lstat()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
+def run_session() -> int:
     steam = Path.home() / ".local/share/Steam"
+    marker = steam / ".crash"
     state = Path(os.environ["XDG_RUNTIME_DIR"]) / "kernarium-install.status"
 
     def display(message: str, fraction: float | None = None) -> None:
@@ -273,39 +475,57 @@ def main() -> int:
         # let its web helper decode video through VA-API in an OpenGL session.
         options.append("-cef-enable-vaapi")
 
-    # SIGTERM and SIGHUP end the session through the cleanup below, which stops
-    # the client's whole process group and the splash.
-    previous = [signal.signal(number, terminate) for number in (signal.SIGTERM, signal.SIGHUP)]
-    display("Starting Steam")
-    screen = start([SCREEN_COMMAND, "--status", str(state)])
-    client = None
+    stopping = False
+
+    def terminate(number: int, _frame: object) -> None:
+        nonlocal stopping
+        # The scope can send both TERM and HUP. Let the first signal finish
+        # the marker cleanup even if the second arrives before handler restore.
+        if not stopping:
+            stopping = True
+            raise SessionStop(128 + number)
+
+    signals = (signal.SIGTERM, signal.SIGHUP)
+    previous = [signal.getsignal(number) for number in signals]
+    screen = client = reader = startup = None
+    unread = 0
+    restarts = 0
+    ready_reported = update_seen = keep_marker = False
     log = steam / "logs/bootstrap_log.txt"
     try:
-        restarts = 0
+        for number in signals:
+            signal.signal(number, terminate)
+        publish_supervisor()
+        display("Starting Steam")
+        screen = start([SCREEN_COMMAND, "--status", str(state)])
+        mark("steam-starting")
         while restarts < 4:
             if screen.poll() is not None:
                 screen = start([SCREEN_COMMAND, "--status", str(state)])
-            if not installed(steam / "steamrt64/steam"):
-                # The storage stage could not place Valve's installer (it logs why).
-                display("Steam's installer is not on your data disk. Free some space and restart.")
-                time.sleep(OFFLINE_RETRY_SECONDS)
-                continue
+            code = await_client(steam / "steamrt64/steam", display)
+            if code:
+                return code
             reader = LogReader(log)
             startup = Startup(time.monotonic())
+            unread = reader.offset
+            # Preserve unresolved repair from before launch, even across retries.
+            keep_marker |= not marker_absent(marker)
             client = start([STEAM_COMMAND, *options])
             visible = False
             unparked_until = 0.0
 
-            def take(lines: list[str]) -> None:
-                for line in lines:
+            def take(final: bool = False) -> None:
+                nonlocal unread
+                unread = reader.offset - len(reader.pending)
+                for line in reader.lines(final):
                     change = startup.note(line, time.monotonic())
                     if change:
                         display(*change)
 
             while True:
-                take(reader.lines())
+                take()
                 if client.poll() is not None:
-                    take(reader.lines(final=True))
+                    take(final=True)
                     break
                 if not visible and time.monotonic() >= startup.deadline:
                     display("Steam startup timed out. Check your connection and restart.")
@@ -313,6 +533,11 @@ def main() -> int:
                     return 1
                 if not visible and big_picture_visible():
                     visible = True
+                    first_visible = not ready_reported
+                    ready_reported = True
+                    mark_client(True)
+                    if first_visible:
+                        mark("steam-ready")
                     stop(screen)
                     unparked_until = time.monotonic() + POINTER_SETTLE_SECONDS
                 if visible and time.monotonic() < unparked_until:
@@ -321,6 +546,9 @@ def main() -> int:
                     except OSError:
                         pass
                 time.sleep(0.5)
+            update_seen |= bool(UPDATE_PHASES & startup.seen)
+            keep_marker |= not reader.reliable or reader.identity is None
+            mark_client(False)
             stop(client)  # whatever the client left running in its group
             if startup.terminal == "offline" and not visible and client.returncode >= 0:
                 # Steam could not reach its servers, and said so last: wait and ask
@@ -339,13 +567,40 @@ def main() -> int:
             restarts += 1
         display("Steam repeatedly requested a restart. Please restart the guest.")
         return 1
+    except SessionStop:
+        clean_stop = False
+        if client is not None:
+            interrupted, client = client, None
+            clean_stop = stop(interrupted)
+        if (
+            clean_stop and not keep_marker and not ready_reported and not update_seen
+            and reader is not None and startup is not None
+            and UPDATE_PHASES.isdisjoint(startup.seen)
+        ):
+            # The stopped group can no longer add update lines. Recheck from
+            # before the last read in case the signal interrupted its parsing.
+            lines = reader.complete_since(unread)
+            if lines is not None:
+                for line in lines:
+                    startup.note(line, time.monotonic())
+                if startup.terminal is None and UPDATE_PHASES.isdisjoint(startup.seen):
+                    with suppress(OSError):
+                        marker.unlink(missing_ok=True)
+        raise
     finally:
-        for number, handler in zip((signal.SIGTERM, signal.SIGHUP), previous):
+        for number, handler in zip(signals, previous):
             signal.signal(number, handler)
+        mark_client(False)
         if client is not None:
             stop(client)
-        stop(screen)
+        if screen is not None:
+            stop(screen)
+        with suppress(OSError):
+            (STEAM_PROGRESS / SUPERVISOR_PID).unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    if sys.argv[1:] == ["--stop"]:
+        stop_supervisor()
+    else:
+        raise SystemExit(main())

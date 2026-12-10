@@ -39,7 +39,12 @@ def run(products: str, destination: str | None = "macosx") -> subprocess.Complet
         environment["TARGET_DEVICE_PLATFORM_NAME"] = destination
     return subprocess.run(
         [sys.executable, "-B", str(SCRIPT)],
-        env=environment, capture_output=True, text=True, timeout=BOUND_SECONDS, check=False, stdin=subprocess.DEVNULL,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=BOUND_SECONDS,
+        check=False,
+        stdin=subprocess.DEVNULL,
     )
 
 
@@ -72,11 +77,17 @@ def without_trailing_commas(text: str) -> str:
 
 def first_phase_of_xcproj(project_path: str, name: str) -> tuple[str, str, str]:
     """The name, shell and script of an Xcode JSON project's target's first build phase."""
-    project = json.loads(without_trailing_commas((REPOSITORY / project_path).read_text(encoding="utf-8")))
+    project = json.loads(
+        without_trailing_commas((REPOSITORY / project_path).read_text(encoding="utf-8"))
+    )
     target = next(target for target in project["targets"] if target["name"] == name)
     phase = target["build-phases"][0]
     script = phase["script"]
-    return phase.get("name", ""), phase.get("shell", ""), "\n".join(script) if isinstance(script, list) else script
+    return (
+        phase.get("name", ""),
+        phase.get("shell", ""),
+        "\n".join(script) if isinstance(script, list) else script,
+    )
 
 
 def first_phase_of_andarium() -> tuple[str, str, str]:
@@ -92,17 +103,40 @@ def first_phase_of_deckarium() -> tuple[str, str, str]:
 def first_phase_of_kernarium() -> tuple[str, str, str]:
     """The name, shell and script of the Kernarium target's first build phase."""
     converted = subprocess.run(
-        ["plutil", "-convert", "json", "-o", "-", str(REPOSITORY / "Kernarium/Kernarium.xcodeproj/project.pbxproj")],
-        capture_output=True, text=True, timeout=BOUND_SECONDS, check=True, stdin=subprocess.DEVNULL)
+        [
+            "plutil",
+            "-convert",
+            "json",
+            "-o",
+            "-",
+            str(REPOSITORY / "Kernarium/Kernarium.xcodeproj/project.pbxproj"),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=BOUND_SECONDS,
+        check=True,
+        stdin=subprocess.DEVNULL,
+    )
     objects = json.loads(converted.stdout)["objects"]
-    target = next(o for o in objects.values() if o.get("isa") == "PBXNativeTarget" and o.get("name") == "Kernarium")
+    target = next(
+        o
+        for o in objects.values()
+        if o.get("isa") == "PBXNativeTarget" and o.get("name") == "Kernarium"
+    )
     phase = objects[target["buildPhases"][0]]
     return phase.get("name", ""), phase.get("shellPath", ""), phase.get("shellScript", "")
 
 
 class RunLocationTests(unittest.TestCase):
     def test_a_mac_build_below_every_temporary_directory_is_refused(self):
-        for root in ("/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp", "/var/folders", "/private/var/folders"):
+        for root in (
+            "/tmp",
+            "/private/tmp",
+            "/var/tmp",
+            "/private/var/tmp",
+            "/var/folders",
+            "/private/var/folders",
+        ):
             with self.subTest(root=root):
                 result = run(f"{root}/derived/Build/Products/Debug-iphoneos")
                 self.assertEqual(result.returncode, 1)
@@ -143,7 +177,9 @@ class ProjectPhaseTests(unittest.TestCase):
         ("Kernarium", "Kernarium", first_phase_of_kernarium),
     )
 
-    def run_phase(self, directory: str, phase: tuple[str, str, str], products: str) -> subprocess.CompletedProcess[str]:
+    def run_phase(
+        self, directory: str, phase: tuple[str, str, str], products: str
+    ) -> subprocess.CompletedProcess[str]:
         name, shell, script = phase
         self.assertEqual(name, PHASE)
         environment = {
@@ -153,13 +189,21 @@ class ProjectPhaseTests(unittest.TestCase):
             "TARGET_BUILD_DIR": products,
         }
         return subprocess.run(
-            [shell, "-c", script], env=environment, capture_output=True, text=True,
-            timeout=BOUND_SECONDS, check=False, stdin=subprocess.DEVNULL)
+            [shell, "-c", script],
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=BOUND_SECONDS,
+            check=False,
+            stdin=subprocess.DEVNULL,
+        )
 
     def test_the_first_phase_of_each_application_refuses_a_mac_build_in_a_temporary_directory(self):
         for application, directory, first_phase in self.PROJECTS:
             with self.subTest(application=application):
-                result = self.run_phase(directory, first_phase(), "/tmp/derived/Build/Products/Debug-iphoneos")
+                result = self.run_phase(
+                    directory, first_phase(), "/tmp/derived/Build/Products/Debug-iphoneos"
+                )
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn("error:", result.stderr)
 

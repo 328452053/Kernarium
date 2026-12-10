@@ -152,9 +152,11 @@ struct BootView: View {
                 ?? String(localized: "Preparing")
             steps[0] = Step(title: steps[0].title, detail: detail, seconds: 0)
         }
+        #if !NO_JIT
         if model.preparingJit {
             steps[0] = Step(title: steps[0].title, detail: JitStatusLook.preparing.title, seconds: 0)
         }
+        #endif
         // A start with root that puts the Magisk app in the guest has one more
         // step, after Startup; no other start does (`RootAppStep`).
         if model.rootAppInstalling, kind != .recovery {
@@ -232,6 +234,7 @@ struct BootView: View {
             // The JIT question takes the slow notice's place while it shows (the
             // clock is held, so the notice does not rise over it); the notice
             // comes back if the boot goes on and is still slow.
+            #if !NO_JIT
             if let question = model.jitQuestion {
                 JitQuestionPanel(
                     question: question, dimmed: dimmed,
@@ -239,6 +242,11 @@ struct BootView: View {
             } else if model.slowStart.showing {
                 slowNotice(steps: steps, current: current)
             }
+            #else
+            if model.slowStart.showing {
+                slowNotice(steps: steps, current: current)
+            }
+            #endif
 
             VStack(spacing: 0) {
                 ForEach(Array(steps.enumerated()), id: \.offset) { index, step in

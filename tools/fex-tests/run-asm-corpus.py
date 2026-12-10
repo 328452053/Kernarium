@@ -33,11 +33,16 @@ CONTRADICTED_EXPECTATIONS = (
     pathlib.Path(__file__).resolve().parent / "contradicted-expectations.tsv"
 )
 CONTRADICTED_COLUMNS = ("mode", "test", "expectation", "evidence")
-GUEST_CONTRACT_EXPECTATIONS = CONTRADICTED_EXPECTATIONS.with_name(
-    "guest-contract-expectations.tsv"
-)
+GUEST_CONTRACT_EXPECTATIONS = CONTRADICTED_EXPECTATIONS.with_name("guest-contract-expectations.tsv")
 GUEST_CONTRACT_COLUMNS = (
-    "mode", "test", "status", "retired", "address", "opcode", "detail", "reason"
+    "mode",
+    "test",
+    "status",
+    "retired",
+    "address",
+    "opcode",
+    "detail",
+    "reason",
 )
 
 
@@ -87,9 +92,7 @@ def load_corpus(root: pathlib.Path) -> tuple[dict[str, Any], list[dict[str, Any]
     return metadata, tests
 
 
-def load_contradicted(
-    path: pathlib.Path, mode: str, tests: list[dict[str, Any]]
-) -> dict[str, str]:
+def load_contradicted(path: pathlib.Path, mode: str, tests: list[dict[str, Any]]) -> dict[str, str]:
     """Return the reasons the project's record gives for MODE's tests.
 
     Every row must name a test of the corpus of its mode, once, that
@@ -151,15 +154,21 @@ def load_guest_contract(
             fail(f"{path.name} names no applicable {mode} test: {test}")
         if test in expected or test in contradicted or record["known_failure_host"]:
             fail(f"{path.name} repeats a policy entry for {test}")
-        if (status not in ("illegal_instruction", "result_mismatch")
-                or not retired.isascii() or not retired.isdecimal()
-                or not re.fullmatch(r"0x[0-9a-f]+", address)
-                or not re.fullmatch(r"(?:[0-9a-f]{2})+", opcode)
-                or (status == "result_mismatch" and detail == "-")):
+        if (
+            status not in ("illegal_instruction", "result_mismatch")
+            or not retired.isascii()
+            or not retired.isdecimal()
+            or not re.fullmatch(r"0x[0-9a-f]+", address)
+            or not re.fullmatch(r"(?:[0-9a-f]{2})+", opcode)
+            or (status == "result_mismatch" and detail == "-")
+        ):
             fail(f"{path.name} has an invalid expected result for {test}")
         signature: dict[str, object] = {
-            "status": status, "retired": int(retired), "address": address,
-            "opcode": opcode, "runner_returncode": 1,
+            "status": status,
+            "retired": int(retired),
+            "address": address,
+            "opcode": opcode,
+            "runner_returncode": 1,
         }
         if detail != "-":
             signature["detail"] = detail
@@ -253,9 +262,7 @@ def opcode_key(encoded: object) -> str:
         return ""
     offset = 0
     legacy = {0x26, 0x2E, 0x36, 0x3E, 0x64, 0x65, 0x66, 0x67, 0xF0, 0xF2, 0xF3}
-    while offset < len(data) and (
-        data[offset] in legacy or 0x40 <= data[offset] <= 0x4F
-    ):
+    while offset < len(data) and (data[offset] in legacy or 0x40 <= data[offset] <= 0x4F):
         offset += 1
     if offset >= len(data):
         return data.hex()
@@ -272,17 +279,16 @@ def opcode_key(encoded: object) -> str:
     return data[offset : offset + length].hex()
 
 
-def contract_classification(
-    config: bytes, host_features: list[str]
-) -> dict[str, str] | None:
+def contract_classification(config: bytes, host_features: list[str]) -> dict[str, str] | None:
     """Describe expectations outside the embedded guest model."""
     try:
         _, environment = fex_config.read_environment(config)
     except ValueError:
         return None
-    if any(key == b"FEX_JITFEATURES" and
-           b"enablex87fip" in value.lower().split(b",")
-           for key, value in environment):
+    if any(
+        key == b"FEX_JITFEATURES" and b"enablex87fip" in value.lower().split(b",")
+        for key, value in environment
+    ):
         return {
             "kind": "requested configuration not supported",
             "reason": "FEX_JITFEATURES=enablex87fip",
@@ -357,9 +363,7 @@ def run_one(
 
 def atomic_json(path: pathlib.Path, value: object) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temporary_name = tempfile.mkstemp(
-        prefix=f".{path.name}.", dir=path.parent
-    )
+    descriptor, temporary_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     temporary = pathlib.Path(temporary_name)
     try:
         with os.fdopen(descriptor, "w") as output:
@@ -385,7 +389,8 @@ def main() -> int:
         help="replace the default policy with a custom native-evidence record",
     )
     parser.add_argument(
-        "--guest-contract", type=pathlib.Path,
+        "--guest-contract",
+        type=pathlib.Path,
         help="use this guest-contract record with the selected policy",
     )
     arguments = parser.parse_args()
@@ -404,7 +409,8 @@ def main() -> int:
         contract_path = GUEST_CONTRACT_EXPECTATIONS
     guest_contract = (
         load_guest_contract(contract_path.resolve(), mode, tests, contradicted)
-        if contract_path is not None else {}
+        if contract_path is not None
+        else {}
     )
     if arguments.filter:
         try:
@@ -416,12 +422,19 @@ def main() -> int:
         fail("no tests selected")
 
     results_by_name: dict[str, dict[str, object]] = {}
-    with tempfile.TemporaryDirectory(prefix="fex-asm-configs-") as scratch, \
-            concurrent.futures.ThreadPoolExecutor(max_workers=arguments.jobs) as pool:
+    with (
+        tempfile.TemporaryDirectory(prefix="fex-asm-configs-") as scratch,
+        concurrent.futures.ThreadPoolExecutor(max_workers=arguments.jobs) as pool,
+    ):
         futures = {
             pool.submit(
-                run_one, runner, root, record, arguments.timeout,
-                pathlib.Path(scratch), index,
+                run_one,
+                runner,
+                root,
+                record,
+                arguments.timeout,
+                pathlib.Path(scratch),
+                index,
             ): record
             for index, record in enumerate(tests)
         }
@@ -453,23 +466,14 @@ def main() -> int:
                 continue
         else:
             continue
-        set_aside.append(
-            {"test": result["test"], "status": result["status"], "reason": reason}
-        )
+        set_aside.append({"test": result["test"], "status": result["status"], "reason": reason})
     set_aside_names = {entry["test"] for entry in set_aside}
-    policy_applicable = [
-        result for result in applicable if result["test"] not in set_aside_names
-    ]
-    policy_status_counts = Counter(
-        str(result["status"]) for result in policy_applicable
-    )
+    policy_applicable = [result for result in applicable if result["test"] not in set_aside_names]
+    policy_status_counts = Counter(str(result["status"]) for result in policy_applicable)
     policy_passed = policy_status_counts.get("passed", 0)
-    passing_set_aside = [
-        entry["test"] for entry in set_aside if entry["status"] == "passed"
-    ]
+    passing_set_aside = [entry["test"] for entry in set_aside if entry["status"] == "passed"]
     classifications = Counter(
-        result["classification"]["kind"] for result in results
-        if "classification" in result
+        result["classification"]["kind"] for result in results if "classification" in result
     )
     report = {
         "schema": 1,
@@ -487,9 +491,7 @@ def main() -> int:
         "passed_count": passed,
         "failed_count": len(applicable) - passed,
         "status_counts": dict(sorted(status_counts.items())),
-        "upstream_disabled_status_counts": dict(
-            sorted(disabled_status_counts.items())
-        ),
+        "upstream_disabled_status_counts": dict(sorted(disabled_status_counts.items())),
         "illegal_opcode_counts": dict(
             sorted(opcode_counts.items(), key=lambda item: (-item[1], item[0]))
         ),
@@ -514,23 +516,24 @@ def main() -> int:
     print(
         f"under the policy: {policy_passed}/{len(policy_applicable)} passed; "
         f"set aside {len(set_aside)} with recorded expectations"
-        + (": " + ", ".join(
-            f"{entry['test']}={entry['status']}" for entry in set_aside)
-           if set_aside else "")
+        + (
+            ": " + ", ".join(f"{entry['test']}={entry['status']}" for entry in set_aside)
+            if set_aside
+            else ""
+        )
     )
     if passing_set_aside:
-        print(
-            "set-aside tests passing FEX's expectation: " + ", ".join(passing_set_aside)
-        )
-    print("statuses: " + ", ".join(f"{key}={value}" for key, value in sorted(status_counts.items())))
+        print("set-aside tests passing FEX's expectation: " + ", ".join(passing_set_aside))
+    print(
+        "statuses: " + ", ".join(f"{key}={value}" for key, value in sorted(status_counts.items()))
+    )
     if classifications:
-        print("contract classifications: " + ", ".join(
-            f"{kind}={count}" for kind, count in sorted(classifications.items())
-        ))
-    if opcode_counts:
-        top = ", ".join(
-            f"{key}={value}" for key, value in opcode_counts.most_common(12)
+        print(
+            "contract classifications: "
+            + ", ".join(f"{kind}={count}" for kind, count in sorted(classifications.items()))
         )
+    if opcode_counts:
+        top = ", ".join(f"{key}={value}" for key, value in opcode_counts.most_common(12))
         print(f"top raw illegal opcode maps: {top}")
     return 0 if policy_passed == len(policy_applicable) else 1
 

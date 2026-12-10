@@ -67,6 +67,7 @@ exit.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -110,11 +111,15 @@ DPI = "320"
 
 # The host's line for a description (darwin/device/gpu/virtio_gpu_device.cpp) and the guest kernel's two lines.
 DESCRIPTION_LINE = re.compile(
-    r"^Virtio-GPU: scanout (\d+) frame description from flush (\d+) \(([^)]*)\): (.*)$", re.MULTILINE)
+    r"^Virtio-GPU: scanout (\d+) frame description from flush (\d+) \(([^)]*)\): (.*)$",
+    re.MULTILINE,
+)
 FEATURES_LINE = re.compile(r"\[drm\] features: (.*)$", re.MULTILINE)
 PROBE_LINE = re.compile(
     r"\[drm\] \[CONNECTOR:\d+:[^\]]+\] Colorspace and HDR_OUTPUT_METADATA attached, "
-    r"10-bit scanout formats (offered|not offered)$", re.MULTILINE)
+    r"10-bit scanout formats (offered|not offered)$",
+    re.MULTILINE,
+)
 SIGILL = re.compile(r"\bSIGILL\b|\billegal instruction\b", re.IGNORECASE)
 FIRST_DESCRIPTION = "the first since reset"
 
@@ -157,7 +162,10 @@ CONFIGURATIONS = {
     "private": ("private_emulator", ()),
     "tenbit": ("test_emulator", ("--offer-scanout-10bit",)),
     "p3": ("test_emulator", ("--display-colour=p3", "--wide-colour-boot-arg")),
-    "hdr": ("test_emulator", (f"--display-colour=p3-hdr:{HDR_CODE}:both", "--wide-colour-boot-arg")),
+    "hdr": (
+        "test_emulator",
+        (f"--display-colour=p3-hdr:{HDR_CODE}:both", "--wide-colour-boot-arg"),
+    ),
 }
 ROWS = {
     "K1": ("baseline", "accepted"),
@@ -170,6 +178,7 @@ ROWS = {
 
 
 # ---- What a boot shows.
+
 
 @dataclasses.dataclass
 class Description:
@@ -262,8 +271,15 @@ def parse_descriptions(log: str) -> list[Description]:
         eotf = re.search(r"\beotf=(\d+)", text)
         if "metadata=none" not in text and not eotf:
             raise Failure(f"a description line that is none of the host's: {text!r}")
-        found.append(Description(int(flush), cause, text, int(colourimetry.group(1)),
-                                 int(eotf.group(1)) if eotf else None))
+        found.append(
+            Description(
+                int(flush),
+                cause,
+                text,
+                int(colourimetry.group(1)),
+                int(eotf.group(1)) if eotf else None,
+            )
+        )
     return found
 
 
@@ -295,28 +311,37 @@ def decode_edid(data: bytes) -> Edid:
         problems.append(f"the EDID is {len(data)} bytes, not whole blocks")
     if data[:8] != bytes.fromhex("00ffffffffffff00"):
         problems.append("the EDID has no header")
-    blocks = [data[start:start + EDID_BLOCK] for start in range(0, len(data) - len(data) % EDID_BLOCK, EDID_BLOCK)]
+    blocks = [
+        data[start : start + EDID_BLOCK]
+        for start in range(0, len(data) - len(data) % EDID_BLOCK, EDID_BLOCK)
+    ]
     for number, block in enumerate(blocks):
         if sum(block) % 256:
             problems.append(f"block {number} has a bad checksum")
     if len(data) >= EDID_BLOCK and data[126] != len(blocks) - 1:
-        problems.append(f"the base block says {data[126]} extension(s), the EDID has {len(blocks) - 1}")
+        problems.append(
+            f"the base block says {data[126]} extension(s), the EDID has {len(blocks) - 1}"
+        )
     for number, block in enumerate(blocks[1:], 1):
         if block[0] != 0x02 or block[1] < 3:
             problems.append(f"block {number} is not a CTA-861 extension")
             continue
         end = block[2]
         if end > EDID_BLOCK - 1:
-            problems.append(f"block {number}'s data collection ends at {end}, past the block's checksum")
+            problems.append(
+                f"block {number}'s data collection ends at {end}, past the block's checksum"
+            )
             continue
         offset = 4
         while offset < end:
             header = block[offset]
             kind, length = header >> 5, header & 0x1F
             if offset + 1 + length > end:
-                problems.append(f"block {number}'s data block at {offset} runs past the end of the collection ({end})")
+                problems.append(
+                    f"block {number}'s data block at {offset} runs past the end of the collection ({end})"
+                )
                 break
-            payload = block[offset + 1:offset + 1 + length]
+            payload = block[offset + 1 : offset + 1 + length]
             if kind == 7 and length >= 1:
                 if payload[0] == 0x05 and length == 3:
                     colorimetry = (payload[1], payload[2])
@@ -324,9 +349,14 @@ def decode_edid(data: bytes) -> Edid:
                     hdr = (payload[1], payload[2], payload[3], payload[4], payload[5])
             offset += 1 + length
     base = data[:EDID_BLOCK]
-    return Edid(data, problems, colorimetry, hdr,
-                base[CHROMATICITY_OFFSET:CHROMATICITY_OFFSET + 10] if len(base) == EDID_BLOCK else b"",
-                bool(len(base) == EDID_BLOCK and base[FEATURES_OFFSET] & SRGB_FEATURE_BIT))
+    return Edid(
+        data,
+        problems,
+        colorimetry,
+        hdr,
+        base[CHROMATICITY_OFFSET : CHROMATICITY_OFFSET + 10] if len(base) == EDID_BLOCK else b"",
+        bool(len(base) == EDID_BLOCK and base[FEATURES_OFFSET] & SRGB_FEATURE_BIT),
+    )
 
 
 def parse_screen(dump: str) -> Screen:
@@ -342,13 +372,18 @@ def parse_screen(dump: str) -> Screen:
         for name, value in re.findall(r"(\w+)=(true|false)", support.group(1)):
             flags[name] = value == "true"
     if not modes or wide is None or not support:
-        raise Failure("SurfaceFlinger's dump has no colour modes, wide-colour line or HWC support line")
+        raise Failure(
+            "SurfaceFlinger's dump has no colour modes, wide-colour line or HWC support line"
+        )
     # A changed dump must not read as "no HDR": every support field the rows judge and an output type are required.
     absent = [name for name in HWC_SUPPORT_FIELDS if name not in flags]
     output_types = set(re.findall(r"hdrOutputType=(\w+)", dump))
     if absent or not output_types:
-        raise Failure(f"SurfaceFlinger's dump has no HWC support field(s) {absent}"
-                      if absent else "SurfaceFlinger's dump has no hdrOutputType")
+        raise Failure(
+            f"SurfaceFlinger's dump has no HWC support field(s) {absent}"
+            if absent
+            else "SurfaceFlinger's dump has no hdrOutputType"
+        )
     return Screen(modes, wide.group(1) == "1", flags, output_types)
 
 
@@ -361,9 +396,13 @@ def visible_frame(frame: bytes) -> tuple[str, bool]:
     return digest.hexdigest()[:16], not any(any(channel) for channel in channels)
 
 
-def window_counts(samples: list[tuple[float, str, bool]], start: float, end: float) -> collections.Counter:
+def window_counts(
+    samples: list[tuple[float, str, bool]], start: float, end: float
+) -> collections.Counter:
     """How often each non-black frame digest was sampled between `start` and `end`."""
-    return collections.Counter(digest for when, digest, black in samples if start <= when < end and not black)
+    return collections.Counter(
+        digest for when, digest, black in samples if start <= when < end and not black
+    )
 
 
 def held_frames(samples: list[tuple[float, str, bool]], end: float) -> tuple[str, ...]:
@@ -374,7 +413,12 @@ def held_frames(samples: list[tuple[float, str, bool]], end: float) -> tuple[str
     count = 0
 
     def close() -> None:
-        if digest is not None and count >= 2 and last - first >= HELD_SECONDS and (not held or held[-1] != digest):
+        if (
+            digest is not None
+            and count >= 2
+            and last - first >= HELD_SECONDS
+            and (not held or held[-1] != digest)
+        ):
             held.append(digest)
 
     for when, sample, black in samples:
@@ -394,14 +438,23 @@ def held_frames(samples: list[tuple[float, str, bool]], end: float) -> tuple[str
 
 
 def frames_from(samples: list[tuple[float, str, bool]], boot_done: float) -> Frames:
-    counts = window_counts(samples, boot_done + SETTLE_SECONDS, boot_done + SETTLE_SECONDS + WINDOW_SECONDS)
+    counts = window_counts(
+        samples, boot_done + SETTLE_SECONDS, boot_done + SETTLE_SECONDS + WINDOW_SECONDS
+    )
     top = tuple(counts.most_common(TOP_FRAMES))
     end = boot_done - HELD_MARGIN_SECONDS
-    return Frames(held_frames(samples, end), top[0][0] if top else None, top[0][1] if top else 0,
-                  sum(1 for when, _, black in samples if when < end and not black), sum(counts.values()), top)
+    return Frames(
+        held_frames(samples, end),
+        top[0][0] if top else None,
+        top[0][1] if top else 0,
+        sum(1 for when, _, black in samples if when < end and not black),
+        sum(counts.values()),
+        top,
+    )
 
 
 # ---- The rows: each reads observations and returns what is wrong.
+
 
 def guest_faults(observation: Observation) -> list[str]:
     """A guest illegal instruction anywhere in a boot's whole launcher log (the repository treats it as a
@@ -417,15 +470,21 @@ def common_problems(observation: Observation) -> list[str]:
     problems: list[str] = []
     name = observation.name
     if len(observation.frames.held) < MIN_HELD_FRAMES:
-        problems.append(f"{name}: the boot animation held {len(observation.frames.held)} frame(s) before the boot "
-                        f"completed ({observation.frames.sampled} samples), not {MIN_HELD_FRAMES} or more")
+        problems.append(
+            f"{name}: the boot animation held {len(observation.frames.held)} frame(s) before the boot "
+            f"completed ({observation.frames.sampled} samples), not {MIN_HELD_FRAMES} or more"
+        )
     frames = observation.frames
     if frames.screen is None or frames.screen_count < STABLE_SAMPLES:
-        problems.append(f"{name}: no stable screen frame (the most common had {frames.screen_count} of "
-                        f"{frames.window} samples)")
+        problems.append(
+            f"{name}: no stable screen frame (the most common had {frames.screen_count} of "
+            f"{frames.window} samples)"
+        )
     elif len(frames.top) > 1 and frames.screen_count < REST_FACTOR * frames.top[1][1]:
-        problems.append(f"{name}: no resting screen frame (the most common had {frames.screen_count} samples, the "
-                        f"next {frames.top[1][1]})")
+        problems.append(
+            f"{name}: no resting screen frame (the most common had {frames.screen_count} samples, the "
+            f"next {frames.top[1][1]})"
+        )
     edid = decode_edid(observation.edid)
     problems += [f"{name} EDID: {problem}" for problem in edid.problems]
     return problems
@@ -435,12 +494,21 @@ def srgb_descriptions(observation: Observation) -> list[str]:
     """What is wrong with the descriptions the host logged: each must be sRGB SDR, and there must be one."""
     descriptions = observation.descriptions
     if not descriptions:
-        return [f"{observation.name}: the host logged no description although the kernel negotiated the extension"]
-    problems = [f"{observation.name}: the host logged a description that is not sRGB SDR: {description.text}"
-                for description in descriptions if not description.sdr]
-    first = [description for description in descriptions if description.cause.endswith(FIRST_DESCRIPTION)]
+        return [
+            f"{observation.name}: the host logged no description although the kernel negotiated the extension"
+        ]
+    problems = [
+        f"{observation.name}: the host logged a description that is not sRGB SDR: {description.text}"
+        for description in descriptions
+        if not description.sdr
+    ]
+    first = [
+        description for description in descriptions if description.cause.endswith(FIRST_DESCRIPTION)
+    ]
     if len(first) != 1:
-        problems.append(f"{observation.name}: the host logged {len(first)} first descriptions, not one")
+        problems.append(
+            f"{observation.name}: the host logged {len(first)} first descriptions, not one"
+        )
     return problems
 
 
@@ -457,11 +525,15 @@ def same_animation(left: tuple[str, ...], right: tuple[str, ...]) -> bool:
 def same_frames(left: Observation, right: Observation) -> list[str]:
     problems = []
     if not same_animation(left.frames.held, right.frames.held):
-        problems.append(f"the boot animation's held frames of {left.name} {list(left.frames.held)} are not those of "
-                        f"{right.name} {list(right.frames.held)}")
+        problems.append(
+            f"the boot animation's held frames of {left.name} {list(left.frames.held)} are not those of "
+            f"{right.name} {list(right.frames.held)}"
+        )
     if left.frames.screen != right.frames.screen:
-        problems.append(f"the screen of {left.name} ({left.frames.screen}) is not {right.name}'s "
-                        f"({right.frames.screen})")
+        problems.append(
+            f"the screen of {left.name} ({left.frames.screen}) is not {right.name}'s "
+            f"({right.frames.screen})"
+        )
     return problems
 
 
@@ -469,7 +541,9 @@ def srgb_edid(observation: Observation) -> list[str]:
     edid = decode_edid(observation.edid)
     problems = []
     if len(observation.edid) != EDID_BLOCK:
-        problems.append(f"{observation.name}: the EDID is {len(observation.edid)} bytes, today's is {EDID_BLOCK}")
+        problems.append(
+            f"{observation.name}: the EDID is {len(observation.edid)} bytes, today's is {EDID_BLOCK}"
+        )
     if edid.colorimetry or edid.hdr:
         problems.append(f"{observation.name}: the EDID has a colour block")
     if edid.chromaticity != SRGB_CHROMATICITY or not edid.srgb_flag:
@@ -488,7 +562,9 @@ def row_k1(baseline: Observation, accepted: Observation) -> list[str]:
             problems.append(f"{observation.name}: the accepted kernel names the colour extension")
         problems += srgb_edid(observation)
     if baseline.features != accepted.features:
-        problems.append("the feature bits differ between the host before the extension and this one")
+        problems.append(
+            "the feature bits differ between the host before the extension and this one"
+        )
     if baseline.edid != accepted.edid:
         problems.append("the EDID differs between the host before the extension and this one")
     return problems + same_frames(baseline, accepted)
@@ -497,24 +573,37 @@ def row_k1(baseline: Observation, accepted: Observation) -> list[str]:
 def kernel_with_extension(observation: Observation, ten_bit: bool) -> list[str]:
     problems = []
     if not observation.feature(FEATURE_COLOUR):
-        problems.append(f"{observation.name}: the colour feature (bit {FEATURE_COLOUR}) was not negotiated")
+        problems.append(
+            f"{observation.name}: the colour feature (bit {FEATURE_COLOUR}) was not negotiated"
+        )
     if observation.feature(FEATURE_SCANOUT_10BIT) != ten_bit:
-        problems.append(f"{observation.name}: the 10-bit feature (bit {FEATURE_SCANOUT_10BIT}) is "
-                        f"{'off' if ten_bit else 'on'}")
+        problems.append(
+            f"{observation.name}: the 10-bit feature (bit {FEATURE_SCANOUT_10BIT}) is "
+            f"{'off' if ten_bit else 'on'}"
+        )
     if not observation.feature(FEATURE_MEMORY_REPORT):
-        problems.append(f"{observation.name}: the memory report feature (bit {FEATURE_MEMORY_REPORT}) was lost")
+        problems.append(
+            f"{observation.name}: the memory report feature (bit {FEATURE_MEMORY_REPORT}) was lost"
+        )
     features = observation.kernel_features
     if features.get("color") is not True or features.get("scanout_10bit") is not ten_bit:
         problems.append(f"{observation.name}: the kernel's feature line says {features}")
     expected = "offered" if ten_bit else "not offered"
     if observation.probe != expected:
-        problems.append(f"{observation.name}: the kernel's probe line says the 10-bit formats are {observation.probe!r}, "
-                        f"not {expected!r}")
+        problems.append(
+            f"{observation.name}: the kernel's probe line says the 10-bit formats are {observation.probe!r}, "
+            f"not {expected!r}"
+        )
     return problems
 
 
 def row_k2(accepted: Observation, private: Observation) -> list[str]:
-    problems = common_problems(accepted) + common_problems(private) + kernel_with_extension(private, False) + srgb_descriptions(private)
+    problems = (
+        common_problems(accepted)
+        + common_problems(private)
+        + kernel_with_extension(private, False)
+        + srgb_descriptions(private)
+    )
     problems += srgb_edid(private)
     if private.edid != accepted.edid:
         problems.append("the EDID differs from the accepted kernel's")
@@ -522,7 +611,12 @@ def row_k2(accepted: Observation, private: Observation) -> list[str]:
 
 
 def row_k3(private: Observation, tenbit: Observation) -> list[str]:
-    problems = common_problems(private) + common_problems(tenbit) + kernel_with_extension(tenbit, True) + srgb_descriptions(tenbit)
+    problems = (
+        common_problems(private)
+        + common_problems(tenbit)
+        + kernel_with_extension(tenbit, True)
+        + srgb_descriptions(tenbit)
+    )
     problems += srgb_edid(tenbit)
     if tenbit.edid != private.edid:
         problems.append("the EDID differs from the product launcher's")
@@ -536,24 +630,38 @@ def sdr_screen(observation: Observation) -> list[str]:
         return [f"{observation.name}: no SurfaceFlinger reading"]
     problems = []
     if screen.modes != ["NATIVE"] or screen.wide_colour:
-        problems.append(f"{observation.name}: SurfaceFlinger lists {screen.modes} (wide colour {screen.wide_colour}); "
-                        "this release lists NATIVE only")
+        problems.append(
+            f"{observation.name}: SurfaceFlinger lists {screen.modes} (wide colour {screen.wide_colour}); "
+            "this release lists NATIVE only"
+        )
     if any(screen.hdr_support.values()) or screen.hdr_output_types - {"SDR"}:
-        problems.append(f"{observation.name}: SurfaceFlinger reports an HDR type: {screen.hdr_support}, "
-                        f"{screen.hdr_output_types}")
+        problems.append(
+            f"{observation.name}: SurfaceFlinger reports an HDR type: {screen.hdr_support}, "
+            f"{screen.hdr_output_types}"
+        )
     if observation.boot_property != "1":
-        problems.append(f"{observation.name}: the wide-colour boot argument did not reach the guest "
-                        f"(ro.boot.kernarium.wide_colour is {observation.boot_property!r})")
+        problems.append(
+            f"{observation.name}: the wide-colour boot argument did not reach the guest "
+            f"(ro.boot.kernarium.wide_colour is {observation.boot_property!r})"
+        )
     return problems
 
 
 def row_k4(private: Observation, p3: Observation) -> list[str]:
-    problems = common_problems(private) + common_problems(p3) + kernel_with_extension(p3, False) + srgb_descriptions(p3) + sdr_screen(p3)
+    problems = (
+        common_problems(private)
+        + common_problems(p3)
+        + kernel_with_extension(p3, False)
+        + srgb_descriptions(p3)
+        + sdr_screen(p3)
+    )
     edid = decode_edid(p3.edid)
     if len(p3.edid) != 2 * EDID_BLOCK:
         problems.append(f"p3: the EDID is {len(p3.edid)} bytes, not a base block and one extension")
     if edid.chromaticity != P3_CHROMATICITY or edid.srgb_flag:
-        problems.append(f"p3: the EDID's chromaticity is {edid.chromaticity.hex()}, not Display P3's with the sRGB flag off")
+        problems.append(
+            f"p3: the EDID's chromaticity is {edid.chromaticity.hex()}, not Display P3's with the sRGB flag off"
+        )
     if edid.colorimetry != P3_COLORIMETRY:
         problems.append(f"p3: the colorimetry block is {edid.colorimetry}, not {P3_COLORIMETRY}")
     if edid.hdr is not None:
@@ -562,12 +670,22 @@ def row_k4(private: Observation, p3: Observation) -> list[str]:
 
 
 def row_k5(private: Observation, hdr: Observation) -> list[str]:
-    problems = common_problems(private) + common_problems(hdr) + kernel_with_extension(hdr, False) + srgb_descriptions(hdr) + sdr_screen(hdr)
+    problems = (
+        common_problems(private)
+        + common_problems(hdr)
+        + kernel_with_extension(hdr, False)
+        + srgb_descriptions(hdr)
+        + sdr_screen(hdr)
+    )
     edid = decode_edid(hdr.edid)
     if len(hdr.edid) != 2 * EDID_BLOCK:
-        problems.append(f"hdr: the EDID is {len(hdr.edid)} bytes, not a base block and one extension")
+        problems.append(
+            f"hdr: the EDID is {len(hdr.edid)} bytes, not a base block and one extension"
+        )
     if edid.chromaticity != P3_CHROMATICITY or edid.srgb_flag:
-        problems.append(f"hdr: the EDID's chromaticity is {edid.chromaticity.hex()}, not Display P3's with the sRGB flag off")
+        problems.append(
+            f"hdr: the EDID's chromaticity is {edid.chromaticity.hex()}, not Display P3's with the sRGB flag off"
+        )
     if edid.colorimetry != HDR_COLORIMETRY:
         problems.append(f"hdr: the colorimetry block is {edid.colorimetry}, not {HDR_COLORIMETRY}")
     if edid.hdr != (HDR_EOTFS_BOTH, 1, HDR_CODE, HDR_CODE, 64):
@@ -585,23 +703,39 @@ def row_k7(hdr: Observation) -> list[str]:
     # The host kept the description it held and cleared "described since reset" on the wake; the kernel's notifier
     # cleared its own record of what it sent, so the next commit described the frame again.
     if reading.after != reading.before + 1:
-        problems.append(f"the host logged {reading.after - reading.before} first description(s) after the wake, "
-                        "not one")
+        problems.append(
+            f"the host logged {reading.after - reading.before} first description(s) after the wake, "
+            "not one"
+        )
     if reading.last_flush_after <= reading.last_flush_before:
-        problems.append(f"the description after the wake applies from flush {reading.last_flush_after}, "
-                        f"not after flush {reading.last_flush_before}")
-    problems += [f"hdr: a description after the wake is not sRGB SDR: {description.text}"
-                 for description in parse_descriptions(hdr.log_after) if not description.sdr]
+        problems.append(
+            f"the description after the wake applies from flush {reading.last_flush_after}, "
+            f"not after flush {reading.last_flush_before}"
+        )
+    problems += [
+        f"hdr: a description after the wake is not sRGB SDR: {description.text}"
+        for description in parse_descriptions(hdr.log_after)
+        if not description.sdr
+    ]
     return problems
 
 
 # ---- Booting and reading a guest.
 
+
 def adb_binary(adb: str, serial: str, command: str, seconds: int = 60) -> bytes:
-    result = subprocess.run([adb, "-s", serial, "exec-out", command], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, timeout=seconds, check=False)
+    result = subprocess.run(
+        [adb, "-s", serial, "exec-out", command],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=seconds,
+        check=False,
+    )
     if result.returncode != 0:
-        raise Failure(f"adb exec-out {command!r} exited {result.returncode}: {result.stderr.decode(errors='replace')}")
+        raise Failure(
+            f"adb exec-out {command!r} exited {result.returncode}: {result.stderr.decode(errors='replace')}"
+        )
     return result.stdout
 
 
@@ -616,6 +750,7 @@ class Sampler(threading.Thread):
 
     def run(self) -> None:
         import run_android_wide_render_targets as wide  # The one reader of the launcher's VNC display.
+
         while not self.stopping.is_set():
             try:
                 _, _, frame = wide.grab_screen(self.port, GRAB_SECONDS)
@@ -653,15 +788,18 @@ class Console:
             reply.unlink(missing_ok=True)
             endpoint.bind(str(reply))
             data = command.encode()
-            endpoint.sendto(struct.pack("<III", self.MAGIC, self.VERSION, len(data)) + data.ljust(self.DATA, b"\0"),
-                            str(self.socket_path()))
+            endpoint.sendto(
+                struct.pack("<III", self.MAGIC, self.VERSION, len(data))
+                + data.ljust(self.DATA, b"\0"),
+                str(self.socket_path()),
+            )
             endpoint.settimeout(seconds)
             try:
                 answer = endpoint.recv(12 + self.DATA)
             except socket.timeout:
                 raise Failure(f"mconsole {command}: no reply in {seconds:.0f} s") from None
             error, _, length = struct.unpack_from("<III", answer)
-            return error, answer[12:12 + length].decode(errors="replace").rstrip("\0")
+            return error, answer[12 : 12 + length].decode(errors="replace").rstrip("\0")
         finally:
             endpoint.close()
             reply.unlink(missing_ok=True)
@@ -682,7 +820,10 @@ class Console:
             error, text = self.exchange("suspend", max(1.0, deadline - time.monotonic()))
             if not error:
                 return text
-            if not text.startswith(SUSPEND_BUSY) or time.monotonic() + SUSPEND_RETRY_SECONDS >= deadline:
+            if (
+                not text.startswith(SUSPEND_BUSY)
+                or time.monotonic() + SUSPEND_RETRY_SECONDS >= deadline
+            ):
                 raise Failure(f"mconsole suspend failed after {asks} ask(s): {text!r}")
             time.sleep(SUSPEND_RETRY_SECONDS)
 
@@ -703,16 +844,30 @@ def wait_for(description: str, seconds: float, check) -> None:
     raise Failure(f"{description}: {message}")
 
 
-def suspend_and_wake(device: guest_proc.Device, console: Console, log_path: pathlib.Path) -> SuspendReading:
+def suspend_and_wake(
+    device: guest_proc.Device, console: Console, log_path: pathlib.Path
+) -> SuspendReading:
     before, last_before = count_first(log_path.read_text(errors="replace"))
     answer = console.suspend()
     time.sleep(4)
     console.request("wake", 30)
-    wait_for("the guest answers after the wake", 120,
-             lambda: None if device.connect() and device.shell("getprop sys.boot_completed") == "1" else "no answer")
+    wait_for(
+        "the guest answers after the wake",
+        120,
+        lambda: (
+            None
+            if device.connect() and device.shell("getprop sys.boot_completed") == "1"
+            else "no answer"
+        ),
+    )
     # The logo of the setup wizard keeps committing frames; the first commit after the wake describes again.
-    wait_for("the host logs the next description", 120,
-             lambda: None if count_first(log_path.read_text(errors="replace"))[0] > before else "none yet")
+    wait_for(
+        "the host logs the next description",
+        120,
+        lambda: (
+            None if count_first(log_path.read_text(errors="replace"))[0] > before else "none yet"
+        ),
+    )
     after, last_after = count_first(log_path.read_text(errors="replace"))
     return SuspendReading(before, after, last_before, last_after, answer)
 
@@ -726,10 +881,30 @@ def observe(name: str, options: argparse.Namespace, adb: str, scratch: pathlib.P
     private = pathlib.Path(tempfile.mkdtemp(prefix="uml-clx-"))
     log_path = directory / "launcher.log"
     serial = f"127.0.0.1:{options.adb_port}"
-    launch = [sys.executable, str(guest_proc.LAUNCHER), "--instance", str(directory / "instance"), "--adb", adb,
-              "--adb-port", str(options.adb_port), "--display", "vnc", "--vnc-port", str(options.vnc_port),
-              "--cpus", str(options.cpus), "--dpi", DPI, "--boot-timeout", str(options.boot_timeout),
-              "--audio-output", "null", "--emulator", str(emulator)]
+    launch = [
+        sys.executable,
+        str(guest_proc.LAUNCHER),
+        "--instance",
+        str(directory / "instance"),
+        "--adb",
+        adb,
+        "--adb-port",
+        str(options.adb_port),
+        "--display",
+        "vnc",
+        "--vnc-port",
+        str(options.vnc_port),
+        "--cpus",
+        str(options.cpus),
+        "--dpi",
+        DPI,
+        "--boot-timeout",
+        str(options.boot_timeout),
+        "--audio-output",
+        "null",
+        "--emulator",
+        str(emulator),
+    ]
     if options.release:
         launch += ["--release", str(options.release)]
     launch += [f"--launcher-argument={argument}" for argument in arguments]
@@ -738,20 +913,30 @@ def observe(name: str, options: argparse.Namespace, adb: str, scratch: pathlib.P
     result = Observation(name)
     try:
         with open(log_path, "wb") as log:
-            guest = subprocess.Popen(launch, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                                     env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "TMPDIR": str(private)})
+            guest = subprocess.Popen(
+                launch,
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "TMPDIR": str(private)},
+            )
         sampler.start()
         device = guest_proc.Device(adb, serial)
         guest_proc.wait_booted(device, options.boot_timeout, guest)
         boot_done = time.monotonic()
-        result.features = parse_features(device.shell(
-            "for d in /sys/bus/virtio/devices/virtio*; do echo $d $(cat $d/device 2>/dev/null) "
-            "$(cat $d/features 2>/dev/null); done"))
+        result.features = parse_features(
+            device.shell(
+                "for d in /sys/bus/virtio/devices/virtio*; do echo $d $(cat $d/device 2>/dev/null) "
+                "$(cat $d/features 2>/dev/null); done"
+            )
+        )
         result.edid = adb_binary(adb, serial, "cat /sys/class/drm/card0-Virtual-1/edid")
         result.boot_property = device.shell("getprop ro.boot.kernarium.wide_colour")
         time.sleep(SETTLE_SECONDS + WINDOW_SECONDS + 2)
         result.frames = frames_from(sampler.samples, boot_done)
-        result.screen = parse_screen(device.run("-s", serial, "shell", "dumpsys SurfaceFlinger", timeout=120).stdout)
+        result.screen = parse_screen(
+            device.run("-s", serial, "shell", "dumpsys SurfaceFlinger", timeout=120).stdout
+        )
         result.log = log_path.read_text(errors="replace")
         if name == "hdr" and "K7" in options.rows:
             try:
@@ -762,8 +947,14 @@ def observe(name: str, options: argparse.Namespace, adb: str, scratch: pathlib.P
         sampler.stop()
         if guest is not None:
             guest_proc.stop_launcher(guest)
-            subprocess.run([adb, "disconnect", serial], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL, timeout=30, check=False)
+            subprocess.run(
+                [adb, "disconnect", serial],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=30,
+                check=False,
+            )
         shutil.rmtree(private, ignore_errors=True)
     result.log_after = log_path.read_text(errors="replace")
     if options.evidence:
@@ -779,15 +970,18 @@ def summary(observation: Observation) -> str:
         f"{int(observation.feature(23))}; kernel {observation.kernel_features}; probe {observation.probe!r}",
         f"  EDID {len(observation.edid)} bytes sha256 {hashlib.sha256(observation.edid).hexdigest()[:16]}"
         + (f", colorimetry {edid.colorimetry}, HDR {edid.hdr}" if edid else ""),
-        f"  {len(descriptions)} host description(s): " + "; ".join(
-            f"flush {d.flush} {d.text}" for d in descriptions[:3]) + (" ..." if len(descriptions) > 3 else ""),
+        f"  {len(descriptions)} host description(s): "
+        + "; ".join(f"flush {d.flush} {d.text}" for d in descriptions[:3])
+        + (" ..." if len(descriptions) > 3 else ""),
         f"  frames: boot animation held {list(observation.frames.held)} of {observation.frames.sampled} samples, "
         f"screen {observation.frames.screen} x{observation.frames.screen_count} of {observation.frames.window}; "
         f"window top {list(observation.frames.top)}",
     ]
     if observation.screen:
-        lines.append(f"  SurfaceFlinger: modes {observation.screen.modes}, wide colour {observation.screen.wide_colour}, "
-                     f"hdr {observation.screen.hdr_support}, output types {sorted(observation.screen.hdr_output_types)}")
+        lines.append(
+            f"  SurfaceFlinger: modes {observation.screen.modes}, wide colour {observation.screen.wide_colour}, "
+            f"hdr {observation.screen.hdr_support}, output types {sorted(observation.screen.hdr_output_types)}"
+        )
     if observation.suspend:
         lines.append(f"  suspend: {observation.suspend}")
     return "\n".join(lines)
@@ -796,7 +990,14 @@ def summary(observation: Observation) -> str:
 def evaluate(row: str, observations: dict[str, Observation]) -> list[str]:
     pair = [observations[name] for name in ROWS[row]]
     faults = [problem for observation in pair for problem in guest_faults(observation)]
-    return faults + {"K1": row_k1, "K2": row_k2, "K3": row_k3, "K4": row_k4, "K5": row_k5, "K7": row_k7}[row](*pair)
+    return faults + {
+        "K1": row_k1,
+        "K2": row_k2,
+        "K3": row_k3,
+        "K4": row_k4,
+        "K5": row_k5,
+        "K7": row_k7,
+    }[row](*pair)
 
 
 def needed_emulators(rows: list[str]) -> set[str]:
@@ -805,23 +1006,48 @@ def needed_emulators(rows: list[str]) -> set[str]:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--release", type=pathlib.Path, help="release directory (default: the accepted release)")
+    parser.add_argument(
+        "--release", type=pathlib.Path, help="release directory (default: the accepted release)"
+    )
     parser.add_argument("--adb", default="adb")
-    parser.add_argument("--baseline-emulator", type=pathlib.Path,
-                        help="the Android macOS executable of the host before the extension (K1)")
-    parser.add_argument("--accepted-emulator", type=pathlib.Path,
-                        help="this host's Android macOS executable with the accepted kernel (K1, K2)")
-    parser.add_argument("--private-emulator", type=pathlib.Path,
-                        help="this host's Android macOS executable with the kernel that has the extension")
-    parser.add_argument("--test-emulator", type=pathlib.Path,
-                        help="the colour test launcher with the kernel that has the extension (K3 to K7)")
-    parser.add_argument("--rows", default=",".join(ROWS), help="rows to run, comma separated (default: all)")
-    parser.add_argument("--evidence", type=pathlib.Path, help="a directory for each boot's launcher log")
-    parser.add_argument("--adb-port", type=int,
-                        default=slot_ports.slot_port(slot_ports.ADB_OFFSET, DEFAULT_ADB_PORT),
-                        help="loopback port the launcher forwards adbd to (default: the guest slot's first port)")
-    parser.add_argument("--vnc-port", type=int, default=slot_ports.slot_port(VNC_OFFSET, DEFAULT_VNC_PORT),
-                        help="loopback port of the launcher's VNC display (default: the guest slot's second port)")
+    parser.add_argument(
+        "--baseline-emulator",
+        type=pathlib.Path,
+        help="the Android macOS executable of the host before the extension (K1)",
+    )
+    parser.add_argument(
+        "--accepted-emulator",
+        type=pathlib.Path,
+        help="this host's Android macOS executable with the accepted kernel (K1, K2)",
+    )
+    parser.add_argument(
+        "--private-emulator",
+        type=pathlib.Path,
+        help="this host's Android macOS executable with the kernel that has the extension",
+    )
+    parser.add_argument(
+        "--test-emulator",
+        type=pathlib.Path,
+        help="the colour test launcher with the kernel that has the extension (K3 to K7)",
+    )
+    parser.add_argument(
+        "--rows", default=",".join(ROWS), help="rows to run, comma separated (default: all)"
+    )
+    parser.add_argument(
+        "--evidence", type=pathlib.Path, help="a directory for each boot's launcher log"
+    )
+    parser.add_argument(
+        "--adb-port",
+        type=int,
+        default=slot_ports.slot_port(slot_ports.ADB_OFFSET, DEFAULT_ADB_PORT),
+        help="loopback port the launcher forwards adbd to (default: the guest slot's first port)",
+    )
+    parser.add_argument(
+        "--vnc-port",
+        type=int,
+        default=slot_ports.slot_port(VNC_OFFSET, DEFAULT_VNC_PORT),
+        help="loopback port of the launcher's VNC display (default: the guest slot's second port)",
+    )
     parser.add_argument("--cpus", type=int, default=4)
     parser.add_argument("--boot-timeout", type=int, default=900)
     return parser
@@ -834,9 +1060,13 @@ def main() -> int:
     unknown = [row for row in options.rows if row not in ROWS]
     if unknown:
         parser.error(f"unknown rows {unknown}; the rows are {list(ROWS)}")
-    missing = [name for name in sorted(needed_emulators(options.rows)) if getattr(options, name) is None]
+    missing = [
+        name for name in sorted(needed_emulators(options.rows)) if getattr(options, name) is None
+    ]
     if missing:
-        parser.error("these rows need " + ", ".join("--" + name.replace("_", "-") for name in missing))
+        parser.error(
+            "these rows need " + ", ".join("--" + name.replace("_", "-") for name in missing)
+        )
     if options.evidence:
         options.evidence.mkdir(parents=True, exist_ok=True)
     adb = shutil.which(options.adb) or options.adb
@@ -856,7 +1086,10 @@ def main() -> int:
     verdicts: dict[str, list[str]] = {}
     for row in options.rows:
         verdicts[row] = evaluate(row, observations)
-        print(f"{'PASS' if not verdicts[row] else 'FAIL'} {row}" + "".join(f"\n  {problem}" for problem in verdicts[row]))
+        print(
+            f"{'PASS' if not verdicts[row] else 'FAIL'} {row}"
+            + "".join(f"\n  {problem}" for problem in verdicts[row])
+        )
     failed = [row for row, problems in verdicts.items() if problems]
     print(f"{len(options.rows) - len(failed)} of {len(options.rows)} rows passed")
     return 1 if failed else 0

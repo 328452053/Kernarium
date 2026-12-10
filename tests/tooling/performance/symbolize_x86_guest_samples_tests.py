@@ -4,6 +4,7 @@
 files, a hand-written profile and a code map, none copied from an image."""
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -21,8 +22,7 @@ import unittest
 import unittest.mock
 
 
-SCRIPT = (pathlib.Path(__file__).resolve().parents[2] /
-          "perf/symbolize_x86_guest_samples.py")
+SCRIPT = pathlib.Path(__file__).resolve().parents[2] / "perf/symbolize_x86_guest_samples.py"
 SPEC = importlib.util.spec_from_file_location("symbolize_x86", SCRIPT)
 assert SPEC is not None and SPEC.loader is not None
 tool = importlib.util.module_from_spec(SPEC)
@@ -33,17 +33,18 @@ PAGE = 4096
 TEXT_VADDR = 0x401000
 # (name, st_info, value, size): functions in .text, a data object and an
 # arm-style mapping symbol, which must not name code.
-ELF_SYMBOLS = [("alpha", 0x12, TEXT_VADDR, 0x100),
-               ("beta", 0x12, TEXT_VADDR + 0x100, 0x40),
-               ("big", 0x12, TEXT_VADDR + 0x200, 0x1000),
-               ("$x", 0x00, TEXT_VADDR, 0),
-               ("table", 0x11, TEXT_VADDR + 0x1300, 0x10)]
+ELF_SYMBOLS = [
+    ("alpha", 0x12, TEXT_VADDR, 0x100),
+    ("beta", 0x12, TEXT_VADDR + 0x100, 0x40),
+    ("big", 0x12, TEXT_VADDR + 0x200, 0x1000),
+    ("$x", 0x00, TEXT_VADDR, 0),
+    ("table", 0x11, TEXT_VADDR + 0x1300, 0x10),
+]
 
 
 def code(length: int, seed: int) -> bytes:
     """Bytes no two pages of which agree."""
-    return bytes((index * 7 + index // 251 + seed) & 0xFF
-                 for index in range(length))
+    return bytes((index * 7 + index // 251 + seed) & 0xFF for index in range(length))
 
 
 def build_elf(machine: int = 62, symbols: bool = True, seed: int = 3) -> bytes:
@@ -69,25 +70,61 @@ def build_elf(machine: int = 62, symbols: bool = True, seed: int = 3) -> bytes:
         (7, 1, 3, 0x405000, data_offset, len(data), 0, 0, 8, 0),
     ]
     if symbols:
-        sections += [(13, 2, 0, 0, symtab_offset, len(table), 4, 1, 8, 24),
-                     (21, 3, 0, 0, strtab_offset, len(strtab), 0, 0, 1, 0)]
+        sections += [
+            (13, 2, 0, 0, symtab_offset, len(table), 4, 1, 8, 24),
+            (21, 3, 0, 0, strtab_offset, len(strtab), 0, 0, 1, 0),
+        ]
     sections.append((29, 3, 0, 0, names_offset, len(names), 0, 0, 1, 0))
-    header = struct.pack("<4sBBBBB7sHHIQQQIHHHHHH", b"\x7fELF", 2, 1, 1, 0, 0,
-                         b"", 3, machine, 1, TEXT_VADDR, 64, shoff, 0, 64, 56,
-                         3, 64, len(sections), len(sections) - 1)
-    segments = [struct.pack("<IIQQQQQQ", 1, 5, text_offset, TEXT_VADDR,
-                            TEXT_VADDR, len(text), len(text), 0x1000),
-                struct.pack("<IIQQQQQQ", 1, 6, data_offset, 0x405000, 0x405000,
-                            len(data), len(data) + 0x100, 0x1000),
-                struct.pack("<IIQQQQQQ", 4, 4, 0, 0, 0, 0, 0, 8)]
+    header = struct.pack(
+        "<4sBBBBB7sHHIQQQIHHHHHH",
+        b"\x7fELF",
+        2,
+        1,
+        1,
+        0,
+        0,
+        b"",
+        3,
+        machine,
+        1,
+        TEXT_VADDR,
+        64,
+        shoff,
+        0,
+        64,
+        56,
+        3,
+        64,
+        len(sections),
+        len(sections) - 1,
+    )
+    segments = [
+        struct.pack(
+            "<IIQQQQQQ", 1, 5, text_offset, TEXT_VADDR, TEXT_VADDR, len(text), len(text), 0x1000
+        ),
+        struct.pack(
+            "<IIQQQQQQ", 1, 6, data_offset, 0x405000, 0x405000, len(data), len(data) + 0x100, 0x1000
+        ),
+        struct.pack("<IIQQQQQQ", 4, 4, 0, 0, 0, 0, 0, 8),
+    ]
     image = bytearray(header + b"".join(segments))
     image += bytes(text_offset - len(image)) + text
     image += bytes(data_offset - len(image)) + data
     image += table + strtab + names
     for fields in sections:
-        image += struct.pack("<IIQQQQIIQQ", fields[0], fields[1], fields[2],
-                             fields[3], fields[4], fields[5], fields[6],
-                             fields[7], fields[8], fields[9])
+        image += struct.pack(
+            "<IIQQQQIIQQ",
+            fields[0],
+            fields[1],
+            fields[2],
+            fields[3],
+            fields[4],
+            fields[5],
+            fields[6],
+            fields[7],
+            fields[8],
+            fields[9],
+        )
     return bytes(image)
 
 
@@ -100,15 +137,15 @@ def build_pe(machine: int = 0x8664, seed: int = 9) -> bytes:
     text = code(0x1400, seed)
     edata = bytearray(0x100)
     table, name_table, ordinals, names = 0x3028, 0x3030, 0x3038, 0x3040
-    struct.pack_into("<IIHHIIIIIII", edata, 0, 0, 0, 0, 0, 0x3100, 1, 2, 2,
-                     table, name_table, ordinals)
+    struct.pack_into(
+        "<IIHHIIIIIII", edata, 0, 0, 0, 0, 0, 0x3100, 1, 2, 2, table, name_table, ordinals
+    )
     cursor = names - 0x3000
     for index, (name, rva) in enumerate(EXPORTS):
         struct.pack_into("<I", edata, table - 0x3000 + 4 * index, rva)
-        struct.pack_into("<I", edata, name_table - 0x3000 + 4 * index,
-                         0x3000 + cursor)
+        struct.pack_into("<I", edata, name_table - 0x3000 + 4 * index, 0x3000 + cursor)
         struct.pack_into("<H", edata, ordinals - 0x3000 + 2 * index, index)
-        edata[cursor:cursor + len(name) + 1] = name.encode() + b"\0"
+        edata[cursor : cursor + len(name) + 1] = name.encode() + b"\0"
         cursor += len(name) + 1
     optional = bytearray(240)
     struct.pack_into("<H", optional, 0, 0x20B)
@@ -116,11 +153,33 @@ def build_pe(machine: int = 0x8664, seed: int = 9) -> bytes:
     text_offset, edata_offset = 0x400, 0x1800
     coff = struct.pack("<HHIIIHH", machine, 2, 0, 0, 0, len(optional), 0x22)
     sections = [
-        struct.pack("<8sIIIIIIHHI", b".text", len(text), 0x1000,
-                    (len(text) + 511) // 512 * 512, text_offset, 0, 0, 0, 0,
-                    0x60000020),
-        struct.pack("<8sIIIIIIHHI", b".edata", len(edata), 0x3000,
-                    len(edata), edata_offset, 0, 0, 0, 0, 0x40000040)]
+        struct.pack(
+            "<8sIIIIIIHHI",
+            b".text",
+            len(text),
+            0x1000,
+            (len(text) + 511) // 512 * 512,
+            text_offset,
+            0,
+            0,
+            0,
+            0,
+            0x60000020,
+        ),
+        struct.pack(
+            "<8sIIIIIIHHI",
+            b".edata",
+            len(edata),
+            0x3000,
+            len(edata),
+            edata_offset,
+            0,
+            0,
+            0,
+            0,
+            0x40000040,
+        ),
+    ]
     head = bytearray(0x80) + b"PE\0\0" + coff + bytes(optional) + b"".join(sections)
     head[:2] = b"MZ"
     struct.pack_into("<I", head, 0x3C, 0x80)
@@ -131,25 +190,39 @@ def build_pe(machine: int = 0x8664, seed: int = 9) -> bytes:
 
 
 def file_page(image: bytes, index: int) -> bytes:
-    chunk = image[index * PAGE:(index + 1) * PAGE]
+    chunk = image[index * PAGE : (index + 1) * PAGE]
     return chunk + bytes(PAGE - len(chunk))
 
 
-def profile_text(blocks=(), pages=(), codes=(), host=(), gadgets=(),
-                 guest=0, host_samples=0, epoch=1, extra="",
-                 ambiguous=0) -> str:
-    lines = [f"# x86 guest code samples\tpasses 10\tsamples {guest + host_samples}"
-             f"\tguest {guest}\thost {host_samples}\ttranslations 5"
-             f"\tambiguous {ambiguous}\tdropped blocks 0\tdropped pages 0\tdropped code 0"
-             f"\tdropped host 0\tdropped gadgets 0\tskipped carriers 0"
-             f"\tfailed dumps 0{extra}"]
-    lines += [f"block\t{count}\t{epoch}\t{generation}\t{begin:#x}\t{end:#x}"
-              f"\tlong64\t{thread:#x}\t{digest:#x}"
-              for count, generation, begin, end, thread, digest in blocks]
-    lines += [f"page\t{epoch}\t{generation}\t{address:#x}\t{digest:#x}\t"
-              f"{protection}\t{immutable}\t{low:#x}\t{high:#x}\t{capped}"
-              for generation, address, digest, protection, immutable, low, high,
-              capped in pages]
+def profile_text(
+    blocks=(),
+    pages=(),
+    codes=(),
+    host=(),
+    gadgets=(),
+    guest=0,
+    host_samples=0,
+    epoch=1,
+    extra="",
+    ambiguous=0,
+) -> str:
+    lines = [
+        f"# x86 guest code samples\tpasses 10\tsamples {guest + host_samples}"
+        f"\tguest {guest}\thost {host_samples}\ttranslations 5"
+        f"\tambiguous {ambiguous}\tdropped blocks 0\tdropped pages 0\tdropped code 0"
+        f"\tdropped host 0\tdropped gadgets 0\tskipped carriers 0"
+        f"\tfailed dumps 0{extra}"
+    ]
+    lines += [
+        f"block\t{count}\t{epoch}\t{generation}\t{begin:#x}\t{end:#x}"
+        f"\tlong64\t{thread:#x}\t{digest:#x}"
+        for count, generation, begin, end, thread, digest in blocks
+    ]
+    lines += [
+        f"page\t{epoch}\t{generation}\t{address:#x}\t{digest:#x}\t"
+        f"{protection}\t{immutable}\t{low:#x}\t{high:#x}\t{capped}"
+        for generation, address, digest, protection, immutable, low, high, capped in pages
+    ]
     lines += [f"code\t{digest:#x}\t{ranges}" for digest, ranges in codes]
     lines += [f"host\t{count}\t{name}" for count, name in host]
     lines += [f"gadget\t{count}\t{name}" for count, name in gadgets]
@@ -161,8 +234,9 @@ def code_map_bytes(entries: list[tuple[int, int]], libraries=()) -> bytes:
     ({-1, -1}, the id, the name, padding to four bytes) and 12-byte entries."""
     out = b""
     for file_id, name in libraries:
-        record = struct.pack("<QIQ", 0xFFFF_FFFF_FFFF_FFFF, 0xFFFF_FFFF,
-                             file_id) + name.encode() + b"\0"
+        record = (
+            struct.pack("<QIQ", 0xFFFF_FFFF_FFFF_FFFF, 0xFFFF_FFFF, file_id) + name.encode() + b"\0"
+        )
         out += record + bytes(-len(record) % 4)
     for file_id, offset in entries:
         out += struct.pack("<QI", file_id, offset)
@@ -173,23 +247,24 @@ class DigestTests(unittest.TestCase):
     def test_digest_is_the_head_of_the_sha256_the_emulator_computes(self) -> None:
         # The same constants the C++ test pins (x86_64_gadget_sampler_tests).
         self.assertEqual(tool.page_digest(bytes(PAGE)), 0xAD7FACB2586FC6E9)
-        self.assertEqual(tool.page_digest(bytes(range(256)) * 16),
-                         0xC8F5D0341D54D951)
+        self.assertEqual(tool.page_digest(bytes(range(256)) * 16), 0xC8F5D0341D54D951)
 
     def test_digest_has_sixty_four_independent_bits(self) -> None:
         # Two CRC-32 of a page differ by one constant, which left 32 bits.
-        pages = [bytes((index * 7 + page * 13 + (index >> 3)) & 0xFF
-                       for index in range(PAGE)) for page in range(12)]
-        differences = {(digest >> 32) ^ (digest & 0xFFFFFFFF)
-                       for digest in map(tool.page_digest, pages)}
+        pages = [
+            bytes((index * 7 + page * 13 + (index >> 3)) & 0xFF for index in range(PAGE))
+            for page in range(12)
+        ]
+        differences = {
+            (digest >> 32) ^ (digest & 0xFFFFFFFF) for digest in map(tool.page_digest, pages)
+        }
         self.assertEqual(len(differences), len(pages))
 
     def test_digest_is_never_zero_and_never_all_ones(self) -> None:
         self.assertNotEqual(tool.page_digest(b""), 0)
         self.assertEqual(tool.unreserved_digest(0), 1)
         self.assertEqual(tool.unreserved_digest(0xFFFFFFFFFFFFFFFF), 1)
-        self.assertEqual(tool.unreserved_digest(0xFFFFFFFFFFFFFFFE),
-                         0xFFFFFFFFFFFFFFFE)
+        self.assertEqual(tool.unreserved_digest(0xFFFFFFFFFFFFFFFE), 0xFFFFFFFFFFFFFFFE)
 
 
 class FileTests(unittest.TestCase):
@@ -208,7 +283,7 @@ class FileTests(unittest.TestCase):
     def test_elf_page_is_the_page_of_the_file(self) -> None:
         image = build_elf()
         elf = tool.ElfFile(image)
-        self.assertEqual(elf.page(1), image[PAGE:2 * PAGE])
+        self.assertEqual(elf.page(1), image[PAGE : 2 * PAGE])
         # The page past the end of a file reads as zeros.
         self.assertEqual(elf.page(len(image) // PAGE + 5), bytes(PAGE))
 
@@ -233,9 +308,9 @@ class FileTests(unittest.TestCase):
         self.assertEqual(pe.machine, "x86-64")
         self.assertEqual(pe.executable_pages(), [1, 2])
         # Raw data at 0x400 with a 512-byte file alignment lands at RVA 0x1000.
-        self.assertEqual(pe.page(1), image[0x400:0x400 + PAGE])
+        self.assertEqual(pe.page(1), image[0x400 : 0x400 + PAGE])
         # The last page holds the rest of the section and zeros.
-        self.assertEqual(pe.page(2)[:0x400], image[0x400 + PAGE:0x400 + PAGE + 0x400])
+        self.assertEqual(pe.page(2)[:0x400], image[0x400 + PAGE : 0x400 + PAGE + 0x400])
         self.assertEqual(pe.page(2)[0x400:], bytes(PAGE - 0x400))
         self.assertEqual(pe.section_at(0x1210), ".text")
         self.assertEqual(pe.symbol_at(0x1210), ("ExportB", 0x10))
@@ -248,12 +323,17 @@ class ProfileTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory)
             profile = root / "profile.tsv"
-            profile.write_text(profile_text(
-                blocks=[(7, 3, 0x7F0000010100, 0x7F0000010108, 0x1234, 0xAB)],
-                pages=[(3, 0x7F0000010000, 0xAB, "r-x", 1, 0x7F0000010000,
-                        0x7F0000020000, 0)],
-                codes=[(0xAB, "0-10,20-40")], host=[(2, "tlb_miss")],
-                gadgets=[(7, "uml_x86_64_gadget_add")], guest=7, host_samples=2))
+            profile.write_text(
+                profile_text(
+                    blocks=[(7, 3, 0x7F0000010100, 0x7F0000010108, 0x1234, 0xAB)],
+                    pages=[(3, 0x7F0000010000, 0xAB, "r-x", 1, 0x7F0000010000, 0x7F0000020000, 0)],
+                    codes=[(0xAB, "0-10,20-40")],
+                    host=[(2, "tlb_miss")],
+                    gadgets=[(7, "uml_x86_64_gadget_add")],
+                    guest=7,
+                    host_samples=2,
+                )
+            )
             parsed = tool.read_profile(profile)
             self.assertEqual(parsed.header["guest"], 7)
             self.assertEqual(parsed.header["dropped blocks"], 0)
@@ -271,14 +351,15 @@ class ProfileTests(unittest.TestCase):
 
     def test_code_map_skips_library_and_executable_records(self) -> None:
         marker = struct.pack("<QIQ", 0xFFFF_FFFF_FFFF_FFFF, 0xFFFF_FFEF, 5)
-        data = (code_map_bytes([(0xAB, 0x10), (0xAB, 0x20)],
-                               libraries=[(0xAB, "page-ab"), (0xCD, "c")]) +
-                marker + code_map_bytes([(0xCD, 4), (0xAB, 0x10)]))
+        data = (
+            code_map_bytes([(0xAB, 0x10), (0xAB, 0x20)], libraries=[(0xAB, "page-ab"), (0xCD, "c")])
+            + marker
+            + code_map_bytes([(0xCD, 4), (0xAB, 0x10)])
+        )
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory) / "map"
             path.write_bytes(data)
-            self.assertEqual(tool.read_code_map(path).entries,
-                             {0xAB: {0x10, 0x20}, 0xCD: {4}})
+            self.assertEqual(tool.read_code_map(path).entries, {0xAB: {0x10, 0x20}, 0xCD: {4}})
             # A directory of maps is read as one.
             other = pathlib.Path(directory) / "maps"
             other.mkdir()
@@ -307,8 +388,7 @@ class RankingTests(unittest.TestCase):
         (self.system / "usr/lib/link.so").symlink_to("libalpha.so.1")
         (self.seed / "opt/libalpha-copy.so").write_bytes(self.elf)
         (self.data / "games/engine.dll").write_bytes(self.pe)
-        self.roots = [("system", self.system), ("seed", self.seed),
-                      ("data", self.data)]
+        self.roots = [("system", self.system), ("seed", self.seed), ("data", self.data)]
 
     def index(self) -> "tool.Index":
         index = tool.Index()
@@ -318,13 +398,13 @@ class RankingTests(unittest.TestCase):
 
     def test_files_are_found_by_the_digest_of_a_page(self) -> None:
         index = self.index()
-        self.assertEqual(sorted(file.path for file in index.files),
-                         ["games/engine.dll", "opt/libalpha-copy.so",
-                          "usr/lib/libalpha.so.1"])
+        self.assertEqual(
+            sorted(file.path for file in index.files),
+            ["games/engine.dll", "opt/libalpha-copy.so", "usr/lib/libalpha.so.1"],
+        )
         self.assertEqual(index.skipped, 2)
         found = index.find(tool.page_digest(file_page(self.elf, 1)))
-        self.assertEqual({(file.root, page) for file, page in found},
-                         {("system", 1), ("seed", 1)})
+        self.assertEqual({(file.root, page) for file, page in found}, {("system", 1), ("seed", 1)})
         self.assertEqual(index.find(tool.page_digest(bytes(PAGE))), [])
         # The data segment is not executable, so its page is not indexed.
         self.assertEqual(index.find(tool.page_digest(file_page(self.elf, 3))), [])
@@ -345,23 +425,25 @@ class RankingTests(unittest.TestCase):
         ]
         pages = [
             (3, guest_base, elf_digest, "r-x", 1, guest_base, guest_base + 0x2000, 0),
-            (3, 0x7D0000000000, anon_digest, "rwx", 0, 0x7D0000000000,
-             0x7D0000020000, 1),
+            (3, 0x7D0000000000, anon_digest, "rwx", 0, 0x7D0000000000, 0x7D0000020000, 1),
         ]
-        codes = [(elf_digest, "0-100,200-300"), (elf_page2, "10-20"),
-                 (pe_digest, "0-40"), (0xFEED, "0-8")]
+        codes = [
+            (elf_digest, "0-100,200-300"),
+            (elf_page2, "10-20"),
+            (pe_digest, "0-40"),
+            (0xFEED, "0-8"),
+        ]
         profile = pathlib.Path(self.directory.name) / "profile.tsv"
-        profile.write_text(profile_text(blocks, pages, codes,
-                                        host=[(4, "tlb_miss")], guest=115,
-                                        host_samples=4))
+        profile.write_text(
+            profile_text(blocks, pages, codes, host=[(4, "tlb_miss")], guest=115, host_samples=4)
+        )
         entries = code_map_bytes(
-            [(elf_digest, 0x100), (elf_digest, 0x140), (pe_digest, 0x210),
-             (0xBEEF, 4)])
+            [(elf_digest, 0x100), (elf_digest, 0x140), (pe_digest, 0x210), (0xBEEF, 4)]
+        )
         code_map = pathlib.Path(self.directory.name) / "code.map"
         code_map.write_bytes(entries)
 
-        report = tool.attribute(tool.read_profile(profile), index,
-                                tool.read_code_map(code_map))
+        report = tool.attribute(tool.read_profile(profile), index, tool.read_code_map(code_map))
         rows = {row.path: row for row in report.rows}
         alpha = rows["usr/lib/libalpha.so.1"]
         self.assertEqual((alpha.kind, alpha.where, alpha.samples), ("ELF", "system", 60))
@@ -395,9 +477,14 @@ class RankingTests(unittest.TestCase):
     def test_command_line_prints_a_table_and_json(self) -> None:
         elf_digest = tool.page_digest(file_page(self.elf, 1))
         profile = pathlib.Path(self.directory.name) / "profile.tsv"
-        profile.write_text(profile_text(
-            [(9, 1, 0x7F0000000100, 0x7F0000000140, 1, elf_digest)],
-            [], [(elf_digest, "0-40")], guest=9))
+        profile.write_text(
+            profile_text(
+                [(9, 1, 0x7F0000000100, 0x7F0000000140, 1, elf_digest)],
+                [],
+                [(elf_digest, "0-40")],
+                guest=9,
+            )
+        )
         arguments = [str(profile)]
         for label, path in self.roots:
             arguments += ["--root", f"{label}={path}"]
@@ -408,8 +495,7 @@ class RankingTests(unittest.TestCase):
         self.assertTrue(lines[0].startswith("guest samples 9"))
         self.assertIn("share", lines[1])
         row = lines[2]
-        for expected in ("100.0%", "ELF", "system", "usr/lib/libalpha.so.1",
-                         "(+1 identical)"):
+        for expected in ("100.0%", "ELF", "system", "usr/lib/libalpha.so.1", "(+1 identical)"):
             self.assertIn(expected, row)
         self.assertIn("beta+0x0", lines[3])
         report = io.StringIO()
@@ -440,8 +526,10 @@ class RankingTests(unittest.TestCase):
     def test_bad_arguments_and_profiles_are_refused(self) -> None:
         profile = pathlib.Path(self.directory.name) / "profile.tsv"
         profile.write_text("block\t1\n")
-        for arguments in ([str(profile), "--root", "nolabel"],
-                          [str(profile), "--root", f"x={self.directory.name}/missing"]):
+        for arguments in (
+            [str(profile), "--root", "nolabel"],
+            [str(profile), "--root", f"x={self.directory.name}/missing"],
+        ):
             with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
                 tool.main(arguments)
         with contextlib.redirect_stderr(io.StringIO()) as errors:
@@ -449,12 +537,13 @@ class RankingTests(unittest.TestCase):
         self.assertIn("cannot read", errors.getvalue())
 
 
-
 @contextlib.contextmanager
 def within(seconds: int):
     """Turns a hang into a failure: the block takes no longer than this."""
+
     def expired(signal_number, frame):
         raise TimeoutError(f"took longer than {seconds} seconds")
+
     previous = signal.signal(signal.SIGALRM, expired)
     signal.alarm(seconds)
     try:
@@ -464,18 +553,38 @@ def within(seconds: int):
         signal.signal(signal.SIGALRM, previous)
 
 
-def elf64_header(phoff=64, phentsize=56, phnum=0, shoff=0, shentsize=64,
-                 shnum=0, shstrndx=0) -> bytes:
-    return struct.pack("<4sBBBBB7sHHIQQQIHHHHHH", b"\x7fELF", 2, 1, 1, 0, 0,
-                       b"", 3, 62, 1, 0x401000, phoff, shoff, 0, 64, phentsize,
-                       phnum, shentsize, shnum, shstrndx)
+def elf64_header(
+    phoff=64, phentsize=56, phnum=0, shoff=0, shentsize=64, shnum=0, shstrndx=0
+) -> bytes:
+    return struct.pack(
+        "<4sBBBBB7sHHIQQQIHHHHHH",
+        b"\x7fELF",
+        2,
+        1,
+        1,
+        0,
+        0,
+        b"",
+        3,
+        62,
+        1,
+        0x401000,
+        phoff,
+        shoff,
+        0,
+        64,
+        phentsize,
+        phnum,
+        shentsize,
+        shnum,
+        shstrndx,
+    )
 
 
 def one_segment_elf(file_size: int, count: int = 1) -> bytes:
     """A 64-bit ELF of a few hundred bytes whose executable segment claims
     `file_size` bytes of file; `count` copies of that segment."""
-    segment = struct.pack("<IIQQQQQQ", 1, 5, 0, 0x401000, 0x401000, file_size,
-                          file_size, 0x1000)
+    segment = struct.pack("<IIQQQQQQ", 1, 5, 0, 0x401000, 0x401000, file_size, file_size, 0x1000)
     return elf64_header(phnum=count) + segment * count + bytes(64)
 
 
@@ -490,8 +599,7 @@ class HostileInputTests(unittest.TestCase):
 
     def run_main(self, arguments: list[str]) -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
-                within(20):
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), within(20):
             code = tool.main(arguments)
         return code, out.getvalue(), err.getvalue()
 
@@ -504,29 +612,33 @@ class HostileInputTests(unittest.TestCase):
         size = 64 + 56 * 1000 + 64
         elf = tool.ElfFile(one_segment_elf(size, count=1000))
         self.assertEqual(elf.executable_pages(), list(range((size - 1) // PAGE + 1)))
-        self.assertEqual(tool.merged_pages([(0, 3 * PAGE)] * 5000 +
-                                           [(PAGE, 10)]), [0, 1, 2])
+        self.assertEqual(tool.merged_pages([(0, 3 * PAGE)] * 5000 + [(PAGE, 10)]), [0, 1, 2])
 
     def test_entry_sizes_and_counts_must_fit_the_header_and_the_file(self) -> None:
-        cases = [elf64_header(phentsize=0, phnum=65535) + bytes(64),
-                 elf64_header(phnum=4097) + bytes(64),
-                 elf64_header(phentsize=56, phnum=50) + bytes(64)]
+        cases = [
+            elf64_header(phentsize=0, phnum=65535) + bytes(64),
+            elf64_header(phnum=4097) + bytes(64),
+            elf64_header(phentsize=56, phnum=50) + bytes(64),
+        ]
         for data in cases:
             with within(10), self.assertRaises(tool.FormatError):
                 tool.ElfFile(data)
         # A section table that is declared and is no table (entry size zero,
         # 65535 of them, every one a symbol table) is an error.
-        sections = elf64_header(shoff=64, shentsize=0, shnum=65535) + \
-            struct.pack("<IIQQQQIIQQ", 0, 2, 0, 0, 64, 64, 0, 0, 8, 24)
+        sections = elf64_header(shoff=64, shentsize=0, shnum=65535) + struct.pack(
+            "<IIQQQQIIQQ", 0, 2, 0, 0, 64, 64, 0, 0, 8, 24
+        )
         with within(10), self.assertRaises(tool.FormatError):
             tool.ElfFile(sections + bytes(64))
 
     def test_a_file_cut_by_one_byte_is_a_format_error(self) -> None:
         # What the fixtures end with is a section table (ELF) and an export
         # section (PE); both are declared, so both have to be whole.
-        for name, data in (("elf", build_elf()),
-                           ("elf without symbols", build_elf(symbols=False)),
-                           ("pe", build_pe())):
+        for name, data in (
+            ("elf", build_elf()),
+            ("elf without symbols", build_elf(symbols=False)),
+            ("pe", build_pe()),
+        ):
             tree = self.root / "cut" / name.replace(" ", "-")
             tree.mkdir(parents=True)
             (tree / "whole.bin").write_bytes(data)
@@ -541,12 +653,10 @@ class HostileInputTests(unittest.TestCase):
             profile = self.root / "profile.tsv"
             profile.write_text(profile_text(guest=0))
             code, out, err = self.run_main([str(profile), "--root", f"system={tree}"])
-            self.assertEqual((code, out, len(err.strip().splitlines())),
-                             (1, "", 1), name)
+            self.assertEqual((code, out, len(err.strip().splitlines())), (1, "", 1), name)
 
     def test_an_elf_file_without_sections_is_still_accepted(self) -> None:
-        segment = struct.pack("<IIQQQQQQ", 1, 5, 0x1000, 0x401000, 0x401000,
-                              0x800, 0x800, 0x1000)
+        segment = struct.pack("<IIQQQQQQ", 1, 5, 0x1000, 0x401000, 0x401000, 0x800, 0x800, 0x1000)
         image = elf64_header(phnum=1, shoff=0, shnum=0) + segment
         image += bytes(0x1000 - len(image)) + code(0x800, 5)
         elf = tool.ElfFile(image)
@@ -561,9 +671,13 @@ class HostileInputTests(unittest.TestCase):
 
     def test_truncated_headers_are_format_errors(self) -> None:
         pe = build_pe()
-        for data in (build_elf()[:52], build_elf()[:63],
-                     b"\x7fELF\x02\x01" + bytes(46), pe[:0x80 + 24 + 1],
-                     pe[:0x80 + 4 + 10]):
+        for data in (
+            build_elf()[:52],
+            build_elf()[:63],
+            b"\x7fELF\x02\x01" + bytes(46),
+            pe[: 0x80 + 24 + 1],
+            pe[: 0x80 + 4 + 10],
+        ):
             with self.assertRaises(tool.FormatError):
                 if data[:2] == b"MZ":
                     tool.PeFile(data)
@@ -574,9 +688,22 @@ class HostileInputTests(unittest.TestCase):
         optional = bytearray(240)
         struct.pack_into("<H", optional, 0, 0x20B)
         coff = struct.pack("<HHIIIHH", 0x8664, 16, 0, 0, 0, len(optional), 0x22)
-        sections = b"".join(struct.pack(
-            "<8sIIIIIIHHI", b".text", 1 << 28, 0x1000 + index * (1 << 28),
-            1 << 28, 0x400, 0, 0, 0, 0, 0x60000020) for index in range(16))
+        sections = b"".join(
+            struct.pack(
+                "<8sIIIIIIHHI",
+                b".text",
+                1 << 28,
+                0x1000 + index * (1 << 28),
+                1 << 28,
+                0x400,
+                0,
+                0,
+                0,
+                0,
+                0x60000020,
+            )
+            for index in range(16)
+        )
         head = bytearray(0x80) + b"PE\0\0" + coff + bytes(optional) + sections
         head[:2] = b"MZ"
         struct.pack_into("<I", head, 0x3C, 0x80)
@@ -616,11 +743,10 @@ class HostileInputTests(unittest.TestCase):
             "elf cut at 128": elf[:128],
             "elf cut inside its header": elf[:30],
             "elf cut after its header": elf[:64],
-            "elf of 32 bits cut": b"\x7fELF\x01\x01" + bytes(12) +
-                                 struct.pack("<H", 3) + bytes(20),
+            "elf of 32 bits cut": b"\x7fELF\x01\x01" + bytes(12) + struct.pack("<H", 3) + bytes(20),
             "elf segment past the file": one_segment_elf(1 << 40),
-            "pe cut inside its coff header": pe[:0x80 + 4 + 10],
-            "pe cut inside its section table": pe[:0x80 + 24 + 100],
+            "pe cut inside its coff header": pe[: 0x80 + 4 + 10],
+            "pe cut inside its section table": pe[: 0x80 + 24 + 100],
             "pe section data past the file": pe[:0x500],
         }
         for name, data in malformed.items():
@@ -645,9 +771,22 @@ class HostileInputTests(unittest.TestCase):
         coff = struct.pack("<HHIIIHH", 0x8664, count, 0, 0, 0, len(optional), 0x22)
         # Every section loads the same 64 KiB of the file at an address of
         # its own: 96 times the pages the file has.
-        sections = b"".join(struct.pack(
-            "<8sIIIIIIHHI", b".text", 1 << 16, 0x1000 + index * (1 << 24),
-            1 << 16, 0x400, 0, 0, 0, 0, 0x60000020) for index in range(count))
+        sections = b"".join(
+            struct.pack(
+                "<8sIIIIIIHHI",
+                b".text",
+                1 << 16,
+                0x1000 + index * (1 << 24),
+                1 << 16,
+                0x400,
+                0,
+                0,
+                0,
+                0,
+                0x60000020,
+            )
+            for index in range(count)
+        )
         head = bytearray(0x80) + b"PE\0\0" + coff + bytes(optional) + sections
         head[:2] = b"MZ"
         struct.pack_into("<I", head, 0x3C, 0x80)
@@ -658,9 +797,11 @@ class HostileInputTests(unittest.TestCase):
         tree.mkdir()
         (tree / "bomb.dll").write_bytes(image)
         index = tool.Index()
-        with unittest.mock.patch.object(
-                tool, "page_digest", side_effect=AssertionError("hashed")), \
-                within(20), self.assertRaises(tool.FormatError):
+        with (
+            unittest.mock.patch.object(tool, "page_digest", side_effect=AssertionError("hashed")),
+            within(20),
+            self.assertRaises(tool.FormatError),
+        ):
             index.add_root("system", tree)
         self.assertEqual(index.pages_hashed, 0)
 
@@ -678,8 +819,10 @@ class HostileInputTests(unittest.TestCase):
 
         profile = self.root / "profile.tsv"
         profile.write_text(profile_text(guest=0))
-        with unittest.mock.patch.object(tool, "MAX_INDEX_PAGES", 3), \
-                unittest.mock.patch.object(tool, "page_digest", counting):
+        with (
+            unittest.mock.patch.object(tool, "MAX_INDEX_PAGES", 3),
+            unittest.mock.patch.object(tool, "page_digest", counting),
+        ):
             index = tool.Index()
             with within(20), self.assertRaises(tool.FormatError) as caught:
                 index.add_root("system", tree)
@@ -687,8 +830,7 @@ class HostileInputTests(unittest.TestCase):
             self.assertIn("more than 3 executable pages", str(caught.exception))
             # The first file's two pages were hashed; the second's were not.
             self.assertEqual(len(hashed), 2)
-            code, out, err = self.run_main(
-                [str(profile), "--root", f"system={tree}"])
+            code, out, err = self.run_main([str(profile), "--root", f"system={tree}"])
         self.assertEqual((code, out, len(err.strip().splitlines())), (1, "", 1))
 
     def test_a_directory_of_maps_is_counted_as_it_is_read(self) -> None:
@@ -715,11 +857,13 @@ class HostileInputTests(unittest.TestCase):
                     read.append(entry.name)
                     yield entry
 
-        with unittest.mock.patch.object(tool, "MAX_MAP_FILES", 5), \
-                unittest.mock.patch.object(os, "scandir", Counting), \
-                unittest.mock.patch.object(
-                    os, "listdir", side_effect=AssertionError("listed")), \
-                within(20), self.assertRaises(tool.FormatError):
+        with (
+            unittest.mock.patch.object(tool, "MAX_MAP_FILES", 5),
+            unittest.mock.patch.object(os, "scandir", Counting),
+            unittest.mock.patch.object(os, "listdir", side_effect=AssertionError("listed")),
+            within(20),
+            self.assertRaises(tool.FormatError),
+        ):
             tool.read_code_map(maps)
         # The sixth entry is the one that went over the limit.
         self.assertEqual(len(read), 6)
@@ -729,12 +873,13 @@ class HostileInputTests(unittest.TestCase):
 
     def test_a_header_that_is_not_counts_is_one_error_line_and_a_failure(self) -> None:
         for name, old, new in (
-                ("negative total", "guest 0", "guest -5"),
-                ("sign", "guest 0", "guest +5"),
-                ("not a number", "host 0", "host many"),
-                ("too long", "passes 10", "passes " + "9" * 30),
-                ("out of range", "passes 10", "passes " + "9" * 20),
-                ("unnamed", "passes 10", "10")):
+            ("negative total", "guest 0", "guest -5"),
+            ("sign", "guest 0", "guest +5"),
+            ("not a number", "host 0", "host many"),
+            ("too long", "passes 10", "passes " + "9" * 30),
+            ("out of range", "passes 10", "passes " + "9" * 20),
+            ("unnamed", "passes 10", "10"),
+        ):
             profile = self.root / "bad.tsv"
             profile.write_text(profile_text(guest=0).replace(old, new, 1))
             code, out, err = self.run_main([str(profile)])
@@ -745,9 +890,14 @@ class HostileInputTests(unittest.TestCase):
 
     def test_ambiguous_samples_are_shown_apart_from_the_full_tables(self) -> None:
         profile = self.root / "profile.tsv"
-        profile.write_text(profile_text(
-            blocks=[(4, 3, 0x1000, 0x1005, 1, 0xAB)], guest=10, ambiguous=5,
-            extra="\tdropped blocks 1"))
+        profile.write_text(
+            profile_text(
+                blocks=[(4, 3, 0x1000, 0x1005, 1, 0xAB)],
+                guest=10,
+                ambiguous=5,
+                extra="\tdropped blocks 1",
+            )
+        )
         report = tool.attribute(tool.read_profile(profile), tool.Index())
         self.assertEqual((report.lost_samples, report.ambiguous_samples), (6, 5))
         self.assertIn("5 ambiguous", tool.render(report, 10, 0))
@@ -828,10 +978,11 @@ class HostileInputTests(unittest.TestCase):
         self.assertEqual(result.entries, {7: {1}})
 
     def test_a_cut_map_is_an_error(self) -> None:
-        for data in (code_map_bytes([(1, 2)])[:7],
-                     code_map_bytes([], libraries=[(5, "name")])[:18],
-                     struct.pack("<QIQ", 0xFFFF_FFFF_FFFF_FFFF, 0xFFFF_FFFF, 5) +
-                     b"x" * 5000):
+        for data in (
+            code_map_bytes([(1, 2)])[:7],
+            code_map_bytes([], libraries=[(5, "name")])[:18],
+            struct.pack("<QIQ", 0xFFFF_FFFF_FFFF_FFFF, 0xFFFF_FFFF, 5) + b"x" * 5000,
+        ):
             path = self.root / "cut.map"
             path.write_bytes(data)
             with self.assertRaises(tool.FormatError):
@@ -848,9 +999,11 @@ class HostileInputTests(unittest.TestCase):
 
     def test_samples_the_tables_had_no_room_for_stay_in_the_total(self) -> None:
         profile = self.root / "profile.tsv"
-        profile.write_text(profile_text(
-            blocks=[(1, 3, 0x1000, 0x1005, 1, 0xAB)], guest=10,
-            extra="\tdropped blocks 9"))
+        profile.write_text(
+            profile_text(
+                blocks=[(1, 3, 0x1000, 0x1005, 1, 0xAB)], guest=10, extra="\tdropped blocks 9"
+            )
+        )
         report = tool.attribute(tool.read_profile(profile), tool.Index())
         self.assertEqual((report.guest_samples, report.lost_samples), (10, 9))
         text = tool.render(report, 10, 0)

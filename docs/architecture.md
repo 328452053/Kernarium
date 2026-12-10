@@ -146,6 +146,10 @@ enforced by target engine kinds and `architecture-audit`. The sole exception is
 Mesa llvmpipe's LLVM JIT, under Mesa's OpenGL and its lavapipe Vulkan driver,
 in the iOS Simulator product (rejected in macOS and iOS device packaging). On macOS, JIT memory allocates from a near-image window.
 
+The [x86-64 JIT cache class](../darwin/cpu/x86_64/jit/README.md)
+funds its process store and per-carrier scratch. The iOS device reserves
+that charge before deriving the prepared native geometry.
+
 On physical iOS devices (`UML_IOS_DEBUGGER_JIT`), where `MAP_JIT` is
 unavailable without a debugger launch, `cpu/jit_memory/executable_memory.cpp`
 prepares one wired RX region via an attached debugger (`prepare_debugger_region`), sized
@@ -384,6 +388,7 @@ Launchers own in-process guest endpoints during boot construction and give
 them to the emulator with each run attempt. The emulator transfers them at
 kernel entry and closes them on earlier refusal. A restart retry retires the
 refused attempt's services and constructs fresh endpoints.
+In-process services report startup waits every 30 seconds on a best-effort basis.
 
 **Idle transport and request gate.** In-process transports block while idle
 (`device/vhost_user/in_process_vhost_user_service.hpp`), waking only on guest

@@ -70,7 +70,6 @@ void counter_ticks_have_the_same_epoch_at_every_host_frequency()
 	}
 }
 
-#if defined(__aarch64__)
 void epoch_uses_the_host_counter_frequency()
 {
 	const auto ordered_ticks = [] {
@@ -98,7 +97,6 @@ void epoch_uses_the_host_counter_frequency()
 	require(actual - first <= last - first + 1,
 		"epoch() did not use the host counter frequency");
 }
-#endif
 
 /* A quarter of guest memory, at least 128 MiB, and at most an eighth of a
  * host's limit when it sets one. */
@@ -942,9 +940,7 @@ int main()
 {
 	require(cache::budget() == cache::fallback_budget);
 	counter_ticks_have_the_same_epoch_at_every_host_frequency();
-#if defined(__aarch64__)
 	epoch_uses_the_host_counter_frequency();
-#endif
 	derived_budgets();
 	measured_workloads_stay_well_within_their_budget();
 	an_account_remembers_the_epochs_it_ran_in();

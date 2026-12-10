@@ -12,10 +12,14 @@ import UIKit
 /// environment (`Andarium/README.md#automation`).
 struct AppEntry {
     var overrides: LaunchOverrides
+    #if !NO_JIT
     private let jitDisplayFrame = JitDisplayFrame()
+    #endif
 
     @MainActor func attachJitDisplay(to window: UIWindow) {
+        #if !NO_JIT
         jitDisplayFrame.window = window
+        #endif
     }
     /// Whether this launch is the person's own, the only kind that announces
     /// the release notes with the ribbon and keeps their record. A launch
@@ -291,10 +295,11 @@ struct AppEntry {
         // may state it for another device.
         model.followsDeviceOrientation = launch.followsDeviceOrientation
             ?? (UIDevice.current.userInterfaceIdiom == .phone)
-        #if !targetEnvironment(simulator)
+        #if !targetEnvironment(simulator) && !NO_JIT
         // A build on an iPhone or an iPad, Debug or Release, can run the guest
         // on the JIT engine when a debugger prepares its memory; the iPad app
-        // on a Mac or a Vision Pro cannot, and the Simulator is not here.
+        // on a Mac or a Vision Pro cannot, the Simulator is not here, and a
+        // build without the JIT (`NO_JIT`) has no debugger to call.
         model.jitAvailable = JitStatus.available(simulator: false, host: model.padAppHost)
         if model.jitAvailable { model.stikDebug = .live }
         #endif
@@ -338,9 +343,9 @@ struct AppEntry {
             stated: HeatLimitLaunch.stated(in: environment))
         model.heatLimitOn = heat.isOn
         model.heatLimitDecidedByLaunch = !heat.keepsChanges
-        // Home's "120 Hz" is the person's last choice, off at first, unless the
-        // launch is a harness's and decides for its run alone
-        // (`HighRefreshPreference`).
+        // The Display sheet's "120 Hz" is the person's last choice, off at
+        // first, unless the launch is a harness's and decides for its run
+        // alone (`HighRefreshPreference`).
         let refresh = HighRefreshPreference().launch(
             automated: !launch.isEmpty || ThermalOverride.stated(in: environment) != nil,
             stated: HighRefreshLaunch.stated(in: environment))
@@ -438,6 +443,7 @@ struct AppEntry {
             model.location?.refresh()
             model.camera?.refresh()
             model.bluetooth?.refresh()
+            #if !NO_JIT
             // A guest the launch is about to make is the one the debugger
             // prepares for once the first screen has rendered.
             let offered = Self.launchGuest(launch, on: model)
@@ -448,7 +454,9 @@ struct AppEntry {
                 guard let model, model.phase == .home else { return }
                 model.prepareJitIfAttached(replacingGuest: launch.erase)
             }
+            #endif
         }
+        stateUpdateSource(on: model)
         announceWhatsNew(
             on: model, hasGuest: guest != nil, vCPUs: guest?.cores ?? host.processorCount)
         model.appUpdate = makeAppUpdate(on: model)

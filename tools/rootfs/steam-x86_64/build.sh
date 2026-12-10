@@ -1,7 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Seal the Deckarium image from prepared inputs: the system image, which holds
-# Valve's installer and no other file of Valve's, in each compression variant.
+# Seal the Deckarium image from prepared inputs in each compression variant.
 # The sealed file is extracted and audited, and its receipt names its digest.
 set -euo pipefail
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -59,25 +58,31 @@ mkdir -p "$root"
 sudo -n tar --zstd -xf "$inputs/base.tar.zst" -C "$root"
 # The overlay belongs to root in the image whoever owns the checkout.
 sudo -n cp -a --no-preserve=ownership "$here/overlay/." "$root/"
-sudo -n chroot "$root" useradd -m -s /bin/bash -u 1000 -U uml
-sudo -n chroot "$root" passwd -d uml
+sudo -n install -D -m 0644 "$repository/LICENSE" "$root/usr/share/doc/deckarium-image/copyright"
+login_user=deck
+login_home="/home/$login_user"
+sudo -n chroot "$root" useradd -m -d "$login_home" -s /bin/bash -u 1000 -U "$login_user"
+sudo -n chroot "$root" groupadd --system uhid
+sudo -n chroot "$root" useradd --system --gid uhid --no-create-home --home-dir /nonexistent \
+	--shell /usr/sbin/nologin kernarium-gamepad
+sudo -n chroot "$root" passwd -d "$login_user"
 for group in sudo video audio input render; do
 	if sudo -n chroot "$root" getent group "$group" >/dev/null; then
-		sudo -n chroot "$root" usermod -a -G "$group" uml
+		sudo -n chroot "$root" usermod -a -G "$group" "$login_user"
 	fi
 done
 # What a new home holds besides Steam: the links Valve's client publishes its
 # redistributable SDK through. The init copies this skeleton once.
-sudo -n mkdir -p "$root/home/uml/.steam" "$root/home/uml/.local/share"
+sudo -n mkdir -p "$root$login_home/.steam" "$root$login_home/.local/share"
 for name in steam root; do
-	sudo -n ln -s ../.local/share/Steam "$root/home/uml/.steam/$name"
+	sudo -n ln -s ../.local/share/Steam "$root$login_home/.steam/$name"
 done
-sudo -n ln -s ../.local/share/Steam/linux32 "$root/home/uml/.steam/sdk32"
-sudo -n ln -s ../.local/share/Steam/linux64 "$root/home/uml/.steam/sdk64"
-sudo -n chown -R 1000:1000 "$root/home/uml"
+sudo -n ln -s ../.local/share/Steam/linux32 "$root$login_home/.steam/sdk32"
+sudo -n ln -s ../.local/share/Steam/linux64 "$root$login_home/.steam/sdk64"
+sudo -n chown -R 1000:1000 "$root$login_home"
 sudo -n install -d "$root/usr/share/uml-steam/home-skel" "$root/userdata"
-sudo -n mv "$root/home/uml" "$root/usr/share/uml-steam/home-skel/uml"
-sudo -n install -d -m 0755 -o 1000 -g 1000 "$root/home/uml"
+sudo -n mv "$root$login_home" "$root/usr/share/uml-steam/home-skel/$login_user"
+sudo -n install -d -m 0755 -o 1000 -g 1000 "$root$login_home"
 python3 -B -c 'import json,sys; print(json.load(open(sys.argv[1]))["data_layout"])' \
 	"$here/metadata/disk-policy.json" | write_root_file "$root/usr/share/uml-steam/data-layout" 0644
 # The directories the init binds from the data disk exist in the image.
@@ -100,9 +105,8 @@ write_root_file "$root/etc/fstab" 0644 <<'FSTAB'
 /dev/ubda / erofs ro 0 0
 none /tmp tmpfs mode=1777,nosuid,nodev 0 0
 FSTAB
-write_root_file "$root/etc/sudoers.d/uml" 0440 <<'SUDOERS'
-uml ALL=(ALL:ALL) NOPASSWD: ALL
-SUDOERS
+printf '%s ALL=(ALL:ALL) NOPASSWD: ALL\n' "$login_user" |
+	write_root_file "$root/etc/sudoers.d/$login_user" 0440
 write_root_file "$root/etc/systemd/network/20-wired.network" 0644 <<'NETWORK'
 [Match]
 Name=eth* en*
@@ -110,10 +114,10 @@ Name=eth* en*
 DHCP=yes
 IPv6AcceptRA=yes
 NETWORK
-write_root_file "$root/etc/systemd/system/serial-getty@ttyS0.service.d/autologin.conf" 0644 <<'GETTY'
+write_root_file "$root/etc/systemd/system/serial-getty@ttyS0.service.d/autologin.conf" 0644 <<GETTY
 [Service]
 ExecStart=
-ExecStart=-/sbin/agetty --autologin uml --noclear %I $TERM
+ExecStart=-/sbin/agetty --autologin $login_user --noclear %I \$TERM
 GETTY
 write_root_file "$root/etc/locale.gen" 0644 <<'LOCALE'
 en_US.UTF-8 UTF-8
@@ -131,12 +135,13 @@ sudo -n rm -f "$root/etc/machine-id" "$root/var/lib/dbus/machine-id"
 sudo -n ln -s /var/lib/dbus/machine-id "$root/etc/machine-id"
 sudo -n systemctl --root="$root" mask getty@tty1.service
 
-# The splash renderer and the VA-API backend are compiled offline in the
+# First-party guest programs are compiled offline in the
 # prepared builder root, whose libraries are exactly the ones this image ships.
 builder=$work_dir/builder
 mkdir -p "$builder"
 sudo -n tar --zstd -xf "$inputs/builder.tar.zst" -C "$builder"
 sudo -n cp -a "$here/splash" "$builder/splash"
+sudo -n cp -a "$here/relay" "$builder/relay"
 sudo -n cp -a "$repository/tools/video/va-v4l2" "$builder/va-v4l2"
 sudo -n rm -rf "$builder/va-v4l2/build"
 "$here/run-in-root.sh" "$builder" env CCACHE_DISABLE=1 sh -eu -c \
@@ -155,15 +160,27 @@ sudo -n chroot "$root" ldd /usr/lib/x86_64-linux-gnu/dri/uml_drv_video.so > "$wo
 if grep -q 'not found' "$work_dir/uml_drv_video.ldd"; then
 	fail "the VA-API backend needs libraries the image lacks: $(grep 'not found' "$work_dir/uml_drv_video.ldd" | tr -d '\t' | tr '\n' ' ')"
 fi
+# Bind the shared source read-only in the builder's private mount namespace.
+"$here/relay/run-in-builder.sh" "$builder" "$repository/android/lineage-24/overlay/gamepad" \
+	env CCACHE_DISABLE=1 sh -eu -c '
+		cd /relay
+		cmake --preset steam-sdk -B /relay-build
+		cmake --build /relay-build
+	'
+sudo -n install -m 0755 "$builder/relay-build/kernarium-gamepad" "$root/usr/local/libexec/kernarium-gamepad"
+sudo -n install -D -m 0644 "$repository/LICENSES/Apache-2.0.txt" \
+	"$root/usr/share/doc/kernarium-gamepad/copyright"
+sudo -n chroot "$root" ldd /usr/local/libexec/kernarium-gamepad > "$work_dir/kernarium-gamepad.ldd"
+if grep -q 'not found' "$work_dir/kernarium-gamepad.ldd"; then
+	fail "the controller relay needs libraries the image lacks: $(grep 'not found' "$work_dir/kernarium-gamepad.ldd" | tr -d '\t' | tr -d '\n')"
+fi
 sudo -n rm -rf "$builder"
 
 # The maintained Vulkan guest owns its own architecture-aware importer.
+python3 -B "$here/licences.py" --verify-graphics "$graphics/runtime.receipt.json" "$inputs/graphics-sources"
 sudo -n python3 -B "$repository/tools/rootfs/vulkan/install-runtime.py" \
 	--architecture amd64 --source "$graphics/runtime" \
 	--receipt "$graphics/runtime.receipt.json" --root "$root"
-
-# Valve's installer, the one file of Valve's the image carries.
-sudo -n python3 -B "$here/install-installer.py" --inputs "$inputs" --root "$root"
 
 test -z "$(sudo -n chroot "$root" dpkg --audit)"
 test -z "$(sudo -n chroot "$root" dpkg --print-foreign-architectures)"
@@ -177,9 +194,14 @@ mkdir -p "$stage/common" "$stage/variants"
 # The tree is audited before it is sealed (a failure costs no sealing) and again,
 # below, as extracted from each sealed file.
 sudo -n python3 -B "$here/verify-image.py" --root "$root" --output "$stage/common/binaries.tsv"
-sudo -n chroot "$root" dpkg-query -W -f='${binary:Package}\t${Version}\n' | sort > "$stage/common/packages.tsv"
-python3 -B "$here/licences.py" --root "$root" --output "$stage/common/licences.tsv" \
-	--installer-version "$(python3 -B -c 'import json,sys; print(json.load(open(sys.argv[1]))["steam_installer_manifest_version"])' "$here/sources.json")"
+{
+	printf 'package\tversion\tarchitecture\n'
+	sudo -n chroot "$root" dpkg-query -W -f='${Package}\t${Version}\t${Architecture}\t${db:Status-Status}\n' |
+		awk -F '\t' '$4 == "installed" {print $1 "\t" $2 "\t" $3}' | LC_ALL=C sort
+} > "$stage/common/packages.tsv"
+python3 -B "$here/licences.py" --root "$root" --packages "$stage/common/packages.tsv" \
+	--output "$stage/common/licences.tsv" --copyrights "$stage/common/copyrights.tar.gz" \
+	--candidate-manifest "$stage/common/candidate-manifest.json"
 python3 -B - "$stage/common/builder.json" <<'BUILDER'
 import json, platform, re, subprocess, sys
 first = lambda command: (lambda r: (r.stdout + r.stderr).strip().splitlines()[0])(

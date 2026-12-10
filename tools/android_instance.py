@@ -61,8 +61,7 @@ LEGACY_BUILD_LAST = 2026110899
 KEY_STORE_PREFIX = "keystore"
 KEY_STORE_SCHEMA = 3
 LOCKED_MESSAGE = (
-    "this folder holds a guest locked with Andarium's key store; "
-    "start it from Andarium"
+    "this folder holds a guest locked with Andarium's key store; start it from Andarium"
 )
 
 
@@ -137,8 +136,11 @@ def read_release(release: Path) -> Release:
     except (KeyError, TypeError) as error:
         raise InstanceError(f"Android release {release} is incomplete: {error}") from error
     integers = (
-        parsed.build_number, parsed.data_layout, parsed.minimum_gib,
-        parsed.default_gib, parsed.maximum_gib,
+        parsed.build_number,
+        parsed.data_layout,
+        parsed.minimum_gib,
+        parsed.default_gib,
+        parsed.maximum_gib,
     )
     if (
         not isinstance(parsed.release_id, str)
@@ -148,12 +150,12 @@ def read_release(release: Path) -> Release:
         or not isinstance(parsed.security_patch, str)
         or not isinstance(parsed.system_disk_sha256, str)
         or SHA256_PATTERN.fullmatch(parsed.system_disk_sha256) is None
-        or any(isinstance(value, bool) or not isinstance(value, int) or value < 1
-               for value in integers)
+        or any(
+            isinstance(value, bool) or not isinstance(value, int) or value < 1 for value in integers
+        )
     ):
         raise InstanceError(
-            f"Android release {release} has an invalid identity (it may predate "
-            "manifest schema 6)"
+            f"Android release {release} has an invalid identity (it may predate manifest schema 6)"
         )
     return parsed
 
@@ -204,9 +206,16 @@ class State:
 
 
 _STATE_KEYS = {
-    "schema", "data_layout", "release_id", "build_fingerprint",
-    "build_incremental", "system_disk_sha256", "created_with", "last_booted",
-    "last_completed", "pending_update",
+    "schema",
+    "data_layout",
+    "release_id",
+    "build_fingerprint",
+    "build_incremental",
+    "system_disk_sha256",
+    "created_with",
+    "last_booted",
+    "last_completed",
+    "pending_update",
 }
 
 
@@ -217,8 +226,14 @@ def parse_state(document: Mapping[str, Any]) -> State:
         raise InstanceError("instance.json keys differ from schema 1")
     if document["schema"] != SCHEMA:
         raise InstanceError(f"unsupported instance.json schema: {document['schema']!r}")
-    texts = ("release_id", "build_fingerprint", "build_incremental",
-             "system_disk_sha256", "created_with", "last_booted")
+    texts = (
+        "release_id",
+        "build_fingerprint",
+        "build_incremental",
+        "system_disk_sha256",
+        "created_with",
+        "last_booted",
+    )
     if any(not isinstance(document[key], str) or not document[key] for key in texts):
         raise InstanceError("instance.json has an empty or non-text field")
     if (
@@ -239,9 +254,14 @@ def parse_state(document: Mapping[str, Any]) -> State:
         not isinstance(pending, dict)
         or set(pending) != {"to_release_id", "snapshot", "from"}
         or not isinstance(pending["from"], dict)
-        or set(pending["from"]) != {
-            "release_id", "build_fingerprint", "build_incremental",
-            "system_disk_sha256", "data_layout", "last_booted",
+        or set(pending["from"])
+        != {
+            "release_id",
+            "build_fingerprint",
+            "build_incremental",
+            "system_disk_sha256",
+            "data_layout",
+            "last_booted",
         }
     ):
         raise InstanceError("instance.json pending_update is malformed")
@@ -307,8 +327,16 @@ class Decision:
 
 
 ACTIONS = (
-    "create", "boot", "update", "migrate", "retry", "restore", "reset",
-    "refuse_downgrade", "refuse_conflict", "refuse_pending",
+    "create",
+    "boot",
+    "update",
+    "migrate",
+    "retry",
+    "restore",
+    "reset",
+    "refuse_downgrade",
+    "refuse_conflict",
+    "refuse_pending",
 )
 
 
@@ -353,7 +381,9 @@ def decide(
             if not snapshot_exists:
                 return Decision("refuse_conflict", "the update's snapshot is missing")
             if release.data_layout < pending["from"]["data_layout"]:
-                return Decision("refuse_downgrade", "the release's data layout is older than the snapshot's")
+                return Decision(
+                    "refuse_downgrade", "the release's data layout is older than the snapshot's"
+                )
             return Decision(
                 "update" if release.data_layout == pending["from"]["data_layout"] else "migrate",
                 "the unfinished update's data is restored before starting the newer release",
@@ -438,7 +468,9 @@ def installation_lock(instance: Path, limit: float = LOCK_SECONDS):
         yield
         return
     instance.mkdir(parents=True, exist_ok=True)
-    descriptor = os.open(instance / LOCK_FILE, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    descriptor = os.open(
+        instance / LOCK_FILE, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600
+    )
     try:
         deadline = time.monotonic() + limit
         while True:
@@ -447,7 +479,9 @@ def installation_lock(instance: Path, limit: float = LOCK_SECONDS):
                 break
             except BlockingIOError:
                 if time.monotonic() >= deadline:
-                    raise InstanceError(f"the installation stayed locked for {limit:g} s: {instance / LOCK_FILE}")
+                    raise InstanceError(
+                        f"the installation stayed locked for {limit:g} s: {instance / LOCK_FILE}"
+                    )
                 time.sleep(0.02)
         _HELD[key] = descriptor
         try:
@@ -598,7 +632,10 @@ def _apply(
     assert action in ("update", "migrate")
     if state.pending_update is not None:
         return apply(
-            instance, release, Decision("restore", "restore the data before the unfinished update"), now=now
+            instance,
+            release,
+            Decision("restore", "restore the data before the unfinished update"),
+            now=now,
         )
     name = snapshot_name(release.release_id)
     _replace_with_clone(data, instance / name)
@@ -670,15 +707,17 @@ def complete(
     if state is None or state.release_id != release.release_id:
         raise InstanceError("the instance was not started with this release")
     snapshot = state.pending_update["snapshot"] if state.pending_update else None
-    updated = State(**{
-        **state.__dict__,
-        "last_completed": {
-            "release_id": release.release_id,
-            "build_incremental": str(release.build_number),
-            "at": _timestamp(now),
-        },
-        "pending_update": None,
-    })
+    updated = State(
+        **{
+            **state.__dict__,
+            "last_completed": {
+                "release_id": release.release_id,
+                "build_incremental": str(release.build_number),
+                "at": _timestamp(now),
+            },
+            "pending_update": None,
+        }
+    )
     write_state(instance, updated)
     if snapshot is not None:
         (instance / snapshot).unlink(missing_ok=True)

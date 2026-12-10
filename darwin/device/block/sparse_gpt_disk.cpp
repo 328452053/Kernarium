@@ -4,14 +4,20 @@
 #include "ubd_path.hpp"
 
 #include <cerrno>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <system_error>
 #include <utility>
 #include <vector>
 
+#include <dirent.h>
 #include <fcntl.h>
 #include <sys/clonefile.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -60,53 +66,133 @@ private:
 	int descriptor_;
 };
 
-/* How many staging names are tried when a file already has them. */
-constexpr int stagingAttempts = 16;
-
-/* The `attempt`th name beside `path` for a staging file of this call: the
- * process's own, so that no other launcher of the same disk shares it, and the
- * next one when a file has it. The file is made by this call, which only ever
- * creates it (O_EXCL, or a clone, which never replaces) and removes only a file
- * it created, so a file the caller supplied under any name, or one a crashed
- * launcher of this process id left, is never touched. */
-std::filesystem::path stagingName(const std::filesystem::path &path,
-				  const char *purpose, int attempt)
+void requireNamedFile(int directory, const char *name, int descriptor)
 {
-	return path.parent_path() /
-	       ("." + path.filename().string() + "." + purpose + "." +
-		std::to_string(getpid()) + "." + std::to_string(attempt));
+	struct stat opened {};
+	struct stat named {};
+	if (fstat(descriptor, &opened) != 0 ||
+	    fstatat(directory, name, &named, AT_SYMLINK_NOFOLLOW) != 0 ||
+	    opened.st_dev != named.st_dev || opened.st_ino != named.st_ino)
+		failWith(ESTALE, "file changed during disk preparation");
 }
 
-/* A new file under a staging name, open for writing. */
-std::pair<std::filesystem::path, int>
-createStaged(const std::filesystem::path &path, const char *purpose)
+void syncDirectory(int descriptor) noexcept
 {
-	for (int attempt = 0; attempt < stagingAttempts; ++attempt) {
-		auto staged = stagingName(path, purpose, attempt);
-		const int descriptor = open(
-			staged.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
-		if (descriptor >= 0)
-			return {std::move(staged), descriptor};
-		if (errno != EEXIST)
-			failWith(errno, "cannot create " + staged.string());
+	if (fsync(descriptor) != 0)
+		std::fprintf(stderr, "cannot sync data disk directory: %s\n",
+			     std::strerror(errno));
+}
+
+void fullSync(int descriptor, const std::string &label)
+{
+	int result;
+	do {
+		result = fcntl(descriptor, F_FULLFSYNC);
+	} while (result < 0 && errno == EINTR);
+	if (result < 0)
+		failWith(errno, "cannot fully flush the " + label);
+}
+
+/* Keep and Erase take the same lock without creating an entry. A stage
+ * directory is needed only for a write or to recover an existing stage. */
+class Staging final {
+public:
+	explicit Staging(const std::filesystem::path &path)
+		: parent_(path.parent_path().empty() ? "." : path.parent_path(),
+			  O_RDONLY | O_DIRECTORY | O_CLOEXEC),
+		  disk_(path.filename().string()), directory_(diskStagePath(path).filename())
+	{
+		if (flock(parent(), LOCK_EX | LOCK_NB) != 0)
+			failWith(errno, "data disk preparation is in use");
+		const int descriptor = openat(parent(), directory_.c_str(), stageFlags);
+		if (descriptor < 0) {
+			if (errno == ENOENT)
+				return;
+			failWith(errno, "cannot open data disk staging directory");
+		}
+		stage_.emplace(descriptor);
+		requireNamedFile(parent(), directory_.c_str(), stage());
+		struct stat details {};
+		if (fstat(stage(), &details) != 0)
+			failWith(errno, "cannot inspect data disk staging directory");
+		if (details.st_uid != geteuid() || (details.st_mode & 0777) != 0700)
+			failWith(EACCES, "data disk staging directory is not private");
+		requireStageContents();
+		if (unlinkat(stage(), payload, 0) != 0 && errno != ENOENT)
+			failWith(errno, "cannot recover abandoned staged data disk");
 	}
-	failWith(EEXIST, "no free staging name beside " + path.string());
-}
 
-void flushDirectory(const std::filesystem::path &path)
-{
-	const auto directory = path.parent_path().empty()
-		? std::filesystem::path{"."} : path.parent_path();
-	Descriptor descriptor(directory, O_RDONLY | O_DIRECTORY);
-	(void)fsync(descriptor.get());
-}
+	~Staging()
+	{
+		if (stage_) {
+			(void)unlinkat(stage(), payload, 0);
+			(void)unlinkat(parent(), directory_.c_str(), AT_REMOVEDIR);
+		}
+	}
 
-void writeDisk(const Descriptor &disk, const GptImage &image,
-	       const std::string &label)
+	void createStage()
+	{
+		if (stage_)
+			return;
+		if (mkdirat(parent(), directory_.c_str(), 0700) != 0)
+			failWith(errno, "cannot create data disk staging directory");
+		const int descriptor = openat(parent(), directory_.c_str(), stageFlags);
+		if (descriptor < 0)
+			failWith(errno, "cannot open data disk staging directory");
+		stage_.emplace(descriptor);
+	}
+
+	int parent() const noexcept { return parent_.get(); }
+	int stage() const noexcept { return stage_->get(); }
+	const char *disk() const noexcept { return disk_.c_str(); }
+	static constexpr char payload[] = "disk";
+
+private:
+	void requireStageContents() const
+	{
+		const int descriptor = fcntl(stage(), F_DUPFD_CLOEXEC, 0);
+		if (descriptor < 0)
+			failWith(errno, "cannot inspect data disk staging entries");
+		const std::unique_ptr<DIR, decltype(&closedir)> entries{
+			fdopendir(descriptor), closedir};
+		if (!entries) {
+			const int error = errno;
+			(void)close(descriptor);
+			failWith(error, "cannot inspect data disk staging entries");
+		}
+		for (;;) {
+			errno = 0;
+			const auto *entry = readdir(entries.get());
+			if (entry == nullptr) {
+				if (errno != 0)
+					failWith(errno, "cannot read data disk staging entries");
+				break;
+			}
+			const std::string_view name{entry->d_name};
+			if (name == "." || name == "..")
+				continue;
+			struct stat details {};
+			if (name != payload ||
+			    fstatat(stage(), payload, &details, AT_SYMLINK_NOFOLLOW) != 0 ||
+			    !S_ISREG(details.st_mode))
+				failWith(EEXIST, "unexpected entry in data disk staging directory");
+		}
+	}
+
+	static constexpr int stageFlags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
+	Descriptor parent_;
+	std::string disk_;
+	std::filesystem::path directory_;
+	std::optional<Descriptor> stage_;
+};
+
+void lockSource(int descriptor, const std::string &label)
 {
-	android::writeGpt(disk.get(), image);
-	if (fsync(disk.get()) != 0)
-		failWith(errno, "cannot flush the " + label);
+	struct flock request {};
+	request.l_type = F_WRLCK;
+	request.l_whence = SEEK_SET;
+	if (fcntl(descriptor, F_OFD_SETLK, &request) != 0)
+		failWith(errno, "cannot lock the " + label);
 }
 
 void requireRange(const SparseGptDisk &kind, std::uint64_t gib)
@@ -119,6 +205,11 @@ void requireRange(const SparseGptDisk &kind, std::uint64_t gib)
 }
 
 } // namespace
+
+std::filesystem::path diskStagePath(const std::filesystem::path &path)
+{
+	return path.parent_path() / ("." + path.filename().string() + ".stage");
+}
 
 bool lockedByAnotherProcess(const std::filesystem::path &path)
 {
@@ -166,39 +257,47 @@ std::uint32_t validateDisk(const SparseGptDisk &kind,
 	return gib;
 }
 
-void createDisk(const SparseGptDisk &kind, const std::filesystem::path &path,
-		std::uint32_t gib)
+namespace {
+
+Descriptor openDiskAt(int directory, const char *name, int flags, mode_t mode = 0)
 {
-	if (!usable_ubd_path(path.native()))
-		throw std::invalid_argument(
-			kind.label + " path is unusable as a UBD device");
+	const int descriptor = openat(directory, name,
+		flags | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, mode);
+	if (descriptor < 0)
+		failWith(errno, std::string{"cannot open data disk entry "} + name);
+	return Descriptor(descriptor);
+}
+
+void createStagedDisk(const SparseGptDisk &kind, Staging &staging,
+		      std::uint32_t gib)
+{
 	requireRange(kind, gib);
 	const auto image = kind.table(gib, nullptr);
 	struct stat existing {};
-	if (lstat(path.c_str(), &existing) == 0)
-		failWith(EEXIST, "the " + kind.label + " exists: " + path.string());
-	auto [staged, descriptor] = createStaged(path, "new");
-	Descriptor disk(descriptor);
-	try {
-		if (ftruncate(disk.get(), static_cast<off_t>(image.diskBytes)) != 0)
-			failWith(errno, "cannot size the " + kind.label);
-		if (kind.initialPayload)
-			kind.initialPayload(disk.get());
-		writeDisk(disk, image, kind.label);
-		disk.closeChecked("cannot close the " + kind.label);
-		/* link() never replaces: a disk another launcher created first
-		 * wins. */
-		if (link(staged.c_str(), path.c_str()) != 0)
-			failWith(errno, "cannot create " + path.string());
-	} catch (...) {
-		(void)unlink(staged.c_str());
-		throw;
+	if (fstatat(staging.parent(), staging.disk(), &existing, AT_SYMLINK_NOFOLLOW) == 0)
+		failWith(EEXIST, "the " + kind.label + " exists");
+	if (errno != ENOENT)
+		failWith(errno, "cannot inspect the " + kind.label);
+	staging.createStage();
+	auto disk = openDiskAt(staging.stage(), Staging::payload, O_WRONLY | O_CREAT | O_EXCL, 0600);
+	if (ftruncate(disk.get(), static_cast<off_t>(image.diskBytes)) != 0)
+		failWith(errno, "cannot size the " + kind.label);
+	if (kind.initialPayload)
+		kind.initialPayload(disk.get());
+	android::writeGpt(disk.get(), image);
+	fullSync(disk.get(), kind.label);
+	disk.closeChecked("cannot close the " + kind.label);
+	if (renameatx_np(staging.stage(), Staging::payload, staging.parent(),
+			 staging.disk(), RENAME_EXCL) != 0) {
+		if (errno != ENOTSUP && errno != EINVAL)
+			failWith(errno, "cannot publish the " + kind.label);
+		if (linkat(staging.stage(), Staging::payload, staging.parent(), staging.disk(), 0) != 0)
+			failWith(errno, "cannot link the " + kind.label);
+		if (unlinkat(staging.stage(), Staging::payload, 0) != 0)
+			std::fputs("cannot unlink the published data disk stage\n", stderr);
 	}
-	(void)unlink(staged.c_str());
-	flushDirectory(path);
+	syncDirectory(staging.parent());
 }
-
-namespace {
 
 /* What a grow writes: the tables of the grown disk and of the disk as it is, for
  * the old backup that becomes the grown partition's to clear. */
@@ -207,108 +306,107 @@ struct GrowPlan {
 	GptImage oldBackup;
 };
 
-/* Checks that `path` is a valid disk smaller than `gib`, that no guest holds it,
- * and builds both sets of tables from the identifiers the disk carries. */
-GrowPlan planGrow(const SparseGptDisk &kind, const std::filesystem::path &path,
-		  std::uint32_t gib)
+/* Both images are derived from the locked file description. */
+GrowPlan planGrow(const SparseGptDisk &kind, const File &disk,
+		  GptImage current, std::uint32_t currentGiB, std::uint32_t gib)
 {
-	const auto current = validateDisk(kind, path);
-	if (gib <= current)
-		throw std::invalid_argument(
-			"the " + kind.label + " only grows: " + std::to_string(current) +
-			" GiB now, " + std::to_string(gib) + " GiB requested");
-	if (lockedByAnotherProcess(path))
-		throw std::runtime_error("the " + kind.label + " is in use");
+	if (gib <= currentGiB)
+		throw std::invalid_argument("the " + kind.label + " only grows");
 	requireRange(kind, gib);
-	/* The identifiers a disk carries stay the same across the grow. */
-	const File disk(path);
-	return {kind.table(gib, &disk), kind.table(current, &disk)};
+	return {kind.table(gib, &disk), std::move(current)};
 }
 
-/* Sizes the file at `target` to the grown disk and writes the grown tables. */
-void writeGrown(const SparseGptDisk &kind, const std::filesystem::path &target,
-		const GrowPlan &plan)
+void writeGrown(const SparseGptDisk &kind, int disk, const GrowPlan &plan)
 {
-	Descriptor disk(target, O_WRONLY | O_NOFOLLOW);
-	if (ftruncate(disk.get(), static_cast<off_t>(plan.grown.diskBytes)) != 0)
+	if (ftruncate(disk, static_cast<off_t>(plan.grown.diskBytes)) != 0)
 		failWith(errno, "cannot size the " + kind.label);
-	/* The old backup tables lie in what becomes the last partition; zero them so
-	 * the grown partition carries no stale table. The new tables go first, so a
-	 * disk is never left without a backup. */
-	writeDisk(disk, plan.grown, kind.label);
-	const std::vector<std::byte> zeros(plan.oldBackup.entries.size() +
-					   sectorSize);
-	android::writeAll(disk.get(), plan.oldBackup.backupEntriesLba() * sectorSize,
-			  zeros);
-	if (fsync(disk.get()) != 0)
-		failWith(errno, "cannot flush the " + kind.label);
-	disk.closeChecked("cannot close the " + kind.label);
+	android::writeGpt(disk, plan.grown);
+	/* Clear the old backup, now inside the grown partition. */
+	const std::vector<std::byte> zeros(plan.oldBackup.entries.size() + sectorSize);
+	android::writeAll(disk, plan.oldBackup.backupEntriesLba() * sectorSize, zeros);
+}
+
+PreparedDisk prepare(const SparseGptDisk &kind, const std::filesystem::path &path,
+		     std::uint32_t gib, std::uint32_t defaultGiB, bool mustGrow,
+		     bool inPlace)
+{
+	if (!usable_ubd_path(path.native()))
+		throw std::invalid_argument(kind.label + " path is unusable as a UBD device");
+	Staging staging(path);
+	struct stat details {};
+	if (fstatat(staging.parent(), staging.disk(), &details, AT_SYMLINK_NOFOLLOW) != 0) {
+		if (errno != ENOENT || mustGrow)
+			failWith(errno, "cannot inspect the " + kind.label);
+		const auto capacity = gib == 0 ? defaultGiB : gib;
+		createStagedDisk(kind, staging, capacity);
+		return {DiskChange::created, capacity};
+	}
+	if (!S_ISREG(details.st_mode))
+		throw std::invalid_argument("the " + kind.label + " is not a regular file");
+	const auto source = openDiskAt(staging.parent(), staging.disk(), O_RDWR);
+	lockSource(source.get(), kind.label);
+	requireNamedFile(staging.parent(), staging.disk(), source.get());
+	if (fstat(source.get(), &details) != 0)
+		failWith(errno, "cannot inspect the locked " + kind.label);
+	const File disk(source.get());
+	const auto currentGiB = capacityOfSize(kind, disk.size());
+	auto current = kind.table(currentGiB, &disk);
+	android::verifyGpt(disk, current, "the " + kind.label);
+	if (!mustGrow && gib <= currentGiB)
+		return {DiskChange::none, currentGiB};
+
+	if (details.st_nlink != 1)
+		failWith(EMLINK, "the " + kind.label + " must have one name to grow");
+	const auto plan = planGrow(kind, disk, std::move(current), currentGiB, gib);
+	if (!inPlace)
+		staging.createStage();
+	if (inPlace || fclonefileat(source.get(), staging.stage(), Staging::payload, 0) != 0) {
+		if (!inPlace && (errno != ENOTSUP || kind.requireCloneForGrowth))
+			failWith(errno, "cannot clone the " + kind.label + " for growth");
+		writeGrown(kind, source.get(), plan);
+		if (fsync(source.get()) != 0)
+			failWith(errno, "cannot flush the " + kind.label);
+	} else {
+		auto grown = openDiskAt(staging.stage(), Staging::payload, O_WRONLY);
+		writeGrown(kind, grown.get(), plan);
+		fullSync(grown.get(), kind.label);
+		grown.closeChecked("cannot close the " + kind.label);
+		requireNamedFile(staging.parent(), staging.disk(), source.get());
+		if (renameat(staging.stage(), Staging::payload, staging.parent(), staging.disk()) != 0)
+			failWith(errno, "cannot replace the " + kind.label);
+	}
+	syncDirectory(staging.parent());
+	return {DiskChange::grown, gib};
 }
 
 } // namespace
 
+void createDisk(const SparseGptDisk &kind, const std::filesystem::path &path,
+		std::uint32_t gib)
+{
+	if (!usable_ubd_path(path.native()))
+		throw std::invalid_argument(kind.label + " path is unusable as a UBD device");
+	Staging staging(path);
+	createStagedDisk(kind, staging, gib);
+}
+
 void growDiskInPlace(const SparseGptDisk &kind,
 		     const std::filesystem::path &path, std::uint32_t gib)
 {
-	const auto plan = planGrow(kind, path, gib);
-	writeGrown(kind, path, plan);
-	flushDirectory(path);
+	(void)prepare(kind, path, gib, 0, true, true);
 }
 
 void growDisk(const SparseGptDisk &kind, const std::filesystem::path &path,
 	      std::uint32_t gib)
 {
-	const auto plan = planGrow(kind, path, gib);
-
-	/* The grow is built on a clone of the disk, which is the disk until it is
-	 * renamed over it. A name taken is drawn again; a volume that cannot clone
-	 * grows the disk in place; any other failure (no room, no permission) is the
-	 * grow's, and leaves the disk as it was. A link is never followed. */
-	std::filesystem::path staged;
-	bool cloned = false;
-	for (int attempt = 0; attempt < stagingAttempts && !cloned; ++attempt) {
-		staged = stagingName(path, "grow", attempt);
-		if (clonefile(path.c_str(), staged.c_str(), CLONE_NOFOLLOW) == 0) {
-			cloned = true;
-		} else if (errno == ENOTSUP) {
-			writeGrown(kind, path, plan);
-			flushDirectory(path);
-			return;
-		} else if (errno != EEXIST) {
-			failWith(errno, "cannot clone the " + kind.label);
-		}
-	}
-	if (!cloned)
-		failWith(EEXIST, "no free staging name beside " + path.string());
-	try {
-		writeGrown(kind, staged, plan);
-		if (rename(staged.c_str(), path.c_str()) != 0)
-			failWith(errno, "cannot replace " + path.string());
-	} catch (...) {
-		(void)unlink(staged.c_str());
-		throw;
-	}
-	flushDirectory(path);
+	(void)prepare(kind, path, gib, 0, true, false);
 }
 
 PreparedDisk prepareDisk(const SparseGptDisk &kind,
 			 const std::filesystem::path &path, std::uint32_t gib,
 			 std::uint32_t defaultGiB)
 {
-	struct stat details {};
-	if (lstat(path.c_str(), &details) != 0) {
-		if (errno != ENOENT)
-			failWith(errno, "cannot inspect " + path.string());
-		const auto capacity = gib == 0 ? defaultGiB : gib;
-		createDisk(kind, path, capacity);
-		return {DiskChange::created, capacity};
-	}
-	const auto current = validateDisk(kind, path);
-	/* A disk never shrinks: a request it already meets keeps it. */
-	if (gib <= current)
-		return {DiskChange::none, current};
-	growDisk(kind, path, gib);
-	return {DiskChange::grown, gib};
+	return prepare(kind, path, gib, defaultGiB, false, false);
 }
 
 } // namespace uml::block
