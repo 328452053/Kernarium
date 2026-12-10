@@ -27,7 +27,6 @@ if(TARGET uml_arm64_aot_framework)
     # The executor enters the ahead-of-time code of an accepted release.
     get_property(_uml_aot_runtime GLOBAL PROPERTY UML_AOT_RUNTIME_TARGET)
     list(APPEND UML_STATIC_RUNTIME_TEST_BASE_OBJECTS $<TARGET_OBJECTS:${_uml_aot_runtime}>)
-    link_libraries(uml_arm64_aot_framework)
 endif()
 if(TARGET uml_x86_64_gadgets)
     list(
@@ -79,6 +78,32 @@ set(UML_ARM64_STATIC_TEST_OBJECTS
     $<TARGET_OBJECTS:${_uml_static_mmu}>
     ${UML_STATIC_RUNTIME_TEST_OBJECTS}
 )
+
+if(UML_TARGET_MACOS AND NOT UML_AOT_DIAGNOSTICS)
+    # This binary substitutes a synthetic binder and block for the blob and
+    # its runtime. Reuse the production AOT adapters and executors when built.
+    set(_aot_entry_test_objects ${UML_ARM64_STATIC_TEST_OBJECTS})
+    if(TARGET uml_arm64_aot_framework)
+        list(REMOVE_ITEM _aot_entry_test_objects $<TARGET_OBJECTS:${_uml_aot_runtime}>)
+    else()
+        list(
+            TRANSFORM _aot_entry_test_objects
+            REPLACE "(uml_arm64_(gadget|jit))_(engine|executor)>" "\\1_aot_test_\\3>"
+        )
+    endif()
+    uml_add_arm64_unit_test(
+        aot_code_synchronize
+        WITHOUT_HARNESS
+        TIMEOUT 30
+        OBJECTS ${_aot_entry_test_objects}
+    )
+    target_link_libraries(uml_arm64_aot_code_synchronize_tests PRIVATE UML::CpuContract)
+endif()
+
+if(TARGET uml_arm64_aot_framework)
+    link_libraries(uml_arm64_aot_framework)
+endif()
+
 # The tests that read the AArch32 library-exit counters, with the
 # semantic library variant that has them in place of the library.
 set(UML_ARM64_COUNTING_RUNTIME_TEST_OBJECTS ${UML_ARM64_RUNTIME_TEST_OBJECTS})

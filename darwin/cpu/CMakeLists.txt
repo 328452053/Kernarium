@@ -673,7 +673,7 @@ set(_uml_cpu_jit_executor_sources
 # The executor and its diagnostics variant differ in one definition. A
 # measurement build (UML_JIT_MEASUREMENT) adds the counters to the executor
 # that a product links, never to the diagnostics variant.
-function(_uml_add_jit_executor TARGET DIAGNOSTICS)
+function(_uml_add_jit_executor TARGET DIAGNOSTICS ENABLE_AOT)
     set(_measurement 0)
     set(_sources ${_uml_cpu_jit_executor_sources})
     if(UML_JIT_MEASUREMENT AND NOT DIAGNOSTICS)
@@ -687,7 +687,7 @@ function(_uml_add_jit_executor TARGET DIAGNOSTICS)
         PRIVATE
             UML_JIT_RUNTIME_DIAGNOSTICS=${DIAGNOSTICS}
             UML_JIT_MEASUREMENT=${_measurement}
-            UML_AOT=$<BOOL:${UML_AOT}>
+            UML_AOT=$<BOOL:${ENABLE_AOT}>
     )
     # The executor enters rewritten code (cpu/arm64/aot), and a diagnostics
     # build of the component carries the hooks that count it.
@@ -700,14 +700,14 @@ function(_uml_add_jit_executor TARGET DIAGNOSTICS)
     endif()
 endfunction()
 
-_uml_add_jit_executor(uml_arm64_jit_executor 0)
+_uml_add_jit_executor(uml_arm64_jit_executor 0 "${UML_AOT}")
 
 if(UML_BUILD_UNIT_TESTS)
     # Counter-heavy cache/link diagnostics are useful for focused unit tests,
     # but add stores to translation and block-link paths. Recompile only this
     # narrow variant; ordinary products and conformance tests use the exact
     # production executor above with every diagnostic site preprocessed out.
-    _uml_add_jit_executor(uml_arm64_jit_diagnostics_executor 1)
+    _uml_add_jit_executor(uml_arm64_jit_diagnostics_executor 1 "${UML_AOT}")
 endif()
 
 # Some CPU implementation translation units contain inline assembly using the
@@ -767,7 +767,7 @@ endif()
 
 # The gadget executor with SLOTS cache slots; ARGN adds definitions after the
 # shared ones.
-function(_uml_add_gadget_executor TARGET SLOTS)
+function(_uml_add_gadget_executor TARGET SLOTS ENABLE_AOT)
     _uml_add_cpu_objects(${TARGET} gadget arm64/gadgets/executor.cpp)
     # The program slabs and record tables come from the memory layer's heaps.
     target_link_libraries(${TARGET} PUBLIC uml_arm64_gadgets UML::MemoryHeap)
@@ -784,7 +784,7 @@ function(_uml_add_gadget_executor TARGET SLOTS)
     target_compile_definitions(
         ${TARGET}
         PRIVATE
-            UML_AOT=$<BOOL:${UML_AOT}>
+            UML_AOT=$<BOOL:${ENABLE_AOT}>
             UML_GADGET_CACHE_CENSUS=$<BOOL:${UML_GADGET_CACHE_CENSUS}>
             UML_GADGET_CACHE_SLOTS=${SLOTS}
             UML_GADGET_BLOCK_INSTRUCTIONS=${UML_GADGET_BLOCK_INSTRUCTIONS}
@@ -794,7 +794,7 @@ function(_uml_add_gadget_executor TARGET SLOTS)
 endfunction()
 
 _uml_add_gadget_executor(uml_arm64_gadget_executor
-    ${UML_GADGET_CACHE_SLOT_COUNT}
+    ${UML_GADGET_CACHE_SLOT_COUNT} "${UML_AOT}"
 )
 
 if(UML_BUILD_UNIT_TESTS)
@@ -805,7 +805,7 @@ if(UML_BUILD_UNIT_TESTS)
     # of a shared space's bound link it, in place of the production executor
     # above; the executor's cache geometry is private to its translation
     # unit.
-    _uml_add_gadget_executor(uml_arm64_gadget_sweep_stress_executor 1024
+    _uml_add_gadget_executor(uml_arm64_gadget_sweep_stress_executor 1024 "${UML_AOT}"
         UML_GADGET_SWEEP_STRESS=1
     )
 endif()
@@ -821,6 +821,19 @@ _uml_add_cpu_objects(uml_arm64_jit_engine native
 )
 target_link_libraries(uml_arm64_jit_engine PUBLIC uml_arm64_jit uml_arm64_jit_executor)
 target_compile_definitions(uml_arm64_jit_engine PRIVATE UML_AOT=$<BOOL:${UML_AOT}>)
+
+if(UML_BUILD_UNIT_TESTS AND UML_TARGET_MACOS AND NOT UML_AOT)
+    # The image-free AOT entry test supplies the binder and rewritten code.
+    # Reuse the real executors and adapters, with their AOT paths compiled in.
+    _uml_add_gadget_executor(uml_arm64_gadget_aot_test_executor
+        ${UML_GADGET_CACHE_SLOT_COUNT} ON
+    )
+    _uml_add_jit_executor(uml_arm64_jit_aot_test_executor 0 ON)
+    _uml_add_cpu_objects(uml_arm64_gadget_aot_test_engine gadget arm64/gadgets/engine_adapter.cpp)
+    _uml_add_cpu_objects(uml_arm64_jit_aot_test_engine native arm64/jit/engine_adapter.cpp)
+    target_compile_definitions(uml_arm64_gadget_aot_test_engine PRIVATE UML_AOT=1)
+    target_compile_definitions(uml_arm64_jit_aot_test_engine PRIVATE UML_AOT=1)
+endif()
 
 _uml_add_cpu_objects(uml_cpu_engine_factory mixed engine_factory.cpp)
 target_link_libraries(

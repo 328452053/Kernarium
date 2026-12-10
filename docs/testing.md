@@ -426,6 +426,8 @@ cannot hold has focused tests whose headers say what they check
   register only when configured with `UML_AOT_IMAGE`, `UML_AOT_FSCK_EROFS`, and
   `UML_AOT_DIAGNOSTICS`, which no checked-in preset sets (a local user preset
   does); an ordinary `check-unit` does not test AOT differential execution.
+  `arm64-aot-code-synchronize` checks IC IVAU fault and retry through the
+  shared AOT entry loop on both engines in the image-free macOS unit build.
   Opt-in `aot-guest-workloads` and
   `aot-guest-workloads-jit` (`tests/integration/aot/run_aot_guest.py`) compare
   an Android guest with `DARWIN_UML_AOT=0` vs `1` across covered library
