@@ -708,6 +708,11 @@ class ArtifactTests(unittest.TestCase):
         self.refuses("tools/aot/rewrite.py")
         self.check(accepted=descriptor)
         self.assertEqual(R.generator_changes(description, self.tree), ["tools/aot/rewrite.py"])
+        descriptor.write_text(text.replace(description["blob"]["sha256"], "11" * 32))
+        self.refuses("ACCEPTED_AOT_BLOB_SHA256", accepted=descriptor)
+        descriptor.write_text(text)
+        (self.tree / "tools/aot/asm.py").write_text("changed\n")
+        self.refuses("tools/aot/asm.py", accepted=descriptor)
 
     def test_accepted_v4_can_keep_its_previous_rewriter(self) -> None:
         artifact = self.artifact / "artifact.json"
@@ -717,11 +722,6 @@ class ArtifactTests(unittest.TestCase):
         rewriter.write_text("BLOB_VERSION = 5\n")
         self.refuses("tools/aot/rewrite.py")
         self.check(accepted=descriptor)
-        descriptor.write_text(text.replace(description["blob"]["sha256"], "11" * 32))
-        self.refuses("ACCEPTED_AOT_BLOB_SHA256", accepted=descriptor)
-        descriptor.write_text(text)
-        (self.tree / "tools/aot/asm.py").write_text("changed\n")
-        self.refuses("tools/aot/asm.py", accepted=descriptor)
 
     def test_changed_library_list_is_refused(self) -> None:
         with open(self.tree / "tools/aot/libraries.txt", "a") as handle:
