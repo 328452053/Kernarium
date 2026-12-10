@@ -36,8 +36,8 @@ struct GamepadStreamTests {
         return Rig(stream: stream, guest: guest, events: events)
     }
 
-    private func connected(buffer: Int32? = nil) -> Rig {
-        let rig = rig(buffer: buffer)
+    private func connected(buffer: Int32? = nil, retryDelay: DispatchTimeInterval = .milliseconds(10)) -> Rig {
+        let rig = rig(retryDelay: retryDelay, buffer: buffer)
         rig.stream.start()
         #expect(gamepadEventually { rig.events.connected == 1 })
         return rig
@@ -239,6 +239,159 @@ struct GamepadStreamTests {
         var frames: [GamepadHostFrame] = []
         while let frame = rig.guest.nextFrame(), frame != .destroy(slot: 7) { frames.append(frame) }
         #expect(frames == [.input(slot: 0, report: [1, 1]), .destroy(slot: 0), .input(slot: 1, report: [1, 2])])
+    }
+
+    @Test func aFinalReportWaitingForRoomIsWrittenBeforeTheDestroyOfItsSlot() {
+        let rig = connected(buffer: 2048, retryDelay: .seconds(30))
+        _ = fill(rig, slot: 3)
+        // The guest reads nothing: the device's last report waits, and so does
+        // the frame that ends the device. Neither closes the connection, and
+        // neither waits for the guest.
+        let release: [UInt8] = [1, 0, 0]
+        #expect(rig.stream.send(.input(slot: 3, report: release)))
+        #expect(rig.stream.send(.destroy(slot: 3)))
+        #expect(rig.events.lost == 0)
+        #expect(rig.stream.hasPendingWrites)
+        // When the guest reads again, the release comes before the frame.
+        let frames = drain(rig)
+        #expect(Array(frames.filter { $0.slot == 3 }.suffix(2)) == [.input(slot: 3, report: release), .destroy(slot: 3)])
+        #expect(!rig.stream.hasPendingWrites)
+        #expect(rig.events.lost == 0)
+        // And the connection works as before.
+        #expect(rig.stream.send(.destroy(slot: 4)))
+        #expect(rig.guest.nextFrame() == .destroy(slot: 4))
+    }
+
+    @Test func everyReportOfTheSlotWaitingIsWrittenBeforeItsDestroy() {
+        let rig = connected(buffer: 2048, retryDelay: .seconds(30))
+        _ = fill(rig, slot: 3)
+        // Two kinds of report wait: the one the connection is writing when the
+        // frame comes is not the only one the frame must follow.
+        let first: [UInt8] = [1, 0, 0]
+        let second: [UInt8] = [5, 0, 0]
+        #expect(rig.stream.send(.input(slot: 3, report: first)))
+        #expect(rig.stream.send(.input(slot: 3, report: second)))
+        #expect(rig.stream.send(.destroy(slot: 3)))
+        let frames = drain(rig)
+        #expect(Array(frames.filter { $0.slot == 3 }.suffix(3))
+            == [.input(slot: 3, report: first), .input(slot: 3, report: second), .destroy(slot: 3)])
+    }
+
+    @Test func aDestroyOnAFullConnectionKeepsTheReportsOfOtherSlotsInOrder() {
+        let rig = connected(buffer: 2048, retryDelay: .seconds(30))
+        _ = fill(rig, slot: 0)
+        #expect(rig.stream.send(.input(slot: 1, report: [1, 9, 9])))
+        #expect(rig.stream.send(.destroy(slot: 0)))
+        #expect(rig.stream.send(.input(slot: 2, report: [1, 8, 8])))
+        let frames = drain(rig)
+        let tail = frames.suffix(3)
+        #expect(Array(tail) == [.input(slot: 1, report: [1, 9, 9]), .destroy(slot: 0), .input(slot: 2, report: [1, 8, 8])])
+    }
+
+    @Test func aDestroyOnAFullConnectionDoesNotBlockTheCallerAndOneWaitsForEachSlot() {
+        let rig = connected(buffer: 2048, retryDelay: .seconds(30))
+        _ = fill(rig)
+        let stream = rig.stream
+        let finished = returnsWithoutWaiting {
+            for slot in 0..<GamepadProtocol.slotCount { for _ in 0..<1_000 { _ = stream.send(.destroy(slot: slot)) } }
+        }
+        if !finished { rig.guest.dropLatest() }
+        #expect(finished, "a send waited for a guest that reads nothing")
+        #expect(rig.events.lost == 0)
+        let frames = drain(rig)
+        for slot in 0..<GamepadProtocol.slotCount {
+            #expect(frames.filter { $0 == .destroy(slot: slot) }.count == 1, "slot \(slot)")
+        }
+    }
+
+    /// A `CREATE` for a slot whose device is being ended: the relay is read
+    /// (the stream's own queue is held by the handler of its frame, so the
+    /// writer's callback has not run), the guest takes everything the
+    /// connection held, and the slot is made again before the callback runs.
+    @Test func aCreateForASlotWhoseDestroyWaitsGoesAfterTheSlotsLastReportAndItsDestroy() {
+        let entered = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let events = Events()
+        let guest = GamepadFakeGuest()
+        guest.limitHostSendBuffer(to: 2048)
+        let stream = GamepadStream(opener: guest, retryDelay: .seconds(30)) { event in
+            events.add(event)
+            if case .frame = event {
+                entered.signal()
+                _ = release.wait(timeout: .now() + 30)
+            }
+        }
+        defer {
+            release.signal()
+            stream.stop()
+        }
+        stream.start()
+        #expect(gamepadEventually { events.connected == 1 })
+        let rig = Rig(stream: stream, guest: guest, events: events)
+        _ = fill(rig, slot: 0)
+        guest.send(.hello(version: 1, slotCount: 8))
+        #expect(entered.wait(timeout: .now() + 5) == .success, "the stream's queue was not held")
+
+        let other: [UInt8] = [1, 7, 7]
+        let neutral: [UInt8] = [1, 0, 0]
+        #expect(stream.send(.input(slot: 1, report: other)))
+        #expect(stream.send(.input(slot: 3, report: neutral)))
+        #expect(stream.send(.destroy(slot: 3)))
+        #expect(stream.hasPendingWrites)
+        // The guest reads everything the connection holds. Nothing of what
+        // waits has been written: the writer's callback cannot run.
+        var frames: [GamepadHostFrame] = []
+        while let frame = guest.nextFrame(timeout: 0.2) { frames.append(frame) }
+        #expect(stream.hasPendingWrites)
+        #expect(!frames.contains { $0.slot == 3 })
+
+        // The slot is made again before it can.
+        var create = GamepadFixtureCreate.sample
+        create.slot = 3
+        #expect(stream.send(.create(create)))
+        release.signal()
+        while let frame = guest.nextFrame(timeout: 0.3) { frames.append(frame) }
+        #expect(frames.filter { $0.slot == 3 } == [.input(slot: 3, report: neutral), .destroy(slot: 3), .create(create)])
+        #expect(Array(frames.suffix(4)) == [
+            .input(slot: 1, report: other), .input(slot: 3, report: neutral), .destroy(slot: 3), .create(create),
+        ])
+        #expect(events.lost == 0)
+    }
+
+    /// Nothing reads the connection, and the device's `DESTROY` is behind what
+    /// the connection holds: the connection ends, and with it the device.
+    @Test func aDestroyThatWaitsWhileTheConnectionTakesNothingEndsTheConnection() {
+        let rig = connected(buffer: 2048, retryDelay: .milliseconds(150))
+        _ = fill(rig, slot: 3)
+        #expect(rig.stream.send(.input(slot: 3, report: [1, 0, 0])))
+        #expect(rig.stream.send(.destroy(slot: 3)))
+        #expect(rig.events.lost == 0, "the connection ended before the bound")
+        #expect(gamepadEventually(5) { rig.events.lost == 1 }, "a DESTROY waited for ever on an open connection")
+        #expect(!rig.stream.hasPendingWrites)
+        // And it is made again, as after any other loss.
+        #expect(gamepadEventually { rig.events.connected == 2 })
+    }
+
+    @Test func aDestroyWrittenWithinTheBoundDoesNotEndTheConnection() {
+        let rig = connected(buffer: 2048, retryDelay: .milliseconds(300))
+        _ = fill(rig, slot: 3)
+        #expect(rig.stream.send(.destroy(slot: 3)))
+        let frames = drain(rig)
+        #expect(frames.last == .destroy(slot: 3))
+        usleep(900_000)
+        #expect(rig.events.lost == 0)
+        #expect(rig.guest.connections == 1)
+        #expect(rig.stream.send(.destroy(slot: 4)))
+        #expect(rig.guest.nextFrame() == .destroy(slot: 4))
+    }
+
+    @Test func aDestroyWithNothingWaitingIsWrittenAtOnce() {
+        let rig = connected()
+        #expect(rig.stream.send(.input(slot: 2, report: [1, 5])))
+        #expect(rig.stream.send(.destroy(slot: 2)))
+        #expect(!rig.stream.hasPendingWrites)
+        #expect(rig.guest.nextFrame() == .input(slot: 2, report: [1, 5]))
+        #expect(rig.guest.nextFrame() == .destroy(slot: 2))
     }
 
     @Test func aStopWithReportsWaitingLeavesNothingBehind() {

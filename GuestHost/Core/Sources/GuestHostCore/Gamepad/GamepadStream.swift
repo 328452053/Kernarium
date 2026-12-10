@@ -5,16 +5,26 @@ import Foundation
 
 /// The private gamepad connection to the guest's relay on vsock 5558: the host
 /// writes `GamepadHostFrame`s and reads the relay's `GamepadGuestFrame`s. It
-/// writes without blocking, holds no timer while connected, and bounds what it
-/// keeps. A stop closes the connection and a connection completing after a
-/// stop cannot revive it. The opener must bound its connect wait (the app uses
-/// 250 ms). A connection that fails, drops or breaks the format is tried again
-/// after `retryDelay`.
+/// writes without blocking, holds a timer only while a `DESTROY` waits, and
+/// bounds what it keeps. A stop closes the connection and a connection
+/// completing after a stop cannot revive it. The opener must bound its connect
+/// wait (the app uses 250 ms). A connection that fails, drops or breaks the
+/// format is tried again after `retryDelay`.
 ///
 /// **What is never dropped.** A `CREATE`, a `DESTROY` and the replies to the
 /// driver reach the relay or the connection is closed: a part of a frame cannot
 /// be taken back, and the relay makes every device again on the next one.
-/// Anything written before them goes first.
+/// Anything written before them goes first, in the order it was given: what a
+/// slot's device was last sent is never written after the frame that ends it,
+/// and a `CREATE` for a slot goes after the `DESTROY` of the slot's earlier
+/// device, whatever waits. A `DESTROY` that finds the connection full waits its
+/// turn behind what is waiting (at most one for each slot): the last report of
+/// the device it ends, which is its final release, goes before it, and nothing
+/// blocks the caller. The other three frames close the connection in that case.
+/// A `DESTROY` that waits for as long as `retryDelay` without the connection
+/// taking one byte closes it too: the guest removes its devices when the
+/// connection goes, and a connection that is open and read by nobody would
+/// keep the old device for ever.
 ///
 /// **What is.** An input report is only a state. When the connection cannot
 /// take it, the newest report of each slot is kept (at most 8, a few bytes
@@ -42,8 +52,25 @@ public final class GamepadStream: @unchecked Sendable {
     }
 
     private struct PendingKey: Hashable {
+        /// A report's id, or the one of a `DESTROY`, which no report has: a
+        /// frame of the control path is the only one that waits as a frame.
+        enum Kind: Hashable {
+            case report(UInt8)
+            case destroy
+        }
+
         var slot: Int
-        var reportID: UInt8
+        var kind: Kind
+
+        init(slot: Int, reportID: UInt8) {
+            self.slot = slot
+            kind = .report(reportID)
+        }
+
+        init(destroying slot: Int) {
+            self.slot = slot
+            kind = .destroy
+        }
     }
 
     private enum Flush { case done, blocked, failed }
@@ -61,8 +88,15 @@ public final class GamepadStream: @unchecked Sendable {
     private var frames = GamepadGuestFrameReader()
     /// The rest of a frame the connection took only a part of.
     private var partial: [UInt8] = []
+    /// Whether `partial` is a `DESTROY`, or the rest of one.
+    private var partialIsDestroy = false
     private var pending: [PendingKey: [UInt8]] = [:]
     private var order: [PendingKey] = []
+    /// When the connection last took a byte, on `DispatchTime`'s clock, and
+    /// whether a timer waits to look at a `DESTROY` that has not gone.
+    private var lastProgress: UInt64 = 0
+    private var stallWatched = false
+    private let stallBound: UInt64
 
     /// `events` is called on the stream's own queue, in order.
     public init(
@@ -71,6 +105,7 @@ public final class GamepadStream: @unchecked Sendable {
     ) {
         self.opener = opener
         self.retryDelay = retryDelay
+        stallBound = Self.nanoseconds(retryDelay)
         self.events = events
     }
     deinit { stop() }
@@ -119,7 +154,10 @@ public final class GamepadStream: @unchecked Sendable {
             case .input(let slot, let report):
                 let closed = submitLocked(slot: slot, report: report, bytes: frame.encoded)
                 return (closed == nil, closed)
-            case .create, .destroy, .getReportReply, .setReportReply:
+            case .destroy(let slot):
+                let closed = sendDestroyLocked(slot: slot, bytes: frame.encoded)
+                return (closed == nil, closed)
+            case .create, .getReportReply, .setReportReply:
                 let closed = sendControlLocked(frame)
                 return (closed == nil, closed)
             }
@@ -136,6 +174,7 @@ public final class GamepadStream: @unchecked Sendable {
         while true {
             let sent = bytes.withUnsafeBytes { Darwin.send(descriptor, $0.baseAddress, $0.count, MSG_DONTWAIT) }
             if sent < 0, errno == EINTR { continue }
+            if sent > 0 { lastProgress = DispatchTime.now().uptimeNanoseconds }
             return sent
         }
     }
@@ -151,11 +190,13 @@ public final class GamepadStream: @unchecked Sendable {
                 order.removeFirst()
                 guard let frame = pending.removeValue(forKey: key) else { continue }
                 partial = frame
+                partialIsDestroy = key.kind == .destroy
             }
             let sent = write(partial)
             if sent < 0 { return wouldBlock() ? .blocked : .failed }
             partial.removeFirst(sent)
             if !partial.isEmpty { return .blocked }
+            partialIsDestroy = false
         }
     }
 
@@ -169,6 +210,7 @@ public final class GamepadStream: @unchecked Sendable {
             if sent >= 0 {
                 // The connection took a part of the frame: the rest goes first.
                 partial = Array(bytes[sent...])
+                partialIsDestroy = false
             } else if wouldBlock() {
                 pending[key] = bytes
                 order.append(key)
@@ -183,17 +225,49 @@ public final class GamepadStream: @unchecked Sendable {
         return nil
     }
 
-    /// Writes a frame that is never dropped, after everything before it.
-    private func sendControlLocked(_ frame: GamepadHostFrame) -> UInt64? {
-        // The reports of a slot that is made or destroyed are of the device
-        // that was; they are not written after the frame.
-        switch frame {
-        case .create, .destroy:
-            for key in order where key.slot == frame.slot { pending[key] = nil }
-            order.removeAll { $0.slot == frame.slot }
-        default:
-            break
+    /// Writes a `DESTROY` after everything before it, or queues it behind what
+    /// the connection cannot take yet. The reports of the slot that are waiting
+    /// stay ahead of it: the last of them is the device's final release, which
+    /// the guest must see before the device goes. One waits at most for each
+    /// slot (a second one for the same slot is the same frame).
+    private func sendDestroyLocked(slot: Int, bytes: [UInt8]) -> UInt64? {
+        if !partial.isEmpty || !order.isEmpty {
+            switch flushLocked() {
+            case .done:
+                cancelWriterLocked()
+            case .blocked:
+                let key = PendingKey(destroying: slot)
+                if pending[key] == nil { order.append(key) }
+                pending[key] = bytes
+                armWriterLocked()
+                watchStallLocked()
+                return nil
+            case .failed:
+                return closeStream() ? generation : nil
+            }
         }
+        let sent = write(bytes)
+        if sent == bytes.count { return nil }
+        if sent >= 0 {
+            partial = Array(bytes[sent...])
+            partialIsDestroy = true
+        } else if wouldBlock() {
+            let key = PendingKey(destroying: slot)
+            pending[key] = bytes
+            order.append(key)
+        } else {
+            return closeStream() ? generation : nil
+        }
+        armWriterLocked()
+        watchStallLocked()
+        return nil
+    }
+
+    /// Writes a frame that is never dropped, after everything before it. What
+    /// waits for the slot of a `CREATE` (the device that was's last reports and
+    /// its `DESTROY`) goes first, as everything does: the connection closes
+    /// below if it cannot.
+    private func sendControlLocked(_ frame: GamepadHostFrame) -> UInt64? {
         if !partial.isEmpty || !order.isEmpty {
             guard flushLocked() == .done else { return closeStream() ? generation : nil }
             cancelWriterLocked()
@@ -245,8 +319,10 @@ public final class GamepadStream: @unchecked Sendable {
     // connection was closed.
     private func closeStream() -> Bool {
         partial.removeAll()
+        partialIsDestroy = false
         pending.removeAll()
         order.removeAll()
+        stallWatched = false
         cancelWriterLocked()
         guard descriptor >= 0 else { return false }
         let closing = descriptor
@@ -258,6 +334,57 @@ public final class GamepadStream: @unchecked Sendable {
             Darwin.close(closing)
         }
         return true
+    }
+
+    // MARK: A `DESTROY` that does not go
+
+    /// Whether a `DESTROY` is being written or waits.
+    private var destroyWaitsLocked: Bool {
+        partialIsDestroy || order.contains { $0.kind == .destroy }
+    }
+
+    /// Looks at a `DESTROY` that waits once the bound has passed, unless it is
+    /// being looked at already. The bound counts from the moment it began to
+    /// wait or from the last byte the connection took, whichever is later.
+    private func watchStallLocked() {
+        guard !stallWatched, destroyWaitsLocked, descriptor >= 0 else { return }
+        stallWatched = true
+        lastProgress = max(lastProgress, DispatchTime.now().uptimeNanoseconds)
+        scheduleStallCheck(after: stallBound, epoch: generation)
+    }
+
+    private func scheduleStallCheck(after nanoseconds: UInt64, epoch: UInt64) {
+        let delay = DispatchTimeInterval.nanoseconds(Int(min(nanoseconds, UInt64(Int.max))))
+        queue.asyncAfter(deadline: .now() + delay) { [weak self] in self?.checkStall(epoch: epoch) }
+    }
+
+    private func checkStall(epoch: UInt64) {
+        let closed = lock.withLock { () -> UInt64? in
+            guard running, generation == epoch, descriptor >= 0, stallWatched else { return nil }
+            guard destroyWaitsLocked else {
+                stallWatched = false
+                return nil
+            }
+            let now = DispatchTime.now().uptimeNanoseconds
+            let quiet = now > lastProgress ? now - lastProgress : 0
+            if quiet >= stallBound { return closeStream() ? generation : nil }
+            // The connection took something meanwhile: look again when the
+            // bound would pass.
+            scheduleStallCheck(after: stallBound - quiet, epoch: epoch)
+            return nil
+        }
+        if let closed { lost(epoch: closed) }
+    }
+
+    private static func nanoseconds(_ interval: DispatchTimeInterval) -> UInt64 {
+        switch interval {
+        case .seconds(let value): UInt64(max(0, value)) &* 1_000_000_000
+        case .milliseconds(let value): UInt64(max(0, value)) &* 1_000_000
+        case .microseconds(let value): UInt64(max(0, value)) &* 1_000
+        case .nanoseconds(let value): UInt64(max(0, value))
+        case .never: UInt64(Int.max)
+        @unknown default: 1_000_000_000
+        }
     }
 
     // MARK: Connecting and reading
