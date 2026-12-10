@@ -88,6 +88,8 @@ inline constexpr std::size_t maximum_spaces_limit = 64;
 /* The contexts an engine keeps when its options state no number. */
 inline constexpr std::size_t default_maximum_spaces = 8;
 
+class TranslatedCodeStore;
+
 struct FexEngineOptions final {
 	/* Bytes of host code a compile first reserves per IR node, 0 for
 	 * FEXCore's default. A unit that outgrows its reservation restarts with
@@ -111,9 +113,8 @@ struct FexEngineOptions final {
 	std::uint32_t lookup_l1_entries{};
 	/* The most address spaces the engine keeps contexts for at once, up to
 	 * `maximum_spaces_limit`; one more releases the least recently used.
-	 * Zero is `default_maximum_spaces`. The runtime sets it from the budget's
-	 * geometry (jit_cache_geometry.hpp) on a debugger-prepared region, where
-	 * each context's code buffer is a share of a fixed budget. A number
+	 * Zero is `default_maximum_spaces`. The runtime uses the published
+	 * geometry (jit_cache_geometry.hpp) when the run has a bounded plan. A number
 	 * above the limit stops the process with a message. */
 	std::size_t maximum_spaces{};
 	/* Whether an address space is still there. A generation that is gone
@@ -131,6 +132,8 @@ struct FexEngineOptions final {
 	 * that is not recorded, and the map ends with a library record of file
 	 * id 0 named "refused N" for the N pages it refused. */
 	std::size_t code_map_page_limit{std::size_t{1} << 16};
+	/* A borrow held by the admitted executor's slot. */
+	TranslatedCodeStore *translated_store{};
 };
 
 /* The options the geometry of a published budget gives every engine of the
@@ -193,6 +196,8 @@ public:
 		std::uint64_t failed_spaces{};
 		/* Code history ranges handed to FEXCore for invalidation. */
 		std::uint64_t replayed_code_ranges{};
+		/* A new native mapping published from a translated template. */
+		std::uint64_t translated_code_placements{};
 	};
 	/* Failed or refused registrations in a row after which a space gives up. */
 	static constexpr std::uint64_t registration_failure_limit = 64;

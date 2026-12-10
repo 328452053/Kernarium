@@ -16,6 +16,11 @@
 #endif
 #if UML_FEX_ASM_JIT
 #include "cpu/x86_64/jit/fex_engine.hpp"
+#if UML_X86_TRANSLATED_CODE_REFERENCE
+#include "cpu/x86_64/jit/translated_code_store.hpp"
+extern "C" std::uint64_t UmlX86CodeStoreChecked() noexcept;
+extern "C" std::uint64_t UmlX86CodeStoreDifferences() noexcept;
+#endif
 #include "fex_emitted_registers.hpp"
 #endif
 #if UML_FEX_ASM_GADGETS
@@ -244,6 +249,17 @@ public:
 	 * publication moves a page's stamp and the address space's code-change
 	 * sequence, so a cached translation survives exactly the stores nobody
 	 * published. */
+#if UML_X86_TRANSLATED_CODE_REFERENCE
+	[[nodiscard]] bool extended_code_page_stamp(std::uint64_t address, void *context,
+		uml::memory::ExtendedCodePageStamp &stamp) noexcept override
+	{
+		if (!code_page_stamp(address, context, stamp.stamp))
+			return false;
+		stamp.epoch = *code_changes_;
+		return true;
+	}
+#endif
+
 	void model_code_pages(std::uint64_t *code_changes) noexcept
 	{
 		code_changes_ = code_changes;
@@ -2039,6 +2055,13 @@ using Exclusions = std::map<std::string, std::string, std::less<>>;
 			"a larger --code-buffer-bytes");
 		++failures;
 	}
+#if UML_X86_TRANSLATED_CODE_REFERENCE
+	if (jit_options.translated_store &&
+	    (UmlX86CodeStoreChecked() == 0 || UmlX86CodeStoreDifferences() != 0)) {
+		print_result("store_reference", 0, 0, {}, "missing or different translated-code placements");
+		++failures;
+	}
+#endif
 	if (check_emitted_registers) {
 		std::cout << "emitted-registers: " << emitted_registers.summary()
 			  << '\n';
@@ -3563,6 +3586,12 @@ int main(int argc, char **argv)
 				jit_options.code_buffer_bytes =
 					static_cast<std::uint32_t>(parsed_value);
 			index += 2;
+#if UML_X86_TRANSLATED_CODE_REFERENCE
+		} else if (option == "--translated-store") {
+			static uml::cpu::x86_64::jit::TranslatedCodeStore store;
+			jit_options.translated_store = &store;
+			++index;
+#endif
 		} else if (option == "--emitted-registers") {
 			check_emitted_registers = true;
 			++index;

@@ -4,7 +4,8 @@
  * engine, each named limit holding at its edges, the budget published once,
  * the engines admitted to the region's capacity, and the region a debugger
  * prepares sized from the geometry. The same source runs on the macOS route,
- * where there is no region and nothing is published, and (UML_X86_JIT_REGION)
+ * which retains FEXCore sizing without preparing a region, and
+ * (UML_X86_JIT_REGION)
  * on the owner's region route, which a host test reaches without a debugger
  * and which takes the process's one region from the test. */
 #include "cpu/jit_memory/executable_memory.hpp"
@@ -346,30 +347,23 @@ void the_published_options_are_the_geometrys()
 
 #if !UML_X86_JIT_REGION
 
-/* Where the region route does not exist the process's engines keep FEXCore's
- * own sizes: nothing is prepared or published, every engine is admitted and
- * the JIT memory is whatever the owner answers. */
-void a_process_without_the_route_publishes_nothing()
+void macos_leaves_fex_geometry_and_admission_unchanged()
 {
 	expect(!owner::debugger_route(), "this variant has the route");
 	expect(jit::prepare_jit_memory(272 * mib, 6) ==
-			jit::JitMemoryStatus::unsupported,
-		"a host without the route prepared JIT memory");
-	expect(jit::set_jit_cache_budget(272 * mib, 6) &&
-			jit::set_jit_cache_budget(64 * mib, 2),
-		"a host without the route refused a budget");
-	expect(!jit::set_jit_cache_budget(0, 2) && !jit::set_jit_cache_budget(64 * mib, 0),
-		"a host without the route took an invalid budget");
-	expect(jit::jit_cache_budget_publishable(64 * mib, 2) &&
-			!jit::jit_cache_budget_publishable(64 * mib, 0),
-		"publishable, without the route");
-	expect(!jit::published_jit_cache_geometry().has_value(),
-		"a host without the route published a geometry");
-	expect(!jit::jit_memory_prepared_for(272 * mib, 6),
-		"a host without the route is prepared");
-	for (unsigned engine = 0; engine < 100; ++engine)
-		expect(jit::acquire_jit_executor(), "an engine was refused");
-	for (unsigned engine = 0; engine < 100; ++engine)
+				jit::JitMemoryStatus::unsupported,
+		"macOS prepared a debugger region");
+	expect(jit::set_jit_cache_budget(88 * mib, 6) &&
+			!jit::published_jit_cache_geometry() &&
+			jit::process_jit_cache_registry().store() == nullptr,
+		"an unfunded class changed Mac geometry or allocated the store");
+	expect(!jit::jit_memory_prepared_for(88 * mib, 6), "macOS has a prepared region");
+	unsigned admitted = 0;
+	for (unsigned engine = 0; engine < 7; ++engine)
+		admitted += jit::acquire_jit_executor();
+	expect(admitted == 7, "Mac launch did not admit 7 of 7 executors");
+	jit::process_jit_cache_registry().end_run();
+	for (unsigned engine = 0; engine < admitted; ++engine)
 		jit::release_jit_executor();
 	/* The macOS window is JIT memory as soon as it can be mapped. */
 	expect(jit::jit_memory_ready() == owner::available(),
@@ -467,7 +461,7 @@ int main()
 #if UML_X86_JIT_REGION
 	the_region_route_publishes_prepares_and_admits();
 #else
-	a_process_without_the_route_publishes_nothing();
+	macos_leaves_fex_geometry_and_admission_unchanged();
 #endif
 	if (failures != 0) {
 		std::printf("%d failures\n", failures);

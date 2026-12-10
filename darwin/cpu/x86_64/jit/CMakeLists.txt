@@ -12,6 +12,7 @@ add_library(
     fex_engine.cpp
     jit_cache_geometry.cpp
     jit_memory_preparation.cpp
+    translated_code_store.cpp
 )
 uml_declare_architecture_target(uml_x86_64_jit cpu native)
 target_link_libraries(
@@ -20,3 +21,20 @@ target_link_libraries(
     PRIVATE UML::CpuContract uml_cpu_executable_memory UML::ThirdPartyFEXCore
 )
 target_include_directories(uml_x86_64_jit PUBLIC ${PROJECT_SOURCE_DIR}/darwin)
+if(UML_X86_TRANSLATED_CODE_MEASUREMENT)
+    # Compose the test declarations into the measurement compilation only.
+    set_property(
+        SOURCE fex_engine.cpp jit_cache_geometry.cpp
+        APPEND
+        PROPERTY
+            COMPILE_OPTIONS
+                -include
+                "${PROJECT_SOURCE_DIR}/tests/support/x86_64/translated_code_store_observer.hpp"
+    )
+    target_compile_definitions(
+        uml_x86_64_jit
+        PRIVATE
+            UML_X86_TRANSLATED_CODE_MEASUREMENT=1
+            UML_X86_TRANSLATED_CODE_REFERENCE=$<BOOL:${UML_X86_TRANSLATED_CODE_REFERENCE}>
+    )
+endif()

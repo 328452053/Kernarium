@@ -1042,3 +1042,17 @@ Shrank AArch32/T32 gadget stream words by about a fifth while keeping Geekbench 
 | --- | --- |
 | Batch arm64 slot releases by shard and use unfair x86-64 link-shard locks to reduce contention during concurrent generation retirement | Accepted. Host tests bound arm64 retirement to one acquisition per occupied shard. Filter stale slots before grouping and rebuild an overflowed list outside shard locks. |
 | Calibrate the activity clock to preserve shared translations across host counter rates | Accepted. An Android boot recorded fewer retired translations and fewer retranslations after retirement. The counter rate varies by chip, and only CNTFRQ_EL0 reports it. |
+
+## x86-64 translated unit reuse
+
+An in-memory store aimed to avoid repeated translation after native cache
+misses. Measured. Reuse reduced repeated translation within the bounded
+geometry. Equal cache charges can still produce different process footprints,
+and comparisons against the shipping Mac geometry expose a separate speed
+trade-off.
+
+A single translated-code tier shared in place by all vCPUs aimed to cut
+duplicate translation further. Measured on a lab branch and closed after
+it lost to the store at equal memory charge. A shared tier pays only with
+full-size private buffers and linked code. The store already removes the
+repeated translation work.
