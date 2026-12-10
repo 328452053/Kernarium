@@ -199,6 +199,29 @@ final class AppModel {
     var releaseMaximumGiB = Limits.capacityRangeGiB.upperBound
     /// The sizes the storage rulers offer, in steps of 4 GiB.
     var capacityStopsGiB: [Int] { Limits.capacityStopsGiB(releaseMaximumGiB: releaseMaximumGiB) }
+    /// Storage only grows, so a guest at the last of `capacityStopsGiB` has
+    /// nothing for Resize to offer.
+    var guestIsAtLargestStorageSize: Bool {
+        guard let guest else { return false }
+        return guest.capacityGiB >= (capacityStopsGiB.last ?? Limits.capacityRangeGiB.upperBound)
+    }
+    /// The size Home names when Resize is asked at the largest size: the last
+    /// stop, which is below the ruler's end where the release or the device
+    /// allows no more.
+    var largestStorageGiB: Int {
+        capacityStopsGiB.last ?? guest?.capacityGiB ?? Limits.capacityRangeGiB.upperBound
+    }
+    /// Resize was asked at the largest size and Home says so (an alert).
+    var largestStorageSizeShowing = false
+    /// Home's Resize: the sheet where there is a larger size to choose, the
+    /// alert where there is none.
+    func resizeStorage() {
+        if guestIsAtLargestStorageSize {
+            largestStorageSizeShowing = true
+        } else {
+            sheet = .resize
+        }
+    }
     var sheet: SheetKind? {
         didSet { if oldValue == nil, sheet != nil, refusesSheets { sheet = nil } }
     }
