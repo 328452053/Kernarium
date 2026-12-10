@@ -386,6 +386,7 @@ foreach(
         refresh
         reload-from-backing
         retire
+        writer-entry
         wrap
         ranges
         thread-cache

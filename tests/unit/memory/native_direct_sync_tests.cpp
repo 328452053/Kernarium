@@ -9,7 +9,9 @@
 #include <array>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <limits>
 #include <string_view>
 #include <sys/mman.h>
@@ -23,6 +25,13 @@ struct NativeDirectSyncAccess final {
 		std::uint64_t length) noexcept
 	{
 		return space.cached_direct_range(address, length);
+	}
+
+	static bool hit_during_write(NativeAddressSpace &space,
+		std::uintptr_t address, std::uint64_t length)
+	{
+		const NativeAddressSpace::WriterGuard writer{space};
+		return hit(space, address, length);
 	}
 };
 
@@ -127,6 +136,15 @@ void check_writer(std::string_view writer)
 	}
 }
 
+void check_writer_entry()
+{
+	MappingFixture f;
+	f.warm();
+	require(!NativeDirectSyncAccess::hit_during_write(
+		f.space, f.direct, guest_page),
+		"cached verdict survived acquisition of the writer guard");
+}
+
 void check_wrap()
 {
 	uml::memory::NativeDirectSyncCache<2> cache;
@@ -228,26 +246,60 @@ void check_concurrent_sync()
 	MappingFixture f;
 	f.warm();
 	std::atomic<unsigned> phase{};
-	std::atomic<unsigned> started{};
 	std::atomic<bool> done{};
-	std::array<std::thread, 4> readers;
-	for (auto &reader : readers)
-		reader = std::thread([&] {
-			started.fetch_add(1);
+	constexpr std::size_t reader_count = 4;
+	constexpr unsigned checks_per_reader = 64;
+	constexpr unsigned held_conversions = 128;
+	constexpr unsigned racing_conversions = 128;
+	struct Observation final {
+		unsigned phase;
+		unsigned checks;
+	};
+	std::array<std::atomic<Observation>, reader_count> observed{};
+	std::array<std::thread, reader_count> readers;
+	for (std::size_t index = 0; index < readers.size(); ++index)
+		readers[index] = std::thread([&, index] {
+			Observation count{};
 			while (!done.load()) {
 				const auto before = phase.load();
 				const int result = f.space.sync_direct_unless_shadow(
 					f.direct, guest_page);
 				const auto after = phase.load();
 				require(result == 0 || result == 1);
-				if (before == after && before % 2 == 0)
+				if (before == after && before % 2 == 0) {
 					require(result == static_cast<int>((before / 2) % 2),
 						"sync disagreed with a stable mapping");
+					if (count.phase != before)
+						count = {before, 0};
+					++count.checks;
+					observed[index].store(count, std::memory_order_relaxed);
+				}
 			}
 		});
-	while (started.load() != readers.size())
-		std::this_thread::yield();
-	for (unsigned i = 1; i <= 128; ++i) {
+
+	const auto deadline = std::chrono::steady_clock::now() +
+		std::chrono::seconds{20};
+	const auto await_observations = [&](unsigned expected) {
+		std::array<unsigned, reader_count> checks{};
+		for (std::size_t index = 0; index < observed.size(); ++index) {
+			for (;;) {
+				const auto sample = observed[index].load(std::memory_order_relaxed);
+				if (sample.phase == expected && sample.checks >= checks_per_reader) {
+					checks[index] = sample.checks;
+					break;
+				}
+				require(std::chrono::steady_clock::now() < deadline,
+					"reader missed the stable mapping phase");
+				std::this_thread::yield();
+			}
+		}
+		std::printf("phase %u %s checked %u %u %u %u\n", expected / 2,
+			expected % 4 == 0 ? "direct" : "shadow",
+			checks[0], checks[1], checks[2], checks[3]);
+	};
+
+	await_observations(0);
+	for (unsigned i = 1; i <= held_conversions + racing_conversions; ++i) {
 		phase.store(2 * i - 1);
 		if (i % 2 != 0)
 			f.map_shadow(f.direct);
@@ -256,6 +308,8 @@ void check_concurrent_sync()
 		phase.store(2 * i);
 		require(f.space.sync_direct_unless_shadow(f.direct, guest_page) ==
 			static_cast<int>(i % 2), "sync disagreed after a conversion");
+		if (i <= held_conversions)
+			await_observations(2 * i);
 	}
 	done.store(true);
 	for (auto &reader : readers)
@@ -275,7 +329,9 @@ int main(int argc, char **argv)
 
 	uml::testing::NativeTestWindowScope window;
 	require(window.entered(), "could not configure native test window");
-	if (test == "ranges")
+	if (test == "writer-entry")
+		check_writer_entry();
+	else if (test == "ranges")
 		check_ranges();
 	else if (test == "thread-cache")
 		check_thread_cache();
