@@ -7,6 +7,7 @@ command, response or format code of the header is one the tree's own
 virtio_gpu.h already uses, or one the header uses twice, so a kernel base that
 grows a colliding code is caught here instead of on the wire.
 """
+
 import re
 import sys
 from pathlib import Path
@@ -84,8 +85,7 @@ def duplicates(values):
 def main():
     parser, args = parse_args(__doc__)
     source = Path(__file__).with_name(HEADER)
-    sync_header(parser, args, source, DESTINATION,
-                "Virtio-GPU extensions header copy is stale")
+    sync_header(parser, args, source, DESTINATION, "Virtio-GPU extensions header copy is stale")
     upstream = args.kernel_source / UPSTREAM
     if not upstream.is_file():
         parser.error(f"{upstream} is missing")

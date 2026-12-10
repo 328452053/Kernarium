@@ -83,6 +83,7 @@ usage: run_android_edges.py --emulator uml-darwin-android17 [--release DIR] [--d
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -108,7 +109,9 @@ HERE = pathlib.Path(__file__).resolve().parent
 REPOSITORY = HERE.parents[2]
 sys.path.insert(0, str(HERE))
 
-SPEC = importlib.util.spec_from_file_location("run_android_video_suspend", HERE / "run_android_video_suspend.py")
+SPEC = importlib.util.spec_from_file_location(
+    "run_android_video_suspend", HERE / "run_android_video_suspend.py"
+)
 assert SPEC is not None and SPEC.loader is not None
 base = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = base
@@ -162,12 +165,11 @@ BARE_COMMAND_SPECS = (
 )
 # A piece of fewer than MINIMAL_PIECE_LENGTH characters is logged and skipped before the path parser sees it (here " X 5"
 # after `@bottom`), so the string reads as it does without that piece, and the first piece, which is complete, stays.
-SHORT_PIECE_SPECS = (
-    "M -10,0 H 10 V 30 H -10 Z @bottom X 5",
-)
+SHORT_PIECE_SPECS = ("M -10,0 H 10 V 30 H -10 Z @bottom X 5",)
 
 
 # ---- the golden file
+
 
 @dataclasses.dataclass(frozen=True)
 class Display:
@@ -205,16 +207,24 @@ class Fixture:
             kind, rest = fields[0], fields[1:]
             try:
                 if kind == "display":
-                    fixture.displays[rest[0]] = Display(rest[0], int(rest[1]), int(rest[2]), int(rest[3]))
+                    fixture.displays[rest[0]] = Display(
+                        rest[0], int(rest[1]), int(rest[2]), int(rest[3])
+                    )
                 elif kind == "shape":
-                    radii = None if rest[6] is None else tuple(int(item) for item in rest[6].split(","))
-                    fixture.shapes.append(Shape(rest[0], rest[1], rest[2], rest[3], rest[4], rest[5] or "", radii))
+                    radii = (
+                        None if rest[6] is None else tuple(int(item) for item in rest[6].split(","))
+                    )
+                    fixture.shapes.append(
+                        Shape(rest[0], rest[1], rest[2], rest[3], rest[4], rest[5] or "", radii)
+                    )
                 elif kind == "range":
                     fixture.ranges.append((rest[0], rest[1], rest[2], rest[4], rest[5]))
                 elif kind == "syntax":
                     fixture.syntax.append((rest[0], rest[1], rest[2]))
             except (IndexError, ValueError) as problem:
-                raise Failure(f"edges-golden.txt line {number} is malformed: {problem}") from problem
+                raise Failure(
+                    f"edges-golden.txt line {number} is malformed: {problem}"
+                ) from problem
         if not fixture.displays or not fixture.shapes:
             raise Failure("edges-golden.txt holds no displays or no shapes")
         return fixture
@@ -239,7 +249,9 @@ def judge_churn(states: list[str], real_changes: int) -> str | None:
     until CHURN_CHANGES of them had, and the next must have been refused as busy."""
     if real_changes != CHURN_CHANGES:
         return f"{real_changes} of the requests changed the enabled shape, not {CHURN_CHANGES}"
-    if states[:CHURN_CHANGES] != ["applied"] * CHURN_CHANGES or states[CHURN_CHANGES:CHURN_CHANGES + 1] != ["refused:busy"]:
+    if states[:CHURN_CHANGES] != ["applied"] * CHURN_CHANGES or states[
+        CHURN_CHANGES : CHURN_CHANGES + 1
+    ] != ["refused:busy"]:
         return f"the states were {states}"
     return None
 
@@ -255,8 +267,12 @@ def malformed_problems(specs: tuple[str, ...], rows: list[dict[str, str | None]]
     return None
 
 
-def bare_command_problems(specs: tuple[str, ...], rows: list[dict[str, str | None]],
-                          trimmed: list[dict[str, str | None]], what: str = "bare command letter") -> str | None:
+def bare_command_problems(
+    specs: tuple[str, ...],
+    rows: list[dict[str, str | None]],
+    trimmed: list[dict[str, str | None]],
+    what: str = "bare command letter",
+) -> str | None:
     """What went wrong with the probe's answers to the strings that end in something the framework reads as nothing (a
     command letter with no numbers, a piece too short to be parsed), or None: each reads exactly as the same string
     without it, and keeps the piece that is complete."""
@@ -277,7 +293,7 @@ def without_bare_command(spec: str) -> str:
 
 def without_last_piece(spec: str) -> str:
     """The string without its last marker and the piece after it."""
-    return spec[:spec.rindex("@")].rstrip()
+    return spec[: spec.rindex("@")].rstrip()
 
 
 def boot_agreement_problem(answer: dict[str, str], digest: str, shows: bool) -> str | None:
@@ -304,7 +320,12 @@ def parse_answer(text: str) -> dict[str, str] | None:
     match = ANSWER_LINE.match(text.strip())
     if match is None:
         return None
-    return {"id": match.group(1), "generation": match.group(2), "digest": match.group(3), "state": match.group(4)}
+    return {
+        "id": match.group(1),
+        "generation": match.group(2),
+        "digest": match.group(3),
+        "state": match.group(4),
+    }
 
 
 # ---- an independent model of what a body requires
@@ -317,6 +338,7 @@ class Expected:
     """What a display shows for a body, at rotation 0: the bounds of the four edges (left, top, right, bottom; None
     where the edge has no piece), the safe insets, the radii by corner (top left, top right, bottom right, bottom
     left), the padding and the panel's size (which fixes where each corner's centre is)."""
+
     bounds: list[Rect | None]
     insets: list[int]
     radii: list[int]
@@ -352,14 +374,18 @@ def expected_for(body: str, display: Display) -> Expected:
         bottom = (left, height - h, left + widened, height)
     rt, rb = int(fields["rt"]), int(fields["rb"])
     insets = [0, top[3] if top else 0, 0, height - bottom[1] if bottom else 0]
-    return Expected([None, top, None, bottom], insets, [rt, rt, rb, rb], int(fields["pad"]), width, height)
+    return Expected(
+        [None, top, None, bottom], insets, [rt, rt, rb, rb], int(fields["pad"]), width, height
+    )
 
 
 def corner_center(corner: int, radius: int, width: int, height: int) -> tuple[int, int]:
     """Where the framework puts the centre of a corner's circle: the radius in from each of the corner's two edges
     (corners are numbered top left, top right, bottom right, bottom left)."""
-    return ((radius, width - radius, width - radius, radius)[corner],
-            (radius, radius, height - radius, height - radius)[corner])
+    return (
+        (radius, width - radius, width - radius, radius)[corner],
+        (radius, radius, height - radius, height - radius)[corner],
+    )
 
 
 def mismatch(expected: Expected, observed: "Observed") -> str | None:
@@ -375,16 +401,26 @@ def mismatch(expected: Expected, observed: "Observed") -> str | None:
             return f"{names[edge]} bounds are empty, required {need}"
         elif have[0] > need[0] or have[1] > need[1] or have[2] < need[2] or have[3] < need[3]:
             return f"{names[edge]} bounds {have} do not contain {need}"
-        elif need[0] - have[0] > TOLERANCE or need[1] - have[1] > TOLERANCE or have[2] - need[2] > TOLERANCE \
-                or have[3] - need[3] > TOLERANCE:
+        elif (
+            need[0] - have[0] > TOLERANCE
+            or need[1] - have[1] > TOLERANCE
+            or have[2] - need[2] > TOLERANCE
+            or have[3] - need[3] > TOLERANCE
+        ):
             return f"{names[edge]} bounds {have} reach beyond {need}"
         # An edge with no bounding rectangle has its inset compared too: a waterfall inset sits on such an edge.
         inset = max(observed.insets[edge], observed.waterfall[edge])
         if not expected.insets[edge] <= inset <= expected.insets[edge] + TOLERANCE:
             return f"{names[edge]} inset {inset} is not {expected.insets[edge]}"
     for corner in range(4):
-        if not expected.radii[corner] <= observed.radii[corner] <= expected.radii[corner] + TOLERANCE:
-            return f"corner {corner} radius {observed.radii[corner]} is not {expected.radii[corner]}"
+        if (
+            not expected.radii[corner]
+            <= observed.radii[corner]
+            <= expected.radii[corner] + TOLERANCE
+        ):
+            return (
+                f"corner {corner} radius {observed.radii[corner]} is not {expected.radii[corner]}"
+            )
         if expected.radii[corner] > 0:
             # The centre follows from the radius the display shows and the panel's size: a corner whose circle is
             # elsewhere is another shape, whatever its radius.
@@ -400,12 +436,14 @@ def mismatch(expected: Expected, observed: "Observed") -> str | None:
 
 # ---- what `dumpsys display` shows
 
+
 @dataclasses.dataclass
 class Observed:
     """What `dumpsys display` shows for the display device, in the panel's own orientation, and the padding of the corners that
     the framework resolves (`cmd overlay lookup` of the framework's `rounded_corner_content_padding`: the display prints no
     padding, and it is the helper's overlay of the dimension the status bar's content keeps from the corners that the lookup
     resolves; None where it was not read, which is unverified, not zero)."""
+
     bounds: list[Rect | None]
     insets: list[int]
     radii: list[int]
@@ -417,9 +455,13 @@ class Observed:
 
 
 RECT = re.compile(r"Rect\((-?\d+), (-?\d+) - (-?\d+), (-?\d+)\)")
-CUTOUT = re.compile(r"DisplayCutout\{insets=(Rect\([^)]*\)) waterfall=Insets\{([^}]*)\} boundingRect=\{Bounds=\[([^\]]*)\]\}"
-                    r"(?: cutoutPathParserInfo=\{.*?cutoutSpec=\{(.*?)\} rotation=)?")
-CORNER = re.compile(r"RoundedCorner\{position=(\w+), radius=(\d+), center=Point\((-?\d+), (-?\d+)\)\}")
+CUTOUT = re.compile(
+    r"DisplayCutout\{insets=(Rect\([^)]*\)) waterfall=Insets\{([^}]*)\} boundingRect=\{Bounds=\[([^\]]*)\]\}"
+    r"(?: cutoutPathParserInfo=\{.*?cutoutSpec=\{(.*?)\} rotation=)?"
+)
+CORNER = re.compile(
+    r"RoundedCorner\{position=(\w+), radius=(\d+), center=Point\((-?\d+), (-?\d+)\)\}"
+)
 POSITIONS = {"TopLeft": 0, "TopRight": 1, "BottomRight": 2, "BottomLeft": 3}
 
 
@@ -439,7 +481,9 @@ def parse_display_dump(text: str) -> Observed:
     follows the cutout, shows that the line is whole."""
     lines = [line for line in text.splitlines() if line.lstrip().startswith("DisplayDeviceInfo{")]
     if not lines:
-        raise Failure("`dumpsys display` lists no DisplayDeviceInfo: the format differs from the one this runner reads")
+        raise Failure(
+            "`dumpsys display` lists no DisplayDeviceInfo: the format differs from the one this runner reads"
+        )
     line = next((item for item in lines if '"Built-in Screen"' in item), lines[0])
     radii = [0, 0, 0, 0]
     centers: list[tuple[int, int] | None] = [None] * 4
@@ -450,18 +494,36 @@ def parse_display_dump(text: str) -> Observed:
         return Observed([None] * 4, [0] * 4, radii, "", centers)
     match = CUTOUT.search(line)
     if match is None:
-        raise Failure(f"the cutout of the DisplayDeviceInfo in `dumpsys display` is not in the expected form: {line[:400]}")
+        raise Failure(
+            f"the cutout of the DisplayDeviceInfo in `dumpsys display` is not in the expected form: {line[:400]}"
+        )
     inset_rect = RECT.search(match.group(1))
-    insets = [int(inset_rect.group(1)), int(inset_rect.group(2)), int(inset_rect.group(3)), int(inset_rect.group(4))] \
-        if inset_rect else [0, 0, 0, 0]
+    insets = (
+        [
+            int(inset_rect.group(1)),
+            int(inset_rect.group(2)),
+            int(inset_rect.group(3)),
+            int(inset_rect.group(4)),
+        ]
+        if inset_rect
+        else [0, 0, 0, 0]
+    )
     pieces = [piece for piece in re.findall(r"Rect\([^)]*\)", match.group(3))]
     if len(pieces) != 4:
         raise Failure(f"the bounds of the DisplayCutout are not four rectangles: {match.group(3)}")
     waterfall = dict(re.findall(r"(left|top|right|bottom)=(-?\d+)", match.group(2)))
     if sorted(waterfall) != ["bottom", "left", "right", "top"]:
-        raise Failure(f"the waterfall insets of the DisplayCutout are not in the expected form: {match.group(2)}")
-    return Observed([rect_of(piece) for piece in pieces], insets, radii, match.group(4) or "", centers,
-                    waterfall=[int(waterfall[name]) for name in ("left", "top", "right", "bottom")])
+        raise Failure(
+            f"the waterfall insets of the DisplayCutout are not in the expected form: {match.group(2)}"
+        )
+    return Observed(
+        [rect_of(piece) for piece in pieces],
+        insets,
+        radii,
+        match.group(4) or "",
+        centers,
+        waterfall=[int(waterfall[name]) for name in ("left", "top", "right", "bottom")],
+    )
 
 
 PADDING_RESOURCE = "android:dimen/rounded_corner_content_padding"
@@ -490,7 +552,9 @@ def parse_window_rotation(text: str) -> int:
     """The rotation of the default display in the output of `dumpsys window displays`, in quarter turns."""
     match = WINDOW_ROTATION.search(text)
     if match is None:
-        raise Failure("`dumpsys window displays` shows no mRotation: the format differs from the one this runner reads")
+        raise Failure(
+            "`dumpsys window displays` shows no mRotation: the format differs from the one this runner reads"
+        )
     return int(match.group(1))
 
 
@@ -504,8 +568,13 @@ def parse_mode_sizes(text: str) -> set[tuple[int, int]]:
     """The sizes of the supported modes in the first `supportedModes [...]` of `dumpsys display`."""
     for line in text.splitlines():
         if "supportedModes" in line:
-            return {(int(width), int(height)) for width, height in MODE.findall(line.split("supportedModes", 1)[1])}
-    raise Failure("`dumpsys display` lists no supportedModes: the format differs from the one this runner reads")
+            return {
+                (int(width), int(height))
+                for width, height in MODE.findall(line.split("supportedModes", 1)[1])
+            }
+    raise Failure(
+        "`dumpsys display` lists no supportedModes: the format differs from the one this runner reads"
+    )
 
 
 def parse_insets_frames(text: str) -> dict[str, Rect]:
@@ -527,8 +596,11 @@ def parse_overlay_list(text: str) -> dict[str, bool]:
 
 
 def helper_slots(overlays: dict[str, bool]) -> dict[str, bool]:
-    return {name.split(":", 1)[1]: enabled for name, enabled in overlays.items()
-            if name.startswith(PACKAGE + ":")}
+    return {
+        name.split(":", 1)[1]: enabled
+        for name, enabled in overlays.items()
+        if name.startswith(PACKAGE + ":")
+    }
 
 
 def parse_users(text: str) -> list[tuple[int, bool]]:
@@ -546,12 +618,17 @@ def parse_probe_output(text: str) -> list[dict[str, str | None]]:
         match = re.fullmatch(r"L=(.*) T=(.*) R=(.*) B=(.*) S=(.*)", line)
         if match is None:
             raise Failure(f"a line of the parser probe's output is malformed: {line!r}")
-        rows.append({name: (None if group == "null" else group)
-                     for name, group in zip("LTRBS", match.groups())})
+        rows.append(
+            {
+                name: (None if group == "null" else group)
+                for name, group in zip("LTRBS", match.groups())
+            }
+        )
     return rows
 
 
 # ---- the guest
+
 
 @dataclasses.dataclass
 class Answered:
@@ -600,7 +677,9 @@ class Edges:
     def enabled_slots(self) -> tuple[str, ...]:
         return tuple(sorted(name for name, on in overlays(self.guest).items() if on))
 
-    def send(self, mode: str, body: str, seconds: float = FINAL_SECONDS, count: bool = True) -> Answered:
+    def send(
+        self, mode: str, body: str, seconds: float = FINAL_SECONDS, count: bool = True
+    ) -> Answered:
         """Writes a request and waits for its final answer (anything but `pending`), recording when `pending` and the
         final answer were first seen, and the time of the change when it changed which slot is enabled."""
         request_id = self.next_id()
@@ -625,7 +704,13 @@ class Edges:
             time.sleep(0.4)
         time.sleep(3.0)
 
-    def send_line(self, line: str, request_id: str | None, generation: int | None, seconds: float = FINAL_SECONDS) -> Answered:
+    def send_line(
+        self,
+        line: str,
+        request_id: str | None,
+        generation: int | None,
+        seconds: float = FINAL_SECONDS,
+    ) -> Answered:
         """Writes a raw line; waits for an answer that names its id (or, for a line with none, any answer that differs
         from the property before it)."""
         before = self.property()
@@ -636,12 +721,20 @@ class Edges:
             self.guest.alive()
             current = self.property()
             parsed = parse_answer(current)
-            if parsed is not None and parsed["state"] != "pending" and current != before and (
-                    request_id is None or parsed["id"] == request_id):
+            if (
+                parsed is not None
+                and parsed["state"] != "pending"
+                and current != before
+                and (request_id is None or parsed["id"] == request_id)
+            ):
                 seen = time.monotonic()
-                return Answered(request_id or "-", generation or 0, None, seen - started, current, seen)
+                return Answered(
+                    request_id or "-", generation or 0, None, seen - started, current, seen
+                )
             time.sleep(0.15)
-        raise Failure(f"no answer to {line!r} in {seconds:.0f} s; the property holds {self.property()!r}")
+        raise Failure(
+            f"no answer to {line!r} in {seconds:.0f} s; the property holds {self.property()!r}"
+        )
 
     def wait(self, request_id: str, generation: int, started: float, seconds: float) -> Answered:
         pending: float | None = None
@@ -651,14 +744,20 @@ class Edges:
             self.guest.alive()
             last = self.property()
             parsed = parse_answer(last)
-            if parsed is not None and parsed["id"] == request_id and parsed["generation"] == str(generation):
+            if (
+                parsed is not None
+                and parsed["id"] == request_id
+                and parsed["generation"] == str(generation)
+            ):
                 if parsed["state"] == "pending":
                     pending = pending if pending is not None else time.monotonic() - started
                 else:
                     seen = time.monotonic()
                     return Answered(request_id, generation, pending, seen - started, last, seen)
             time.sleep(0.12)
-        raise Failure(f"no final answer to request {request_id} in {seconds:.0f} s; the property holds {last!r}")
+        raise Failure(
+            f"no final answer to request {request_id} in {seconds:.0f} s; the property holds {last!r}"
+        )
 
     def apply(self, body: str) -> Answered:
         return self.send("a", body)
@@ -718,6 +817,7 @@ class BootLine:
     """One `n=boot` answer of the helper's start: its text, and the display as it was read just after the line was first seen
     (None for a line that was not seen as it appeared or whose display read failed: the line is unverified, and no later
     reading stands in for it)."""
+
     text: str
     observed: Observed | None
 
@@ -740,7 +840,11 @@ class BootWatch:
         """One reading: a new boot line is recorded with a read of the display."""
         text = guest.shell(f"getprop {ANSWER}").strip()
         answer = parse_answer(text)
-        if answer is None or answer["id"] != "boot" or any(line.text == text for line in self.lines):
+        if (
+            answer is None
+            or answer["id"] != "boot"
+            or any(line.text == text for line in self.lines)
+        ):
             return
         try:
             observed: Observed | None = display_state(guest)
@@ -785,46 +889,82 @@ class Run:
         print(text)
 
 
-def start_guest(options: argparse.Namespace, adb: str, private: pathlib.Path, display: Display,
-                instance: pathlib.Path, fresh: bool, settle: bool = True, watch: "BootWatch | None" = None,
-                edges_value: str | None = None, safe_mode: bool = False, boot_mode: str | None = None) -> "base.Guest":
+def start_guest(
+    options: argparse.Namespace,
+    adb: str,
+    private: pathlib.Path,
+    display: Display,
+    instance: pathlib.Path,
+    fresh: bool,
+    settle: bool = True,
+    watch: "BootWatch | None" = None,
+    edges_value: str | None = None,
+    safe_mode: bool = False,
+    boot_mode: str | None = None,
+) -> "base.Guest":
     """base.start_guest at the display's size and density, on the given instance (the same one again for a restart).
     With `settle` false the guest is returned the moment `sys.boot_completed` shows, as a host that keys on it sees it. A
     `watch` reads the helper's answers from the moment the guest's adb exists. `edges_value` is the shape the host states at
     this boot (the launcher's --android-display-edges), `safe_mode` starts Android's safe mode, and `boot_mode` "recovery"
     starts recovery, which never reaches `sys.boot_completed` and is returned once its adb answers."""
-    boot_options = boot_android.parse_arguments([
-        *(["--release", str(options.release)] if options.release else []),
-        *(["--emulator", str(options.emulator)] if options.emulator else []),
-        "--instance", str(instance),
-        "--adb-port", str(options.adb_port),
-        "--cpus", str(options.cpus),
-        "--memory", options.memory,
-        "--width", str(display.width),
-        "--height", str(display.height),
-        "--dpi", str(display.dpi),
-        "--display", "offscreen",
-        "--audio-output", "null",
-        "--engine", "gadgets",
-        *(["--display-edges", edges_value] if edges_value else []),
-        *(["--safe-mode"] if safe_mode else []),
-        *(["--boot-mode", boot_mode] if boot_mode else []),
-    ])
+    boot_options = boot_android.parse_arguments(
+        [
+            *(["--release", str(options.release)] if options.release else []),
+            *(["--emulator", str(options.emulator)] if options.emulator else []),
+            "--instance",
+            str(instance),
+            "--adb-port",
+            str(options.adb_port),
+            "--cpus",
+            str(options.cpus),
+            "--memory",
+            options.memory,
+            "--width",
+            str(display.width),
+            "--height",
+            str(display.height),
+            "--dpi",
+            str(display.dpi),
+            "--display",
+            "offscreen",
+            "--audio-output",
+            "null",
+            "--engine",
+            "gadgets",
+            *(["--display-edges", edges_value] if edges_value else []),
+            *(["--safe-mode"] if safe_mode else []),
+            *(["--boot-mode", boot_mode] if boot_mode else []),
+        ]
+    )
     emulator = boot_android.resolve_executable(boot_options.emulator)
     release = boot_android.release_path(boot_options.release)
     identity = boot_android.android_instance.read_release(release)
     decision = boot_android.plan_start(boot_options, identity, instance)
     boot_android.android_instance.apply(instance, identity, decision)
     command = boot_android.emulator_command(
-        boot_options, release, instance / boot_android.android_instance.DATA_DISK, emulator,
-        boot_android.data_capacity(boot_options, identity))
+        boot_options,
+        release,
+        instance / boot_android.android_instance.DATA_DISK,
+        emulator,
+        boot_android.data_capacity(boot_options, identity),
+    )
     log = private / f"emulator-{int(time.time())}.log"
     activity = private / "video.log"
-    environment = {**os.environ, "UML_VIDEO_ACTIVITY_LOG": str(activity), "TMPDIR": str(private),
-                   "PYTHONDONTWRITEBYTECODE": "1"}
+    environment = {
+        **os.environ,
+        "UML_VIDEO_ACTIVITY_LOG": str(activity),
+        "TMPDIR": str(private),
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
     with log.open("wb") as stream:
-        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=stream, stderr=stream,
-                                   start_new_session=True, env=environment)
+        process = subprocess.Popen(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=stream,
+            stderr=stream,
+            start_new_session=True,
+            env=environment,
+        )
     serial = f"127.0.0.1:{options.adb_port}"
     try:
         console = base.Console(private / f"uml-kern{process.pid}", private)
@@ -879,8 +1019,17 @@ def restart(run: Run, settle: bool = True, stop_at: float | None = None) -> floa
     signalled = stop(run.guest, stop_at)
     watch = BootWatch()
     try:
-        run.guest = start_guest(run.options, run.adb, run.private, run.display, run.instance, fresh=False, settle=settle,
-                                watch=watch, edges_value=getattr(run, "boot_value", None))
+        run.guest = start_guest(
+            run.options,
+            run.adb,
+            run.private,
+            run.display,
+            run.instance,
+            fresh=False,
+            settle=settle,
+            watch=watch,
+            edges_value=getattr(run, "boot_value", None),
+        )
     finally:
         watch.finish()
     run.boot_watch = watch
@@ -891,6 +1040,7 @@ def restart(run: Run, settle: bool = True, stop_at: float | None = None) -> floa
 
 # ---- the checks
 
+
 def budget(run: Run, count: int) -> None:
     """A boot allows CHURN_CHANGES shape changes that verify in ten minutes: restart the guest (which clears them) when
     the next `count` would come within one of it, so that no check but the churn check meets `refused:busy`."""
@@ -900,7 +1050,11 @@ def budget(run: Run, count: int) -> None:
 
 
 def display_shapes(run: Run) -> list[Shape]:
-    shapes = [shape for shape in run.fixture.shapes if shape.display == run.display.name and shape.body != "off"]
+    shapes = [
+        shape
+        for shape in run.fixture.shapes
+        if shape.display == run.display.name and shape.body != "off"
+    ]
     if not shapes:
         raise Failure(f"the golden file has no shape for the display {run.display.name}")
     return shapes
@@ -923,7 +1077,9 @@ def check_helper(run: Run) -> None:
     guest = run.guest
     path = guest.shell(f"pm path {PACKAGE}").strip()
     if not re.fullmatch(r"package:/system_ext/priv-app/\S+\.apk", path):
-        raise Failure(f"the helper is installed at {path!r}, not as a privileged application under system_ext")
+        raise Failure(
+            f"the helper is installed at {path!r}, not as a privileged application under system_ext"
+        )
     listed = guest.shell(f"cmd package list packages -U {PACKAGE}").strip()
     uid = re.search(r"uid:(\d+)", listed)
     if uid is None or int(uid.group(1)) < 10000:
@@ -934,21 +1090,32 @@ def check_helper(run: Run) -> None:
     if "PRIVILEGED" not in dump:
         raise Failure("the package dump does not mark the helper privileged")
     requested = re.search(r"requested permissions:\n((?:\s+[\w.]+(?:: \S+)?\n)+)", dump)
-    names = sorted(line.strip().split(":")[0] for line in requested.group(1).splitlines()) if requested else []
-    if names != ["android.permission.CHANGE_OVERLAY_PACKAGES", "android.permission.RECEIVE_BOOT_COMPLETED"]:
+    names = (
+        sorted(line.strip().split(":")[0] for line in requested.group(1).splitlines())
+        if requested
+        else []
+    )
+    if names != [
+        "android.permission.CHANGE_OVERLAY_PACKAGES",
+        "android.permission.RECEIVE_BOOT_COMPLETED",
+    ]:
         raise Failure(f"the helper requests {names}, not its two permissions")
     if not re.search(r"android\.permission\.CHANGE_OVERLAY_PACKAGES: granted=true", dump):
         raise Failure("CHANGE_OVERLAY_PACKAGES is not granted to the helper")
     mine = re.search(r"signatures=PackageSignatures\{[^}]*signatures:\[([^\]]*)\]", dump)
-    platform = re.search(r"signatures=PackageSignatures\{[^}]*signatures:\[([^\]]*)\]",
-                         guest.shell("dumpsys package android", timeout=60))
+    platform = re.search(
+        r"signatures=PackageSignatures\{[^}]*signatures:\[([^\]]*)\]",
+        guest.shell("dumpsys package android", timeout=60),
+    )
     if mine is None or platform is None or mine.group(1) != platform.group(1):
         raise Failure("the helper is not signed with the platform's certificate")
     refused = guest.adb_run("shell", f"am startservice -n {PACKAGE}/.EdgesJobService", timeout=60)
     text = refused.stdout.decode(errors="replace")
     if "not exported" not in text and "Permission Denial" not in text and "Error" not in text:
         raise Failure(f"the shell can start the helper's job service: {text.strip()[-300:]}")
-    run.note("helper: privileged under system_ext, own uid, platform signature, two permissions, no shell start")
+    run.note(
+        "helper: privileged under system_ext, own uid, platform signature, two permissions, no shell start"
+    )
 
 
 def check_one_mode(run: Run) -> None:
@@ -957,15 +1124,23 @@ def check_one_mode(run: Run) -> None:
     they are proportional)."""
     sizes = parse_mode_sizes(run.guest.shell("dumpsys display", timeout=60))
     if sizes != {(run.display.width, run.display.height)}:
-        raise Failure(f"the display lists the mode sizes {sorted(sizes)}, not the one {run.display.width}x"
-                      f"{run.display.height}")
+        raise Failure(
+            f"the display lists the mode sizes {sorted(sizes)}, not the one {run.display.width}x"
+            f"{run.display.height}"
+        )
     run.note("display: one supported mode, the current one")
 
 
 def check_boot_answer(run: Run) -> None:
     answer = parse_answer(run.edges.property())
-    if answer is None or (answer["id"], answer["state"], answer["digest"]) != ("boot", "off", "off"):
-        raise Failure(f"after a fresh boot the answer is {run.edges.property()!r}, not 'n=boot s=off'")
+    if answer is None or (answer["id"], answer["state"], answer["digest"]) != (
+        "boot",
+        "off",
+        "off",
+    ):
+        raise Failure(
+            f"after a fresh boot the answer is {run.edges.property()!r}, not 'n=boot s=off'"
+        )
     run.note("boot answer: n=boot s=off")
 
 
@@ -991,12 +1166,18 @@ def check_job(run: Run) -> None:
         raise Failure("`dumpsys jobscheduler` shows no job of the helper")
     watching = [job for job in CONTENT_JOBS if job in jobs]
     if len(watching) != 1:
-        raise Failure(f"the helper has the content jobs {watching}: exactly one of {CONTENT_JOBS} watches the key")
+        raise Failure(
+            f"the helper has the content jobs {watching}: exactly one of {CONTENT_JOBS} watches the key"
+        )
     block = jobs[watching[0]]
     if KEY not in block or "CONTENT_TRIGGER" not in block:
-        raise Failure(f"the helper's job {watching[0]} has no content trigger on {KEY}: {block[:600]}")
+        raise Failure(
+            f"the helper's job {watching[0]} has no content trigger on {KEY}: {block[:600]}"
+        )
     if re.search(r"[Pp]ersisted:\s*true|PERSISTED", block):
-        raise Failure("the helper's job is persisted: the system refuses a persisted job with a content trigger")
+        raise Failure(
+            "the helper's job is persisted: the system refuses a persisted job with a content trigger"
+        )
     run.note(f"job: {watching[0]} scheduled with a content trigger, not persisted")
 
 
@@ -1007,14 +1188,18 @@ def check_process(run: Run) -> None:
         raise Failure("the helper's process is not running after an apply")
     if not any(f"u:r:{DOMAIN}:" in line for line in mine):
         raise Failure(f"the helper's process is not in the domain {DOMAIN}: {mine[0]}")
-    log = run.guest.shell("logcat -d -b all | grep 'avc: *denied' | grep " + DOMAIN + " || true", timeout=60)
+    log = run.guest.shell(
+        "logcat -d -b all | grep 'avc: *denied' | grep " + DOMAIN + " || true", timeout=60
+    )
     if log.strip():
         raise Failure("a policy denial names the helper:\n" + log.strip()[-1500:])
     run.note(f"process: runs in {DOMAIN}, no denial names it")
 
 
 def check_shapes(run: Run) -> None:
-    shapes = [shape for shape in run.fixture.shapes if shape.display == run.display.name][:run.options.shapes]
+    shapes = [shape for shape in run.fixture.shapes if shape.display == run.display.name][
+        : run.options.shapes
+    ]
     if not shapes:
         raise Failure(f"the golden file has no shape for the display {run.display.name}")
     first = True
@@ -1022,17 +1207,29 @@ def check_shapes(run: Run) -> None:
         budget(run, 1)
         answered = run.edges.apply(shape.body)
         # An off request is answered `off` and names `off`, not the digest of its body.
-        wanted_state, wanted_digest = ("off", "off") if shape.body == "off" else ("applied", shape.digest)
+        wanted_state, wanted_digest = (
+            ("off", "off") if shape.body == "off" else ("applied", shape.digest)
+        )
         if answered.state != wanted_state or answered.digest != wanted_digest:
-            raise Failure(f"{shape.name}: answered {answered.line!r}, not {wanted_state} with digest {wanted_digest}")
+            raise Failure(
+                f"{shape.name}: answered {answered.line!r}, not {wanted_state} with digest {wanted_digest}"
+            )
         if answered.pending_seconds is not None and answered.pending_seconds > PENDING_SECONDS:
             raise Failure(f"{shape.name}: `pending` after {answered.pending_seconds:.1f} s")
         expected = expected_for(shape.body, run.display)
         observed = settles_to(run.guest, expected)
         if shape.cutout and shape.cutout not in observed.spec.replace("  ", " "):
-            run.note(f"{shape.name}: the framework's cutoutSpec differs from the fixture's string: {observed.spec[:200]}")
-        run.note(f"shape {shape.name}: applied in {answered.final_seconds:.1f} s"
-                 + (f" (pending after {answered.pending_seconds:.1f} s)" if answered.pending_seconds else ""))
+            run.note(
+                f"{shape.name}: the framework's cutoutSpec differs from the fixture's string: {observed.spec[:200]}"
+            )
+        run.note(
+            f"shape {shape.name}: applied in {answered.final_seconds:.1f} s"
+            + (
+                f" (pending after {answered.pending_seconds:.1f} s)"
+                if answered.pending_seconds
+                else ""
+            )
+        )
         if first:
             first = False
             check_rotations(run, shape)
@@ -1061,12 +1258,18 @@ def check_rotations(run: Run, shape: Shape) -> None:
         for rotation in (1, 3):
             run.guest.shell(f"wm user-rotation lock {rotation}")
             if not settle_rotation(run.guest, rotation):
-                raise Failure(f"rotation {rotation} did not take: the window manager has the display at "
-                              f"{window_rotation(run.guest)}")
+                raise Failure(
+                    f"rotation {rotation} did not take: the window manager has the display at "
+                    f"{window_rotation(run.guest)}"
+                )
             checked = run.edges.check(shape.body)
             if checked.state != "applied":
-                raise Failure(f"at rotation {rotation} a check of the shape in force answered {checked.line!r}")
-            run.note(f"rotation {rotation}: the display turned and the helper's check of the shape in force answered applied")
+                raise Failure(
+                    f"at rotation {rotation} a check of the shape in force answered {checked.line!r}"
+                )
+            run.note(
+                f"rotation {rotation}: the display turned and the helper's check of the shape in force answered applied"
+            )
     finally:
         run.guest.shell("wm user-rotation lock 0")
         settle_rotation(run.guest, 0)
@@ -1084,25 +1287,40 @@ def check_negative(run: Run) -> None:
         run.edges.check(shape.body)
         request_id = (parse_answer(answer) or {}).get("id")
         generation = (parse_answer(answer) or {}).get("generation")
-        answered = run.edges.send_line(line, None if request_id in (None, "-") else request_id,
-                                       None if generation in (None, "-") else int(generation))
+        answered = run.edges.send_line(
+            line,
+            None if request_id in (None, "-") else request_id,
+            None if generation in (None, "-") else int(generation),
+        )
         if answered.line != answer:
             raise Failure(f"syntax vector {name}: answered {answered.line!r}, not {answer!r}")
     ranges = [item for item in run.fixture.ranges if item[1] == run.display.name]
     for name, _display, body, digest, state in ranges[:12]:
         answered = run.edges.apply(body)
         if (answered.state, answered.digest) != (state, digest):
-            raise Failure(f"range vector {name}: answered {answered.line!r}, not {state} with digest {digest}")
+            raise Failure(
+                f"range vector {name}: answered {answered.line!r}, not {state} with digest {digest}"
+            )
     if overlays(run.guest) != before_overlays or display_state(run.guest) != before_display:
         raise Failure("a refused request changed the overlays or the display")
     fabricate = run.guest.adb_run(
-        "shell", "cmd overlay fabricate --target android --name shellprobe "
-                 "android:string/config_mainBuiltInDisplayCutout 0x03 'M 0,0 H 5 V 5 H 0 Z'", timeout=60)
+        "shell",
+        "cmd overlay fabricate --target android --name shellprobe "
+        "android:string/config_mainBuiltInDisplayCutout 0x03 'M 0,0 H 5 V 5 H 0 Z'",
+        timeout=60,
+    )
     text = fabricate.stdout.decode(errors="replace")
-    if fabricate.returncode == 0 and "annot fabricate" not in text and "Non-root" not in text and "rror" not in text:
+    if (
+        fabricate.returncode == 0
+        and "annot fabricate" not in text
+        and "Non-root" not in text
+        and "rror" not in text
+    ):
         raise Failure(f"the shell can fabricate an overlay: {text.strip()[-300:]}")
-    run.note(f"negative: {len(run.fixture.syntax)} syntax and {min(len(ranges), 12)} range refusals change nothing; "
-             "the shell cannot fabricate")
+    run.note(
+        f"negative: {len(run.fixture.syntax)} syntax and {min(len(ranges), 12)} range refusals change nothing; "
+        "the shell cannot fabricate"
+    )
 
 
 def check_disable_by_shell(run: Run) -> None:
@@ -1141,10 +1359,16 @@ def check_duplicates_and_check(run: Run) -> None:
     final = run.edges.property()
     run.edges.notify_unchanged(UNCHANGED_NOTIFICATIONS)
     if pending_lines(run.guest) != pendings:
-        raise Failure("a notification that kept the answered id made the helper answer `pending` again")
+        raise Failure(
+            "a notification that kept the answered id made the helper answer `pending` again"
+        )
     if run.edges.property() != final or overlays(run.guest) != before:
-        raise Failure(f"a notification that kept the answered id changed the answer ({run.edges.property()!r}) or the overlays")
-    run.note(f"duplicates: {UNCHANGED_NOTIFICATIONS} notifications that keep the answered id write nothing and commit nothing")
+        raise Failure(
+            f"a notification that kept the answered id changed the answer ({run.edges.property()!r}) or the overlays"
+        )
+    run.note(
+        f"duplicates: {UNCHANGED_NOTIFICATIONS} notifications that keep the answered id write nothing and commit nothing"
+    )
     checked = run.edges.check(shape.body)
     if checked.state != "applied":
         raise Failure(f"a check of the shape in force answered {checked.line!r}")
@@ -1154,13 +1378,17 @@ def check_duplicates_and_check(run: Run) -> None:
     run.guest.shell(f"cmd overlay disable --user 0 {PACKAGE}:{good[0]}")
     lost = run.edges.check(shape.body)
     if lost.state != "lost":
-        raise Failure(f"a check of a shape whose overlay was disabled answered {lost.line!r}, not lost")
+        raise Failure(
+            f"a check of a shape whose overlay was disabled answered {lost.line!r}, not lost"
+        )
     if overlays(run.guest).get(good[0]):
         raise Failure("a check repaired the overlay: it must never commit")
     repaired = run.edges.apply(shape.body)
     if repaired.state != "applied" or not any(overlays(run.guest).values()):
         raise Failure(f"the next apply did not repair the overlay: {repaired.line}")
-    run.note("check: `lost` for a disabled overlay, no repair by a check, repaired by the next apply")
+    run.note(
+        "check: `lost` for a disabled overlay, no repair by a check, repaired by the next apply"
+    )
 
 
 def check_verification(run: Run) -> None:
@@ -1168,7 +1396,10 @@ def check_verification(run: Run) -> None:
     if run.display.name != "phone":
         return
     budget(run, 2)
-    left, right = "top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37", "top=3,28,189,73 bottom=322,68 rt=124 rb=124 pad=37"
+    left, right = (
+        "top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37",
+        "top=3,28,189,73 bottom=322,68 rt=124 rb=124 pad=37",
+    )
     run.edges.apply(left)
     answered = run.edges.apply(right)
     if answered.state != "applied":
@@ -1189,7 +1420,9 @@ def boot_without_changes(run: Run) -> None:
         answer = parse_answer(run.edges.property())
         if pending_lines(run.guest) == 0 and answer is not None and answer["id"] == "boot":
             return
-    raise Failure(f"the helper answered a request before the check began, in two boots in a row: {run.edges.property()!r}")
+    raise Failure(
+        f"the helper answered a request before the check began, in two boots in a row: {run.edges.property()!r}"
+    )
 
 
 def check_churn(run: Run) -> None:
@@ -1199,7 +1432,10 @@ def check_churn(run: Run) -> None:
     if run.display.name != "phone":
         return
     boot_without_changes(run)
-    shapes = ["top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37", "top=3,28,189,73 bottom=322,68 rt=124 rb=124 pad=37"]
+    shapes = [
+        "top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37",
+        "top=3,28,189,73 bottom=322,68 rt=124 rb=124 pad=37",
+    ]
     boot = parse_answer(run.edges.property())
     if boot is not None and boot["digest"] == digest_of(shapes[0]):
         shapes.reverse()
@@ -1218,9 +1454,13 @@ def check_churn(run: Run) -> None:
     settles_to(run.guest, expected_for(last, run.display))
     gaps = [b - a for a, b in zip(run.edges.commit_times, run.edges.commit_times[1:])]
     if any(gap < COMMIT_SPACING_SECONDS - 0.5 for gap in gaps):
-        raise Failure(f"two commits were {min(gaps):.1f} s apart, under {COMMIT_SPACING_SECONDS:.0f} s")
-    run.note(f"churn: {CHURN_CHANGES} changes applied, the {CHURN_CHANGES + 1}th refused:busy and the last shape stays; "
-             f"commits at least {min(gaps):.1f} s apart")
+        raise Failure(
+            f"two commits were {min(gaps):.1f} s apart, under {COMMIT_SPACING_SECONDS:.0f} s"
+        )
+    run.note(
+        f"churn: {CHURN_CHANGES} changes applied, the {CHURN_CHANGES + 1}th refused:busy and the last shape stays; "
+        f"commits at least {min(gaps):.1f} s apart"
+    )
 
 
 # Seconds after `pending` that the helper is killed, one for each kill the check may make: a trial runs from about 0.8 s
@@ -1259,7 +1499,9 @@ def wait_for_trial_window(run: Run, crashed_at: float | None) -> None:
     would not be the second of a minute (CRASH_SPACING_SECONDS after the last)."""
     ready = time.monotonic()
     if run.edges.commit_times:
-        ready = max(ready, run.edges.commit_times[-1] + COMMIT_SPACING_SECONDS + TRIAL_WINDOW_MARGIN_SECONDS)
+        ready = max(
+            ready, run.edges.commit_times[-1] + COMMIT_SPACING_SECONDS + TRIAL_WINDOW_MARGIN_SECONDS
+        )
     if crashed_at is not None:
         ready = max(ready, crashed_at + CRASH_SPACING_SECONDS)
     wait = ready - time.monotonic()
@@ -1288,7 +1530,11 @@ def check_kill_in_trial(run: Run) -> None:
         return
     restart(run)
     root = has_su(run.guest)
-    method = "`kill -9` as root" if root else "`cmd activity crash` as the shell, because this build has no su"
+    method = (
+        "`kill -9` as root"
+        if root
+        else "`cmd activity crash` as the shell, because this build has no su"
+    )
     run.note(f"kill in a trial: the helper is killed with {method}")
     base_body = "top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37"
     run.edges.apply(base_body)
@@ -1316,25 +1562,35 @@ def check_kill_in_trial(run: Run) -> None:
         try:
             # The helper is started again by the wake the dead run left with the job scheduler, finds the request still pending
             # and answers it, within the stated bound of the kill.
-            answered = run.edges.wait(request_id, generation, started, crashed_at + RECOVERY_ANSWER_SECONDS - started)
+            answered = run.edges.wait(
+                request_id, generation, started, crashed_at + RECOVERY_ANSWER_SECONDS - started
+            )
         except Failure as problem:
             leave_no_request_unanswered(run, base_body)
-            raise Failure(f"kill {attempt + 1}: the request that was killed was not answered within {RECOVERY_ANSWER_SECONDS:g} s "
-                          f"of the kill, by the wake the helper left for it (no answer): {problem}") from problem
+            raise Failure(
+                f"kill {attempt + 1}: the request that was killed was not answered within {RECOVERY_ANSWER_SECONDS:g} s "
+                f"of the kill, by the wake the helper left for it (no answer): {problem}"
+            ) from problem
         if answered.state == "refused:quarantined":
             settles_to(run.guest, expected_for(base_body, run.display))
             slots = overlays(run.guest)
             kills = attempt + 1
-            after = (answered.seen_at if answered.seen_at is not None else time.monotonic()) - crashed_at
-            run.note(f"kill in a trial ({kills} kill{'s' if kills != 1 else ''}): quarantined, the previous shape is back "
-                     f"(answered {after:.1f} s after the kill, bound {RECOVERY_ANSWER_SECONDS:g} s; "
-                     f"{sum(slots.values())} slot enabled, {time.monotonic() - began:.0f} s from the base shape)")
+            after = (
+                answered.seen_at if answered.seen_at is not None else time.monotonic()
+            ) - crashed_at
+            run.note(
+                f"kill in a trial ({kills} kill{'s' if kills != 1 else ''}): quarantined, the previous shape is back "
+                f"(answered {after:.1f} s after the kill, bound {RECOVERY_ANSWER_SECONDS:g} s; "
+                f"{sum(slots.values())} slot enabled, {time.monotonic() - began:.0f} s from the base shape)"
+            )
             return
         last = answered.line
         if answered.state == "applied":
             run.edges.commit_times.append(time.monotonic())
-    raise Failure(f"{len(KILL_HOLDS)} kills, at least {CRASH_SPACING_SECONDS:.0f} s apart, did not land inside a trial and end in "
-                  f"refused:quarantined (the last request was answered {last!r})")
+    raise Failure(
+        f"{len(KILL_HOLDS)} kills, at least {CRASH_SPACING_SECONDS:.0f} s apart, did not land inside a trial and end in "
+        f"refused:quarantined (the last request was answered {last!r})"
+    )
 
 
 def check_users(run: Run) -> None:
@@ -1342,12 +1598,16 @@ def check_users(run: Run) -> None:
     if current != "0":
         raise Failure(f"`am get-current-user` prints {current!r}, not 0")
     users = parse_users(run.guest.shell("pm list users"))
-    if [number for number, _running in users] != [0] or sum(1 for _n, running in users if running) != 1:
+    if [number for number, _running in users] != [0] or sum(
+        1 for _n, running in users if running
+    ) != 1:
         raise Failure(f"`pm list users` shows {users}, not one running system user")
     created = run.guest.shell("pm create-user probe").strip()
     match = re.search(r"id (\d+)", created)
     if match is None:
-        run.note(f"users: the formats are as the host reads them ({created!r} could not make a second user)")
+        run.note(
+            f"users: the formats are as the host reads them ({created!r} could not make a second user)"
+        )
         return
     try:
         run.guest.shell(f"am start-user -w {match.group(1)}", timeout=120)
@@ -1357,7 +1617,9 @@ def check_users(run: Run) -> None:
     finally:
         run.guest.shell(f"am stop-user -w -f {match.group(1)}", timeout=120)
         run.guest.shell(f"pm remove-user {match.group(1)}", timeout=120)
-    run.note("users: `am get-current-user` and `pm list users` formats pinned, with a second user running")
+    run.note(
+        "users: `am get-current-user` and `pm list users` formats pinned, with a second user running"
+    )
 
 
 def check_persistence(run: Run) -> None:
@@ -1376,17 +1638,23 @@ def check_persistence(run: Run) -> None:
     restart(run)
     answer = boot_answer_at_start(run)
     if answer["state"] != "off" or any(overlays(run.guest).values()):
-        raise Failure(f"after a restart that was told nothing the answer is {run.edges.property()!r} and the slots are "
-                      f"{overlays(run.guest)}, not n=boot s=off with both disabled")
+        raise Failure(
+            f"after a restart that was told nothing the answer is {run.edges.property()!r} and the slots are "
+            f"{overlays(run.guest)}, not n=boot s=off with both disabled"
+        )
     settles_to(run.guest, expected_for("off", run.display))
-    run.note("persistence: a restart that is told nothing answers n=boot s=off, both slots disabled, no shape shown")
+    run.note(
+        "persistence: a restart that is told nothing answers n=boot s=off, both slots disabled, no shape shown"
+    )
     run.boot_value = edges_boot.boot_form(shape.body, run.display.width, run.display.height)
     try:
         restart(run)
         answer = boot_answer_at_start(run)
         if answer["state"] != "applied" or answer["digest"] != digest:
-            raise Failure(f"after a restart that was told the shape the answer is {run.edges.property()!r}, not "
-                          f"n=boot s=applied d={digest}")
+            raise Failure(
+                f"after a restart that was told the shape the answer is {run.edges.property()!r}, not "
+                f"n=boot s=applied d={digest}"
+            )
         settles_to(run.guest, expected_for(shape.body, run.display))
         # The key still holds the request of the previous boot. A notification that keeps its id is not a new request: the
         # helper writes no `pending`, commits nothing and leaves the boot answer alone.
@@ -1394,17 +1662,29 @@ def check_persistence(run: Run) -> None:
         before = run.edges.property()
         run.edges.last = (applied.request_id, applied.generation, shape.body)
         run.edges.notify_unchanged(3)
-        if pending_lines(run.guest) != 0 or run.edges.property() != before or overlays(run.guest) != kept:
-            raise Failure(f"a notification after the restart that kept the previous boot's id was taken as a request: "
-                          f"{run.edges.property()!r}")
-        run.note("persistence: a notification that keeps the previous boot's id writes no `pending` and commits nothing")
+        if (
+            pending_lines(run.guest) != 0
+            or run.edges.property() != before
+            or overlays(run.guest) != kept
+        ):
+            raise Failure(
+                f"a notification after the restart that kept the previous boot's id was taken as a request: "
+                f"{run.edges.property()!r}"
+            )
+        run.note(
+            "persistence: a notification that keeps the previous boot's id writes no `pending` and commits nothing"
+        )
         # The host's first request asks for the shape that the boot's step put in force: it is verified and nothing changes.
         again = run.edges.send("a", shape.body, count=False)
         if again.state != "applied" or again.digest != digest or overlays(run.guest) != kept:
-            raise Failure(f"the host's own request after a restart that was told the shape answered {again.line!r} and the "
-                          f"slots went from {kept} to {overlays(run.guest)}: it must only verify")
-        run.note("persistence: after a restart that was told the shape n=boot s=applied with its digest, the cutout in force "
-                 "from boot, and the host's first request changes no slot")
+            raise Failure(
+                f"the host's own request after a restart that was told the shape answered {again.line!r} and the "
+                f"slots went from {kept} to {overlays(run.guest)}: it must only verify"
+            )
+        run.note(
+            "persistence: after a restart that was told the shape n=boot s=applied with its digest, the cutout in force "
+            "from boot, and the host's first request changes no slot"
+        )
         # A run that committed another shape and then restarts with the value comes back with the value's shape.
         other = next((item for item in display_shapes(run) if item.body != shape.body), None)
         if other is not None:
@@ -1416,10 +1696,14 @@ def check_persistence(run: Run) -> None:
             restart(run)
             answer = boot_answer_at_start(run)
             if answer["state"] != "applied" or answer["digest"] != digest:
-                raise Failure(f"after a restart that was told {shape.name}, following a run that committed {other.name}, the "
-                              f"answer is {run.edges.property()!r}, not n=boot s=applied d={digest}")
+                raise Failure(
+                    f"after a restart that was told {shape.name}, following a run that committed {other.name}, the "
+                    f"answer is {run.edges.property()!r}, not n=boot s=applied d={digest}"
+                )
             settles_to(run.guest, expected_for(shape.body, run.display))
-            run.note(f"persistence: told {shape.name} after a run that committed {other.name}, the boot has {shape.name}")
+            run.note(
+                f"persistence: told {shape.name} after a run that committed {other.name}, the boot has {shape.name}"
+            )
     finally:
         run.boot_value = None
     run.shape_in_force = shape
@@ -1434,7 +1718,9 @@ def boot_answer_at_start(run: Run, seconds: float = 30.0) -> dict[str, str]:
         if answer is not None and answer["id"] == "boot":
             return answer
         if time.monotonic() >= deadline:
-            raise Failure(f"no boot answer within {seconds:.0f} s of the start: {run.edges.property()!r}")
+            raise Failure(
+                f"no boot answer within {seconds:.0f} s of the start: {run.edges.property()!r}"
+            )
         time.sleep(1.0)
 
 
@@ -1451,7 +1737,9 @@ def boot_hints(run: Run) -> list[BootLine]:
     has, then the property's last one if neither had it."""
     lines = list(run.boot_watch.lines) if run.boot_watch is not None else []
     known = {line.text for line in lines}
-    for text in boot_lines_in(run.guest.shell("logcat -d -s KernariumEdges", timeout=60)) + [run.edges.property()]:
+    for text in boot_lines_in(run.guest.shell("logcat -d -s KernariumEdges", timeout=60)) + [
+        run.edges.property()
+    ]:
         if text not in known and parse_answer(text) is not None:
             known.add(text)
             lines.append(BootLine(text, None))
@@ -1470,11 +1758,15 @@ def judge_boot_lines(lines: list[BootLine], expected: Expected, digest: str) -> 
             problems.append(f"boot answer {number} is not an n=boot line: {line.text!r}")
             continue
         if line.observed is None:
-            problems.append(f"boot answer {number} ({line.text!r}): unverified, the display was not read as the answer appeared")
+            problems.append(
+                f"boot answer {number} ({line.text!r}): unverified, the display was not read as the answer appeared"
+            )
             continue
         problem = boot_agreement_problem(answer, digest, mismatch(expected, line.observed) is None)
         if problem is not None:
-            problems.append(f"boot answer {number} ({line.text!r}): {problem} (the display as it was when the answer appeared)")
+            problems.append(
+                f"boot answer {number} ({line.text!r}): {problem} (the display as it was when the answer appeared)"
+            )
     return problems
 
 
@@ -1485,16 +1777,20 @@ def survival_problem(lines: list[BootLine]) -> str | None:
     states = [(parse_answer(line.text) or {}).get("state") for line in lines]
     if lines and all(state == "applied" for state in states):
         return None
-    return (f"the shape did not survive the stop (boot answers {[line.text for line in lines]!r}); an image whose overlay writer "
-            "syncs the files of a fabricated overlay keeps it, so the overlay writer did not sync them")
+    return (
+        f"the shape did not survive the stop (boot answers {[line.text for line in lines]!r}); an image whose overlay writer "
+        "syncs the files of a fabricated overlay keeps it, so the overlay writer did not sync them"
+    )
 
 
 def repair_problem(boot_state: str, before: tuple[str, ...], after: tuple[str, ...]) -> str | None:
     """The request for the shape after a boot that said `applied` commits nothing: the display shows the shape, so the helper
     finds it in force and the enabled slot stays. A request that moved it installed a shape the helper had called applied."""
     if boot_state == "applied" and before != after:
-        return (f"the boot answered applied and the request for the shape then changed the enabled slots from {before} to "
-                f"{after}: the helper installed a shape that was in force")
+        return (
+            f"the boot answered applied and the request for the shape then changed the enabled slots from {before} to "
+            f"{after}: the helper installed a shape that was in force"
+        )
     return None
 
 
@@ -1523,7 +1819,9 @@ def check_boot_after_hard_stop(run: Run) -> None:
     losses = 0
     delays: list[float] = []
     for trial in range(run.options.hard_stops):
-        shape, from_off = hard_stop_shape(shapes, trial, run.shape_in_force.body if run.shape_in_force else None)
+        shape, from_off = hard_stop_shape(
+            shapes, trial, run.shape_in_force.body if run.shape_in_force else None
+        )
         if from_off:
             budget(run, 2)
             put_out = run.edges.apply("off")
@@ -1545,21 +1843,28 @@ def check_boot_after_hard_stop(run: Run) -> None:
         delay = (signalled if signalled is not None else time.monotonic()) - seen
         delays.append(delay)
         if not HARD_STOP_SECONDS <= delay <= HARD_STOP_SECONDS + HARD_STOP_TOLERANCE_SECONDS:
-            raise Failure(f"stop {trial + 1} on {shape.name}: the signal came {delay:.2f} s after the applied answer was seen, "
-                          f"not {HARD_STOP_SECONDS:g} s to {HARD_STOP_SECONDS + HARD_STOP_TOLERANCE_SECONDS:g} s")
+            raise Failure(
+                f"stop {trial + 1} on {shape.name}: the signal came {delay:.2f} s after the applied answer was seen, "
+                f"not {HARD_STOP_SECONDS:g} s to {HARD_STOP_SECONDS + HARD_STOP_TOLERANCE_SECONDS:g} s"
+            )
         answer = boot_answer_at_start(run)
         expected = expected_for(shape.body, run.display)
         lines = boot_hints(run)
         problems = judge_boot_lines(lines, expected, shape.digest)
         if problems:
-            raise Failure(f"after a hard stop {delay:.2f} s after {shape.name}: " + "; ".join(problems)
-                          + f" ({run.edges.property()!r})")
+            raise Failure(
+                f"after a hard stop {delay:.2f} s after {shape.name}: "
+                + "; ".join(problems)
+                + f" ({run.edges.property()!r})"
+            )
         if run.options.shape_survives_hard_stop:
             lost_shape = survival_problem(lines)
             if lost_shape is not None:
                 raise Failure(f"after a hard stop {delay:.2f} s after {shape.name}: {lost_shape}")
-        run.note(f"hard stop {trial + 1} ({shape.name}): signal {delay:.2f} s after the applied answer; boot answer "
-                 f"{answer['state']}")
+        run.note(
+            f"hard stop {trial + 1} ({shape.name}): signal {delay:.2f} s after the applied answer; boot answer "
+            f"{answer['state']}"
+        )
         losses += answer["state"] == "lost"
         if answer["state"] == "lost":
             # A check says the same, reads only, and the request repairs.
@@ -1569,7 +1874,9 @@ def check_boot_after_hard_stop(run: Run) -> None:
         slots_before = run.edges.enabled_slots() if answer["state"] == "applied" else ()
         repaired = run.edges.apply(shape.body)
         if repaired.state != "applied" or repaired.digest != shape.digest:
-            raise Failure(f"the request after a boot that said {answer['state']} answered {repaired.line!r}")
+            raise Failure(
+                f"the request after a boot that said {answer['state']} answered {repaired.line!r}"
+            )
         if answer["state"] == "applied":
             unneeded = repair_problem("applied", slots_before, run.edges.enabled_slots())
             if unneeded is not None:
@@ -1577,9 +1884,11 @@ def check_boot_after_hard_stop(run: Run) -> None:
         settles_to(run.guest, expected)
     run.boot_value = None
     survived = "; the shape survived each stop" if run.options.shape_survives_hard_stop else ""
-    run.note(f"hard stop: {run.options.hard_stops} stops {HARD_STOP_SECONDS:g} s after an applied shape (signals "
-             f"{min(delays):.2f} to {max(delays):.2f} s after the answer); every boot answer and the display agreed each "
-             f"time ({losses} lost, {run.options.hard_stops - losses} applied){survived}")
+    run.note(
+        f"hard stop: {run.options.hard_stops} stops {HARD_STOP_SECONDS:g} s after an applied shape (signals "
+        f"{min(delays):.2f} to {max(delays):.2f} s after the answer); every boot answer and the display agreed each "
+        f"time ({losses} lost, {run.options.hard_stops - losses} applied){survived}"
+    )
 
 
 # Battery saver as the shell turns it on: no source of power (the system turns saver off while it charges) and the setting.
@@ -1598,7 +1907,9 @@ def parse_saver_state(setting: str, battery: str) -> bool:
 
 
 def saver_is_on(guest: "base.Guest") -> bool:
-    return parse_saver_state(guest.shell("settings get global low_power"), guest.shell("dumpsys battery", timeout=60))
+    return parse_saver_state(
+        guest.shell("settings get global low_power"), guest.shell("dumpsys battery", timeout=60)
+    )
 
 
 def wait_for_saver(guest: "base.Guest", on: bool, seconds: float = SAVER_SETTLE_SECONDS) -> bool:
@@ -1617,15 +1928,19 @@ def exemption_problem(whitelist: str) -> str | None:
     (`cmd deviceidle whitelist` prints `system,<package>,<uid>` for it)."""
     if re.search(rf"^system,{re.escape(PACKAGE)},\d+$", whitelist, re.MULTILINE):
         return None
-    return (f"{PACKAGE} is not in the system power-save whitelist (`cmd deviceidle whitelist`): the image has no allow-in-power-save "
-            "entry for it, or SystemConfig did not read it")
+    return (
+        f"{PACKAGE} is not in the system power-save whitelist (`cmd deviceidle whitelist`): the image has no allow-in-power-save "
+        "entry for it, or SystemConfig did not read it"
+    )
 
 
 def saver_answer_problem(answered: Answered, state: str, digest: str) -> str | None:
     """A request under battery saver is answered as it is without it: `pending` within PENDING_SECONDS and the final answer
     within FINAL_SECONDS, which is the answer the request asked for."""
     if answered.state != state or (state == "applied" and answered.digest != digest):
-        return f"answered {answered.line!r}, not {state}" + (f" with digest {digest}" if state == "applied" else "")
+        return f"answered {answered.line!r}, not {state}" + (
+            f" with digest {digest}" if state == "applied" else ""
+        )
     if answered.pending_seconds is not None and answered.pending_seconds > PENDING_SECONDS:
         return f"`pending` after {answered.pending_seconds:.1f} s, not within {PENDING_SECONDS:g} s"
     if answered.final_seconds > FINAL_SECONDS:
@@ -1653,14 +1968,20 @@ def check_battery_saver(run: Run) -> None:
     if problem is not None:
         raise Failure(problem)
     ensure_in_force(run)
-    others = [item for item in display_shapes(run) if item.body != run.shape_in_force.body] if run.shape_in_force else []
+    others = (
+        [item for item in display_shapes(run) if item.body != run.shape_in_force.body]
+        if run.shape_in_force
+        else []
+    )
     for command in SAVER_ON_COMMANDS:
         guest.shell(command)
     steps = []
     try:
         if not wait_for_saver(guest, True):
-            raise Failure("battery saver did not turn on: the setting and the power source never agreed within "
-                          f"{SAVER_SETTLE_SECONDS:g} s")
+            raise Failure(
+                "battery saver did not turn on: the setting and the power source never agreed within "
+                f"{SAVER_SETTLE_SECONDS:g} s"
+            )
         try:
             if others:
                 budget(run, 1)
@@ -1671,8 +1992,10 @@ def check_battery_saver(run: Run) -> None:
                 if problem is not None:
                     raise Failure(f"the apply of {target.name} with battery saver on: {problem}")
                 run.shape_in_force = target
-                steps.append(f"apply {target.name} answered in {answered.final_seconds:.1f} s (pending "
-                             f"{'-' if answered.pending_seconds is None else f'{answered.pending_seconds:.1f} s'})")
+                steps.append(
+                    f"apply {target.name} answered in {answered.final_seconds:.1f} s (pending "
+                    f"{'-' if answered.pending_seconds is None else f'{answered.pending_seconds:.1f} s'})"
+                )
             held = run.shape_in_force
             assert held is not None
             idle()
@@ -1683,8 +2006,10 @@ def check_battery_saver(run: Run) -> None:
             steps.append(f"check answered in {answered.final_seconds:.1f} s")
         except Failure as failure:
             if "no final answer" in str(failure):
-                raise Failure(f"with battery saver on a request got no answer: {failure}; the helper's jobs are deferred despite "
-                              "its allow-in-power-save entry") from failure
+                raise Failure(
+                    f"with battery saver on a request got no answer: {failure}; the helper's jobs are deferred despite "
+                    "its allow-in-power-save entry"
+                ) from failure
             raise
     finally:
         for command in SAVER_OFF_COMMANDS:
@@ -1702,7 +2027,9 @@ def check_battery_saver(run: Run) -> None:
 def boot_request_shape(fixture: Fixture, display: Display, in_force: str | None) -> Shape:
     """The shape the request written at boot completion carries: one of the display's own rows of the golden file, so
     that it is legal on any display the runner boots, and preferably not the one in force, so that it commits."""
-    shapes = [shape for shape in fixture.shapes if shape.display == display.name and shape.body != "off"]
+    shapes = [
+        shape for shape in fixture.shapes if shape.display == display.name and shape.body != "off"
+    ]
     if not shapes:
         raise Failure(f"the golden file has no shape to apply for the display {display.name}")
     return next((shape for shape in shapes if shape.body != in_force), shapes[0])
@@ -1712,15 +2039,21 @@ def check_first_request_at_boot(run: Run) -> None:
     """The first request is written the moment `sys.boot_completed` shows, as a host that keys on it writes it: the
     helper is a cold process behind every other boot receiver, and the request must be answered all the same."""
     restart(run, settle=False)
-    shape = boot_request_shape(run.fixture, run.display, run.shape_in_force.body if run.shape_in_force else None)
+    shape = boot_request_shape(
+        run.fixture, run.display, run.shape_in_force.body if run.shape_in_force else None
+    )
     started = time.monotonic()
     answered = run.edges.send("a", shape.body, seconds=60)
     if answered.state != "applied" or answered.digest != shape.digest:
-        raise Failure(f"a request written at boot completion answered {answered.line!r}, not applied with digest {shape.digest}")
+        raise Failure(
+            f"a request written at boot completion answered {answered.line!r}, not applied with digest {shape.digest}"
+        )
     settles_to(run.guest, expected_for(shape.body, run.display))
-    run.note(f"first request ({shape.name}): written at sys.boot_completed, answered {answered.state} after "
-             f"{time.monotonic() - started:.1f} s (pending after "
-             f"{'-' if answered.pending_seconds is None else f'{answered.pending_seconds:.1f} s'})")
+    run.note(
+        f"first request ({shape.name}): written at sys.boot_completed, answered {answered.state} after "
+        f"{time.monotonic() - started:.1f} s (pending after "
+        f"{'-' if answered.pending_seconds is None else f'{answered.pending_seconds:.1f} s'})"
+    )
 
 
 def probe_run(run: Run, specs: list[tuple[str, int, int]]) -> list[dict[str, str | None]]:
@@ -1729,12 +2062,19 @@ def probe_run(run: Run, specs: list[tuple[str, int, int]]) -> list[dict[str, str
     pushed = run.guest.adb_run("push", str(dex), f"{GUEST_DIRECTORY}/edgesprobe.dex", timeout=60)
     if pushed.returncode != 0:
         raise Failure(f"push of the probe failed: {pushed.stdout.decode(errors='replace')[-300:]}")
-    arguments = " ".join(shlex.quote(item) for spec, width, height in specs for item in (spec, str(width), str(height)))
+    arguments = " ".join(
+        shlex.quote(item)
+        for spec, width, height in specs
+        for item in (spec, str(width), str(height))
+    )
     out = f"{GUEST_DIRECTORY}/edgesprobe.out"
     run.guest.shell(f"rm -f {out}")
     result = run.guest.adb_run(
-        "shell", f"CLASSPATH={GUEST_DIRECTORY}/edgesprobe.dex app_process /system/bin {PROBE_CLASS} {out} {arguments}; "
-                 "echo rc=$?", timeout=120)
+        "shell",
+        f"CLASSPATH={GUEST_DIRECTORY}/edgesprobe.dex app_process /system/bin {PROBE_CLASS} {out} {arguments}; "
+        "echo rc=$?",
+        timeout=120,
+    )
     text = result.stdout.decode(errors="replace")
     if "rc=0" not in text:
         raise Failure(f"the parser probe failed: {text.strip()[-600:]}")
@@ -1743,8 +2083,12 @@ def probe_run(run: Run, specs: list[tuple[str, int, int]]) -> list[dict[str, str
 
 def check_parser(run: Run) -> None:
     """Every cutout string of the golden file reads to the bounds the model gives; malformed ones read as no cutout."""
-    cases = [(shape, run.fixture.displays[shape.display]) for shape in run.fixture.shapes if shape.cutout]
-    rows = probe_run(run, [(shape.cutout, display.width, display.height) for shape, display in cases])
+    cases = [
+        (shape, run.fixture.displays[shape.display]) for shape in run.fixture.shapes if shape.cutout
+    ]
+    rows = probe_run(
+        run, [(shape.cutout, display.width, display.height) for shape, display in cases]
+    )
     if len(rows) != len(cases):
         raise Failure(f"the parser probe answered {len(rows)} lines for {len(cases)} strings")
     for (shape, display), row in zip(cases, rows):
@@ -1755,10 +2099,20 @@ def check_parser(run: Run) -> None:
             rect = rect_of(text) if text else None
             if (wanted is None) != (rect is None):
                 raise Failure(f"{shape.name}: the parser read {have} for bounds {expected.bounds}")
-            if wanted is not None and rect is not None and (
-                    rect[0] > wanted[0] or rect[1] > wanted[1] or rect[2] < wanted[2] or rect[3] < wanted[3]
-                    or wanted[0] - rect[0] > TOLERANCE or wanted[1] - rect[1] > TOLERANCE
-                    or rect[2] - wanted[2] > TOLERANCE or rect[3] - wanted[3] > TOLERANCE):
+            if (
+                wanted is not None
+                and rect is not None
+                and (
+                    rect[0] > wanted[0]
+                    or rect[1] > wanted[1]
+                    or rect[2] < wanted[2]
+                    or rect[3] < wanted[3]
+                    or wanted[0] - rect[0] > TOLERANCE
+                    or wanted[1] - rect[1] > TOLERANCE
+                    or rect[2] - wanted[2] > TOLERANCE
+                    or rect[3] - wanted[3] > TOLERANCE
+                )
+            ):
                 raise Failure(f"{shape.name}: the parser read {rect} for the required {wanted}")
     run.note(f"parser: {len(cases)} strings of the golden file read to the bounds the model gives")
     # An unpatched framework throws here, which fails the probe; the p0007 topic reads each rejected string as no cutout.
@@ -1769,34 +2123,50 @@ def check_parser(run: Run) -> None:
     try:
         rows = probe_run(run, [(spec, display.width, display.height) for spec in strings])
     except Failure as problem:
-        raise Failure("a string the path parser rejects stops the framework's parser; an unpatched framework (r29) throws "
-                      f"IllegalArgumentException here and the p0007 topic reads it as no cutout: {problem}") from problem
+        raise Failure(
+            "a string the path parser rejects stops the framework's parser; an unpatched framework (r29) throws "
+            f"IllegalArgumentException here and the p0007 topic reads it as no cutout: {problem}"
+        ) from problem
     if len(rows) != len(strings):
         raise Failure(f"the parser probe answered {len(rows)} lines for {len(strings)} strings")
     cut, bare, short = len(NO_CUTOUT_SPECS), len(BARE_COMMAND_SPECS), len(SHORT_PIECE_SPECS)
     after_bare = cut + bare + len(trimmed)
-    problem = malformed_problems(NO_CUTOUT_SPECS, rows[:cut]) \
-        or bare_command_problems(BARE_COMMAND_SPECS, rows[cut:cut + bare], rows[cut + bare:after_bare]) \
-        or bare_command_problems(SHORT_PIECE_SPECS, rows[after_bare:after_bare + short], rows[after_bare + short:],
-                                 "short piece")
+    problem = (
+        malformed_problems(NO_CUTOUT_SPECS, rows[:cut])
+        or bare_command_problems(
+            BARE_COMMAND_SPECS, rows[cut : cut + bare], rows[cut + bare : after_bare]
+        )
+        or bare_command_problems(
+            SHORT_PIECE_SPECS,
+            rows[after_bare : after_bare + short],
+            rows[after_bare + short :],
+            "short piece",
+        )
+    )
     if problem is not None:
         raise Failure(problem)
-    run.note(f"parser: {len(NO_CUTOUT_SPECS)} strings read as no cutout; {len(BARE_COMMAND_SPECS)} that end in a bare "
-             f"command letter and {len(SHORT_PIECE_SPECS)} that end in a piece under {MINIMAL_PIECE_LENGTH} characters read "
-             "as they do without it and keep the complete piece")
+    run.note(
+        f"parser: {len(NO_CUTOUT_SPECS)} strings read as no cutout; {len(BARE_COMMAND_SPECS)} that end in a bare "
+        f"command letter and {len(SHORT_PIECE_SPECS)} that end in a piece under {MINIMAL_PIECE_LENGTH} characters read "
+        "as they do without it and keep the complete piece"
+    )
 
 
 # ---- the shape at boot
 
 # How long after the launcher's first resumed activity a boot is watched: the changes that follow it are the point.
 SETTLE_AFTER_LAUNCHER = 40.0
+
+
 def crash_command(source: str) -> str:
     """The shell command that lists the crash lines of `source` (a command that prints a log). The first letter of each word is
     in brackets, so that this command's own line in the log (adbd logs every command it runs) does not match what it looks
     for; the lines adbd echoes of other commands that name the words are dropped BEFORE the list is cut to 40, or enough of
     them would push a real line out of it."""
-    return (f"{source} | grep -E '[a]m_crash|[a]m_anr|[F]atal signal|[S]IGILL|[I]llegal instruction|[F]ATAL EXCEPTION|[A]NR in ' "
-            f"| grep -v -F 'adbd service requested' | head -40")
+    return (
+        f"{source} | grep -E '[a]m_crash|[a]m_anr|[F]atal signal|[S]IGILL|[I]llegal instruction|[F]ATAL EXCEPTION|[A]NR in ' "
+        f"| grep -v -F 'adbd service requested' | head -40"
+    )
 
 
 CRASH_COMMAND = crash_command("logcat -b all -d 2>&1")
@@ -1806,7 +2176,10 @@ def boot_shape(run: Run) -> Shape:
     """The shape the boot rows state: the display's first shape that has a cutout piece and a strip along the bottom edge (the
     case whose leftover padding pushed the taskbar's buttons out of their window), else the first with a cutout, else the first."""
     shapes = display_shapes(run)
-    return next((item for item in shapes if "@bottom" in item.cutout), next((item for item in shapes if item.cutout), shapes[0]))
+    return next(
+        (item for item in shapes if "@bottom" in item.cutout),
+        next((item for item in shapes if item.cutout), shapes[0]),
+    )
 
 
 def wait_for_launcher(guest: "base.Guest", seconds: float) -> str:
@@ -1815,7 +2188,9 @@ def wait_for_launcher(guest: "base.Guest", seconds: float) -> str:
     while True:
         events = guest.shell(f"logcat -b events {edges_boot.LOGCAT_TIME} -d 2>&1", timeout=120)
         if "Unknown format" in events[:200]:
-            raise Failure(f"logcat does not take `{edges_boot.LOGCAT_TIME}`: {events[:200].strip()}")
+            raise Failure(
+                f"logcat does not take `{edges_boot.LOGCAT_TIME}`: {events[:200].strip()}"
+            )
         resumed = edges_boot.first_launcher_resume(events)
         if resumed is not None:
             uptime = float(guest.shell("cut -d' ' -f1 /proc/uptime", timeout=30).strip())
@@ -1843,13 +2218,25 @@ def poll_shows(poll: "edges_boot.Poll", expected: Expected) -> bool:
     return mismatch(expected, observed) is None
 
 
-def observe_boot(run: Run, value: str | None, label: str, shape: Shape, safe_mode: bool = False) -> "edges_boot.Facts":
+def observe_boot(
+    run: Run, value: str | None, label: str, shape: Shape, safe_mode: bool = False
+) -> "edges_boot.Facts":
     """Starts the guest on the same data, told `value` (or nothing), reads it from the first moment its adb exists until the
     launcher has been up SETTLE_AFTER_LAUNCHER seconds, and returns what it read. The guest is left running."""
     watch = edges_boot.EarlyWatch()
     stop(run.guest)
-    run.guest = start_guest(run.options, run.adb, run.private, run.display, run.instance, fresh=False, settle=False, watch=watch,
-                            edges_value=value, safe_mode=safe_mode)
+    run.guest = start_guest(
+        run.options,
+        run.adb,
+        run.private,
+        run.display,
+        run.instance,
+        fresh=False,
+        settle=False,
+        watch=watch,
+        edges_value=value,
+        safe_mode=safe_mode,
+    )
     run.edges.guest = run.guest
     run.edges.commit_times.clear()
     try:
@@ -1867,29 +2254,58 @@ def observe_boot(run: Run, value: str | None, label: str, shape: Shape, safe_mod
         final = not note
     except Failure as problem:
         note = str(problem)
-    system_log = guest.shell(f"logcat -b all {edges_boot.LOGCAT_TIME} -d 2>&1 | grep -E 'KernariumEdges' | head -120", timeout=120)
+    system_log = guest.shell(
+        f"logcat -b all {edges_boot.LOGCAT_TIME} -d 2>&1 | grep -E 'KernariumEdges' | head -120",
+        timeout=120,
+    )
     overlay_list = guest.shell("cmd overlay list --user 0 android", timeout=60)
     touch = guest.shell("dumpsys activity service TouchInteractionService 2>&1", timeout=120)
     windows = guest.shell("dumpsys window displays 2>&1", timeout=120)
-    crashes = edges_boot.crash_lines(guest.shell(CRASH_COMMAND, timeout=120)) \
-        + edges_boot.crash_lines(guest.log.read_text(errors="replace") if guest.log.is_file() else "")
+    crashes = edges_boot.crash_lines(
+        guest.shell(CRASH_COMMAND, timeout=120)
+    ) + edges_boot.crash_lines(guest.log.read_text(errors="replace") if guest.log.is_file() else "")
     states = [(poll.after, poll.state) for poll in watch.polls]
     return edges_boot.Facts(
-        label=label, value=value, digest=shape.digest if value else None, width=run.display.width, height=run.display.height,
-        sizes=[poll.size for poll in watch.polls if poll.size], states=states,
-        reads=[(poll.before, poll.after, poll_shows(poll, expected)) for poll in watch.polls if poll.devices],
-        final_shows=final, final_note=note, t_l=edges_boot.first_launcher_resume(events),
-        marks={name: edges_boot.event_time(events, name)
-               for name in ("ssm_user_starting", "boot_progress_enable_screen", "wm_boot_animation_done")},
-        configuration=edges_boot.configuration_values(events), hooks=edges_boot.hook_lines(system_log), crashes=crashes,
-        cmdline=guest.shell("cat /proc/cmdline", timeout=30), mode=edges_boot.navigation_mode(overlay_list),
-        frame=edges_boot.first_match(edges_boot.FRAME, windows), window_height=edges_boot.first_match(edges_boot.HEIGHT, touch),
-        offset=edges_boot.first_match(edges_boot.OFFSET, touch, "(no mWindowOffset line)"))
+        label=label,
+        value=value,
+        digest=shape.digest if value else None,
+        width=run.display.width,
+        height=run.display.height,
+        sizes=[poll.size for poll in watch.polls if poll.size],
+        states=states,
+        reads=[
+            (poll.before, poll.after, poll_shows(poll, expected))
+            for poll in watch.polls
+            if poll.devices
+        ],
+        final_shows=final,
+        final_note=note,
+        t_l=edges_boot.first_launcher_resume(events),
+        marks={
+            name: edges_boot.event_time(events, name)
+            for name in (
+                "ssm_user_starting",
+                "boot_progress_enable_screen",
+                "wm_boot_animation_done",
+            )
+        },
+        configuration=edges_boot.configuration_values(events),
+        hooks=edges_boot.hook_lines(system_log),
+        crashes=crashes,
+        cmdline=guest.shell("cat /proc/cmdline", timeout=30),
+        mode=edges_boot.navigation_mode(overlay_list),
+        frame=edges_boot.first_match(edges_boot.FRAME, windows),
+        window_height=edges_boot.first_match(edges_boot.HEIGHT, touch),
+        offset=edges_boot.first_match(edges_boot.OFFSET, touch, "(no mWindowOffset line)"),
+    )
 
 
 def set_navigation(guest: "base.Guest", mode: str) -> None:
     """Navigation mode is persisted (the effective one is the last enabled navbar overlay), so the next boot has it."""
-    guest.shell(f"cmd overlay enable --user 0 com.android.internal.systemui.navbar.{mode}; sync; sleep 3; sync", timeout=60)
+    guest.shell(
+        f"cmd overlay enable --user 0 com.android.internal.systemui.navbar.{mode}; sync; sleep 3; sync",
+        timeout=60,
+    )
 
 
 def check_boot_shape(run: Run) -> None:
@@ -1910,9 +2326,15 @@ def check_boot_shape(run: Run) -> None:
         # The host's first request, at boot completion, asks for what the boot's step put in force.
         kept = overlays(run.guest)
         answered = run.edges.send("a", shape.body, count=False)
-        if answered.state != "applied" or answered.digest != shape.digest or overlays(run.guest) != kept:
-            problems.append(f"{mode}: the host's first request answered {answered.line!r} and the slots went from {kept} to "
-                            f"{overlays(run.guest)}: it must only verify")
+        if (
+            answered.state != "applied"
+            or answered.digest != shape.digest
+            or overlays(run.guest) != kept
+        ):
+            problems.append(
+                f"{mode}: the host's first request answered {answered.line!r} and the slots went from {kept} to "
+                f"{overlays(run.guest)}: it must only verify"
+            )
         after = observe_boot(run, None, f"{mode}: none after the value", shape)
         for facts, against in ((control, None), (valued, control), (after, control)):
             judged, lines = edges_boot.judge_boot(facts, against)
@@ -1920,12 +2342,16 @@ def check_boot_shape(run: Run) -> None:
                 run.note(line)
             problems += [f"{facts.label}: {problem}" for problem in judged]
         if control.mode != mode or valued.mode != mode or after.mode != mode:
-            problems.append(f"{mode}: the navigation modes of the three starts are {control.mode}, {valued.mode}, {after.mode}")
+            problems.append(
+                f"{mode}: the navigation modes of the three starts are {control.mode}, {valued.mode}, {after.mode}"
+            )
     run.shape_in_force = None
     if problems:
         raise Failure("; ".join(problems))
-    run.note("boot shape: in force before the launcher's first frame with the control's configuration changes, and a start "
-             "that is told nothing leaves no padding behind, in the 3-button and the gestural mode")
+    run.note(
+        "boot shape: in force before the launcher's first frame with the control's configuration changes, and a start "
+        "that is told nothing leaves no padding behind, in the 3-button and the gestural mode"
+    )
 
 
 def measure_taskbar(guest: "base.Guest") -> tuple[str, str, str]:
@@ -1933,8 +2359,11 @@ def measure_taskbar(guest: "base.Guest") -> tuple[str, str, str]:
     the gestural mode's normal offset is not 0)."""
     touch = guest.shell("dumpsys activity service TouchInteractionService 2>&1", timeout=120)
     windows = guest.shell("dumpsys window displays 2>&1", timeout=120)
-    return (edges_boot.first_match(edges_boot.HEIGHT, touch), edges_boot.first_match(edges_boot.FRAME, windows),
-            edges_boot.first_match(edges_boot.OFFSET, touch, "(no mWindowOffset line)"))
+    return (
+        edges_boot.first_match(edges_boot.HEIGHT, touch),
+        edges_boot.first_match(edges_boot.FRAME, windows),
+        edges_boot.first_match(edges_boot.OFFSET, touch, "(no mWindowOffset line)"),
+    )
 
 
 # After the helper's answer that the shape was taken away, how long the launcher's taskbar has to lay itself out again; it is
@@ -1964,31 +2393,44 @@ def check_live_off(run: Run) -> None:
         with_shape = measure_taskbar(run.guest)
         off = run.edges.apply("off")
         if (off.state, off.digest) != ("off", "off") or any(overlays(run.guest).values()):
-            problems.append(f"{mode}: `off` was answered {off.line!r} with the slots {overlays(run.guest)}")
+            problems.append(
+                f"{mode}: `off` was answered {off.line!r} with the slots {overlays(run.guest)}"
+            )
             continue
         settles_to(run.guest, expected_for("off", run.display))
         measured = []
         for _ in range(2):
             time.sleep(LIVE_SETTLE_SECONDS)
             measured.append(measure_taskbar(run.guest))
-        run.note(f"live off, {mode}: control {control.window_height}, {control.frame}, {control.offset}; with the shape "
-                 f"{with_shape[0]}, {with_shape[1]}, {with_shape[2]}; after off {[(m[0], m[1], m[2]) for m in measured]}")
-        problems += edges_boot.live_off_problems(f"live off, {mode}", (control.window_height, control.frame),
-                                                 [(m[0], m[1]) for m in measured])
+        run.note(
+            f"live off, {mode}: control {control.window_height}, {control.frame}, {control.offset}; with the shape "
+            f"{with_shape[0]}, {with_shape[1]}, {with_shape[2]}; after off {[(m[0], m[1], m[2]) for m in measured]}"
+        )
+        problems += edges_boot.live_off_problems(
+            f"live off, {mode}",
+            (control.window_height, control.frame),
+            [(m[0], m[1]) for m in measured],
+        )
     run.shape_in_force = None
     if problems:
         raise Failure("; ".join(problems))
-    run.note("live off: the taskbar's window height and the navigationBars frame come back to the control's after a shape is taken "
-             "away, in the 3-button and the gestural mode")
+    run.note(
+        "live off: the taskbar's window height and the navigationBars frame come back to the control's after a shape is taken "
+        "away, in the 3-button and the gestural mode"
+    )
 
 
 def parse_swipe_region(dump: str) -> tuple[int, Rect]:
     """Read the Quickstep process and its current rotation-0 swipe region."""
-    service = re.search(r"^SERVICE com\.android\.launcher3/\S*TouchInteractionService .* pid=(\d+) user=0$",
-                        dump, re.MULTILINE)
+    service = re.search(
+        r"^SERVICE com\.android\.launcher3/\S*TouchInteractionService .* pid=(\d+) user=0$",
+        dump,
+        re.MULTILINE,
+    )
     lines = re.findall(r"^ *currentTouchableRotations=(.*)$", dump, re.MULTILINE)
-    regions = re.findall(r"RectF\((\d+)\.0, (\d+)\.0, (\d+)\.0, (\d+)\.0\) rotation: 0(?:\s|$)",
-                         " ".join(lines))
+    regions = re.findall(
+        r"RectF\((\d+)\.0, (\d+)\.0, (\d+)\.0, (\d+)\.0\) rotation: 0(?:\s|$)", " ".join(lines)
+    )
     if service is None or len(regions) != 1:
         raise Failure(f"no unique rotation-0 swipe region in the launcher dump: {lines!r}")
     left, top, right, bottom = map(int, regions[0])
@@ -1996,7 +2438,9 @@ def parse_swipe_region(dump: str) -> tuple[int, Rect]:
 
 
 def swipe_region(guest: "base.Guest") -> tuple[int, Rect]:
-    return parse_swipe_region(guest.shell("dumpsys activity service TouchInteractionService", timeout=10))
+    return parse_swipe_region(
+        guest.shell("dumpsys activity service TouchInteractionService", timeout=10)
+    )
 
 
 # A column of the left back edge, whatever its width; the right edge's is as far from the other side.
@@ -2005,8 +2449,11 @@ BACK_EDGE_X = 2
 
 def parse_back_downs(dump: str) -> tuple[set[int], set[int]]:
     """The times of the downs SystemUI's back handler logged: those above its bottom exclusion, and the others."""
-    logs = re.findall(r"^ *mGestureLogInsideInsets=(.*?)^ *mGestureLogOutsideInsets=(.*?)^ *mTrackpadsConnected=",
-                      dump, re.MULTILINE | re.DOTALL)
+    logs = re.findall(
+        r"^ *mGestureLogInsideInsets=(.*?)^ *mGestureLogOutsideInsets=(.*?)^ *mTrackpadsConnected=",
+        dump,
+        re.MULTILINE | re.DOTALL,
+    )
     if len(logs) != 1:
         raise Failure(f"SystemUI's dump holds {len(logs)} pairs of back gesture logs")
     above, others = (set(map(int, re.findall(r"Gesture \[(\d+) ", log))) for log in logs[0])
@@ -2018,9 +2465,13 @@ def parse_back_line(dump: str) -> float:
     bottom safe inset and the bottom gesture height."""
     values = []
     for what, pattern in (
-            ("display height", r"^\s*DisplayBackGestureHandler \(displayId=0\)\s+displaySize=Point\(\d+, (\d+)\)$"),
-            ("bottom safe inset", r"^ *mBottomSafeInset=(\d+)$"),
-            ("bottom gesture height", r"^ *mBottomGestureHeight=([0-9.]+)$")):
+        (
+            "display height",
+            r"^\s*DisplayBackGestureHandler \(displayId=0\)\s+displaySize=Point\(\d+, (\d+)\)$",
+        ),
+        ("bottom safe inset", r"^ *mBottomSafeInset=(\d+)$"),
+        ("bottom gesture height", r"^ *mBottomGestureHeight=([0-9.]+)$"),
+    ):
         found = re.findall(pattern, dump, re.MULTILINE)
         if len(found) != 1:
             raise Failure(f"SystemUI's dump holds {len(found)} values of the back handler's {what}")
@@ -2044,14 +2495,18 @@ def back_exclusion_problem(guest: "base.Guest", top: int, x: int = BACK_EDGE_X) 
     # Two taps alone also pass while the exclusion moves between them.
     lines = (parse_back_line(before), parse_back_line(after))
     if any(math.ceil(line) != top for line in lines):
-        return (f"its bottom exclusion starts at y={lines[0]:g} before the taps and at y={lines[1]:g} after them, "
-                f"not at y={top}")
+        return (
+            f"its bottom exclusion starts at y={lines[0]:g} before the taps and at y={lines[1]:g} after them, "
+            f"not at y={top}"
+        )
     known = set().union(*parse_back_downs(before))
     above, others = (log - known for log in parse_back_downs(after))
     if len(above) == 1 and len(others) == 1 and max(above) <= min(others):
         return None
-    return (f"of the taps at y={top - 1} and y={top} it counted {len(above)} above its bottom exclusion and "
-            f"{len(others)} in it")
+    return (
+        f"of the taps at y={top - 1} and y={top} it counted {len(above)} above its bottom exclusion and "
+        f"{len(others)} in it"
+    )
 
 
 def await_gesture_lines(run: Run, launcher_pid: int, expected: Rect, what: str) -> None:
@@ -2063,15 +2518,22 @@ def await_gesture_lines(run: Run, launcher_pid: int, expected: Rect, what: str) 
     def region_problem() -> str | None:
         try:
             pid, region = swipe_region(guest)
-        except Failure as failure:  # the dump has no region for a moment while the navigation mode changes
+        except (
+            Failure
+        ) as failure:  # the dump has no region for a moment while the navigation mode changes
             return str(failure)
         if pid != launcher_pid:
             raise Failure(f"{what}: Launcher3 restarted during the live swipe-region check")
-        return None if region == expected else f"Launcher3 swipe region {region}, expected {expected}"
+        return (
+            None if region == expected else f"Launcher3 swipe region {region}, expected {expected}"
+        )
 
     def back_problem() -> str | None:
-        found = [f"x={x}: {problem}" for x in (BACK_EDGE_X, run.display.width - 1 - BACK_EDGE_X)
-                 if (problem := back_exclusion_problem(guest, top, x))]
+        found = [
+            f"x={x}: {problem}"
+            for x in (BACK_EDGE_X, run.display.width - 1 - BACK_EDGE_X)
+            if (problem := back_exclusion_problem(guest, top, x))
+        ]
         if not found:
             return None
         return f"SystemUI's back gesture does not end where the swipe region starts, y={top}: {'; '.join(found)}"
@@ -2086,8 +2548,11 @@ def await_gesture_lines(run: Run, launcher_pid: int, expected: Rect, what: str) 
 
 def gesture_height(guest: "base.Guest") -> int:
     """The gesture height Quickstep holds, which its dump shows in every navigation mode."""
-    found = re.findall(r"^ *mNavBarGesturalHeight=(\d+)$",
-                       guest.shell("dumpsys activity service TouchInteractionService", timeout=10), re.MULTILINE)
+    found = re.findall(
+        r"^ *mNavBarGesturalHeight=(\d+)$",
+        guest.shell("dumpsys activity service TouchInteractionService", timeout=10),
+        re.MULTILINE,
+    )
     if len(found) != 1:
         raise Failure(f"the launcher dump holds {len(found)} gesture heights")
     return int(found[0])
@@ -2096,24 +2561,38 @@ def gesture_height(guest: "base.Guest") -> int:
 def switch_navigation_live(guest: "base.Guest", mode: str) -> None:
     """Makes ``mode`` the one navigation bar overlay in force, as Settings does, and waits for it. Enabling alone, as
     `set_navigation` does, leaves the gestural overlay's gesture height under the 3-button mode."""
-    guest.shell(f"cmd overlay enable-exclusive --user 0 --category com.android.internal.systemui.navbar.{mode}",
-                timeout=60)
+    guest.shell(
+        f"cmd overlay enable-exclusive --user 0 --category com.android.internal.systemui.navbar.{mode}",
+        timeout=60,
+    )
     wanted = {"threebutton": "0", "gestural": "2"}[mode]
     deadline = time.monotonic() + LIVE_SETTLE_SECONDS
-    while (seen := guest.shell("settings get secure navigation_mode", timeout=10).strip()) != wanted:
+    while (
+        seen := guest.shell("settings get secure navigation_mode", timeout=10).strip()
+    ) != wanted:
         if time.monotonic() >= deadline:
-            raise Failure(f"the navigation mode did not change to {mode}: navigation_mode is {seen}")
+            raise Failure(
+                f"the navigation mode did not change to {mode}: navigation_mode is {seen}"
+            )
         time.sleep(0.5)
 
 
 def swipe_band_shape(fixture: Fixture, display: Display) -> Shape | None:
-    return next((shape for shape in fixture.shapes
-                 if shape.display == display.name and "@bottom" in shape.cutout), None)
+    return next(
+        (
+            shape
+            for shape in fixture.shapes
+            if shape.display == display.name and "@bottom" in shape.cutout
+        ),
+        None,
+    )
 
 
 def put_swipe_shape(run: Run, body: str) -> int:
     """Puts ``body`` in force (``off`` for none) and returns the bottom safe inset the display then shows."""
-    expected_state, expected_digest = ("off", "off") if body == "off" else ("applied", digest_of(body))
+    expected_state, expected_digest = (
+        ("off", "off") if body == "off" else ("applied", digest_of(body))
+    )
     answered = run.edges.apply(body)
     if (answered.state, answered.digest) != (expected_state, expected_digest):
         raise Failure(f"swipe region: {body!r} answered {answered.line!r}")
@@ -2125,8 +2604,9 @@ def check_swipe_region(run: Run) -> None:
     shape = swipe_band_shape(run.fixture, run.display)
     if shape is None:
         raise Failure("a bottom-band fixture is required")
-    shallower = re.sub(r"(\bbottom=\d+,)(\d+)",
-                       lambda match: match[1] + str(int(match[2]) // 2), shape.body)
+    shallower = re.sub(
+        r"(\bbottom=\d+,)(\d+)", lambda match: match[1] + str(int(match[2]) // 2), shape.body
+    )
     set_navigation(run.guest, "gestural")
     # Establish the default gestural height with a fresh process before testing live shapes.
     restart(run)
@@ -2144,14 +2624,21 @@ def check_swipe_region(run: Run) -> None:
         band = put_swipe_shape(run, body)
         if control is None:
             launcher_pid, control = swipe_region(guest)
-            if band or control[0] != 0 or control[2:] != (width, height) or not 0 < control[1] < height:
+            if (
+                band
+                or control[0] != 0
+                or control[2:] != (width, height)
+                or not 0 < control[1] < height
+            ):
                 raise Failure(f"invalid swipe region off control: {control}, bottom inset {band}")
 
         expected = (0, control[1] - band, width, height)
         await_gesture_lines(run, launcher_pid, expected, f"swipe region, bottom inset {band}")
         if guest.shell("pidof com.android.systemui", timeout=10).strip() != systemui_pid:
             raise Failure("SystemUI restarted during the live swipe-region check")
-        run.note(f"swipe region: bottom inset {band}, region {expected}, the back gesture ends at its top")
+        run.note(
+            f"swipe region: bottom inset {band}, region {expected}, the back gesture ends at its top"
+        )
     check_live_gesture_height(run, shape.body, height - control[1], systemui_pid)
     run.shape_in_force = None
 
@@ -2179,14 +2666,21 @@ def check_live_gesture_height(run: Run, body: str, gesture: int, systemui_pid: s
 
     try:
         switch_navigation_live(guest, "threebutton")
-        guest.shell("am force-stop com.android.launcher3; sleep 5; input keyevent KEYCODE_HOME; sleep 4", timeout=60)
+        guest.shell(
+            "am force-stop com.android.launcher3; sleep 5; input keyevent KEYCODE_HOME; sleep 4",
+            timeout=60,
+        )
         launcher_pid = int(guest.shell("pidof com.android.launcher3", timeout=10))
         if gesture_height(guest) == gesture:
-            raise Failure(f"swipe region: Quickstep started in the 3-button mode with the gestural height {gesture}, "
-                          "so the switch back would show nothing")
+            raise Failure(
+                f"swipe region: Quickstep started in the 3-button mode with the gestural height {gesture}, "
+                "so the switch back would show nothing"
+            )
     finally:
         switch_navigation_live(guest, "gestural")
-    await_gesture_lines(run, launcher_pid, banded, "swipe region, live switch from the 3-button mode")
+    await_gesture_lines(
+        run, launcher_pid, banded, "swipe region, live switch from the 3-button mode"
+    )
     run.note(f"swipe region: live switch to the gestural mode, region {banded}")
     if guest.shell("pidof com.android.systemui", timeout=10).strip() != systemui_pid:
         raise Failure("SystemUI restarted during the live swipe-region check")
@@ -2214,7 +2708,12 @@ def check_boot_upgrade(run: Run) -> None:
     cases = (
         ("A enabled, told nothing", [first], {"edges_a": True, "edges_b": False}, None),
         ("B enabled, told nothing", [first, second], {"edges_a": False, "edges_b": True}, None),
-        ("B enabled, told the first shape", [first, second], {"edges_a": False, "edges_b": True}, told),
+        (
+            "B enabled, told the first shape",
+            [first, second],
+            {"edges_a": False, "edges_b": True},
+            told,
+        ),
         ("A enabled with the shape it is told", [first], {"edges_a": True, "edges_b": False}, told),
     )
     for label, bodies, slots, value in cases:
@@ -2234,7 +2733,9 @@ def check_boot_upgrade(run: Run) -> None:
         answer = parse_answer(run.edges.property())
         want = ("boot", "applied", first.digest) if value else ("boot", "off", "off")
         if answer is None or (answer["id"], answer["state"], answer["digest"]) != want:
-            problems.append(f"{label}: the helper's answer after the start is {run.edges.property()!r}, not n=boot s={want[1]} d={want[2]}")
+            problems.append(
+                f"{label}: the helper's answer after the start is {run.edges.property()!r}, not n=boot s={want[1]} d={want[2]}"
+            )
         left = edges_boot.slot_states(overlays(run.guest))
         want_slots = {"edges_a": bool(value), "edges_b": False}
         if left != want_slots:
@@ -2243,7 +2744,9 @@ def check_boot_upgrade(run: Run) -> None:
     run.shape_in_force = None
     if problems:
         raise Failure("; ".join(problems))
-    run.note("upgrade: data with slot A or B enabled is turned off by a start that is told nothing, and replaced by the shape it is told")
+    run.note(
+        "upgrade: data with slot A or B enabled is turned off by a start that is told nothing, and replaced by the shape it is told"
+    )
 
 
 def check_boot_safe_mode(run: Run) -> None:
@@ -2257,7 +2760,9 @@ def check_boot_safe_mode(run: Run) -> None:
         run.note(line)
     problems = list(judged)
     # The window manager's own state: the shell may not read ro.sys.safemode, which init sets from the host's argument.
-    problem = edges_boot.safe_mode_problem(run.guest.shell(edges_boot.SAFE_MODE_COMMAND, timeout=60))
+    problem = edges_boot.safe_mode_problem(
+        run.guest.shell(edges_boot.SAFE_MODE_COMMAND, timeout=60)
+    )
     if problem:
         problems.append(problem)
     run.shape_in_force = None
@@ -2272,8 +2777,17 @@ def check_boot_recovery(run: Run) -> None:
     shape = boot_shape(run)
     value = edges_boot.boot_form(shape.body, run.display.width, run.display.height)
     stop(run.guest)
-    run.guest = start_guest(run.options, run.adb, run.private, run.display, run.instance, fresh=False, settle=False,
-                            edges_value=value, boot_mode="recovery")
+    run.guest = start_guest(
+        run.options,
+        run.adb,
+        run.private,
+        run.display,
+        run.instance,
+        fresh=False,
+        settle=False,
+        edges_value=value,
+        boot_mode="recovery",
+    )
     try:
         state = run.guest.adb_run("get-state", timeout=30).stdout.decode(errors="replace").strip()
         cmdline = run.guest.shell("cat /proc/cmdline", timeout=30)
@@ -2284,7 +2798,9 @@ def check_boot_recovery(run: Run) -> None:
     if state != "recovery":
         raise Failure(f"the start was not into recovery (adb state {state!r})")
     if not cmdline.strip():
-        raise Failure("recovery's command line was read empty: a command line that was not read does not show that the value is absent")
+        raise Failure(
+            "recovery's command line was read empty: a command line that was not read does not show that the value is absent"
+        )
     # Recovery's shell may not read the property at all (libc says "Access denied finding property" for a name its context has no
     # access to), which says nothing about the value: the command line is what init imports it from.
     unreadable = prop.startswith("libc: Access denied")
@@ -2326,28 +2842,52 @@ CHECKS: list[tuple[str, Callable[[Run], None]]] = [
 def build_parser() -> argparse.ArgumentParser:
     parser = base.build_parser()
     parser.description = __doc__
-    parser.add_argument("--display", default="phone", help="the golden file's display to boot (default: phone)")
-    parser.add_argument("--hard-stops", type=int, default=4,
-                        help="how many times to stop the machine hard just after a shape was applied (default: 4)")
-    parser.add_argument("--shape-survives-hard-stop", action="store_true",
-                        help="the image's overlay writer syncs the files of a fabricated overlay (route p0007, Idmap2Service): "
-                             "a stop a second after a change must leave the shape, with every boot answer applied")
-    parser.add_argument("--only", default="",
-                        help="run only these checks, a comma list of the names in CHECKS (default: all of them, in order)")
-    parser.add_argument("--shapes", type=int, default=10,
-                        help="how many of the display's shapes to apply, in the golden file's order (default: 10)")
+    parser.add_argument(
+        "--display", default="phone", help="the golden file's display to boot (default: phone)"
+    )
+    parser.add_argument(
+        "--hard-stops",
+        type=int,
+        default=4,
+        help="how many times to stop the machine hard just after a shape was applied (default: 4)",
+    )
+    parser.add_argument(
+        "--shape-survives-hard-stop",
+        action="store_true",
+        help="the image's overlay writer syncs the files of a fabricated overlay (route p0007, Idmap2Service): "
+        "a stop a second after a change must leave the shape, with every boot answer applied",
+    )
+    parser.add_argument(
+        "--only",
+        default="",
+        help="run only these checks, a comma list of the names in CHECKS (default: all of them, in order)",
+    )
+    parser.add_argument(
+        "--shapes",
+        type=int,
+        default=10,
+        help="how many of the display's shapes to apply, in the golden file's order (default: 10)",
+    )
     return parser
 
 
 def main() -> int:
     options = build_parser().parse_args()
-    if options.cpus <= 0 or options.boot_timeout <= 0 or options.shapes <= 0 or options.hard_stops <= 0:
+    if (
+        options.cpus <= 0
+        or options.boot_timeout <= 0
+        or options.shapes <= 0
+        or options.hard_stops <= 0
+    ):
         print("counts and timeouts must be positive", file=sys.stderr)
         return 2
     chosen = [name.strip() for name in options.only.split(",") if name.strip()]
     unknown = [name for name in chosen if name not in dict(CHECKS)]
     if unknown:
-        print(f"--only names no check: {unknown}; the checks are {[name for name, _ in CHECKS]}", file=sys.stderr)
+        print(
+            f"--only names no check: {unknown}; the checks are {[name for name, _ in CHECKS]}",
+            file=sys.stderr,
+        )
         return 2
     fixture = Fixture.load()
     if options.display not in fixture.displays:
@@ -2355,7 +2895,10 @@ def main() -> int:
         return 2
     display = fixture.displays[options.display]
     checks = [(name, check) for name, check in CHECKS if not chosen or name in chosen]
-    if any(name == "swipe region" for name, _ in checks) and swipe_band_shape(fixture, display) is None:
+    if (
+        any(name == "swipe region" for name, _ in checks)
+        and swipe_band_shape(fixture, display) is None
+    ):
         print("SKIP swipe region: this display has no bottom-band fixture")
         checks = [(name, check) for name, check in checks if name != "swipe region"]
         if not checks:
@@ -2388,8 +2931,11 @@ def main() -> int:
         guest = run.guest if run else None
         log = guest.log if guest else None
         if log is not None and log.is_file():
-            print("launcher log tail:\n" + "\n".join(log.read_text(errors="replace").splitlines()[-30:]),
-                  file=sys.stderr)
+            print(
+                "launcher log tail:\n"
+                + "\n".join(log.read_text(errors="replace").splitlines()[-30:]),
+                file=sys.stderr,
+            )
         return 1
     finally:
         if run is not None:

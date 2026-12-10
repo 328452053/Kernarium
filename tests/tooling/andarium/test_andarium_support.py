@@ -29,75 +29,72 @@ THERMAL = (
 
 def settings(**keywords: object) -> dict[str, str]:
     return andarium.settings_for(
-        **{"cpus": 2, "memory_mib": 1536, "engine": "gadgets",
-           "host_port": 21100, **keywords}
+        **{"cpus": 2, "memory_mib": 1536, "engine": "gadgets", "host_port": 21100, **keywords}
     )
 
 
 class SettingsTests(unittest.TestCase):
-    def test_the_default_launch_starts_normally_on_a_loopback_forward(
-        self
-    ) -> None:
-        self.assertEqual(settings(), {
-            "ANDARIUM_START": "normal",
-            "KERNARIUM_VCPU_COUNT": "2",
-            "KERNARIUM_GUEST_MEMORY_MIB": "1536",
-            "KERNARIUM_EXECUTION_ENGINE": "gadgets",
-            # Andarium's JIT follows an attached debugger, so the run says so.
-            "ANDARIUM_JIT": "0",
-            "KERNARIUM_HOST_FORWARD": "tcp:127.0.0.1:21100-5555",
-            "KERNARIUM_ANDROID_ADB_AUTH": "0",
-            # An automated run keeps the phone silent.
-            "ANDARIUM_HAPTICS": "0",
-        })
+    def test_the_default_launch_starts_normally_on_a_loopback_forward(self) -> None:
+        self.assertEqual(
+            settings(),
+            {
+                "ANDARIUM_START": "normal",
+                "KERNARIUM_VCPU_COUNT": "2",
+                "KERNARIUM_GUEST_MEMORY_MIB": "1536",
+                "KERNARIUM_EXECUTION_ENGINE": "gadgets",
+                # Andarium's JIT follows an attached debugger, so the run says so.
+                "ANDARIUM_JIT": "0",
+                "KERNARIUM_HOST_FORWARD": "tcp:127.0.0.1:21100-5555",
+                "KERNARIUM_ANDROID_ADB_AUTH": "0",
+                # An automated run keeps the phone silent.
+                "ANDARIUM_HAPTICS": "0",
+            },
+        )
 
     def test_a_run_that_tests_haptics_states_no_haptics_setting(self) -> None:
         # The application's own switch then decides, as for a person's launch.
         self.assertNotIn("ANDARIUM_HAPTICS", settings(haptics=True))
         self.assertEqual(
-            {name: value for name, value in settings().items()
-             if name != "ANDARIUM_HAPTICS"},
-            settings(haptics=True))
+            {name: value for name, value in settings().items() if name != "ANDARIUM_HAPTICS"},
+            settings(haptics=True),
+        )
         self.assertEqual(andarium.HAPTICS_SETTING, "ANDARIUM_HAPTICS")
 
-    def test_the_stand_in_debugger_is_told_to_a_debug_build_unless_told_otherwise(
-        self
-    ) -> None:
+    def test_the_stand_in_debugger_is_told_to_a_debug_build_unless_told_otherwise(self) -> None:
         self.assertNotIn("ANDARIUM_JIT_DEBUGGER", settings())
+        self.assertEqual(settings(jit_debugger=True)["ANDARIUM_JIT_DEBUGGER"], "1")
         self.assertEqual(
-            settings(jit_debugger=True)["ANDARIUM_JIT_DEBUGGER"], "1")
-        self.assertEqual(
-            settings(jit_debugger=True,
-                     extra={"ANDARIUM_JIT_DEBUGGER": "0"}
-                     )["ANDARIUM_JIT_DEBUGGER"], "0")
+            settings(jit_debugger=True, extra={"ANDARIUM_JIT_DEBUGGER": "0"})[
+                "ANDARIUM_JIT_DEBUGGER"
+            ],
+            "0",
+        )
 
-    def test_the_haptics_setting_belongs_to_the_runner_s_own_option(
-        self
-    ) -> None:
+    def test_the_haptics_setting_belongs_to_the_runner_s_own_option(self) -> None:
         for haptics in (False, True):
             for value in ("0", "1"):
                 with self.subTest(haptics=haptics, value=value):
-                    with self.assertRaisesRegex(
-                        andarium.AndariumError, "ANDARIUM_HAPTICS"
-                    ):
-                        settings(haptics=haptics,
-                                 extra={"ANDARIUM_HAPTICS": value})
+                    with self.assertRaisesRegex(andarium.AndariumError, "ANDARIUM_HAPTICS"):
+                        settings(haptics=haptics, extra={"ANDARIUM_HAPTICS": value})
 
     def test_the_optional_knobs_are_set_only_when_asked_for(self) -> None:
         asked = settings(
-            start="recovery", erase=True, disk_size_gib=8, extra={"KERNARIUM_FOOTPRINT_LOG_MS": "1000"},
+            start="recovery",
+            erase=True,
+            disk_size_gib=8,
+            extra={"KERNARIUM_FOOTPRINT_LOG_MS": "1000"},
         )
         self.assertEqual(asked["ANDARIUM_START"], "recovery")
         self.assertEqual(asked["ANDARIUM_ERASE"], "1")
         self.assertEqual(asked["KERNARIUM_ANDROID_DISK_SIZE_GIB"], "8")
         self.assertEqual(asked["KERNARIUM_FOOTPRINT_LOG_MS"], "1000")
 
-    def test_a_setting_the_application_would_refuse_is_refused_here(
-        self
-    ) -> None:
+    def test_a_setting_the_application_would_refuse_is_refused_here(self) -> None:
         for keywords in (
-            {"start": "auto"}, {"memory_mib": 512},
-            {"cpus": 0}, {"host_port": 80},
+            {"start": "auto"},
+            {"memory_mib": 512},
+            {"cpus": 0},
+            {"host_port": 80},
             {"host_port": 65535},
             {"extra": {"PATH": "/usr/bin"}},
             {"extra": {"KERNARIUM_ANDROID_ADB_AUTH": "1"}},
@@ -124,11 +121,8 @@ class SettingsTests(unittest.TestCase):
             andarium.host_port_from_slot({"GUEST_SLOT_PORT_BASE": "21300"}),
             21300,
         )
-        for environment in ({}, {"GUEST_SLOT_PORT_BASE": ""},
-                            {"GUEST_SLOT_PORT_BASE": "x"}):
-            with self.assertRaisesRegex(
-                andarium.AndariumError, "GUEST_SLOT_PORT_BASE is not set"
-            ):
+        for environment in ({}, {"GUEST_SLOT_PORT_BASE": ""}, {"GUEST_SLOT_PORT_BASE": "x"}):
+            with self.assertRaisesRegex(andarium.AndariumError, "GUEST_SLOT_PORT_BASE is not set"):
                 andarium.host_port_from_slot(environment)
 
 
@@ -141,11 +135,17 @@ class DeviceIdentityTests(unittest.TestCase):
         common = {"identifier": identifier}
         layouts = (
             {**common, "deviceProperties": {"name": name}, "hardwareProperties": hardware},
-            {**common, "properties": {
-                "device": {"name": name},
-                "hardware": {"UDID": udid, "serialNumber": "SERIAL1234",
-                             "ECID": "0x1234567890"},
-            }},
+            {
+                **common,
+                "properties": {
+                    "device": {"name": name},
+                    "hardware": {
+                        "UDID": udid,
+                        "serialNumber": "SERIAL1234",
+                        "ECID": "0x1234567890",
+                    },
+                },
+            },
         )
         for index, result in enumerate(layouts):
             with self.subTest(layout=index):
@@ -154,9 +154,11 @@ class DeviceIdentityTests(unittest.TestCase):
                     filter_ = ios_device.device_redactor("test-selector")
                 ecid = "1234567890" if index == 0 else "0x1234567890"
                 unrelated = "b123456789" * 4
-                diagnostic = (f"{identifier} {udid} SERIAL1234 {ecid} "
-                              f"{name}_suffix prefix_{name} prefix_{name}_suffix "
-                              f"{name}Suffix {unrelated} test-selector")
+                diagnostic = (
+                    f"{identifier} {udid} SERIAL1234 {ecid} "
+                    f"{name}_suffix prefix_{name} prefix_{name}_suffix "
+                    f"{name}Suffix {unrelated} test-selector"
+                )
                 self.assertEqual(
                     filter_.sub(ios_device.DEVICE_PLACEHOLDER, diagnostic.encode()).decode(),
                     f"<device> <device> <device> <device> <device>_suffix "
@@ -168,27 +170,18 @@ class ConsoleTests(unittest.TestCase):
     def test_the_runtime_result_is_the_last_andarium_line(self) -> None:
         self.assertIsNone(andarium.runtime_result("Kernarium: boot\n"))
         self.assertEqual(
-            andarium.runtime_result(
-                "Andarium: runtime returned 3\nAndarium: runtime returned 0\n"
-            ),
+            andarium.runtime_result("Andarium: runtime returned 3\nAndarium: runtime returned 0\n"),
             0,
         )
         # Kernarium's line is not Andarium's.
-        self.assertIsNone(
-            andarium.runtime_result("Kernarium: runtime returned 0\n"))
-        self.assertIsNone(
-            kernarium.runtime_result("Andarium: runtime returned 0\n"))
+        self.assertIsNone(andarium.runtime_result("Kernarium: runtime returned 0\n"))
+        self.assertIsNone(kernarium.runtime_result("Andarium: runtime returned 0\n"))
 
-    def test_the_thermal_record_has_the_start_the_finish_and_the_changes(
-        self
-    ) -> None:
+    def test_the_thermal_record_has_the_start_the_finish_and_the_changes(self) -> None:
         record = andarium.thermal_record("noise\n" + THERMAL)
-        self.assertEqual(record["start"],
-                         {"state": "nominal", "uptime_seconds": 1.5})
-        self.assertEqual(record["finish"],
-                         {"state": "fair", "uptime_seconds": 900.0})
-        self.assertEqual([c["state"] for c in record["changes"]],
-                         ["fair", "serious"])
+        self.assertEqual(record["start"], {"state": "nominal", "uptime_seconds": 1.5})
+        self.assertEqual(record["finish"], {"state": "fair", "uptime_seconds": 900.0})
+        self.assertEqual([c["state"] for c in record["changes"]], ["fair", "serious"])
         self.assertTrue(record["complete"])
 
     def test_a_run_missing_either_end_is_incomplete(self) -> None:
@@ -208,45 +201,43 @@ class ApplicationTests(unittest.TestCase):
             "UNRELATED_SETTING": "kept",
         }
         with mock.patch.dict(ios_device.os.environ, inherited):
-            environment = ios_device.device_launch_environment(
-                andarium.APPLICATION, settings())
-            kernarium_environment = ios_device.device_launch_environment(
-                kernarium.APPLICATION, {})
+            environment = ios_device.device_launch_environment(andarium.APPLICATION, settings())
+            kernarium_environment = ios_device.device_launch_environment(kernarium.APPLICATION, {})
         self.assertNotIn("DEVICECTL_CHILD_KERNARIUM_ROOTFS", environment)
         self.assertNotIn("DEVICECTL_CHILD_ANDARIUM_ERASE", environment)
-        self.assertEqual(environment["DEVICECTL_CHILD_ANDARIUM_START"],
-                         "normal")
+        self.assertEqual(environment["DEVICECTL_CHILD_ANDARIUM_START"], "normal")
         self.assertEqual(environment["DEVICECTL_CHILD_ANDARIUM_HAPTICS"], "0")
-        self.assertEqual(environment["DEVICECTL_CHILD_UML_GPU_FRAME_STATS"],
-                         "1")
+        self.assertEqual(environment["DEVICECTL_CHILD_UML_GPU_FRAME_STATS"], "1")
         # Kernarium still clears only its own family.
-        self.assertNotIn("DEVICECTL_CHILD_KERNARIUM_ROOTFS",
-                         kernarium_environment)
-        self.assertEqual(
-            kernarium_environment["DEVICECTL_CHILD_ANDARIUM_ERASE"], "1")
+        self.assertNotIn("DEVICECTL_CHILD_KERNARIUM_ROOTFS", kernarium_environment)
+        self.assertEqual(kernarium_environment["DEVICECTL_CHILD_ANDARIUM_ERASE"], "1")
 
     def test_a_haptics_run_does_not_inherit_a_silenced_launch(self) -> None:
         # An inherited setting would silence the run that tests haptics.
         inherited = {"DEVICECTL_CHILD_ANDARIUM_HAPTICS": "0"}
         with mock.patch.dict(ios_device.os.environ, inherited):
             environment = ios_device.device_launch_environment(
-                andarium.APPLICATION, settings(haptics=True))
+                andarium.APPLICATION, settings(haptics=True)
+            )
         self.assertNotIn("DEVICECTL_CHILD_ANDARIUM_HAPTICS", environment)
 
     def test_the_focus_is_what_the_console_said_last(self) -> None:
         self.assertTrue(andarium.application_is_active(""))
-        self.assertFalse(andarium.application_is_active(
-            "x\nAndarium: application inactive\n"))
-        self.assertTrue(andarium.application_is_active(
-            "Andarium: application inactive\nAndarium: application active\n"))
-        self.assertFalse(andarium.application_is_active(
-            "Andarium: application active\nAndarium: application inactive\n"))
+        self.assertFalse(andarium.application_is_active("x\nAndarium: application inactive\n"))
+        self.assertTrue(
+            andarium.application_is_active(
+                "Andarium: application inactive\nAndarium: application active\n"
+            )
+        )
+        self.assertFalse(
+            andarium.application_is_active(
+                "Andarium: application active\nAndarium: application inactive\n"
+            )
+        )
 
     def test_the_two_applications_are_told_apart(self) -> None:
-        self.assertEqual(andarium.APPLICATION.bundle_id,
-                         "com.imxieyi.andarium")
-        self.assertEqual(kernarium.APPLICATION.bundle_id,
-                         "com.imxieyi.Kernarium")
+        self.assertEqual(andarium.APPLICATION.bundle_id, "com.imxieyi.andarium")
+        self.assertEqual(kernarium.APPLICATION.bundle_id, "com.imxieyi.Kernarium")
 
     def test_only_the_automation_android_runtime_is_accepted(self) -> None:
         with tempfile.TemporaryDirectory() as name:
@@ -261,8 +252,7 @@ class ApplicationTests(unittest.TestCase):
                 andarium.require_automation_app(app)
             for framework in andarium.ANDROID_RUNTIME_FRAMEWORKS:
                 directory = app / "Frameworks" / f"{framework}.framework"
-                (directory / framework).write_bytes(
-                    b"x\0KERNARIUM_ANDROID_ADB_AUTH\0y")
+                (directory / framework).write_bytes(b"x\0KERNARIUM_ANDROID_ADB_AUTH\0y")
             andarium.require_automation_app(app)
 
     def test_the_console_must_report_authorization_off(self) -> None:

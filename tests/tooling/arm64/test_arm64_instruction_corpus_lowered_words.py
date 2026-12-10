@@ -36,13 +36,11 @@ REPOSITORY = pathlib.Path(__file__).resolve().parents[3]
 GENERATOR = REPOSITORY / "tools" / "arm64-tests" / "lowered-words-corpus.py"
 CODE_BASE = 0x4F00_0000
 MASK64 = (1 << 64) - 1
-FRONT = {" after one word": 1, " after three words": 3,
-         " after a branch and a word": 2}
+FRONT = {" after one word": 1, " after three words": 3, " after a branch and a word": 2}
 
 
 def load_generator():
-    spec = importlib.util.spec_from_file_location("lowered_words_corpus",
-                                                  GENERATOR)
+    spec = importlib.util.spec_from_file_location("lowered_words_corpus", GENERATOR)
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
@@ -95,14 +93,14 @@ def registers_named(table: dict) -> set[int]:
 def accepted_cases(builder, corpus, producers):
     """Every accepted case of the producers, with its program's words."""
     for record in builder.dump_records(corpus, producers):
-        programs = [[int(word, 16) for _offset, word in program["words"]]
-                    for program in record["programs"]]
+        programs = [
+            [int(word, 16) for _offset, word in program["words"]] for program in record["programs"]
+        ]
         for case in record["cases"]:
             yield programs[case["program"]], case
 
 
-def check_case(name: str, words: list[int], case: dict, accepted: list,
-               fill) -> str:
+def check_case(name: str, words: list[int], case: dict, accepted: list, fill) -> str:
     suffix = next((text for text in FRONT if name.endswith(text)), None)
     if suffix is None:
         raise SystemExit(f"{name}: the name does not say what is in front")
@@ -116,19 +114,22 @@ def check_case(name: str, words: list[int], case: dict, accepted: list,
     retired = interpret(front, registers)
     if retired != count:
         raise SystemExit(f"{name}: a branch of the words in front is taken")
-    changed = {number: registers[number] for number in range(31)
-               if registers[number] != before[number]}
+    changed = {
+        number: registers[number] for number in range(31) if registers[number] != before[number]
+    }
     if len(changed) != (2 if count == 3 else 1):
-        raise SystemExit(f"{name}: the words in front change {len(changed)} "
-                         "registers")
+        raise SystemExit(f"{name}: the words in front change {len(changed)} registers")
     shift = 4 * count
-    base_name = name[:name.index(" (")]
+    base_name = name[: name.index(" (")]
     matches = []
     for accepted_words, base in accepted:
         if base["name"] != base_name or accepted_words != base_words:
             continue
-        named = fields(base_words) | registers_named(base["initial"]) | \
-            registers_named(base["expected"])
+        named = (
+            fields(base_words)
+            | registers_named(base["initial"])
+            | registers_named(base["expected"])
+        )
         if set(changed) & named:
             continue
         expected = untrapped(base["expected"])
@@ -136,19 +137,25 @@ def check_case(name: str, words: list[int], case: dict, accepted: list,
         expected["pc"] = f"0x{pc + shift:016x}"
         for number, value in changed.items():
             expected[f"x{number}"] = f"0x{value:016x}"
-        wanted = {key: value for key, value in base.items()
-                  if key not in ("name", "ordinals", "program", "retired",
-                                 "expected", "initial")}
+        wanted = {
+            key: value
+            for key, value in base.items()
+            if key not in ("name", "ordinals", "program", "retired", "expected", "initial")
+        }
         wanted["initial"] = untrapped(base["initial"])
-        got = {key: value for key, value in case.items()
-               if key not in ("name", "ordinals", "program", "retired",
-                              "expected")}
-        if wanted == got and case["expected"] == dict(sorted(expected.items())) \
-                and case["retired"] == base["retired"] + count:
+        got = {
+            key: value
+            for key, value in case.items()
+            if key not in ("name", "ordinals", "program", "retired", "expected")
+        }
+        if (
+            wanted == got
+            and case["expected"] == dict(sorted(expected.items()))
+            and case["retired"] == base["retired"] + count
+        ):
             matches.append(base)
     if not matches:
-        raise SystemExit(f"{name}: no accepted case is its base with "
-                         f"{count} words in front")
+        raise SystemExit(f"{name}: no accepted case is its base with {count} words in front")
     return suffix
 
 
@@ -176,23 +183,28 @@ def main() -> int:
     corpus, _tokens = builder.decode_pack(pathlib.Path(sys.argv[1]).read_bytes())
     ours = list(builder.dump_records(corpus, [gen.PRODUCER]))
     if len(ours) != 1:
-        raise SystemExit(f"{len(ours)} arm64-lowered-words records, expected "
-                         "one")
+        raise SystemExit(f"{len(ours)} arm64-lowered-words records, expected one")
     record = ours[0]
     meta = corpus.meta.get("lowered_words", {})
-    if meta.get("script") != gen.SITE or meta.get("sha256") != \
-            hashlib.sha256(GENERATOR.read_bytes()).hexdigest() or \
-            meta.get("cases") != len(record["cases"]) or \
-            meta.get("faulting_cases") != sum(
-                1 for case in record["cases"] if case["event"] == "memory-fault"):
+    if (
+        meta.get("script") != gen.SITE
+        or meta.get("sha256") != hashlib.sha256(GENERATOR.read_bytes()).hexdigest()
+        or meta.get("cases") != len(record["cases"])
+        or meta.get("faulting_cases")
+        != sum(1 for case in record["cases"] if case["event"] == "memory-fault")
+    ):
         raise SystemExit("provenance.json describes another script")
-    if record["options"] != [] or record["profiles"] != ["4k"] or \
-            record["record"] != f"{gen.PRODUCER}/4k":
+    if (
+        record["options"] != []
+        or record["profiles"] != ["4k"]
+        or record["record"] != f"{gen.PRODUCER}/4k"
+    ):
         raise SystemExit(f"{record['record']}: not an optionless 4 KiB record")
     producers = sorted({producer for _cls, producer, _name, _words in gen.BASES})
     accepted = list(accepted_cases(builder, corpus, producers))
-    programs = [[int(word, 16) for _offset, word in program["words"]]
-                for program in record["programs"]]
+    programs = [
+        [int(word, 16) for _offset, word in program["words"]] for program in record["programs"]
+    ]
     classes: dict[str, int] = {}
     names = set()
     for case in record["cases"]:
@@ -200,21 +212,18 @@ def main() -> int:
         names.add(name)
         words = programs[case["program"]]
         check_case(name, words, case, accepted, gen.corpus.FILL_REGISTERS)
-        front = next(count for text, count in FRONT.items()
-                     if name.endswith(text))
+        front = next(count for text, count in FRONT.items() if name.endswith(text))
         klass = word_class(words[front])
         if klass is None:
             raise SystemExit(f"{name}: not a word of a lowered class")
         classes[klass] = classes.get(klass, 0) + 1
     if len(names) != len(record["cases"]):
         raise SystemExit("two cases share a name")
-    if set(classes) != {"svc", "brk", "crc32", "ic ivau", "dc", "nzcv",
-                        "mops"}:
+    if set(classes) != {"svc", "brk", "crc32", "ic ivau", "dc", "nzcv", "mops"}:
         raise SystemExit(f"classes without cases: {sorted(classes)}")
     if meta["faulting_cases"] < 3:
         raise SystemExit("the sequences' faulting cases are missing")
-    print(f"lowered-word records: {len(record['cases'])} cases of "
-          f"{len(classes)} classes")
+    print(f"lowered-word records: {len(record['cases'])} cases of {len(classes)} classes")
     return 0
 
 

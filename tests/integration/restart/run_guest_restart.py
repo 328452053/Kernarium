@@ -22,6 +22,7 @@ run loop in darwin/app/macos/main.cpp.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -56,8 +57,16 @@ LOOP_GUARD_SECONDS = 180
 # What the process audit writes that must not change between boots, by line
 # keyword. Memory figures are reported, not compared.
 COMPARED = (
-    "descriptor", "thread", "port", "pthread_next_key", "sigaction", "itimer",
-    "stdio", "termios", "cwd", "umask",
+    "descriptor",
+    "thread",
+    "port",
+    "pthread_next_key",
+    "sigaction",
+    "itimer",
+    "stdio",
+    "termios",
+    "cwd",
+    "umask",
 )
 # A receive right with no kernel object behind it is, for the most part, a
 # thread's reply port: a thread makes it when it first calls the kernel and
@@ -84,8 +93,7 @@ class AuditChannel:
         self.directory = directory
         self.count = 0
 
-    def ask(self, verb: str, label: str, *extra: str, suffix: str,
-            timeout: float = 180) -> str:
+    def ask(self, verb: str, label: str, *extra: str, suffix: str, timeout: float = 180) -> str:
         self.count += 1
         label = f"{label}-{self.count}"
         result = self.directory / (label + suffix)
@@ -106,12 +114,8 @@ class AuditChannel:
         return parse_dump(text)
 
     def scan(self, label: str, pattern: bytes) -> dict[str, int]:
-        text = self.ask("scan", label, pattern.hex(), suffix=".scan",
-                        timeout=600)
-        counts = {
-            name: int(value)
-            for name, value in re.findall(r"^(\w+) (\d+)$", text, re.M)
-        }
+        text = self.ask("scan", label, pattern.hex(), suffix=".scan", timeout=600)
+        counts = {name: int(value) for name, value in re.findall(r"^(\w+) (\d+)$", text, re.M)}
         counts["text"] = text
         return counts
 
@@ -140,8 +144,7 @@ def thread_total(dump: dict[str, list[str]]) -> int:
     return int(dump["threads"][0]) if dump.get("threads") else 0
 
 
-def differences(first: dict[str, list[str]],
-                other: dict[str, list[str]]) -> list[str]:
+def differences(first: dict[str, list[str]], other: dict[str, list[str]]) -> list[str]:
     """What the process shows now that it did not show at the first boot."""
     found = []
     for keyword in COMPARED:
@@ -154,7 +157,8 @@ def differences(first: dict[str, list[str]],
                 if abs(before.get(what, 0) - now.get(what, 0)) > slack.get(what, 0):
                     found.append(
                         f"{keyword} {what}: {before.get(what, 0)} at the first "
-                        f"boot, {now.get(what, 0)} now")
+                        f"boot, {now.get(what, 0)} now"
+                    )
             continue
         before, now = sorted(first.get(keyword, [])), sorted(other.get(keyword, []))
         if before != now:
@@ -165,8 +169,9 @@ def differences(first: dict[str, list[str]],
     return found
 
 
-def settled(channel: AuditChannel, label: str,
-            reference: dict[str, list[str]] | None) -> dict[str, list[str]]:
+def settled(
+    channel: AuditChannel, label: str, reference: dict[str, list[str]] | None
+) -> dict[str, list[str]]:
     """The process at this boot's settle point: once it looks as it did at the
     first boot (or, for the first, looks the same twice), or fails with what
     differs. A thread or descriptor that is still on its way out gets
@@ -199,6 +204,7 @@ def heaps_returned(dump: dict[str, list[str]], label: str) -> str:
     back whole when the run's memory domain retires, which the hand-back
     follows, so no page of them is dirty; only the chunk a thread keeps for its
     scratch may remain, one for each thread the process has."""
+
     def figure(keyword: str) -> int:
         if not dump.get(keyword):
             raise RuntimeError(f"{label}: the process audit did not report {keyword}")
@@ -207,12 +213,12 @@ def heaps_returned(dump: dict[str, list[str]], label: str) -> str:
     heap, scratch = figure("heap_dirty"), figure("scratch_dirty")
     threads = int(dump["threads"][0]) if dump.get("threads") else 0
     if heap != 0:
-        raise RuntimeError(f"{label}: {heap} bytes of domain heaps are dirty "
-                           "at the hand-back")
+        raise RuntimeError(f"{label}: {heap} bytes of domain heaps are dirty at the hand-back")
     if scratch > (threads + 1) * SCRATCH_CHUNK:
         raise RuntimeError(
             f"{label}: {scratch} bytes of thread scratch are dirty at the "
-            f"hand-back, more than a kept chunk for each of {threads} threads")
+            f"hand-back, more than a kept chunk for each of {threads} threads"
+        )
     return f"heaps {heap} B, scratch {scratch // 1024} KiB"
 
 
@@ -244,6 +250,7 @@ def footprint(dump: dict[str, list[str]]) -> str:
 def require_aliased_text(engine: str, dump: dict[str, list[str]]) -> None:
     """The kernel's executable pages are the embedded section's own, not a
     dirty copy of them in anonymous memory."""
+
     def figure(keyword: str) -> int:
         return int(dump[keyword][0]) if dump.get(keyword) else -1
 
@@ -264,7 +271,7 @@ def write_pattern(guest: Guest) -> bytes:
     guest.check_command(
         f"p=GRP$(echo {letters} | tr g-v 0-9a-f)AT; "
         'yes "$p" | head -c 33554432 > /tmp/pattern && '
-        'dd if=/tmp/pattern of=/dev/null bs=1048576 2>/dev/null; '
+        "dd if=/tmp/pattern of=/dev/null bs=1048576 2>/dev/null; "
         '( ( v=$(yes "$p" | head -c 4194304); while :; do sleep 100; done ) '
         "</dev/null >/dev/null 2>&1 & ); unset p; sleep 2; "
         "test -s /tmp/pattern",
@@ -323,8 +330,8 @@ def run_engine(arguments: argparse.Namespace, engine: str) -> None:
             require_aliased_text(engine, current)
             retries = guest.output().count("is not handed back yet")
             returned = heaps_returned(
-                hand_back_dump(audit, restart),
-                f"{engine}: hand-back {restart}")
+                hand_back_dump(audit, restart), f"{engine}: hand-back {restart}"
+            )
             print(
                 f"{engine}: restart {restart} to a shell in "
                 f"{time.monotonic() - started:.1f} s, pid {process_id}, "
@@ -334,8 +341,7 @@ def run_engine(arguments: argparse.Namespace, engine: str) -> None:
             )
         if not guest.shutdown(60) or guest.return_code != 0:
             raise RuntimeError(
-                f"{engine}: the power-off did not end the process with 0: "
-                f"{guest.return_code}"
+                f"{engine}: the power-off did not end the process with 0: {guest.return_code}"
             )
         console = guest.output()
         for restart in range(1, RESTARTS + 1):

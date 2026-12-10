@@ -22,21 +22,15 @@ import sys
 from pathlib import Path
 
 
-HEADER = Path(__file__).resolve().parent.parent / "Kernarium" / "Runtime" / (
-    "KernariumRuntime.h"
-)
-DEFINE = re.compile(
-    rb"^#define KERNARIUM_RUNTIME_API_VERSION ([0-9]+)U$", re.MULTILINE
-)
+HEADER = Path(__file__).resolve().parent.parent / "Kernarium" / "Runtime" / ("KernariumRuntime.h")
+DEFINE = re.compile(rb"^#define KERNARIUM_RUNTIME_API_VERSION ([0-9]+)U$", re.MULTILINE)
 STAMP = re.compile(rb"kernarium-runtime-api-version=([0-9]+)U\x00")
 
 
 def header_version(header: Path) -> int:
     found = DEFINE.findall(header.read_bytes())
     if len(found) != 1:
-        raise SystemExit(
-            f"{header}: no single KERNARIUM_RUNTIME_API_VERSION definition"
-        )
+        raise SystemExit(f"{header}: no single KERNARIUM_RUNTIME_API_VERSION definition")
     return int(found[0])
 
 
@@ -96,9 +90,7 @@ def problems(framework: Path, expected: int) -> list[str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--header", type=Path, default=HEADER, help="KernariumRuntime.h"
-    )
+    parser.add_argument("--header", type=Path, default=HEADER, help="KernariumRuntime.h")
     parser.add_argument("frameworks", nargs="+", type=Path)
     arguments = parser.parse_args()
     expected = header_version(arguments.header)
@@ -111,10 +103,7 @@ def main() -> int:
     if failures:
         print("\n".join(failures), file=sys.stderr)
         return 1
-    print(
-        f"{len(arguments.frameworks)} runtime frameworks compiled for "
-        f"runtime API {expected}"
-    )
+    print(f"{len(arguments.frameworks)} runtime frameworks compiled for runtime API {expected}")
     return 0
 
 

@@ -35,9 +35,22 @@ PERIPHERAL_KEY = "INFOPLIST_KEY_NSBluetoothPeripheralUsageDescription"
 
 def settings(target: str, configuration: str) -> dict[str, str]:
     done = subprocess.run(
-        ["xcodebuild", "-project", str(ROOT / PROJECT), "-target", target, "-configuration", configuration,
-         "-showBuildSettings"],
-        check=True, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=180)
+        [
+            "xcodebuild",
+            "-project",
+            str(ROOT / PROJECT),
+            "-target",
+            target,
+            "-configuration",
+            configuration,
+            "-showBuildSettings",
+        ],
+        check=True,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
     found: dict[str, str] = {}
     for line in done.stdout.splitlines():
         name, separator, value = line.strip().partition(" = ")

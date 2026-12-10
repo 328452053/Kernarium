@@ -45,8 +45,15 @@ def decoy(directory: str) -> tuple[str, str, str]:
     manifest = ET.parse(PROBE / directory / "AndroidManifest.xml").getroot()
     application = manifest.find("application")
     assert application is not None
-    values = {item.get(ANDROID + "name"): item.get(ANDROID + "value") for item in application.findall("meta-data")}
-    return manifest.get("package", ""), application.get(ANDROID + "hasCode", ""), values.get("fake-signature", "")
+    values = {
+        item.get(ANDROID + "name"): item.get(ANDROID + "value")
+        for item in application.findall("meta-data")
+    }
+    return (
+        manifest.get("package", ""),
+        application.get(ANDROID + "hasCode", ""),
+        values.get("fake-signature", ""),
+    )
 
 
 class DecoySourceTests(unittest.TestCase):
@@ -58,7 +65,10 @@ class DecoySourceTests(unittest.TestCase):
         for directory in ("decoy-services", "decoy-store"):
             with self.subTest(decoy=directory):
                 self.assertEqual(decoy(directory)[1], "false")
-                self.assertEqual(sorted(path.name for path in (PROBE / directory).iterdir()), ["AndroidManifest.xml"])
+                self.assertEqual(
+                    sorted(path.name for path in (PROBE / directory).iterdir()),
+                    ["AndroidManifest.xml"],
+                )
 
     def test_the_fake_signature_is_googles_certificate_in_both(self) -> None:
         values = {decoy(directory)[2] for directory in ("decoy-services", "decoy-store")}
@@ -80,7 +90,9 @@ class DecoySourceTests(unittest.TestCase):
 
 class ProbeSourceTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.java = (PROBE / "src/com/android/frameworks/andariummicrog/MicrogSpoofingProbe.java").read_text()
+        self.java = (
+            PROBE / "src/com/android/frameworks/andariummicrog/MicrogSpoofingProbe.java"
+        ).read_text()
         self.manifest = ET.parse(PROBE / "AndroidManifest.xml").getroot()
 
     def test_the_probe_reads_the_two_names_and_knows_googles_digest(self) -> None:
@@ -94,9 +106,13 @@ class ProbeSourceTests(unittest.TestCase):
         self.assertEqual(queried, list(PACKAGES))
         instrumentation = self.manifest.find("instrumentation")
         self.assertIsNotNone(instrumentation)
-        self.assertEqual(instrumentation.get(ANDROID + "targetPackage"), self.manifest.get("package"))
+        self.assertEqual(
+            instrumentation.get(ANDROID + "targetPackage"), self.manifest.get("package")
+        )
         self.assertEqual(self.manifest.get("package"), runner.PROBE_PACKAGE)
-        self.assertEqual(instrumentation.get(ANDROID + "name"), runner.PROBE_RUNNER.split("/", 1)[1])
+        self.assertEqual(
+            instrumentation.get(ANDROID + "name"), runner.PROBE_RUNNER.split("/", 1)[1]
+        )
 
     def test_the_own_mode_requires_the_decoys_fake_signature(self) -> None:
         # Without it a decoy would not be spoofed whatever the build does and the check would prove nothing.
@@ -121,9 +137,15 @@ class ProbeSourceTests(unittest.TestCase):
 
 class BuildScriptTests(unittest.TestCase):
     def run_script(self, root: Path, output: Path) -> subprocess.CompletedProcess:
-        return subprocess.run(["bash", str(PROBE / "build-apks.sh"), str(root), str(output)], text=True,
-                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                              timeout=30, check=False)
+        return subprocess.run(
+            ["bash", str(PROBE / "build-apks.sh"), str(root), str(output)],
+            text=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=30,
+            check=False,
+        )
 
     def test_an_output_inside_the_source_tree_is_refused(self) -> None:
         with tempfile.TemporaryDirectory() as scratch:
@@ -157,8 +179,12 @@ INSTRUMENTATION_STATUS_CODE: 0
 
 
 def output(verdict: str = "PASS", expect: str = "none", code: str = "-1", extra: str = "") -> str:
-    return (STATUS + f"INSTRUMENTATION_RESULT: expect={expect}\nINSTRUMENTATION_RESULT: verdict={verdict}\n"
-            + extra + f"INSTRUMENTATION_CODE: {code}\n")
+    return (
+        STATUS
+        + f"INSTRUMENTATION_RESULT: expect={expect}\nINSTRUMENTATION_RESULT: verdict={verdict}\n"
+        + extra
+        + f"INSTRUMENTATION_CODE: {code}\n"
+    )
 
 
 class InstrumentationTests(unittest.TestCase):
@@ -172,7 +198,11 @@ class InstrumentationTests(unittest.TestCase):
         self.assertEqual(runner.verdict_problems(blocks, result, code, "none"), [])
 
     def test_a_failure_names_its_reasons(self) -> None:
-        text = output("FAIL", "own", extra="INSTRUMENTATION_RESULT: failures=com.google.android.gms reports x\n")
+        text = output(
+            "FAIL",
+            "own",
+            extra="INSTRUMENTATION_RESULT: failures=com.google.android.gms reports x\n",
+        )
         blocks, result, code = runner.parse_instrumentation(text)
         problems = runner.verdict_problems(blocks, result, code, "own")
         self.assertEqual(len(problems), 1)
@@ -209,11 +239,16 @@ class FakeDevice:
         verb, rest = arguments[2], arguments[3:]
         if verb == "install":
             name = Path(rest[-1]).name
-            package = {"AndariumMicrogTests.apk": runner.PROBE_PACKAGE, "AndariumMicrogDecoyServices.apk": PACKAGES[0],
-                       "AndariumMicrogDecoyStore.apk": PACKAGES[1]}[name]
+            package = {
+                "AndariumMicrogTests.apk": runner.PROBE_PACKAGE,
+                "AndariumMicrogDecoyServices.apk": PACKAGES[0],
+                "AndariumMicrogDecoyStore.apk": PACKAGES[1],
+            }[name]
             self.installed.add(package)
             self.history.append(f"install {package}")
-            return subprocess.CompletedProcess(arguments, 0, "Performing Streamed Install\nSuccess\n")
+            return subprocess.CompletedProcess(
+                arguments, 0, "Performing Streamed Install\nSuccess\n"
+            )
         if verb == "uninstall":
             self.installed.discard(rest[0])
             self.history.append(f"uninstall {rest[0]}")
@@ -227,12 +262,16 @@ class FakeDevice:
         problems = []
         for package in PACKAGES:
             here = package in self.installed
-            lines.append(f"INSTRUMENTATION_STATUS: package={package}\nINSTRUMENTATION_STATUS: installed={str(here).lower()}")
+            lines.append(
+                f"INSTRUMENTATION_STATUS: package={package}\nINSTRUMENTATION_STATUS: installed={str(here).lower()}"
+            )
             if here:
                 certificate = GOOGLE_SHA256 if self.spoofs_decoys else "11" * 32
-                lines.append(f"INSTRUMENTATION_STATUS: signatures={certificate}\n"
-                             f"INSTRUMENTATION_STATUS: signing_info={certificate}\nINSTRUMENTATION_STATUS: history={certificate}\n"
-                             f"INSTRUMENTATION_STATUS: fake_signature={GOOGLE_SHA256}")
+                lines.append(
+                    f"INSTRUMENTATION_STATUS: signatures={certificate}\n"
+                    f"INSTRUMENTATION_STATUS: signing_info={certificate}\nINSTRUMENTATION_STATUS: history={certificate}\n"
+                    f"INSTRUMENTATION_STATUS: fake_signature={GOOGLE_SHA256}"
+                )
                 if expect == "own" and self.spoofs_decoys:
                     problems.append(f"{package} reports Google's certificate")
             elif expect == "own":
@@ -241,7 +280,10 @@ class FakeDevice:
                 problems.append(f"{package} is installed")
             lines.append("INSTRUMENTATION_STATUS_CODE: 0")
         verdict = "FAIL" if problems else "PASS"
-        text = "\n".join(lines) + f"\nINSTRUMENTATION_RESULT: expect={expect}\nINSTRUMENTATION_RESULT: verdict={verdict}\n"
+        text = (
+            "\n".join(lines)
+            + f"\nINSTRUMENTATION_RESULT: expect={expect}\nINSTRUMENTATION_RESULT: verdict={verdict}\n"
+        )
         if problems:
             text += f"INSTRUMENTATION_RESULT: failures={'; '.join(problems)}\n"
         return subprocess.CompletedProcess(arguments, 0, text + "INSTRUMENTATION_CODE: -1\n")
@@ -263,10 +305,20 @@ class RegressionFlowTests(unittest.TestCase):
     def test_a_clean_run_installs_checks_and_leaves_nothing(self) -> None:
         device = FakeDevice()
         runner.check_regression(device, self.APKS)
-        self.assertEqual(device.history, [
-            "install " + runner.PROBE_PACKAGE, "probe none", "install " + PACKAGES[0], "install " + PACKAGES[1],
-            "probe own", "uninstall " + PACKAGES[0], "uninstall " + PACKAGES[1], "probe none",
-            "uninstall " + runner.PROBE_PACKAGE])
+        self.assertEqual(
+            device.history,
+            [
+                "install " + runner.PROBE_PACKAGE,
+                "probe none",
+                "install " + PACKAGES[0],
+                "install " + PACKAGES[1],
+                "probe own",
+                "uninstall " + PACKAGES[0],
+                "uninstall " + PACKAGES[1],
+                "probe none",
+                "uninstall " + runner.PROBE_PACKAGE,
+            ],
+        )
         self.assertEqual(device.installed, set())
 
     def test_a_build_that_spoofs_the_decoys_fails_and_still_cleans_up(self) -> None:

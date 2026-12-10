@@ -38,19 +38,43 @@ REPOSITORY = pathlib.Path(__file__).resolve().parents[3]
 GENERATOR = REPOSITORY / "tools" / "arm64-tests" / "bc-cond-corpus.py"
 CODE_BASE = 0x4F00_0000
 ENTRY = 0x800
-CONDITIONS = ("eq", "ne", "hs", "lo", "mi", "pl", "vs", "vc",
-              "hi", "ls", "ge", "lt", "gt", "le", "al", "nv")
+CONDITIONS = (
+    "eq",
+    "ne",
+    "hs",
+    "lo",
+    "mi",
+    "pl",
+    "vs",
+    "vc",
+    "hi",
+    "ls",
+    "ge",
+    "lt",
+    "gt",
+    "le",
+    "al",
+    "nv",
+)
 # Where each condition holds: one character for each NZCV value 0 to 15, with
 # N in bit 3, Z in bit 2, C in bit 1 and V in bit 0.
 HOLDS = {
-    "eq": "0000111100001111", "ne": "1111000011110000",
-    "hs": "0011001100110011", "lo": "1100110011001100",
-    "mi": "0000000011111111", "pl": "1111111100000000",
-    "vs": "0101010101010101", "vc": "1010101010101010",
-    "hi": "0011000000110000", "ls": "1100111111001111",
-    "ge": "1010101001010101", "lt": "0101010110101010",
-    "gt": "1010000001010000", "le": "0101111110101111",
-    "al": "1111111111111111", "nv": "1111111111111111",
+    "eq": "0000111100001111",
+    "ne": "1111000011110000",
+    "hs": "0011001100110011",
+    "lo": "1100110011001100",
+    "mi": "0000000011111111",
+    "pl": "1111111100000000",
+    "vs": "0101010101010101",
+    "vc": "1010101010101010",
+    "hi": "0011000000110000",
+    "ls": "1100111111001111",
+    "ge": "1010101001010101",
+    "lt": "0101010110101010",
+    "gt": "1010000001010000",
+    "le": "0101111110101111",
+    "al": "1111111111111111",
+    "nv": "1111111111111111",
 }
 FALL, TAKE = 0x1111, 0x2222
 SVC = 0xD400_0001
@@ -79,9 +103,13 @@ def load_generator():
 
 
 def without_invalid_bits(item: dict) -> dict:
-    return dict(item, cases=[{key: value for key, value in case.items()
-                              if key != "invalid_encoding"}
-                             for case in item["cases"]])
+    return dict(
+        item,
+        cases=[
+            {key: value for key, value in case.items() if key != "invalid_encoding"}
+            for case in item["cases"]
+        ],
+    )
 
 
 def branch_words(record: dict) -> list[int]:
@@ -103,19 +131,21 @@ def check_direct(record: dict, case: dict, match: re.Match) -> None:
     program = record["programs"][case["program"]]
     words = {offset: int(word, 16) for offset, word in program["words"]}
     # BC.cond, three words on or two words back, as written out here.
-    expected_word = 0x5400_0010 | condition | \
-        ((3 if forward else -2) & 0x7FFFF) << 5
+    expected_word = 0x5400_0010 | condition | ((3 if forward else -2) & 0x7FFFF) << 5
     if words[program["entry"]] != expected_word:
         raise SystemExit(f"{name}: the word is not {expected_word:08x}")
     holds = HOLDS[CONDITIONS[condition]][nzcv] == "1"
     if (parts[-1] == "taken" and parts[-2] != "not") != holds:
         raise SystemExit(f"{name}: not as the truth table has it")
     initial = case["initial"]
-    if int(initial.get("nzcv", "0x0"), 16) != nzcv << 28 or \
-            set(initial) - {"nzcv"}:
+    if int(initial.get("nzcv", "0x0"), 16) != nzcv << 28 or set(initial) - {"nzcv"}:
         raise SystemExit(f"{name}: the initial state is not just NZCV")
-    if case["event"] != "system-call" or case["retired"] != 3 or \
-            case["native"] or case["invalid_encoding"]:
+    if (
+        case["event"] != "system-call"
+        or case["retired"] != 3
+        or case["native"]
+        or case["invalid_encoding"]
+    ):
         raise SystemExit(f"{name}: not a plain three-instruction case")
     expected = case["expected"]
     if holds:
@@ -124,9 +154,11 @@ def check_direct(record: dict, case: dict, match: re.Match) -> None:
     else:
         pc = ENTRY + 12
         marker = ("x1", FALL)
-    if set(expected) != {"pc", marker[0]} or \
-            int(expected["pc"], 16) != CODE_BASE + pc or \
-            int(expected[marker[0]], 16) != marker[1]:
+    if (
+        set(expected) != {"pc", marker[0]}
+        or int(expected["pc"], 16) != CODE_BASE + pc
+        or int(expected[marker[0]], 16) != marker[1]
+    ):
         raise SystemExit(f"{name}: the arm taken does not show in the state")
 
 
@@ -141,16 +173,16 @@ def main() -> int:
     meta = corpus.meta.get("bc_cond", {})
     if without_invalid_bits(record) != without_invalid_bits(gen.build()[0]):
         raise SystemExit(f"{record['record']}: not the script's record")
-    if meta.get("script") != gen.SITE or \
-            any(meta.get(key) != value for key, value in gen.counts().items()) \
-            or meta.get("sha256") != hashlib.sha256(
-                GENERATOR.read_bytes()).hexdigest():
+    if (
+        meta.get("script") != gen.SITE
+        or any(meta.get(key) != value for key, value in gen.counts().items())
+        or meta.get("sha256") != hashlib.sha256(GENERATOR.read_bytes()).hexdigest()
+    ):
         raise SystemExit("provenance.json describes another script")
     if record["options"] != [] or record["profiles"] != ["4k"]:
         raise SystemExit(f"{record['record']}: not an optionless 4 KiB record")
     # The encodings: BC.EQ and BC.NV with displacement 0, as written out here.
-    if gen.bc(0, 0) != 0x5400_0010 or gen.bc(15, 0) != 0x5400_001F or \
-            gen.bc(1, -2) != 0x54FF_FFD1:
+    if gen.bc(0, 0) != 0x5400_0010 or gen.bc(15, 0) != 0x5400_001F or gen.bc(1, -2) != 0x54FF_FFD1:
         raise SystemExit("bc() builds another word")
     words = branch_words(record)
     if not words or any(word & 0x10 == 0 for word in words):
@@ -173,40 +205,51 @@ def main() -> int:
                 break
         else:
             raise SystemExit(f"{name}: in no family")
-    direct = {(case["name"].split()[0], case["name"].split()[1],
-               case["name"].split()[2]) for case in families["direct"]}
-    wanted = {(f"bc.{condition}", direction, f"nzcv={nzcv:04b}")
-              for condition in CONDITIONS
-              for direction in ("forward", "backward")
-              for nzcv in range(16)}
+    direct = {
+        (case["name"].split()[0], case["name"].split()[1], case["name"].split()[2])
+        for case in families["direct"]
+    }
+    wanted = {
+        (f"bc.{condition}", direction, f"nzcv={nzcv:04b}")
+        for condition in CONDITIONS
+        for direction in ("forward", "backward")
+        for nzcv in range(16)
+    }
     if direct != wanted:
-        raise SystemExit("the direct cases do not cover every condition, "
-                         "direction and NZCV value")
+        raise SystemExit("the direct cases do not cover every condition, direction and NZCV value")
     for family, cases in families.items():
         if not cases:
             raise SystemExit(f"no {family} cases")
     # Taken and not taken cases of every family that branches on a flag.
     for family in ("direct", "fused", "chained", "loop", "boundary", "self"):
-        outcomes = {" not taken" in case["name"] for case in
-                    families[family] if "loop of" not in case["name"]}
+        outcomes = {
+            " not taken" in case["name"]
+            for case in families[family]
+            if "loop of" not in case["name"]
+        }
         if family != "loop" and outcomes != {True, False}:
             raise SystemExit(f"{family}: only one outcome")
     # A self branch that holds never leaves it: the runner's budget ends it.
     for case in families["self"]:
         looping = case["event"] == "instruction-budget"
-        if looping != (not case["name"].endswith("not taken")) or \
-                (looping and case["retired"] is not None):
+        if looping != (not case["name"].endswith("not taken")) or (
+            looping and case["retired"] is not None
+        ):
             raise SystemExit(f"{case['name']}: not as a self branch is")
     # The page's last word, not taken, falls into a page nothing maps.
     ends = {case["name"]: case for case in families["page end"]}
     fault = ends["bc.ne at the end of the page not taken"]
-    if fault["event"] != "memory-fault" or fault["retired"] != 1 or \
-            int(fault["fault"]["address"], 16) != CODE_BASE + 0x1000 or \
-            fault["fault"]["access"] != "execute":
+    if (
+        fault["event"] != "memory-fault"
+        or fault["retired"] != 1
+        or int(fault["fault"]["address"], 16) != CODE_BASE + 0x1000
+        or fault["fault"]["access"] != "execute"
+    ):
         raise SystemExit("the page end does not fault at the next page")
     # The 19-bit displacement's extremes: 1 MiB forward and back.
-    reached = {int(case["expected"]["pc"], 16) - 4 - CODE_BASE - ENTRY
-               for case in families["extreme"]}
+    reached = {
+        int(case["expected"]["pc"], 16) - 4 - CODE_BASE - ENTRY for case in families["extreme"]
+    }
     if reached != {0x3FFFF * 4, -0x40000 * 4}:
         raise SystemExit("the displacement extremes are not both reached")
     # The exclusive loop: the X and W forms, each way.

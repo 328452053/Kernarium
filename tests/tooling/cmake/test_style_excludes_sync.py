@@ -31,7 +31,7 @@ REFRESH = "python3 tools/style/sync-excludes.py --write"
 
 FIXTURE = {
     ANDROID: "input\tandroid/build\tAndroid producer\n"
-             "excluded\tandroid/build/preflight.sh\tVerifier\n",
+    "excluded\tandroid/build/preflight.sh\tVerifier\n",
     STEAM: "input\tsteam/inputs\tImage producer\n",
     AOT: 'GENERATOR_INPUTS = ("aot/generator.py",)\n',
     "android/build/preflight.sh": "#!/bin/sh\n",
@@ -46,7 +46,12 @@ FIXTURE = {
 
 def run(root, *args, **kwargs):
     return subprocess.run(
-        args, cwd=root, encoding="utf-8", capture_output=True, timeout=20, **kwargs,
+        args,
+        cwd=root,
+        encoding="utf-8",
+        capture_output=True,
+        timeout=20,
+        **kwargs,
     )
 
 
@@ -107,7 +112,12 @@ class ExclusionTests(unittest.TestCase):
     def commit(self, *paths):
         self.git("add", "--", *paths)
         self.git(
-            "-c", "commit.gpgsign=false", "commit", "-q", "-F", "-",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "-F",
+            "-",
             input="Fixture snapshot\n",
         )
 
@@ -146,15 +156,19 @@ class ExclusionTests(unittest.TestCase):
         self.assert_missing_exclusion("darwin/cpu/arm64/aarch32/a32_encodings.cpp", "permanent")
 
     def test_generated_nested_spirv(self):
-        self.assert_missing_exclusion("tests/unit/gpu/shaders/nested/example_spirv.hpp", "permanent")
+        self.assert_missing_exclusion(
+            "tests/unit/gpu/shaders/nested/example_spirv.hpp", "permanent"
+        )
 
     def test_other_permanent_exclusion_rules(self):
         paths = {
             "darwin/include/uml_darwin_bridge.h": "",
-            "tests/integration/gpu/vulkan_cts_receipt.json": json.dumps({
-                "mustpass": {"mandatory": {"sha256": DIGEST}},
-                "runner_oracle": {"file": {"sha256": DIGEST}},
-            }),
+            "tests/integration/gpu/vulkan_cts_receipt.json": json.dumps(
+                {
+                    "mustpass": {"mandatory": {"sha256": DIGEST}},
+                    "runner_oracle": {"file": {"sha256": DIGEST}},
+                }
+            ),
             "corpora/subtree/provenance.json": "{}",
             "corpora/subtree/source/index.json": "{}",
             "mixed/fixture.patch": "",
@@ -216,9 +230,14 @@ class ExclusionTests(unittest.TestCase):
         rows = excluded_paths(self.root)
         for tree in trees:
             with self.subTest(tree=tree):
-                self.assertTrue(any(prefix.endswith("/") and tree.startswith(prefix.rstrip("/"))
-                                    and "carried patch or generated series" in reason
-                                    for prefix, reason in rows.items()))
+                self.assertTrue(
+                    any(
+                        prefix.endswith("/")
+                        and tree.startswith(prefix.rstrip("/"))
+                        and "carried patch or generated series" in reason
+                        for prefix, reason in rows.items()
+                    )
+                )
                 self.assertNotIn(f"{tree}/existing.patch", rows)
                 self.track(f"{tree}/new-topic.patch")
         self.command("--verify")
@@ -259,7 +278,8 @@ class ExclusionTests(unittest.TestCase):
 
     def test_source_index_only_mops_script(self):
         self.assert_corpus_script(
-            "corpora/nested/source/index.json", "tools/arm64-tests/mops-resume-corpus.py",
+            "corpora/nested/source/index.json",
+            "tools/arm64-tests/mops-resume-corpus.py",
         )
 
     def test_aot_input_from_producer(self):
@@ -323,7 +343,7 @@ class ExclusionTests(unittest.TestCase):
         self.assertEqual((self.root / MANIFEST).read_bytes(), before)
 
     def test_malformed_aot_input(self):
-        self.put(AOT, 'GENERATOR_INPUTS = compute_paths()\n')
+        self.put(AOT, "GENERATOR_INPUTS = compute_paths()\n")
         self.command("--write", error=AOT)
 
     def test_malformed_provenance(self):
@@ -398,7 +418,13 @@ class ExclusionTests(unittest.TestCase):
         for name in ("source.S", "source.s", "macro.inc"):
             self.assertEqual(editor_properties(sections, name), {})
         for tree in ("linux", "external/sources", ".build"):
-            for name in ("example.c", "example.swift", "example.py", "example.sh", "CMakeLists.txt"):
+            for name in (
+                "example.c",
+                "example.swift",
+                "example.py",
+                "example.sh",
+                "CMakeLists.txt",
+            ):
                 with self.subTest(tree=tree, name=name):
                     self.assertEqual(editor_properties(sections, f"{tree}/nested/{name}"), {})
         print(f"EditorConfig rewriting properties: {len(rewriting)}.", flush=True)
@@ -409,11 +435,18 @@ class ExclusionTests(unittest.TestCase):
         self.track(ACK_RECORD, json.dumps({"shared generator": DIGEST, "sources": DIGEST}))
         boot = "tools/rootfs/boot-ramdisk/accepted-x86_64.env"
         self.track(boot)
-        self.track(DECKARIUM_ACK, json.dumps({"generated_from": {
-            "shared_generator_sha256": DIGEST,
-            "source_digests_sha256": DIGEST,
-            "boot_base_descriptor_sha256": DIGEST,
-        }}))
+        self.track(
+            DECKARIUM_ACK,
+            json.dumps(
+                {
+                    "generated_from": {
+                        "shared_generator_sha256": DIGEST,
+                        "source_digests_sha256": DIGEST,
+                        "boot_base_descriptor_sha256": DIGEST,
+                    }
+                }
+            ),
+        )
 
     def test_acknowledgement_pins_survive_digest_drift(self):
         self.command("--write")
@@ -432,12 +465,19 @@ class ExclusionTests(unittest.TestCase):
         self.command("--write")
         script = "scripts/example.py"
         self.track(script)
-        self.track("tests/fixture-golden.json", json.dumps({
-            "record": {"repository_path": script, "sha256": DIGEST},
-        }))
+        self.track(
+            "tests/fixture-golden.json",
+            json.dumps(
+                {
+                    "record": {"repository_path": script, "sha256": DIGEST},
+                }
+            ),
+        )
         self.command("--verify", error=f"missing exclusion: {script}", refresh=True)
         self.command("--write")
-        self.assertEqual(excluded_paths(self.root)[script], "byte-pinned by tests/fixture-golden.json")
+        self.assertEqual(
+            excluded_paths(self.root)[script], "byte-pinned by tests/fixture-golden.json"
+        )
         self.command("--verify")
 
     def test_sha256sum_golden_pins_tracked_source(self):
@@ -501,8 +541,10 @@ class ExclusionTests(unittest.TestCase):
         self.put(ANDROID, FIXTURE[ANDROID] + f"input\t{OVERLAY}\tOverlay tree\n")
         self.put(STEAM, FIXTURE[STEAM] + f"input\t{path}\tRelay\n")
         self.command("--write")
-        self.assertEqual(excluded_paths(self.root)[path],
-                         "Android release, Android system-image overlay, Deckarium image")
+        self.assertEqual(
+            excluded_paths(self.root)[path],
+            "Android release, Android system-image overlay, Deckarium image",
+        )
         self.put(ANDROID, FIXTURE[ANDROID])
         self.command("--verify", error=f"changed exclusion: {path}")
         self.command("--write")
@@ -512,15 +554,12 @@ class ExclusionTests(unittest.TestCase):
         cases = {
             "tests/unit/x86_64/corpus/excluded.tsv": "tools/x86-tests/build-unit-corpus.py",
             "tests/unit/arm64/corpus/coverage.tsv": "tools/arm64-tests/build-unit-corpus.py",
-            "tests/unit/arm64/corpus/absent-feature-failing.tsv":
-                "tools/arm64-tests/absent-feature-corpus.py",
+            "tests/unit/arm64/corpus/absent-feature-failing.tsv": "tools/arm64-tests/absent-feature-corpus.py",
             "tests/unit/arm64/aarch32_corpus/manifest.tsv": "tools/arm64-tests/a32-corpus.py",
             "tests/unit/block/data-disk-golden/steam-64gib.bin": "tests/tooling/rootfs/steam_data_disk_golden.py",
             "scripts/deckarium-acknowledgements-host.sha256": "scripts/deckarium_acknowledgements.py",
-            "tests/unit/arm64/a64_instruction_allocations.tsv":
-                "tests/tooling/arm64/generate_a64_instruction_allocations.py",
-            "tests/unit/arm64/a64_instruction_decode_partitions.tsv":
-                "tests/tooling/arm64/generate_a64_instruction_decode_partitions.py",
+            "tests/unit/arm64/a64_instruction_allocations.tsv": "tests/tooling/arm64/generate_a64_instruction_allocations.py",
+            "tests/unit/arm64/a64_instruction_decode_partitions.tsv": "tests/tooling/arm64/generate_a64_instruction_decode_partitions.py",
         }
         for path in cases:
             self.track(path)
@@ -550,8 +589,9 @@ class ExclusionTests(unittest.TestCase):
 
     def test_root_commit_includes_hashed_files(self):
         self.commit(*FIXTURE)
-        self.command("--verify-commit", "HEAD",
-                     error="hashed release input touched: aot/generator.py")
+        self.command(
+            "--verify-commit", "HEAD", error="hashed release input touched: aot/generator.py"
+        )
 
     def test_merge_checks_the_second_parent(self):
         self.commit(*FIXTURE)

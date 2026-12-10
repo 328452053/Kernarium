@@ -24,13 +24,13 @@ class KeyboardReport:
         return ALL_UP
 
     def update(self, usage, pressed):
-        if 0xe0 <= usage <= 0xe7:
-            bit = 1 << (usage - 0xe0)
+        if 0xE0 <= usage <= 0xE7:
+            bit = 1 << (usage - 0xE0)
             if pressed:
                 self.modifiers |= bit
             else:
                 self.modifiers &= ~bit
-        elif 0x04 <= usage <= 0xdf:
+        elif 0x04 <= usage <= 0xDF:
             if pressed:
                 self.keys.add(usage)
             else:

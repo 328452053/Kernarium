@@ -31,9 +31,23 @@ EXAMPLE = "feedback@example.com"
 
 def settings(target: str, configuration: str, receiver: str) -> dict[str, str]:
     done = subprocess.run(
-        ["xcodebuild", "-project", str(ROOT / PROJECT), "-target", target, "-configuration", configuration,
-         "-showBuildSettings", f"FEEDBACK_RECEIVER={receiver}"],
-        check=True, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=180)
+        [
+            "xcodebuild",
+            "-project",
+            str(ROOT / PROJECT),
+            "-target",
+            target,
+            "-configuration",
+            configuration,
+            "-showBuildSettings",
+            f"FEEDBACK_RECEIVER={receiver}",
+        ],
+        check=True,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
     found: dict[str, str] = {}
     for line in done.stdout.splitlines():
         name, separator, value = line.strip().partition(" = ")
@@ -50,8 +64,12 @@ class FeedbackReceiverSetting(unittest.TestCase):
                 found = settings("Andarium", configuration, EXAMPLE)
                 self.assertEqual(found["FEEDBACK_ADDRESS"], EXAMPLE)
                 self.assertIn("FEEDBACK_MAIL", found["SWIFT_ACTIVE_COMPILATION_CONDITIONS"].split())
-                self.assertNotIn("NO_FEEDBACK_MAIL", found["SWIFT_ACTIVE_COMPILATION_CONDITIONS"].split())
-                self.assertIn("FEEDBACK_MAIL=1", found["INFOPLIST_PREPROCESSOR_DEFINITIONS"].split())
+                self.assertNotIn(
+                    "NO_FEEDBACK_MAIL", found["SWIFT_ACTIVE_COMPILATION_CONDITIONS"].split()
+                )
+                self.assertIn(
+                    "FEEDBACK_MAIL=1", found["INFOPLIST_PREPROCESSOR_DEFINITIONS"].split()
+                )
                 self.assertNotIn("Feedback.xcstrings", found["EXCLUDED_SOURCE_FILE_NAMES"].split())
 
     def test_no_receiver_leaves_send_feedback_out_of_every_configuration(self) -> None:
@@ -59,9 +77,15 @@ class FeedbackReceiverSetting(unittest.TestCase):
             with self.subTest(configuration=configuration):
                 found = settings("Andarium", configuration, "")
                 self.assertEqual(found.get("FEEDBACK_ADDRESS", ""), "")
-                self.assertIn("NO_FEEDBACK_MAIL", found["SWIFT_ACTIVE_COMPILATION_CONDITIONS"].split())
-                self.assertNotIn("FEEDBACK_MAIL", found["SWIFT_ACTIVE_COMPILATION_CONDITIONS"].split())
-                self.assertIn("FEEDBACK_NO_MAIL=1", found["INFOPLIST_PREPROCESSOR_DEFINITIONS"].split())
+                self.assertIn(
+                    "NO_FEEDBACK_MAIL", found["SWIFT_ACTIVE_COMPILATION_CONDITIONS"].split()
+                )
+                self.assertNotIn(
+                    "FEEDBACK_MAIL", found["SWIFT_ACTIVE_COMPILATION_CONDITIONS"].split()
+                )
+                self.assertIn(
+                    "FEEDBACK_NO_MAIL=1", found["INFOPLIST_PREPROCESSOR_DEFINITIONS"].split()
+                )
                 self.assertIn("Feedback.xcstrings", found["EXCLUDED_SOURCE_FILE_NAMES"].split())
 
     def test_the_preview_never_takes_the_receiver(self) -> None:
@@ -69,13 +93,22 @@ class FeedbackReceiverSetting(unittest.TestCase):
             with self.subTest(configuration=configuration):
                 found = settings("AndariumPreview", configuration, EXAMPLE)
                 self.assertEqual(found.get("FEEDBACK_ADDRESS", ""), "")
-                self.assertNotIn("FEEDBACK_MAIL", found["SWIFT_ACTIVE_COMPILATION_CONDITIONS"].split())
+                self.assertNotIn(
+                    "FEEDBACK_MAIL", found["SWIFT_ACTIVE_COMPILATION_CONDITIONS"].split()
+                )
 
     def test_the_project_has_debug_release_and_altstore_alone(self) -> None:
         done = subprocess.run(
             ["xcodebuild", "-list", "-project", str(ROOT / PROJECT)],
-            check=True, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=180)
-        listing = done.stdout.split("Build Configurations:", 1)[1].split("If no build configuration", 1)[0]
+            check=True,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+        listing = done.stdout.split("Build Configurations:", 1)[1].split(
+            "If no build configuration", 1
+        )[0]
         self.assertEqual(sorted(listing.split()), ["AltStore", "Debug", "Release"])
 
 

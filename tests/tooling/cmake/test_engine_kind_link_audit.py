@@ -102,14 +102,11 @@ JIT_SOURCES = {
     ),
     "darwin/cpu/x86_64/jit/fex_engine.hpp": "#pragma once\n",
     "darwin/runtime/clean.cpp": (
-        "// cpu/x86_64/jit/ named in a comment\n"
-        'static const char *name = "cpu/x86_64/jit/";\n'
+        '// cpu/x86_64/jit/ named in a comment\nstatic const char *name = "cpu/x86_64/jit/";\n'
     ),
     "main.cpp": "int main() { return 0; }\n",
 }
-JIT_TARGET = (
-    "add_library(uml_x86_64_jit OBJECT darwin/cpu/x86_64/jit/fex_engine.cpp)"
-)
+JIT_TARGET = "add_library(uml_x86_64_jit OBJECT darwin/cpu/x86_64/jit/fex_engine.cpp)"
 JIT_SEAM = "add_library(seam OBJECT darwin/runtime/x86_jit_runtime.cpp)"
 JIT_INCLUDE = (
     "add_library(includer OBJECT darwin/runtime/jit_user.cpp)\n"
@@ -172,8 +169,7 @@ JIT_STATIC_FRAMEWORK = (
     "target_compile_definitions(Fw PRIVATE DARWIN_UML_X86_64_JIT=1)"
 )
 JIT_STATIC_FRAMEWORK_CLEAN = (
-    "add_library(Fw STATIC main.cpp)\n"
-    "set_target_properties(Fw PROPERTIES FRAMEWORK TRUE)"
+    "add_library(Fw STATIC main.cpp)\nset_target_properties(Fw PROPERTIES FRAMEWORK TRUE)"
 )
 JIT_STATIC_LIBRARY = (
     "add_library(Plain STATIC main.cpp)\n"
@@ -194,17 +190,13 @@ JIT_RUNTIME_OF_SHARED = (
     "DARWIN_UML_X86_64_JIT=1)"
 )
 JIT_SECOND_OF_SHARED = (
-    "add_executable(second main.cpp)\n"
-    "target_link_libraries(second PRIVATE sharedjit)"
+    "add_executable(second main.cpp)\ntarget_link_libraries(second PRIVATE sharedjit)"
 )
 JIT_SECOND_OF_OBJECTS = (
     "add_executable(second $<TARGET_OBJECTS:sharedjit>)\n"
     "set_target_properties(second PROPERTIES LINKER_LANGUAGE CXX)"
 )
-JIT_SECOND_OF_SEAM = (
-    "add_executable(second main.cpp)\n"
-    "target_link_libraries(second PRIVATE seam)"
-)
+JIT_SECOND_OF_SEAM = "add_executable(second main.cpp)\ntarget_link_libraries(second PRIVATE seam)"
 JIT_SECOND_THROUGH_ARCHIVE = (
     "add_library(mid STATIC main.cpp)\n"
     "target_link_libraries(mid PRIVATE sharedjit)\n"
@@ -212,10 +204,11 @@ JIT_SECOND_THROUGH_ARCHIVE = (
     "target_link_libraries(second PRIVATE mid)"
 )
 JIT_SECOND_OF_CLEAN = (
-    "add_executable(second main.cpp)\n"
-    "target_link_libraries(second PRIVATE ordinary)"
+    "add_executable(second main.cpp)\ntarget_link_libraries(second PRIVATE ordinary)"
 )
-JIT_FINAL_PREFIX = "x86-64 JIT in a final target other than KernariumRuntime of the iOS device x86_64 tree:"
+JIT_FINAL_PREFIX = (
+    "x86-64 JIT in a final target other than KernariumRuntime of the iOS device x86_64 tree:"
+)
 JIT_CACHE_ON = "UML_BUILD_X86_64_JIT:BOOL=ON"
 JIT_CACHE_OFF = "UML_BUILD_X86_64_JIT:BOOL=OFF"
 JIT_PREFIX = "x86-64 JIT outside macOS and the iOS device x86_64 runtime, in a UML_APPLE_PLATFORM="
@@ -227,9 +220,7 @@ X86_SOURCES = {
     "darwin/cpu/x86_64/jit/fex_engine.cpp": "int fixture_engine;\n",
     "main.cpp": "int main() { return 0; }\n",
 }
-X86_TARGET = (
-    "add_library(uml_x86_64_gadgets OBJECT darwin/cpu/x86_64/decoder.cpp)"
-)
+X86_TARGET = "add_library(uml_x86_64_gadgets OBJECT darwin/cpu/x86_64/decoder.cpp)"
 X86_SOURCE = "add_library(engine OBJECT darwin/cpu/x86_64/decoder.cpp)"
 X86_GUEST = (
     "add_executable(product main.cpp)\n"
@@ -255,10 +246,7 @@ X86_CEPHES = (
     "target_link_libraries(product PRIVATE "
     "${CMAKE_BINARY_DIR}/prefix/lib/libcephes_128bit.a)"
 )
-X86_INSTALL = (
-    "add_library(engine STATIC main.cpp)\n"
-    "install(TARGETS engine ARCHIVE DESTINATION lib)"
-)
+X86_INSTALL = "add_library(engine STATIC main.cpp)\ninstall(TARGETS engine ARCHIVE DESTINATION lib)"
 X86_INSTALL_PREFIX = "x86-64 runtime tree of UML_APPLE_PLATFORM="
 X86_SLICE = "UML_MAINLINE_KERNEL_SLICE:STRING=x86_64"
 ARM64_SLICE = "UML_MAINLINE_KERNEL_SLICE:STRING=arm64"
@@ -266,15 +254,12 @@ X86_PREFIX = "x86-64 engine in a UML_APPLE_PLATFORM="
 
 # The software GPU renderer is the iOS Simulator's. A software GPU prefix is
 # the one that carries the Simulator's platform contract.
-SOFTWARE_CONTRACT = (
-    "prefix/share/uml-dependencies/ios-simulator-gpu-software-arm64.tsv"
-)
+SOFTWARE_CONTRACT = "prefix/share/uml-dependencies/ios-simulator-gpu-software-arm64.tsv"
 SOFTWARE_SOURCES = {
     "main.cpp": "int main() { return 0; }\n",
     "lib.cpp": "int fixture_library;\n",
     SOFTWARE_CONTRACT: "field\tvalue\n",
-    "hardware/share/uml-dependencies/ios-gpu-vulkan-arm64.tsv":
-        "field\tvalue\n",
+    "hardware/share/uml-dependencies/ios-gpu-vulkan-arm64.tsv": "field\tvalue\n",
 }
 SOFTWARE_PREFIX = "Simulator-only software GPU renderer in a UML_APPLE_PLATFORM="
 SOFTWARE_DEFINE = (
@@ -325,8 +310,7 @@ LAVAPIPE_PATH_LINK = (
     "${CMAKE_SOURCE_DIR}/hardware/Frameworks/Lavapipe.framework/Lavapipe)"
 )
 LAVAPIPE_NAME_LINK = (
-    "add_executable(product main.cpp)\n"
-    'target_link_libraries(product PRIVATE "-framework Lavapipe")'
+    'add_executable(product main.cpp)\ntarget_link_libraries(product PRIVATE "-framework Lavapipe")'
 )
 # The same name through the compiler driver, which expands the forwarded form
 # to the two linker arguments.
@@ -338,7 +322,7 @@ LAVAPIPE_FORWARDED_LINK = (
 # fragments (target_link_options), or keep them in one (target_link_libraries).
 LAVAPIPE_XLINKER_SPLIT = (
     "add_executable(product main.cpp)\n"
-    'target_link_options(product PRIVATE '
+    "target_link_options(product PRIVATE "
     '"SHELL:-Xlinker -framework -Xlinker Lavapipe")'
 )
 LAVAPIPE_XLINKER_ONE = (
@@ -360,9 +344,7 @@ PROVIDER_RENDERER = (
     "${CMAKE_SOURCE_DIR}/prefix/Frameworks/Lavapipe.framework/Lavapipe)"
 )
 PROVIDER_RUNTIME = "add_library(KernariumRuntime SHARED main.cpp)"
-PROVIDER_RUNTIME_EDGE = (
-    "target_link_libraries(KernariumRuntime PRIVATE renderer)"
-)
+PROVIDER_RUNTIME_EDGE = "target_link_libraries(KernariumRuntime PRIVATE renderer)"
 PROVIDER_KOSMICKRISP = (
     "target_link_libraries(KernariumRuntime PRIVATE "
     "${CMAKE_SOURCE_DIR}/hardware/Frameworks/KosmicKrisp.framework/"
@@ -372,11 +354,10 @@ PROVIDER_KOSMICKRISP_NAME = (
     'target_link_libraries(KernariumRuntime PRIVATE "-framework KosmicKrisp")'
 )
 PROVIDER_KOSMICKRISP_FORWARDED = (
-    'target_link_libraries(KernariumRuntime PRIVATE '
-    '"-Wl,-framework,KosmicKrisp")'
+    'target_link_libraries(KernariumRuntime PRIVATE "-Wl,-framework,KosmicKrisp")'
 )
 PROVIDER_KOSMICKRISP_XLINKER = (
-    'target_link_options(KernariumRuntime PRIVATE '
+    "target_link_options(KernariumRuntime PRIVATE "
     '"SHELL:-Xlinker -weak_framework -Xlinker KosmicKrisp")'
 )
 
@@ -403,22 +384,17 @@ def main() -> int:
                 "uml_declare_architecture_target(unclassified_cpu_target cpu)",
             ],
         )
-        if (
-            unclassified.returncode == 0
-            or "requires an explicit engine kind"
-            not in normalized(unclassified.stdout)
+        if unclassified.returncode == 0 or "requires an explicit engine kind" not in normalized(
+            unclassified.stdout
         ):
             failures.append(
-                "CPU target without an engine kind was accepted:\n"
-                f"{unclassified.stdout}"
+                f"CPU target without an engine kind was accepted:\n{unclassified.stdout}"
             )
 
         # One configured graph per kind pair: an engine may link its own kind
         # or shared code, shared code links only shared code, and only the
         # mixed composition may link everything.
-        for source_kind, destination_kind in itertools.product(
-            ENGINE_KINDS, repeat=2
-        ):
+        for source_kind, destination_kind in itertools.product(ENGINE_KINDS, repeat=2):
             label = f"{source_kind} -> {destination_kind}"
             fixture = root / f"{source_kind}-{destination_kind}"
             configured = configure(
@@ -428,19 +404,14 @@ def main() -> int:
                 [
                     "add_library(source_engine INTERFACE)",
                     "add_library(destination_engine INTERFACE)",
-                    "uml_declare_architecture_target(source_engine cpu "
-                    f"{source_kind})",
-                    "uml_declare_architecture_target(destination_engine cpu "
-                    f"{destination_kind})",
-                    "target_link_libraries(source_engine INTERFACE "
-                    "destination_engine)",
+                    f"uml_declare_architecture_target(source_engine cpu {source_kind})",
+                    f"uml_declare_architecture_target(destination_engine cpu {destination_kind})",
+                    "target_link_libraries(source_engine INTERFACE destination_engine)",
                     "uml_write_architecture_manifest()",
                 ],
             )
             if configured.returncode != 0:
-                failures.append(
-                    f"could not configure {label}:\n{configured.stdout}"
-                )
+                failures.append(f"could not configure {label}:\n{configured.stdout}")
                 continue
             audited = run(
                 [
@@ -458,19 +429,13 @@ def main() -> int:
             if allowed:
                 accepted += 1
                 if audited.returncode != 0:
-                    failures.append(
-                        f"rejected allowed {label}:\n{audited.stdout}"
-                    )
+                    failures.append(f"rejected allowed {label}:\n{audited.stdout}")
             else:
                 rejected += 1
-                if (
-                    audited.returncode == 0
-                    or "Forbidden cross-engine"
-                    not in normalized(audited.stdout)
+                if audited.returncode == 0 or "Forbidden cross-engine" not in normalized(
+                    audited.stdout
                 ):
-                    failures.append(
-                        f"accepted forbidden {label}:\n{audited.stdout}"
-                    )
+                    failures.append(f"accepted forbidden {label}:\n{audited.stdout}")
 
         # The ahead-of-time component's shape: a runtime and a framework of
         # shared kind, linked from the executor of each engine kind and from
@@ -497,10 +462,11 @@ def main() -> int:
             ("aot-shared-from-both-engines", [], None),
             (
                 "aot-shared-links-an-engine",
-                ["add_library(gadget_helper INTERFACE)",
-                 "uml_declare_architecture_target(gadget_helper cpu gadget)",
-                 "target_link_libraries(aot_runtime INTERFACE "
-                 "gadget_helper)"],
+                [
+                    "add_library(gadget_helper INTERFACE)",
+                    "uml_declare_architecture_target(gadget_helper cpu gadget)",
+                    "target_link_libraries(aot_runtime INTERFACE gadget_helper)",
+                ],
                 "Forbidden cross-engine",
             ),
         ):
@@ -512,9 +478,7 @@ def main() -> int:
                 [*aot_shape, *extra, "uml_write_architecture_manifest()"],
             )
             if configured.returncode != 0:
-                failures.append(
-                    f"could not configure {label}:\n{configured.stdout}"
-                )
+                failures.append(f"could not configure {label}:\n{configured.stdout}")
                 continue
             audited = run(
                 [
@@ -530,16 +494,12 @@ def main() -> int:
                     failures.append(f"rejected {label}:\n{audited.stdout}")
             else:
                 rejected += 1
-                if audited.returncode == 0 or message not in normalized(
-                    audited.stdout
-                ):
+                if audited.returncode == 0 or message not in normalized(audited.stdout):
                     failures.append(f"accepted {label}:\n{audited.stdout}")
 
         # Every ordered pair of declared layers, in one configured graph each:
         # a layer may link itself and the layers LAYER_EDGES lists for it.
-        for source_layer, destination_layer in itertools.product(
-            LAYER_EDGES, repeat=2
-        ):
+        for source_layer, destination_layer in itertools.product(LAYER_EDGES, repeat=2):
             label = f"{source_layer} -> {destination_layer}"
             fixture = root / f"layer-{source_layer}-{destination_layer}"
             configured = configure(
@@ -551,15 +511,12 @@ def main() -> int:
                     "add_library(destination_target INTERFACE)",
                     layer_declaration("source_target", source_layer),
                     layer_declaration("destination_target", destination_layer),
-                    "target_link_libraries(source_target INTERFACE "
-                    "destination_target)",
+                    "target_link_libraries(source_target INTERFACE destination_target)",
                     "uml_write_architecture_manifest()",
                 ],
             )
             if configured.returncode != 0:
-                failures.append(
-                    f"could not configure {label}:\n{configured.stdout}"
-                )
+                failures.append(f"could not configure {label}:\n{configured.stdout}")
                 continue
             audited = run(
                 [
@@ -569,15 +526,10 @@ def main() -> int:
                     str(options.audit),
                 ]
             )
-            if (
-                source_layer == destination_layer
-                or destination_layer in LAYER_EDGES[source_layer]
-            ):
+            if source_layer == destination_layer or destination_layer in LAYER_EDGES[source_layer]:
                 accepted += 1
                 if audited.returncode != 0:
-                    failures.append(
-                        f"rejected allowed {label}:\n{audited.stdout}"
-                    )
+                    failures.append(f"rejected allowed {label}:\n{audited.stdout}")
             else:
                 rejected += 1
                 if (
@@ -587,9 +539,7 @@ def main() -> int:
                     f"destination_target ({destination_layer})"
                     not in normalized(audited.stdout)
                 ):
-                    failures.append(
-                        f"accepted forbidden {label}:\n{audited.stdout}"
-                    )
+                    failures.append(f"accepted forbidden {label}:\n{audited.stdout}")
 
         # A dependency the manifest does not declare has no layer, and no layer
         # may link it. The configure step cannot write such a row, so the
@@ -599,9 +549,7 @@ def main() -> int:
             options.cmake, module, fixture, ["uml_write_architecture_manifest()"]
         )
         if configured.returncode != 0:
-            failures.append(
-                f"could not configure undeclared:\n{configured.stdout}"
-            )
+            failures.append(f"could not configure undeclared:\n{configured.stdout}")
         else:
             (fixture / "build" / "uml-architecture-targets.tsv").write_text(
                 "# target\tlayer\ttarget_kind\tengine_kind\tdependencies\n"
@@ -619,8 +567,7 @@ def main() -> int:
             rejected += 1
             if audited.returncode == 0 or (
                 "Forbidden declared link architecture edge: "
-                "declared (memory) -> undeclared ()"
-                not in normalized(audited.stdout)
+                "declared (memory) -> undeclared ()" not in normalized(audited.stdout)
             ):
                 failures.append(f"accepted undeclared:\n{audited.stdout}")
 
@@ -637,8 +584,7 @@ def main() -> int:
                     "target_link_libraries(first INTERFACE second)",
                     "target_link_libraries(second INTERFACE first)",
                 ],
-                "Declared architecture target dependency cycle: "
-                "first -> second -> first",
+                "Declared architecture target dependency cycle: first -> second -> first",
             ),
             "layer": (
                 [
@@ -646,8 +592,7 @@ def main() -> int:
                     "add_library(cpu_contract INTERFACE)",
                     "uml_declare_architecture_target(memory_contract memory)",
                     "uml_declare_architecture_target(cpu_contract cpu shared)",
-                    "target_link_libraries(memory_contract INTERFACE "
-                    "cpu_contract)",
+                    "target_link_libraries(memory_contract INTERFACE cpu_contract)",
                 ],
                 "Forbidden declared link architecture edge: "
                 "memory_contract (memory) -> cpu_contract (cpu)",
@@ -655,24 +600,19 @@ def main() -> int:
             "absent": (
                 [
                     "add_library(imported_platform STATIC IMPORTED)",
-                    "uml_declare_architecture_target(imported_platform "
-                    "platform)",
+                    "uml_declare_architecture_target(imported_platform platform)",
                 ],
-                "Declared architecture target is absent from the CMake File "
-                "API: imported_platform",
+                "Declared architecture target is absent from the CMake File API: imported_platform",
             ),
             "malformed": (
                 [
                     "add_library(Fixture::contract INTERFACE IMPORTED)",
                     "add_library(platform_user INTERFACE)",
-                    "uml_declare_architecture_target(Fixture::contract "
-                    "platform)",
+                    "uml_declare_architecture_target(Fixture::contract platform)",
                     "uml_declare_architecture_target(platform_user platform)",
-                    "target_link_libraries(platform_user INTERFACE "
-                    "Fixture::contract)",
+                    "target_link_libraries(platform_user INTERFACE Fixture::contract)",
                 ],
-                "Malformed architecture dependency for platform_user: "
-                "link@Fixture::contract",
+                "Malformed architecture dependency for platform_user: link@Fixture::contract",
             ),
         }
         for label, (body, message) in graphs.items():
@@ -684,9 +624,7 @@ def main() -> int:
                 [*body, "uml_write_architecture_manifest()"],
             )
             if configured.returncode != 0:
-                failures.append(
-                    f"could not configure {label}:\n{configured.stdout}"
-                )
+                failures.append(f"could not configure {label}:\n{configured.stdout}")
                 continue
             audited = run(
                 [
@@ -697,9 +635,7 @@ def main() -> int:
                 ]
             )
             rejected += 1
-            if audited.returncode == 0 or message not in normalized(
-                audited.stdout
-            ):
+            if audited.returncode == 0 or message not in normalized(audited.stdout):
                 failures.append(f"accepted {label}:\n{audited.stdout}")
 
         # The x86-64 JIT is in a macOS tree and in the iOS device runtime of
@@ -710,217 +646,270 @@ def main() -> int:
         # all at once.
         jit_graphs = {
             "jit-target-ios": (
-                "ios", (), [JIT_TARGET],
-                "ios configuration of the unset kernel slice: target "
-                "uml_x86_64_jit",
+                "ios",
+                (),
+                [JIT_TARGET],
+                "ios configuration of the unset kernel slice: target uml_x86_64_jit",
             ),
             "jit-target-unset": (
-                None, (), [JIT_TARGET],
-                "unset configuration of the unset kernel slice: target "
-                "uml_x86_64_jit",
+                None,
+                (),
+                [JIT_TARGET],
+                "unset configuration of the unset kernel slice: target uml_x86_64_jit",
             ),
             "jit-target-arm64-slice-ios": (
-                "ios", (ARM64_SLICE,), [JIT_TARGET],
-                "ios configuration of the arm64 kernel slice: target "
-                "uml_x86_64_jit",
+                "ios",
+                (ARM64_SLICE,),
+                [JIT_TARGET],
+                "ios configuration of the arm64 kernel slice: target uml_x86_64_jit",
             ),
             "jit-target-simulator-x86-slice": (
-                "ios-simulator", (X86_SLICE,), [JIT_TARGET],
-                "ios-simulator configuration of the x86_64 kernel slice: "
-                "target uml_x86_64_jit",
+                "ios-simulator",
+                (X86_SLICE,),
+                [JIT_TARGET],
+                "ios-simulator configuration of the x86_64 kernel slice: target uml_x86_64_jit",
             ),
             "jit-target-unset-x86-slice": (
-                None, (X86_SLICE,), [JIT_TARGET],
-                "unset configuration of the x86_64 kernel slice: target "
-                "uml_x86_64_jit",
+                None,
+                (X86_SLICE,),
+                [JIT_TARGET],
+                "unset configuration of the x86_64 kernel slice: target uml_x86_64_jit",
             ),
             "jit-source-simulator": (
-                "ios-simulator", (),
-                ["add_library(engine OBJECT "
-                 "darwin/cpu/x86_64/jit/fex_engine.cpp)"],
+                "ios-simulator",
+                (),
+                ["add_library(engine OBJECT darwin/cpu/x86_64/jit/fex_engine.cpp)"],
                 "engine compiles darwin/cpu/x86_64/jit/fex_engine.cpp",
             ),
             "jit-source-simulator-x86-slice": (
-                "ios-simulator", (X86_SLICE,),
-                ["add_library(engine OBJECT "
-                 "darwin/cpu/x86_64/jit/fex_engine.cpp)"],
+                "ios-simulator",
+                (X86_SLICE,),
+                ["add_library(engine OBJECT darwin/cpu/x86_64/jit/fex_engine.cpp)"],
                 "engine compiles darwin/cpu/x86_64/jit/fex_engine.cpp",
             ),
             "jit-seam-ios": (
-                "ios", (), [JIT_SEAM],
+                "ios",
+                (),
+                [JIT_SEAM],
                 "seam compiles darwin/runtime/x86_jit_runtime.cpp",
             ),
             "jit-seam-arm64-slice-ios": (
-                "ios", (ARM64_SLICE,), [JIT_SEAM],
+                "ios",
+                (ARM64_SLICE,),
+                [JIT_SEAM],
                 "seam compiles darwin/runtime/x86_jit_runtime.cpp",
             ),
             "jit-seam-simulator-x86-slice": (
-                "ios-simulator", (X86_SLICE,), [JIT_SEAM],
+                "ios-simulator",
+                (X86_SLICE,),
+                [JIT_SEAM],
                 "seam compiles darwin/runtime/x86_jit_runtime.cpp",
             ),
             "jit-include-ios": (
-                "ios", (), [JIT_INCLUDE],
-                "includer compiles darwin/runtime/jit_user.cpp, which "
-                "includes cpu/x86_64/jit/",
+                "ios",
+                (),
+                [JIT_INCLUDE],
+                "includer compiles darwin/runtime/jit_user.cpp, which includes cpu/x86_64/jit/",
             ),
             "jit-include-simulator-x86-slice": (
-                "ios-simulator", (X86_SLICE,), [JIT_INCLUDE],
-                "includer compiles darwin/runtime/jit_user.cpp, which "
-                "includes cpu/x86_64/jit/",
+                "ios-simulator",
+                (X86_SLICE,),
+                [JIT_INCLUDE],
+                "includer compiles darwin/runtime/jit_user.cpp, which includes cpu/x86_64/jit/",
             ),
             "jit-link-ios": (
-                "ios", (), [JIT_LINK], "product links FEXCore",
+                "ios",
+                (),
+                [JIT_LINK],
+                "product links FEXCore",
             ),
             "jit-link-arm64-slice-ios": (
-                "ios", (ARM64_SLICE,), [JIT_LINK], "product links FEXCore",
+                "ios",
+                (ARM64_SLICE,),
+                [JIT_LINK],
+                "product links FEXCore",
             ),
             "jit-link-simulator-x86-slice": (
-                "ios-simulator", (X86_SLICE,), [JIT_LINK],
+                "ios-simulator",
+                (X86_SLICE,),
+                [JIT_LINK],
                 "product links FEXCore",
             ),
             "jit-define-ios": (
-                "ios", (ARM64_SLICE,), [JIT_DEFINE],
+                "ios",
+                (ARM64_SLICE,),
+                [JIT_DEFINE],
                 "product compiles with DARWIN_UML_X86_64_JIT=1",
             ),
             "jit-define-bare-ios": (
-                "ios", (ARM64_SLICE,), [JIT_DEFINE_BARE],
+                "ios",
+                (ARM64_SLICE,),
+                [JIT_DEFINE_BARE],
                 "product compiles with DARWIN_UML_X86_64_JIT",
             ),
             "jit-define-simulator-x86-slice": (
-                "ios-simulator", (X86_SLICE,), [JIT_DEFINE],
+                "ios-simulator",
+                (X86_SLICE,),
+                [JIT_DEFINE],
                 "product compiles with DARWIN_UML_X86_64_JIT=1",
             ),
             "jit-define-unset": (
-                None, (), [JIT_DEFINE],
+                None,
+                (),
+                [JIT_DEFINE],
                 "unset configuration of the unset kernel slice: product "
                 "compiles with DARWIN_UML_X86_64_JIT=1",
             ),
             "jit-cache-ios": (
-                "ios", (ARM64_SLICE, JIT_CACHE_ON),
+                "ios",
+                (ARM64_SLICE, JIT_CACHE_ON),
                 ["add_executable(product main.cpp)"],
                 "cache UML_BUILD_X86_64_JIT is ON",
             ),
             "jit-cache-simulator-x86-slice": (
-                "ios-simulator", (X86_SLICE, JIT_CACHE_ON),
+                "ios-simulator",
+                (X86_SLICE, JIT_CACHE_ON),
                 ["add_executable(product main.cpp)"],
                 "cache UML_BUILD_X86_64_JIT is ON",
             ),
             "jit-cache-unset": (
-                None, (JIT_CACHE_ON,),
+                None,
+                (JIT_CACHE_ON,),
                 ["add_executable(product main.cpp)"],
-                "unset configuration of the unset kernel slice: cache "
-                "UML_BUILD_X86_64_JIT is ON",
+                "unset configuration of the unset kernel slice: cache UML_BUILD_X86_64_JIT is ON",
             ),
             "jit-clean-ios": ("ios", (), [JIT_CLEAN], None),
             "jit-off-ios": (
-                "ios", (ARM64_SLICE, JIT_CACHE_OFF),
-                [JIT_DEFINE_OFF, JIT_CLEAN], None,
+                "ios",
+                (ARM64_SLICE, JIT_CACHE_OFF),
+                [JIT_DEFINE_OFF, JIT_CLEAN],
+                None,
             ),
             "jit-off-simulator-x86-slice": (
-                "ios-simulator", (X86_SLICE, JIT_CACHE_OFF),
-                [JIT_DEFINE_OFF, JIT_CLEAN], None,
+                "ios-simulator",
+                (X86_SLICE, JIT_CACHE_OFF),
+                [JIT_DEFINE_OFF, JIT_CLEAN],
+                None,
             ),
             "jit-all-macos": (
-                "macos", (JIT_CACHE_ON,),
-                [*JIT_ALL, JIT_DEFINE.split("\n", 1)[1]], None,
+                "macos",
+                (JIT_CACHE_ON,),
+                [*JIT_ALL, JIT_DEFINE.split("\n", 1)[1]],
+                None,
             ),
             "jit-all-device-x86-slice": (
-                "ios", (X86_SLICE, JIT_CACHE_ON),
-                [*JIT_FEEDERS, JIT_RUNTIME], None,
+                "ios",
+                (X86_SLICE, JIT_CACHE_ON),
+                [*JIT_FEEDERS, JIT_RUNTIME],
+                None,
             ),
             # In that tree only KernariumRuntime is a final target that may
             # link FEXCore or compile with the JIT on, installed or not.
             "jit-device-x86-product-link": (
-                "ios", (X86_SLICE, JIT_CACHE_ON), [JIT_LINK],
+                "ios",
+                (X86_SLICE, JIT_CACHE_ON),
+                [JIT_LINK],
                 JIT_FINAL_PREFIX + " product links FEXCore",
             ),
             "jit-device-x86-product-define": (
-                "ios", (X86_SLICE, JIT_CACHE_ON), [JIT_OTHER_PRODUCT_DEFINE],
-                JIT_FINAL_PREFIX
-                + " product compiles with DARWIN_UML_X86_64_JIT=1",
+                "ios",
+                (X86_SLICE, JIT_CACHE_ON),
+                [JIT_OTHER_PRODUCT_DEFINE],
+                JIT_FINAL_PREFIX + " product compiles with DARWIN_UML_X86_64_JIT=1",
             ),
             "jit-device-x86-library-link": (
-                "ios", (X86_SLICE, JIT_CACHE_ON),
+                "ios",
+                (X86_SLICE, JIT_CACHE_ON),
                 [*JIT_FEEDERS, JIT_RUNTIME, JIT_OTHER_LIBRARY],
                 JIT_FINAL_PREFIX + " OtherRuntime links FEXCore",
             ),
             "jit-device-x86-library-define": (
-                "ios", (X86_SLICE, JIT_CACHE_ON),
+                "ios",
+                (X86_SLICE, JIT_CACHE_ON),
                 [*JIT_FEEDERS, JIT_RUNTIME, JIT_OTHER_LIBRARY_DEFINE],
-                JIT_FINAL_PREFIX
-                + " OtherRuntime compiles with DARWIN_UML_X86_64_JIT=1",
+                JIT_FINAL_PREFIX + " OtherRuntime compiles with DARWIN_UML_X86_64_JIT=1",
             ),
             "jit-device-x86-module-link": (
-                "ios", (X86_SLICE, JIT_CACHE_ON),
+                "ios",
+                (X86_SLICE, JIT_CACHE_ON),
                 [*JIT_FEEDERS, JIT_RUNTIME, JIT_OTHER_MODULE],
                 JIT_FINAL_PREFIX + " OtherModule links FEXCore",
             ),
             "jit-device-x86-installed-library": (
-                "ios", (X86_SLICE, JIT_CACHE_ON),
-                [*JIT_FEEDERS, JIT_RUNTIME, JIT_OTHER_LIBRARY
-                 + "\ninstall(TARGETS OtherRuntime LIBRARY DESTINATION lib)"],
+                "ios",
+                (X86_SLICE, JIT_CACHE_ON),
+                [
+                    *JIT_FEEDERS,
+                    JIT_RUNTIME,
+                    JIT_OTHER_LIBRARY + "\ninstall(TARGETS OtherRuntime LIBRARY DESTINATION lib)",
+                ],
                 JIT_FINAL_PREFIX + " OtherRuntime links FEXCore",
             ),
             "jit-device-x86-static-framework-define": (
-                "ios", (X86_SLICE, JIT_CACHE_ON),
+                "ios",
+                (X86_SLICE, JIT_CACHE_ON),
                 [*JIT_FEEDERS, JIT_RUNTIME, JIT_STATIC_FRAMEWORK],
-                JIT_FINAL_PREFIX
-                + " Fw compiles with DARWIN_UML_X86_64_JIT=1",
+                JIT_FINAL_PREFIX + " Fw compiles with DARWIN_UML_X86_64_JIT=1",
             ),
             "jit-device-x86-static-framework-clean": (
-                "ios", (X86_SLICE, JIT_CACHE_ON),
+                "ios",
+                (X86_SLICE, JIT_CACHE_ON),
                 [*JIT_FEEDERS, JIT_RUNTIME, JIT_STATIC_FRAMEWORK_CLEAN],
                 None,
             ),
             # A static library that is no framework feeds, so it is the
             # JIT's own.
             "jit-device-x86-static-feeder": (
-                "ios", (X86_SLICE, JIT_CACHE_ON),
-                [*JIT_FEEDERS, JIT_RUNTIME, JIT_STATIC_LIBRARY], None,
+                "ios",
+                (X86_SLICE, JIT_CACHE_ON),
+                [*JIT_FEEDERS, JIT_RUNTIME, JIT_STATIC_LIBRARY],
+                None,
             ),
             # A JIT-enabled object library that KernariumRuntime and a second
             # final target both consume puts the JIT in the second.
             "jit-device-x86-shared-objects-linked": (
-                "ios", (X86_SLICE, JIT_CACHE_ON),
-                [JIT_SHARED_OBJECTS, JIT_RUNTIME_OF_SHARED,
-                 JIT_SECOND_OF_SHARED],
-                JIT_FINAL_PREFIX
-                + " second consumes sharedjit, which compiles with "
+                "ios",
+                (X86_SLICE, JIT_CACHE_ON),
+                [JIT_SHARED_OBJECTS, JIT_RUNTIME_OF_SHARED, JIT_SECOND_OF_SHARED],
+                JIT_FINAL_PREFIX + " second consumes sharedjit, which compiles with "
                 "DARWIN_UML_X86_64_JIT=1",
             ),
             "jit-device-x86-shared-objects-taken": (
-                "ios", (X86_SLICE, JIT_CACHE_ON),
-                [JIT_SHARED_OBJECTS, JIT_RUNTIME_OF_SHARED,
-                 JIT_SECOND_OF_OBJECTS],
-                JIT_FINAL_PREFIX
-                + " second consumes sharedjit, which compiles with "
+                "ios",
+                (X86_SLICE, JIT_CACHE_ON),
+                [JIT_SHARED_OBJECTS, JIT_RUNTIME_OF_SHARED, JIT_SECOND_OF_OBJECTS],
+                JIT_FINAL_PREFIX + " second consumes sharedjit, which compiles with "
                 "DARWIN_UML_X86_64_JIT=1",
             ),
             "jit-device-x86-shared-objects-through-archive": (
-                "ios", (X86_SLICE, JIT_CACHE_ON),
-                [JIT_SHARED_OBJECTS, JIT_RUNTIME_OF_SHARED,
-                 JIT_SECOND_THROUGH_ARCHIVE],
-                JIT_FINAL_PREFIX
-                + " second consumes sharedjit, which compiles with "
+                "ios",
+                (X86_SLICE, JIT_CACHE_ON),
+                [JIT_SHARED_OBJECTS, JIT_RUNTIME_OF_SHARED, JIT_SECOND_THROUGH_ARCHIVE],
+                JIT_FINAL_PREFIX + " second consumes sharedjit, which compiles with "
                 "DARWIN_UML_X86_64_JIT=1",
             ),
             "jit-device-x86-shared-seam": (
-                "ios", (X86_SLICE, JIT_CACHE_ON),
+                "ios",
+                (X86_SLICE, JIT_CACHE_ON),
                 [*JIT_FEEDERS, JIT_RUNTIME, JIT_SECOND_OF_SEAM],
-                JIT_FINAL_PREFIX
-                + " second consumes seam, which compiles "
+                JIT_FINAL_PREFIX + " second consumes seam, which compiles "
                 "darwin/runtime/x86_jit_runtime.cpp",
             ),
             "jit-device-x86-shared-with-runtime-alone": (
-                "ios", (X86_SLICE, JIT_CACHE_ON),
-                [JIT_SHARED_OBJECTS, JIT_RUNTIME_OF_SHARED, JIT_CLEAN,
-                 JIT_SECOND_OF_CLEAN], None,
+                "ios",
+                (X86_SLICE, JIT_CACHE_ON),
+                [JIT_SHARED_OBJECTS, JIT_RUNTIME_OF_SHARED, JIT_CLEAN, JIT_SECOND_OF_CLEAN],
+                None,
             ),
             "jit-device-x86-no-fexcore-library": (
-                "ios", (X86_SLICE, JIT_CACHE_ON),
-                [*JIT_FEEDERS, JIT_RUNTIME,
-                 "add_library(Plain SHARED main.cpp)\n"
-                 "add_executable(tool main.cpp)"], None,
+                "ios",
+                (X86_SLICE, JIT_CACHE_ON),
+                [
+                    *JIT_FEEDERS,
+                    JIT_RUNTIME,
+                    "add_library(Plain SHARED main.cpp)\nadd_executable(tool main.cpp)",
+                ],
+                None,
             ),
         }
         for label, (platform, cache, body, message) in jit_graphs.items():
@@ -936,9 +925,7 @@ def main() -> int:
                 cache=cache,
             )
             if configured.returncode != 0:
-                failures.append(
-                    f"could not configure {label}:\n{configured.stdout}"
-                )
+                failures.append(f"could not configure {label}:\n{configured.stdout}")
                 continue
             audited = run(
                 [
@@ -957,8 +944,7 @@ def main() -> int:
                 rejected += 1
                 if (
                     audited.returncode == 0
-                    or (JIT_PREFIX not in output
-                        and not message.startswith(JIT_FINAL_PREFIX))
+                    or (JIT_PREFIX not in output and not message.startswith(JIT_FINAL_PREFIX))
                     or message not in output
                 ):
                     failures.append(f"accepted {label}:\n{audited.stdout}")
@@ -968,59 +954,82 @@ def main() -> int:
         # linking a library of the prefix that carries it.
         software_graphs = {
             "software-define-ios": (
-                "ios", [SOFTWARE_DEFINE], (),
+                "ios",
+                [SOFTWARE_DEFINE],
+                (),
                 "product compiles with UML_GPU_SOFTWARE_RENDERER=1",
             ),
             "software-define-macos": (
-                "macos", [SOFTWARE_DEFINE], (),
+                "macos",
+                [SOFTWARE_DEFINE],
+                (),
                 "product compiles with UML_GPU_SOFTWARE_RENDERER=1",
             ),
             "software-define-unset": (
-                None, [SOFTWARE_DEFINE], (),
-                "unset configuration: product compiles with "
-                "UML_GPU_SOFTWARE_RENDERER=1",
+                None,
+                [SOFTWARE_DEFINE],
+                (),
+                "unset configuration: product compiles with UML_GPU_SOFTWARE_RENDERER=1",
             ),
             "software-cache-ios": (
-                "ios", ["add_executable(product main.cpp)"],
+                "ios",
+                ["add_executable(product main.cpp)"],
                 ("UML_GPU_SOFTWARE_RENDERER:BOOL=ON",),
                 "cache UML_GPU_SOFTWARE_RENDERER is ON",
             ),
             "software-cache-macos": (
-                "macos", ["add_executable(product main.cpp)"],
+                "macos",
+                ["add_executable(product main.cpp)"],
                 ("UML_GPU_SOFTWARE_RENDERER:INTERNAL=TRUE",),
                 "cache UML_GPU_SOFTWARE_RENDERER is TRUE",
             ),
             "software-link-ios": (
-                "ios", [SOFTWARE_LINK], (),
+                "ios",
+                [SOFTWARE_LINK],
+                (),
                 ("product links ", "/prefix/lib/libvirglrenderer.a"),
             ),
             "software-link-macos": (
-                "macos", [SOFTWARE_LINK], (),
+                "macos",
+                [SOFTWARE_LINK],
+                (),
                 ("product links ", "/prefix/lib/libvirglrenderer.a"),
             ),
             "software-framework-ios": (
-                "ios", [SOFTWARE_FRAMEWORK_LINK], (),
-                ("product links ",
-                 "/prefix/Frameworks/MesaGallium.framework/MesaGallium"),
+                "ios",
+                [SOFTWARE_FRAMEWORK_LINK],
+                (),
+                ("product links ", "/prefix/Frameworks/MesaGallium.framework/MesaGallium"),
             ),
             "software-off-ios": ("ios", [SOFTWARE_OFF], (), None),
             "software-cache-off-ios": (
-                "ios", ["add_executable(product main.cpp)"],
-                ("UML_GPU_SOFTWARE_RENDERER:INTERNAL=FALSE",), None,
+                "ios",
+                ["add_executable(product main.cpp)"],
+                ("UML_GPU_SOFTWARE_RENDERER:INTERNAL=FALSE",),
+                None,
             ),
             "software-hardware-link-ios": (
-                "ios", [HARDWARE_LINK], (), None,
+                "ios",
+                [HARDWARE_LINK],
+                (),
+                None,
             ),
             "software-all-simulator": (
                 "ios-simulator",
-                [SOFTWARE_DEFINE, SOFTWARE_LINK.split("\n", 1)[1],
-                 SOFTWARE_FRAMEWORK_LINK.split("\n", 1)[1]],
+                [
+                    SOFTWARE_DEFINE,
+                    SOFTWARE_LINK.split("\n", 1)[1],
+                    SOFTWARE_FRAMEWORK_LINK.split("\n", 1)[1],
+                ],
                 ("UML_GPU_SOFTWARE_RENDERER:INTERNAL=TRUE",),
                 None,
             ),
             # The one test variant may compile with it, for its own test.
             "software-variant-macos": (
-                "macos", [SOFTWARE_VARIANT, SOFTWARE_VARIANT_TEST], (), None,
+                "macos",
+                [SOFTWARE_VARIANT, SOFTWARE_VARIANT_TEST],
+                (),
+                None,
             ),
             "software-variant-second-macos": (
                 "macos",
@@ -1030,46 +1039,63 @@ def main() -> int:
             ),
             "software-variant-product-macos": (
                 "macos",
-                [SOFTWARE_VARIANT, SOFTWARE_VARIANT_TEST,
-                 SOFTWARE_VARIANT_PRODUCT],
+                [SOFTWARE_VARIANT, SOFTWARE_VARIANT_TEST, SOFTWARE_VARIANT_PRODUCT],
                 (),
-                "product depends on "
-                "uml_gpu_protocol_device_software_test_variant",
+                "product depends on uml_gpu_protocol_device_software_test_variant",
             ),
             # lavapipe is refused by name, whatever directory holds it.
             "software-lavapipe-path-macos": (
-                "macos", [LAVAPIPE_PATH_LINK], (),
-                ("product links ",
-                 "/hardware/Frameworks/Lavapipe.framework/Lavapipe"),
+                "macos",
+                [LAVAPIPE_PATH_LINK],
+                (),
+                ("product links ", "/hardware/Frameworks/Lavapipe.framework/Lavapipe"),
             ),
             "software-lavapipe-path-ios": (
-                "ios", [LAVAPIPE_PATH_LINK], (),
-                ("product links ",
-                 "/hardware/Frameworks/Lavapipe.framework/Lavapipe"),
+                "ios",
+                [LAVAPIPE_PATH_LINK],
+                (),
+                ("product links ", "/hardware/Frameworks/Lavapipe.framework/Lavapipe"),
             ),
             "software-lavapipe-name-macos": (
-                "macos", [LAVAPIPE_NAME_LINK], (),
+                "macos",
+                [LAVAPIPE_NAME_LINK],
+                (),
                 ("product links ", "-framework Lavapipe"),
             ),
             "software-lavapipe-forwarded-macos": (
-                "macos", [LAVAPIPE_FORWARDED_LINK], (),
+                "macos",
+                [LAVAPIPE_FORWARDED_LINK],
+                (),
                 ("product links ", "-Wl,-framework,Lavapipe"),
             ),
             "software-lavapipe-xlinker-split-macos": (
-                "macos", [LAVAPIPE_XLINKER_SPLIT], (),
+                "macos",
+                [LAVAPIPE_XLINKER_SPLIT],
+                (),
                 ("product links ", "-Xlinker -framework -Xlinker Lavapipe"),
             ),
             "software-lavapipe-xlinker-one-ios": (
-                "ios", [LAVAPIPE_XLINKER_ONE], (),
+                "ios",
+                [LAVAPIPE_XLINKER_ONE],
+                (),
                 ("product links ", "-Xlinker -framework -Xlinker Lavapipe"),
             ),
             "software-kosmickrisp-xlinker-macos": (
-                "macos", [KOSMICKRISP_XLINKER_SPLIT], (), None,
+                "macos",
+                [KOSMICKRISP_XLINKER_SPLIT],
+                (),
+                None,
             ),
         }
         framework_options = (
-            "framework", "weak_framework", "needed_framework", "reexport_framework",
-            "upward_framework", "merge_framework", "delay_framework", "assert_weak_framework",
+            "framework",
+            "weak_framework",
+            "needed_framework",
+            "reexport_framework",
+            "upward_framework",
+            "merge_framework",
+            "delay_framework",
+            "assert_weak_framework",
         )
         for option in framework_options:
             for driver, flags in (
@@ -1080,8 +1106,10 @@ def main() -> int:
             ):
                 software_graphs[f"software-{option}-{driver}"] = (
                     "macos",
-                    ["add_executable(product main.cpp)",
-                     f'target_link_options(product PRIVATE "SHELL:{flags}")'],
+                    [
+                        "add_executable(product main.cpp)",
+                        f'target_link_options(product PRIVATE "SHELL:{flags}")',
+                    ],
                     (),
                     ("product links ", flags),
                 )
@@ -1111,12 +1139,16 @@ def main() -> int:
             expected = None
             if name in rejected_probes:
                 # CMake supplies its own quoting for a library path with spaces.
-                spelling = flags if name != "quoted-library" else "-Xlinker -framework -Xlinker Lavapipe"
+                spelling = (
+                    flags if name != "quoted-library" else "-Xlinker -framework -Xlinker Lavapipe"
+                )
                 expected = ("product links ", spelling)
             software_graphs[f"software-probe-{name}"] = (
                 "macos",
-                ["add_executable(product main.cpp)",
-                 f'target_link_options(product PRIVATE "SHELL:{flags}")'],
+                [
+                    "add_executable(product main.cpp)",
+                    f'target_link_options(product PRIVATE "SHELL:{flags}")',
+                ],
                 (),
                 expected,
             )
@@ -1126,64 +1158,78 @@ def main() -> int:
             "provider-simulator": (
                 "ios-simulator",
                 [PROVIDER_RENDERER, PROVIDER_RUNTIME, PROVIDER_RUNTIME_EDGE],
-                PROVIDER_CACHE, None,
+                PROVIDER_CACHE,
+                None,
             ),
             "provider-kosmickrisp-simulator": (
                 "ios-simulator",
-                [PROVIDER_RENDERER, PROVIDER_RUNTIME, PROVIDER_RUNTIME_EDGE,
-                 PROVIDER_KOSMICKRISP],
+                [PROVIDER_RENDERER, PROVIDER_RUNTIME, PROVIDER_RUNTIME_EDGE, PROVIDER_KOSMICKRISP],
                 PROVIDER_CACHE,
-                ("KernariumRuntime links ",
-                 "/hardware/Frameworks/KosmicKrisp.framework/KosmicKrisp"),
+                (
+                    "KernariumRuntime links ",
+                    "/hardware/Frameworks/KosmicKrisp.framework/KosmicKrisp",
+                ),
             ),
             "provider-kosmickrisp-name-simulator": (
                 "ios-simulator",
-                [PROVIDER_RENDERER, PROVIDER_RUNTIME, PROVIDER_RUNTIME_EDGE,
-                 PROVIDER_KOSMICKRISP_NAME],
+                [
+                    PROVIDER_RENDERER,
+                    PROVIDER_RUNTIME,
+                    PROVIDER_RUNTIME_EDGE,
+                    PROVIDER_KOSMICKRISP_NAME,
+                ],
                 PROVIDER_CACHE,
                 ("KernariumRuntime links ", "-framework KosmicKrisp"),
             ),
             "provider-kosmickrisp-forwarded-simulator": (
                 "ios-simulator",
-                [PROVIDER_RENDERER, PROVIDER_RUNTIME, PROVIDER_RUNTIME_EDGE,
-                 PROVIDER_KOSMICKRISP_FORWARDED],
+                [
+                    PROVIDER_RENDERER,
+                    PROVIDER_RUNTIME,
+                    PROVIDER_RUNTIME_EDGE,
+                    PROVIDER_KOSMICKRISP_FORWARDED,
+                ],
                 PROVIDER_CACHE,
                 ("KernariumRuntime links ", "-Wl,-framework,KosmicKrisp"),
             ),
             "provider-kosmickrisp-xlinker-simulator": (
                 "ios-simulator",
-                [PROVIDER_RENDERER, PROVIDER_RUNTIME, PROVIDER_RUNTIME_EDGE,
-                 PROVIDER_KOSMICKRISP_XLINKER],
+                [
+                    PROVIDER_RENDERER,
+                    PROVIDER_RUNTIME,
+                    PROVIDER_RUNTIME_EDGE,
+                    PROVIDER_KOSMICKRISP_XLINKER,
+                ],
                 PROVIDER_CACHE,
-                ("KernariumRuntime links ",
-                 "-Xlinker -weak_framework -Xlinker KosmicKrisp"),
+                ("KernariumRuntime links ", "-Xlinker -weak_framework -Xlinker KosmicKrisp"),
             ),
             "provider-no-edge-simulator": (
-                "ios-simulator", [PROVIDER_RENDERER, PROVIDER_RUNTIME],
+                "ios-simulator",
+                [PROVIDER_RENDERER, PROVIDER_RUNTIME],
                 PROVIDER_CACHE,
                 "KernariumRuntime does not link Lavapipe.framework/Lavapipe",
             ),
             "provider-no-runtime-simulator": (
                 "ios-simulator",
-                [PROVIDER_RENDERER,
-                 "add_executable(product main.cpp)\n"
-                 "target_link_libraries(product PRIVATE renderer)"],
+                [
+                    PROVIDER_RENDERER,
+                    "add_executable(product main.cpp)\n"
+                    "target_link_libraries(product PRIVATE renderer)",
+                ],
                 PROVIDER_CACHE,
                 "there is no KernariumRuntime target",
             ),
             # A Simulator configuration that builds no runtime has no anchor.
             "provider-no-runtime-build-simulator": (
-                "ios-simulator", [PROVIDER_RENDERER],
-                ("UML_GPU_SOFTWARE_RENDERER:INTERNAL=TRUE",), None,
+                "ios-simulator",
+                [PROVIDER_RENDERER],
+                ("UML_GPU_SOFTWARE_RENDERER:INTERNAL=TRUE",),
+                None,
             ),
         }
         software_rows = [
-            (SOFTWARE_PREFIX, label, row)
-            for label, row in software_graphs.items()
-        ] + [
-            (PROVIDER_PREFIX, label, row)
-            for label, row in provider_graphs.items()
-        ]
+            (SOFTWARE_PREFIX, label, row) for label, row in software_graphs.items()
+        ] + [(PROVIDER_PREFIX, label, row) for label, row in provider_graphs.items()]
         for prefix, label, (platform, body, cache, message) in software_rows:
             fixture = root / label
             configured = configure(
@@ -1197,9 +1243,7 @@ def main() -> int:
                 cache=cache,
             )
             if configured.returncode != 0:
-                failures.append(
-                    f"could not configure {label}:\n{configured.stdout}"
-                )
+                failures.append(f"could not configure {label}:\n{configured.stdout}")
                 continue
             audited = run(
                 [
@@ -1229,115 +1273,188 @@ def main() -> int:
         # slice's runtime accepts them all and still rejects the JIT.
         x86_graphs = {
             "x86-target-ios": (
-                "ios", [X86_TARGET], (), X86_PREFIX,
+                "ios",
+                [X86_TARGET],
+                (),
+                X86_PREFIX,
                 "target uml_x86_64_gadgets",
             ),
             "x86-target-arm64-slice": (
-                "ios", [X86_TARGET], (ARM64_SLICE,), X86_PREFIX,
+                "ios",
+                [X86_TARGET],
+                (ARM64_SLICE,),
+                X86_PREFIX,
                 "target uml_x86_64_gadgets",
             ),
             "x86-target-unset": (
-                None, [X86_TARGET], (), X86_PREFIX,
-                "unset configuration of the unset kernel slice: target "
-                "uml_x86_64_gadgets",
+                None,
+                [X86_TARGET],
+                (),
+                X86_PREFIX,
+                "unset configuration of the unset kernel slice: target uml_x86_64_gadgets",
             ),
             "x86-source-simulator": (
-                "ios-simulator", [X86_SOURCE], (), X86_PREFIX,
+                "ios-simulator",
+                [X86_SOURCE],
+                (),
+                X86_PREFIX,
                 "engine compiles darwin/cpu/x86_64/decoder.cpp",
             ),
             "x86-guest-ios": (
-                "ios", [X86_GUEST], (), X86_PREFIX,
+                "ios",
+                [X86_GUEST],
+                (),
+                X86_PREFIX,
                 "product compiles with DARWIN_UML_X86_64_GUEST=1",
             ),
             "x86-userspace-simulator": (
-                "ios-simulator", [X86_USERSPACE], (), X86_PREFIX,
+                "ios-simulator",
+                [X86_USERSPACE],
+                (),
+                X86_PREFIX,
                 "product compiles with DARWIN_UML_X86_64_USERSPACE_ONLY",
             ),
             "x86-softfloat-ios": (
-                "ios", [X86_SOFTFLOAT], (), X86_PREFIX,
+                "ios",
+                [X86_SOFTFLOAT],
+                (),
+                X86_PREFIX,
                 "product links prefix/lib/libsoftfloat_3e.a",
             ),
             "x86-cephes-simulator": (
-                "ios-simulator", [X86_CEPHES], (), X86_PREFIX,
+                "ios-simulator",
+                [X86_CEPHES],
+                (),
+                X86_PREFIX,
                 "product links prefix/lib/libcephes_128bit.a",
             ),
             "x86-off-ios": ("ios", [X86_OFF], (ARM64_SLICE,), None, None),
             "x86-clean-simulator": (
-                "ios-simulator", ["add_executable(product main.cpp)"], (),
-                None, None,
+                "ios-simulator",
+                ["add_executable(product main.cpp)"],
+                (),
+                None,
+                None,
             ),
             "x86-slice-ios": (
                 "ios",
-                [X86_TARGET, X86_SOURCE, X86_GUEST,
-                 X86_USERSPACE.split("\n", 1)[1],
-                 X86_SOFTFLOAT.split("\n", 1)[1],
-                 X86_CEPHES.split("\n", 1)[1]],
-                (X86_SLICE,), None, None,
+                [
+                    X86_TARGET,
+                    X86_SOURCE,
+                    X86_GUEST,
+                    X86_USERSPACE.split("\n", 1)[1],
+                    X86_SOFTFLOAT.split("\n", 1)[1],
+                    X86_CEPHES.split("\n", 1)[1],
+                ],
+                (X86_SLICE,),
+                None,
+                None,
             ),
             "x86-slice-simulator": (
                 "ios-simulator",
-                [X86_TARGET, X86_SOURCE, X86_GUEST,
-                 X86_USERSPACE.split("\n", 1)[1],
-                 X86_SOFTFLOAT.split("\n", 1)[1],
-                 X86_CEPHES.split("\n", 1)[1]],
-                (X86_SLICE,), None, None,
+                [
+                    X86_TARGET,
+                    X86_SOURCE,
+                    X86_GUEST,
+                    X86_USERSPACE.split("\n", 1)[1],
+                    X86_SOFTFLOAT.split("\n", 1)[1],
+                    X86_CEPHES.split("\n", 1)[1],
+                ],
+                (X86_SLICE,),
+                None,
+                None,
             ),
             "x86-all-macos": (
                 "macos",
-                [X86_TARGET, X86_SOURCE, X86_GUEST,
-                 X86_USERSPACE.split("\n", 1)[1],
-                 X86_SOFTFLOAT.split("\n", 1)[1],
-                 X86_CEPHES.split("\n", 1)[1]],
-                (ARM64_SLICE,), None, None,
+                [
+                    X86_TARGET,
+                    X86_SOURCE,
+                    X86_GUEST,
+                    X86_USERSPACE.split("\n", 1)[1],
+                    X86_SOFTFLOAT.split("\n", 1)[1],
+                    X86_CEPHES.split("\n", 1)[1],
+                ],
+                (ARM64_SLICE,),
+                None,
+                None,
             ),
             # The iOS x86_64 runtime installs no archive of the engine; the
             # macOS product and every arm64 tree still install theirs.
             "x86-slice-install-ios": (
-                "ios", [X86_INSTALL], (X86_SLICE,), X86_INSTALL_PREFIX,
+                "ios",
+                [X86_INSTALL],
+                (X86_SLICE,),
+                X86_INSTALL_PREFIX,
                 "installs target engine",
             ),
             "x86-slice-install-simulator": (
-                "ios-simulator", [X86_INSTALL], (X86_SLICE,),
-                X86_INSTALL_PREFIX, "installs target engine",
+                "ios-simulator",
+                [X86_INSTALL],
+                (X86_SLICE,),
+                X86_INSTALL_PREFIX,
+                "installs target engine",
             ),
             "x86-install-macos": (
-                "macos", [X86_INSTALL], (X86_SLICE,), None, None,
+                "macos",
+                [X86_INSTALL],
+                (X86_SLICE,),
+                None,
+                None,
             ),
             "arm64-install-ios": (
-                "ios", [X86_INSTALL], (ARM64_SLICE,), None, None,
+                "ios",
+                [X86_INSTALL],
+                (ARM64_SLICE,),
+                None,
+                None,
             ),
             # The x86-64 JIT is in the iOS device runtime of this slice and
             # nowhere else: the Simulator's runtime of the slice is refused
             # (the jit-* rows above name each piece), the device's accepted.
             "x86-slice-jit-ios": (
-                "ios", [JIT_TARGET], (X86_SLICE,), None, None,
+                "ios",
+                [JIT_TARGET],
+                (X86_SLICE,),
+                None,
+                None,
             ),
             "x86-slice-fexcore-link-ios": (
-                "ios", [JIT_LINK], (X86_SLICE,), JIT_FINAL_PREFIX,
+                "ios",
+                [JIT_LINK],
+                (X86_SLICE,),
+                JIT_FINAL_PREFIX,
                 "product links FEXCore",
             ),
             "x86-slice-fexcore-runtime-ios": (
-                "ios", [JIT_RUNTIME], (X86_SLICE,), None, None,
+                "ios",
+                [JIT_RUNTIME],
+                (X86_SLICE,),
+                None,
+                None,
             ),
             "x86-slice-jit-source-simulator": (
                 "ios-simulator",
-                ["add_library(engine OBJECT "
-                 "darwin/cpu/x86_64/jit/fex_engine.cpp)"],
-                (X86_SLICE,), JIT_PREFIX,
+                ["add_library(engine OBJECT darwin/cpu/x86_64/jit/fex_engine.cpp)"],
+                (X86_SLICE,),
+                JIT_PREFIX,
                 "engine compiles darwin/cpu/x86_64/jit/fex_engine.cpp",
             ),
             "x86-slice-fexcore-link-simulator": (
-                "ios-simulator", [JIT_LINK], (X86_SLICE,), JIT_PREFIX,
+                "ios-simulator",
+                [JIT_LINK],
+                (X86_SLICE,),
+                JIT_PREFIX,
                 "product links FEXCore",
             ),
             "x86-arm64-slice-fexcore-link-ios": (
-                "ios", [JIT_LINK], (ARM64_SLICE,), JIT_PREFIX,
+                "ios",
+                [JIT_LINK],
+                (ARM64_SLICE,),
+                JIT_PREFIX,
                 "product links FEXCore",
             ),
         }
-        for label, (platform, body, cache, prefix, message) in (
-            x86_graphs.items()
-        ):
+        for label, (platform, body, cache, prefix, message) in x86_graphs.items():
             fixture = root / label
             configured = configure(
                 options.cmake,
@@ -1350,9 +1467,7 @@ def main() -> int:
                 cache=cache,
             )
             if configured.returncode != 0:
-                failures.append(
-                    f"could not configure {label}:\n{configured.stdout}"
-                )
+                failures.append(f"could not configure {label}:\n{configured.stdout}")
                 continue
             audited = run(
                 [
@@ -1369,19 +1484,12 @@ def main() -> int:
                     failures.append(f"rejected {label}:\n{audited.stdout}")
             else:
                 rejected += 1
-                if (
-                    audited.returncode == 0
-                    or prefix not in output
-                    or message not in output
-                ):
+                if audited.returncode == 0 or prefix not in output or message not in output:
                     failures.append(f"accepted {label}:\n{audited.stdout}")
 
     if failures:
         raise SystemExit("\n".join(failures))
-    print(
-        f"architecture audit accepted {accepted} and rejected {rejected} "
-        "configured graphs"
-    )
+    print(f"architecture audit accepted {accepted} and rejected {rejected} configured graphs")
     return 0
 
 

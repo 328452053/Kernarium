@@ -27,12 +27,12 @@ from bluetooth_keyboard_trace import Link, NotificationTrace  # noqa: E402
 class KeyboardReportTests(unittest.TestCase):
     def test_modifiers_stay_held_across_key_transitions(self):
         report = KeyboardReport()
-        self.assertEqual(report.update(0xe1, True), bytes.fromhex("02 00 00 00 00 00 00 00"))
-        self.assertEqual(report.update(0xe6, True), bytes.fromhex("42 00 00 00 00 00 00 00"))
+        self.assertEqual(report.update(0xE1, True), bytes.fromhex("02 00 00 00 00 00 00 00"))
+        self.assertEqual(report.update(0xE6, True), bytes.fromhex("42 00 00 00 00 00 00 00"))
         self.assertEqual(report.update(0x04, True), bytes.fromhex("42 00 04 00 00 00 00 00"))
         self.assertEqual(report.update(0x04, False), bytes.fromhex("42 00 00 00 00 00 00 00"))
-        self.assertEqual(report.update(0xe1, False), bytes.fromhex("40 00 00 00 00 00 00 00"))
-        self.assertEqual(report.update(0xe6, False), ALL_UP)
+        self.assertEqual(report.update(0xE1, False), bytes.fromhex("40 00 00 00 00 00 00 00"))
+        self.assertEqual(report.update(0xE6, False), ALL_UP)
 
     def test_chord_and_all_up(self):
         report = KeyboardReport()
@@ -45,7 +45,7 @@ class KeyboardReportTests(unittest.TestCase):
 
     def test_rollover_then_release(self):
         report = KeyboardReport()
-        report.update(0xe0, True)
+        report.update(0xE0, True)
         for key in range(4, 9):
             report.update(key, True)
         normal = bytes.fromhex("01 00 04 05 06 07 08 09")
@@ -55,7 +55,7 @@ class KeyboardReportTests(unittest.TestCase):
 
     def test_invalid_usage_leaves_report_unchanged(self):
         report = KeyboardReport()
-        for invalid in (-1, 0, 1, 3, 0xe8, 0x100):
+        for invalid in (-1, 0, 1, 3, 0xE8, 0x100):
             with self.subTest(usage=invalid), self.assertRaises(ValueError):
                 report.update(invalid, True)
         self.assertEqual(report.update(4, False), ALL_UP)
@@ -76,11 +76,13 @@ def event(trace, code, body, stamp=0):
 
 def connect(trace, handle, address=ADDRESS, stamp=0):
     body = b"\x01\x00" + struct.pack("<HBB", handle, 1, 0)
-    event(trace, 0x3e, body + bytes.fromhex(address[0].replace(":", ""))[::-1] + bytes(7), stamp)
+    event(trace, 0x3E, body + bytes.fromhex(address[0].replace(":", ""))[::-1] + bytes(7), stamp)
 
 
 def acl(trace, handle, value, *, cid=4, tx=True, start=True, stamp=100, size=None):
-    payload = struct.pack("<HH", len(value) if size is None else size, cid) + value if start else value
+    payload = (
+        struct.pack("<HH", len(value) if size is None else size, cid) + value if start else value
+    )
     header = handle | ((0 if start else 1) << 12)
     trace.feed(4 if tx else 5, struct.pack("<HH", header, len(payload)) + payload, stamp)
 
@@ -90,7 +92,7 @@ def complete(trace, handle, count=1):
 
 
 def notification(attribute=ATTRIBUTE, value=LEFT_SHIFT):
-    return struct.pack("<BH", 0x1b, attribute) + value
+    return struct.pack("<BH", 0x1B, attribute) + value
 
 
 class NotificationTraceTests(unittest.TestCase):
@@ -205,15 +207,27 @@ class NotificationTraceTests(unittest.TestCase):
 
 
 def device(identity, *, paired=False, connected=False, trusted=False):
-    return dict(zip(("Address", "AddressType"), identity),
-                Paired=paired, Connected=connected, Trusted=trusted)
+    return dict(
+        zip(("Address", "AddressType"), identity),
+        Paired=paired,
+        Connected=connected,
+        Trusted=trusted,
+    )
 
 
 class Daemon:
     def __init__(self):
-        self.adapter = dict(Address="02:00:00:00:00:00", Powered=True, Pairable=False,
-                            Discoverable=False, Discovering=False, ActiveInstances=0,
-                            PairableTimeout=22, Alias="fixture", UUIDs=[])
+        self.adapter = dict(
+            Address="02:00:00:00:00:00",
+            Powered=True,
+            Pairable=False,
+            Discoverable=False,
+            Discovering=False,
+            ActiveInstances=0,
+            PairableTimeout=22,
+            Alias="fixture",
+            UUIDs=[],
+        )
         self.devices = {OLD: device(OTHER, paired=True, trusted=True)}
         self.changes = []
 
@@ -272,8 +286,14 @@ class CleanupTests(unittest.TestCase):
         self.addCleanup(os.close, live_write)
         os.write(write_fd, b'["close"]\n')
         replies = []
-        serve(self.row, mock.Mock(), mock.Mock(fd=live_fd), Transport(read_fd), replies.append,
-              time.monotonic() + 2)
+        serve(
+            self.row,
+            mock.Mock(),
+            mock.Mock(fd=live_fd),
+            Transport(read_fd),
+            replies.append,
+            time.monotonic() + 2,
+        )
         self.assertEqual(replies, ["pairing-ended", "restored"])
         self.assertEqual(self.daemon.snapshot(), self.baseline)
 
@@ -380,7 +400,9 @@ class CleanupTests(unittest.TestCase):
 def load_peer():
     dbus = types.ModuleType("dbus")
     dbus.DBusException = Exception
-    dbus.service = types.SimpleNamespace(Object=object, method=lambda *_args, **_kwargs: lambda fn: fn)
+    dbus.service = types.SimpleNamespace(
+        Object=object, method=lambda *_args, **_kwargs: lambda fn: fn
+    )
     dbus.service.signal = dbus.service.method
     modules = {
         "dbus": dbus,
@@ -388,7 +410,9 @@ def load_peer():
         "dbus.mainloop.glib": types.SimpleNamespace(DBusGMainLoop=None),
         "gi.repository": types.SimpleNamespace(GLib=None),
     }
-    spec = importlib.util.spec_from_file_location("test_keyboard_peer", SCRIPTS / "bluetooth_keyboard_peer.py")
+    spec = importlib.util.spec_from_file_location(
+        "test_keyboard_peer", SCRIPTS / "bluetooth_keyboard_peer.py"
+    )
     peer = importlib.util.module_from_spec(spec)
     with mock.patch.dict(sys.modules, modules):
         spec.loader.exec_module(peer)
@@ -403,8 +427,12 @@ class PeerTests(unittest.TestCase):
 
     def test_rejected_arguments_do_not_echo_operands(self):
         operand = "synthetic-private-operand"
-        result = subprocess.run([sys.executable, str(SCRIPTS / "bluetooth-keyboard.py"),
-                                 "reconnect", operand], capture_output=True, text=True, timeout=5)
+        result = subprocess.run(
+            [sys.executable, str(SCRIPTS / "bluetooth-keyboard.py"), "reconnect", operand],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
         self.assertEqual(result.returncode, 2)
         self.assertEqual(result.stderr, "keyboard: invalid arguments (see --help)\n")
         with self.assertRaisesRegex(ValueError, "^invalid command$"):
@@ -435,8 +463,9 @@ class PeerTests(unittest.TestCase):
         reply = self.peer.run_command("all-up", time.monotonic() + 1)
         self.assertIn("local notification queued hci_tx=0 controller_completed=0", reply)
         self.peer.app.publish.assert_called_once_with(ALL_UP)
-        self.peer.guard.call.assert_has_calls([mock.call("arm", ATTRIBUTE, ALL_UP.hex()),
-                                               mock.call("finish")])
+        self.peer.guard.call.assert_has_calls(
+            [mock.call("arm", ATTRIBUTE, ALL_UP.hex()), mock.call("finish")]
+        )
 
     def test_failed_arm_never_publishes_on_two_links_or_credits_a_retry(self):
         trace = NotificationTrace()
@@ -476,15 +505,33 @@ class PeerTests(unittest.TestCase):
         self.addCleanup(os.close, ssh_read)
         self.addCleanup(os.close, ssh_write)
 
-        with mock.patch.multiple(self.module, Guard=mock.Mock(return_value=guard), Peer=peer_class,
-                                 DBusGMainLoop=mock.Mock(), print=mock.Mock(), create=True), \
-                mock.patch.object(self.module.signal, "signal"), \
-                mock.patch.object(self.module, "Transport", return_value=Transport(ssh_read)), \
-                mock.patch.object(self.module.subprocess, "run", side_effect=events.recover):
+        with (
+            mock.patch.multiple(
+                self.module,
+                Guard=mock.Mock(return_value=guard),
+                Peer=peer_class,
+                DBusGMainLoop=mock.Mock(),
+                print=mock.Mock(),
+                create=True,
+            ),
+            mock.patch.object(self.module.signal, "signal"),
+            mock.patch.object(self.module, "Transport", return_value=Transport(ssh_read)),
+            mock.patch.object(self.module.subprocess, "run", side_effect=events.recover),
+        ):
             events.recover.return_value = subprocess.CompletedProcess([], 0, b'"restored"\n')
             self.assertEqual(self.module.run(), 1)
-        self.assertEqual(events.mock_calls, [mock.call.close_bus(), mock.call.recover(
-            guard.command("recover"), stdin=subprocess.DEVNULL, capture_output=True, timeout=20)])
+        self.assertEqual(
+            events.mock_calls,
+            [
+                mock.call.close_bus(),
+                mock.call.recover(
+                    guard.command("recover"),
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    timeout=20,
+                ),
+            ],
+        )
         peer.release.assert_not_called()
 
     def test_stop_eof_and_signal_release_before_bus_and_guard_close(self):
@@ -502,7 +549,7 @@ class PeerTests(unittest.TestCase):
                 self.peer.held = True
                 self.peer.before = {}
                 self.peer.pump = mock.Mock()
-                self.peer.report.update(0xe1, True)
+                self.peer.report.update(0xE1, True)
                 events = mock.Mock()
                 self.peer.app.publish = events.publish
                 self.peer.bus = mock.Mock()
@@ -512,33 +559,53 @@ class PeerTests(unittest.TestCase):
                 peer = mock.Mock(return_value=self.peer, **{"status.return_value": "fixture"})
                 handlers = {}
                 try:
+
                     def opening_guard():
                         if path == "signal":
                             handlers[self.module.signal.SIGTERM](None, None)
                         return guard
 
-                    with mock.patch.multiple(self.module, Guard=opening_guard, Peer=peer,
-                                             DBusGMainLoop=mock.Mock(), print=mock.Mock(), create=True), \
-                            mock.patch.object(self.module, "Transport", return_value=transport), \
-                            mock.patch.object(self.module.signal, "signal", side_effect=handlers.__setitem__):
+                    with (
+                        mock.patch.multiple(
+                            self.module,
+                            Guard=opening_guard,
+                            Peer=peer,
+                            DBusGMainLoop=mock.Mock(),
+                            print=mock.Mock(),
+                            create=True,
+                        ),
+                        mock.patch.object(self.module, "Transport", return_value=transport),
+                        mock.patch.object(
+                            self.module.signal, "signal", side_effect=handlers.__setitem__
+                        ),
+                    ):
                         self.module.run()
-                        self.assertIn("release=local notification queued",
-                                      self.module.print.call_args.args[0])
-                    self.assertEqual(events.mock_calls, [mock.call.publish(ALL_UP),
-                                                         mock.call.close_bus(), mock.call.close_guard()])
+                        self.assertIn(
+                            "release=local notification queued", self.module.print.call_args.args[0]
+                        )
+                    self.assertEqual(
+                        events.mock_calls,
+                        [mock.call.publish(ALL_UP), mock.call.close_bus(), mock.call.close_guard()],
+                    )
                 finally:
                     os.close(read_fd)
                     if path != "eof":
                         os.close(write_fd)
 
     def test_privileged_launch_uses_only_the_installed_entry_point(self):
-        with mock.patch.object(self.module.Guard, "read", return_value="ready"), \
-                mock.patch.object(self.module.os, "set_blocking"), \
-                mock.patch.object(self.module.subprocess, "Popen") as launch:
+        with (
+            mock.patch.object(self.module.Guard, "read", return_value="ready"),
+            mock.patch.object(self.module.os, "set_blocking"),
+            mock.patch.object(self.module.subprocess, "Popen") as launch,
+        ):
             self.module.Guard()
-        self.assertEqual(launch.call_args.args[0], [
-            "/usr/bin/sudo", "-n", guardian.GUARD, "serve", str(os.getpid())])
-        self.assertEqual(self.module.Guard.command("recover"), ["/usr/bin/sudo", "-n", guardian.GUARD, "recover"])
+        self.assertEqual(
+            launch.call_args.args[0],
+            ["/usr/bin/sudo", "-n", guardian.GUARD, "serve", str(os.getpid())],
+        )
+        self.assertEqual(
+            self.module.Guard.command("recover"), ["/usr/bin/sudo", "-n", guardian.GUARD, "recover"]
+        )
         with mock.patch.object(guardian, "run") as privileged, mock.patch.object(guardian, "reply"):
             self.assertEqual(guardian.main(["serve", "arbitrary text"]), 1)
         privileged.assert_not_called()
@@ -546,8 +613,10 @@ class PeerTests(unittest.TestCase):
     def test_reconnect_tracing_selects_only_the_owned_saved_bond(self):
         self.peer.mode = "pair"
         self.peer.trace = False
-        self.peer.devices = lambda: {OLD: device(OTHER, paired=True),
-                                     NEW: device(ADDRESS, paired=True)}
+        self.peer.devices = lambda: {
+            OLD: device(OTHER, paired=True),
+            NEW: device(ADDRESS, paired=True),
+        }
         self.peer.guard = mock.Mock()
         self.peer.guard.call.side_effect = [False, True]
         self.peer.finish_pairing = mock.Mock()
@@ -560,7 +629,9 @@ class PeerTests(unittest.TestCase):
 
 class CommandInputTests(unittest.TestCase):
     def test_wait_cancels_empty_closed_input_and_preserves_command_batch(self):
-        spec = importlib.util.spec_from_file_location("test_keyboard_driver", SCRIPTS / "bluetooth-keyboard.py")
+        spec = importlib.util.spec_from_file_location(
+            "test_keyboard_driver", SCRIPTS / "bluetooth-keyboard.py"
+        )
         driver = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(driver)
         for queued in (b"", b"stop\n"):
@@ -582,9 +653,14 @@ class CommandInputTests(unittest.TestCase):
                     self.assertEqual(commands.read(time.monotonic() + 0.2), "stop")
                 else:
                     real_select = select.select
-                    with mock.patch.object(driver.select, "select", side_effect=lambda r, w, x, delay:
-                                           real_select(r, w, x, min(delay, 0.2))):
-                        with self.assertRaisesRegex(ValueError, "^command input closed while waiting$"):
+                    with mock.patch.object(
+                        driver.select,
+                        "select",
+                        side_effect=lambda r, w, x, delay: real_select(r, w, x, min(delay, 0.2)),
+                    ):
+                        with self.assertRaisesRegex(
+                            ValueError, "^command input closed while waiting$"
+                        ):
                             keyboard.command("wait 180", commands)
 
 

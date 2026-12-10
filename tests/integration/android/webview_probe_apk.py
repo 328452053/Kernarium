@@ -27,15 +27,26 @@ def component() -> str:
 
 def manifest_tree() -> binary_xml.Element:
     """An application with one exported receiver that has no intent filter."""
-    return binary_xml.Element("manifest", (("package", PACKAGE), ("versionCode", 1)), (
-        binary_xml.Element("uses-sdk", (("minSdkVersion", getdents.MIN_SDK), ("targetSdkVersion", getdents.TARGET_SDK))),
-        binary_xml.Element("application", (("label", "WebView Probe"),), (
-            binary_xml.Element("receiver", (("name", RECEIVER), ("exported", True))),
-        )),
-    ))
+    return binary_xml.Element(
+        "manifest",
+        (("package", PACKAGE), ("versionCode", 1)),
+        (
+            binary_xml.Element(
+                "uses-sdk",
+                (("minSdkVersion", getdents.MIN_SDK), ("targetSdkVersion", getdents.TARGET_SDK)),
+            ),
+            binary_xml.Element(
+                "application",
+                (("label", "WebView Probe"),),
+                (binary_xml.Element("receiver", (("name", RECEIVER), ("exported", True))),),
+            ),
+        ),
+    )
 
 
-def build_apk(destination: pathlib.Path, any_library: pathlib.Path, workdir: pathlib.Path | None = None) -> pathlib.Path:
+def build_apk(
+    destination: pathlib.Path, any_library: pathlib.Path, workdir: pathlib.Path | None = None
+) -> pathlib.Path:
     """The signed package at `destination`; `any_library` is a 32-bit shared library that makes it a 32-bit package."""
     files = {
         "classes.dex": webview_probe_dex.build_dex(),
