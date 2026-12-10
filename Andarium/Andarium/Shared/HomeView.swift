@@ -126,6 +126,9 @@ struct HomeView: View {
             Text(StartSpaceWords.message(
                 neededBytes: Limits.startReserveBytes, freeBytes: model.host.freeStorageBytes, device: model.host.name).keepingTogether)
         }
+        .alert(StorageSizeWords.largest(gib: model.largestStorageGiB), isPresented: $model.largestStorageSizeShowing) {
+            Button("OK", role: .cancel) {}
+        }
     }
 
     /// The words of the alert that follows a refused Set Up (draft).
