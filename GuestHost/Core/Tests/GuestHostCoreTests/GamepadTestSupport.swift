@@ -239,5 +239,6 @@ final class GamepadCounter: @unchecked Sendable {
     private let lock = NSLock()
     private var value = 0
     var count: Int { lock.withLock { value } }
+    var isEmpty: Bool { lock.withLock { value == 0 } }
     func bump() { lock.withLock { value += 1 } }
 }
