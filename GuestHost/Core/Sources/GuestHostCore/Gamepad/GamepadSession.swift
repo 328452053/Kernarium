@@ -74,10 +74,14 @@ public protocol GamepadIndicators: AnyObject, Sendable {
 /// **A tap that comes early.** A controller that asks for it
 /// (`keepsEdgesWhileCreating`) has the changes of its buttons, direction pad
 /// and trigger presses kept, up to `maximumKeptEdges` newest, from the moment it
-/// connects until its device is ready, and each is sent in order then, before
-/// the newest state. Leaving the front, being let go of and a relay that is
-/// lost drop them: a finger that went down and up while the guest was not
-/// ready is a tap, one that is not there any more is not.
+/// connects until its device is ready, and each is sent in order then as the
+/// presses alone, every stick centred (`GamepadState.pressesOnly`). The newest
+/// state follows as a report of its own, whatever it is, so that a value
+/// moved in the meantime, or let go of, is what the guest ends with. This is
+/// the only place a change waits: a controller that is not in the session has
+/// nothing kept for it. Leaving the front, being let go of, a relay that is
+/// lost and `dropKeptChanges` drop them: a finger that went down and up while
+/// the guest was not ready is a tap, one that is not there any more is not.
 ///
 /// **In front.** iOS delivers a controller's input to the application in front
 /// only. Leaving the front lets go of every controller's state (a device still
@@ -133,8 +137,9 @@ public final class GamepadSession: @unchecked Sendable {
         var started = false
         /// The newest state, which a device is given when it is ready.
         var state: GamepadState
-        /// The states of the digital changes taken since the device was last
-        /// not ready, oldest first, for a controller that keeps them.
+        /// The presses after each digital change taken since the device was
+        /// last not ready, oldest first, for a controller that keeps them
+        /// (`GamepadState.pressesOnly`).
         var edges: [GamepadState] = []
         var sent: GamepadState?
         var sentAt: UInt64 = 0
@@ -292,6 +297,18 @@ public final class GamepadSession: @unchecked Sendable {
         }
     }
 
+    /// Drops the changes kept for a controller whose device is not ready
+    /// (`keepsEdgesWhileCreating`): the touches they were of are gone, though
+    /// the controller is not (its layout was replaced, or it was held off its
+    /// touches). The newest state stays, and is what the device is given.
+    public func dropKeptChanges(id: Int) {
+        queue.async { [self] in
+            guard let index = slot(of: id), var slot = slots[index], !slot.edges.isEmpty else { return }
+            slot.edges.removeAll()
+            slots[index] = slot
+        }
+    }
+
     /// A controller's inputs, newest first (its battery is the one
     /// `updateBattery` set). While the application is not in front none is
     /// taken: the controller is let go of.
@@ -306,7 +323,7 @@ public final class GamepadSession: @unchecked Sendable {
             if slot.phase != .ready, slot.phase != .failed, slot.controller.keepsEdgesWhileCreating,
                 slot.state.digitalDiffers(from: previous)
             {
-                slot.edges.append(slot.state)
+                slot.edges.append(slot.state.pressesOnly)
                 if slot.edges.count > Self.maximumKeptEdges { slot.edges.removeFirst(slot.edges.count - Self.maximumKeptEdges) }
             }
             slots[index] = slot
@@ -486,19 +503,16 @@ public final class GamepadSession: @unchecked Sendable {
         let edges = slot.edges
         slot.edges.removeAll()
         slots[index] = slot
-        if edges.isEmpty {
-            sendNow(index)
-        } else {
-            // What a person did while the device was made, in order, and the
-            // newest state after it unless the last change is it.
-            var before = GamepadState.neutral
-            for edge in edges {
-                if !edge.newlyPressed(since: before).isEmpty { wake() }
-                before = edge
-                send(edge, at: index)
-            }
-            if slot.state != edges.last { sendNow(index) }
+        // What a person pressed while the device was made, in order, each as
+        // the presses alone; then the newest state, a report of its own
+        // whether or not it is the last change's.
+        var before = GamepadState.neutral
+        for edge in edges {
+            if !edge.newlyPressed(since: before).isEmpty { wake() }
+            before = edge
+            send(edge, at: index)
         }
+        sendNow(index)
         // A driver still being probed refuses a report, which would leave a
         // held button unseen: once more after the probe has had time to end.
         let incarnation = slot.incarnation

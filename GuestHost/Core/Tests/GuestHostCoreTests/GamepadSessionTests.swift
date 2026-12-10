@@ -349,8 +349,108 @@ struct GamepadSessionTests {
         #expect(rig.guest.nextFrame() == .input(slot: 0, report: firstReport(pad, press)))
         #expect(rig.guest.nextFrame() == .input(slot: 0, report: firstReport(pad, .neutral)))
         #expect(rig.wakes.count == 1)
-        // Nothing more: the newest state is the last change, and is not repeated.
+        // The newest state follows as a report of its own, though it is the
+        // last change's too.
+        #expect(rig.guest.nextFrame() == .input(slot: 0, report: firstReport(pad, .neutral)))
         #expect(barrier(rig))
+    }
+
+    @Test func theNewestStateIsAReportOfItsOwnWhateverTheLastChangeWas() {
+        let rig = greeted()
+        let pad = edgePad(1)
+        rig.session.connect(pad, state: .neutral)
+        _ = rig.guest.nextFrame()
+        // A finger that is still down when the device is ready.
+        let held = GamepadState(buttons: .south)
+        rig.session.submit(held, for: 1)
+        makeAnswered(rig)
+        #expect(framesUntilBarrier(rig) == [
+            .input(slot: 0, report: firstReport(pad, held)), .input(slot: 0, report: firstReport(pad, held)),
+        ])
+    }
+
+    /// A stick moved while the guest made the device: the press that follows
+    /// carries no deflection, and the stick the person lifted again is
+    /// neutral in the guest when the device is ready.
+    @Test func aStickLiftedAfterATapMadeWhileTheDeviceIsBeingMadeEndsNeutralInTheGuest() {
+        let rig = greeted()
+        let pad = edgePad(1)
+        rig.session.connect(pad, state: .neutral)
+        _ = rig.guest.nextFrame()
+        let stick = GamepadStick(x: 0.8, y: -0.3)
+        rig.session.submit(GamepadState(leftStick: stick), for: 1)
+        rig.session.submit(GamepadState(buttons: .south, leftStick: stick), for: 1)
+        rig.session.submit(GamepadState(leftStick: stick), for: 1)
+        rig.session.submit(.neutral, for: 1)
+        makeAnswered(rig)
+        let frames = framesUntilBarrier(rig)
+        #expect(frames == [
+            .input(slot: 0, report: firstReport(pad, GamepadState(buttons: .south))),
+            .input(slot: 0, report: firstReport(pad, .neutral)),
+            .input(slot: 0, report: firstReport(pad, .neutral)),
+        ])
+        #expect(frames?.contains(.input(slot: 0, report: firstReport(pad, GamepadState(leftStick: stick)))) == false)
+    }
+
+    @Test func aStickStillHeldWhenTheDeviceIsReadyIsTheNewestStateAfterTheTap() {
+        let rig = greeted()
+        let pad = edgePad(1)
+        rig.session.connect(pad, state: .neutral)
+        _ = rig.guest.nextFrame()
+        let stick = GamepadStick(x: 0.8, y: -0.3)
+        rig.session.submit(GamepadState(buttons: .south, leftStick: stick), for: 1)
+        rig.session.submit(GamepadState(leftStick: stick), for: 1)
+        makeAnswered(rig)
+        #expect(framesUntilBarrier(rig) == [
+            .input(slot: 0, report: firstReport(pad, GamepadState(buttons: .south))),
+            .input(slot: 0, report: firstReport(pad, .neutral)),
+            .input(slot: 0, report: firstReport(pad, GamepadState(leftStick: stick))),
+        ])
+    }
+
+    @Test func aTriggerTapKeepsItsValueWhileDownAndTheGuestSeesItPressed() {
+        let rig = greeted()
+        let pad = edgePad(1)
+        rig.session.connect(pad, state: .neutral)
+        _ = rig.guest.nextFrame()
+        let pressed = GamepadState(buttons: .leftTrigger, leftTrigger: 1)
+        rig.session.submit(pressed, for: 1)
+        rig.session.submit(.neutral, for: 1)
+        makeAnswered(rig)
+        #expect(framesUntilBarrier(rig) == [
+            .input(slot: 0, report: firstReport(pad, pressed)), .input(slot: 0, report: firstReport(pad, .neutral)),
+            .input(slot: 0, report: firstReport(pad, .neutral)),
+        ])
+    }
+
+    /// The touches a change was of are gone (the pad's layout was replaced):
+    /// nothing of them reaches the guest, though the controller stays.
+    @Test func changesDroppedForAControllerAreNotSentWhenItsDeviceIsReady() {
+        let rig = greeted()
+        let pad = edgePad(1)
+        rig.session.connect(pad, state: .neutral)
+        _ = rig.guest.nextFrame()
+        rig.session.submit(GamepadState(buttons: .south), for: 1)
+        rig.session.submit(.neutral, for: 1)
+        rig.session.dropKeptChanges(id: 1)
+        rig.session.dropKeptChanges(id: 99)
+        // What is kept after the drop is a tap of the new touches.
+        rig.session.submit(GamepadState(buttons: .east), for: 1)
+        rig.session.submit(.neutral, for: 1)
+        makeAnswered(rig)
+        #expect(framesUntilBarrier(rig) == [
+            .input(slot: 0, report: firstReport(pad, GamepadState(buttons: .east))),
+            .input(slot: 0, report: firstReport(pad, .neutral)), .input(slot: 0, report: firstReport(pad, .neutral)),
+        ])
+
+        let dropped = greeted()
+        dropped.session.connect(pad, state: .neutral)
+        _ = dropped.guest.nextFrame()
+        dropped.session.submit(GamepadState(buttons: .south), for: 1)
+        dropped.session.submit(.neutral, for: 1)
+        dropped.session.dropKeptChanges(id: 1)
+        makeAnswered(dropped)
+        #expect(framesUntilBarrier(dropped) == [.input(slot: 0, report: firstReport(pad, .neutral))])
     }
 
     @Test func aTapMadeBeforeTheRelayHasSaidHelloIsKeptToo() {
@@ -366,6 +466,7 @@ struct GamepadSessionTests {
         #expect(rig.guest.nextFrame() == createFrame(pad, slot: 0))
         makeAnswered(rig)
         #expect(rig.guest.nextFrame() == .input(slot: 0, report: firstReport(pad, press)))
+        #expect(rig.guest.nextFrame() == .input(slot: 0, report: firstReport(pad, .neutral)))
         #expect(rig.guest.nextFrame() == .input(slot: 0, report: firstReport(pad, .neutral)))
     }
 
@@ -390,8 +491,10 @@ struct GamepadSessionTests {
         for index in 0..<40 { rig.session.submit(index % 2 == 0 ? press : .neutral, for: 1) }
         makeAnswered(rig)
         let frames = framesUntilBarrier(rig)
-        #expect(frames?.count == GamepadSession.maximumKeptEdges)
+        // The newest changes, and the newest state after them.
+        #expect(frames?.count == GamepadSession.maximumKeptEdges + 1)
         #expect(frames?.last == .input(slot: 0, report: firstReport(pad, .neutral)))
+        #expect(frames?.dropLast().last == .input(slot: 0, report: firstReport(pad, .neutral)))
     }
 
     @Test func anAnalogChangeIsNotAKeptChange() {
