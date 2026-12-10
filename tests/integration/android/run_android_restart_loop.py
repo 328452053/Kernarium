@@ -49,6 +49,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 REPOSITORY = HERE.parents[2]
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
 import slot_ports  # noqa: E402
+from launcher_sample import copy_sample, sample_launcher  # noqa: E402
 
 
 def load_module(name: str, path: pathlib.Path):
@@ -208,17 +209,26 @@ def stop(guest: Launch) -> None:
     boot_android.stop_guest(guest.process)
 
 
-def wait_until(what: str, seconds: float, ready, guest: Launch) -> None:
+def wait_until(
+    what: str, seconds: float, ready, guest: Launch, *, replacement_boot: bool = False
+) -> None:
     """Polls `ready()` until it holds; a launcher that ended meanwhile is a failure."""
     deadline = time.monotonic() + seconds
     while True:
-        if ready():
-            return
+        try:
+            if ready():
+                return
+        except subprocess.TimeoutExpired:
+            if replacement_boot:
+                sample_launcher(guest.process, guest.log.with_suffix(".sample.txt"))
+            raise
         if guest.process.poll() is not None:
             raise Failure(
                 f"the launcher ended with status {guest.process.returncode} while waiting for {what}"
             )
         if time.monotonic() >= deadline:
+            if replacement_boot:
+                sample_launcher(guest.process, guest.log.with_suffix(".sample.txt"))
             raise Failure(f"{what} did not happen within {seconds:.0f} s")
         time.sleep(POLL_SECONDS)
 
@@ -234,6 +244,8 @@ def late_loop(options: argparse.Namespace, adb: str, private: pathlib.Path) -> N
         deadline = time.monotonic() + LOOP_SECONDS
         while guest.process.poll() is None:
             if time.monotonic() >= deadline:
+                if restarted:
+                    sample_launcher(guest.process, guest.log.with_suffix(".sample.txt"))
                 raise Failure(
                     f"the launcher was still booting the guest after {LOOP_SECONDS} s: "
                     f"{restarted} restarts asked for"
@@ -302,6 +314,7 @@ def control(options: argparse.Namespace, adb: str, private: pathlib.Path) -> Non
                 BOOT_SECONDS,
                 lambda boot=boot: guest.kernel_starts() >= boot and guest.boot_completed(),
                 guest,
+                replacement_boot=boot > 1,
             )
             if boot == CONTROL_BOOTS:
                 break
@@ -317,6 +330,7 @@ def control(options: argparse.Namespace, adb: str, private: pathlib.Path) -> Non
                 BOOT_SECONDS,
                 lambda boot=boot: guest.kernel_starts() > boot,
                 guest,
+                replacement_boot=True,
             )
             kernel_at = time.monotonic()
         text = guest.text()
@@ -418,6 +432,8 @@ def main() -> int:
             options.log_dir.mkdir(parents=True, exist_ok=True)
             for log in private.glob("launcher-*.log"):
                 shutil.copy(log, options.log_dir / log.name)
+            for report in private.glob("launcher-*.sample.txt"):
+                copy_sample(report, options.log_dir / report.name)
         shutil.rmtree(private, ignore_errors=True)
     if failures:
         print("FAIL: " + "; ".join(failures), file=sys.stderr)

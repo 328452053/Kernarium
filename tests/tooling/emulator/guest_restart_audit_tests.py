@@ -12,13 +12,15 @@ feeds the comparison dumps in the audit's format and no guest starts.
 
 from __future__ import annotations
 
-# Standalone runners must not leave source-adjacent bytecode caches.
-__import__("sys").dont_write_bytecode = True
-
 import importlib.util
 import pathlib
+import subprocess
 import sys
 import unittest
+from types import SimpleNamespace
+from unittest import mock
+
+sys.dont_write_bytecode = True
 
 RUNNER = pathlib.Path(__file__).resolve().parents[2] / "integration/restart"
 SUPPORT = RUNNER.parent / "support"
@@ -86,6 +88,52 @@ class AuditComparisonTests(unittest.TestCase):
         self.assertEqual(
             self.differences(first, other), [f"port {REPLY}: 10 at the first boot, 9 now"]
         )
+
+
+class LoopGuardEvidenceTests(unittest.TestCase):
+    arguments = SimpleNamespace(emulator="launcher", restart_init="init", rootfs="rootfs")
+
+    def test_timeout_samples_only_after_a_restart_line(self) -> None:
+        for output, expected in ((b"", 0), (b"guest restarting (command test)\n", 1)):
+            with self.subTest(output=output):
+                launcher = mock.MagicMock()
+                launcher.__enter__.return_value = launcher
+                launcher.wait.side_effect = [subprocess.TimeoutExpired("launcher", 1), 0]
+                launcher.poll.return_value = None
+
+                def launch(*_args, stdout, output=output, launcher=launcher, **_kwargs):
+                    stdout.write(output)
+                    stdout.flush()
+                    return launcher
+
+                with (
+                    mock.patch.object(run_guest_restart.subprocess, "Popen", side_effect=launch),
+                    mock.patch.object(run_guest_restart, "sample_launcher") as sampler,
+                    self.assertRaisesRegex(RuntimeError, "still booting"),
+                ):
+                    run_guest_restart.run_loop_guard(self.arguments, "gadgets")
+                self.assertEqual(sampler.call_count, expected)
+                if expected:
+                    self.assertIs(sampler.call_args.args[0], launcher)
+                launcher.kill.assert_called_once()
+
+    def test_carriage_returns_are_not_counted_as_line_breaks(self) -> None:
+        launcher = mock.MagicMock()
+        launcher.__enter__.return_value = launcher
+        launcher.wait.return_value = run_guest_restart.LOOP_GUARD_STATUS
+        launcher.poll.return_value = run_guest_restart.LOOP_GUARD_STATUS
+
+        def launch(*_args, stdout, **_kwargs):
+            stdout.write(b"guest restarting (command test)\r" * 4)
+            stdout.write(b"restarted 5 times in a row\n")
+            stdout.flush()
+            return launcher
+
+        with (
+            mock.patch.object(run_guest_restart.subprocess, "Popen", side_effect=launch),
+            self.assertRaisesRegex(RuntimeError, "booted again 1 times"),
+        ):
+            run_guest_restart.run_loop_guard(self.arguments, "gadgets")
 
 
 if __name__ == "__main__":

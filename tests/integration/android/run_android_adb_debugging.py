@@ -54,9 +54,11 @@ import time
 from typing import Callable
 
 REPOSITORY = pathlib.Path(__file__).resolve().parents[3]
-LAUNCHER = REPOSITORY / "tools" / "boot_android.py"
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
+import android_test_launcher  # noqa: E402
 import slot_ports  # noqa: E402
+from android_test_launcher import boot_android  # noqa: E402
+from launcher_sample import sample_launcher  # noqa: E402
 
 DEFAULT_ADB_PORT = 5575
 SETTLE_SECONDS = 30
@@ -242,7 +244,12 @@ def listed_state(listing: str, serial: str) -> str:
 
 
 def wait_for(
-    description: str, probe: Callable[[], bool], seconds: int, guest: subprocess.Popen | None = None
+    description: str,
+    probe: Callable[[], bool],
+    seconds: float,
+    guest: subprocess.Popen | None = None,
+    *,
+    sample_report: pathlib.Path | None = None,
 ) -> None:
     """Poll the probe until it is true; a probe that raises is not true yet."""
     deadline = time.monotonic() + seconds
@@ -257,6 +264,8 @@ def wait_for(
         except (Failure, subprocess.TimeoutExpired):
             pass
         time.sleep(1)
+    if sample_report is not None:
+        sample_launcher(guest, sample_report)
     raise Failure(f"{description}: not within {seconds} s")
 
 
@@ -265,20 +274,25 @@ def boot_id(device: Device) -> str:
 
 
 def wait_booted(
-    device: Device, seconds: int, guest: subprocess.Popen | None, previous_boot: str | None = None
+    device: Device,
+    seconds: float,
+    guest: subprocess.Popen | None,
+    previous_boot: str | None = None,
+    *,
+    sample_report: pathlib.Path | None = None,
 ) -> None:
     def booted() -> bool:
         if not device.connect() or device.getprop("sys.boot_completed") != "1":
             return False
         return previous_boot is None or boot_id(device) != previous_boot
 
-    wait_for("the guest to be booted", booted, seconds, guest)
+    wait_for("the guest to be booted", booted, seconds, guest, sample_report=sample_report)
 
 
-def reboot(device: Device, seconds: int, guest: subprocess.Popen | None) -> None:
+def reboot(device: Device, seconds: int, guest: subprocess.Popen | None, log: pathlib.Path) -> None:
     previous = boot_id(device)
     device.run("-s", device.serial, "reboot", timeout=30)
-    wait_booted(device, seconds, guest, previous)
+    wait_booted(device, seconds, guest, previous, sample_report=log.with_suffix(".sample.txt"))
 
 
 def free_loopback_port() -> int:
@@ -383,14 +397,16 @@ def check_toggle(device: Device) -> None:
     print("toggle off: adb dropped, adbd restarted once and serving the host")
 
 
-def check_reboot(device: Device, seconds: int, guest: subprocess.Popen | None) -> None:
+def check_reboot(
+    device: Device, seconds: int, guest: subprocess.Popen | None, log: pathlib.Path
+) -> None:
     device.shell("settings put global adb_enabled 1")
     wait_for(
         "persist.sys.usb.config to record the setting",
         lambda: device.getprop("persist.sys.usb.config") == "adb",
         SETTLE_SECONDS,
     )
-    reboot(device, seconds, guest)
+    reboot(device, seconds, guest, log)
     wait_for(
         "adb_enabled to be 1 after the reboot",
         lambda: device.setting("adb_enabled") == "1",
@@ -404,7 +420,7 @@ def check_reboot(device: Device, seconds: int, guest: subprocess.Popen | None) -
         lambda: device.connect() and not usb_debugging_recorded(device.getprop(USB_CONFIG)),
         RECONNECT_SECONDS,
     )
-    reboot(device, seconds, guest)
+    reboot(device, seconds, guest, log)
     wait_for(
         "adb_enabled to be 0 after the reboot",
         lambda: device.setting("adb_enabled") == "0",
@@ -465,16 +481,6 @@ def check_key_rule(device: Device, scratch: pathlib.Path) -> None:
         device.turn_debugging_off()
 
 
-def stop_launcher(guest: subprocess.Popen) -> None:
-    if guest.poll() is None:
-        guest.send_signal(signal.SIGTERM)
-        try:
-            guest.wait(timeout=120)
-        except subprocess.TimeoutExpired:
-            guest.kill()
-            guest.wait(timeout=30)
-
-
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
@@ -516,12 +522,12 @@ def main() -> int:
         serial = options.serial or f"127.0.0.1:{options.adb_port}"
         log_path = scratch / "launcher.log"
         try:
+            device = Device(adb, serial, environment)
             if not options.serial:
+                instance = scratch / "instance"
                 command = [
-                    sys.executable,
-                    str(LAUNCHER),
                     "--instance",
-                    str(scratch / "instance"),
+                    str(instance),
                     "--adb",
                     adb,
                     "--adb-port",
@@ -537,22 +543,18 @@ def main() -> int:
                     command += ["--release", str(options.release)]
                 if options.emulator:
                     command += ["--emulator", str(options.emulator)]
-                launcher_environment = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
-                with open(log_path, "wb") as log:
-                    guest = subprocess.Popen(
-                        command,
-                        stdin=subprocess.DEVNULL,
-                        stdout=log,
-                        stderr=subprocess.STDOUT,
-                        env=launcher_environment,
-                    )
-            device = Device(adb, serial, environment)
-            wait_booted(device, options.boot_timeout, guest)
+                guest, identity = android_test_launcher.launch(
+                    command,
+                    log_path,
+                    lambda seconds, process: wait_booted(device, seconds, process),
+                )
+            else:
+                wait_booted(device, options.boot_timeout, None)
             check_fresh(device)
             print("fresh data: debugging off, adbd serving the host")
             check_root_refused(device)
             check_toggle(device)
-            check_reboot(device, options.boot_timeout, guest)
+            check_reboot(device, options.boot_timeout, guest, log_path)
             if device.getprop("ro.boot.kernarium.adb_auth") == "1":
                 check_key_rule(device, scratch)
             else:
@@ -561,7 +563,13 @@ def main() -> int:
                 )
             print("PASS")
             return 0
-        except (Failure, subprocess.TimeoutExpired, OSError) as problem:
+        except (
+            Failure,
+            boot_android.LauncherError,
+            boot_android.android_instance.InstanceError,
+            subprocess.TimeoutExpired,
+            OSError,
+        ) as problem:
             print(f"FAIL: {problem}", file=sys.stderr)
             if log_path.is_file():
                 print(
@@ -574,18 +582,7 @@ def main() -> int:
             ignore_termination()
             stop_private_servers()
             if guest is not None:
-                stop_launcher(guest)
-                # The shared server stays up; only the guest this run launched is dropped.
-                # A guest named by --serial is someone else's and stays connected.
-                subprocess.run(
-                    [adb, "disconnect", serial],
-                    env=environment,
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=30,
-                    check=False,
-                )
+                android_test_launcher.stop(guest, instance, identity, adb, serial)
 
 
 if __name__ == "__main__":

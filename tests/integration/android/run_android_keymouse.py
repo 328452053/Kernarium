@@ -64,6 +64,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 REPOSITORY = HERE.parents[2]
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
 import slot_ports  # noqa: E402
+from launcher_sample import sample_launcher  # noqa: E402
 
 SPEC = importlib.util.spec_from_file_location(
     "boot_android", REPOSITORY / "tools" / "boot_android.py"
@@ -1153,14 +1154,18 @@ def reboot(guest: Guest, options: argparse.Namespace) -> None:
     deadline = time.monotonic() + REBOOT_SECONDS
     while time.monotonic() < deadline:
         guest.alive()
-        subprocess.run(
-            [guest.adb, "connect", guest.serial],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=30,
-            check=False,
-        )
+        try:
+            subprocess.run(
+                [guest.adb, "connect", guest.serial],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=30,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            sample_launcher(guest.process, guest.log.with_suffix(".sample.txt"))
+            raise
         try:
             if booted() is None:
                 break
@@ -1168,6 +1173,7 @@ def reboot(guest: Guest, options: argparse.Namespace) -> None:
             pass
         time.sleep(2)
     else:
+        sample_launcher(guest.process, guest.log.with_suffix(".sample.txt"))
         raise Failure(f"the guest did not boot again within {REBOOT_SECONDS} s")
     time.sleep(SETTLE_SECONDS)
 

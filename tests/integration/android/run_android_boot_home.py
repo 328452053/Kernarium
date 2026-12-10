@@ -59,6 +59,7 @@ REPOSITORY = HERE.parents[2]
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
 sys.path.insert(0, str(HERE))
 import slot_ports  # noqa: E402
+from launcher_sample import sample_launcher  # noqa: E402
 
 SPEC = importlib.util.spec_from_file_location(
     "run_android_getdents", HERE / "run_android_getdents.py"
@@ -254,6 +255,7 @@ def reboot(guest: Guest, boot_timeout: int) -> None:
                 return
         except subprocess.TimeoutExpired:
             continue
+    sample_launcher(guest.process, guest.log.with_suffix(".sample.txt"))
     raise Failure("the guest did not boot again after `adb reboot`")
 
 

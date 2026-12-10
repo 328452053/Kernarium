@@ -75,7 +75,6 @@ __import__("sys").dont_write_bytecode = True
 
 import argparse
 import json
-import os
 import pathlib
 import re
 import secrets
@@ -90,11 +89,13 @@ import time
 from typing import Callable
 
 REPOSITORY = pathlib.Path(__file__).resolve().parents[3]
-LAUNCHER = REPOSITORY / "tools" / "boot_android.py"
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-import slot_ports  # noqa: E402
+import android_test_launcher  # noqa: E402
 import property_probe_apk  # noqa: E402
+import slot_ports  # noqa: E402
+from android_test_launcher import boot_android  # noqa: E402
+from launcher_sample import sample_launcher  # noqa: E402
 
 DEFAULT_ADB_PORT = 5575
 IDENTITY_FILE = "identity.json"
@@ -115,7 +116,6 @@ LINK_NAMES = ("eth0", "buried_eth0", "wlan0")
 LOWER_DEVICES = ("eth0", "buried_eth0")
 PROBE_SECONDS = 60
 LEASE_SECONDS = 120
-STOP_SECONDS = 120
 SETTLE_SECONDS = 60
 TERMINATION_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 MAC_PATTERN = re.compile(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}")
@@ -230,7 +230,12 @@ class Device:
 
 
 def wait_for(
-    description: str, probe: Callable[[], bool], seconds: int, guest: subprocess.Popen | None = None
+    description: str,
+    probe: Callable[[], bool],
+    seconds: float,
+    guest: subprocess.Popen | None = None,
+    *,
+    sample_report: pathlib.Path | None = None,
 ) -> None:
     """Poll the probe until it is true; a probe that raises is not true yet."""
     deadline = time.monotonic() + seconds
@@ -245,6 +250,8 @@ def wait_for(
         except (Failure, subprocess.TimeoutExpired):
             pass
         time.sleep(1)
+    if sample_report is not None:
+        sample_launcher(guest, sample_report)
     raise Failure(f"{description}: not within {seconds} s")
 
 
@@ -253,14 +260,19 @@ def boot_id(device: Device) -> str:
 
 
 def wait_booted(
-    device: Device, seconds: int, guest: subprocess.Popen | None, previous_boot: str | None = None
+    device: Device,
+    seconds: float,
+    guest: subprocess.Popen | None,
+    previous_boot: str | None = None,
+    *,
+    sample_report: pathlib.Path | None = None,
 ) -> None:
     def booted() -> bool:
         if not device.connect() or device.getprop("sys.boot_completed") != "1":
             return False
         return previous_boot is None or boot_id(device) != previous_boot
 
-    wait_for("the guest to be booted", booted, seconds, guest)
+    wait_for("the guest to be booted", booted, seconds, guest, sample_report=sample_report)
 
 
 class Guest:
@@ -274,14 +286,13 @@ class Guest:
         self.log = log
         self.process: subprocess.Popen | None = None
         self.connected = True
+        self.booted_release: boot_android.android_instance.Release | None = None
         self.device = Device(options.adb, f"127.0.0.1:{options.adb_port}")
 
-    def start(self) -> None:
+    def start(self, *, replacement_boot: bool = False) -> None:
         self.connected = True
         options = self.options
         command = [
-            sys.executable,
-            str(LAUNCHER),
             "--instance",
             str(self.instance),
             "--adb",
@@ -299,28 +310,23 @@ class Guest:
             command += ["--release", str(options.release)]
         if options.emulator:
             command += ["--emulator", str(options.emulator)]
-        with open(self.log, "ab") as log:
-            self.process = subprocess.Popen(
-                command,
-                stdin=subprocess.DEVNULL,
-                stdout=log,
-                stderr=subprocess.STDOUT,
-                env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
-            )
-        wait_booted(self.device, options.boot_timeout, self.process)
+        self.process, identity = android_test_launcher.launch(
+            command,
+            self.log,
+            lambda seconds, process: wait_booted(self.device, seconds, process),
+            replacement_boot=replacement_boot,
+        )
+        self.booted_release = identity
 
     def stop(self) -> None:
-        """Ends the launcher and drops the connection; neither a launcher that ignores SIGTERM
-        nor an adb that times out keeps the other half from running."""
+        """Ends the launcher and drops its adb connection."""
         process, self.process = self.process, None
+        identity, self.booted_release = self.booted_release, None
         try:
-            if process is not None and process.poll() is None:
-                process.send_signal(signal.SIGTERM)
-                try:
-                    process.wait(timeout=STOP_SECONDS)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(timeout=30)
+            if process is not None:
+                boot_android.stop_guest(process)
+                if identity is not None and process.returncode == 0:
+                    boot_android.android_instance.complete(self.instance, identity)
         finally:
             self.disconnect()
 
@@ -337,7 +343,13 @@ class Guest:
     def reboot(self) -> None:
         previous = boot_id(self.device)
         self.device.run("-s", self.device.serial, "reboot", timeout=30)
-        wait_booted(self.device, self.options.boot_timeout, self.process, previous)
+        wait_booted(
+            self.device,
+            self.options.boot_timeout,
+            self.process,
+            previous,
+            sample_report=self.log.with_suffix(".sample.txt"),
+        )
 
 
 class Identity:
@@ -858,7 +870,7 @@ def main() -> int:
             print("reboot: identity kept")
 
             first.stop()
-            first.start()
+            first.start(replacement_boot=True)
             if not check_guest_matches_file(first.device, first.instance).same_as(identity):
                 raise Failure("a new launch of the instance changed the identity")
             if read_identity_file(first.instance)[0] != file_before:
@@ -873,7 +885,7 @@ def main() -> int:
             # An installation of an earlier build has the identity file alone: the next launch
             # keeps that file byte for byte, and makes the Bluetooth file for it.
             (first.instance / BLUETOOTH_FILE).unlink()
-            first.start()
+            first.start(replacement_boot=True)
             if not check_guest_matches_file(first.device, first.instance).same_as(identity):
                 raise Failure(
                     "the launch of an installation with no Bluetooth file changed the identity"
@@ -908,7 +920,13 @@ def main() -> int:
             )
             print("PASS")
             return 0
-        except (Failure, subprocess.TimeoutExpired, OSError) as problem:
+        except (
+            Failure,
+            boot_android.LauncherError,
+            boot_android.android_instance.InstanceError,
+            subprocess.TimeoutExpired,
+            OSError,
+        ) as problem:
             known = known_values([scratch / "first", scratch / "second"], probes)
             print(f"FAIL: {mask(str(problem), known)}", file=sys.stderr)
             if log_path.is_file():

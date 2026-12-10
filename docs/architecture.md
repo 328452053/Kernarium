@@ -388,6 +388,7 @@ Launchers own in-process guest endpoints during boot construction and give
 them to the emulator with each run attempt. The emulator transfers them at
 kernel entry and closes them on earlier refusal. A restart retry retires the
 refused attempt's services and constructs fresh endpoints.
+In-process services report startup waits every 30 seconds on a best-effort basis.
 
 **Idle transport and request gate.** In-process transports block while idle
 (`device/vhost_user/in_process_vhost_user_service.hpp`), waking only on guest

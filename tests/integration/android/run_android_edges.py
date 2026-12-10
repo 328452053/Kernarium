@@ -121,6 +121,7 @@ Failure = base.Failure
 
 import edges_boot  # noqa: E402
 import edges_probe_dex  # noqa: E402
+from launcher_sample import sample_launcher  # noqa: E402
 
 GOLDEN = REPOSITORY / "tests" / "unit" / "andarium" / "fixtures" / "edges-golden.txt"
 KEY = "kernarium_display_edges"
@@ -901,6 +902,8 @@ def start_guest(
     edges_value: str | None = None,
     safe_mode: bool = False,
     boot_mode: str | None = None,
+    *,
+    replacement_boot: bool = False,
 ) -> "base.Guest":
     """base.start_guest at the display's size and density, on the given instance (the same one again for a restart).
     With `settle` false the guest is returned the moment `sys.boot_completed` shows, as a host that keys on it sees it. A
@@ -971,10 +974,17 @@ def start_guest(
         guest = base.Guest(adb, serial, process, log, activity, console)
         if watch is not None:
             watch.start(guest)
-        boot_android.wait_for_adb(adb, serial, process, options.boot_timeout)
+        try:
+            boot_android.wait_for_adb(adb, serial, process, options.boot_timeout)
+        except boot_android.LauncherError:
+            if replacement_boot:
+                sample_launcher(process, log.with_suffix(".sample.txt"))
+            raise
         if boot_mode == "recovery":
             return guest
         if not boot_android.wait_for_boot_completed(adb, serial, process, options.boot_timeout):
+            if replacement_boot:
+                sample_launcher(process, log.with_suffix(".sample.txt"))
             raise Failure("Android did not reach sys.boot_completed")
         boot_android.android_instance.booted(instance, identity)
         if fresh:
@@ -1029,6 +1039,7 @@ def restart(run: Run, settle: bool = True, stop_at: float | None = None) -> floa
             settle=settle,
             watch=watch,
             edges_value=getattr(run, "boot_value", None),
+            replacement_boot=True,
         )
     finally:
         watch.finish()
@@ -2236,6 +2247,7 @@ def observe_boot(
         watch=watch,
         edges_value=value,
         safe_mode=safe_mode,
+        replacement_boot=True,
     )
     run.edges.guest = run.guest
     run.edges.commit_times.clear()
@@ -2787,6 +2799,7 @@ def check_boot_recovery(run: Run) -> None:
         settle=False,
         edges_value=value,
         boot_mode="recovery",
+        replacement_boot=True,
     )
     try:
         state = run.guest.adb_run("get-state", timeout=30).stdout.decode(errors="replace").strip()

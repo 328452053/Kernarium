@@ -4027,7 +4027,8 @@ class RestartTests(unittest.TestCase):
         first = mock.Mock(serial="127.0.0.1:5580")
         started = []
 
-        def start(passed, again, adb, private):
+        def start(passed, again, adb, private, *, replacement_boot):
+            self.assertTrue(replacement_boot)
             started.append((passed, again, adb, private))
             return "second guest"
 
