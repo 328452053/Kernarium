@@ -157,6 +157,33 @@ public:
 		descriptor_ = bindServer(path_);
 	}
 
+	/* The reset Darwin leaves on the console when a request's socket closes
+	 * while its reply is being sent: the console's socket is connected to a
+	 * socket that then closes. */
+	void leaveReset() const
+	{
+		const std::string peerPath = path_ + "-peer";
+		const int peer = bindServer(peerPath);
+		sockaddr_un address {};
+		address.sun_family = AF_UNIX;
+		std::memcpy(address.sun_path, peerPath.c_str(),
+			peerPath.size() + 1U);
+		require(::connect(descriptor_,
+			reinterpret_cast<const sockaddr *>(&address),
+			sizeof(address)) == 0);
+		(void)::close(peer);
+		(void)::unlink(peerPath.c_str());
+	}
+
+	/* Poll and read as the fixture would, before a client can queue data. */
+	void expectNoRequest() const
+	{
+		if (!awaitRequest(descriptor_, 0))
+			return;
+		(void)answer();
+		uml::testing::fail("a reset before the request was taken for one");
+	}
+
 	/* Answers `count` requests in another thread while `operation` runs,
 	 * and returns them in the order they arrived. */
 	template<typename Operation>
@@ -3012,6 +3039,23 @@ void aQuiesceDoesNotWaitForAMemoryRequest()
 	(void)hibernationLog.take();
 }
 
+/* A reset on the console is no request, and costs the next reply nothing. */
+void aResetLeftOnTheConsoleIsNoRequest()
+{
+	const auto emulator = makeEmulator();
+	FakeGuestConsole console;
+	console.leaveReset();
+	console.expectNoRequest();
+
+	auto settle = blankSettle();
+	console.onRequest = [&](const std::string &) { console.leaveReset(); };
+	require(console.requests(1U, [&] {
+		require(uml_emulator_sync(emulator.get(), &settle) == 0);
+	}) == Requests {"sync"});
+	require(settle.guest_storage == UML_EMULATOR_GUEST_STORAGE_CONFIRMED,
+		"a reset before the reply lost the reply");
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -3110,6 +3154,7 @@ int main(int argc, char **argv)
 	aPressureEndMetByAQuiesceThatLeavesTheGuestRunningIsSentWhenItEnds();
 	aPressureTrimBesideATrimChangeIsBusyThenSent();
 	aQuiesceDoesNotWaitForAMemoryRequest();
+	aResetLeftOnTheConsoleIsNoRequest();
 	aQuiesceBesideAPressureTrimThatSpentTheWaitSendsNoSecondTrim();
 	aQuiesceBesideAPressureTrimWaitsForWhatIsLeft();
 	aQuiesceWithNothingAheadWaitsTheWholeTrimWait();

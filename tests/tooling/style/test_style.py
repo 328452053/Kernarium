@@ -462,9 +462,9 @@ class EquivalenceCases(RepoCase):
             ),
             (
                 "swift",
-                "let action = handler(value)\n",
-                "let action = handler( value )\n",
-                "let action = handler\n(value)\n",
+                'let action = handler(value)\nlet items = [1, 2]\nlet map = ["a": 1,]\n',
+                'let action = handler( value )\nlet items = [\n    1, 2,\n]\nlet map = ["a": 1]\n',
+                'let action = handler\n(value)\nlet items = [1, 2]\nlet map = ["a": 1]\n',
             ),
             (
                 "swift",
@@ -675,6 +675,137 @@ class EquivalenceCases(RepoCase):
         self.git("rm", "-q", "pkg/other.py")
         self.git(
             "-c", "commit.gpgsign=false", "commit", "-q", "-F", "-", input="Delete Python file\n"
+        )
+        del_rev = self.git("rev-parse", "HEAD")
+        self.run_command(
+            sys.executable,
+            tool,
+            "--rev-range",
+            f"{reformatted}..{del_rev}",
+            expected=1,
+            text="missing or non-regular",
+        )
+
+    def test_swift_revision_comparison_and_zero_file_refusal(self):
+        tool = ROOT / "tools/style/verify-swift-equivalence.py"
+        before_code = 'let items=[1,2]\nlet text="""\n a\n """\n'
+        after_code = 'let items = [\n    1, 2,\n]\nlet text = "a"\n'
+        self.put("pkg/Sample.swift", before_code)
+        self.put("pkg/Other.swift", "let z=3\n")
+        self.put("generated/G.swift", "let b=1\n")
+        self.put("notes.txt", "v1\n")
+        base = self.commit(
+            "Add Swift fixtures",
+            "pkg/Sample.swift",
+            "pkg/Other.swift",
+            "generated/G.swift",
+            "notes.txt",
+        )
+
+        # Zero files changed fails loudly.
+        self.run_command(
+            sys.executable,
+            tool,
+            "--rev-range",
+            f"{base}..{base}",
+            expected=1,
+            text="checked zero files",
+        )
+
+        # Excluded and non-Swift edits alone also count as zero checked files.
+        self.put("generated/G.swift", "let b = 1\n")
+        self.put("notes.txt", "v2\n")
+        only_excluded = self.commit(
+            "Edit excluded and text files", "generated/G.swift", "notes.txt"
+        )
+        self.run_command(
+            sys.executable,
+            tool,
+            "--rev-range",
+            f"{base}..{only_excluded}",
+            expected=1,
+            text="checked zero files",
+        )
+
+        # Reformatting commits pass even when staged and working trees contain broken edits.
+        self.put("pkg/Sample.swift", after_code)
+        self.put("pkg/Other.swift", "let z = 3\n")
+        self.put("notes.txt", "v3\n")
+        reformatted = self.commit("Format pkg", "pkg/Sample.swift", "pkg/Other.swift", "notes.txt")
+        self.put("pkg/Sample.swift", "func broken( {\n")
+        self.git("add", "--", "pkg/Sample.swift")
+        self.put("pkg/Sample.swift", "let x = 999\n")
+        self.run_command(
+            sys.executable,
+            tool,
+            "--rev-range",
+            f"{only_excluded}..{reformatted}",
+            text="equivalent (2 files)",
+        )
+        self.run_command(
+            sys.executable,
+            tool,
+            "--rev-range",
+            f"{only_excluded}..{reformatted}",
+            "--paths",
+            "pkg/Other.swift",
+            text="equivalent (1 files)",
+        )
+        self.run_command(
+            sys.executable,
+            tool,
+            "--rev-range",
+            f"{only_excluded}..{reformatted}",
+            "--paths",
+            "missing",
+            expected=1,
+            text="checked zero files",
+        )
+
+        # Restore working tree and index before committing a string-literal mutant.
+        self.git("reset", "--hard", reformatted)
+        self.put("pkg/Sample.swift", 'let items = [\n    1, 2,\n]\nlet text = "b"\n')
+        mutant = self.commit("Mutate string literal", "pkg/Sample.swift")
+        self.put("pkg/Sample.swift", after_code)
+        self.run_command(
+            sys.executable,
+            tool,
+            "--rev-range",
+            f"{reformatted}..{mutant}",
+            expected=1,
+            text="string literals: pkg/Sample.swift",
+        )
+        self.git("reset", "--hard", mutant)
+
+        # File mode changes, added files, and deleted files are rejected.
+        self.git("switch", "-c", "mode-check", reformatted)
+        (self.repo / "pkg/Sample.swift").chmod(0o755)
+        chmod_rev = self.commit("Change mode", "pkg/Sample.swift")
+        self.run_command(
+            sys.executable,
+            tool,
+            "--rev-range",
+            f"{reformatted}..{chmod_rev}",
+            expected=1,
+            text="file mode changed",
+        )
+
+        self.git("switch", "-c", "add-check", reformatted)
+        self.put("pkg/Added.swift", "let w = 4\n")
+        add_rev = self.commit("Add Swift file", "pkg/Added.swift")
+        self.run_command(
+            sys.executable,
+            tool,
+            "--rev-range",
+            f"{reformatted}..{add_rev}",
+            expected=1,
+            text="missing or non-regular",
+        )
+
+        self.git("switch", "-c", "del-check", reformatted)
+        self.git("rm", "-q", "pkg/Other.swift")
+        self.git(
+            "-c", "commit.gpgsign=false", "commit", "-q", "-F", "-", input="Delete Swift file\n"
         )
         del_rev = self.git("rev-parse", "HEAD")
         self.run_command(
