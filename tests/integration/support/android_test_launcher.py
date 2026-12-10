@@ -1,13 +1,17 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Start an Android test guest with the row as the launcher process's parent."""
 
+import importlib.util
 import os
-from pathlib import Path
 import subprocess
-import sys
+from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
-import boot_android  # noqa: E402
+REPOSITORY = Path(__file__).resolve().parents[3]
+# Reuse the Android launcher's instance and command builders as the other Android runners do.
+SPEC = importlib.util.spec_from_file_location("boot_android", REPOSITORY / "tools/boot_android.py")
+assert SPEC is not None and SPEC.loader is not None
+boot_android = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(boot_android)
 
 
 def launch(

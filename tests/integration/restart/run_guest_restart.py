@@ -379,15 +379,15 @@ def run_loop_guard(arguments: argparse.Namespace, engine: str) -> None:
             try:
                 status = launcher.wait(timeout=LOOP_GUARD_SECONDS)
             except subprocess.TimeoutExpired as error:
-                try:
-                    sample_launcher(launcher, log)
-                finally:
-                    launcher.kill()
-                    launcher.wait(timeout=30)
+                sample_launcher(launcher, log)
                 raise RuntimeError(
                     f"{engine}: a guest that restarts at once was still booting "
                     f"after {LOOP_GUARD_SECONDS} s"
                 ) from error
+            finally:
+                if launcher.poll() is None:
+                    launcher.kill()
+                    launcher.wait(timeout=30)
         output = log.read_text(errors="replace")
     restarts = len(re.findall(r"^guest restarting \(command ", output, re.M))
     if status != LOOP_GUARD_STATUS:

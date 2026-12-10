@@ -58,8 +58,8 @@ HERE = pathlib.Path(__file__).resolve().parent
 REPOSITORY = HERE.parents[2]
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
 sys.path.insert(0, str(HERE))
-from launcher_sample import sample_launcher  # noqa: E402
 import slot_ports  # noqa: E402
+from launcher_sample import sample_launcher  # noqa: E402
 
 SPEC = importlib.util.spec_from_file_location(
     "run_android_getdents", HERE / "run_android_getdents.py"

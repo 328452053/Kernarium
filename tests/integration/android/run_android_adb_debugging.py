@@ -56,9 +56,9 @@ from typing import Callable
 REPOSITORY = pathlib.Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
 import android_test_launcher  # noqa: E402
+import slot_ports  # noqa: E402
 from android_test_launcher import boot_android  # noqa: E402
 from launcher_sample import sample_launcher  # noqa: E402
-import slot_ports  # noqa: E402
 
 DEFAULT_ADB_PORT = 5575
 SETTLE_SECONDS = 30
@@ -579,7 +579,7 @@ def main() -> int:
             ignore_termination()
             stop_private_servers()
             if guest is not None:
-                stop_launcher(guest)
+                boot_android.stop_guest(guest)
                 # The shared server stays up; only the guest this run launched is dropped.
                 # A guest named by --serial is someone else's and stays connected.
                 subprocess.run(

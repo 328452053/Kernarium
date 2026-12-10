@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Best-effort stack evidence from a launcher owned by an integration row."""
 
-from pathlib import Path
 import subprocess
 import sys
+from pathlib import Path
 
 SAMPLE = "/usr/bin/sample"
 SAMPLE_TIMEOUT = 8

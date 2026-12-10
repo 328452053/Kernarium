@@ -113,8 +113,8 @@ from dataclasses import dataclass
 HERE = pathlib.Path(__file__).resolve().parent
 REPOSITORY = HERE.parents[2]
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
-from launcher_sample import sample_launcher  # noqa: E402
 import slot_ports  # noqa: E402
+from launcher_sample import sample_launcher  # noqa: E402
 
 
 def load(name: str, path: pathlib.Path):

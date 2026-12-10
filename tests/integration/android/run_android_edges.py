@@ -119,9 +119,9 @@ SPEC.loader.exec_module(base)
 boot_android = base.boot_android
 Failure = base.Failure
 
-from launcher_sample import sample_launcher  # noqa: E402
 import edges_boot  # noqa: E402
 import edges_probe_dex  # noqa: E402
+from launcher_sample import sample_launcher  # noqa: E402
 
 GOLDEN = REPOSITORY / "tests" / "unit" / "andarium" / "fixtures" / "edges-golden.txt"
 KEY = "kernarium_display_edges"

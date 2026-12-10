@@ -75,7 +75,6 @@ __import__("sys").dont_write_bytecode = True
 
 import argparse
 import json
-import os
 import pathlib
 import re
 import secrets
@@ -93,10 +92,10 @@ REPOSITORY = pathlib.Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import android_test_launcher  # noqa: E402
+import property_probe_apk  # noqa: E402
+import slot_ports  # noqa: E402
 from android_test_launcher import boot_android  # noqa: E402
 from launcher_sample import sample_launcher  # noqa: E402
-import slot_ports  # noqa: E402
-import property_probe_apk  # noqa: E402
 
 DEFAULT_ADB_PORT = 5575
 IDENTITY_FILE = "identity.json"

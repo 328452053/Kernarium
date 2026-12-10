@@ -181,8 +181,8 @@ BOOT_SCRIPT = (
 )
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
 import gpu_suspend_log  # noqa: E402
-from launcher_sample import sample_launcher  # noqa: E402
 import slot_ports  # noqa: E402
+from launcher_sample import sample_launcher  # noqa: E402
 
 
 def load_module(name: str, path: pathlib.Path):
