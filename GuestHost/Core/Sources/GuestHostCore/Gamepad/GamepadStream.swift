@@ -14,7 +14,11 @@ import Foundation
 /// **What is never dropped.** A `CREATE`, a `DESTROY` and the replies to the
 /// driver reach the relay or the connection is closed: a part of a frame cannot
 /// be taken back, and the relay makes every device again on the next one.
-/// Anything written before them goes first.
+/// Anything written before them goes first. A `DESTROY` that finds the
+/// connection full waits its turn behind what is waiting (at most one for each
+/// slot): the last report of the device it ends, which is its final release,
+/// goes before it, and nothing blocks the caller. The other three frames close
+/// the connection in that case.
 ///
 /// **What is.** An input report is only a state. When the connection cannot
 /// take it, the newest report of each slot is kept (at most 8, a few bytes
@@ -42,8 +46,25 @@ public final class GamepadStream: @unchecked Sendable {
     }
 
     private struct PendingKey: Hashable {
+        /// A report's id, or the one of a `DESTROY`, which no report has: a
+        /// frame of the control path is the only one that waits as a frame.
+        enum Kind: Hashable {
+            case report(UInt8)
+            case destroy
+        }
+
         var slot: Int
-        var reportID: UInt8
+        var kind: Kind
+
+        init(slot: Int, reportID: UInt8) {
+            self.slot = slot
+            kind = .report(reportID)
+        }
+
+        init(destroying slot: Int) {
+            self.slot = slot
+            kind = .destroy
+        }
     }
 
     private enum Flush { case done, blocked, failed }
@@ -119,7 +140,10 @@ public final class GamepadStream: @unchecked Sendable {
             case .input(let slot, let report):
                 let closed = submitLocked(slot: slot, report: report, bytes: frame.encoded)
                 return (closed == nil, closed)
-            case .create, .destroy, .getReportReply, .setReportReply:
+            case .destroy(let slot):
+                let closed = sendDestroyLocked(slot: slot, bytes: frame.encoded)
+                return (closed == nil, closed)
+            case .create, .getReportReply, .setReportReply:
                 let closed = sendControlLocked(frame)
                 return (closed == nil, closed)
             }
@@ -183,16 +207,52 @@ public final class GamepadStream: @unchecked Sendable {
         return nil
     }
 
+    /// Writes a `DESTROY` after everything before it, or queues it behind what
+    /// the connection cannot take yet. The reports of the slot that are waiting
+    /// stay ahead of it: the last of them is the device's final release, which
+    /// the guest must see before the device goes. One waits at most for each
+    /// slot (a second one for the same slot is the same frame).
+    private func sendDestroyLocked(slot: Int, bytes: [UInt8]) -> UInt64? {
+        if !partial.isEmpty || !order.isEmpty {
+            switch flushLocked() {
+            case .done:
+                cancelWriterLocked()
+            case .blocked:
+                let key = PendingKey(destroying: slot)
+                if pending[key] == nil { order.append(key) }
+                pending[key] = bytes
+                armWriterLocked()
+                return nil
+            case .failed:
+                return closeStream() ? generation : nil
+            }
+        }
+        let sent = write(bytes)
+        if sent == bytes.count { return nil }
+        if sent >= 0 {
+            partial = Array(bytes[sent...])
+        } else if wouldBlock() {
+            let key = PendingKey(destroying: slot)
+            pending[key] = bytes
+            order.append(key)
+        } else {
+            return closeStream() ? generation : nil
+        }
+        armWriterLocked()
+        return nil
+    }
+
     /// Writes a frame that is never dropped, after everything before it.
     private func sendControlLocked(_ frame: GamepadHostFrame) -> UInt64? {
-        // The reports of a slot that is made or destroyed are of the device
-        // that was; they are not written after the frame.
-        switch frame {
-        case .create, .destroy:
-            for key in order where key.slot == frame.slot { pending[key] = nil }
-            order.removeAll { $0.slot == frame.slot }
-        default:
-            break
+        // The reports of a slot that is made are of the device that was; they
+        // are not written after the frame. A `DESTROY` of the slot that still
+        // waits is not one of them: it goes first, and the connection closes
+        // below if it cannot.
+        if case .create = frame {
+            for key in order where key.slot == frame.slot {
+                if case .report = key.kind { pending[key] = nil }
+            }
+            order.removeAll { $0.slot == frame.slot && pending[$0] == nil }
         }
         if !partial.isEmpty || !order.isEmpty {
             guard flushLocked() == .done else { return closeStream() ? generation : nil }
