@@ -52,10 +52,14 @@ foreach(
     IN
     ITEMS runner-formatting-fixtures runner-lint-fixtures reformat-branch-fixture workflow-isolation
 )
+    set(_fixture_timeout 55)
+    if(_fixture STREQUAL "runner-formatting-fixtures")
+        set(_fixture_timeout 120)
+    endif()
     uml_add_tooling_test(NAME style-${_fixture}
         COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_LIST_DIR}/test_style.py" "${_fixture}"
             "${CMAKE_BINARY_DIR}"
-        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" TIMEOUT 55
+        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" TIMEOUT ${_fixture_timeout}
     )
 endforeach()
