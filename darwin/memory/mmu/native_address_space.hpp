@@ -22,6 +22,71 @@
 
 namespace uml::memory {
 
+namespace testing {
+struct NativeDirectSyncAccess;
+}
+
+/* The owning space serializes advance() and remember() with its slot mutex.
+ * Readers only touch these atomics. Slot addresses fit in 48 bits and have
+ * at least 12 low zero bits. */
+template<unsigned EpochBits>
+class NativeDirectSyncCache final {
+	static_assert(EpochBits > 0 && EpochBits <= 28);
+	static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
+	static constexpr auto epoch_mask = (std::uint64_t{1} << EpochBits) - 1;
+	static constexpr std::size_t entries = 4096;
+
+public:
+	void advance() noexcept
+	{
+		const auto next = epoch_.load(std::memory_order_relaxed) + 1;
+		if ((next & epoch_mask) == 0)
+			for (auto &entry : slots_)
+				entry.store(0, std::memory_order_relaxed);
+		/* Publish the cleared table before reusing a tag. Acquire ordering
+		 * keeps the subsequent slot changes after invalidation. */
+		epoch_.fetch_add(1, std::memory_order_acq_rel);
+	}
+
+	void remember(std::uintptr_t slot, std::size_t host_page) noexcept
+	{
+		if (!eligible(slot))
+			return;
+		const auto epoch = epoch_.load(std::memory_order_relaxed);
+		slots_[(slot / host_page) % entries].store(word(slot, epoch),
+			std::memory_order_release);
+	}
+
+	[[nodiscard]] bool contains(std::uintptr_t slot,
+		std::size_t host_page) const noexcept
+	{
+		if (!eligible(slot))
+			return false;
+		const auto epoch = epoch_.load(std::memory_order_acquire);
+		const auto entry = slots_[(slot / host_page) % entries].load(
+			std::memory_order_acquire);
+		/* A published entry is a verdict reached under the mutex. The
+		 * full epoch check also rejects a reader that overlaps tag reuse. */
+		return entry == word(slot, epoch) &&
+			epoch_.load(std::memory_order_acquire) == epoch;
+	}
+
+private:
+	[[nodiscard]] static bool eligible(std::uintptr_t slot) noexcept
+	{
+		return slot != 0 && slot < (std::uintptr_t{1} << 48);
+	}
+
+	[[nodiscard]] static std::uint64_t word(std::uintptr_t slot,
+		std::uint64_t epoch) noexcept
+	{
+		return (slot >> 12) | ((epoch & epoch_mask) << 36);
+	}
+
+	std::atomic<std::uint64_t> epoch_{};
+	std::array<std::atomic<std::uint64_t>, entries> slots_{};
+};
+
 /* Every native index is keyed by a host page or slot address, and takes its
  * nodes from the heap of the unit that owns it. */
 using PageAddressSet = std::unordered_set<std::uintptr_t, PageAddressHash,
@@ -42,11 +107,11 @@ public:
 		std::uintptr_t address, std::uint64_t length, int protection);
 	int unmap_direct(std::uintptr_t address, std::uint64_t length);
 	int flush_direct(std::uintptr_t address, std::uint64_t length);
-	/* Validate a direct range when no shadow holds part of it, all under one
-	 * hold of the lock; 1, with nothing done, when a shadow holds part of it. */
+	/* Validate a direct range, using a cached verdict for a single slot.
+	 * Return 1 when a shadow holds part of the range. */
 	int sync_direct_unless_shadow(
-		std::uintptr_t address, std::uint64_t length);
-	int retry_direct(std::uintptr_t address, bool execute, bool write);
+		std::uintptr_t address, std::uint64_t length) const;
+	int retry_direct(std::uintptr_t address, bool execute, bool write) const;
 	void retire() noexcept;
 	[[nodiscard]] static bool needs_shadow(
 		std::uintptr_t address, std::uint64_t offset,
@@ -62,7 +127,7 @@ public:
 	int flush(std::uintptr_t address, std::uint64_t length);
 	int refresh(std::uintptr_t address, std::uint64_t length);
 	int reload_from_backing(std::uintptr_t address, std::uint64_t length);
-	int retry(std::uintptr_t address, bool execute, bool write);
+	int retry(std::uintptr_t address, bool execute, bool write) const;
 	/* Keep the class definition identical in production and allocation-test
 	 * translation units.  The definitions exist only in the separately built
 	 * test variant, so ordinary products still expose no test symbols or work. */
@@ -76,6 +141,18 @@ public:
 		noexcept;
 
 private:
+	friend struct testing::NativeDirectSyncAccess;
+
+	class WriterGuard final {
+	public:
+		explicit WriterGuard(NativeAddressSpace &space);
+
+	private:
+		std::lock_guard<std::mutex> lock_;
+	};
+
+	[[nodiscard]] bool cached_direct_range(
+		std::uintptr_t address, std::uint64_t length) const noexcept;
 	struct BackingIdentity final {
 		std::uint64_t device;
 		std::uint64_t inode;
@@ -172,7 +249,9 @@ private:
 	/* Every index below takes its nodes from this heap, which retire() gives
 	 * back whole. It is declared first so that it outlives them. */
 	DomainHeap heap_;
+	/* A mutable slot operation must acquire this through WriterGuard. */
 	mutable std::mutex mutex_;
+	mutable NativeDirectSyncCache<28> direct_sync_cache_;
 	PageAddressMap<Mapping> mappings_{DomainAllocator<char>{&heap_}};
 	std::unordered_multimap<BackingPageKey, std::uintptr_t,
 		BackingPageKeyHash, std::equal_to<BackingPageKey>,
@@ -206,11 +285,9 @@ private:
 		std::uint64_t offset, std::uint64_t length) const noexcept;
 	void note_shadow_offset_locked(std::uint64_t offset) noexcept;
 	void rebuild_shadow_filter_locked() noexcept;
-	/* Every operation asks this under mutex_ and fails with ESHUTDOWN once
-	 * retire() has run.  It is not noexcept: errno's accessor may throw as far
-	 * as the compiler knows, and a noexcept wrapper would add a terminate
-	 * handler to every caller. */
-	[[nodiscard]] bool refuse_retired_locked()
+	/* A cache hit is already ordered against retirement by its epoch.
+	 * Locked operations check retirement here. */
+	[[nodiscard]] bool refuse_retired_locked() const
 	{
 		if (!retired_.load(std::memory_order_acquire))
 			return false;
@@ -225,5 +302,8 @@ private:
 
 [[nodiscard]] std::shared_ptr<NativeAddressSpace>
 native_address_space() noexcept;
+
+/* The thread cache keeps the borrow alive through the immediate bridge call. */
+[[nodiscard]] NativeAddressSpace *borrow_native_address_space() noexcept;
 
 } // namespace uml::memory

@@ -751,6 +751,12 @@ NativeAddressSpace::NativeAddressSpace() noexcept
 {
 }
 
+NativeAddressSpace::WriterGuard::WriterGuard(NativeAddressSpace &space)
+	: lock_{space.mutex_}
+{
+	space.direct_sync_cache_.advance();
+}
+
 int NativeAddressSpace::map_direct(
 	std::uintptr_t address, int fd, std::uint64_t offset,
 	std::uint64_t length, int protection)
@@ -761,7 +767,7 @@ int NativeAddressSpace::map_direct(
 		errno = EINVAL;
 		return -1;
 	}
-	std::lock_guard lock{mutex_};
+	WriterGuard lock{*this};
 	if (refuse_retired_locked())
 		return -1;
 	auto *registry = registry_or_enomem(host_ownership_registry());
@@ -843,7 +849,7 @@ int NativeAddressSpace::map_direct(
 int NativeAddressSpace::protect_direct(
 	std::uintptr_t address, std::uint64_t length, int protection)
 {
-	std::lock_guard lock{mutex_};
+	WriterGuard lock{*this};
 	if (refuse_retired_locked())
 		return -1;
 	auto *registry = registry_or_enomem(host_ownership_registry());
@@ -870,7 +876,7 @@ int NativeAddressSpace::unmap_direct(
 		errno = EINVAL;
 		return -1;
 	}
-	std::lock_guard lock{mutex_};
+	WriterGuard lock{*this};
 	if (refuse_retired_locked())
 		return -1;
 	auto *registry = host_ownership_registry();
@@ -903,7 +909,7 @@ int NativeAddressSpace::unmap_direct(
 int NativeAddressSpace::flush_direct(
 	std::uintptr_t address, std::uint64_t length)
 {
-	std::lock_guard lock{mutex_};
+	WriterGuard lock{*this};
 	if (refuse_retired_locked())
 		return -1;
 	auto *registry = registry_or_enomem(host_ownership_registry());
@@ -913,9 +919,20 @@ int NativeAddressSpace::flush_direct(
 		ownership_id_, address, length);
 }
 
-int NativeAddressSpace::sync_direct_unless_shadow(
-	std::uintptr_t address, std::uint64_t length)
+bool NativeAddressSpace::cached_direct_range(
+	std::uintptr_t address, std::uint64_t length) const noexcept
 {
+	const auto page_size = host_page_size();
+	const auto mask = page_size - 1;
+	return length != 0 && length <= page_size - (address & mask) &&
+		direct_sync_cache_.contains(address & ~mask, page_size);
+}
+
+int NativeAddressSpace::sync_direct_unless_shadow(
+	std::uintptr_t address, std::uint64_t length) const
+{
+	if (cached_direct_range(address, length))
+		return 0;
 	std::lock_guard lock{mutex_};
 	if (refuse_retired_locked())
 		return -1;
@@ -934,8 +951,11 @@ int NativeAddressSpace::sync_direct_unless_shadow(
 	auto slot = first;
 	while (slot < end && direct_slots_.contains(slot))
 		slot += host_page_size();
-	if (slot == end)
+	if (slot == end) {
+		if (end - first == host_page_size())
+			direct_sync_cache_.remember(first, host_page_size());
 		return 0;
+	}
 	auto *registry = registry_or_enomem(host_ownership_registry());
 	if (registry == nullptr)
 		return -1;
@@ -943,7 +963,7 @@ int NativeAddressSpace::sync_direct_unless_shadow(
 }
 
 int NativeAddressSpace::retry_direct(
-	std::uintptr_t address, bool execute, bool write)
+	std::uintptr_t address, bool execute, bool write) const
 {
 	std::lock_guard lock{mutex_};
 	if (refuse_retired_locked())
@@ -1718,7 +1738,7 @@ int NativeAddressSpace::map(
 	BackingIdentity identity{};
 	if (identify_backing(fd, identity) < 0)
 		return -1;
-	std::lock_guard lock{mutex_};
+	WriterGuard lock{*this};
 	if (refuse_retired_locked())
 		return -1;
 	/* Linux can repeat one 4 KiB PTE from an already-published, contiguous
@@ -2047,7 +2067,7 @@ int NativeAddressSpace::publish_backing(
 	BackingIdentity identity{};
 	if (identify_backing(fd, identity) < 0)
 		return -1;
-	std::lock_guard lock{mutex_};
+	WriterGuard lock{*this};
 	if (refuse_retired_locked())
 		return -1;
 	/* Keep every potentially throwing bookkeeping operation ahead of the first
@@ -2134,7 +2154,7 @@ int NativeAddressSpace::protect(
 		errno = EINVAL;
 		return -1;
 	}
-	std::lock_guard lock{mutex_};
+	WriterGuard lock{*this};
 	if (refuse_retired_locked())
 		return -1;
 	DirectTransitionGuard transitions{*this,
@@ -2221,7 +2241,7 @@ int NativeAddressSpace::unmap(
 		errno = EINVAL;
 		return -1;
 	}
-	std::lock_guard lock{mutex_};
+	WriterGuard lock{*this};
 	if (refuse_retired_locked())
 		return -1;
 	DirectTransitionGuard transitions{*this,
@@ -2274,7 +2294,7 @@ int NativeAddressSpace::flush(
 		errno = EINVAL;
 		return -1;
 	}
-	std::lock_guard lock{mutex_};
+	WriterGuard lock{*this};
 	if (refuse_retired_locked())
 		return -1;
 	const auto first = slot_for(address);
@@ -2294,7 +2314,7 @@ int NativeAddressSpace::refresh(
 		errno = EINVAL;
 		return -1;
 	}
-	std::lock_guard lock{mutex_};
+	WriterGuard lock{*this};
 	if (refuse_retired_locked())
 		return -1;
 	std::vector<std::uintptr_t> pages;
@@ -2335,7 +2355,7 @@ int NativeAddressSpace::reload_from_backing(
 		errno = EINVAL;
 		return -1;
 	}
-	std::lock_guard lock{mutex_};
+	WriterGuard lock{*this};
 	if (refuse_retired_locked())
 		return -1;
 	std::vector<std::uintptr_t> pages;
@@ -2363,7 +2383,7 @@ int NativeAddressSpace::reload_from_backing(
 }
 
 int NativeAddressSpace::retry(
-	std::uintptr_t address, bool execute, bool write)
+	std::uintptr_t address, bool execute, bool write) const
 {
 	std::lock_guard lock{mutex_};
 	if (refuse_retired_locked())
@@ -2432,7 +2452,7 @@ NativeAddressSpace::~NativeAddressSpace()
 
 void NativeAddressSpace::retire() noexcept
 {
-	std::lock_guard lock{mutex_};
+	WriterGuard lock{*this};
 	if (retired_.exchange(true, std::memory_order_acq_rel))
 		return;
 	/* A shadow of a descriptor's backing is published, because the backing
@@ -2470,9 +2490,15 @@ void NativeAddressSpace::retire() noexcept
 
 namespace {
 
+struct NativeSpaceResolution final {
+	std::uint64_t domain{};
+	std::uint64_t retirement_sequence{};
+	std::shared_ptr<NativeAddressSpace> space;
+};
+
 class NativeAddressSpaceRegistry final {
 public:
-	[[nodiscard]] std::shared_ptr<NativeAddressSpace> current() noexcept
+	[[nodiscard]] NativeSpaceResolution current() noexcept
 	{
 		for (;;) {
 			const auto retirement_sequence = domain_retirement_sequence();
@@ -2489,7 +2515,8 @@ public:
 						if (domain_retirement_sequence() !=
 						    retirement_sequence)
 							continue;
-						return found->second;
+						return {domain, retirement_sequence,
+							found->second};
 					}
 				}
 				std::lock_guard lock{mutex_};
@@ -2497,7 +2524,7 @@ public:
 					continue;
 				if (const auto found = spaces_.find(domain);
 				    found != spaces_.end())
-					return found->second;
+					return {domain, retirement_sequence, found->second};
 				auto space = std::make_shared<NativeAddressSpace>();
 				/* The shared retirement sequence advances before retire() acquires
 				 * mutex_. A delayed resolver therefore cannot publish an old domain;
@@ -2505,7 +2532,7 @@ public:
 				if (domain_retirement_sequence() != retirement_sequence)
 					continue;
 				spaces_.emplace(domain, space);
-				return space;
+				return {domain, retirement_sequence, std::move(space)};
 			} catch (const std::bad_alloc &) {
 				errno = ENOMEM;
 				return {};
@@ -2578,9 +2605,7 @@ void retire_native_domain(std::uint64_t domain) noexcept
 		registry->retire(domain);
 }
 
-} // namespace
-
-std::shared_ptr<NativeAddressSpace> native_address_space() noexcept
+NativeSpaceResolution resolve_native_address_space() noexcept
 {
 	try {
 		errno = 0;
@@ -2595,6 +2620,29 @@ std::shared_ptr<NativeAddressSpace> native_address_space() noexcept
 		errno = EIO;
 		return {};
 	}
+}
+
+} // namespace
+
+std::shared_ptr<NativeAddressSpace> native_address_space() noexcept
+{
+	return resolve_native_address_space().space;
+}
+
+NativeAddressSpace *borrow_native_address_space() noexcept
+{
+	static thread_local NativeSpaceResolution cache;
+	const auto sequence = domain_retirement_sequence();
+	std::uint64_t domain;
+	if (!resolve_current_domain(domain)) {
+		cache = {};
+		errno = ESRCH;
+		return nullptr;
+	}
+	if (!cache.space || cache.domain != domain ||
+	    cache.retirement_sequence != sequence)
+		cache = resolve_native_address_space();
+	return cache.space.get();
 }
 
 #if UML_MEMORY_ALLOCATION_TESTING

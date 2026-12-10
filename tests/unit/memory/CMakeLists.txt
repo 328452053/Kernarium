@@ -357,3 +357,41 @@ uml_add_unit_test(NAME memory-native-retire COMMAND uml_native_retire_tests
 # Like the other native-window tests, it maps at fixed window addresses that a
 # concurrent VM-heavy test can occupy.
 set_tests_properties(memory-native-retire PROPERTIES RUN_SERIAL TRUE)
+
+add_executable(
+    uml_native_direct_sync_tests
+    native_direct_sync_tests.cpp
+    $<TARGET_OBJECTS:uml_memory_vm_bridge>
+    $<TARGET_OBJECTS:uml_static_mmu_test_variant>
+    $<TARGET_OBJECTS:uml_native_mmu_test_variant>
+)
+target_link_libraries(uml_native_direct_sync_tests PRIVATE UML::BridgeAbi UML::MemorySharedBacking)
+target_include_directories(
+    uml_native_direct_sync_tests
+    PRIVATE ${PROJECT_SOURCE_DIR}/darwin/memory ${PROJECT_SOURCE_DIR}/darwin/memory/mmu
+)
+foreach(
+    _case
+    IN
+    ITEMS
+        map-direct
+        protect-direct
+        unmap-direct
+        flush-direct
+        map
+        publish-backing
+        protect
+        unmap
+        flush
+        refresh
+        reload-from-backing
+        retire
+        wrap
+        ranges
+        thread-cache
+        concurrent
+)
+    set(_test "memory-native-direct-sync-${_case}")
+    uml_add_unit_test(NAME "${_test}" COMMAND uml_native_direct_sync_tests "${_case}" LABELS tsan)
+    set_tests_properties("${_test}" PROPERTIES RUN_SERIAL TRUE)
+endforeach()
