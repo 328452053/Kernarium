@@ -56,6 +56,10 @@ TALKBACK = "com.android.talkback"
 TALKBACK_SERVICE = f"{TALKBACK}/com.google.android.marvin.talkback.TalkBackService"
 PROBE = "org.example.andarium.speechprobe"
 SPEECH_CONTEXT = re.compile(r"[^:]+:[^:]+:kernarium_speech(?:_relay)?:")
+LOCK_SCREEN_SHOWN = re.compile(
+    r"\bKeyguardTransitionRepository\s*:\s*FINISHED transition: "
+    r"TransitionStep\(from=\w+, to=LOCKSCREEN\b"
+)
 SPEECH_SOCKET = "/dev/socket/kernarium_speech"
 SPEECH_CANARY = b"SPEECHCANARY701874"
 HOST_SAMPLE = SPEECH_CANARY + b" The blue train stops at the next station."
@@ -683,6 +687,13 @@ def speech_from_talkback(guest: Guest, log: GuestLog, locked: bool) -> set[int]:
     require(match is not None, "could not identify the TalkBack UID")
     pids = pid_values(shell(guest, f"pidof {TALKBACK}"))
     require(bool(pids), "could not identify the TalkBack process")
+    if locked:
+        # A wake that cancels SystemUI's boot transition into the lock screen can leave TalkBack nothing to speak.
+        until(
+            "lock screen shown",
+            20,
+            lambda: True if LOCK_SCREEN_SHOWN.search(log.since(0)) else None,
+        )
     mark = log.mark("talkback")
     # TalkBack speaks a screen transition. In Direct Boot the wake is the lock screen.
     if locked:
