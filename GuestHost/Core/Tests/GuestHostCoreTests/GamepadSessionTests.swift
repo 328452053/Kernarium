@@ -344,7 +344,7 @@ struct GamepadSessionTests {
         rig.session.submit(press, for: 1)
         rig.session.submit(.neutral, for: 1)
         #expect(noFrame(rig))
-        #expect(rig.wakes.count == 0)
+        #expect(rig.wakes.isEmpty)
         makeAnswered(rig)
         #expect(rig.guest.nextFrame() == .input(slot: 0, report: firstReport(pad, press)))
         #expect(rig.guest.nextFrame() == .input(slot: 0, report: firstReport(pad, .neutral)))
