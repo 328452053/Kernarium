@@ -34,43 +34,50 @@ struct HostGraphicsStackTests {
     private static let glRenderer: UInt32 = 0x1F01
     private static let glVersion: UInt32 = 0x1F02
 
-#if targetEnvironment(simulator)
+    #if targetEnvironment(simulator)
     /// The renderer's name in `GL_RENDERER`, and the framework that holds the
     /// Vulkan driver: the Simulator's software renderers.
     private static let rendererName = "llvmpipe"
     private static let vulkanDriver = "Lavapipe"
-#else
+    #else
     private static let rendererName = "zink"
     private static let vulkanDriver = "KosmicKrisp"
-#endif
+    #endif
 
-    private typealias GetPlatformDisplay = @convention(c) (
-        UInt32, UnsafeMutableRawPointer?, UnsafePointer<Int32>?
-    ) -> UnsafeMutableRawPointer?
-    private typealias Initialize = @convention(c) (
-        UnsafeMutableRawPointer?, UnsafeMutablePointer<Int32>?,
-        UnsafeMutablePointer<Int32>?
-    ) -> UInt32
+    private typealias GetPlatformDisplay =
+        @convention(c) (
+            UInt32, UnsafeMutableRawPointer?, UnsafePointer<Int32>?
+        ) -> UnsafeMutableRawPointer?
+    private typealias Initialize =
+        @convention(c) (
+            UnsafeMutableRawPointer?, UnsafeMutablePointer<Int32>?,
+            UnsafeMutablePointer<Int32>?
+        ) -> UInt32
     private typealias Terminate = @convention(c) (UnsafeMutableRawPointer?) -> UInt32
     private typealias BindAPI = @convention(c) (UInt32) -> UInt32
-    private typealias CreateContext = @convention(c) (
-        UnsafeMutableRawPointer?, UnsafeMutableRawPointer?,
-        UnsafeMutableRawPointer?, UnsafePointer<Int32>?
-    ) -> UnsafeMutableRawPointer?
-    private typealias DestroyContext = @convention(c) (
-        UnsafeMutableRawPointer?, UnsafeMutableRawPointer?
-    ) -> UInt32
-    private typealias MakeCurrent = @convention(c) (
-        UnsafeMutableRawPointer?, UnsafeMutableRawPointer?,
-        UnsafeMutableRawPointer?, UnsafeMutableRawPointer?
-    ) -> UInt32
-    private typealias QueryString = @convention(c) (
-        UnsafeMutableRawPointer?, Int32
-    ) -> UnsafePointer<CChar>?
+    private typealias CreateContext =
+        @convention(c) (
+            UnsafeMutableRawPointer?, UnsafeMutableRawPointer?,
+            UnsafeMutableRawPointer?, UnsafePointer<Int32>?
+        ) -> UnsafeMutableRawPointer?
+    private typealias DestroyContext =
+        @convention(c) (
+            UnsafeMutableRawPointer?, UnsafeMutableRawPointer?
+        ) -> UInt32
+    private typealias MakeCurrent =
+        @convention(c) (
+            UnsafeMutableRawPointer?, UnsafeMutableRawPointer?,
+            UnsafeMutableRawPointer?, UnsafeMutableRawPointer?
+        ) -> UInt32
+    private typealias QueryString =
+        @convention(c) (
+            UnsafeMutableRawPointer?, Int32
+        ) -> UnsafePointer<CChar>?
     private typealias GetError = @convention(c) () -> Int32
-    private typealias GetProcAddress = @convention(c) (
-        UnsafePointer<CChar>
-    ) -> UnsafeMutableRawPointer?
+    private typealias GetProcAddress =
+        @convention(c) (
+            UnsafePointer<CChar>
+        ) -> UnsafeMutableRawPointer?
     private typealias GetString = @convention(c) (UInt32) -> UnsafePointer<UInt8>?
 
     private static func symbol<T>(_ name: String, as type: T.Type) throws -> T {
@@ -117,7 +124,7 @@ struct HostGraphicsStackTests {
         }
     }
 
-#if targetEnvironment(simulator)
+    #if targetEnvironment(simulator)
     @Test
     func simulatorVulkanDeviceIsLavapipeWithoutRayTracing() throws {
         try Self.selectRuntime()
@@ -145,7 +152,7 @@ struct HostGraphicsStackTests {
         let failure = KernariumSimulatorVulkanLinearImage(row)
         #expect(failure == nil, "row \(row.rawValue): \(failure ?? "")")
     }
-#endif
+    #endif
 
     @Test
     func surfacelessDesktopContextRendersOnTheHostProvider() throws {
@@ -236,7 +243,7 @@ struct HostGraphicsStackTests {
         #expect(vendor.lowercased().contains("mesa"), "vendor: \(vendor)")
         #expect(version.hasPrefix("4.6"), "version: \(version)")
 
-#if targetEnvironment(simulator)
+        #if targetEnvironment(simulator)
         // A guest that uses OpenGL and Vulkan runs both software renderers in
         // this one process, so each must still draw after the other has. The
         // order is fixed: OpenGL, Vulkan, OpenGL again.
@@ -246,6 +253,6 @@ struct HostGraphicsStackTests {
         #expect(between == nil, "Vulkan after OpenGL: \(between ?? "")")
         let second = KernariumSimulatorOpenGLDraw(0, 0, 255)
         #expect(second == nil, "OpenGL after Vulkan: \(second ?? "")")
-#endif
+        #endif
     }
 }
