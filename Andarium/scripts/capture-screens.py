@@ -653,7 +653,7 @@ SHOTS: list[Shot] = [
         "home-storage-max",
         "Home",
         "home-max",
-        "Virtual machine with storage at its largest size (128 GiB, in 4 GiB steps): the note under the Storage bar says so and Resize is dimmed.",
+        "Virtual machine with storage at its largest size (128 GiB, in 4 GiB steps): the Storage row has no note under its bar, and Resize is dimmed but answers a tap with an alert.",
         dark=True,
     ),
     s(

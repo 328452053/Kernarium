@@ -188,24 +188,21 @@ struct StoragePanel: View {
 
 /// An existing guest's storage, the second row of Home's Virtual machine
 /// section: what the guest holds of its capacity, as words and on a bar, a
-/// pending growth or the largest size as a note under the bar, and Resize.
+/// pending growth as a note under the bar, and Resize. At the largest size
+/// Resize is drawn dimmed and, tapped, says so instead of opening its sheet
+/// (`AppModel.resizeStorage`).
 struct StorageRow: View {
     let guest: Guest
-    /// The sizes Resize offers (`AppModel.capacityStopsGiB`).
-    let stops: [Int]
+    let atLargestSize: Bool
     var resize: () -> Void = {}
-
-    /// Storage only grows, so at the largest size Resize has nothing to offer.
-    private var atMaximum: Bool {
-        guest.capacityGiB >= (stops.last ?? Limits.capacityRangeGiB.upperBound)
-    }
 
     var body: some View {
         SystemRow(
             symbol: "internaldrive", title: String(localized: "Storage"),
             subtitle: MeterWords.storage(Formats.size(bytes: guest.usedBytes), of: Formats.size(gib: guest.capacityGiB)),
             button: SystemRowButton(
-                title: SystemRowButton.resize, identifier: "home-storage-resize", isEnabled: !atMaximum, action: resize
+                title: SystemRowButton.resize, identifier: "home-storage-resize", looksDisabled: atLargestSize,
+                action: resize
             )
         ) {
             UsageBar(
@@ -222,10 +219,6 @@ struct StorageRow: View {
             Label("Grows to \(Formats.size(gib: pending)) at the next start", systemImage: "arrow.up.circle.fill")
                 .font(.footnote)
                 .foregroundStyle(Color.accentColor)
-        } else if atMaximum {
-            Text("\(Formats.size(gib: stops.last ?? guest.capacityGiB)) is the largest size")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
         }
     }
 }
