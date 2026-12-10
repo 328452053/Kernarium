@@ -349,8 +349,8 @@ nonisolated final class GuestGameControllers: @unchecked Sendable {
     /// connected controllers listed, `include` which of them are taken,
     /// `readBattery` how a battery is read and `batteryInterval` how often,
     /// and `readState` how the next buffered input state of a controller is
-    /// read (nil when none is left): a test replaces them, and the application
-    /// leaves the defaults.
+    /// read (nil when none is left), and `schedule` how the session's timers
+    /// run: a test replaces them, and the application leaves the defaults.
     init(
         player: any HapticPlayer, engines: GameControllerEngines, opener: any GuestStreamOpener = GamepadConnector(),
         takesSystemGestures: Bool,
@@ -364,6 +364,7 @@ nonisolated final class GuestGameControllers: @unchecked Sendable {
             live.nextInputState().map { GamepadInputMapper.state(GamepadReading(state: $0)) }
         },
         retryDelay: DispatchTimeInterval = .seconds(1),
+        schedule: @escaping @Sendable (UInt64, @escaping @Sendable () -> Void) -> Void = GamepadSession.dispatchAfter,
         wake: @escaping @Sendable () -> Void = { kernarium_runtime_loader_wake_for_input() }
     ) {
         self.center = center
@@ -377,7 +378,7 @@ nonisolated final class GuestGameControllers: @unchecked Sendable {
         let table = table
         let session = GamepadSession(
             opener: opener, player: player, indicators: GameControllerIndicators(table: table), retryDelay: retryDelay,
-            wake: wake, log: log)
+            schedule: schedule, wake: wake, log: log)
         self.session = session
         // The engine source is asked from the session's own queue, while the
         // session may be playing: both tables are read from any thread.
