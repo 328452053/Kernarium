@@ -254,6 +254,21 @@ public final class GamepadSession: @unchecked Sendable {
         }
     }
 
+    /// Lets go of one controller: its state is the let-go one and the guest's
+    /// device is told so at once, whatever the last report was and however
+    /// little time has passed (`submit` holds an analog change back for
+    /// `analogInterval`). A controller that goes away on the application's
+    /// side, as the on-screen gamepad does, calls it before `disconnect`, so
+    /// that the guest is told nothing is held before the device is gone.
+    public func letGo(id: Int) {
+        queue.async { [self] in
+            guard let index = slot(of: id), var slot = slots[index] else { return }
+            slot.state = slot.state.released
+            slots[index] = slot
+            sendNow(index)
+        }
+    }
+
     /// A controller's inputs, newest first (its battery is the one
     /// `updateBattery` set). While the application is not in front none is
     /// taken: the controller is let go of.

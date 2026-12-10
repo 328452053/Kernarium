@@ -430,6 +430,32 @@ struct GamepadSessionTests {
         #expect(next[1] == PlayStationReports.axis(0.5))
     }
 
+    @Test func lettingAControllerGoSendsTheLetGoStateAtOnceEvenWithinTheAnalogInterval() {
+        let rig = greeted()
+        let pad = dualSense(1)
+        ready(rig, pad)
+        rig.clock.advance(milliseconds: 20)
+        rig.session.submit(GamepadState(leftStick: GamepadStick(x: 0.5)), for: 1)
+        guard case .input(_, let held)? = rig.guest.nextFrame() else { Issue.record("no report"); return }
+        #expect(held[1] == PlayStationReports.axis(0.5))
+        // The stick comes back inside the interval: the neutral state waits for
+        // its timer, and a `disconnect` after it would take the device with
+        // that report unsent.
+        rig.session.submit(.neutral, for: 1)
+        #expect(noFrame(rig))
+        rig.session.letGo(id: 1)
+        guard case .input(_, let released)? = rig.guest.nextFrame() else { Issue.record("no report"); return }
+        #expect(released[1] == PlayStationReports.axis(0))
+        // The controller stays, and its next state is its state again.
+        rig.clock.advance(milliseconds: 20)
+        rig.session.submit(GamepadState(buttons: .south), for: 1)
+        guard case .input(_, let pressed)? = rig.guest.nextFrame() else { Issue.record("no report"); return }
+        #expect(pressed[8] & 0x20 != 0)
+        // A controller that is not there is left alone.
+        rig.session.letGo(id: 9)
+        #expect(barrier(rig))
+    }
+
     @Test func aButtonDuringACoalescedAnalogWaitSendsTheNewestAnalogValuesToo() {
         let rig = greeted()
         let pad = dualSense(1)
