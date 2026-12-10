@@ -317,3 +317,7 @@ add_custom_command(
     COMMENT "Generating Kernarium runtime debug symbols"
     VERBATIM
 )
+
+if(UML_X86_TRANSLATED_CODE_MEASUREMENT)
+    add_custom_target(KernariumRuntimeMeasurements DEPENDS KernariumRuntime)
+endif()

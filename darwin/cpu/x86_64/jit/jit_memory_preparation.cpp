@@ -21,8 +21,7 @@ namespace owner = ::uml::cpu::jit_memory;
 std::size_t jit_memory_region_bytes(std::size_t total_bytes,
 	unsigned executors, std::size_t per_executor_bytes) noexcept
 {
-	return derive_jit_cache_geometry(
-		total_bytes, executors, per_executor_bytes).executable_bytes();
+	return process_jit_cache_plan(total_bytes, executors, per_executor_bytes).geometry.executable_bytes();
 }
 
 JitMemoryStatus JitMemoryPreparer::prepare(std::size_t total_bytes,

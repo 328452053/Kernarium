@@ -369,6 +369,17 @@ uml_add_unit_test(
 # through the alias.
 if(TARGET uml_x86_64_jit)
     uml_add_x86_64_test_binary(
+        uml_x86_64_translated_code_store_tests
+        x86_64_translated_code_store_tests.cpp
+        JIT
+    )
+    uml_add_unit_test(
+        NAME x86-64-translated-code-store
+        COMMAND uml_x86_64_translated_code_store_tests
+        LABELS cpu;x86-64
+        TIMEOUT 30
+    )
+    uml_add_x86_64_test_binary(
         uml_x86_64_timestamp_tests
         x86_64_timestamp_tests.cpp
         GADGETS
@@ -420,6 +431,20 @@ if(TARGET uml_x86_64_jit)
             DEFINITIONS UML_FEX_ASM_JIT=1
             DEPENDS uml_x86_64_instruction_corpus
         )
+        if(UML_X86_TRANSLATED_CODE_REFERENCE)
+            target_compile_definitions(
+                uml_x86_64_fex_asm_jit_runner${_t}
+                PRIVATE UML_X86_TRANSLATED_CODE_REFERENCE=1
+            )
+            uml_add_unit_test(
+                NAME x86-64-jit-store-reference-corpus${_n}
+                COMMAND "${CMAKE_COMMAND}" -E env DARWIN_UML_X86_TRANSLATED_CODE_REFERENCE=1
+                $<TARGET_FILE:uml_x86_64_fex_asm_jit_runner${_t}> --translated-store
+                --code-buffer-bytes 524288 --require-wraps 1 --exclusions "${_exclusions}" "${_corpus}"
+                LABELS cpu;x86-64
+                TIMEOUT 300
+            )
+        endif()
         uml_add_unit_test(
             NAME x86-64-jit-instruction-corpus${_n}
             COMMAND uml_x86_64_fex_asm_jit_runner${_t} --exclusions "${_exclusions}"
@@ -611,6 +636,19 @@ if(TARGET uml_x86_64_jit)
             COMMAND uml_x86_64_jit_alias_tests${_t}
             LABELS cpu;x86-64
             TIMEOUT 300
+        )
+        if(UML_X86_TRANSLATED_CODE_REFERENCE)
+            target_compile_definitions(
+                uml_x86_64_jit_alias_tests${_t}
+                PRIVATE UML_X86_TRANSLATED_CODE_REFERENCE=1
+            )
+        endif()
+        uml_add_unit_test(
+            NAME x86-64-jit-translated-code${_n}
+            COMMAND "${CMAKE_COMMAND}" -E env DARWIN_UML_X86_TRANSLATED_CODE_REFERENCE=1
+            $<TARGET_FILE:uml_x86_64_jit_alias_tests${_t}> translated-code
+        LABELS cpu;x86-64
+        TIMEOUT 30
         )
         foreach(_save_case IN ITEMS save-alias save-data)
             uml_add_unit_test(

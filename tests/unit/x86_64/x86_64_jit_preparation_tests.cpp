@@ -276,7 +276,8 @@ void a_preparation_that_does_not_succeed_commits_nothing()
 void the_registry_commits_a_budget_with_its_region_and_admits_engines_after()
 {
 	const Pair pair{272 * mib, 4};
-	const auto geometry = jit::derive_jit_cache_geometry(pair.total, pair.executors);
+	const auto plan = jit::process_jit_cache_plan(pair.total, pair.executors, per_executor);
+	const auto &geometry = plan.geometry;
 	const auto needed = geometry.executable_bytes();
 	expect(geometry.valid() && needed != 0, "the budget has no geometry");
 
@@ -303,8 +304,8 @@ void the_registry_commits_a_budget_with_its_region_and_admits_engines_after()
 		"the budget was not committed with its region");
 	const auto committed = registry.committed();
 	expect(committed.has_value() && committed->region_bytes == needed + 16 * 1024 &&
-			committed->geometry == geometry,
-		"the commit does not hold the region and the geometry");
+			committed->geometry == geometry && committed->store_bytes == plan.store_bytes,
+		"the commit does not hold the actual region and complete cache plan");
 	/* An identical repeat changes nothing, a different budget fails. */
 	expect(registry.commit(needed, pair.total, pair.executors, per_executor) &&
 			registry.committed()->region_bytes == needed + 16 * 1024 &&
@@ -322,19 +323,26 @@ void the_registry_commits_a_budget_with_its_region_and_admits_engines_after()
 	expect(registry.acquire(), "releases past the admitted took places away");
 }
 
-/* Without the route nothing is kept and everything is admitted. */
-void a_registry_without_the_route_keeps_nothing()
+void a_macos_registry_funds_the_store_without_publishing_geometry()
 {
 	jit::JitCacheRegistry registry{false};
-	expect(registry.publish(272 * mib, 6, per_executor) &&
-			registry.publish(64 * mib, 2, per_executor) &&
-			!registry.publish(0, 2, per_executor),
-		"a registry without the route did not take a budget");
-	expect(registry.commit(0, 272 * mib, 6, per_executor) &&
-			!registry.committed().has_value(),
-		"a registry without the route kept a commit");
-	for (unsigned engine = 0; engine < 100; ++engine)
-		expect(registry.acquire(), "an engine was refused without the route");
+	expect(registry.publish(400 * mib, 6, per_executor) &&
+			!registry.committed() && registry.commit(0, 400 * mib, 6, per_executor),
+		"the Mac registry cannot publish or commit geometry");
+	unsigned admitted = 0;
+	for (unsigned engine = 0; engine < 7; ++engine)
+		admitted += registry.acquire();
+	expect(admitted == 7, "a funded Mac launch capped the executors");
+	auto *store = registry.store();
+	expect(store != nullptr, "a funded Mac launch did not get a store");
+	registry.end_run();
+	const bool late = registry.acquire();
+	expect(late && store == registry.store(), "store retirement closed Mac admission");
+	for (unsigned engine = 0; engine < admitted + late; ++engine)
+		registry.release();
+	expect(registry.publish(88 * mib, 6, per_executor) && !registry.committed() &&
+			registry.store() == nullptr,
+		"an unfunded Mac launch inherited the preceding plan");
 }
 
 } // namespace
@@ -346,7 +354,7 @@ int main()
 	a_debugger_that_is_not_there_leaves_nothing_behind();
 	a_preparation_that_does_not_succeed_commits_nothing();
 	the_registry_commits_a_budget_with_its_region_and_admits_engines_after();
-	a_registry_without_the_route_keeps_nothing();
+	a_macos_registry_funds_the_store_without_publishing_geometry();
 	if (failures != 0) {
 		std::printf("%d failures\n", failures);
 		return 1;

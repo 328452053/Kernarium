@@ -10,10 +10,16 @@
 #include "cpu/x86_64/code_page_digest.hpp"
 #include "cpu/x86_64/cpu_state.hpp"
 #include "cpu/x86_64/jit/fex_engine.hpp"
+#include "cpu/x86_64/jit/translated_code_store.hpp"
 #include "memory/guest_address_space.hpp"
 #include "platform/apple/host_features.hpp"
 #include "require.hpp"
 #include "scratch_directory.hpp"
+
+#include <FEXCore/Core/Context.h>
+#include <FEXCore/Core/HostFeatures.h>
+#include <FEXCore/Core/SignalDelegator.h>
+#include <FEXCore/HLE/SyscallHandler.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -85,6 +91,13 @@ public:
 	[[nodiscard]] bool is_executable(std::uint64_t address) noexcept override
 	{
 		return address >= code_address && address < code_address + page_size;
+	}
+
+	bool extended_code_page_stamp(std::uint64_t address, void *,
+		uml::memory::ExtendedCodePageStamp &stamp) noexcept override
+	{
+		stamp = {};
+		return is_executable(address);
 	}
 
 private:
@@ -185,6 +198,87 @@ void records_the_blocks_it_compiles_under_the_page_digest()
 		"the block is recorded at its offset in the page");
 }
 
+void profiles_a_destination_already_available_in_the_store()
+{
+	namespace jit = x86_64::jit;
+	uml::testing::ScratchSubdirectory scratch{"x86-code-map-store-XXXXXX"};
+	const auto path = (scratch.path() / "mapped").string();
+	const auto &host = uml::platform::apple::probed_host_capabilities();
+	jit::TranslatedCodeStore store;
+	OnePage source{1};
+	OnePage destination{2};
+	{
+		jit::FexEngine engine{host, {.code_map_path = "", .translated_store = &store}};
+		require(run_block(engine, source, 1) && run_block(engine, destination, 2));
+		require(engine.diagnostics().translated_code_placements == 1,
+			"fixture did not seed a reusable block");
+	}
+	{
+		jit::FexEngine engine{host, {.code_map_path = path.c_str(), .translated_store = &store}};
+		require(run_block(engine, destination, 3));
+		require(engine.diagnostics().translated_code_placements == 0,
+			"recording a code map did not bypass the store");
+	}
+	const auto map = read_code_map(path);
+	require(map.entries.contains({destination.digest(), block_offset}) &&
+			!map.entries.contains({source.digest(), block_offset}),
+		"the recorded code map did not name the destination");
+}
+
+void fex_compile_count_bypasses_the_store()
+{
+	using namespace FEXCore::Context;
+	namespace core = FEXCore::Core;
+	struct CompilerInputs final : FEXCore::HLE::SyscallHandler, EmbedderCodeStore {
+		const std::array<std::uint8_t, StorePageSize> page{0xb8, 0x2a, 0, 0, 0, 0x0f, 0x05};
+		StoreCompileScratch scratch;
+		unsigned queries{};
+		unsigned lookups{};
+
+		void HandleSyscall(core::CpuStateFrame *) override {}
+		FEXCore::HLE::ExecutableRangeInfo QueryGuestExecutableRange(
+			core::InternalThreadState *, std::uint64_t address) override
+		{
+			++queries;
+			return {address & ~(StorePageSize - 1ULL), StorePageSize, false, page.data()};
+		}
+		std::optional<FEXCore::ExecutableFileSectionInfo> LookupExecutableFileSection(
+			core::InternalThreadState *, std::uint64_t) override { return std::nullopt; }
+		StoreCompileScratch &Scratch() noexcept override { return scratch; }
+		void Begin(std::uint64_t, StoreConfiguration) noexcept override {}
+		bool Lookup(std::span<const std::uint8_t, StorePageSize>, StoredCode &) noexcept override
+		{
+			++lookups;
+			return false;
+		}
+		void Compiled(std::span<const std::uint8_t, StorePageSize>, const StoreReadRecord &,
+			const StoreEmission *) noexcept override {}
+		bool ReadyToPublish() noexcept override { return false; }
+		void Placed() noexcept override {}
+		void End() noexcept override {}
+	} inputs;
+	FEXCore::SignalDelegator signals;
+	// Earlier engine rows install the platform's executable-memory hooks.
+	auto context = Context::CreateNewContext(FEXCore::HostFeatures{});
+	context->SetSignalDelegator(&signals);
+	context->SetSyscallHandler(&inputs);
+	context->EnableEmbedding();
+	context->SetEmbedderCodeBufferBytes(1024 * 1024);
+	context->SetEmbedderCodeStore(&inputs);
+	require(context->InitCore(), "FEX compile-count fixture did not initialize");
+	auto *thread = context->CreateThread();
+	require(thread != nullptr);
+	context->CompileRIP(thread, code_address);
+	require(inputs.lookups == 1, "uncapped cold compile did not consult the store");
+	const auto queries = inputs.queries;
+	// A different, cold page and no TF. Drive FEX's MaxInst entry directly.
+	context->CompileRIPCount(thread, code_address + StorePageSize, 1);
+	require(inputs.queries > queries && inputs.lookups == 1,
+		"FEX CompileRIPCount consulted the translated store");
+	context->DestroyThread(thread);
+	std::puts("FEX CompileRIPCount bypass passed without TF");
+}
+
 void records_nothing_without_a_file()
 {
 	uml::testing::ScratchSubdirectory scratch{"x86-code-map-XXXXXX"};
@@ -283,6 +377,8 @@ void the_map_names_a_bounded_number_of_pages()
 int main()
 {
 	records_the_blocks_it_compiles_under_the_page_digest();
+	profiles_a_destination_already_available_in_the_store();
+	fex_compile_count_bypasses_the_store();
 	records_nothing_without_a_file();
 	the_environment_names_the_file_when_the_option_does_not();
 	a_pipe_or_a_link_is_not_a_map();
