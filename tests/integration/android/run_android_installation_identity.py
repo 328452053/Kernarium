@@ -235,7 +235,7 @@ def wait_for(
     seconds: int,
     guest: subprocess.Popen | None = None,
     *,
-    sample_log: pathlib.Path | None = None,
+    sample_report: pathlib.Path | None = None,
 ) -> None:
     """Poll the probe until it is true; a probe that raises is not true yet."""
     deadline = time.monotonic() + seconds
@@ -250,8 +250,8 @@ def wait_for(
         except (Failure, subprocess.TimeoutExpired):
             pass
         time.sleep(1)
-    if sample_log is not None:
-        sample_launcher(guest, sample_log)
+    if sample_report is not None:
+        sample_launcher(guest, sample_report)
     raise Failure(f"{description}: not within {seconds} s")
 
 
@@ -265,14 +265,14 @@ def wait_booted(
     guest: subprocess.Popen | None,
     previous_boot: str | None = None,
     *,
-    sample_log: pathlib.Path | None = None,
+    sample_report: pathlib.Path | None = None,
 ) -> None:
     def booted() -> bool:
         if not device.connect() or device.getprop("sys.boot_completed") != "1":
             return False
         return previous_boot is None or boot_id(device) != previous_boot
 
-    wait_for("the guest to be booted", booted, seconds, guest, sample_log=sample_log)
+    wait_for("the guest to be booted", booted, seconds, guest, sample_report=sample_report)
 
 
 class Guest:
@@ -289,7 +289,7 @@ class Guest:
         self.booted_release: boot_android.android_instance.Release | None = None
         self.device = Device(options.adb, f"127.0.0.1:{options.adb_port}")
 
-    def start(self) -> None:
+    def start(self, *, replacement_boot: bool = False) -> None:
         self.connected = True
         options = self.options
         command = [
@@ -310,9 +310,12 @@ class Guest:
             command += ["--release", str(options.release)]
         if options.emulator:
             command += ["--emulator", str(options.emulator)]
-        self.process, identity = android_test_launcher.launch(command, self.log)
-        wait_booted(self.device, options.boot_timeout, self.process)
-        boot_android.android_instance.booted(self.instance, identity)
+        self.process, identity = android_test_launcher.launch(
+            command,
+            self.log,
+            lambda seconds, process: wait_booted(self.device, seconds, process),
+            replacement_boot=replacement_boot,
+        )
         self.booted_release = identity
 
     def stop(self) -> None:
@@ -341,7 +344,11 @@ class Guest:
         previous = boot_id(self.device)
         self.device.run("-s", self.device.serial, "reboot", timeout=30)
         wait_booted(
-            self.device, self.options.boot_timeout, self.process, previous, sample_log=self.log
+            self.device,
+            self.options.boot_timeout,
+            self.process,
+            previous,
+            sample_report=self.log.with_suffix(".sample.txt"),
         )
 
 
@@ -863,7 +870,7 @@ def main() -> int:
             print("reboot: identity kept")
 
             first.stop()
-            first.start()
+            first.start(replacement_boot=True)
             if not check_guest_matches_file(first.device, first.instance).same_as(identity):
                 raise Failure("a new launch of the instance changed the identity")
             if read_identity_file(first.instance)[0] != file_before:
@@ -878,7 +885,7 @@ def main() -> int:
             # An installation of an earlier build has the identity file alone: the next launch
             # keeps that file byte for byte, and makes the Bluetooth file for it.
             (first.instance / BLUETOOTH_FILE).unlink()
-            first.start()
+            first.start(replacement_boot=True)
             if not check_guest_matches_file(first.device, first.instance).same_as(identity):
                 raise Failure(
                     "the launch of an installation with no Bluetooth file changed the identity"

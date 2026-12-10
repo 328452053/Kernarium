@@ -20,7 +20,6 @@ import sys
 import tempfile
 import time
 import uuid
-
 from collections.abc import Mapping, Sequence
 from typing import BinaryIO
 
@@ -1023,7 +1022,7 @@ class Guest(ConsoleProcess):
         timeout_seconds: float = BOOT_TIMEOUT_SECONDS,
         command: str = "reboot -f",
         *,
-        sample_log: pathlib.Path,
+        sample_report: pathlib.Path,
     ) -> None:
         """Restart the guest and reach the root shell of its next boot.
 
@@ -1044,7 +1043,7 @@ class Guest(ConsoleProcess):
             )
             self._read_until(re.compile(ROOT_PROMPT), timeout_seconds, ready.end() - 1)
         except TimeoutError:
-            sample_launcher(self._process, sample_log)
+            sample_launcher(self._process, sample_report)
             raise
 
     def shutdown(self, timeout_seconds: float = 30) -> bool:

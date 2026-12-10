@@ -1458,7 +1458,7 @@ def vsock_forward_port(
                 return int(port)
         time.sleep(0.2)
     if replacement_boot:
-        sample_launcher(process, log)
+        sample_launcher(process, log.with_suffix(".sample.txt"))
     raise Failure(f"the launcher reported no vsock forward to guest port {guest_port}")
 
 
@@ -2726,11 +2726,11 @@ def start_guest(
             boot_android.wait_for_adb(adb, serial, process, options.boot_timeout)
         except boot_android.LauncherError:
             if replacement_boot:
-                sample_launcher(process, log)
+                sample_launcher(process, log.with_suffix(".sample.txt"))
             raise
         if not boot_android.wait_for_boot_completed(adb, serial, process, options.boot_timeout):
             if replacement_boot:
-                sample_launcher(process, log)
+                sample_launcher(process, log.with_suffix(".sample.txt"))
             raise Failure("Android did not reach sys.boot_completed")
         if identity is not None:
             boot_android.android_instance.booted(instance, identity)

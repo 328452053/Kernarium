@@ -54,7 +54,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 REPOSITORY = HERE.parents[2]
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
 import slot_ports  # noqa: E402
-from launcher_sample import sample_launcher  # noqa: E402
+from launcher_sample import copy_sample, sample_launcher  # noqa: E402
 
 
 def load_module(name: str, path: pathlib.Path):
@@ -272,7 +272,7 @@ def wait_until(
                 return
         except subprocess.TimeoutExpired:
             if replacement_boot:
-                sample_launcher(guest.process, guest.log)
+                sample_launcher(guest.process, guest.log.with_suffix(".sample.txt"))
             raise
         if guest.process.poll() is not None:
             raise Failure(
@@ -280,7 +280,7 @@ def wait_until(
             )
         if time.monotonic() >= deadline:
             if replacement_boot:
-                sample_launcher(guest.process, guest.log)
+                sample_launcher(guest.process, guest.log.with_suffix(".sample.txt"))
             raise Failure(f"{what} did not happen within {seconds:.0f} s")
         time.sleep(POLL_SECONDS)
 
@@ -305,7 +305,7 @@ def boot_to_completion(
         boot_android.wait_for_adb(guest.adb, guest.serial, guest.process, int(seconds))
     except boot_android.LauncherError:
         if replacement_boot:
-            sample_launcher(guest.process, guest.log)
+            sample_launcher(guest.process, guest.log.with_suffix(".sample.txt"))
         raise
     wait_until(
         "sys.boot_completed", seconds, guest.completed, guest, replacement_boot=replacement_boot
@@ -398,8 +398,9 @@ def set_up_magisk_app(guest: Launch, options: argparse.Namespace) -> None:
                 BOOT_SECONDS,
                 lambda: guest.kernel_starts() > starts,
                 guest,
+                replacement_boot=True,
             )
-            boot_to_completion(guest)
+            boot_to_completion(guest, replacement_boot=True)
             return
         if guest.process.poll() is not None:
             raise Failure("the launcher ended while the Magisk app was opening")
@@ -665,9 +666,10 @@ def main() -> int:
     finally:
         if options.log_dir is not None:
             options.log_dir.mkdir(parents=True, exist_ok=True)
-            for pattern in ("launcher-*.log", "launcher-*.sample.txt"):
-                for log in private.glob(pattern):
-                    shutil.copy(log, options.log_dir / log.name)
+            for log in private.glob("launcher-*.log"):
+                shutil.copy(log, options.log_dir / log.name)
+            for report in private.glob("launcher-*.sample.txt"):
+                copy_sample(report, options.log_dir / report.name)
         shutil.rmtree(private, ignore_errors=True)
     if failure is not None:
         print(f"FAIL: {failure}", file=sys.stderr)

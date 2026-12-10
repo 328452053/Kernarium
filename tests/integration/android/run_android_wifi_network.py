@@ -1021,7 +1021,7 @@ def wait_for(
             return
         time.sleep(interval)
     if replacement_boot and guest is not None:
-        sample_launcher(guest.process, guest.log)
+        sample_launcher(guest.process, guest.log.with_suffix(".sample.txt"))
     raise Failure(f"{description}: {message} (after {seconds:.0f} s)")
 
 

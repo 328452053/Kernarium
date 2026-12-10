@@ -114,7 +114,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 REPOSITORY = HERE.parents[2]
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
 import slot_ports  # noqa: E402
-from launcher_sample import sample_launcher  # noqa: E402
+from launcher_sample import copy_sample, sample_launcher  # noqa: E402
 
 
 def load(name: str, path: pathlib.Path):
@@ -4191,11 +4191,11 @@ def start_guest(
             boot_android.wait_for_adb(adb, serial, process, options.boot_timeout)
         except boot_android.LauncherError:
             if replacement_boot:
-                sample_launcher(process, log)
+                sample_launcher(process, log.with_suffix(".sample.txt"))
             raise
         if not boot_android.wait_for_boot_completed(adb, serial, process, options.boot_timeout):
             if replacement_boot:
-                sample_launcher(process, log)
+                sample_launcher(process, log.with_suffix(".sample.txt"))
             raise Failure("Android did not reach sys.boot_completed")
         boot_android.android_instance.booted(instance, identity)
         if not options.instance:
@@ -4469,7 +4469,7 @@ def keep_launcher_logs(private: pathlib.Path, output_dir: pathlib.Path | None) -
         shutil.copyfile(path, output_dir / name)
         sample = path.with_suffix(".sample.txt")
         if sample.is_file():
-            shutil.copyfile(sample, (output_dir / name).with_suffix(".sample.txt"))
+            copy_sample(sample, (output_dir / name).with_suffix(".sample.txt"))
 
 
 def main() -> int:

@@ -1,19 +1,51 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Best-effort stack evidence from a launcher owned by an integration row."""
 
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 SAMPLE = "/usr/bin/sample"
 SAMPLE_TIMEOUT = 8
+OUTPUT_TIMEOUT = 1
+EXCERPT_BYTES = 64 * 1024
 
 
-def sample_launcher(process: subprocess.Popen | None, log: Path) -> None:
-    """Sample the live child beside its log and include the stack in the row's output."""
+def copy_sample(report: Path, destination: Path) -> None:
+    """Keep available sample evidence without changing the row's result."""
+    try:
+        shutil.copyfile(report, destination)
+    except OSError:
+        pass
+
+
+def emit_sample(message: str) -> None:
+    try:
+        try:
+            descriptor = sys.stderr.fileno()
+        except (AttributeError, OSError, ValueError):
+            descriptor = None
+        if isinstance(descriptor, int):
+            # A log collector can stop reading while its descriptor is open.
+            subprocess.run(
+                ["/bin/cat"],
+                input=(message + "\n").encode(errors="replace"),
+                stdout=descriptor,
+                stderr=subprocess.DEVNULL,
+                timeout=OUTPUT_TIMEOUT,
+                check=False,
+            )
+        else:
+            print(message, file=sys.stderr, flush=True)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        pass
+
+
+def sample_launcher(process: subprocess.Popen | None, report: Path) -> None:
+    """Sample the live child and copy a bounded excerpt to the row's output."""
     if process is None or process.poll() is not None:
         return
-    report = log.with_suffix(".sample.txt")
     try:
         result = subprocess.run(
             [SAMPLE, str(process.pid), "1", "-file", str(report)],
@@ -24,12 +56,12 @@ def sample_launcher(process: subprocess.Popen | None, log: Path) -> None:
             check=False,
         )
         if result.returncode == 0:
-            # Some runners remove their scratch directories on failure. Keep the call graph
-            # with the failure output as well, without the binary image paths.
-            text = report.read_text(errors="replace")
-            stack = text.partition("Call graph:")[2].partition("Binary Images:")[0].strip()
-            print(f"{report.name}: launcher call graph\n{stack}", file=sys.stderr)
+            with report.open("rb") as stream:
+                excerpt = stream.read(EXCERPT_BYTES)
+            message = f"{report.name}: launcher sample\n{excerpt.decode(errors='ignore')}"
+            message += f"\nFull launcher sample: {report}"
         else:
-            print(f"{report.name}: sample exited with status {result.returncode}", file=sys.stderr)
+            message = f"{report.name}: sample exited with status {result.returncode}"
     except (OSError, subprocess.TimeoutExpired) as error:
-        print(f"{report.name}: sample unavailable ({type(error).__name__})", file=sys.stderr)
+        message = f"{report.name}: sample unavailable ({type(error).__name__})"
+    emit_sample(message)

@@ -44,7 +44,6 @@ import tempfile
 import threading
 import time
 
-
 REPOSITORY = pathlib.Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
 
@@ -58,7 +57,6 @@ from run_guest_suspend_holds import (  # noqa: E402
     hold,
     require_clean,
 )
-
 
 VCPUS = 2
 BOOT_SECONDS = 180
@@ -773,7 +771,7 @@ def run_restart(guest: Guest, ports: dict[int, int], private: pathlib.Path) -> N
     stream.sendall(b"p")
     if stream.recv(1) != b"p":
         raise RuntimeError("restart: the echo stream did not echo")
-    guest.restart_to_shell(BOOT_SECONDS, sample_log=private / "launcher.log")
+    guest.restart_to_shell(BOOT_SECONDS, sample_report=private / "launcher.sample.txt")
     expect_end(stream, RESTART_EOF_SECONDS, "restart", True)
     stream.close()
     # The new boot has its own device and server. The forwarder is the

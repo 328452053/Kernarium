@@ -11,10 +11,12 @@
 #include <array>
 #include <cerrno>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <dispatch/dispatch.h>
 #include <fcntl.h>
 #include <limits>
 #include <mutex>
@@ -52,6 +54,63 @@ namespace {
 
 using WaitClock = std::chrono::steady_clock;
 constexpr auto startupReportPeriod = std::chrono::seconds {30};
+
+/* At most one report can be queued or writing. In particular, a descriptor
+ * becoming full between poll and write can stall the reporter but never the
+ * service constructor or enqueue another report behind it. */
+struct StartupReport {
+    std::atomic_flag busy {};
+    int descriptor {-1};
+    std::array<char, 256> line {};
+    std::size_t length {};
+};
+StartupReport startupReport;
+
+void writeStartupReport(void* context) noexcept
+{
+    auto& report = *static_cast<StartupReport*>(context);
+    {
+        const UniqueDescriptor fd {report.descriptor};
+        pollfd writable {fd.get(), POLLOUT, 0};
+        sigset_t blocked {};
+        sigemptyset(&blocked);
+        sigaddset(&blocked, SIGPIPE);
+        sigset_t previous {};
+        if (::poll(&writable, 1, 0) == 1 && writable.revents == POLLOUT &&
+            ::pthread_sigmask(SIG_BLOCK, &blocked, &previous) == 0) {
+            if (::write(fd.get(), report.line.data(), report.length) < 0 &&
+                errno == EPIPE) {
+                sigset_t pending {};
+                if (::sigpending(&pending) == 0 && sigismember(&pending, SIGPIPE) == 1) {
+                    int caught {};
+                    (void)::sigwait(&blocked, &caught);
+                }
+            }
+            (void)::pthread_sigmask(SIG_SETMASK, &previous, nullptr);
+        }
+    }
+    report.busy.clear(std::memory_order_release);
+}
+
+void reportStartupWait(const std::string& label, const std::string& threadName,
+                       std::chrono::seconds waited) noexcept
+{
+    if (startupReport.busy.test_and_set(std::memory_order_acquire))
+        return;
+    const int count = std::snprintf(startupReport.line.data(), startupReport.line.size(),
+        "%s (%s) service still starting after %lld s\n",
+        label.c_str(), threadName.c_str(), static_cast<long long>(waited.count()));
+    if (count > 0 && static_cast<std::size_t>(count) < startupReport.line.size()) {
+        startupReport.descriptor = ::fcntl(STDERR_FILENO, F_DUPFD_CLOEXEC, 0);
+        if (startupReport.descriptor >= 0) {
+            startupReport.length = static_cast<std::size_t>(count);
+            dispatch_async_f(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0),
+                             &startupReport, writeStartupReport);
+            return;
+        }
+    }
+    startupReport.busy.clear(std::memory_order_release);
+}
 
 #if UML_VHOST_USER_WAIT_TESTING
 std::atomic<WaitClock::time_point (*)() noexcept> testingWaitClock {nullptr};
@@ -3319,8 +3378,7 @@ InProcessVhostUserService::InProcessVhostUserService(
     while (!stateChanged_.wait_for(lock, interval, [this] { return ready_ || failure_; })) {
         waited += startupReportPeriod;
         lock.unlock();
-        std::fprintf(stderr, "%s service still starting after %lld s\n",
-                     label_.c_str(), static_cast<long long>(waited.count()));
+        reportStartupWait(label_, threadName_, waited);
         lock.lock();
     }
     if (failure_) {

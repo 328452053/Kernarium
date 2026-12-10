@@ -255,7 +255,7 @@ def reboot(guest: Guest, boot_timeout: int) -> None:
                 return
         except subprocess.TimeoutExpired:
             continue
-    sample_launcher(guest.process, guest.log)
+    sample_launcher(guest.process, guest.log.with_suffix(".sample.txt"))
     raise Failure("the guest did not boot again after `adb reboot`")
 
 

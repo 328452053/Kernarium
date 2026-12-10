@@ -4,6 +4,8 @@
 import importlib.util
 import os
 import subprocess
+import time
+from collections.abc import Callable
 from pathlib import Path
 
 REPOSITORY = Path(__file__).resolve().parents[3]
@@ -13,11 +15,18 @@ assert SPEC is not None and SPEC.loader is not None
 boot_android = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(boot_android)
 
+from launcher_sample import sample_launcher  # noqa: E402
+
 
 def launch(
-    arguments: list[str], log: Path
+    arguments: list[str],
+    log: Path,
+    wait_booted: Callable[[int, subprocess.Popen], None],
+    *,
+    replacement_boot: bool = False,
 ) -> tuple[subprocess.Popen, boot_android.android_instance.Release]:
     options = boot_android.parse_arguments(arguments)
+    deadline = time.monotonic() + options.boot_timeout
     release = boot_android.release_path(options.release)
     identity = boot_android.android_instance.read_release(release)
     decision = boot_android.plan_start(options, identity, options.instance)
@@ -32,8 +41,10 @@ def launch(
     )
     boot_android.ensure_loopback_port_available(options.adb_port)
     adb = boot_android.resolve_executable(options.adb, sdk_fallback=True)
-    boot_android.disconnect_adb(adb, f"127.0.0.1:{options.adb_port}")
-    with log.open("ab") as stream:
+    serial = f"127.0.0.1:{options.adb_port}"
+    boot_android.disconnect_adb(adb, serial)
+    with log.open("a") as stream:
+        print(f"Instance {options.instance}: {decision.action}.", file=stream, flush=True)
         process = subprocess.Popen(
             command,
             stdin=subprocess.DEVNULL,
@@ -42,4 +53,35 @@ def launch(
             start_new_session=True,
             env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
         )
+    try:
+        try:
+            adb_budget = max(0, min(options.adb_timeout, int(deadline - time.monotonic())))
+            boot_android.wait_for_adb(adb, serial, process, adb_budget)
+            wait_booted(max(0, int(deadline - time.monotonic())), process)
+        except RuntimeError:
+            if replacement_boot:
+                sample_launcher(process, log.with_suffix(".sample.txt"))
+            raise
+        boot_android.android_instance.booted(options.instance, identity)
+    except BaseException:
+        try:
+            boot_android.stop_guest(process)
+        finally:
+            boot_android.disconnect_adb(adb, serial)
+        raise
     return process, identity
+
+
+def stop(
+    process: subprocess.Popen,
+    instance: Path,
+    identity: boot_android.android_instance.Release,
+    adb: str,
+    serial: str,
+) -> None:
+    try:
+        boot_android.stop_guest(process)
+    finally:
+        boot_android.disconnect_adb(adb, serial)
+    if process.returncode == 0:
+        boot_android.android_instance.complete(instance, identity)

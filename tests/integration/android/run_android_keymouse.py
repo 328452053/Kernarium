@@ -1164,7 +1164,7 @@ def reboot(guest: Guest, options: argparse.Namespace) -> None:
                 check=False,
             )
         except subprocess.TimeoutExpired:
-            sample_launcher(guest.process, guest.log)
+            sample_launcher(guest.process, guest.log.with_suffix(".sample.txt"))
             raise
         try:
             if booted() is None:
@@ -1173,7 +1173,7 @@ def reboot(guest: Guest, options: argparse.Namespace) -> None:
             pass
         time.sleep(2)
     else:
-        sample_launcher(guest.process, guest.log)
+        sample_launcher(guest.process, guest.log.with_suffix(".sample.txt"))
         raise Failure(f"the guest did not boot again within {REBOOT_SECONDS} s")
     time.sleep(SETTLE_SECONDS)
 

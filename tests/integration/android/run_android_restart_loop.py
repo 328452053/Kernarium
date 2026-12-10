@@ -49,7 +49,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 REPOSITORY = HERE.parents[2]
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
 import slot_ports  # noqa: E402
-from launcher_sample import sample_launcher  # noqa: E402
+from launcher_sample import copy_sample, sample_launcher  # noqa: E402
 
 
 def load_module(name: str, path: pathlib.Path):
@@ -220,7 +220,7 @@ def wait_until(
                 return
         except subprocess.TimeoutExpired:
             if replacement_boot:
-                sample_launcher(guest.process, guest.log)
+                sample_launcher(guest.process, guest.log.with_suffix(".sample.txt"))
             raise
         if guest.process.poll() is not None:
             raise Failure(
@@ -228,7 +228,7 @@ def wait_until(
             )
         if time.monotonic() >= deadline:
             if replacement_boot:
-                sample_launcher(guest.process, guest.log)
+                sample_launcher(guest.process, guest.log.with_suffix(".sample.txt"))
             raise Failure(f"{what} did not happen within {seconds:.0f} s")
         time.sleep(POLL_SECONDS)
 
@@ -245,7 +245,7 @@ def late_loop(options: argparse.Namespace, adb: str, private: pathlib.Path) -> N
         while guest.process.poll() is None:
             if time.monotonic() >= deadline:
                 if restarted:
-                    sample_launcher(guest.process, guest.log)
+                    sample_launcher(guest.process, guest.log.with_suffix(".sample.txt"))
                 raise Failure(
                     f"the launcher was still booting the guest after {LOOP_SECONDS} s: "
                     f"{restarted} restarts asked for"
@@ -430,9 +430,10 @@ def main() -> int:
     finally:
         if options.log_dir is not None:
             options.log_dir.mkdir(parents=True, exist_ok=True)
-            for pattern in ("launcher-*.log", "launcher-*.sample.txt"):
-                for log in private.glob(pattern):
-                    shutil.copy(log, options.log_dir / log.name)
+            for log in private.glob("launcher-*.log"):
+                shutil.copy(log, options.log_dir / log.name)
+            for report in private.glob("launcher-*.sample.txt"):
+                copy_sample(report, options.log_dir / report.name)
         shutil.rmtree(private, ignore_errors=True)
     if failures:
         print("FAIL: " + "; ".join(failures), file=sys.stderr)

@@ -249,7 +249,7 @@ def wait_for(
     seconds: int,
     guest: subprocess.Popen | None = None,
     *,
-    sample_log: pathlib.Path | None = None,
+    sample_report: pathlib.Path | None = None,
 ) -> None:
     """Poll the probe until it is true; a probe that raises is not true yet."""
     deadline = time.monotonic() + seconds
@@ -264,8 +264,8 @@ def wait_for(
         except (Failure, subprocess.TimeoutExpired):
             pass
         time.sleep(1)
-    if sample_log is not None:
-        sample_launcher(guest, sample_log)
+    if sample_report is not None:
+        sample_launcher(guest, sample_report)
     raise Failure(f"{description}: not within {seconds} s")
 
 
@@ -279,20 +279,20 @@ def wait_booted(
     guest: subprocess.Popen | None,
     previous_boot: str | None = None,
     *,
-    sample_log: pathlib.Path | None = None,
+    sample_report: pathlib.Path | None = None,
 ) -> None:
     def booted() -> bool:
         if not device.connect() or device.getprop("sys.boot_completed") != "1":
             return False
         return previous_boot is None or boot_id(device) != previous_boot
 
-    wait_for("the guest to be booted", booted, seconds, guest, sample_log=sample_log)
+    wait_for("the guest to be booted", booted, seconds, guest, sample_report=sample_report)
 
 
 def reboot(device: Device, seconds: int, guest: subprocess.Popen | None, log: pathlib.Path) -> None:
     previous = boot_id(device)
     device.run("-s", device.serial, "reboot", timeout=30)
-    wait_booted(device, seconds, guest, previous, sample_log=log)
+    wait_booted(device, seconds, guest, previous, sample_report=log.with_suffix(".sample.txt"))
 
 
 def free_loopback_port() -> int:
@@ -522,6 +522,7 @@ def main() -> int:
         serial = options.serial or f"127.0.0.1:{options.adb_port}"
         log_path = scratch / "launcher.log"
         try:
+            device = Device(adb, serial, environment)
             if not options.serial:
                 instance = scratch / "instance"
                 command = [
@@ -542,11 +543,13 @@ def main() -> int:
                     command += ["--release", str(options.release)]
                 if options.emulator:
                     command += ["--emulator", str(options.emulator)]
-                guest, identity = android_test_launcher.launch(command, log_path)
-            device = Device(adb, serial, environment)
-            wait_booted(device, options.boot_timeout, guest)
-            if guest is not None:
-                boot_android.android_instance.booted(instance, identity)
+                guest, identity = android_test_launcher.launch(
+                    command,
+                    log_path,
+                    lambda seconds, process: wait_booted(device, seconds, process),
+                )
+            else:
+                wait_booted(device, options.boot_timeout, None)
             check_fresh(device)
             print("fresh data: debugging off, adbd serving the host")
             check_root_refused(device)
@@ -579,18 +582,7 @@ def main() -> int:
             ignore_termination()
             stop_private_servers()
             if guest is not None:
-                boot_android.stop_guest(guest)
-                # The shared server stays up; only the guest this run launched is dropped.
-                # A guest named by --serial is someone else's and stays connected.
-                subprocess.run(
-                    [adb, "disconnect", serial],
-                    env=environment,
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=30,
-                    check=False,
-                )
+                android_test_launcher.stop(guest, instance, identity, adb, serial)
 
 
 if __name__ == "__main__":

@@ -544,7 +544,7 @@ class RebootTransportTests(unittest.TestCase):
             self.assertRaisesRegex(runner.Failure, "did not boot again"),
         ):
             runner.reboot(guest, 600)
-        sample.assert_called_once_with(guest.process, guest.log)
+        sample.assert_called_once_with(guest.process, guest.log.with_suffix(".sample.txt"))
 
 
 class RegistrationTests(unittest.TestCase):

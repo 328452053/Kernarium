@@ -37,13 +37,11 @@ import sys
 import tempfile
 import time
 
-
 REPOSITORY = pathlib.Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
 
 from guest import Guest  # noqa: E402
 from launcher_sample import sample_launcher  # noqa: E402
-
 
 RESTARTS = 2
 # Idle time after a boot's shell prompt before the process is looked at, and
@@ -318,7 +316,7 @@ def run_engine(arguments: argparse.Namespace, engine: str) -> None:
         )
         for restart in range(1, RESTARTS + 1):
             started = time.monotonic()
-            guest.restart_to_shell(300, sample_log=audit / "launcher.log")
+            guest.restart_to_shell(300, sample_report=audit / "launcher.sample.txt")
             if guest.process_id != process_id or guest.return_code is not None:
                 raise RuntimeError(f"{engine}: restart {restart} ended the process")
             current = settled(channel, f"boot{restart + 1}", first)
@@ -368,6 +366,7 @@ def run_loop_guard(arguments: argparse.Namespace, engine: str) -> None:
         "ncpus=1",
     ]
     started = time.monotonic()
+    restart_line = re.compile(r"^guest restarting \(command ", re.M)
     with tempfile.TemporaryDirectory(prefix="uml-rs-guard-") as evidence:
         log = pathlib.Path(evidence) / "launcher.log"
         with (
@@ -379,7 +378,8 @@ def run_loop_guard(arguments: argparse.Namespace, engine: str) -> None:
             try:
                 status = launcher.wait(timeout=LOOP_GUARD_SECONDS)
             except subprocess.TimeoutExpired as error:
-                sample_launcher(launcher, log)
+                if restart_line.search(log.read_bytes().decode(errors="replace")):
+                    sample_launcher(launcher, log.with_suffix(".sample.txt"))
                 raise RuntimeError(
                     f"{engine}: a guest that restarts at once was still booting "
                     f"after {LOOP_GUARD_SECONDS} s"
@@ -388,8 +388,8 @@ def run_loop_guard(arguments: argparse.Namespace, engine: str) -> None:
                 if launcher.poll() is None:
                     launcher.kill()
                     launcher.wait(timeout=30)
-        output = log.read_text(errors="replace")
-    restarts = len(re.findall(r"^guest restarting \(command ", output, re.M))
+        output = log.read_bytes().decode(errors="replace")
+    restarts = len(restart_line.findall(output))
     if status != LOOP_GUARD_STATUS:
         raise RuntimeError(
             f"{engine}: the loop guard did not end the launch with status "

@@ -978,13 +978,13 @@ def start_guest(
             boot_android.wait_for_adb(adb, serial, process, options.boot_timeout)
         except boot_android.LauncherError:
             if replacement_boot:
-                sample_launcher(process, log)
+                sample_launcher(process, log.with_suffix(".sample.txt"))
             raise
         if boot_mode == "recovery":
             return guest
         if not boot_android.wait_for_boot_completed(adb, serial, process, options.boot_timeout):
             if replacement_boot:
-                sample_launcher(process, log)
+                sample_launcher(process, log.with_suffix(".sample.txt"))
             raise Failure("Android did not reach sys.boot_completed")
         boot_android.android_instance.booted(instance, identity)
         if fresh:
@@ -2247,6 +2247,7 @@ def observe_boot(
         watch=watch,
         edges_value=value,
         safe_mode=safe_mode,
+        replacement_boot=True,
     )
     run.edges.guest = run.guest
     run.edges.commit_times.clear()
@@ -2798,6 +2799,7 @@ def check_boot_recovery(run: Run) -> None:
         settle=False,
         edges_value=value,
         boot_mode="recovery",
+        replacement_boot=True,
     )
     try:
         state = run.guest.adb_run("get-state", timeout=30).stdout.decode(errors="replace").strip()
