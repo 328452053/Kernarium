@@ -7,8 +7,9 @@ import tempfile
 
 
 def write_state(path: Path, data: dict) -> None:
-    handle = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
-                                         prefix=f".{path.name}.", delete=False)
+    handle = tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.", delete=False
+    )
     pending = Path(handle.name)
     try:
         with handle:

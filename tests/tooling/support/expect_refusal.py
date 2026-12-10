@@ -35,8 +35,7 @@ def main() -> int:
     sys.stdout.write(refused.stdout)
     problems = []
     if refused.returncode != options.status:
-        problems.append(
-            f"exit status {refused.returncode}, expected {options.status}")
+        problems.append(f"exit status {refused.returncode}, expected {options.status}")
     if options.diagnostic not in refused.stdout:
         problems.append(f"no diagnostic {options.diagnostic!r}")
     if problems:

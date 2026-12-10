@@ -15,8 +15,18 @@ from dbus.mainloop.glib import DBusGMainLoop
 from gi.repository import GLib
 
 from bluetooth_keyboard_guard import (
-    ADAPTER, ADV, BLUEZ, CALL_TIMEOUT, DEVICE, GUARD, OBJECTS, PAIR_TIMEOUT, PROPS,
-    RECOVERY_REQUIRED, ROW_TIMEOUT, Transport,
+    ADAPTER,
+    ADV,
+    BLUEZ,
+    CALL_TIMEOUT,
+    DEVICE,
+    GUARD,
+    OBJECTS,
+    PAIR_TIMEOUT,
+    PROPS,
+    RECOVERY_REQUIRED,
+    ROW_TIMEOUT,
+    Transport,
 )
 from bluetooth_keyboard_report import ALL_UP, REPORT_MAP, KeyboardReport
 
@@ -31,7 +41,7 @@ APP_PATH = "/org/kernarium/test_keyboard"
 ADV_PATH = APP_PATH + "/advertisement"
 AGENT_PATH = APP_PATH + "/agent"
 NAME = "Lab Keyboard"
-APPEARANCE = 0x03c1
+APPEARANCE = 0x03C1
 ADV_TIMEOUTS = {"proof": 45, "pair": PAIR_TIMEOUT, "reconnect": 120}
 
 
@@ -39,7 +49,7 @@ def uuid(short):
     return f"0000{short:04x}-0000-1000-8000-00805f9b34fb"
 
 
-HID, BATTERY, DIS = (uuid(short) for short in (0x1812, 0x180f, 0x180a))
+HID, BATTERY, DIS = (uuid(short) for short in (0x1812, 0x180F, 0x180A))
 READ = ("read", "encrypt-read")
 NOTIFY = READ + ("notify",)
 WRITE = ("write", "write-without-response", "encrypt-write")
@@ -70,21 +80,32 @@ class Attribute(dbus.service.Object):
 
 class Descriptor(Attribute):
     def __init__(self, bus, char, report_type):
-        super().__init__(bus, char.path + "/reference", DESC,
-                         UUID=uuid(0x2908), Characteristic=dbus.ObjectPath(char.path),
-                         Flags=dbus.Array(READ, signature="s"))
+        super().__init__(
+            bus,
+            char.path + "/reference",
+            DESC,
+            UUID=uuid(0x2908),
+            Characteristic=dbus.ObjectPath(char.path),
+            Flags=dbus.Array(READ, signature="s"),
+        )
         self.value = dbus.ByteArray(bytes((0, report_type)))
 
     @dbus.service.method(DESC, in_signature="a{sv}", out_signature="ay")
     def ReadValue(self, options):
-        return self.value[int(options.get("offset", 0)):]
+        return self.value[int(options.get("offset", 0)) :]
 
 
 class Characteristic(Attribute):
     def __init__(self, bus, service, index, short, flags, value, size=None):
-        super().__init__(bus, f"{service.path}/char{index}", CHAR, UUID=uuid(short),
-                         Service=dbus.ObjectPath(service.path),
-                         Flags=dbus.Array(flags, signature="s"), Handle=dbus.UInt16(0))
+        super().__init__(
+            bus,
+            f"{service.path}/char{index}",
+            CHAR,
+            UUID=uuid(short),
+            Service=dbus.ObjectPath(service.path),
+            Flags=dbus.Array(flags, signature="s"),
+            Handle=dbus.UInt16(0),
+        )
         self.bluez = bus.get_name_owner(BLUEZ)
         self.value = value
         self.size = size
@@ -94,7 +115,7 @@ class Characteristic(Attribute):
 
     @dbus.service.method(CHAR, in_signature="a{sv}", out_signature="ay")
     def ReadValue(self, options):
-        return dbus.ByteArray(self.value[int(options.get("offset", 0)):])
+        return dbus.ByteArray(self.value[int(options.get("offset", 0)) :])
 
     @dbus.service.method(PROPS, in_signature="ssv", sender_keyword="sender")
     def Set(self, interface, name, value, sender):
@@ -102,12 +123,13 @@ class Characteristic(Attribute):
             raise NotPermitted()
         self.properties[name] = dbus.UInt16(value)
 
-    @dbus.service.method(CHAR, in_signature="aya{sv}", out_signature="",
-                         byte_arrays=True, sender_keyword="sender")
+    @dbus.service.method(
+        CHAR, in_signature="aya{sv}", out_signature="", byte_arrays=True, sender_keyword="sender"
+    )
     def WriteValue(self, value, options, sender):
         if sender != self.bluez or self.size != len(value) or options.get("offset", 0):
             raise NotPermitted()
-        if str(self.properties["UUID"]) in (uuid(0x2a4c), uuid(0x2a4e)) and value[0] not in (0, 1):
+        if str(self.properties["UUID"]) in (uuid(0x2A4C), uuid(0x2A4E)) and value[0] not in (0, 1):
             raise NotPermitted()
         self.value = bytes(value)
         self.writes += 1
@@ -142,8 +164,9 @@ class Application(dbus.service.Object):
         self.attributes = []
 
         def service(name, identifier):
-            obj = Attribute(bus, APP_PATH + "/" + name, SERVICE,
-                            UUID=identifier, Primary=dbus.Boolean(True))
+            obj = Attribute(
+                bus, APP_PATH + "/" + name, SERVICE, UUID=identifier, Primary=dbus.Boolean(True)
+            )
             self.attributes.append(obj)
             return obj
 
@@ -155,18 +178,18 @@ class Application(dbus.service.Object):
             return obj
 
         hid = service("hid", HID)
-        char(hid, 0x2a4a, READ, b"\x11\x01\x00\x02")  # HID 1.11, normally connectable
-        char(hid, 0x2a4b, READ, REPORT_MAP)
-        char(hid, 0x2a4c, WRITE_COMMAND, size=1)  # Suspend / Exit Suspend
-        self.protocol = char(hid, 0x2a4e, READ + WRITE_COMMAND, b"\x01", size=1)
-        self.boot_input = char(hid, 0x2a22, NOTIFY, ALL_UP)
-        self.boot_output = char(hid, 0x2a32, READ + WRITE, b"\x00", size=1)
-        self.report_input = char(hid, 0x2a4d, NOTIFY, ALL_UP, reference=1)
-        self.report_output = char(hid, 0x2a4d, READ + WRITE, b"\x00", size=1, reference=2)
-        char(service("battery", BATTERY), 0x2a19, NOTIFY, b"\x64")
+        char(hid, 0x2A4A, READ, b"\x11\x01\x00\x02")  # HID 1.11, normally connectable
+        char(hid, 0x2A4B, READ, REPORT_MAP)
+        char(hid, 0x2A4C, WRITE_COMMAND, size=1)  # Suspend / Exit Suspend
+        self.protocol = char(hid, 0x2A4E, READ + WRITE_COMMAND, b"\x01", size=1)
+        self.boot_input = char(hid, 0x2A22, NOTIFY, ALL_UP)
+        self.boot_output = char(hid, 0x2A32, READ + WRITE, b"\x00", size=1)
+        self.report_input = char(hid, 0x2A4D, NOTIFY, ALL_UP, reference=1)
+        self.report_output = char(hid, 0x2A4D, READ + WRITE, b"\x00", size=1, reference=2)
+        char(service("battery", BATTERY), 0x2A19, NOTIFY, b"\x64")
         # Some BlueZ configurations already serve a singular Device Information service.
         if not existing_dis:
-            char(service("device_information", DIS), 0x2a50, READ, b"\x01\xff\xff\0\0\0\0")
+            char(service("device_information", DIS), 0x2A50, READ, b"\x01\xff\xff\0\0\0\0")
 
     @dbus.service.method(OBJECTS, out_signature="a{oa{sa{sv}}}")
     def GetManagedObjects(self):
@@ -182,16 +205,21 @@ class Application(dbus.service.Object):
         other.value = report
 
     def outputs(self):
-        return " ".join(f"{mode}_led_writes={char.writes} {mode}_leds=0x{char.value[0]:02x}"
-                        for mode, char in (("boot", self.boot_output), ("report", self.report_output)))
+        return " ".join(
+            f"{mode}_led_writes={char.writes} {mode}_leds=0x{char.value[0]:02x}"
+            for mode, char in (("boot", self.boot_output), ("report", self.report_output))
+        )
 
 
 class Advertisement(Attribute):
     def __init__(self, bus, mode):
-        props = dict(Type="broadcast" if mode == "proof" else "peripheral",
-                     ServiceUUIDs=dbus.Array([HID, BATTERY, DIS], signature="s"),
-                     LocalName=NAME, Appearance=dbus.UInt16(APPEARANCE),
-                     Timeout=dbus.UInt16(ADV_TIMEOUTS[mode]))
+        props = dict(
+            Type="broadcast" if mode == "proof" else "peripheral",
+            ServiceUUIDs=dbus.Array([HID, BATTERY, DIS], signature="s"),
+            LocalName=NAME,
+            Appearance=dbus.UInt16(APPEARANCE),
+            Timeout=dbus.UInt16(ADV_TIMEOUTS[mode]),
+        )
         if mode == "pair":
             props["Discoverable"] = dbus.Boolean(True)
         super().__init__(bus, ADV_PATH, ADVERTISEMENT, **props)
@@ -256,9 +284,12 @@ class InputEnded(ValueError):
 class Guard:
     def __init__(self):
         self.process = subprocess.Popen(
-            self.command("serve", str(os.getpid())), start_new_session=True,
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, bufsize=0,
+            self.command("serve", str(os.getpid())),
+            start_new_session=True,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            bufsize=0,
         )
         self.responses = Transport(self.process.stdout.fileno())
         self.ended = False
@@ -338,8 +369,9 @@ class Guard:
         else:
             # The exporting bus is already closed. A fresh fixed helper can acquire the
             # journal even if the original process was killed mid-window.
-            result = subprocess.run(self.command("recover"), stdin=subprocess.DEVNULL,
-                                    capture_output=True, timeout=20)
+            result = subprocess.run(
+                self.command("recover"), stdin=subprocess.DEVNULL, capture_output=True, timeout=20
+            )
             if result.returncode or result.stdout != b'"restored"\n':
                 raise ValueError(RECOVERY_REQUIRED)
 
@@ -368,13 +400,17 @@ class Peer:
         self.trace = False
         self.held = False
         self.before = self.snapshot()
-        if (not all(interface in props for interface in (GATT, ADV))
-                or "peripheral" not in props[ADAPTER].get("Roles", [])):
+        if not all(interface in props for interface in (GATT, ADV)) or "peripheral" not in props[
+            ADAPTER
+        ].get("Roles", []):
             raise ValueError("controller lacks BlueZ LE peripheral interfaces")
 
     def devices(self):
-        return {path: props[DEVICE] for path, props in objects(self.bus).items()
-                if DEVICE in props and props[DEVICE]["Adapter"] == self.path}
+        return {
+            path: props[DEVICE]
+            for path, props in objects(self.bus).items()
+            if DEVICE in props and props[DEVICE]["Adapter"] == self.path
+        }
 
     def snapshot(self):
         adapter = self.props.GetAll(ADAPTER, timeout=CALL_TIMEOUT)
@@ -389,8 +425,15 @@ class Peer:
 
     @staticmethod
     def status(state):
-        fields = ("Powered", "Discoverable", "Discovering", "Pairable",
-                  "ActiveInstances", "Paired", "Connected")
+        fields = (
+            "Powered",
+            "Discoverable",
+            "Discovering",
+            "Pairable",
+            "ActiveInstances",
+            "Paired",
+            "Connected",
+        )
         return " ".join(f"{key}={int(state[key])}" for key in fields)
 
     def pump(self):
@@ -401,8 +444,13 @@ class Peer:
     def register(self, method, path):
         # BlueZ queries our exported objects before replying to registration.
         result = []
-        method(path, dbus.Dictionary({}, signature="sv"), timeout=CALL_TIMEOUT,
-               reply_handler=lambda: result.append(None), error_handler=result.append)
+        method(
+            path,
+            dbus.Dictionary({}, signature="sv"),
+            timeout=CALL_TIMEOUT,
+            reply_handler=lambda: result.append(None),
+            error_handler=result.append,
+        )
         deadline = time.monotonic() + CALL_TIMEOUT + 1
         while not result and time.monotonic() < deadline and not self.stopping():
             self.pump()
@@ -415,8 +463,9 @@ class Peer:
     def start(self, mode, trace=False):
         if self.mode is not None:
             raise ValueError("keyboard already started")
-        output = subprocess.run(["btmgmt", "info"], capture_output=True, text=True,
-                                check=True, timeout=CALL_TIMEOUT).stdout
+        output = subprocess.run(
+            ["btmgmt", "info"], capture_output=True, text=True, check=True, timeout=CALL_TIMEOUT
+        ).stdout
         settings = re.findall(r"^\s*current settings:\s*([^\n]+)", output, re.M)
         if len(settings) != 1 or {"connectable", "advertising"} & set(settings[0].split()):
             raise ValueError("controller has global connectability or advertising enabled")
@@ -432,7 +481,9 @@ class Peer:
         active_uuids = set(self.props.Get(ADAPTER, "UUIDs", timeout=CALL_TIMEOUT))
         if not {HID, BATTERY, DIS} <= active_uuids:
             raise ValueError("BlueZ did not list the keyboard service UUIDs")
-        if not all(char.properties["Handle"] for char in (self.app.boot_input, self.app.report_input)):
+        if not all(
+            char.properties["Handle"] for char in (self.app.boot_input, self.app.report_input)
+        ):
             raise ValueError("BlueZ did not assign both input characteristic handles")
         if mode == "pair":
             self.agent = PairingAgent(self.bus, self)
@@ -440,8 +491,10 @@ class Peer:
             self.agents.RequestDefaultAgent(AGENT_PATH, timeout=CALL_TIMEOUT)
             self.guard.call("pair")
         advertisement = self.advertise(mode)
-        return (f"RegisterApplication ok UUIDs=1812,180f,180a "
-                f"DIS={'native' if self.existing_dis else 'application'} {advertisement}")
+        return (
+            f"RegisterApplication ok UUIDs=1812,180f,180a "
+            f"DIS={'native' if self.existing_dis else 'application'} {advertisement}"
+        )
 
     def advertise(self, mode):
         if self.advertisement:
@@ -453,9 +506,11 @@ class Peer:
             raise ValueError("BlueZ did not report exactly one active instance")
         if mode == "proof" and (now["Connected"] or now["Pairable"] or now["Discoverable"]):
             raise ValueError("controller changed during proof")
-        return (f"RegisterAdvertisement ok appearance=0x{APPEARANCE:04x} "
-                f"type={self.advertisement.properties['Type']} timeout={ADV_TIMEOUTS[mode]} "
-                f"instances={int(now['ActiveInstances'])}")
+        return (
+            f"RegisterAdvertisement ok appearance=0x{APPEARANCE:04x} "
+            f"type={self.advertisement.properties['Type']} timeout={ADV_TIMEOUTS[mode]} "
+            f"instances={int(now['ActiveInstances'])}"
+        )
 
     def finish_pairing(self):
         self.guard.call("pair-done")
@@ -466,8 +521,11 @@ class Peer:
 
     def reconnect(self, trace=False):
         if self.mode != "pair" or not any(
-                not props["Connected"] and props.get("Bonded", props["Paired"])
-                and self.guard.call("owned", path) for path, props in self.devices().items()):
+            not props["Connected"]
+            and props.get("Bonded", props["Paired"])
+            and self.guard.call("owned", path)
+            for path, props in self.devices().items()
+        ):
             raise ValueError("row-owned peer must be bonded and disconnected")
         self.finish_pairing()
         self.trace |= trace
@@ -475,13 +533,16 @@ class Peer:
         return self.advertise("reconnect")
 
     def authorize(self, device):
-        if (self.mode != "pair" or not self.advertisement or self.advertisement.released
-                or not self.guard.call("authorize", str(device))):
+        if (
+            self.mode != "pair"
+            or not self.advertisement
+            or self.advertisement.released
+            or not self.guard.call("authorize", str(device))
+        ):
             raise Refused()
 
     def ready(self):
-        if (self.mode not in ("pair", "reconnect")
-                or not self.app.input_characteristic().notifying):
+        if self.mode not in ("pair", "reconnect") or not self.app.input_characteristic().notifying:
             return False
         connected = [str(path) for path, props in self.devices().items() if props["Connected"]]
         return len(connected) == 1 and self.guard.call("owned", connected[0])
@@ -537,8 +598,10 @@ class Peer:
         except (GuardLost, PairingEnded):
             # Publication already happened. Only a surviving trace can report HCI evidence.
             pass
-        return (f"local notification queued hci_tx={int(tx)} "
-                f"controller_completed={int(completed)} {self.app.outputs()}")
+        return (
+            f"local notification queued hci_tx={int(tx)} "
+            f"controller_completed={int(completed)} {self.app.outputs()}"
+        )
 
     def run_command(self, command, deadline):
         match command.split():
@@ -552,11 +615,15 @@ class Peer:
                 return self.reconnect(trace=True)
             case ["outputs"] if self.app is not None:
                 return self.app.outputs()
-            case ["wait", seconds] if seconds.isascii() and seconds.isdigit() and 1 <= int(seconds) <= PAIR_TIMEOUT:
+            case ["wait", seconds] if (
+                seconds.isascii() and seconds.isdigit() and 1 <= int(seconds) <= PAIR_TIMEOUT
+            ):
                 end = min(deadline, time.monotonic() + int(seconds))
                 while time.monotonic() < end:
                     if self.stopping():
-                        raise InputEnded("command input ended while waiting for bonded subscription")
+                        raise InputEnded(
+                            "command input ended while waiting for bonded subscription"
+                        )
                     self.pump()
                     if self.ready():
                         self.stop_advertising()

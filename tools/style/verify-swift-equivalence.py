@@ -8,7 +8,7 @@ import runpy
 import tempfile
 
 COMMON = runpy.run_path(str(Path(__file__).with_name("verify-common.py")))
-SWIFT = r'''
+SWIFT = r"""
 import Foundation
 import SwiftParser
 import SwiftSyntax
@@ -35,7 +35,7 @@ func parse(_ path: String) throws -> SourceFileSyntax {
 let before = try parse(CommandLine.arguments[1])
 let after = try parse(CommandLine.arguments[2])
 print(signature(Syntax(before)) == signature(Syntax(after)) ? "equal" : "different")
-'''
+"""
 
 
 def directive(data):
@@ -57,10 +57,25 @@ def verify(before, after, args):
         first.write_bytes(before)
         second.write_bytes(after)
         result = invoke(
-            ["/usr/bin/xcrun", "swift", "-module-cache-path", directory / "cache",
-             "-I", libraries, "-L", libraries, "-Xlinker", "-rpath", "-Xlinker", libraries,
-             "-", first, second],
-            root, SWIFT.encode(),
+            [
+                "/usr/bin/xcrun",
+                "swift",
+                "-module-cache-path",
+                directory / "cache",
+                "-I",
+                libraries,
+                "-L",
+                libraries,
+                "-Xlinker",
+                "-rpath",
+                "-Xlinker",
+                libraries,
+                "-",
+                first,
+                second,
+            ],
+            root,
+            SWIFT.encode(),
         )
     if result.strip() not in {b"equal", b"different"}:
         raise ValueError("unexpected SwiftSyntax verifier output")

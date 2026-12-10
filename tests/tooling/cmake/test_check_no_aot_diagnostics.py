@@ -42,17 +42,18 @@ GADGETS = b"__ZN3uml3cpu5arm647gadgets11diagnostics5resetEv" + bytes(16)
 # the reporter's entry points, and the tag of its line once they are stripped.
 # The product executor holds neither; test_aot_runtime_product.py's sibling
 # rows read the names from the build itself.
-MEASURE_SYMBOL = (
-    b"__ZN3uml3cpu5arm6422register_jit_measurementEPKNS1_14JitMeasurementEb"
-    + bytes(16))
+MEASURE_SYMBOL = b"__ZN3uml3cpu5arm6422register_jit_measurementEPKNS1_14JitMeasurementEb" + bytes(
+    16
+)
 MEASURE_STRING = b"JITMEAS %s wall=%llu\0" + bytes(16)
 # The executor's own names, which the measurement build adds to and the
 # product holds as they are.
 EXECUTOR = b"__ZN3uml3cpu5arm6410JitExecutor9run_blockEv" + bytes(16)
 
 
-def run(checker: Path, paths: list[Path],
-        flags: tuple[str, ...] = ()) -> subprocess.CompletedProcess[str]:
+def run(
+    checker: Path, paths: list[Path], flags: tuple[str, ...] = ()
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, "-B", str(checker), *flags, *map(str, paths)],
         check=False,
@@ -117,39 +118,77 @@ def main() -> int:
             audit_object.write_bytes(MACHO + symbol_text + bytes(16))
             audit_objects.append(audit_object)
         cases = (
-            ("clean object", [clean], 0,
-             "no AOT diagnostics or JIT measurement build in 1"),
-            ("gadget diagnostics", [gadgets], 0,
-             "no AOT diagnostics or JIT measurement build in 1"),
+            ("clean object", [clean], 0, "no AOT diagnostics or JIT measurement build in 1"),
+            (
+                "gadget diagnostics",
+                [gadgets],
+                0,
+                "no AOT diagnostics or JIT measurement build in 1",
+            ),
             ("diagnostics symbol", [symbol], 1, "3aot11diagnostics"),
             ("report name", [stripped], 1, "DARWIN_UML_AOT_REPORT"),
             ("archive member", [archive], 1, "3aot11diagnostics"),
-            ("nested framework", [root / "Fixture.app"], 1,
-             "DARWIN_UML_AOT_REPORT"),
-            ("memory layer without the audit", [memory], 0,
-             "no AOT diagnostics or JIT measurement build in 1"),
-            ("executor without the measurement", [executor], 0,
-             "no AOT diagnostics or JIT measurement build in 1"),
-            ("measurement entry point", [measure_symbol], 1,
-             "JIT measurement build's register_jit_measurement"),
-            ("measurement line tag once stripped", [measure_stripped], 1,
-             "JIT measurement build's JITMEAS"),
-            ("measurement in an archive member", [measure_archive], 1,
-             "JIT measurement build's register_jit_measurement"),
-            ("measurement in a nested framework", [root / "Measure.app"], 1,
-             "JIT measurement build's JITMEAS"),
-            ("measurement named by the packaging", [measure_symbol], 0,
-             "no AOT diagnostics build in 1", ("--allow-jit-measurement",)),
-            ("stripped measurement named by the packaging", [measure_stripped],
-             0, "no AOT diagnostics build in 1",
-             ("--allow-jit-measurement",)),
-            ("AOT diagnostics beside the measurement", [both], 1,
-             "3aot11diagnostics", ("--allow-jit-measurement",)),
-            ("the AOT diagnostics build has its own failure", [both], 1,
-             "3aot11diagnostics"),
+            ("nested framework", [root / "Fixture.app"], 1, "DARWIN_UML_AOT_REPORT"),
+            (
+                "memory layer without the audit",
+                [memory],
+                0,
+                "no AOT diagnostics or JIT measurement build in 1",
+            ),
+            (
+                "executor without the measurement",
+                [executor],
+                0,
+                "no AOT diagnostics or JIT measurement build in 1",
+            ),
+            (
+                "measurement entry point",
+                [measure_symbol],
+                1,
+                "JIT measurement build's register_jit_measurement",
+            ),
+            (
+                "measurement line tag once stripped",
+                [measure_stripped],
+                1,
+                "JIT measurement build's JITMEAS",
+            ),
+            (
+                "measurement in an archive member",
+                [measure_archive],
+                1,
+                "JIT measurement build's register_jit_measurement",
+            ),
+            (
+                "measurement in a nested framework",
+                [root / "Measure.app"],
+                1,
+                "JIT measurement build's JITMEAS",
+            ),
+            (
+                "measurement named by the packaging",
+                [measure_symbol],
+                0,
+                "no AOT diagnostics build in 1",
+                ("--allow-jit-measurement",),
+            ),
+            (
+                "stripped measurement named by the packaging",
+                [measure_stripped],
+                0,
+                "no AOT diagnostics build in 1",
+                ("--allow-jit-measurement",),
+            ),
+            (
+                "AOT diagnostics beside the measurement",
+                [both],
+                1,
+                "3aot11diagnostics",
+                ("--allow-jit-measurement",),
+            ),
+            ("the AOT diagnostics build has its own failure", [both], 1, "3aot11diagnostics"),
             *(
-                (f"audit entry point {number}", [audit_object], 1,
-                 "count audit")
+                (f"audit entry point {number}", [audit_object], 1, "count audit")
                 for number, audit_object in enumerate(audit_objects)
             ),
             ("audit in an archive member", [audit_archive], 1, "count audit"),

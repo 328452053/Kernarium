@@ -30,60 +30,142 @@ MUTANTS = {
 }
 
 
-MONITOR_SCENARIOS = ("reader", "disconnect", "broken-pipe", "partial-start", "hook", "setup", "setup-revoked",
-                     "release", "coalesced", "off", "on", "switch")
+MONITOR_SCENARIOS = (
+    "reader",
+    "disconnect",
+    "broken-pipe",
+    "partial-start",
+    "hook",
+    "setup",
+    "setup-revoked",
+    "release",
+    "coalesced",
+    "off",
+    "on",
+    "switch",
+)
 MONITOR_MUTANTS = {
-    "reader-close": ("disconnect", "monitor",
-                     "} finally {\n                mEvents.post(() -> reset(this));\n            }\n        }\n\n"
-                     "        private void write()",
-                     "} finally {\n                closeFd(mFd);\n                mEvents.post(() -> reset(this));\n"
-                     "            }\n        }\n\n        private void write()"),
-    "partial-start": ("partial-start", "monitor",
-                      "} catch (RuntimeException | Error failure) {\n                --mIoThreads;",
-                      "} catch (RuntimeException | Error failure) {"),
+    "reader-close": (
+        "disconnect",
+        "monitor",
+        "} finally {\n                mEvents.post(() -> reset(this));\n            }\n        }\n\n"
+        "        private void write()",
+        "} finally {\n                closeFd(mFd);\n                mEvents.post(() -> reset(this));\n"
+        "            }\n        }\n\n        private void write()",
+    ),
+    "partial-start": (
+        "partial-start",
+        "monitor",
+        "} catch (RuntimeException | Error failure) {\n                --mIoThreads;",
+        "} catch (RuntimeException | Error failure) {",
+    ),
     "hook": ("hook", "bindings", "mKernariumMonitor.changed(clipboard.userId, token);", ""),
-    "setup-read": ("setup", "monitor", "liveEligibility(mUser, mSetup)",
-                   "liveEligibility(mUser, readSetup(mUser))"),
-    "setup-stale": ("setup-revoked", "monitor",
-                    "return complete && generation != 0\n                    && generation == KernariumClipboardSetup.generation();",
-                    "return complete;"),
+    "setup-read": (
+        "setup",
+        "monitor",
+        "liveEligibility(mUser, mSetup)",
+        "liveEligibility(mUser, readSetup(mUser))",
+    ),
+    "setup-stale": (
+        "setup-revoked",
+        "monitor",
+        "return complete && generation != 0\n                    && generation == KernariumClipboardSetup.generation();",
+        "return complete;",
+    ),
     "release": ("release", "monitor", "queue(report(release, RELEASE));", ""),
-    "ordered-lock": ("release", "monitor", "mEvents::post, this::refreshEligibility",
-                     "mEvents::post, ignored -> refreshEligibility()"),
-    "coalesced": ("coalesced", "monitor", "if (eligibility == ELIGIBLE && mReleasePending",
-                  "if (changed && eligibility == ELIGIBLE && mReleasePending"),
-    "off-reservation": ("off", "bindings", "mKernariumMonitor != null && KernariumClipboardMonitor.SOURCE",
-                        "KernariumClipboardMonitor.SOURCE"),
-    "off-trust": ("off", "bindings", ": Set.of(SHELL_PACKAGE, SYSTEMUI_PACKAGE);",
-                  ': Set.of(SHELL_PACKAGE, SYSTEMUI_PACKAGE, "android");'),
-    "switch-retry": ("switch", "monitor", "mEvents.postDelayed(() -> completeSwitch(user, session,",
-                     "if (delay < 1000) mEvents.postDelayed(() -> completeSwitch(user, session,"),
+    "ordered-lock": (
+        "release",
+        "monitor",
+        "mEvents::post, this::refreshEligibility",
+        "mEvents::post, ignored -> refreshEligibility()",
+    ),
+    "coalesced": (
+        "coalesced",
+        "monitor",
+        "if (eligibility == ELIGIBLE && mReleasePending",
+        "if (changed && eligibility == ELIGIBLE && mReleasePending",
+    ),
+    "off-reservation": (
+        "off",
+        "bindings",
+        "mKernariumMonitor != null && KernariumClipboardMonitor.SOURCE",
+        "KernariumClipboardMonitor.SOURCE",
+    ),
+    "off-trust": (
+        "off",
+        "bindings",
+        ": Set.of(SHELL_PACKAGE, SYSTEMUI_PACKAGE);",
+        ': Set.of(SHELL_PACKAGE, SYSTEMUI_PACKAGE, "android");',
+    ),
+    "switch-retry": (
+        "switch",
+        "monitor",
+        "mEvents.postDelayed(() -> completeSwitch(user, session,",
+        "if (delay < 1000) mEvents.postDelayed(() -> completeSwitch(user, session,",
+    ),
 }
 RELAY_MUTANTS = {
     "relay-length": ("frame", " || length > profile_.maximum - 4", "", "reject oversized length"),
-    "relay-hangup": ("frame", "if (monitorClosed != hostClosed)", "if (!monitorClosed && !hostClosed)",
-                     "complete final frame lost at hang-up"),
-    "relay-app-start": ("options", "appId >= kAppStart", "appId >= kAppStart - 1",
-                        "UID outside the application range"),
-    "relay-app-end": ("options", "appId <= kAppEnd", "appId <= kAppEnd + 1",
-                      "UID outside the application range"),
-    "relay-app-without-type": ("options", "options.peerApp && options.peerType.empty()", "false",
-                               "app requires a type"),
-    "relay-secondary-user": ("options", " && (!options.peerUserZero || uid < kUserOffset)", "",
-                             "user-zero speech denies other users and other domains"),
-    "relay-repeat-option": ("options", 'option == "--hold-host" && !options.holdHost', 'option == "--hold-host"',
-                            "repeated hold"),
-    "relay-held-deadline": ("options", "arrival == HostArrival::resetWithDeadline ?",
-                            "(arrival == HostArrival::resetWithDeadline || arrival == HostArrival::resetAndHold) ?",
-                            "a held host has no replacement deadline"),
-    "relay-unrequested-hold": ("options", "return HostArrival::drop;", "return HostArrival::adopt;",
-                               "ordinary host arrival"),
-    "relay-type-only-default": ("options", 'context == "u:r:system_server:s0"',
-                                'contextType(context) == "system_server"',
-                                "the default requires the exact SELinux context"),
-    "relay-guest-first": ("options", "return arrival == HostArrival::adopt || arrival == HostArrival::replaceHeld;",
-                          "return arrival == HostArrival::replaceHeld;",
-                          "adopt the first queued host before accepting the guest"),
+    "relay-hangup": (
+        "frame",
+        "if (monitorClosed != hostClosed)",
+        "if (!monitorClosed && !hostClosed)",
+        "complete final frame lost at hang-up",
+    ),
+    "relay-app-start": (
+        "options",
+        "appId >= kAppStart",
+        "appId >= kAppStart - 1",
+        "UID outside the application range",
+    ),
+    "relay-app-end": (
+        "options",
+        "appId <= kAppEnd",
+        "appId <= kAppEnd + 1",
+        "UID outside the application range",
+    ),
+    "relay-app-without-type": (
+        "options",
+        "options.peerApp && options.peerType.empty()",
+        "false",
+        "app requires a type",
+    ),
+    "relay-secondary-user": (
+        "options",
+        " && (!options.peerUserZero || uid < kUserOffset)",
+        "",
+        "user-zero speech denies other users and other domains",
+    ),
+    "relay-repeat-option": (
+        "options",
+        'option == "--hold-host" && !options.holdHost',
+        'option == "--hold-host"',
+        "repeated hold",
+    ),
+    "relay-held-deadline": (
+        "options",
+        "arrival == HostArrival::resetWithDeadline ?",
+        "(arrival == HostArrival::resetWithDeadline || arrival == HostArrival::resetAndHold) ?",
+        "a held host has no replacement deadline",
+    ),
+    "relay-unrequested-hold": (
+        "options",
+        "return HostArrival::drop;",
+        "return HostArrival::adopt;",
+        "ordinary host arrival",
+    ),
+    "relay-type-only-default": (
+        "options",
+        'context == "u:r:system_server:s0"',
+        'contextType(context) == "system_server"',
+        "the default requires the exact SELinux context",
+    ),
+    "relay-guest-first": (
+        "options",
+        "return arrival == HostArrival::adopt || arrival == HostArrival::replaceHeld;",
+        "return arrival == HostArrival::replaceHeld;",
+        "adopt the first queued host before accepting the guest",
+    ),
 }
 
 
@@ -98,8 +180,11 @@ def patched_fragments(topic: Path, name: str) -> str:
     for section in topic.read_text().split("\ndiff --git ")[1:]:
         header, _, patch = section.partition("\n")
         if header.endswith("/" + name):
-            return "\n".join(line[1:] for line in patch.splitlines()
-                             if line.startswith(("+", " ")) and not line.startswith("+++"))
+            return "\n".join(
+                line[1:]
+                for line in patch.splitlines()
+                if line.startswith(("+", " ")) and not line.startswith("+++")
+            )
     raise RuntimeError(f"clipboard patch has no hunks for {name}")
 
 
@@ -108,12 +193,12 @@ def clipboard_bindings(topic: Path) -> str:
     service = patched_fragments(topic, "ClipboardService.java")
     systemui = patched_fragments(topic, "ClipboardListener.java")
     start = service.index("clipboard.primaryClip = clip;")
-    hook = service[start:service.index("clipboard.mNotifiedUids.clear();", start)]
+    hook = service[start : service.index("clipboard.mNotifiedUids.clear();", start)]
     start = service.index("// SystemUI trusts this attribution")
-    reservation = service[start:service.index("if (clip == null ||", start)]
+    reservation = service[start : service.index("if (clip == null ||", start)]
     start = systemui.index("static final Set<String> ALLOWED_PACKAGES")
-    allowed = systemui[start:systemui.index(";", start) + 1]
-    enabled, = re.findall(r'mKernariumMonitor = (.*SystemProperties.get\("[^"]+"\)\))', service)
+    allowed = systemui[start : systemui.index(";", start) + 1]
+    (enabled,) = re.findall(r'mKernariumMonitor = (.*SystemProperties.get\("[^"]+"\)\))', service)
     return f"""
 package com.android.server.clipboard;
 import static com.android.server.clipboard.ClipboardPlatformFake.*;
@@ -159,8 +244,14 @@ def run_bounded(command: list[str], work: Path, stderr: TextIO | None = None) ->
     peak = 0
     with subprocess.Popen(command, cwd=work, stdin=subprocess.DEVNULL, stderr=stderr) as child:
         while child.poll() is None:
-            rss = subprocess.run(["ps", "-o", "rss=", "-p", str(child.pid)], stdin=subprocess.DEVNULL,
-                                 capture_output=True, text=True, timeout=2, check=False).stdout.strip()
+            rss = subprocess.run(
+                ["ps", "-o", "rss=", "-p", str(child.pid)],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=2,
+                check=False,
+            ).stdout.strip()
             if rss:
                 peak = max(peak, int(rss))
             if peak > 512 * 1024 or time.monotonic() > deadline:
@@ -184,8 +275,23 @@ def run_relay(clang: str, work: Path, mutant: str | None, stderr: TextIO | None 
     for suite in suites:
         name = f"relay_{suite}_test"
         executable = work / name
-        compile_or_apply([clang, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-I", str(headers), "-I", str(RELAY),
-                          str(HARNESS / f"{name}.cpp"), "-o", str(executable)], work)
+        compile_or_apply(
+            [
+                clang,
+                "-std=c++20",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-I",
+                str(headers),
+                "-I",
+                str(RELAY),
+                str(HARNESS / f"{name}.cpp"),
+                "-o",
+                str(executable),
+            ],
+            work,
+        )
         outcome = run_bounded([str(executable)], work, stderr)
         if outcome:
             return outcome
@@ -202,7 +308,9 @@ def check_relay_mutants(clang: str, work: Path) -> None:
             diagnostic = errors.read().strip()
         label = " options" if suite == "options" else ""
         if outcome != 1 or diagnostic != f"FAIL clipboard relay{label}: {assertion}":
-            raise RuntimeError(f"{mutant}: expected failure at {assertion!r}, got exit {outcome}: {diagnostic!r}")
+            raise RuntimeError(
+                f"{mutant}: expected failure at {assertion!r}, got exit {outcome}: {diagnostic!r}"
+            )
         print(f"PASS {mutant} killed by {assertion}", flush=True)
 
 
@@ -213,8 +321,11 @@ def main() -> int:
     selection.add_argument("--mutant", choices=(*MUTANTS, *MONITOR_MUTANTS, *RELAY_MUTANTS))
     selection.add_argument("--scenario", choices=MONITOR_SCENARIOS)
     selection.add_argument("--relay-mutants", action="store_true")
-    parser.add_argument("--topic", type=Path,
-                        default=ROUTE / "Clipboard-bridge-the-eligible-foreground-user-in-system_server.patch")
+    parser.add_argument(
+        "--topic",
+        type=Path,
+        default=ROUTE / "Clipboard-bridge-the-eligible-foreground-user-in-system_server.patch",
+    )
     args = parser.parse_args()
 
     with tempfile.TemporaryDirectory(prefix="clipboard-guest-") as directory:
@@ -239,9 +350,13 @@ def main() -> int:
                 return outcome
         topic = args.topic.resolve()
         source = Path("services/core/java/com/android/server/clipboard")
-        paths = [source / f"KernariumClipboard{name}.java" for name in ("Wire", "Eligibility", "Monitor")]
+        paths = [
+            source / f"KernariumClipboard{name}.java" for name in ("Wire", "Eligibility", "Monitor")
+        ]
         paths.append(Path("core/java/android/provider/KernariumClipboardSetup.java"))
-        compile_or_apply(["git", "apply", *(f"--include={path}" for path in paths), str(topic)], work)
+        compile_or_apply(
+            ["git", "apply", *(f"--include={path}" for path in paths), str(topic)], work
+        )
         guard = work / paths[1]
         monitor = work / paths[2]
         if args.mutant in MUTANTS:
@@ -250,10 +365,15 @@ def main() -> int:
         bindings = clipboard_bindings(topic)
         monitor_source = re.sub(
             r"^import (android\..*|com\.android\.server\.wm\.WindowManagerInternal|java\.io\.FileDescriptor);\n",
-            "", monitor.read_text(), flags=re.MULTILINE)
-        monitor_source = monitor_source.replace("import java.io.IOException;",
-                "import android.provider.KernariumClipboardSetup;\n"
-                "import com.android.server.clipboard.ClipboardPlatformFake.*;\n\nimport java.io.IOException;")
+            "",
+            monitor.read_text(),
+            flags=re.MULTILINE,
+        )
+        monitor_source = monitor_source.replace(
+            "import java.io.IOException;",
+            "import android.provider.KernariumClipboardSetup;\n"
+            "import com.android.server.clipboard.ClipboardPlatformFake.*;\n\nimport java.io.IOException;",
+        )
         monitor_source = monitor_source.replace("new Thread(", "new IoThread(")
         if args.mutant in MONITOR_MUTANTS:
             scenario, instrument, before, after = MONITOR_MUTANTS[args.mutant]
@@ -265,20 +385,53 @@ def main() -> int:
         monitor.write_text(monitor_source)
         binding = work / "ClipboardBindings.java"
         binding.write_text(bindings)
-        compile_or_apply([javac, "-J-Xmx256m", "--release", str(MINIMUM_JAVA), "-d", str(work), *map(str, paths),
-                          str(binding), *(str(HARNESS / name) for name in (
-                              "ClipboardWireTest.java", "ClipboardPlatformFake.java", "ClipboardMonitorTest.java"))],
-                         work)
+        compile_or_apply(
+            [
+                javac,
+                "-J-Xmx256m",
+                "--release",
+                str(MINIMUM_JAVA),
+                "-d",
+                str(work),
+                *map(str, paths),
+                str(binding),
+                *(
+                    str(HARNESS / name)
+                    for name in (
+                        "ClipboardWireTest.java",
+                        "ClipboardPlatformFake.java",
+                        "ClipboardMonitorTest.java",
+                    )
+                ),
+            ],
+            work,
+        )
         command = [java, "-Xmx128m", "-cp", str(work)]
         if args.mutant in MUTANTS:
-            return run_bounded([*command, "com.android.server.clipboard.ClipboardWireTest", "--guard", args.mutant], work)
+            return run_bounded(
+                [
+                    *command,
+                    "com.android.server.clipboard.ClipboardWireTest",
+                    "--guard",
+                    args.mutant,
+                ],
+                work,
+            )
         if not args.scenario and not args.mutant:
-            outcome = run_bounded([*command, "com.android.server.clipboard.ClipboardWireTest",
-                                   str(args.fixture.resolve())], work)
+            outcome = run_bounded(
+                [
+                    *command,
+                    "com.android.server.clipboard.ClipboardWireTest",
+                    str(args.fixture.resolve()),
+                ],
+                work,
+            )
             if outcome:
                 return outcome
         for scenario in scenarios:
-            outcome = run_bounded([*command, "com.android.server.clipboard.ClipboardMonitorTest", scenario], work)
+            outcome = run_bounded(
+                [*command, "com.android.server.clipboard.ClipboardMonitorTest", scenario], work
+            )
             if outcome:
                 return outcome
         return 0

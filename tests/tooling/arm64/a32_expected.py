@@ -85,8 +85,7 @@ class Reference:
         words.append(int(ev.carry_flags))
         return fnv(words)
 
-    def decode(self, isa: str, word: int, it_state: int,
-               features: set[str]) -> Expected:
+    def decode(self, isa: str, word: int, it_state: int, features: set[str]) -> Expected:
         thumb = isa != "A32"
         row = render.walk_tree(self.trees, self.rows, isa, word)
         if row is None:
@@ -158,8 +157,9 @@ class Reference:
         self.conditioned(result, form, word, it_state, thumb)
         return result
 
-    def operands(self, isa: str, word: int, it_state: int,
-                 features: set[str]) -> tuple[Expected, dict[str, object]]:
+    def operands(
+        self, isa: str, word: int, it_state: int, features: set[str]
+    ) -> tuple[Expected, dict[str, object]]:
         """The decode result and the Decode pseudocode's variables as Python
         values (integers, booleans and enumerator names)."""
         self.last = None
@@ -176,8 +176,9 @@ class Reference:
         return result, values
 
     @staticmethod
-    def conditioned(result: Expected, form: tm.FormModel, word: int,
-                    it_state: int, thumb: bool) -> None:
+    def conditioned(
+        result: Expected, form: tm.FormModel, word: int, it_state: int, thumb: bool
+    ) -> None:
         if result.status == "undefined" or not form.conditional:
             return
         if form.cond_low is not None:
@@ -193,7 +194,8 @@ def reserved_hint_violation(isa: str, word: int) -> bool:
         return word >> 28 != 0xF and word >> 20 & 0xFF == 0x32 and word >> 12 & 0xF != 0xF
     if isa == "T32":
         return word >> 20 == 0xF3A and (
-            word >> 16 & 0xF != 0xF or bool(word >> 13 & 1) or bool(word >> 8 & 0xF))
+            word >> 16 & 0xF != 0xF or bool(word >> 13 & 1) or bool(word >> 8 & 0xF)
+        )
     return False
 
 

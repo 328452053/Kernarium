@@ -54,9 +54,12 @@ def configure(
     result = subprocess.run(
         [
             str(cmake),
-            "--preset", preset,
-            "-S", str(source),
-            "-B", str(build),
+            "--preset",
+            preset,
+            "-S",
+            str(source),
+            "-B",
+            str(build),
             f"-DUML_IOS_X86_DEPENDENCY_PREFIX={root / 'no-such-prefix'}",
             *extra,
         ],
@@ -98,32 +101,32 @@ def main() -> int:
 
         # Asked for outside its two products, the JIT is refused.
         refused = (
-            ("simulator-x86", "kernarium-ios-simulator-x86_64",
-             "ios-simulator", "x86_64"),
-            ("simulator-x86-automation",
-             "kernarium-ios-simulator-x86_64-automation",
-             "ios-simulator", "x86_64"),
-            ("simulator-arm64", "kernarium-ios-simulator",
-             "ios-simulator", "arm64"),
-            ("simulator-android", "kernarium-ios-simulator-android",
-             "ios-simulator", "arm64"),
+            ("simulator-x86", "kernarium-ios-simulator-x86_64", "ios-simulator", "x86_64"),
+            (
+                "simulator-x86-automation",
+                "kernarium-ios-simulator-x86_64-automation",
+                "ios-simulator",
+                "x86_64",
+            ),
+            ("simulator-arm64", "kernarium-ios-simulator", "ios-simulator", "arm64"),
+            ("simulator-android", "kernarium-ios-simulator-android", "ios-simulator", "arm64"),
             ("device-arm64", "kernarium-ios-device", "ios", "arm64"),
-            ("device-android", "kernarium-ios-device-android",
-             "ios", "arm64"),
+            ("device-android", "kernarium-ios-device-android", "ios", "arm64"),
         )
         for label, preset, platform, slice_name in refused:
             result, cached = configure(
-                options.cmake, options.source, root, label, preset,
+                options.cmake,
+                options.source,
+                root,
+                label,
+                preset,
                 "-DUML_BUILD_X86_64_JIT=ON",
             )
             rejected += 1
             expected = REFUSAL.format(platform=platform, slice=slice_name)
-            if result.returncode == 0 or expected not in normalized(
-                result.stdout
-            ):
+            if result.returncode == 0 or expected not in normalized(result.stdout):
                 failures.append(
-                    f"{label}: the JIT was not refused with {expected!r}:\n"
-                    f"{result.stdout}"
+                    f"{label}: the JIT was not refused with {expected!r}:\n{result.stdout}"
                 )
 
         # The device runtime of the x86_64 slice must have it: a tree that
@@ -131,24 +134,30 @@ def main() -> int:
         # without the JIT, and the Simulator's, which never has it, does not.
         for label, preset in (
             ("device-x86-off", "kernarium-ios-device-x86_64"),
-            ("device-x86-automation-off",
-             "kernarium-ios-device-x86_64-automation"),
+            ("device-x86-automation-off", "kernarium-ios-device-x86_64-automation"),
         ):
             result, cached = configure(
-                options.cmake, options.source, root, label, preset,
-                "-DUML_BUILD_X86_64_JIT=OFF", *NO_PREFIXES,
+                options.cmake,
+                options.source,
+                root,
+                label,
+                preset,
+                "-DUML_BUILD_X86_64_JIT=OFF",
+                *NO_PREFIXES,
             )
             rejected += 1
-            if result.returncode == 0 or REQUIRED not in normalized(
-                result.stdout
-            ):
+            if result.returncode == 0 or REQUIRED not in normalized(result.stdout):
                 failures.append(
                     f"{label}: the JIT turned off was not refused with "
                     f"{REQUIRED!r}:\n{result.stdout}"
                 )
         result, cached = configure(
-            options.cmake, options.source, root, "simulator-x86-off",
-            "kernarium-ios-simulator-x86_64", "-DUML_BUILD_X86_64_JIT=OFF",
+            options.cmake,
+            options.source,
+            root,
+            "simulator-x86-off",
+            "kernarium-ios-simulator-x86_64",
+            "-DUML_BUILD_X86_64_JIT=OFF",
             *NO_PREFIXES,
         )
         accepted += 1
@@ -164,12 +173,16 @@ def main() -> int:
         # its missing prefix.
         for label, preset in (
             ("device-x86", "kernarium-ios-device-x86_64"),
-            ("device-x86-automation",
-             "kernarium-ios-device-x86_64-automation"),
+            ("device-x86-automation", "kernarium-ios-device-x86_64-automation"),
         ):
             result, cached = configure(
-                options.cmake, options.source, root, label, preset,
-                "-DUML_BUILD_X86_64_JIT=ON", *NO_PREFIXES,
+                options.cmake,
+                options.source,
+                root,
+                label,
+                preset,
+                "-DUML_BUILD_X86_64_JIT=ON",
+                *NO_PREFIXES,
             )
             accepted += 1
             output = normalized(result.stdout)
@@ -187,33 +200,51 @@ def main() -> int:
         # x86_64 slice alone (-U drops the preset's own value, so the answer
         # is CMakeLists.txt's default), and the presets say the same.
         defaults = (
-            ("default-device-x86", "kernarium-ios-device-x86_64",
-             ("-UUML_BUILD_X86_64_JIT",), ("ON",)),
-            ("default-device-x86-automation",
-             "kernarium-ios-device-x86_64-automation",
-             ("-UUML_BUILD_X86_64_JIT",), ("ON",)),
-            ("default-simulator-x86", "kernarium-ios-simulator-x86_64",
-             ("-UUML_BUILD_X86_64_JIT",), ("OFF",)),
-            ("preset-device-x86", "kernarium-ios-device-x86_64",
-             (), ("ON", "TRUE")),
-            ("preset-device-x86-automation",
-             "kernarium-ios-device-x86_64-automation",
-             (), ("ON", "TRUE")),
-            ("preset-simulator-x86", "kernarium-ios-simulator-x86_64",
-             (), ("OFF", "FALSE")),
-            ("preset-simulator-x86-automation",
-             "kernarium-ios-simulator-x86_64-automation",
-             (), ("OFF", "FALSE")),
+            (
+                "default-device-x86",
+                "kernarium-ios-device-x86_64",
+                ("-UUML_BUILD_X86_64_JIT",),
+                ("ON",),
+            ),
+            (
+                "default-device-x86-automation",
+                "kernarium-ios-device-x86_64-automation",
+                ("-UUML_BUILD_X86_64_JIT",),
+                ("ON",),
+            ),
+            (
+                "default-simulator-x86",
+                "kernarium-ios-simulator-x86_64",
+                ("-UUML_BUILD_X86_64_JIT",),
+                ("OFF",),
+            ),
+            ("preset-device-x86", "kernarium-ios-device-x86_64", (), ("ON", "TRUE")),
+            (
+                "preset-device-x86-automation",
+                "kernarium-ios-device-x86_64-automation",
+                (),
+                ("ON", "TRUE"),
+            ),
+            ("preset-simulator-x86", "kernarium-ios-simulator-x86_64", (), ("OFF", "FALSE")),
+            (
+                "preset-simulator-x86-automation",
+                "kernarium-ios-simulator-x86_64-automation",
+                (),
+                ("OFF", "FALSE"),
+            ),
         )
         for label, preset, extra, wanted in defaults:
             result, cached = configure(
-                options.cmake, options.source, root, label, preset,
-                *extra, *NO_PREFIXES,
+                options.cmake,
+                options.source,
+                root,
+                label,
+                preset,
+                *extra,
+                *NO_PREFIXES,
             )
             accepted += 1
-            if cached not in wanted or MISSING_PREFIX not in normalized(
-                result.stdout
-            ):
+            if cached not in wanted or MISSING_PREFIX not in normalized(result.stdout):
                 failures.append(
                     f"{label}: UML_BUILD_X86_64_JIT cached as {cached!r}, "
                     f"expected one of {wanted}:\n{result.stdout}"
@@ -223,19 +254,16 @@ def main() -> int:
     # the device runtime runs the JIT beside the gadget engine, and only the
     # Simulator's runs the gadget engine alone.
     comment = re.sub(
-        r"\s*#\s*", " ",
+        r"\s*#\s*",
+        " ",
         (options.source / "CMakeLists.txt").read_text(encoding="utf-8"),
     )
-    if "device and Simulator runtimes run the x86-64 gadget engine alone" in (
-        comment
-    ):
+    if "device and Simulator runtimes run the x86-64 gadget engine alone" in (comment):
         failures.append(
             "CMakeLists.txt still says the device and Simulator x86_64 "
             "runtimes run the gadget engine alone"
         )
-    if "its Simulator runtime runs the x86-64 gadget engine alone" not in (
-        comment
-    ):
+    if "its Simulator runtime runs the x86-64 gadget engine alone" not in (comment):
         failures.append(
             "CMakeLists.txt does not say that only the Simulator's x86_64 "
             "runtime runs the gadget engine alone"

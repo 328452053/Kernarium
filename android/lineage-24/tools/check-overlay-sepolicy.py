@@ -34,11 +34,22 @@ GET_PROP = re.compile(r"\b(?:get|set)_prop\(\s*vendor_init\s*,\s*(\w+)\s*\)")
 INIT_PROPERTY_TRIGGER = re.compile(r"property:([^=\s&]+)=")
 # Mirror the vendor and ODM namespace checks in system/sepolicy/tests/check_prop_prefix.py.
 VENDOR_PROPERTY_PREFIXES = (
-    "ctl.odm.", "ctl.vendor.",
-    "ctl.start$odm.", "ctl.start$vendor.", "ctl.stop$odm.", "ctl.stop$vendor.",
-    "init.svc.odm.", "init.svc.vendor.",
-    "ro.boot.", "ro.hardware.", "ro.odm.", "ro.vendor.",
-    "odm.", "persist.odm.", "persist.vendor.", "vendor.",
+    "ctl.odm.",
+    "ctl.vendor.",
+    "ctl.start$odm.",
+    "ctl.start$vendor.",
+    "ctl.stop$odm.",
+    "ctl.stop$vendor.",
+    "init.svc.odm.",
+    "init.svc.vendor.",
+    "ro.boot.",
+    "ro.hardware.",
+    "ro.odm.",
+    "ro.vendor.",
+    "odm.",
+    "persist.odm.",
+    "persist.vendor.",
+    "vendor.",
 )
 VENDOR_CONTEXT_PREFIXES = ("vendor_", "odm_")
 ALLOW_SET = re.compile(
@@ -60,14 +71,18 @@ def check_vendor_property_contexts(overlay: Path) -> None:
     for path in sorted(sepolicy.rglob("property_contexts")):
         if path.relative_to(sepolicy).parts[0] not in ("vendor", "odm"):
             continue
-        for number, line in enumerate(strip_comments(path.read_text(encoding="utf-8")).splitlines(), 1):
+        for number, line in enumerate(
+            strip_comments(path.read_text(encoding="utf-8")).splitlines(), 1
+        ):
             fields = line.split()
             if not fields:
                 continue
             name = fields[0]
             where = f"{path.relative_to(overlay)}:{number}: {name}"
             if not name.startswith(VENDOR_PROPERTY_PREFIXES):
-                fail(f"{where}: property name must start with one of {', '.join(VENDOR_PROPERTY_PREFIXES)}")
+                fail(
+                    f"{where}: property name must start with one of {', '.join(VENDOR_PROPERTY_PREFIXES)}"
+                )
             context = fields[1].split(":") if len(fields) >= 2 else []
             if len(context) < 3:
                 fail(f"{where}: missing SELinux context type")
@@ -100,10 +115,14 @@ def check_init_triggers(overlay: Path, sources: dict[Path, str]) -> None:
             name, label = fields[0], fields[1].split(":")[2]
             where = f"{path.relative_to(overlay)}: init.vendor.rc triggers on {name} (type {label})"
             if system_types.get(label) == "system_internal":
-                fail(f"{where}, which is a system_internal_prop that vendor_init may not read, so "
-                     "init drops the trigger; declare it with system_public_prop")
+                fail(
+                    f"{where}, which is a system_internal_prop that vendor_init may not read, so "
+                    "init drops the trigger; declare it with system_public_prop"
+                )
             if label in system_types and label not in readable_by_vendor_init:
-                fail(f"{where}, which lacks get_prop(vendor_init, {label}), so init drops the trigger")
+                fail(
+                    f"{where}, which lacks get_prop(vendor_init, {label}), so init drops the trigger"
+                )
 
 
 def main() -> None:

@@ -25,8 +25,14 @@ def javac_major(javac: str) -> int | None:
 
     Any other javac that cannot say fails the run: only a JDK known to be old, or none at all, skips."""
     try:
-        probe = subprocess.run([javac, "-version"], stdin=subprocess.DEVNULL, capture_output=True,
-                               text=True, timeout=60, check=False)
+        probe = subprocess.run(
+            [javac, "-version"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
     except (OSError, subprocess.TimeoutExpired) as error:
         raise SystemExit(f"{javac} -version could not be run: {error}")
     # JDK 8 prints the version on stderr, later ones on stdout; a JAVA_TOOL_OPTIONS notice may come first.
@@ -35,13 +41,17 @@ def javac_major(javac: str) -> int | None:
         return None
     found = re.search(r"^javac\s+(\d+)(?:\.(\d+))?", text, re.MULTILINE)
     if probe.returncode or not found:
-        raise SystemExit(f"{javac} -version failed (status {probe.returncode}) or gave no version:\n{text}")
+        raise SystemExit(
+            f"{javac} -version failed (status {probe.returncode}) or gave no version:\n{text}"
+        )
     major, minor = int(found.group(1)), int(found.group(2) or 0)
     # JDK 8 and older number themselves 1.x.
     return minor if major == 1 else major
 
 
-def find_jdk(subject: str, minimum: int, other_tools: tuple[str, ...] = ()) -> dict[str, str] | None:
+def find_jdk(
+    subject: str, minimum: int, other_tools: tuple[str, ...] = ()
+) -> dict[str, str] | None:
     """The paths of javac, java and each of other_tools on PATH, or None after printing why the runner skips.
 
     The runner returns SKIP when this returns None. minimum is the lowest Java version that the sources it

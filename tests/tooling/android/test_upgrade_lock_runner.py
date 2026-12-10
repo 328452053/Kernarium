@@ -33,8 +33,7 @@ class FakeGuest:
             "getprop ro.build.version.incremental": "100",
             "settings get global device_provisioned": "1",
             "settings get secure user_setup_complete": "1",
-            "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME":
-                "com.android.launcher3/.Main",
+            "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME": "com.android.launcher3/.Main",
             "dumpsys activity activities": "  topResumedActivity=ActivityRecord{u0 com.android.launcher3/.Main}",
             "dumpsys window": "  mCurrentFocus=Window{u0 com.android.launcher3/.Main}",
             "ps -A": "system_server",
@@ -63,25 +62,54 @@ class UpgradeLockTests(unittest.TestCase):
     def run_row(self, guest, clock=lambda: 0):
         output = io.StringIO()
         error = io.StringIO()
-        with (patch.dict(os.environ, {"ANDROID_UPGRADE_PIN": "1234"}),
-              patch.object(runner.subprocess, "run", guest.run),
-              patch.object(runner.time, "sleep"), patch.object(runner.time, "monotonic", clock),
-              contextlib.redirect_stdout(output), contextlib.redirect_stderr(error)):
-            rc = runner.main(["--adb", "adb", "--serial", "guest-test", "--build", "100",
-                              "--retained-file", "/sdcard/retained.txt", "--retained-text", "retained sample",
-                              "--screen-timeout", "123456", "--package", "org.example.fixture"])
+        with (
+            patch.dict(os.environ, {"ANDROID_UPGRADE_PIN": "1234"}),
+            patch.object(runner.subprocess, "run", guest.run),
+            patch.object(runner.time, "sleep"),
+            patch.object(runner.time, "monotonic", clock),
+            contextlib.redirect_stdout(output),
+            contextlib.redirect_stderr(error),
+        ):
+            rc = runner.main(
+                [
+                    "--adb",
+                    "adb",
+                    "--serial",
+                    "guest-test",
+                    "--build",
+                    "100",
+                    "--retained-file",
+                    "/sdcard/retained.txt",
+                    "--retained-text",
+                    "retained sample",
+                    "--screen-timeout",
+                    "123456",
+                    "--package",
+                    "org.example.fixture",
+                ]
+            )
         return rc, output.getvalue(), error.getvalue()
 
     def test_visible_pin_pad_precedes_credential_check_and_retained_checks(self):
         guest = FakeGuest()
         rc, output, error = self.run_row(guest)
         self.assertEqual((rc, error), (0, ""))
-        self.assertEqual([cmd for cmd in guest.commands if cmd.startswith("input ")],
-                         ["input keyevent KEYCODE_WAKEUP", "input swipe 360 1024 360 320 280",
-                          "input tap 220 710", "input tap 360 710", "input tap 500 710",
-                          "input tap 220 838", CONFIRM])
+        self.assertEqual(
+            [cmd for cmd in guest.commands if cmd.startswith("input ")],
+            [
+                "input keyevent KEYCODE_WAKEUP",
+                "input swipe 360 1024 360 320 280",
+                "input tap 220 710",
+                "input tap 360 710",
+                "input tap 500 710",
+                "input tap 220 838",
+                CONFIRM,
+            ],
+        )
         self.assertLess(guest.commands.index(CONFIRM), guest.commands.index(VERIFY))
-        self.assertLess(guest.commands.index(VERIFY), guest.commands.index("cat -- /sdcard/retained.txt"))
+        self.assertLess(
+            guest.commands.index(VERIFY), guest.commands.index("cat -- /sdcard/retained.txt")
+        )
         self.assertIn("PASS up33-lock:", output)
 
     def test_successful_pin_cannot_mask_a_failed_retained_file_check(self):

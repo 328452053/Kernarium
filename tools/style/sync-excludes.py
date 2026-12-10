@@ -60,24 +60,39 @@ GENERATED_DATA = {
 }
 # Generated files without a stable generated-file marker.
 GENERATED_FAMILIES = (
-    (r"tests/unit/x86_64/corpus/(?:manifest|coverage|excluded)\.tsv",
-     "tools/x86-tests/build-unit-corpus.py"),
-    (r"tests/unit/arm64/corpus/(?:manifest|coverage)\.tsv",
-     "tools/arm64-tests/build-unit-corpus.py"),
-    (r"tests/unit/arm64/corpus/absent-feature-failing\.tsv",
-     "tools/arm64-tests/absent-feature-corpus.py"),
-    (r"tests/unit/arm64/aarch32_corpus/(?:manifest|coverage|excluded)\.tsv",
-     "tools/arm64-tests/a32-corpus.py"),
-    (r"tests/unit/block/data-disk-golden/steam-[0-9]+gib\.bin",
-     "tests/tooling/rootfs/steam_data_disk_golden.py"),
-    (r"tests/unit/arm64/a64_instruction_allocations\.tsv",
-     "tests/tooling/arm64/generate_a64_instruction_allocations.py"),
-    (r"tests/unit/arm64/a64_instruction_decode_partitions\.tsv",
-     "tests/tooling/arm64/generate_a64_instruction_decode_partitions.py"),
-    (r"Andarium/scripts/acknowledgements-rendered-digests\.json",
-     "Andarium/scripts/acknowledgements.py"),
-    (r"scripts/deckarium-acknowledgements-host\.sha256",
-     "scripts/deckarium_acknowledgements.py"),
+    (
+        r"tests/unit/x86_64/corpus/(?:manifest|coverage|excluded)\.tsv",
+        "tools/x86-tests/build-unit-corpus.py",
+    ),
+    (
+        r"tests/unit/arm64/corpus/(?:manifest|coverage)\.tsv",
+        "tools/arm64-tests/build-unit-corpus.py",
+    ),
+    (
+        r"tests/unit/arm64/corpus/absent-feature-failing\.tsv",
+        "tools/arm64-tests/absent-feature-corpus.py",
+    ),
+    (
+        r"tests/unit/arm64/aarch32_corpus/(?:manifest|coverage|excluded)\.tsv",
+        "tools/arm64-tests/a32-corpus.py",
+    ),
+    (
+        r"tests/unit/block/data-disk-golden/steam-[0-9]+gib\.bin",
+        "tests/tooling/rootfs/steam_data_disk_golden.py",
+    ),
+    (
+        r"tests/unit/arm64/a64_instruction_allocations\.tsv",
+        "tests/tooling/arm64/generate_a64_instruction_allocations.py",
+    ),
+    (
+        r"tests/unit/arm64/a64_instruction_decode_partitions\.tsv",
+        "tests/tooling/arm64/generate_a64_instruction_decode_partitions.py",
+    ),
+    (
+        r"Andarium/scripts/acknowledgements-rendered-digests\.json",
+        "Andarium/scripts/acknowledgements.py",
+    ),
+    (r"scripts/deckarium-acknowledgements-host\.sha256", "scripts/deckarium_acknowledgements.py"),
 )
 ACK_GENERATOR = "Andarium/scripts/acknowledgements.py"
 ACK_SOURCES = "scripts/acknowledgements-source-digests.json"
@@ -95,7 +110,10 @@ JSON_DIGEST_FIELDS = {
     ),
     "Deckarium/Deckarium/Shared/Acknowledgements.json": (
         (("generated_from", "shared_generator_sha256"), ACK_GENERATOR),
-        (("generated_from", "boot_base_descriptor_sha256"), "tools/rootfs/boot-ramdisk/accepted-x86_64.env"),
+        (
+            ("generated_from", "boot_base_descriptor_sha256"),
+            "tools/rootfs/boot-ramdisk/accepted-x86_64.env",
+        ),
     ),
     GPU + "vulkan_cts_receipt.json": CTS_FIELDS,
     GPU + "vk_gl_cts_derivative_rootfs.json": CTS_FIELDS,
@@ -117,8 +135,14 @@ DESKTOP_IMAGES = "tools/rootfs/desktop/images.json"
 SHA256 = re.compile(r"[0-9a-fA-F]{64}")
 C_EXTENSIONS = {"c", "cc", "cpp", "cxx", "h", "hh", "hpp", "hxx", "ipp", "m", "mm"}
 XCODE_EXTENSIONS = {
-    ".xcstrings", ".pbxproj", ".xcscheme", ".xcworkspacedata", ".xcproj",
-    ".plist", ".entitlements", ".xcprivacy",
+    ".xcstrings",
+    ".pbxproj",
+    ".xcscheme",
+    ".xcworkspacedata",
+    ".xcproj",
+    ".plist",
+    ".entitlements",
+    ".xcprivacy",
 }
 REGULAR_MODES = {"100644", "100755"}
 SPDX = "# SPDX-License-Identifier: GPL-2.0-or-later\n"
@@ -129,7 +153,9 @@ END_MANAGED = "# End generated exclusions.\n"
 
 def git(root, *args):
     return subprocess.check_output(
-        ["git", "-C", str(root), *args], encoding="utf-8", timeout=30,
+        ["git", "-C", str(root), *args],
+        encoding="utf-8",
+        timeout=30,
     )
 
 
@@ -148,8 +174,11 @@ def tracked_paths(root, commit=None):
 
 
 def normalized(path):
-    if (not path or any(part in {"", ".", ".."} for part in path.split("/"))
-            or any(char in path for char in "\\\t\r\n\0")):
+    if (
+        not path
+        or any(part in {"", ".", ".."} for part in path.split("/"))
+        or any(char in path for char in "\\\t\r\n\0")
+    ):
         raise ValueError(f"invalid repository path: {path!r}")
     return path
 
@@ -219,14 +248,19 @@ def release_inputs(paths, read, working_root=None):
     # Read the producer's literal without importing or executing either tree.
     tree = ast.parse(read(AOT_SOURCE), filename=AOT_SOURCE)
     assignments = [
-        node.value for node in tree.body
+        node.value
+        for node in tree.body
         if isinstance(node, ast.Assign)
-        and any(isinstance(target, ast.Name) and target.id == "GENERATOR_INPUTS"
-                for target in node.targets)
+        and any(
+            isinstance(target, ast.Name) and target.id == "GENERATOR_INPUTS"
+            for target in node.targets
+        )
     ]
     writes = [
-        node for node in ast.walk(tree)
-        if isinstance(node, ast.Name) and node.id == "GENERATOR_INPUTS"
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Name)
+        and node.id == "GENERATOR_INPUTS"
         and isinstance(node.ctx, (ast.Store, ast.Del))
     ]
     if len(assignments) != 1 or len(writes) != 1:
@@ -235,8 +269,11 @@ def release_inputs(paths, read, working_root=None):
         aot_inputs = ast.literal_eval(assignments[0])
     except ValueError as error:
         raise ValueError(f"{AOT_SOURCE}: GENERATOR_INPUTS must be literal") from error
-    if (not isinstance(aot_inputs, tuple) or not aot_inputs
-            or not all(isinstance(path, str) for path in aot_inputs)):
+    if (
+        not isinstance(aot_inputs, tuple)
+        or not aot_inputs
+        or not all(isinstance(path, str) for path in aot_inputs)
+    ):
         raise ValueError(f"{AOT_SOURCE}: expected a nonempty tuple of GENERATOR_INPUTS paths")
     for path in aot_inputs:
         path = normalized(path)
@@ -279,7 +316,10 @@ def json_references(node, paths, corpus):
             ):
                 if key == "repository_path" or (
                     key in {"file", "path", "script"}
-                    and (value in paths or (corpus and value.startswith(("darwin/", "tests/", "tools/"))))
+                    and (
+                        value in paths
+                        or (corpus and value.startswith(("darwin/", "tests/", "tools/")))
+                    )
                 ):
                     yield value
             yield from json_references(value, paths, corpus)
@@ -357,8 +397,13 @@ def permanent_reason(path, mode):
         return "generated or ABI-synced source"
     if path.endswith(("_spirv.h", "_spirv.hpp")):
         return "generated SPIR-V header"
-    if (corpus_metadata(path) or path in GENERATED_DATA
-            or re.fullmatch(r"(?:Andarium/Andarium|Deckarium/Deckarium)/Shared/Acknowledgements\.json", path)):
+    if (
+        corpus_metadata(path)
+        or path in GENERATED_DATA
+        or re.fullmatch(
+            r"(?:Andarium/Andarium|Deckarium/Deckarium)/Shared/Acknowledgements\.json", path
+        )
+    ):
         return "generated metadata"
     if suffix == ".patch" or basename == "series.tsv":
         return CARRIED_REASON
@@ -368,17 +413,22 @@ def permanent_reason(path, mode):
         return "value-checked single-line kernel table"
     if suffix == ".jsonl" and path.startswith("tests/unit/"):
         return "instruction corpus data"
-    if (path in {"LICENSE", "android/lineage-24/metadata/base-manifest.xml"}
-            or re.fullmatch(r"LICENSES/[^/]+\.txt", path)
-            or path.startswith("tests/unit/x86_64/corpus/LICENSE.")
-            or re.fullmatch(r"tests/integration/gpu/[^/]+_mustpass[^/]*\.xml", path)
-            or re.fullmatch(re.escape(OVERLAY) + r"/.*/lottie_welcome\.json", path)):
+    if (
+        path in {"LICENSE", "android/lineage-24/metadata/base-manifest.xml"}
+        or re.fullmatch(r"LICENSES/[^/]+\.txt", path)
+        or path.startswith("tests/unit/x86_64/corpus/LICENSE.")
+        or re.fullmatch(r"tests/integration/gpu/[^/]+_mustpass[^/]*\.xml", path)
+        or re.fullmatch(re.escape(OVERLAY) + r"/.*/lottie_welcome\.json", path)
+    ):
         return "carried content"
     if path == "CLAUDE.md":
         return "one-line compatibility directive"
-    if (suffix in XCODE_EXTENSIONS or basename == "Package.resolved"
-            or (basename == "Contents.json" and ".xcassets/" in path)
-            or (basename == "icon.json" and ".icon/" in path)):
+    if (
+        suffix in XCODE_EXTENSIONS
+        or basename == "Package.resolved"
+        or (basename == "Contents.json" and ".xcassets/" in path)
+        or (basename == "icon.json" and ".icon/" in path)
+    ):
         return "Apple tool-owned metadata"
     return None
 
@@ -391,8 +441,9 @@ def exclusion_rows(paths, inputs, release_directories, pins):
     rows = {}
 
     for path in directories:
-        owners = {label for prefix, labels in inputs.items() if covered(path, prefix)
-                  for label in labels}
+        owners = {
+            label for prefix, labels in inputs.items() if covered(path, prefix) for label in labels
+        }
         if covered(path, OVERLAY):
             owners.add(OVERLAY_REASON)
         if path in GENERATED_TREES:
@@ -501,14 +552,16 @@ def render(root, paths, rows):
         return f"{key} = [\n" + "".join(f"    {json.dumps(p)},\n" for p in paths) + "]\n"
 
     return {
-        MANIFEST: GENERATED + "# A path ending in / covers its entire tree.\n"
-        + "# kind\tpath\treason\n" + "".join(
-            f"{kind}\t{path}\t{reason}\n" for path, (kind, reason) in rows.items()
-        ),
+        MANIFEST: GENERATED
+        + "# A path ending in / covers its entire tree.\n"
+        + "# kind\tpath\treason\n"
+        + "".join(f"{kind}\t{path}\t{reason}\n" for path, (kind, reason) in rows.items()),
         ".clang-format-ignore": GENERATED + "".join(p + "\n" for p in cpp),
         ".swift-format-ignore": GENERATED + "".join(p + "\n" for p in swift),
         ".swiftlint.yml": managed_config(
-            root, ".swiftlint.yml", "excluded:\n" + "".join(f"  - {json.dumps(p)}\n" for p in lint_swift),
+            root,
+            ".swiftlint.yml",
+            "excluded:\n" + "".join(f"  - {json.dumps(p)}\n" for p in lint_swift),
         ),
         "ruff.toml": managed_config(root, "ruff.toml", toml_list("extend-exclude", python)),
         ".rumdl.toml": managed_config(root, ".rumdl.toml", toml_list("exclude", markdown)),
@@ -593,10 +646,20 @@ def verify_commit(root, revision):
         old, old_pins = inputs_at(parent) if parent else (set(), set())
         inputs = current | old
         base = [parent] if parent else ["--root"]
-        changed = set(git(
-            root, "diff-tree", "-r", "--no-renames", "--no-commit-id",
-            "--name-only", "-z", *base, commit, "--",
-        ).split("\0"))
+        changed = set(
+            git(
+                root,
+                "diff-tree",
+                "-r",
+                "--no-renames",
+                "--no-commit-id",
+                "--name-only",
+                "-z",
+                *base,
+                commit,
+                "--",
+            ).split("\0")
+        )
         touched.update(path for path in changed if any(covered(path, prefix) for prefix in inputs))
         pinned_touched.update(changed & (current_pins | old_pins))
     for path in sorted(touched):

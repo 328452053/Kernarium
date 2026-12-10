@@ -29,7 +29,10 @@ FIXTURES = {
     "cpp": ("native/fresh.cpp", "int f(){return 1;}\n"),
     "swift": ("apple/fresh.swift", "func f()->Int{return 1}\n"),
     "python": ("python/new/fresh.py", "value=1\n"),
-    "cmake": ("build/nested/CMakeLists.txt", "fixture_target(  NAME  sample SOURCES sample.cpp )\n"),
+    "cmake": (
+        "build/nested/CMakeLists.txt",
+        "fixture_target(  NAME  sample SOURCES sample.cpp )\n",
+    ),
     "shell": ("scripts/fresh.sh", "#!/bin/sh\nif true;then\n  echo hi\nfi\n"),
 }
 
@@ -47,26 +50,40 @@ class RepoCase(unittest.TestCase):
         self.repo = self.root / "repo"
         self.repo.mkdir()
         self.git("init", "-q", "--template=", "-b", "main")
-        self.put(MANIFEST, f"corpus\t{MOPS}\tpinned fixture\n"
-                 "overlay\tgenerated/\theld tree\n")
+        self.put(MANIFEST, f"corpus\t{MOPS}\tpinned fixture\noverlay\tgenerated/\theld tree\n")
         self.put(DIALECTS, "# path\tdialect\n")
         configs = set(FORMAT["CONFIG"].values()) | set(LINT["CONFIG"].values())
         configs.remove(".gersemirc")
         for path in configs:
             shutil.copyfile(ROOT / path, self.repo / path)
         self.put(".gersemirc", "line_length: 100\ndefinitions: [fixture-commands.cmake]\n")
-        self.put("fixture-commands.cmake",
-                 "function(fixture_target)\n"
-                 '    cmake_parse_arguments(FIXTURE "" "NAME" "SOURCES" ${ARGN})\n'
-                 "endfunction()\n")
-        self.commit("Fixture configuration", MANIFEST, DIALECTS, ".gersemirc",
-                    "fixture-commands.cmake", *sorted(configs))
+        self.put(
+            "fixture-commands.cmake",
+            "function(fixture_target)\n"
+            '    cmake_parse_arguments(FIXTURE "" "NAME" "SOURCES" ${ARGN})\n'
+            "endfunction()\n",
+        )
+        self.commit(
+            "Fixture configuration",
+            MANIFEST,
+            DIALECTS,
+            ".gersemirc",
+            "fixture-commands.cmake",
+            *sorted(configs),
+        )
 
     def run_command(self, *args, expected=0, text=None, **kwargs):
         result = subprocess.run(
-            args, cwd=self.repo, capture_output=True, text=True, timeout=25,
-            env=(None if args[0] == "/usr/bin/git" else
-                 {**os.environ, "UML_LINT_TOOLS_PREFIX": str(fixture_tools().parent)}),
+            args,
+            cwd=self.repo,
+            capture_output=True,
+            text=True,
+            timeout=25,
+            env=(
+                None
+                if args[0] == "/usr/bin/git"
+                else {**os.environ, "UML_LINT_TOOLS_PREFIX": str(fixture_tools().parent)}
+            ),
             **kwargs,
         )
         output = result.stdout + result.stderr
@@ -108,10 +125,13 @@ class RepoCase(unittest.TestCase):
         verify_tools = {"verify_tools": lambda *args: tools}
         try:
             os.chdir(self.repo)
-            with (patch.object(sys, "argv", [str(entrypoint), *args]),
-                  patch.dict(FORMAT["main"].__globals__, verify_tools),
-                  patch.dict(LINT["FORMAT"], verify_tools),
-                  redirect_stdout(out), redirect_stderr(error)):
+            with (
+                patch.object(sys, "argv", [str(entrypoint), *args]),
+                patch.dict(FORMAT["main"].__globals__, verify_tools),
+                patch.dict(LINT["FORMAT"], verify_tools),
+                redirect_stdout(out),
+                redirect_stderr(error),
+            ):
                 result = main()
         except SystemExit as failure:
             result = failure.code
@@ -146,9 +166,13 @@ class FormattingCases(RepoCase):
             with self.subTest(path=path):
                 self.assertNotEqual((self.repo / path).read_text(), content)
         self.assertEqual((self.repo / "untracked.cpp").read_text(), "int f(){return 9;}\n")
-        self.assertTrue(set(initial_configs.splitlines()) <= set(self.git("ls-tree", "-r", "HEAD").splitlines()))
-        self.assertEqual(set(self.git("diff", "--name-only").splitlines()),
-                         {path for path, _ in FIXTURES.values()})
+        self.assertTrue(
+            set(initial_configs.splitlines()) <= set(self.git("ls-tree", "-r", "HEAD").splitlines())
+        )
+        self.assertEqual(
+            set(self.git("diff", "--name-only").splitlines()),
+            {path for path, _ in FIXTURES.values()},
+        )
 
     def test_staged_blob_and_diff_keep_worktree_and_index_intact(self):
         path = "thing's file.py"
@@ -159,8 +183,9 @@ class FormattingCases(RepoCase):
         self.put(path, "value = 3\n")
         self.formatter("--language", "python", "--scope", "staged", expected=1, text=path)
         self.formatter("--language", "python", "--scope", "changed", "--base", base)
-        patch_text = self.formatter("--language", "python", "--scope", "staged",
-                                    "--mode", "diff", expected=1)
+        patch_text = self.formatter(
+            "--language", "python", "--scope", "staged", "--mode", "diff", expected=1
+        )
         self.assertIn("-value=2\n+value = 2\n", patch_text)
         self.assertEqual(self.git("show", f":{path}"), "value=2")
         self.assertEqual((self.repo / path).read_text(), "value = 3\n")
@@ -180,18 +205,42 @@ class FormattingCases(RepoCase):
         self.git("-c", "commit.gpgsign=false", "commit", "-q", "-F", "-", input="Move source\n")
         right = self.git("rev-parse", "HEAD")
         (self.repo / "new.py").unlink()
-        output = self.formatter("--language", "python", "--scope", "changed",
-                                "--rev-range", f"{left}..{right}", expected=1, text="new.py")
+        output = self.formatter(
+            "--language",
+            "python",
+            "--scope",
+            "changed",
+            "--rev-range",
+            f"{left}..{right}",
+            expected=1,
+            text="new.py",
+        )
         self.assertNotIn("gone.py", output)
         self.assertNotIn("old.py", output)
 
     def test_missing_base_empty_diff_and_outside_request_are_errors(self):
         self.formatter("--scope", "changed", expected=2, text="requires --base")
         self.formatter("--scope", "changed", "--base", "nonexistent", expected=1)
-        self.formatter("--language", "python", "--scope", "changed", "--base", "HEAD",
-                       expected=1, text="no eligible files")
-        self.formatter("--language", "python", "--scope", "paths", "--paths", "../other.py",
-                       expected=1, text="invalid repository path")
+        self.formatter(
+            "--language",
+            "python",
+            "--scope",
+            "changed",
+            "--base",
+            "HEAD",
+            expected=1,
+            text="no eligible files",
+        )
+        self.formatter(
+            "--language",
+            "python",
+            "--scope",
+            "paths",
+            "--paths",
+            "../other.py",
+            expected=1,
+            text="invalid repository path",
+        )
 
     def test_dirty_file_preflight_checks_staged_and_unstaged_edits(self):
         for name in ("a-clean.py", "z-dirty.py"):
@@ -201,8 +250,14 @@ class FormattingCases(RepoCase):
         for stage in (False, True):
             if stage:
                 self.git("add", "--", "z-dirty.py")
-            self.formatter("--language", "python", "--mode", "fix", expected=1,
-                           text="refusing to format dirty paths: z-dirty.py")
+            self.formatter(
+                "--language",
+                "python",
+                "--mode",
+                "fix",
+                expected=1,
+                text="refusing to format dirty paths: z-dirty.py",
+            )
             self.assertEqual((self.repo / "a-clean.py").read_text(), "value=1\n")
         self.formatter("--language", "python", "--mode", "fix", "--allow-dirty")
         self.assertEqual((self.repo / "z-dirty.py").read_text(), "value = 2\n")
@@ -219,11 +274,30 @@ class FormattingCases(RepoCase):
                     self.git("add", "--intent-to-add", "--", path)
                 else:
                     self.git("update-index", f"--{flag}", "--", path)
-                self.formatter("--language", "python", "--mode", "fix", "--scope", "paths",
-                               "--paths", path, expected=1, text=f"refusing to format dirty paths: {path}")
+                self.formatter(
+                    "--language",
+                    "python",
+                    "--mode",
+                    "fix",
+                    "--scope",
+                    "paths",
+                    "--paths",
+                    path,
+                    expected=1,
+                    text=f"refusing to format dirty paths: {path}",
+                )
                 self.assertEqual((self.repo / path).read_text(), "value=2\n")
-                self.formatter("--language", "python", "--mode", "fix", "--scope", "paths",
-                               "--paths", path, "--allow-dirty")
+                self.formatter(
+                    "--language",
+                    "python",
+                    "--mode",
+                    "fix",
+                    "--scope",
+                    "paths",
+                    "--paths",
+                    path,
+                    "--allow-dirty",
+                )
                 self.assertEqual((self.repo / path).read_text(), "value = 2\n")
                 if flag != "intent-to-add":
                     self.assertEqual(self.git("show", f":{path}"), "value=1")
@@ -241,7 +315,10 @@ class FormattingCases(RepoCase):
             nonlocal saved
             if not saved and name == source.name:
                 saved = True
-                self.run_command(sys.executable, "-c", """
+                self.run_command(
+                    sys.executable,
+                    "-c",
+                    """
 import os
 from pathlib import Path
 import sys
@@ -250,12 +327,15 @@ path = Path(sys.argv[1])
 temporary = path.with_suffix(".saving")
 temporary.write_text("value=999\\n")
 os.replace(temporary, path)
-""", source)
+""",
+                    source,
+                )
             exchange(directory, temporary, name)
 
         with patch.dict(scope, exchange_paths=save_in_window):
-            self.formatter("--language", "python", "--mode", "fix", expected=1,
-                           text="case.py: write conflict")
+            self.formatter(
+                "--language", "python", "--mode", "fix", expected=1, text="case.py: write conflict"
+            )
         self.assertTrue(saved)
         self.assertEqual(source.read_text(), "value=999\n")
         self.assertEqual(other.read_text(), "value = 2\n")
@@ -268,14 +348,23 @@ os.replace(temporary, path)
         target = self.root / "outside.py"
         target.write_text("unnamed=3\n")
         (self.repo / "tracked-link.py").symlink_to(target)
-        self.commit("Add regular sources and a symlink", *held, "directory/member.py",
-                    "substituted.py", "safe.py", "tracked-link.py")
+        self.commit(
+            "Add regular sources and a symlink",
+            *held,
+            "directory/member.py",
+            "substituted.py",
+            "safe.py",
+            "tracked-link.py",
+        )
         (self.repo / "substituted.py").unlink()
         (self.repo / "substituted.py").symlink_to(target)
         (self.repo / "directory").rename(self.root / "outside-directory")
-        (self.repo / "directory").symlink_to(self.root / "outside-directory", target_is_directory=True)
-        self.formatter("--language", "python", "--mode", "fix", "--allow-dirty",
-                       text="1 eligible files")
+        (self.repo / "directory").symlink_to(
+            self.root / "outside-directory", target_is_directory=True
+        )
+        self.formatter(
+            "--language", "python", "--mode", "fix", "--allow-dirty", text="1 eligible files"
+        )
         self.assertEqual(target.read_text(), "unnamed=3\n")
         self.assertEqual((self.root / "outside-directory/member.py").read_text(), "value=1\n")
         for file in held:
@@ -297,8 +386,9 @@ os.replace(temporary, path)
     def test_line_range_and_report_only(self):
         path = self.put("selected.cpp", "int a=1;\nint b=2;\n")
         self.commit("Add ranged source", path.name)
-        self.formatter("--language", "cpp", "--mode", "check", "--report-only",
-                       text="1 formatting differences")
+        self.formatter(
+            "--language", "cpp", "--mode", "check", "--report-only", text="1 formatting differences"
+        )
         self.formatter("--language", "cpp", "--mode", "fix", "--line-range", "2:2")
         self.assertEqual(path.read_text(), "int a=1;\nint b = 2;\n")
 
@@ -309,8 +399,14 @@ os.replace(temporary, path)
                 rogue = prefix / "bin/ruff"
                 rogue.write_text("#!/bin/sh\nprintf 'RUN_UNVERIFIED\\n'\n")
                 rogue.chmod(0o755)
-            result = self.formatter("--language", "python", "--tools-prefix", prefix, expected=1,
-                                    text="Publish it with dependencies/build-lint-tools.sh")
+            result = self.formatter(
+                "--language",
+                "python",
+                "--tools-prefix",
+                prefix,
+                expected=1,
+                text="Publish it with dependencies/build-lint-tools.sh",
+            )
             self.assertNotIn("RUN_UNVERIFIED", result)
         verify_swift = FORMAT["verify_swift"]
         with patch.dict(verify_swift.__globals__, invoke=lambda *args: b"6.4.5\n"):
@@ -331,29 +427,51 @@ os.replace(temporary, path)
 class EquivalenceCases(RepoCase):
     def test_language_equivalence_mutants(self):
         cases = (
-            ("cpp", '#define A(x) x\nint f(){return A(1);}\n',
-             '#define A(x) x\nint f() { return A(1); }\n',
-             '#define A (x) x\nint f() { return A(1); }\n'),
-            ("cpp", '#define S(x) #x\nconst char* a = S(a+b);\n',
-             '#define S(x) #x\nconst char *a = S( a+b );\n',
-             '#define S(x) #x\nconst char *a = S(a + b);\n'),
-            ("cpp", 'const char* a = "a b";\n', 'const char *a="a b";\n',
-             'const char *a="ab";\n'),
-            ("cmake", 'SeT(  a [=[x y]=] )\n', 'set(a [=[x y]=])\n',
-             'set(a [=[xy]=])\n'),
-            ("cmake", 'set(a  -DNAME="a b")\n', 'set(a -DNAME="a b")\n',
-             'set(a -DNAME= "a b")\n'),
-            ("python", "a=1  # noqa: F841\nb=2\n", "a = 1  # noqa: F841\n\nb = 2\n",
-             "a = 1\nb = 2  # noqa: F841\n"),
-            ("python", "import math  # noqa: F401\n", "\nimport math  # noqa: F401\n",
-             "# noqa: F401\nimport math\n"),
-            ("shell", "#!/bin/sh\ncat <<EOF\na b\nEOF\n",
-             "#!/bin/sh\ncat  <<EOF\na b\nEOF\n", "#!/bin/sh\ncat <<EOF\nab\nEOF\n"),
-            ("swift", "let action = handler(value)\n", "let action = handler( value )\n",
-             "let action = handler\n(value)\n"),
-            ("swift", '// swift-tools-version: 6.0\nlet a = """\n a\n """\n',
-             '// swift-tools-version: 6.0\nlet a = "a"\n',
-             '// swift-tools-version: 5.9\nlet a = "a"\n'),
+            (
+                "cpp",
+                "#define A(x) x\nint f(){return A(1);}\n",
+                "#define A(x) x\nint f() { return A(1); }\n",
+                "#define A (x) x\nint f() { return A(1); }\n",
+            ),
+            (
+                "cpp",
+                "#define S(x) #x\nconst char* a = S(a+b);\n",
+                "#define S(x) #x\nconst char *a = S( a+b );\n",
+                "#define S(x) #x\nconst char *a = S(a + b);\n",
+            ),
+            ("cpp", 'const char* a = "a b";\n', 'const char *a="a b";\n', 'const char *a="ab";\n'),
+            ("cmake", "SeT(  a [=[x y]=] )\n", "set(a [=[x y]=])\n", "set(a [=[xy]=])\n"),
+            ("cmake", 'set(a  -DNAME="a b")\n', 'set(a -DNAME="a b")\n', 'set(a -DNAME= "a b")\n'),
+            (
+                "python",
+                "a=1  # noqa: F841\nb=2\n",
+                "a = 1  # noqa: F841\n\nb = 2\n",
+                "a = 1\nb = 2  # noqa: F841\n",
+            ),
+            (
+                "python",
+                "import math  # noqa: F401\n",
+                "\nimport math  # noqa: F401\n",
+                "# noqa: F401\nimport math\n",
+            ),
+            (
+                "shell",
+                "#!/bin/sh\ncat <<EOF\na b\nEOF\n",
+                "#!/bin/sh\ncat  <<EOF\na b\nEOF\n",
+                "#!/bin/sh\ncat <<EOF\nab\nEOF\n",
+            ),
+            (
+                "swift",
+                "let action = handler(value)\n",
+                "let action = handler( value )\n",
+                "let action = handler\n(value)\n",
+            ),
+            (
+                "swift",
+                '// swift-tools-version: 6.0\nlet a = """\n a\n """\n',
+                '// swift-tools-version: 6.0\nlet a = "a"\n',
+                '// swift-tools-version: 5.9\nlet a = "a"\n',
+            ),
         )
         for family, original, formatting, mutant in cases:
             with self.subTest(family=family, original=original):
@@ -363,25 +481,37 @@ class EquivalenceCases(RepoCase):
                 after = self.put("after", formatting)
                 self.run_command(sys.executable, tool, before, after, *context, text="equivalent")
                 self.put("after", mutant)
-                self.run_command(sys.executable, tool, before, after, *context, expected=1,
-                                 text="differ beyond formatting")
+                self.run_command(
+                    sys.executable,
+                    tool,
+                    before,
+                    after,
+                    *context,
+                    expected=1,
+                    text="differ beyond formatting",
+                )
 
     def test_shell_dash_heredoc_leading_tabs(self):
         tool = ROOT / "tools/style/verify-shell-equivalence.py"
         equal_cases = (
-            ("#!/bin/sh\nif true; then\n\tcat <<-EOF\n\t$value\n\tEOF\nfi\n",
-             "#!/bin/sh\nif true; then\n\tcat <<-EOF\n\t\t$value\n\t\tEOF\nfi\n"),
-            ("#!/bin/sh\ncat <<-EOF\n$value\nEOF\n",
-             "#!/bin/sh\ncat <<-EOF\n\t$value\n\tEOF\n"),
-            ("#!/bin/sh\ncat <<-EOF\n\tEOF\n",
-             "#!/bin/sh\ncat <<-EOF\nEOF\n"),
-            ("#!/bin/sh\nif true; then\n\tcat <<-'EOF'\n\t$value\n\t  indented\n\tEOF\nfi\n",
-             "#!/bin/sh\nif true; then\n\tcat <<-'EOF'\n\t\t$value\n"
-             "\t\t  indented\n\tEOF\nfi\n"),
-            ("#!/bin/sh\ncat <<-EOF\n\t\\\\\n\tb\nEOF\n",
-             "#!/bin/sh\ncat <<-EOF\n\t\t\\\\\n\t\tb\nEOF\n"),
-            ("#!/bin/sh\ncat <<-'EOF'\n\t\\\n\tb\n\tEOF\n",
-             "#!/bin/sh\ncat <<-'EOF'\n\t\t\\\n\t\tb\n\t\tEOF\n"),
+            (
+                "#!/bin/sh\nif true; then\n\tcat <<-EOF\n\t$value\n\tEOF\nfi\n",
+                "#!/bin/sh\nif true; then\n\tcat <<-EOF\n\t\t$value\n\t\tEOF\nfi\n",
+            ),
+            ("#!/bin/sh\ncat <<-EOF\n$value\nEOF\n", "#!/bin/sh\ncat <<-EOF\n\t$value\n\tEOF\n"),
+            ("#!/bin/sh\ncat <<-EOF\n\tEOF\n", "#!/bin/sh\ncat <<-EOF\nEOF\n"),
+            (
+                "#!/bin/sh\nif true; then\n\tcat <<-'EOF'\n\t$value\n\t  indented\n\tEOF\nfi\n",
+                "#!/bin/sh\nif true; then\n\tcat <<-'EOF'\n\t\t$value\n\t\t  indented\n\tEOF\nfi\n",
+            ),
+            (
+                "#!/bin/sh\ncat <<-EOF\n\t\\\\\n\tb\nEOF\n",
+                "#!/bin/sh\ncat <<-EOF\n\t\t\\\\\n\t\tb\nEOF\n",
+            ),
+            (
+                "#!/bin/sh\ncat <<-'EOF'\n\t\\\n\tb\n\tEOF\n",
+                "#!/bin/sh\ncat <<-'EOF'\n\t\t\\\n\t\tb\n\t\tEOF\n",
+            ),
         )
         for original, reformatted in equal_cases:
             with self.subTest(kind="equal", original=original):
@@ -390,48 +520,199 @@ class EquivalenceCases(RepoCase):
                 self.run_command(sys.executable, tool, before, after, text="equivalent")
 
         different_cases = (
-            ("#!/bin/sh\ncat <<EOF\n\t$value\nEOF\n",
-             "#!/bin/sh\ncat <<EOF\n\t\t$value\nEOF\n"),
-            ("#!/bin/sh\ncat <<'EOF'\n\ta\nEOF\n",
-             "#!/bin/sh\ncat <<'EOF'\n\t\ta\nEOF\n"),
-            ("#!/bin/sh\ncat <<-EOF\n\t$value\ta\n\tEOF\n",
-             "#!/bin/sh\ncat <<-EOF\n\t$value\t\ta\n\tEOF\n"),
-            ("#!/bin/sh\ncat <<-'EOF'\n\ta\tb\n\tEOF\n",
-             "#!/bin/sh\ncat <<-'EOF'\n\ta\t\tb\n\tEOF\n"),
-            ("#!/bin/sh\ncat <<-EOF\n\t  $value\n\tEOF\n",
-             "#!/bin/sh\ncat <<-EOF\n\t   $value\n\tEOF\n"),
-            ("#!/bin/sh\ncat <<-'EOF'\n\t a\n\tEOF\n",
-             "#!/bin/sh\ncat <<-'EOF'\n\t  a\n\tEOF\n"),
-            ("#!/bin/sh\ncat <<-EOF\n\t \ta\n\tEOF\n",
-             "#!/bin/sh\ncat <<-EOF\n\t \t\ta\n\tEOF\n"),
-            ("#!/bin/sh\ncat <<-EOF\n\\\nb\nEOF\n",
-             "#!/bin/sh\ncat <<-EOF\n\t\\\n\tb\nEOF\n"),
-            ("#!/bin/sh\nif true; then\n\tcat <<-EOF\n\t\\\n\tb\n\tEOF\nfi\n",
-             "#!/bin/sh\nif true; then\n\tcat <<-EOF\n\t\t\\\n\t\tb\n\tEOF\nfi\n"),
-            ("#!/bin/sh\ncat <<-EOF\n\\\n\tb\nEOF\n",
-             "#!/bin/sh\ncat <<-EOF\n\t\\\n\tb\nEOF\n"),
-            ("#!/bin/sh\ncat <<-EOF\n\\\n\tb\nEOF\n",
-             "#!/bin/sh\ncat <<-EOF\n\\\n\t\tb\nEOF\n"),
+            ("#!/bin/sh\ncat <<EOF\n\t$value\nEOF\n", "#!/bin/sh\ncat <<EOF\n\t\t$value\nEOF\n"),
+            ("#!/bin/sh\ncat <<'EOF'\n\ta\nEOF\n", "#!/bin/sh\ncat <<'EOF'\n\t\ta\nEOF\n"),
+            (
+                "#!/bin/sh\ncat <<-EOF\n\t$value\ta\n\tEOF\n",
+                "#!/bin/sh\ncat <<-EOF\n\t$value\t\ta\n\tEOF\n",
+            ),
+            (
+                "#!/bin/sh\ncat <<-'EOF'\n\ta\tb\n\tEOF\n",
+                "#!/bin/sh\ncat <<-'EOF'\n\ta\t\tb\n\tEOF\n",
+            ),
+            (
+                "#!/bin/sh\ncat <<-EOF\n\t  $value\n\tEOF\n",
+                "#!/bin/sh\ncat <<-EOF\n\t   $value\n\tEOF\n",
+            ),
+            ("#!/bin/sh\ncat <<-'EOF'\n\t a\n\tEOF\n", "#!/bin/sh\ncat <<-'EOF'\n\t  a\n\tEOF\n"),
+            ("#!/bin/sh\ncat <<-EOF\n\t \ta\n\tEOF\n", "#!/bin/sh\ncat <<-EOF\n\t \t\ta\n\tEOF\n"),
+            ("#!/bin/sh\ncat <<-EOF\n\\\nb\nEOF\n", "#!/bin/sh\ncat <<-EOF\n\t\\\n\tb\nEOF\n"),
+            (
+                "#!/bin/sh\nif true; then\n\tcat <<-EOF\n\t\\\n\tb\n\tEOF\nfi\n",
+                "#!/bin/sh\nif true; then\n\tcat <<-EOF\n\t\t\\\n\t\tb\n\tEOF\nfi\n",
+            ),
+            ("#!/bin/sh\ncat <<-EOF\n\\\n\tb\nEOF\n", "#!/bin/sh\ncat <<-EOF\n\t\\\n\tb\nEOF\n"),
+            ("#!/bin/sh\ncat <<-EOF\n\\\n\tb\nEOF\n", "#!/bin/sh\ncat <<-EOF\n\\\n\t\tb\nEOF\n"),
         )
         for original, mutant in different_cases:
             with self.subTest(kind="different", original=original):
                 before = self.put("before", original)
                 after = self.put("after", mutant)
-                self.run_command(sys.executable, tool, before, after, expected=1,
-                                 text="differ beyond formatting")
+                self.run_command(
+                    sys.executable, tool, before, after, expected=1, text="differ beyond formatting"
+                )
+
+    def test_python_revision_comparison_and_zero_file_refusal(self):
+        tool = ROOT / "tools/style/verify-python-equivalence.py"
+        before_code = "x=1  # type: ignore[assignment]\ny=2  # noqa: F841\n"
+        after_code = "x = 1  # type: ignore[assignment]\n\ny = 2  # noqa: F841\n"
+        self.put("pkg/sample.py", before_code)
+        self.put("pkg/other.py", "z=3\n")
+        self.put(MOPS, "a=1\n")
+        self.put("generated/g.py", "b=1\n")
+        self.put("notes.txt", "v1\n")
+        base = self.commit(
+            "Add Python fixtures",
+            "pkg/sample.py",
+            "pkg/other.py",
+            MOPS,
+            "generated/g.py",
+            "notes.txt",
+        )
+
+        # Zero files changed fails loudly.
+        self.run_command(
+            sys.executable,
+            tool,
+            "--rev-range",
+            f"{base}..{base}",
+            expected=1,
+            text="checked zero files",
+        )
+
+        # Excluded and non-Python edits alone also count as zero checked files.
+        self.put(MOPS, "a = 1\n")
+        self.put("generated/g.py", "b = 1\n")
+        self.put("notes.txt", "v2\n")
+        only_excluded = self.commit(
+            "Edit excluded and text files", MOPS, "generated/g.py", "notes.txt"
+        )
+        self.run_command(
+            sys.executable,
+            tool,
+            "--rev-range",
+            f"{base}..{only_excluded}",
+            expected=1,
+            text="checked zero files",
+        )
+
+        # Reformatting commits pass even when staged and working trees contain broken edits.
+        self.put("pkg/sample.py", after_code)
+        self.put("pkg/other.py", "z = 3\n")
+        self.put("notes.txt", "v3\n")
+        reformatted = self.commit("Format pkg", "pkg/sample.py", "pkg/other.py", "notes.txt")
+        self.put("pkg/sample.py", "def broken(:\n")
+        self.git("add", "--", "pkg/sample.py")
+        self.put("pkg/sample.py", "x = 999\n")
+        self.run_command(
+            sys.executable,
+            tool,
+            "--rev-range",
+            f"{only_excluded}..{reformatted}",
+            text="equivalent (2 files)",
+        )
+        self.run_command(
+            sys.executable,
+            tool,
+            "--rev-range",
+            f"{only_excluded}..{reformatted}",
+            "--paths",
+            "pkg/other.py",
+            text="equivalent (1 files)",
+        )
+        self.run_command(
+            sys.executable,
+            tool,
+            "--rev-range",
+            f"{only_excluded}..{reformatted}",
+            "--paths",
+            "missing",
+            expected=1,
+            text="checked zero files",
+        )
+
+        # Restore working tree and index before committing a directive shift.
+        self.git("reset", "--hard", reformatted)
+        self.put("pkg/sample.py", "x = 1  # noqa: F841\n\ny = 2  # type: ignore[assignment]\n")
+        mutant = self.commit("Shift directives", "pkg/sample.py")
+        self.put("pkg/sample.py", after_code)
+        self.run_command(
+            sys.executable,
+            tool,
+            "--rev-range",
+            f"{reformatted}..{mutant}",
+            expected=1,
+            text="differ beyond formatting",
+        )
+        self.git("reset", "--hard", mutant)
+
+        # File mode changes, added files, and deleted files are rejected.
+        self.git("switch", "-c", "mode-check", reformatted)
+        (self.repo / "pkg/sample.py").chmod(0o755)
+        chmod_rev = self.commit("Change mode", "pkg/sample.py")
+        self.run_command(
+            sys.executable,
+            tool,
+            "--rev-range",
+            f"{reformatted}..{chmod_rev}",
+            expected=1,
+            text="file mode changed",
+        )
+
+        self.git("switch", "-c", "add-check", reformatted)
+        self.put("pkg/added.py", "w = 4\n")
+        add_rev = self.commit("Add Python file", "pkg/added.py")
+        self.run_command(
+            sys.executable,
+            tool,
+            "--rev-range",
+            f"{reformatted}..{add_rev}",
+            expected=1,
+            text="missing or non-regular",
+        )
+
+        self.git("switch", "-c", "del-check", reformatted)
+        self.git("rm", "-q", "pkg/other.py")
+        self.git(
+            "-c", "commit.gpgsign=false", "commit", "-q", "-F", "-", input="Delete Python file\n"
+        )
+        del_rev = self.git("rev-parse", "HEAD")
+        self.run_command(
+            sys.executable,
+            tool,
+            "--rev-range",
+            f"{reformatted}..{del_rev}",
+            expected=1,
+            text="missing or non-regular",
+        )
 
     def test_cpp_self_comparison_and_missing_compile_context(self):
         tool = ROOT / "tools/style/verify-cpp-equivalence.py"
         header = ROOT / "tests/unit/arm64/arm64_jit_v2_rows.hpp"
         self.run_command(sys.executable, tool, header, header, text="equivalent")
-        before = self.put("before.cpp", "#include <assert.h>\nvoid f(int a, int b) { assert(a+b); }\n")
+        before = self.put(
+            "before.cpp", "#include <assert.h>\nvoid f(int a, int b) { assert(a+b); }\n"
+        )
         after = self.put("after.cpp", before.read_text().replace("a+b", "a + b"))
-        self.run_command(sys.executable, tool, before, after, expected=2,
-                         text="unverified: preprocessing requires the owning compile commands")
+        self.run_command(
+            sys.executable,
+            tool,
+            before,
+            after,
+            expected=2,
+            text="unverified: preprocessing requires the owning compile commands",
+        )
         self.put("before.cpp", '#include "missing-fixture.hpp"\nint n=1;\n')
         self.put("after.cpp", before.read_text().replace("n=1", "n = 1"))
-        self.run_command(sys.executable, tool, before, after, "--standalone", expected=2,
-                         text="unverified: standalone preprocessing failed")
+        self.run_command(
+            sys.executable,
+            tool,
+            before,
+            after,
+            "--standalone",
+            expected=2,
+            text="unverified: standalone preprocessing failed",
+        )
 
 
 class LintCases(RepoCase):
@@ -439,7 +720,7 @@ class LintCases(RepoCase):
         fixtures = {
             "python": ("fresh.py", "import math\n"),
             "swift": ("fresh.swift", "let unused = [].count == 0\n"),
-            "shell": ("fresh.sh", '#!/bin/sh\nunused=hi\necho hello\n'),
+            "shell": ("fresh.sh", "#!/bin/sh\nunused=hi\necho hello\n"),
             "markdown": ("fresh.md", "Title\n=====\n\n```\ncode\n```\n"),
         }
         for family, (path, data) in fixtures.items():
@@ -476,8 +757,10 @@ class LintCases(RepoCase):
         self.assertEqual(normalize(before), normalize(after))
         self.assertNotIn("thing.py", normalize(before))
         self.assertNotIn("100", normalize(before))
-        self.assertEqual(normalize("Cannot open '/old path/file.py'"),
-                         normalize("Cannot open 'new folder/other.py'"))
+        self.assertEqual(
+            normalize("Cannot open '/old path/file.py'"),
+            normalize("Cannot open 'new folder/other.py'"),
+        )
 
     def test_identical_rename_preserves_allowance_and_new_copy_fails(self):
         self.put("before.py", "import math\n")
@@ -497,11 +780,15 @@ class LintCases(RepoCase):
         self.commit("Add two unused imports", "fixed.py", "deleted.py")
         contents = self.enroll()
         self.put("fixed.py", "value = 1\n")
-        self.linter("python", expected=1, text="python3 scripts/check-lint.py --language python --refresh")
+        self.linter(
+            "python", expected=1, text="python3 scripts/check-lint.py --language python --refresh"
+        )
         self.linter("python", "--refresh", text="refreshed 1 stale allowances")
         self.commit("Remove first allowance", self.BASELINE, "fixed.py")
         self.git("rm", "--", "deleted.py")
-        self.linter("python", expected=1, text="python3 scripts/check-lint.py --language python --refresh")
+        self.linter(
+            "python", expected=1, text="python3 scripts/check-lint.py --language python --refresh"
+        )
         self.linter("python", "--refresh", text="refreshed 1 stale allowances")
         self.commit("Remove remaining allowance", self.BASELINE)
         self.linter("python", text="0 new, 0 stale")
@@ -542,23 +829,35 @@ class LintCases(RepoCase):
             with self.subTest(conflict=conflict):
                 ours = digest_order[0]
                 theirs = digest_order[1 if conflict else -1]
-                for branch, fixed in ((f"topic-{conflict}", ours), (f"upstream-{conflict}", theirs)):
+                for branch, fixed in (
+                    (f"topic-{conflict}", ours),
+                    (f"upstream-{conflict}", theirs),
+                ):
                     self.git("switch", "-c", branch, enrollment)
                     self.put(fixed, "value = 1\n")
                     self.linter("python", "--refresh", text="refreshed 1 stale allowances")
                     self.commit("Remove one unused import", fixed, self.BASELINE)
 
                 self.git("switch", f"topic-{conflict}")
-                self.run_command("/usr/bin/git", "-c", "commit.gpgsign=false", "merge",
-                                 "--no-edit", f"upstream-{conflict}", expected=int(conflict),
-                                 text="CONFLICT" if conflict else None)
+                self.run_command(
+                    "/usr/bin/git",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "merge",
+                    "--no-edit",
+                    f"upstream-{conflict}",
+                    expected=int(conflict),
+                    text="CONFLICT" if conflict else None,
+                )
                 if conflict:
                     self.linter("python", expected=1, text="baseline merge conflict")
                     self.linter("python", "--refresh", text="resolved baseline contents")
                     self.commit("Merge both lint reductions", self.BASELINE)
                 self.linter("python", text="0 new, 0 stale")
-                self.assertEqual(len((self.repo / self.BASELINE).read_text().splitlines()),
-                                 len(enrolled.splitlines()) - 2)
+                self.assertEqual(
+                    len((self.repo / self.BASELINE).read_text().splitlines()),
+                    len(enrolled.splitlines()) - 2,
+                )
 
     def test_descendant_keeps_second_parent_baseline_cap(self):
         self.put("first.py", "import math\n")
@@ -575,8 +874,16 @@ class LintCases(RepoCase):
         self.linter("python", "--refresh")
         self.commit("Shrink main baseline", "second.py", self.BASELINE)
         self.git("switch", "topic")
-        self.run_command("/usr/bin/git", "-c", "commit.gpgsign=false", "merge",
-                         "--no-edit", "main", expected=1, text="CONFLICT")
+        self.run_command(
+            "/usr/bin/git",
+            "-c",
+            "commit.gpgsign=false",
+            "merge",
+            "--no-edit",
+            "main",
+            expected=1,
+            text="CONFLICT",
+        )
         self.put(self.BASELINE, ours)
         self.put("second.py", "import os\n")
         self.commit("Reintroduce a finding in the merge", self.BASELINE, "second.py")
@@ -604,10 +911,10 @@ class LintCases(RepoCase):
         shell_script = (
             "#!/bin/sh\n"
             "read_vals() {\n"
-            "\tcase \"$1\" in\n"
-            "\t\"A\") set -- $value; first=${1-} ;;\n"
+            '\tcase "$1" in\n'
+            '\t"A") set -- $value; first=${1-} ;;\n'
             "\tesac\n"
-            "\tsort > \"$staging.tsv\"\n"
+            '\tsort > "$staging.tsv"\n'
             "\tmkdir -p /tmp/x && \\\n"
             "\t\techo ok || echo fail\n"
             "}\n"
@@ -615,7 +922,7 @@ class LintCases(RepoCase):
         bash_script = (
             "#!/usr/bin/env bash\n"
             "check_dep() {\n"
-            "\tcase \"$1\" in\n"
+            '\tcase "$1" in\n'
             "\t*OpenGL*|*OpenGLES*) return 0 ;;\n"
             "\t@rpath/$fw.framework/$fw) return 0 ;;\n"
             "\tesac\n"
@@ -637,18 +944,31 @@ class LintCases(RepoCase):
             with self.subTest(language=language):
                 baseline_path, before_text = self.enroll_language(language)
                 self.run_cli(
-                    FORMAT["main"], FORMATTER,
-                    ("--language", language, "--mode", "fix", "--scope", "paths", "--paths", *paths),
-                    0, None,
+                    FORMAT["main"],
+                    FORMATTER,
+                    (
+                        "--language",
+                        language,
+                        "--mode",
+                        "fix",
+                        "--scope",
+                        "paths",
+                        "--paths",
+                        *paths,
+                    ),
+                    0,
+                    None,
                 )
                 self.linter(language, expected=1, text="stale")
                 self.linter(language, "--rekey", text="re-keyed")
                 sweep = self.commit(f"Reformat {language} fixture", *paths, baseline_path)
                 # Before .git-blame-ignore-revs lists the sweep, verify_shrinkage rejects it.
                 self.linter(language, expected=1, text="committed baseline grew")
-                ignore = (self.repo / ".git-blame-ignore-revs").read_text() if (
-                    self.repo / ".git-blame-ignore-revs"
-                ).exists() else ""
+                ignore = (
+                    (self.repo / ".git-blame-ignore-revs").read_text()
+                    if (self.repo / ".git-blame-ignore-revs").exists()
+                    else ""
+                )
                 self.put(".git-blame-ignore-revs", ignore + f"{sweep}\n")
                 self.commit(f"Ignore {language} sweep", ".git-blame-ignore-revs")
                 self.linter(language, text="0 new, 0 stale")
@@ -716,9 +1036,11 @@ class LintCases(RepoCase):
         # (e) Listed formatter commit also keeps old row alongside new row in baseline.
         self.git("switch", "-c", "bad-extra-row", base_commit)
         self.run_cli(
-            FORMAT["main"], FORMATTER,
+            FORMAT["main"],
+            FORMATTER,
             ("--language", "python", "--mode", "fix", "--scope", "paths", "--paths", "one.py"),
-            0, None,
+            0,
+            None,
         )
         rekeyed_line = self.linter_baseline_snapshot("python")
         self.put(baseline_path, original + rekeyed_line.splitlines()[-1] + "\n")
@@ -730,7 +1052,9 @@ class LintCases(RepoCase):
     def test_rekey_refuses_mixed_edit_and_hand_edit_in_listed_commit(self):
         # Reviewer's mixed-edit case: quote an enrolled SC2086 site and unquote another
         # in the same file (same rule and description).
-        clean_before = "#!/bin/sh\na=${1-}\nif true; then\nmkdir -p /tmp/x && \\\necho \"$a\" || echo fail\nfi\n"
+        clean_before = (
+            '#!/bin/sh\na=${1-}\nif true; then\nmkdir -p /tmp/x && \\\necho "$a" || echo fail\nfi\n'
+        )
         mixed_before = '#!/bin/sh\ndir=${1-}\ncache=${2-}\necho $dir\nmkdir -p "$cache"\n'
         mixed_after = '#!/bin/sh\ndir=${1-}\ncache=${2-}\necho "$dir"\nmkdir -p $cache\n'
         self.put("clean.sh", clean_before)
@@ -756,21 +1080,37 @@ class LintCases(RepoCase):
         # clean.sh keeps its transition, while mixed.sh gets no re-key and fails.
         self.git("switch", "-c", "listed-with-hand-edit", base_commit)
         self.run_cli(
-            FORMAT["main"], FORMATTER,
+            FORMAT["main"],
+            FORMATTER,
             ("--language", "shell", "--mode", "fix", "--scope", "paths", "--paths", "clean.sh"),
-            0, None,
+            0,
+            None,
         )
         self.put("mixed.sh", mixed_after)
         self.run_cli(
-            FORMAT["main"], FORMATTER,
-            ("--language", "shell", "--mode", "fix", "--scope", "paths",
-             "--paths", "mixed.sh", "--allow-dirty"),
-            0, None,
+            FORMAT["main"],
+            FORMATTER,
+            (
+                "--language",
+                "shell",
+                "--mode",
+                "fix",
+                "--scope",
+                "paths",
+                "--paths",
+                "mixed.sh",
+                "--allow-dirty",
+            ),
+            0,
+            None,
         )
         self.linter("shell", "--rekey", expected=1, text="mixed.sh:5: SC2086:")
         self.put(baseline_path, self.linter_baseline_snapshot("shell"))
         combo_commit = self.commit(
-            "Format clean.sh and hand-edit mixed.sh", "clean.sh", "mixed.sh", baseline_path,
+            "Format clean.sh and hand-edit mixed.sh",
+            "clean.sh",
+            "mixed.sh",
+            baseline_path,
         )
         self.put(".git-blame-ignore-revs", f"{combo_commit}\n")
         self.commit("List combo commit", ".git-blame-ignore-revs")
@@ -793,13 +1133,19 @@ class LintCases(RepoCase):
         # Shallow depth-1 clone fails loudly rather than passing silently.
         shallow = self.root / "shallow-clone"
         self.run_command(
-            "/usr/bin/git", "clone", "-q", "--depth=1", f"file://{self.repo}", str(shallow),
+            "/usr/bin/git",
+            "clone",
+            "-q",
+            "--depth=1",
+            f"file://{self.repo}",
+            str(shallow),
         )
         saved_repo = self.repo
         try:
             self.repo = shallow
-            self.linter("python", expected=1,
-                        text="shallow repository lacks full baseline ancestry")
+            self.linter(
+                "python", expected=1, text="shallow repository lacks full baseline ancestry"
+            )
         finally:
             self.repo = saved_repo
 
@@ -818,8 +1164,13 @@ class LintCases(RepoCase):
         # Orphan parentless root commit carrying a non-empty baseline fails loudly.
         self.git("checkout", "--orphan", "orphan-root", illegal)
         orphan = self.commit(
-            "Orphan baseline", "a.py", baseline_path, ".gersemirc",
-            "fixture-commands.cmake", MANIFEST, DIALECTS,
+            "Orphan baseline",
+            "a.py",
+            baseline_path,
+            ".gersemirc",
+            "fixture-commands.cmake",
+            MANIFEST,
+            DIALECTS,
             *sorted(set(FORMAT["CONFIG"].values()) | set(LINT["CONFIG"].values())),
         )
         self.assertNotEqual(orphan, enrolled_commit)
@@ -839,9 +1190,11 @@ class LintCases(RepoCase):
 
         self.git("switch", "-c", "sweep-branch", base_commit)
         self.run_cli(
-            FORMAT["main"], FORMATTER,
+            FORMAT["main"],
+            FORMATTER,
             ("--language", "python", "--mode", "fix", "--scope", "paths", "--paths", "a.py"),
-            0, None,
+            0,
+            None,
         )
         self.linter("python", "--rekey", text="re-keyed 1 allowances")
         sweep = self.commit("Format a.py", "a.py", baseline_path)
@@ -856,26 +1209,271 @@ class LintCases(RepoCase):
         # Merging shrink-branch while retaining sweep-branch's old b.py row is refused.
         self.git("switch", "-c", "bad-merge", "sweep-branch")
         ours_sweep = (self.repo / baseline_path).read_text()
-        self.run_command("/usr/bin/git", "-c", "commit.gpgsign=false", "merge",
-                         "--no-edit", "shrink-branch", expected=1, text="CONFLICT")
+        self.run_command(
+            "/usr/bin/git",
+            "-c",
+            "commit.gpgsign=false",
+            "merge",
+            "--no-edit",
+            "shrink-branch",
+            expected=1,
+            text="CONFLICT",
+        )
         self.put(baseline_path, ours_sweep)
         self.put("b.py", "import math\n")
         self.commit("Keep un-shrunk row in merge", baseline_path, "b.py")
         self.linter("python", expected=1, text="committed baseline grew")
 
         self.git("switch", "sweep-branch")
-        self.run_command("/usr/bin/git", "-c", "commit.gpgsign=false", "merge",
-                         "--no-edit", "shrink-branch", expected=1, text="CONFLICT")
+        self.run_command(
+            "/usr/bin/git",
+            "-c",
+            "commit.gpgsign=false",
+            "merge",
+            "--no-edit",
+            "shrink-branch",
+            expected=1,
+            text="CONFLICT",
+        )
         self.linter("python", "--refresh", text="resolved baseline contents")
         self.commit("Merge shrink into sweep", baseline_path)
         self.linter("python", text="0 new, 0 stale")
 
         # Merging sweep-branch into shrink-branch (other direction) also resolves cleanly.
         self.git("switch", "shrink-branch")
-        self.run_command("/usr/bin/git", "-c", "commit.gpgsign=false", "merge",
-                         "--no-edit", sweep_listed, expected=1, text="CONFLICT")
+        self.run_command(
+            "/usr/bin/git",
+            "-c",
+            "commit.gpgsign=false",
+            "merge",
+            "--no-edit",
+            sweep_listed,
+            expected=1,
+            text="CONFLICT",
+        )
         self.linter("python", "--refresh", text="resolved baseline contents")
         self.commit("Merge sweep into shrink", baseline_path, ".git-blame-ignore-revs")
+        self.linter("python", text="0 new, 0 stale")
+
+    def test_rekey_accepts_formatter_dropped_rows_and_refuses_added_rows(self):
+        before = (
+            "from os import (\n"
+            "  getcwd,\n"
+            "  sep,\n"
+            ")\n\n"
+            "def f( ):\n"
+            "    x=1\n"
+            "    return getcwd() + sep\n"
+        )
+        pure_drop = (
+            "from sys import (\n  argv,\n  platform,\n)\n\ndef g():\n    return (argv, platform)\n"
+        )
+        self.put("imp.py", before)
+        self.put("only_drop.py", pure_drop)
+        self.commit("Add import-lint Python fixtures", "imp.py", "only_drop.py")
+        baseline_path, original = self.enroll_language("python")
+        base_commit = self.git("rev-parse", "HEAD")
+
+        # Added row in the same formatter commit (extra row or retained dropped row) is refused.
+        self.git("switch", "-c", "add-row-with-drop", base_commit)
+        self.run_cli(
+            FORMAT["main"],
+            FORMATTER,
+            ("--language", "python", "--mode", "fix", "--scope", "paths", "--paths", "imp.py"),
+            0,
+            None,
+        )
+        self.linter("python", "--rekey", text="re-keyed 1 allowances, dropped 1")
+        rekeyed = (self.repo / baseline_path).read_text()
+        self.put(baseline_path, rekeyed + "F401\t" + ("b" * 64) + "\t1\n")
+        bad_added = self.commit("Format imp.py and add extra row", "imp.py", baseline_path)
+        self.put(".git-blame-ignore-revs", f"{bad_added}\n")
+        self.commit("List bad-added", ".git-blame-ignore-revs")
+        self.linter("python", expected=1, text="committed baseline grew")
+
+        self.git("switch", "-c", "keep-dropped-row", base_commit)
+        self.run_cli(
+            FORMAT["main"],
+            FORMATTER,
+            ("--language", "python", "--mode", "fix", "--scope", "paths", "--paths", "imp.py"),
+            0,
+            None,
+        )
+        dropped_rows = [line for line in original.splitlines() if line.startswith("I001\t")]
+        self.assertEqual(len(dropped_rows), 2)
+        self.put(baseline_path, rekeyed + dropped_rows[0] + "\n")
+        bad_kept = self.commit(
+            "Format imp.py without dropping resolved row", "imp.py", baseline_path
+        )
+        self.put(".git-blame-ignore-revs", f"{bad_kept}\n")
+        self.commit("List bad-kept", ".git-blame-ignore-revs")
+        self.linter("python", expected=1, text="committed baseline grew")
+
+        # Hand-edit alongside formatting fails even when findings only shrink.
+        self.git("switch", "-c", "hand-edit-drop", base_commit)
+        self.put(
+            "imp.py",
+            "from os import getcwd, sep\n\ndef f():\n    x = 1\n    return getcwd() + sep\n",
+        )
+        self.put(baseline_path, self.linter_baseline_snapshot("python"))
+        bad_hand = self.commit("Hand-edit imp.py", "imp.py", baseline_path)
+        self.put(".git-blame-ignore-revs", f"{bad_hand}\n")
+        self.commit("List bad-hand", ".git-blame-ignore-revs")
+        self.linter("python", expected=1, text="committed baseline grew")
+
+        # Clean formatter-only sweeps that drop resolved rows (with or without re-keys) pass,
+        # including chained sweeps before .git-blame-ignore-revs is updated at enforcement.
+        self.git("switch", "-c", "clean-drops", base_commit)
+        self.run_cli(
+            FORMAT["main"],
+            FORMATTER,
+            ("--language", "python", "--mode", "fix", "--scope", "paths", "--paths", "imp.py"),
+            0,
+            None,
+        )
+        self.linter("python", "--rekey", text="re-keyed 1 allowances, dropped 1")
+        sweep1 = self.commit("Format imp.py", "imp.py", baseline_path)
+        self.run_cli(
+            FORMAT["main"],
+            FORMATTER,
+            (
+                "--language",
+                "python",
+                "--mode",
+                "fix",
+                "--scope",
+                "paths",
+                "--paths",
+                "only_drop.py",
+            ),
+            0,
+            None,
+        )
+        self.linter(
+            "python", "--rekey", "--pending-sweep", sweep1, text="re-keyed 0 allowances, dropped 1"
+        )
+        sweep2 = self.commit("Format only_drop.py", "only_drop.py", baseline_path)
+        self.linter("python", expected=1, text="committed baseline grew")
+        self.linter("python", "--pending-sweep", sweep1, expected=2, subprocess_cli=True)
+        self.put(".git-blame-ignore-revs", f"{sweep1}\n{sweep2}\n")
+        self.commit("List both Python sweeps", ".git-blame-ignore-revs")
+        self.linter("python", text="0 new, 0 stale")
+
+    def test_rekey_preserves_top_level_namespace_detection(self):
+        self.put("mypkg/README.txt", "marker\n")
+        self.put(
+            "tests/support.py",
+            "import os\nimport sys\n\n"
+            "sys.path.insert(0, os.getcwd())\n"
+            "import aaa  # noqa: E402\n"
+            "import mypkg  # noqa: E402\n\n\n"
+            "def f():\n    return aaa,mypkg\n",
+        )
+        self.commit("Add namespace-sensitive fixture", "mypkg/README.txt", "tests/support.py")
+        baseline_path, _ = self.enroll_language("python")
+        self.run_cli(
+            FORMAT["main"],
+            FORMATTER,
+            ("--language", "python", "--mode", "fix", "--scope", "paths", "--paths", "tests"),
+            0,
+            None,
+        )
+        self.linter("python", "--rekey", text="re-keyed 0 allowances")
+        sweep = self.commit("Format tests", "tests/support.py", baseline_path)
+        self.put(".git-blame-ignore-revs", f"{sweep}\n")
+        self.commit("List namespace-sensitive sweep", ".git-blame-ignore-revs")
+        self.linter("python", text="0 new, 0 stale")
+
+    def test_rekey_refuses_new_or_changed_findings_from_added_directory(self):
+        # Formatting fixes the top import block while a second import block (or an
+        # untouched sibling) only acquires an I001 finding when a new directory
+        # makes `mypkg` first-party; same-layout transitions must reject it.
+        source = (
+            "from os import (\n"
+            "  getcwd,\n"
+            "  sep,\n"
+            ")\n"
+            "HERE = getcwd() + sep\n\n"
+            "import aaa  # noqa: E402\n"
+            "import mypkg  # noqa: E402\n\n"
+            "print(aaa, mypkg)\n"
+        )
+        sibling = "import aaa  # noqa: E402\nimport mypkg  # noqa: E402\n\nprint(aaa, mypkg)\n"
+        fix_only = "from os import (\n  getcwd,\n  sep,\n)\nHERE = getcwd() + sep\n"
+        self.put("imports.py", source)
+        self.put("sibling.py", sibling)
+        self.put("fix_only.py", fix_only)
+        self.commit("Add imports fixtures", "imports.py", "sibling.py", "fix_only.py")
+        baseline_path, original = self.enroll_language("python")
+        base_commit = self.git("rev-parse", "HEAD")
+
+        # (a) Formatted file + new package directory in the same commit is refused.
+        self.git("switch", "-c", "pkg-transfer", base_commit)
+        self.run_cli(
+            FORMAT["main"],
+            FORMATTER,
+            ("--language", "python", "--mode", "fix", "--scope", "paths", "--paths", "imports.py"),
+            0,
+            None,
+        )
+        self.put("mypkg/README.txt", "First-party package\n")
+        self.git("add", "--", "mypkg/README.txt")
+        self.linter("python", "--rekey", expected=1, text="I001 findings increased (0 -> 1)")
+        self.assertEqual((self.repo / baseline_path).read_text(), original)
+        self.put(baseline_path, self.linter_baseline_snapshot("python"))
+        bad_sweep = self.commit(
+            "Format imports and introduce package", "imports.py", "mypkg/README.txt", baseline_path
+        )
+        self.put(".git-blame-ignore-revs", f"{bad_sweep}\n")
+        self.commit("List pkg-transfer sweep", ".git-blame-ignore-revs")
+        self.linter("python", expected=1, text="I001 findings increased (0 -> 1)")
+
+        # (b) Untouched already-formatted sibling gaining a finding from the new directory fails.
+        self.git("switch", "-c", "pkg-untouched-sibling", base_commit)
+        self.run_cli(
+            FORMAT["main"],
+            FORMATTER,
+            (
+                "--language",
+                "python",
+                "--mode",
+                "fix",
+                "--scope",
+                "paths",
+                "--paths",
+                "fix_only.py",
+            ),
+            0,
+            None,
+        )
+        self.put("mypkg/README.txt", "First-party package\n")
+        self.git("add", "--", "mypkg/README.txt")
+        self.linter("python", "--rekey", expected=1, text="sibling.py:1: I001:")
+        self.assertEqual((self.repo / baseline_path).read_text(), original)
+        self.put(baseline_path, self.linter_baseline_snapshot("python"))
+        bad_sibling = self.commit(
+            "Format fix_only and introduce package",
+            "fix_only.py",
+            "mypkg/README.txt",
+            baseline_path,
+        )
+        self.put(".git-blame-ignore-revs", f"{bad_sibling}\n")
+        self.commit("List pkg-untouched-sibling sweep", ".git-blame-ignore-revs")
+        self.linter("python", expected=1, text="committed baseline grew")
+
+        # (c) Genuine formatter-only drop without adding a package directory passes.
+        self.git("switch", "-c", "genuine-drop", base_commit)
+        self.run_cli(
+            FORMAT["main"],
+            FORMATTER,
+            ("--language", "python", "--mode", "fix", "--scope", "paths", "--paths", "imports.py"),
+            0,
+            None,
+        )
+        self.linter("python", "--rekey", text="re-keyed 0 allowances, dropped 1")
+        good_sweep = self.commit("Format imports only", "imports.py", baseline_path)
+        self.put(".git-blame-ignore-revs", f"{good_sweep}\n")
+        self.commit("List genuine drop", ".git-blame-ignore-revs")
         self.linter("python", text="0 new, 0 stale")
 
 
@@ -884,8 +1482,9 @@ class BranchCases(RepoCase):
         self.put("sweep/overlap.py", "value = 0\n")
         self.put("sweep/upstream.py", "value=0\n")
         self.put("elsewhere/edit.py", "value = 0\n")
-        base = self.commit("Add initial sources", "sweep/overlap.py", "sweep/upstream.py",
-                           "elsewhere/edit.py")
+        base = self.commit(
+            "Add initial sources", "sweep/overlap.py", "sweep/upstream.py", "elsewhere/edit.py"
+        )
         self.git("switch", "-c", "topic")
         self.put("sweep/overlap.py", "value=7\n")
         self.commit("Topic edits overlap", "sweep/overlap.py")
@@ -907,28 +1506,43 @@ class BranchCases(RepoCase):
 
 class WorkflowCases(unittest.TestCase):
     def test_style_workflow_and_unit_are_isolated(self):
-        pattern = ("^style-(format-(cpp|swift|python|cmake|shell)|"
-                   "lint-(swift|python|shell|markdown)|runner-(formatting|lint)-fixtures|"
-                   "reformat-branch-fixture|workflow-isolation)$")
+        pattern = (
+            "^style-(format-(cpp|swift|python|cmake|shell)|"
+            "lint-(swift|python|shell|markdown)|runner-(formatting|lint)-fixtures|"
+            "reformat-branch-fixture|workflow-isolation)$"
+        )
         style = subprocess.check_output(
-            ["ctest", "--test-dir", BUILD, "-N", "--no-tests=error", "-R", pattern,
-             "--show-only=json-v1"], cwd=ROOT, timeout=10,
+            [
+                "ctest",
+                "--test-dir",
+                BUILD,
+                "-N",
+                "--no-tests=error",
+                "-R",
+                pattern,
+                "--show-only=json-v1",
+            ],
+            cwd=ROOT,
+            timeout=10,
         )
         self.assertEqual(len(json.loads(style)["tests"]), 13)
         presets = json.loads((ROOT / "CMakePresets.json").read_text())
         style_configures = [
-            p["name"] for p in presets["configurePresets"]
+            p["name"]
+            for p in presets["configurePresets"]
             if p.get("cacheVariables", {}).get("UML_BUILD_STYLE_TESTS")
         ]
         self.assertEqual(style_configures, ["macos-style"])
         unit = BUILD.with_name("macos-unit")
         if (unit / "CTestTestfile.cmake").is_file():
             listed = subprocess.check_output(
-                ["ctest", "--test-dir", unit, "-N", "--no-tests=error",
-                 "--show-only=json-v1"], cwd=ROOT, timeout=10,
+                ["ctest", "--test-dir", unit, "-N", "--no-tests=error", "--show-only=json-v1"],
+                cwd=ROOT,
+                timeout=10,
             )
-            self.assertFalse(any(test["name"].startswith("style-")
-                                 for test in json.loads(listed)["tests"]))
+            self.assertFalse(
+                any(test["name"].startswith("style-") for test in json.loads(listed)["tests"])
+            )
 
 
 if __name__ == "__main__":
@@ -940,6 +1554,7 @@ if __name__ == "__main__":
         "reformat-branch-fixture": (BranchCases,),
         "workflow-isolation": (WorkflowCases,),
     }
-    suite = unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromTestCase(case)
-                               for case in groups[group])
+    suite = unittest.TestSuite(
+        unittest.defaultTestLoader.loadTestsFromTestCase(case) for case in groups[group]
+    )
     sys.exit(not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful())

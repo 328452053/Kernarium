@@ -21,6 +21,7 @@ usage: test_guest_sampler_exports.py --nm NM --product OBJECT [--variant OBJECT]
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -53,8 +54,7 @@ def definitions(listing: str, kinds: set[str]) -> list[str]:
         # An address (or dashes, for an object that is not yet linked), the
         # kind of symbol, and its name, which may hold spaces.
         fields = line.split(None, 2)
-        if len(fields) == 3 and fields[1] in kinds and \
-                set(fields[0]) <= set("0123456789abcdef-"):
+        if len(fields) == 3 and fields[1] in kinds and set(fields[0]) <= set("0123456789abcdef-"):
             names.append(fields[2])
     return names
 
@@ -72,8 +72,7 @@ def product_problems(listing: str) -> list[str]:
     for missing in sorted(HOOKS - found):
         problems.append(f"the product object lacks the hook {missing}")
     for name in names:
-        if not name.startswith(NAMESPACE) and (
-                "ampler" in name or "ampling" in name):
+        if not name.startswith(NAMESPACE) and ("ampler" in name or "ampling" in name):
             problems.append(f"the product object exports {name}")
     for name in definitions(listing, WEAK):
         # A template instance of the standard library may name our types in
@@ -85,18 +84,25 @@ def product_problems(listing: str) -> list[str]:
 
 
 def listing_of(nm: str, path: str) -> str:
-    result = subprocess.run([nm, "-g", "-U", "-C", path], check=True,
-                            capture_output=True, text=True,
-                            stdin=subprocess.DEVNULL, timeout=60)
+    result = subprocess.run(
+        [nm, "-g", "-U", "-C", path],
+        check=True,
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        timeout=60,
+    )
     return result.stdout
 
 
 def self_check() -> list[str]:
     hooks = "\n".join(f"0000000000000000 T {hook}" for hook in sorted(HOOKS))
     failures = []
-    if product_problems(hooks + "\n0000000000000000 W std::__1::__sift_up()"
-                        "\n0000000000000000 W void std::__1::__sort3<"
-                        f"{NAMESPACE}GuestSamplingSlot>(int)"):
+    if product_problems(
+        hooks + "\n0000000000000000 W std::__1::__sift_up()"
+        "\n0000000000000000 W void std::__1::__sort3<"
+        f"{NAMESPACE}GuestSamplingSlot>(int)"
+    ):
         failures.append("the self-check's own listing was refused")
     extra = hooks + f"\n0000000000000000 T {NAMESPACE}{CONTROL}(int)"
     if not product_problems(extra):
@@ -107,8 +113,7 @@ def self_check() -> list[str]:
     outside = hooks + "\n0000000000000000 T global_sampler()"
     if not product_problems(outside):
         failures.append("an exported sampler function was accepted")
-    overload = hooks + (f"\n0000000000000000 T {NAMESPACE}"
-                        "guest_sampling_register(bool)")
+    overload = hooks + (f"\n0000000000000000 T {NAMESPACE}guest_sampling_register(bool)")
     if not product_problems(overload):
         failures.append("an overload of a hook was accepted")
     changed = hooks.replace("SampledRun const*", "SampledRun const&")
@@ -129,8 +134,9 @@ def main() -> int:
     failures = self_check()
     failures += product_problems(listing_of(arguments.nm, arguments.product))
     if arguments.variant:
-        if not any(CONTROL in name for name in
-                   exports(listing_of(arguments.nm, arguments.variant))):
+        if not any(
+            CONTROL in name for name in exports(listing_of(arguments.nm, arguments.variant))
+        ):
             failures.append(f"the test variant does not define {CONTROL}")
     for failure in failures:
         print(failure, file=sys.stderr)

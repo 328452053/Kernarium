@@ -30,8 +30,9 @@ from image_release import fail  # noqa: E402
 def copy(source: Path, destination: Path) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
     # A clone costs nothing on APFS; elsewhere the bytes are copied.
-    cloned = subprocess.run(["cp", "-c", str(source), str(destination)],
-                            capture_output=True, check=False)
+    cloned = subprocess.run(
+        ["cp", "-c", str(source), str(destination)], capture_output=True, check=False
+    )
     if cloned.returncode != 0:
         shutil.copyfile(source, destination, follow_symlinks=False)
 
@@ -63,8 +64,11 @@ def stage(source: Path, output: Path, repository: Path) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--release", type=Path,
-                        help="a published release directory (default: the accepted, installed release)")
+    parser.add_argument(
+        "--release",
+        type=Path,
+        help="a published release directory (default: the accepted, installed release)",
+    )
     parser.add_argument("--output", type=Path)
     parser.add_argument("--repository", type=Path, default=release.REPOSITORY)
     parser.add_argument("--acceptance", type=Path, help=argparse.SUPPRESS)
@@ -77,12 +81,16 @@ def main(argv: list[str] | None = None) -> int:
     if arguments.release is None:
         values = release.read_acceptance(acceptance)
         if values is None:
-            fail("no Deckarium image release is accepted: the descriptor names none; "
-                 "stage a published one with --release")
+            fail(
+                "no Deckarium image release is accepted: the descriptor names none; "
+                "stage a published one with --release"
+            )
         releases = arguments.releases or repository / ".build/deckarium/releases"
         source = releases / values[release.PREFIX + "DIRECTORY_NAME"]
         if not source.is_dir():
-            fail(f"the accepted release is not installed: {source}; install it with accept-release.py --install")
+            fail(
+                f"the accepted release is not installed: {source}; install it with accept-release.py --install"
+            )
         manifest = release.verify_release(source.resolve(), repository, descriptor=acceptance)
     else:
         source = arguments.release.resolve()

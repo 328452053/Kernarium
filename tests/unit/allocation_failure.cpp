@@ -13,6 +13,7 @@ thread_local std::size_t successful_allocations_before_failure;
 thread_local bool count_allocations;
 thread_local std::size_t allocation_count;
 thread_local uml::testing::AllocationFailure last_failure;
+thread_local void (*allocation_observer)() noexcept;
 
 [[nodiscard]] bool consume_failure(std::size_t size,
 	uml::testing::AllocationForm form,
@@ -33,6 +34,8 @@ thread_local uml::testing::AllocationFailure last_failure;
 [[nodiscard]] void *allocate(
 	std::size_t size, uml::testing::AllocationForm form)
 {
+	if (allocation_observer != nullptr)
+		allocation_observer();
 	if (consume_failure(size, form))
 		throw std::bad_alloc{};
 	if (count_allocations)
@@ -48,6 +51,8 @@ thread_local uml::testing::AllocationFailure last_failure;
 	std::size_t size, std::size_t alignment,
 	uml::testing::AllocationForm form)
 {
+	if (allocation_observer != nullptr)
+		allocation_observer();
 	if (consume_failure(size, form, alignment))
 		throw std::bad_alloc{};
 	if (count_allocations)
@@ -107,6 +112,11 @@ std::size_t end_allocation_count() noexcept
 {
 	count_allocations = false;
 	return allocation_count;
+}
+
+void set_allocation_observer(void (*observer)() noexcept) noexcept
+{
+	allocation_observer = observer;
 }
 
 } // namespace uml::testing

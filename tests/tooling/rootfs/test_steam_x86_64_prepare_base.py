@@ -28,16 +28,20 @@ SCRIPT = ROOT / "tools/rootfs/steam-x86_64/prepare-base.sh"
 POLICY = "a" * 64
 IMAGE_LINK = "../run/systemd/resolve/stub-resolv.conf"
 HOST_NAMESERVER = "nameserver 192.0.2.53"
-SOURCES = ["deb [check-valid-until=no] http://snapshot.test/debian/ trixie main",
-           "deb [check-valid-until=no] http://snapshot.test/debian-security/ trixie-security main",
-           "deb [check-valid-until=no] http://snapshot.test/debian/ trixie-backports main"]
+SOURCES = [
+    "deb [check-valid-until=no] http://snapshot.test/debian/ trixie main",
+    "deb [check-valid-until=no] http://snapshot.test/debian-security/ trixie-security main",
+    "deb [check-valid-until=no] http://snapshot.test/debian/ trixie-backports main",
+]
 INDEX_NAME = "snapshot.test_debian_dists_trixie_InRelease"
 INDEX_CONTENT = b"pinned index\n"
 EXTRA_INRELEASE = "extra.test_debian_dists_trixie_InRelease"
 EXTRA_RELEASE = "extra.test_debian_dists_trixie_Release"
 # What the base root must provide, as the script's own check lists it.
-COMMANDS = ("agetty blkid e2fsck getent ldconfig ldd locale-gen mkfs.ext4 mount mountpoint passwd pgrep "
-            "python3 runuser sudo systemctl timeout udevadm useradd usermod").split()
+COMMANDS = (
+    "agetty blkid e2fsck getent ldconfig ldd locale-gen mkfs.ext4 mount mountpoint passwd pgrep "
+    "python3 runuser sudo systemctl timeout udevadm useradd usermod"
+).split()
 
 STUBS = {
     "sudo": """#!/bin/sh
@@ -165,20 +169,47 @@ class PrepareBase(unittest.TestCase):
         (self.inputs / "backports.list").write_text("gamescope\n")
         (self.inputs / "debian-sources.list").write_text("\n".join(SOURCES) + "\n")
         (self.index_sums / "debian-inrelease.sha256").write_text(
-            f"{hashlib.sha256(INDEX_CONTENT).hexdigest()}  {INDEX_NAME}\n")
+            f"{hashlib.sha256(INDEX_CONTENT).hexdigest()}  {INDEX_NAME}\n"
+        )
 
-    def run_script(self, *, resolv: str = "dangling", policy: str = POLICY, fail: str = "",
-                   omit: str = "", bad_index: str = "", extra_index: str = EXTRA_RELEASE) -> subprocess.CompletedProcess:
+    def run_script(
+        self,
+        *,
+        resolv: str = "dangling",
+        policy: str = POLICY,
+        fail: str = "",
+        omit: str = "",
+        bad_index: str = "",
+        extra_index: str = EXTRA_RELEASE,
+    ) -> subprocess.CompletedProcess:
         environment = dict(os.environ)
         environment.update(
-            PATH=f"{self.bin}{os.pathsep}{environment['PATH']}", REAL_TAR=shutil.which("tar") or "tar",
-            STUB_LOG=str(self.log), STUB_RESOLV=resolv, STUB_FAIL=fail, STUB_OMIT=omit,
-            STUB_BAD_INDEX=bad_index, STUB_INDEX_NAME=INDEX_NAME,
-            STUB_EXTRA_INDEX=extra_index, STUB_INDEX_TARGET=str(self.index_target),
-            STUB_COMMANDS=" ".join(COMMANDS))
-        return subprocess.run(["bash", str(self.kit / SCRIPT.name), str(self.inputs), policy,
-                               self.index_sums.name, str(self.resolver)],
-                              env=environment, capture_output=True, text=True, timeout=60)
+            PATH=f"{self.bin}{os.pathsep}{environment['PATH']}",
+            REAL_TAR=shutil.which("tar") or "tar",
+            STUB_LOG=str(self.log),
+            STUB_RESOLV=resolv,
+            STUB_FAIL=fail,
+            STUB_OMIT=omit,
+            STUB_BAD_INDEX=bad_index,
+            STUB_INDEX_NAME=INDEX_NAME,
+            STUB_EXTRA_INDEX=extra_index,
+            STUB_INDEX_TARGET=str(self.index_target),
+            STUB_COMMANDS=" ".join(COMMANDS),
+        )
+        return subprocess.run(
+            [
+                "bash",
+                str(self.kit / SCRIPT.name),
+                str(self.inputs),
+                policy,
+                self.index_sums.name,
+                str(self.resolver),
+            ],
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
 
     def log_lines(self) -> list[str]:
         return self.log.read_text().splitlines()
@@ -221,7 +252,9 @@ class PrepareBase(unittest.TestCase):
         entry = self.member("builder.tar.zst", "etc/resolv.conf")
         assert entry is not None
         self.assertTrue(entry.isreg())
-        self.assertEqual(self.content("builder.tar.zst", "etc/resolv.conf"), "nameserver 192.0.2.7\n")
+        self.assertEqual(
+            self.content("builder.tar.zst", "etc/resolv.conf"), "nameserver 192.0.2.7\n"
+        )
         self.assertIsNone(self.member("builder.tar.zst", "etc/resolv.conf.image"))
 
     def test_a_root_without_a_resolver_gets_none(self) -> None:
@@ -240,7 +273,7 @@ class PrepareBase(unittest.TestCase):
 
     def test_each_source_line_is_one_argument_of_the_base_build(self) -> None:
         self.assertEqual(self.run_script().returncode, 0)
-        arguments = [line[len("arg:"):] for line in self.log_lines() if line.startswith("arg:")]
+        arguments = [line[len("arg:") :] for line in self.log_lines() if line.startswith("arg:")]
         self.assertEqual(arguments[-3:], SOURCES)
         self.assertIn("--include=systemd-sysv,sudo", arguments)
 
@@ -258,8 +291,12 @@ class PrepareBase(unittest.TestCase):
                 result = self.run_script(bad_index=index)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(INDEX_NAME, result.stdout + result.stderr)
-                self.assertFalse(any(line.startswith("run ") and "apt-get install" in line
-                                     for line in self.log_lines()))
+                self.assertFalse(
+                    any(
+                        line.startswith("run ") and "apt-get install" in line
+                        for line in self.log_lines()
+                    )
+                )
                 self.assertFalse((self.inputs / "builder.tar.zst").exists())
 
     def test_an_extra_release_file_refuses_packages(self) -> None:
@@ -270,8 +307,12 @@ class PrepareBase(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("APT Release files differ from their checksum list", result.stderr)
                 self.assertIn(extra, result.stderr)
-                self.assertFalse(any(line.startswith("run ") and "apt-get install" in line
-                                     for line in self.log_lines()))
+                self.assertFalse(
+                    any(
+                        line.startswith("run ") and "apt-get install" in line
+                        for line in self.log_lines()
+                    )
+                )
                 if phase == "base":
                     self.assertNotIn("install base", self.log_lines())
 
@@ -282,8 +323,12 @@ class PrepareBase(unittest.TestCase):
                 result = self.run_script(bad_index=f"linked-{phase}")
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(f"unsafe APT Release file: {INDEX_NAME}", result.stderr)
-                self.assertFalse(any(line.startswith("run ") and "apt-get install" in line
-                                     for line in self.log_lines()))
+                self.assertFalse(
+                    any(
+                        line.startswith("run ") and "apt-get install" in line
+                        for line in self.log_lines()
+                    )
+                )
                 if phase == "base":
                     self.assertNotIn("install base", self.log_lines())
 
@@ -342,13 +387,22 @@ class PrepareBase(unittest.TestCase):
     # ---- the backports, and the digests that keep a cached root honest
 
     def hooks(self) -> list[str]:
-        return [line[len("arg:"):] for line in self.log_lines() if line.startswith("arg:--customize-hook=")]
+        return [
+            line[len("arg:") :]
+            for line in self.log_lines()
+            if line.startswith("arg:--customize-hook=")
+        ]
 
     def test_the_base_installs_the_backports_the_list_names(self) -> None:
         (self.inputs / "backports.list").write_text("gamescope\nlibextra\n")
         self.assertEqual(self.run_script().returncode, 0)
-        self.assertEqual(self.hooks(), ['--customize-hook=chroot "$1" env DEBIAN_FRONTEND=noninteractive apt-get '
-                                        'install -y --no-install-recommends -t trixie-backports gamescope libextra'])
+        self.assertEqual(
+            self.hooks(),
+            [
+                '--customize-hook=chroot "$1" env DEBIAN_FRONTEND=noninteractive apt-get '
+                "install -y --no-install-recommends -t trixie-backports gamescope libextra"
+            ],
+        )
 
     def test_an_empty_backports_list_installs_nothing_from_backports(self) -> None:
         (self.inputs / "backports.list").write_text("")
@@ -358,12 +412,25 @@ class PrepareBase(unittest.TestCase):
 
     def test_the_recorded_digests_are_those_of_the_four_archives(self) -> None:
         self.assertEqual(self.run_script().returncode, 0)
-        recorded = dict(line.split("  ")[::-1] for line in (self.inputs / ".roots-sums").read_text().splitlines())
-        self.assertEqual(sorted(recorded), ["base.packages.tsv", "base.tar.zst", "builder.packages.tsv", "builder.tar.zst"])
+        recorded = dict(
+            line.split("  ")[::-1]
+            for line in (self.inputs / ".roots-sums").read_text().splitlines()
+        )
+        self.assertEqual(
+            sorted(recorded),
+            ["base.packages.tsv", "base.tar.zst", "builder.packages.tsv", "builder.tar.zst"],
+        )
         for name, digest in recorded.items():
-            self.assertEqual(hashlib.sha256((self.inputs / name).read_bytes()).hexdigest(), digest, name)
-        self.assertEqual(sorted(line.split("  ")[1] for line in (self.inputs / ".base-sums").read_text().splitlines()),
-                         ["base.packages.tsv", "base.tar.zst"])
+            self.assertEqual(
+                hashlib.sha256((self.inputs / name).read_bytes()).hexdigest(), digest, name
+            )
+        self.assertEqual(
+            sorted(
+                line.split("  ")[1]
+                for line in (self.inputs / ".base-sums").read_text().splitlines()
+            ),
+            ["base.packages.tsv", "base.tar.zst"],
+        )
 
     def test_a_changed_base_archive_is_rebuilt_not_trusted(self) -> None:
         self.assertEqual(self.run_script().returncode, 0)
@@ -382,7 +449,9 @@ class PrepareBase(unittest.TestCase):
         (self.inputs / "builder.tar.zst").write_bytes(b"tampered")
         result = self.run_script()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.log_lines().count("arg:trixie"), 1, "the intact base is not built again")
+        self.assertEqual(
+            self.log_lines().count("arg:trixie"), 1, "the intact base is not built again"
+        )
         self.assertNotEqual((self.inputs / "builder.tar.zst").read_bytes(), b"tampered")
         self.assertTrue(self.member("builder.tar.zst", "etc"))
 
@@ -400,7 +469,9 @@ class PrepareBase(unittest.TestCase):
         (self.inputs / "base.tar.zst").write_bytes(b"tampered")
         result = self.run_script()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.log_lines().count("arg:trixie"), 2, "the kept base did not match its digest")
+        self.assertEqual(
+            self.log_lines().count("arg:trixie"), 2, "the kept base did not match its digest"
+        )
         self.assertTrue(self.member("builder.tar.zst", "etc"))
 
     def prepared_afresh(self) -> list[str]:
@@ -411,6 +482,7 @@ class PrepareBase(unittest.TestCase):
 
     def test_sums_that_do_not_list_exactly_the_archives_are_not_trusted(self) -> None:
         """A row that matches is no proof of the archive it does not name, so the names are compared first."""
+
         def row_for(name: str) -> str:
             return f"{hashlib.sha256((self.inputs / name).read_bytes()).hexdigest()}  {name}\n"
 
@@ -420,7 +492,9 @@ class PrepareBase(unittest.TestCase):
             (self.inputs / ".base-sums").write_text(kept)
 
         def without_the_builder_row(rows: list[str]) -> None:
-            (self.inputs / ".roots-sums").write_text("".join(row for row in rows if "  builder.tar.zst" not in row))
+            (self.inputs / ".roots-sums").write_text(
+                "".join(row for row in rows if "  builder.tar.zst" not in row)
+            )
 
         def with_an_extra_row(rows: list[str]) -> None:
             (self.inputs / "other.tsv").write_text("another file\n")
@@ -430,7 +504,9 @@ class PrepareBase(unittest.TestCase):
             # Four rows that all match, one of them for a file that is not the builder's package list.
             (self.inputs / "other.tsv").write_text("another file\n")
             (self.inputs / ".roots-sums").write_text(
-                "".join(row for row in rows if not row.endswith("  builder.packages.tsv\n")) + row_for("other.tsv"))
+                "".join(row for row in rows if not row.endswith("  builder.packages.tsv\n"))
+                + row_for("other.tsv")
+            )
 
         def with_a_repeated_row(rows: list[str]) -> None:
             (self.inputs / ".roots-sums").write_text("".join(rows) + rows[0])
@@ -442,7 +518,8 @@ class PrepareBase(unittest.TestCase):
             # The review's sequence: the archive's row is gone, its bare name stands in, and the
             # other rows are valid, which sha256sum alone accepts without the strict option.
             (self.inputs / ".roots-sums").write_text(
-                "".join(row if "  base.tar.zst" not in row else "base.tar.zst\n" for row in rows))
+                "".join(row if "  base.tar.zst" not in row else "base.tar.zst\n" for row in rows)
+            )
 
         def as_a_link(rows: list[str]) -> None:
             (self.inputs / "sums.copy").write_text("".join(rows))
@@ -450,7 +527,9 @@ class PrepareBase(unittest.TestCase):
             (self.inputs / ".roots-sums").symlink_to("sums.copy")
 
         def with_a_linked_archive(rows: list[str]) -> None:
-            (self.inputs / "builder.copy").write_bytes((self.inputs / "builder.tar.zst").read_bytes())
+            (self.inputs / "builder.copy").write_bytes(
+                (self.inputs / "builder.tar.zst").read_bytes()
+            )
             (self.inputs / "builder.tar.zst").unlink()
             (self.inputs / "builder.tar.zst").symlink_to("builder.copy")
 
@@ -470,26 +549,43 @@ class PrepareBase(unittest.TestCase):
                 rows = self.prepared_afresh()
                 self.assertEqual(len(rows), 4)
                 if tampered:
-                    (self.inputs / "base.tar.zst").write_bytes((self.inputs / "base.tar.zst").read_bytes() + b"tampered")
+                    (self.inputs / "base.tar.zst").write_bytes(
+                        (self.inputs / "base.tar.zst").read_bytes() + b"tampered"
+                    )
                 change(rows)
                 self.log.write_text("")
                 result = self.run_script()
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertNotEqual(self.log_lines(), [], "the roots were reused on sums that did not vouch for them")
+                self.assertNotEqual(
+                    self.log_lines(),
+                    [],
+                    "the roots were reused on sums that did not vouch for them",
+                )
                 self.assertNotIn(b"tampered", (self.inputs / "base.tar.zst").read_bytes())
                 recorded = (self.inputs / ".roots-sums").read_text().splitlines()
-                self.assertEqual(sorted(line.split("  ")[1] for line in recorded),
-                                 ["base.packages.tsv", "base.tar.zst", "builder.packages.tsv", "builder.tar.zst"])
+                self.assertEqual(
+                    sorted(line.split("  ")[1] for line in recorded),
+                    [
+                        "base.packages.tsv",
+                        "base.tar.zst",
+                        "builder.packages.tsv",
+                        "builder.tar.zst",
+                    ],
+                )
                 self.assertFalse((self.inputs / ".roots-sums").is_symlink())
                 self.assertFalse((self.inputs / "builder.tar.zst").is_symlink())
                 self.log.write_text("")
                 self.assertEqual(self.run_script().returncode, 0)
                 self.assertEqual(self.log_lines(), [], "and the rebuilt roots are then kept")
 
-    def test_a_base_sums_file_that_names_only_the_package_list_does_not_vouch_for_the_archive(self) -> None:
+    def test_a_base_sums_file_that_names_only_the_package_list_does_not_vouch_for_the_archive(
+        self,
+    ) -> None:
         self.assertNotEqual(self.run_script(fail="apt-get install").returncode, 0)
         recorded = (self.inputs / ".base-sums").read_text().splitlines(keepends=True)
-        (self.inputs / ".base-sums").write_text("".join(row for row in recorded if row.endswith("  base.packages.tsv\n")))
+        (self.inputs / ".base-sums").write_text(
+            "".join(row for row in recorded if row.endswith("  base.packages.tsv\n"))
+        )
         (self.inputs / "base.tar.zst").write_bytes(b"tampered")
         self.assertEqual(self.run_script().returncode, 0)
         self.assertEqual(self.log_lines().count("arg:trixie"), 2, "the kept base was built again")
@@ -500,7 +596,10 @@ class PrepareBase(unittest.TestCase):
         self.fresh_inputs()
         self.assertNotEqual(self.run_script(fail="apt-get install").returncode, 0)
         rows = (self.inputs / ".base-sums").read_text().splitlines(keepends=True)
-        self.assertEqual(sorted(row.split("  ")[1].strip() for row in rows), ["base.packages.tsv", "base.tar.zst"])
+        self.assertEqual(
+            sorted(row.split("  ")[1].strip() for row in rows),
+            ["base.packages.tsv", "base.tar.zst"],
+        )
         snapshot = self.inputs.with_name("inputs.kept")
         shutil.copytree(self.inputs, snapshot, symlinks=True)
         return rows, snapshot
@@ -516,14 +615,23 @@ class PrepareBase(unittest.TestCase):
         shutil.rmtree(self.inputs)
         shutil.copytree(snapshot, self.inputs, symlinks=True)
         damage()
-        (self.inputs / "base.tar.zst").write_bytes((self.inputs / "base.tar.zst").read_bytes() + b"tampered")
+        (self.inputs / "base.tar.zst").write_bytes(
+            (self.inputs / "base.tar.zst").read_bytes() + b"tampered"
+        )
         self.log.write_text("")
         result = self.run_script()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.log_lines().count("arg:trixie"), 1, "the base was fetched and verified again")
+        self.assertEqual(
+            self.log_lines().count("arg:trixie"), 1, "the base was fetched and verified again"
+        )
         self.assertNotIn(b"tampered", (self.inputs / "base.tar.zst").read_bytes())
-        self.assertEqual(sorted(line.split("  ")[1] for line in (self.inputs / ".base-sums").read_text().splitlines()),
-                         ["base.packages.tsv", "base.tar.zst"])
+        self.assertEqual(
+            sorted(
+                line.split("  ")[1]
+                for line in (self.inputs / ".base-sums").read_text().splitlines()
+            ),
+            ["base.packages.tsv", "base.tar.zst"],
+        )
 
     def test_a_kept_base_is_compared_under_strict_checksum_syntax(self) -> None:
         """A row that matches and a bare archive name pass sha256sum without the strict option."""
@@ -533,21 +641,26 @@ class PrepareBase(unittest.TestCase):
         cases = {
             "the package row, then the bare archive name": row["base.packages.tsv"] + archive,
             "the bare archive name, then the package row": archive + row["base.packages.tsv"],
-            "the archive row, then the bare package list name": row["base.tar.zst"] + "base.packages.tsv\n",
+            "the archive row, then the bare package list name": row["base.tar.zst"]
+            + "base.packages.tsv\n",
             "a stray line after both rows": "".join(rows) + "stray\n",
         }
         for name, sums in cases.items():
             with self.subTest(name):
-                self.damaged_base_is_built_again(snapshot, lambda sums=sums: (self.inputs / ".base-sums").write_text(sums))
+                self.damaged_base_is_built_again(
+                    snapshot, lambda sums=sums: (self.inputs / ".base-sums").write_text(sums)
+                )
         self.log.write_text("")
         self.assertEqual(self.run_script().returncode, 0)
         self.assertEqual(self.log_lines(), [], "the rebuilt base is then kept")
 
     def test_a_kept_base_without_a_usable_digest_file_is_built_again(self) -> None:
         _, snapshot = self.kept_base()
-        cases = {"a missing file": lambda: (self.inputs / ".base-sums").unlink(),
-                 "an empty file": lambda: (self.inputs / ".base-sums").write_text(""),
-                 "a file of one newline": lambda: (self.inputs / ".base-sums").write_text("\n")}
+        cases = {
+            "a missing file": lambda: (self.inputs / ".base-sums").unlink(),
+            "an empty file": lambda: (self.inputs / ".base-sums").write_text(""),
+            "a file of one newline": lambda: (self.inputs / ".base-sums").write_text("\n"),
+        }
         for name, damage in cases.items():
             with self.subTest(name):
                 self.damaged_base_is_built_again(snapshot, damage)
@@ -560,7 +673,9 @@ class PrepareBase(unittest.TestCase):
         (self.inputs / ".base-sums").unlink()
         (self.inputs / ".roots-sums").unlink()
         self.assertEqual(self.run_script().returncode, 0)
-        self.assertEqual(self.log_lines().count("arg:trixie"), 2, "a base without digests is built again")
+        self.assertEqual(
+            self.log_lines().count("arg:trixie"), 2, "a base without digests is built again"
+        )
 
 
 if __name__ == "__main__":

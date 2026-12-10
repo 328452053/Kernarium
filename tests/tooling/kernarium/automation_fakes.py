@@ -142,17 +142,17 @@ LAUNCH_FAILED_BLOCK = [
     "Domain: com.apple.dt.CoreDeviceError",
     "Code: 10002",
     "User Info: {",
-    "    BundleIdentifier = \"example.AutomationRunner.xctrunner\";",
+    '    BundleIdentifier = "example.AutomationRunner.xctrunner";',
     "}",
     "--",
-    "The request to open \"example.AutomationRunner.xctrunner\" failed.",
+    'The request to open "example.AutomationRunner.xctrunner" failed.',
     "Domain: FBSOpenApplicationServiceErrorDomain",
     "Code: 1",
     "--",
     "",
 ]
 
-XCRUN = r'''#!@PYTHON@
+XCRUN = r"""#!@PYTHON@
 import os
 import shutil
 import sys
@@ -188,7 +188,7 @@ if args[:3] == ["devicectl", "device", "copy"] and len(args) > 3:
     sys.exit(0)
 print("ERROR: unsupported call")
 sys.exit(1)
-'''
+"""
 
 XCODEBUILD = r'''#!@PYTHON@
 import datetime
@@ -468,7 +468,7 @@ time.sleep(3600)
 # Runs with only the standard library until its pipe closes, so that a
 # fixture costs a test one small interpreter. Argument 1 is this file's
 # directory and argument 2 the fixture's root.
-REAPER = r'''
+REAPER = r"""
 import os
 import sys
 
@@ -487,10 +487,10 @@ if not finished:
     import automation_fakes
     automation_fakes.FakeDevice.of(sys.argv[2]).reap()
 os._exit(0)
-'''
+"""
 
 
-CAFFEINATE = r'''#!@PYTHON@
+CAFFEINATE = r"""#!@PYTHON@
 import json
 import os
 import subprocess
@@ -513,7 +513,7 @@ def alive(pid):
 # The real tool holds until the process named by -w ends, however it ends.
 while watched is not None and alive(watched):
     time.sleep(0.05)
-'''
+"""
 
 GOOD_SETTINGS = {
     "PreferredScreenCaptureFormat": "screenshots",
@@ -528,10 +528,12 @@ def populate_tool_guard(directory, original):
     violations = directory / "violations"
     for name in GUARDED_TOOLS:
         tool = directory / name
-        tool.write_text(f"#!{sys.executable}\n"
-                        f"with open({str(violations)!r}, 'a') as log:\n"
-                        f"    print({name!r}, file=log)\n"
-                        "raise SystemExit(125)\n")
+        tool.write_text(
+            f"#!{sys.executable}\n"
+            f"with open({str(violations)!r}, 'a') as log:\n"
+            f"    print({name!r}, file=log)\n"
+            "raise SystemExit(125)\n"
+        )
         tool.chmod(0o755)
     for name in ("ps", "plutil"):
         system_tool = shutil.which(name, path=original)
@@ -583,10 +585,21 @@ class FakeDevice:
 
     def _start_reaper(self) -> None:
         self._reaper = subprocess.Popen(
-            [sys.executable, "-S", "-E", "-B", "-c", REAPER, str(Path(__file__).resolve().parent),
-             str(self.root)],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            start_new_session=True)
+            [
+                sys.executable,
+                "-S",
+                "-E",
+                "-B",
+                "-c",
+                REAPER,
+                str(Path(__file__).resolve().parent),
+                str(self.root),
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
 
     def _finish_reaper(self) -> None:
         """Tells the reaper that the fixture has nothing left to end, and waits
@@ -617,30 +630,39 @@ class FakeDevice:
         self.violations = populate_tool_guard(self.bin, os.environ["PATH"])
         registry = self.root / "processes"
         registry.mkdir()
-        for name, template in (("xcrun", XCRUN), ("xcodebuild", XCODEBUILD),
-                               ("caffeinate", CAFFEINATE), ("host-helper", HOST_HELPER)):
+        for name, template in (
+            ("xcrun", XCRUN),
+            ("xcodebuild", XCODEBUILD),
+            ("caffeinate", CAFFEINATE),
+            ("host-helper", HOST_HELPER),
+        ):
             path = self.bin / name
             if name != "xcrun":
                 # The census can time out before the fake emits its usual log.
                 header, _, body = template.partition("\n")
-                template = (header + "\nimport os\n"
-                            f"with open(os.path.join({str(registry)!r}, str(os.getpid())), 'w') as pidfile:\n"
-                            "    print(os.getpgrp(), file=pidfile)\n" + body)
-            path.write_text(template.replace("@PYTHON@", sys.executable)
-                            .replace("@LOST_BLOCK@", repr(LOST_BLOCK))
-                            .replace("@LAUNCH_FAILED_BLOCK@",
-                                     repr(LAUNCH_FAILED_BLOCK)))
+                template = (
+                    header + "\nimport os\n"
+                    f"with open(os.path.join({str(registry)!r}, str(os.getpid())), 'w') as pidfile:\n"
+                    "    print(os.getpgrp(), file=pidfile)\n" + body
+                )
+            path.write_text(
+                template.replace("@PYTHON@", sys.executable)
+                .replace("@LOST_BLOCK@", repr(LOST_BLOCK))
+                .replace("@LAUNCH_FAILED_BLOCK@", repr(LAUNCH_FAILED_BLOCK))
+            )
             path.chmod(0o755)
         self.environment = dict(os.environ, FAKE_ROOT=str(self.root), PATH=str(self.bin))
         products = self.derived / "Build/Products"
         products.mkdir(parents=True)
-        target = {"TestBundlePath": "__TESTHOST__/PlugIns/Host.xctest",
-                  **GOOD_SETTINGS}
+        target = {"TestBundlePath": "__TESTHOST__/PlugIns/Host.xctest", **GOOD_SETTINGS}
         with open(products / "KernariumAutomation_fake.xctestrun", "wb") as handle:
-            plistlib.dump({"__xctestrun_metadata__": {"FormatVersion": 2},
-                           "TestConfigurations": [{"Name": "Test",
-                                                   "TestTargets": [target]}]},
-                          handle)
+            plistlib.dump(
+                {
+                    "__xctestrun_metadata__": {"FormatVersion": 2},
+                    "TestConfigurations": [{"Name": "Test", "TestTargets": [target]}],
+                },
+                handle,
+            )
         self.scenarios([{"kind": "serve"}])
 
     def scenarios(self, queue: list[dict]) -> None:
@@ -688,9 +710,12 @@ class FakeDevice:
         """Whether the host the heartbeat names runs and has not finished:
         its process is alive, which no wall-clock threshold says."""
         state = self.heartbeat()
-        return bool(state and not state.get("finished")
-                    and self.alive(state["pid"])
-                    and (nonce is None or state["nonce"] == nonce))
+        return bool(
+            state
+            and not state.get("finished")
+            and self.alive(state["pid"])
+            and (nonce is None or state["nonce"] == nonce)
+        )
 
     def wait(self, condition, seconds: float, what: str):
         """The condition's value once it holds; fails after `seconds`."""
@@ -711,16 +736,17 @@ class FakeDevice:
         except PermissionError:
             return True
         shown = subprocess.run(
-            [PS, "-o", "stat=", "-p", str(pid)], stdout=subprocess.PIPE,
-            text=True).stdout.strip()
+            [PS, "-o", "stat=", "-p", str(pid)], stdout=subprocess.PIPE, text=True
+        ).stdout.strip()
         return bool(shown) and not shown.startswith("Z")
 
     def owns(self, command: str) -> bool:
         """Whether a command line is one of this fixture's own: a fake tool, or
         the script working in the fixture's state directory. The root is made
         for this fixture alone, so no other process carries it."""
-        return (command.startswith(f"{sys.executable} {self.bin}/")
-                or ("ipad-automation.py " in command and f" --state-dir {self.root}/" in command))
+        return command.startswith(f"{sys.executable} {self.bin}/") or (
+            "ipad-automation.py " in command and f" --state-dir {self.root}/" in command
+        )
 
     def is_a_live_process_of_the_fixture(self, pid: int) -> bool:
         """Whether `pid` now is a process the fixture started. A pid in a record
@@ -730,8 +756,14 @@ class FakeDevice:
         try:
             shown = subprocess.run(
                 [PS, "-ww", "-o", "lstart=", "-o", "command=", "-p", str(pid)],
-                stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
-                env=dict(os.environ, LC_ALL="C"), check=True, timeout=10).stdout.rstrip("\n")
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                errors="replace",
+                env=dict(os.environ, LC_ALL="C"),
+                check=True,
+                timeout=10,
+            ).stdout.rstrip("\n")
             started = time.mktime(time.strptime(shown[:24], "%a %b %d %H:%M:%S %Y"))
             made = self.root.stat().st_birthtime
         except (AttributeError, OSError, ValueError, subprocess.SubprocessError):
@@ -743,8 +775,13 @@ class FakeDevice:
         # starting up (before it records an invocation), or already orphaned.
         rows = subprocess.run(
             [PS, "-axww", "-o", "pid=,ppid=,pgid=,stat=,command="],
-            stdin=subprocess.DEVNULL, capture_output=True, text=True,
-            errors="replace", check=True, timeout=5).stdout.splitlines()
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            check=True,
+            timeout=5,
+        ).stdout.splitlines()
         processes = {}
         owned = set()
         for row in rows:
@@ -762,9 +799,11 @@ class FakeDevice:
                     # The group can outlive its identified leader.
                     groups.add(group)
         # Keep waiting for signalled children even if they were reparented.
-        return {pid: command for pid, (parent, group, command) in processes.items()
-                if (pid in owned or group in groups or parent in owned
-                    or known.get(pid) == command)}
+        return {
+            pid: command
+            for pid, (parent, group, command) in processes.items()
+            if (pid in owned or group in groups or parent in owned or known.get(pid) == command)
+        }
 
     def end_known_processes(self):
         """End registered fixture processes even if the full census failed."""

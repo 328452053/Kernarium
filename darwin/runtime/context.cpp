@@ -463,19 +463,13 @@ void Context::retire_thread_execution_states() noexcept
 		store->retire_all();
 }
 
-ActiveRunRouteScope::ActiveRunRouteScope(Context &context, void *network,
-	DeferredPublication) noexcept
-	: route_{&context, network,
-		::uml::routing::ActiveRouteScope::DeferredPublication{}}
+ActiveRunRouteScope::ActiveRunRouteScope(Context &context,
+	void *network) noexcept
+	: route_{&context, network}
 {
 }
 
 ActiveRunRouteScope::~ActiveRunRouteScope() = default;
-
-void ActiveRunRouteScope::commit() noexcept
-{
-	route_.commit();
-}
 
 RunScope::RunScope(Context &context) noexcept
 	: context_{context}, entered_{context.begin_run()}

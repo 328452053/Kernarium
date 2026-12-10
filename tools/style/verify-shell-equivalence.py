@@ -13,9 +13,7 @@ COMMON = runpy.run_path(str(Path(__file__).with_name("verify-common.py")))
 def is_quoted_delimiter(word):
     for part in (word or {}).get("Parts") or ():
         kind = part.get("Type")
-        if kind in {"SglQuoted", "DblQuoted"} or (
-            kind == "Lit" and "\\" in part.get("Value", "")
-        ):
+        if kind in {"SglQuoted", "DblQuoted"} or (kind == "Lit" and "\\" in part.get("Value", "")):
             return True
     return False
 
@@ -39,7 +37,11 @@ def continuation_lines(redir, lines):
     protected = set()
     # Unquoted lines consisting solely of `\`+newline are folded before Hdoc.Pos.
     line_no = start_line - 1
-    while line_no > word_end_line and line_no <= len(lines) and lines[line_no - 1].lstrip("\t") == "\\":
+    while (
+        line_no > word_end_line
+        and line_no <= len(lines)
+        and lines[line_no - 1].lstrip("\t") == "\\"
+    ):
         protected.add(line_no)
         protected.add(line_no + 1)
         line_no -= 1
@@ -59,7 +61,11 @@ def without_heredoc_tabs(parts, protected=(), *, lines=None):
         part = without_positions(part, lines=lines)
         if part.get("Type") == "Lit":
             value = part["Value"]
-            if raw_pos is not None and raw_end is not None and raw_end - raw_pos != value.count("\n"):
+            if (
+                raw_pos is not None
+                and raw_end is not None
+                and raw_end - raw_pos != value.count("\n")
+            ):
                 # A line continuation was folded inside this literal: keep indentation intact.
                 at_line_start = value.endswith("\n")
                 normalized.append(part)
@@ -94,7 +100,9 @@ def without_positions(value, *, lines=None):
                 continue
             if key == "Hdoc" and dash_heredoc and isinstance(member, dict):
                 parts = without_heredoc_tabs(
-                    member.get("Parts") or (), protected, lines=lines,
+                    member.get("Parts") or (),
+                    protected,
+                    lines=lines,
                 )
                 if not parts:
                     continue

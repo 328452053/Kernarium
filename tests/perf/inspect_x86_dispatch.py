@@ -37,8 +37,7 @@ def resolve_objdump(name):
         cwd = Path.cwd()
         entries = [Path(entry) for entry in os.get_exec_path()]
         safe_path = os.pathsep.join(
-            str(entry) for entry in entries
-            if entry.is_absolute() and entry.resolve() != cwd
+            str(entry) for entry in entries if entry.is_absolute() and entry.resolve() != cwd
         )
         resolved = shutil.which(name, path=safe_path)
     if resolved is None:
@@ -51,8 +50,9 @@ def objdump(tool, elf, *arguments):
     output = bytearray()
     limit = 4 * 1024 * 1024
     deadline = time.monotonic() + 30
-    with subprocess.Popen(command, stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as child:
+    with subprocess.Popen(
+        command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+    ) as child:
         try:
             with selectors.DefaultSelector() as ready:
                 ready.register(child.stdout, selectors.EVENT_READ)
@@ -105,7 +105,8 @@ def inspect_snapshot(arguments, tool, snapshot, digest):
         symbols = objdump(tool, snapshot, "--dynamic-syms")
         for name in arguments.imports:
             matches = [
-                row for row in symbols.splitlines()
+                row
+                for row in symbols.splitlines()
                 if "*UND*" in row.split() and row.split()[-1] == name
             ]
             if not matches:
@@ -115,13 +116,15 @@ def inspect_snapshot(arguments, tool, snapshot, digest):
 
     for start, stop in arguments.range:
         output = objdump(
-            tool, snapshot,
-            "--disassemble", "--x86-asm-syntax=intel",
-            f"--start-address={start:#x}", f"--stop-address={stop:#x}",
+            tool,
+            snapshot,
+            "--disassemble",
+            "--x86-asm-syntax=intel",
+            f"--start-address={start:#x}",
+            f"--stop-address={stop:#x}",
         )
         instructions = [
-            line.strip() for line in output.splitlines()
-            if re.match(r"^\s*[0-9a-fA-F]+:\s", line)
+            line.strip() for line in output.splitlines() if re.match(r"^\s*[0-9a-fA-F]+:\s", line)
         ]
         if not instructions:
             raise ValueError(f"no instructions in {start:#x}:{stop:#x}")

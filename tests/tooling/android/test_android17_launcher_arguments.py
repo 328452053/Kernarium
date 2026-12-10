@@ -31,16 +31,28 @@ COLOUR_TEST_EMULATOR = ""
 
 def launcher(*arguments: str, executable: str = "") -> subprocess.CompletedProcess:
     return subprocess.run(
-        [executable or EMULATOR, "--help", *arguments], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT, text=True, timeout=30, check=False)
+        [executable or EMULATOR, "--help", *arguments],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        timeout=30,
+        check=False,
+    )
 
 
 def launch(*arguments: str) -> subprocess.CompletedProcess:
     """A start, not a help request: every release here is a path that is not there, so a
     launcher that went on would stop at the release and never reach a guest."""
     return subprocess.run(
-        [EMULATOR, *arguments], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT, text=True, timeout=30, check=False)
+        [EMULATOR, *arguments],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        timeout=30,
+        check=False,
+    )
 
 
 class LauncherArgumentTests(unittest.TestCase):
@@ -52,32 +64,35 @@ class LauncherArgumentTests(unittest.TestCase):
 
     def test_a_serial_number_is_refused_wherever_the_argument_carries_it(self) -> None:
         reason = "serial number follows"
-        for argument in ("androidboot.serialno=TESTONLY123",
-                         "quiet androidboot.serialno=TESTONLY123",
-                         "quiet\tandroidboot.serialno=TESTONLY123",
-                         '"androidboot.serialno=TESTONLY123"',
-                         "'androidboot.serialno=TESTONLY123'",
-                         'androidboot.serialno="TESTONLY123"',
-                         'androidboot.ser"ialno=TESTONLY123'):
+        for argument in (
+            "androidboot.serialno=TESTONLY123",
+            "quiet androidboot.serialno=TESTONLY123",
+            "quiet\tandroidboot.serialno=TESTONLY123",
+            '"androidboot.serialno=TESTONLY123"',
+            "'androidboot.serialno=TESTONLY123'",
+            'androidboot.serialno="TESTONLY123"',
+            'androidboot.ser"ialno=TESTONLY123',
+        ):
             with self.subTest(argument):
                 self.refused(argument, reason)
 
     def test_the_other_arguments_the_launcher_sets_are_refused_the_same_way(self) -> None:
         for argument, reason in (
-                ("quiet androidboot.hw_timeout_multiplier=3", "timeout multiplier"),
-                ('"androidboot.hw_timeout_multiplier=3"', "timeout multiplier"),
-                ("quiet androidboot.lcd_density=240", "density"),
-                ("a androidboot.kernarium.adb_auth=1", "ADB authorization"),
-                ("androidboot.kernarium.safe_mode=1", "safe start"),
-                ("androidboot.kernarium.edges=1/804x1748/-/-/0/0/0", "screen shape"),
-                ('"androidboot.kernarium.edges=off"', "screen shape"),
-                ("quiet androidboot.kernarium.edges=1/804x1748/-/-/0/0/0", "screen shape"),
-                # A bare key is an empty property in Android's init, and the first word of a key wins.
-                ("androidboot.kernarium.edges", "screen shape"),
-                ('"androidboot.kernarium.edges"', "screen shape"),
-                ("quiet androidboot.kernarium.edges", "screen shape"),
-                ("androidboot.kernarium.safe_mode", "safe start"),
-                ("androidboot.serialno", "serial number")):
+            ("quiet androidboot.hw_timeout_multiplier=3", "timeout multiplier"),
+            ('"androidboot.hw_timeout_multiplier=3"', "timeout multiplier"),
+            ("quiet androidboot.lcd_density=240", "density"),
+            ("a androidboot.kernarium.adb_auth=1", "ADB authorization"),
+            ("androidboot.kernarium.safe_mode=1", "safe start"),
+            ("androidboot.kernarium.edges=1/804x1748/-/-/0/0/0", "screen shape"),
+            ('"androidboot.kernarium.edges=off"', "screen shape"),
+            ("quiet androidboot.kernarium.edges=1/804x1748/-/-/0/0/0", "screen shape"),
+            # A bare key is an empty property in Android's init, and the first word of a key wins.
+            ("androidboot.kernarium.edges", "screen shape"),
+            ('"androidboot.kernarium.edges"', "screen shape"),
+            ("quiet androidboot.kernarium.edges", "screen shape"),
+            ("androidboot.kernarium.safe_mode", "safe start"),
+            ("androidboot.serialno", "serial number"),
+        ):
             with self.subTest(argument):
                 self.refused(argument, reason)
 
@@ -85,35 +100,45 @@ class LauncherArgumentTests(unittest.TestCase):
         # The options of the colour test launcher, the guest argument they make and the
         # forms in which that argument may be carried.
         for argument, reason in (
-                ("--wide-colour-boot-arg", "colour test launcher"),
-                ("--display-colour=p3", "colour test launcher"),
-                ("--display-colour=p3-hdr:115:both", "colour test launcher"),
-                ("--display-colour", "colour test launcher"),
-                ("--offer-scanout-10bit", "colour test launcher"),
-                ("androidboot.kernarium.wide_colour=1", "wide-colour mode"),
-                ("androidboot.kernarium.wide_colour=0", "wide-colour mode"),
-                ("quiet androidboot.kernarium.wide_colour=1", "wide-colour mode"),
-                ('"androidboot.kernarium.wide_colour=1"', "wide-colour mode"),
-                ("androidboot.kernarium.wide_colour", "wide-colour mode"),
-                ("quiet androidboot.kernarium.wide_colour", "wide-colour mode")):
+            ("--wide-colour-boot-arg", "colour test launcher"),
+            ("--display-colour=p3", "colour test launcher"),
+            ("--display-colour=p3-hdr:115:both", "colour test launcher"),
+            ("--display-colour", "colour test launcher"),
+            ("--offer-scanout-10bit", "colour test launcher"),
+            ("androidboot.kernarium.wide_colour=1", "wide-colour mode"),
+            ("androidboot.kernarium.wide_colour=0", "wide-colour mode"),
+            ("quiet androidboot.kernarium.wide_colour=1", "wide-colour mode"),
+            ('"androidboot.kernarium.wide_colour=1"', "wide-colour mode"),
+            ("androidboot.kernarium.wide_colour", "wide-colour mode"),
+            ("quiet androidboot.kernarium.wide_colour", "wide-colour mode"),
+        ):
             with self.subTest(argument):
                 self.refused(argument, reason)
 
-    def test_the_colour_test_launcher_takes_its_options_and_keeps_the_property_its_own(self) -> None:
+    def test_the_colour_test_launcher_takes_its_options_and_keeps_the_property_its_own(
+        self,
+    ) -> None:
         if not COLOUR_TEST_EMULATOR:
             self.skipTest("this build has no colour test launcher")
-        for argument in ("--wide-colour-boot-arg", "--display-colour=srgb", "--display-colour=p3",
-                         "--display-colour=p3-hdr:115:both", "--display-colour=low-headroom",
-                         "--offer-scanout-10bit"):
+        for argument in (
+            "--wide-colour-boot-arg",
+            "--display-colour=srgb",
+            "--display-colour=p3",
+            "--display-colour=p3-hdr:115:both",
+            "--display-colour=low-headroom",
+            "--offer-scanout-10bit",
+        ):
             with self.subTest(argument):
                 result = launcher(argument, executable=COLOUR_TEST_EMULATOR)
                 self.assertEqual(result.returncode, 0, result.stdout)
         # A value is stated, and the property is the launcher's: no argument sets it.
-        for argument, reason in (("--display-colour", "requires a value"),
-                                 ("--display-colour=bogus", "--display-colour must be"),
-                                 ("androidboot.kernarium.wide_colour=1", "wide-colour mode"),
-                                 ("quiet androidboot.kernarium.wide_colour=1", "wide-colour mode"),
-                                 ("androidboot.kernarium.wide_colour", "wide-colour mode")):
+        for argument, reason in (
+            ("--display-colour", "requires a value"),
+            ("--display-colour=bogus", "--display-colour must be"),
+            ("androidboot.kernarium.wide_colour=1", "wide-colour mode"),
+            ("quiet androidboot.kernarium.wide_colour=1", "wide-colour mode"),
+            ("androidboot.kernarium.wide_colour", "wide-colour mode"),
+        ):
             with self.subTest(argument):
                 result = launcher(argument, executable=COLOUR_TEST_EMULATOR)
                 self.assertNotEqual(result.returncode, 0, f"accepted: {argument!r}")
@@ -125,15 +150,17 @@ class LauncherArgumentTests(unittest.TestCase):
                 self.assertEqual(launcher(argument).returncode, 0, launcher(argument).stdout)
 
     def test_the_root_option_is_a_bare_flag_given_once(self) -> None:
-        self.assertEqual(launcher("--android-root").returncode, 0, launcher("--android-root").stdout)
+        self.assertEqual(
+            launcher("--android-root").returncode, 0, launcher("--android-root").stdout
+        )
         result = launcher("--android-root", "--android-root")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("only once", result.stdout)
 
     def test_the_safe_mode_option_is_a_bare_flag_given_once(self) -> None:
         self.assertEqual(
-            launcher("--android-safe-mode").returncode, 0,
-            launcher("--android-safe-mode").stdout)
+            launcher("--android-safe-mode").returncode, 0, launcher("--android-safe-mode").stdout
+        )
         result = launcher("--android-safe-mode", "--android-safe-mode")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("only once", result.stdout)
@@ -141,16 +168,24 @@ class LauncherArgumentTests(unittest.TestCase):
     def test_the_display_edges_option_takes_one_value_in_the_boot_form(self) -> None:
         value = "1/804x1748/0,28,250,73/322,68/124/124/37"
         self.assertEqual(
-            launcher(f"--android-display-edges={value}").returncode, 0,
-            launcher(f"--android-display-edges={value}").stdout)
+            launcher(f"--android-display-edges={value}").returncode,
+            0,
+            launcher(f"--android-display-edges={value}").stdout,
+        )
         result = launcher(f"--android-display-edges={value}", f"--android-display-edges={value}")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("only once", result.stdout)
         # Not the grammar, too long, or a size out of range: a launch that states it wants it, so it is refused.
-        for bad, reason in (("", "syntax"), ("off", "syntax"), ("1/804x1748/off", "syntax"),
-                            ("1/804x1748/-/-/0/0", "syntax"), (value + " ", "syntax"),
-                            ("1/0x1748/-/-/0/0/0", "range"), ("1/804x16385/-/-/0/0/0", "range"),
-                            ("1/" + "0" * 100, "size")):
+        for bad, reason in (
+            ("", "syntax"),
+            ("off", "syntax"),
+            ("1/804x1748/off", "syntax"),
+            ("1/804x1748/-/-/0/0", "syntax"),
+            (value + " ", "syntax"),
+            ("1/0x1748/-/-/0/0/0", "range"),
+            ("1/804x16385/-/-/0/0/0", "range"),
+            ("1/" + "0" * 100, "size"),
+        ):
             with self.subTest(bad):
                 result = launcher(f"--android-display-edges={bad}")
                 self.assertNotEqual(result.returncode, 0, result.stdout)
@@ -158,13 +193,14 @@ class LauncherArgumentTests(unittest.TestCase):
 
     def test_the_identity_options_are_checked(self) -> None:
         for arguments, reason in (
-                (("--android-identity=relative/identity.json",), "absolute"),
-                (("--android-identity=/tmp/a.json", "--android-serialno=TESTONLY123"), "excludes"),
-                (("--android-identity=/tmp/a.json", "--net-mac=02:aa:bb:cc:dd:ee"), "excludes"),
-                (("--android-serialno=abc",), "6 to 20"),
-                (("--android-serialno=TESTONLY123", "--android-serialno=TESTONLY456"), "only once"),
-                (("--net-mac=03:aa:bb:cc:dd:ee",), "unicast"),
-                (("--net-mac=02:aa:bb:cc:dd:ee", "--net-mac=02:aa:bb:cc:dd:ef"), "once")):
+            (("--android-identity=relative/identity.json",), "absolute"),
+            (("--android-identity=/tmp/a.json", "--android-serialno=TESTONLY123"), "excludes"),
+            (("--android-identity=/tmp/a.json", "--net-mac=02:aa:bb:cc:dd:ee"), "excludes"),
+            (("--android-serialno=abc",), "6 to 20"),
+            (("--android-serialno=TESTONLY123", "--android-serialno=TESTONLY456"), "only once"),
+            (("--net-mac=03:aa:bb:cc:dd:ee",), "unicast"),
+            (("--net-mac=02:aa:bb:cc:dd:ee", "--net-mac=02:aa:bb:cc:dd:ef"), "once"),
+        ):
             with self.subTest(arguments):
                 result = launcher(*arguments)
                 self.assertNotEqual(result.returncode, 0, result.stdout)
@@ -176,12 +212,16 @@ class LauncherArgumentTests(unittest.TestCase):
             disk = root / "data.img"
             disk.write_bytes(b"existing disk")
             identity = root / "identity.json"
-            for arguments in (("--no-network", f"--android-identity={identity}"),
-                              (f"--android-identity={identity}", "--no-network")):
+            for arguments in (
+                ("--no-network", f"--android-identity={identity}"),
+                (f"--android-identity={identity}", "--no-network"),
+            ):
                 with self.subTest(arguments):
-                    result = launch(f"--android-release={root}/no-release",
-                                    f"--android-data-disk={disk}",
-                                    *arguments)
+                    result = launch(
+                        f"--android-release={root}/no-release",
+                        f"--android-data-disk={disk}",
+                        *arguments,
+                    )
                     self.assertEqual(result.returncode, 1, result.stdout)
                     self.assertIn("--no-network excludes --android-identity", result.stdout)
                     self.assertEqual(disk.read_bytes(), b"existing disk")
@@ -193,19 +233,25 @@ class LauncherArgumentTests(unittest.TestCase):
             for value in ("", "1", "true"):
                 argument = f"--no-network={value}"
                 with self.subTest(argument):
-                    for result in (launcher(argument),
-                                   launch(f"--android-release={root}/no-release",
-                                          f"--android-data-disk={root}/data.img",
-                                          argument)):
+                    for result in (
+                        launcher(argument),
+                        launch(
+                            f"--android-release={root}/no-release",
+                            f"--android-data-disk={root}/data.img",
+                            argument,
+                        ),
+                    ):
                         self.assertEqual(result.returncode, 1, result.stdout)
                         self.assertIn("--no-network takes no value", result.stdout)
                     self.assertEqual(list(root.iterdir()), [])
 
     def test_no_network_is_a_bare_flag_in_either_order(self) -> None:
-        for arguments in (("--no-network",),
-                          ("--no-network", "--no-network"),
-                          ("--android-serialno=TESTONLY123", "--no-network"),
-                          ("--no-network", "--android-serialno=TESTONLY123")):
+        for arguments in (
+            ("--no-network",),
+            ("--no-network", "--no-network"),
+            ("--android-serialno=TESTONLY123", "--no-network"),
+            ("--no-network", "--android-serialno=TESTONLY123"),
+        ):
             with self.subTest(arguments):
                 result = launcher(*arguments)
                 self.assertEqual(result.returncode, 0, result.stdout)
@@ -214,15 +260,19 @@ class LauncherArgumentTests(unittest.TestCase):
     def test_no_network_and_network_settings_are_refused_before_installation(self) -> None:
         with tempfile.TemporaryDirectory(prefix="android-launcher-") as temporary:
             root = Path(temporary)
-            for option, value in (("--net-forward", "tcp:127.0.0.1:55555-80"),
-                                  ("--app-net-forward", "55555-80"),
-                                  ("--net-mac", "02:00:00:00:00:01")):
+            for option, value in (
+                ("--net-forward", "tcp:127.0.0.1:55555-80"),
+                ("--app-net-forward", "55555-80"),
+                ("--net-mac", "02:00:00:00:00:01"),
+            ):
                 setting = f"{option}={value}"
                 for arguments in (("--no-network", setting), (setting, "--no-network")):
                     with self.subTest(arguments):
-                        result = launch(f"--android-release={root}/no-release",
-                                        f"--android-data-disk={root}/data.img",
-                                        *arguments)
+                        result = launch(
+                            f"--android-release={root}/no-release",
+                            f"--android-data-disk={root}/data.img",
+                            *arguments,
+                        )
                         self.assertEqual(result.returncode, 1, result.stdout)
                         self.assertIn(f"{option} requires the user network", result.stdout)
                         self.assertEqual(list(root.iterdir()), [])
@@ -252,32 +302,52 @@ class LockedFolderTests(unittest.TestCase):
 
     def test_a_locked_folder_is_refused_before_anything_else_is_looked_at(self) -> None:
         for name, files in self.LOCKED.items():
-            with self.subTest(name), tempfile.TemporaryDirectory(prefix="android-launcher-") as temporary:
+            with (
+                self.subTest(name),
+                tempfile.TemporaryDirectory(prefix="android-launcher-") as temporary,
+            ):
                 root = Path(temporary)
                 folder, before = self.folder(root, files)
-                result = launch(f"--android-release={root}/no-release",
-                                f"--android-data-disk={folder}/data.img")
+                result = launch(
+                    f"--android-release={root}/no-release", f"--android-data-disk={folder}/data.img"
+                )
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertIn("Andarium's key store", result.stdout)
                 self.assertNotIn("release", result.stdout)
                 self.assertEqual(len(result.stdout.strip().splitlines()), 1, result.stdout)
                 self.assertEqual({e.name: e.read_bytes() for e in folder.iterdir()}, before)
 
-    def test_the_folder_a_link_leads_to_and_the_identity_files_folder_are_looked_at_too(self) -> None:
+    def test_the_folder_a_link_leads_to_and_the_identity_files_folder_are_looked_at_too(
+        self,
+    ) -> None:
         for name, arguments in (
-            ("a data disk that is a link into a locked folder",
-             lambda root, locked, clean: [f"--android-data-disk={clean}/data.img"]),
-            ("an identity file in a locked folder",
-             lambda root, locked, clean: [f"--android-data-disk={clean}/data.img",
-                                          f"--android-identity={locked}/identity.json"]),
-            ("an identity file that is a link into a locked folder",
-             lambda root, locked, clean: [f"--android-data-disk={clean}/data.img",
-                                          f"--android-identity={clean}/identity.json"]),
+            (
+                "a data disk that is a link into a locked folder",
+                lambda root, locked, clean: [f"--android-data-disk={clean}/data.img"],
+            ),
+            (
+                "an identity file in a locked folder",
+                lambda root, locked, clean: [
+                    f"--android-data-disk={clean}/data.img",
+                    f"--android-identity={locked}/identity.json",
+                ],
+            ),
+            (
+                "an identity file that is a link into a locked folder",
+                lambda root, locked, clean: [
+                    f"--android-data-disk={clean}/data.img",
+                    f"--android-identity={clean}/identity.json",
+                ],
+            ),
         ):
-            with self.subTest(name), tempfile.TemporaryDirectory(prefix="android-launcher-") as temporary:
+            with (
+                self.subTest(name),
+                tempfile.TemporaryDirectory(prefix="android-launcher-") as temporary,
+            ):
                 root = Path(temporary)
-                locked, locked_before = self.folder(root, {"data.img": b"x", "identity.json": b"x",
-                                                    "keystore-tries.json": b"{}"})
+                locked, locked_before = self.folder(
+                    root, {"data.img": b"x", "identity.json": b"x", "keystore-tries.json": b"{}"}
+                )
                 clean = root / "clean"
                 clean.mkdir()
                 if "data disk" in name:
@@ -285,7 +355,9 @@ class LockedFolderTests(unittest.TestCase):
                 if "link" in name and "identity" in name:
                     (clean / "identity.json").symlink_to(locked / "identity.json")
                 before = {e.name for e in clean.iterdir()}
-                result = launch(f"--android-release={root}/no-release", *arguments(root, locked, clean))
+                result = launch(
+                    f"--android-release={root}/no-release", *arguments(root, locked, clean)
+                )
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertIn("Andarium's key store", result.stdout)
                 self.assertEqual(len(result.stdout.strip().splitlines()), 1, result.stdout)
@@ -296,8 +368,14 @@ class LockedFolderTests(unittest.TestCase):
         """Without --android-identity the launch neither reads nor writes an identity file, so
         where one would lie says nothing: a healthy folder whose identity.json is a link into a
         locked folder is no locked folder."""
-        for name, arguments in (("none stated", []), ("a serial number stated", ["--android-serialno=TESTONLY123"])):
-            with self.subTest(name), tempfile.TemporaryDirectory(prefix="android-launcher-") as temporary:
+        for name, arguments in (
+            ("none stated", []),
+            ("a serial number stated", ["--android-serialno=TESTONLY123"]),
+        ):
+            with (
+                self.subTest(name),
+                tempfile.TemporaryDirectory(prefix="android-launcher-") as temporary,
+            ):
                 root = Path(temporary)
                 locked, _ = self.folder(root, {"identity.json": b"x", "keystore-tries.json": b"{}"})
                 clean = root / "clean"
@@ -305,8 +383,11 @@ class LockedFolderTests(unittest.TestCase):
                 (clean / "data.img").write_bytes(b"x")
                 (clean / "instance.json").write_bytes(b'{"schema": 1}')
                 (clean / "identity.json").symlink_to(locked / "identity.json")
-                result = launch(f"--android-release={root}/no-release", f"--android-data-disk={clean}/data.img",
-                                *arguments)
+                result = launch(
+                    f"--android-release={root}/no-release",
+                    f"--android-data-disk={clean}/data.img",
+                    *arguments,
+                )
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertNotIn("Andarium's key store", result.stdout)
                 self.assertIn("release", result.stdout)
@@ -316,50 +397,74 @@ class LockedFolderTests(unittest.TestCase):
         own schemas 1 and 2: the cases the tools' reader and the launcher's own are tested
         against."""
         names, records = key_store_cases.read()
-        cases = [(f"the name {case.name}", {"data.img": b"x", case.name: b"{}"}, None, case.locked)
-                 for case in names]
-        cases += [(f"the record {case.name}", {"data.img": b"x"}, case, not case.launcher_recognises)
-                  for case in records]
+        cases = [
+            (f"the name {case.name}", {"data.img": b"x", case.name: b"{}"}, None, case.locked)
+            for case in names
+        ]
+        cases += [
+            (f"the record {case.name}", {"data.img": b"x"}, case, not case.launcher_recognises)
+            for case in records
+        ]
         for name, files, record, refused in cases:
-            with self.subTest(name), tempfile.TemporaryDirectory(prefix="android-launcher-") as temporary:
+            with (
+                self.subTest(name),
+                tempfile.TemporaryDirectory(prefix="android-launcher-") as temporary,
+            ):
                 root = Path(temporary)
                 folder, _ = self.folder(root, files)
                 if record is not None:
                     key_store_cases.lay_out(folder, record)
                 before = key_store_cases.snapshot(folder)
-                result = launch(f"--android-release={root}/no-release",
-                                f"--android-data-disk={folder}/data.img")
+                result = launch(
+                    f"--android-release={root}/no-release", f"--android-data-disk={folder}/data.img"
+                )
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertEqual("Andarium's key store" in result.stdout, refused, result.stdout)
-                self.assertEqual("real local directory" in result.stdout or "release" in result.stdout,
-                                 not refused, result.stdout)
+                self.assertEqual(
+                    "real local directory" in result.stdout or "release" in result.stdout,
+                    not refused,
+                    result.stdout,
+                )
                 self.assertEqual(key_store_cases.snapshot(folder), before)
 
     def test_a_record_that_cannot_be_read_as_one_of_the_tools_is_refused(self) -> None:
         for name, make in (
             ("a directory", lambda path: path.mkdir()),
-            ("a record past the bound", lambda path: path.write_bytes(b'{"schema": 1, "pad": "' + b"x" * 70000 + b'"}')),
+            (
+                "a record past the bound",
+                lambda path: path.write_bytes(b'{"schema": 1, "pad": "' + b"x" * 70000 + b'"}'),
+            ),
         ):
-            with self.subTest(name), tempfile.TemporaryDirectory(prefix="android-launcher-") as temporary:
+            with (
+                self.subTest(name),
+                tempfile.TemporaryDirectory(prefix="android-launcher-") as temporary,
+            ):
                 root = Path(temporary)
                 folder, _ = self.folder(root, {"data.img": b"x"})
                 make(folder / "instance.json")
-                result = launch(f"--android-release={root}/no-release",
-                                f"--android-data-disk={folder}/data.img")
+                result = launch(
+                    f"--android-release={root}/no-release", f"--android-data-disk={folder}/data.img"
+                )
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertIn("Andarium's key store", result.stdout)
 
     def test_a_folder_that_is_not_locked_is_not_refused_for_it(self) -> None:
-        for name, files in (("an empty folder", {}),
-                            ("a folder of the tools", {"data.img": b"x", "instance.json": b'{"schema": 2}'}),
-                            ("a folder that is not there", None)):
-            with self.subTest(name), tempfile.TemporaryDirectory(prefix="android-launcher-") as temporary:
+        for name, files in (
+            ("an empty folder", {}),
+            ("a folder of the tools", {"data.img": b"x", "instance.json": b'{"schema": 2}'}),
+            ("a folder that is not there", None),
+        ):
+            with (
+                self.subTest(name),
+                tempfile.TemporaryDirectory(prefix="android-launcher-") as temporary,
+            ):
                 root = Path(temporary)
                 folder = root / "guest"
                 if files is not None:
                     folder, before = self.folder(root, files)
-                result = launch(f"--android-release={root}/no-release",
-                                f"--android-data-disk={folder}/data.img")
+                result = launch(
+                    f"--android-release={root}/no-release", f"--android-data-disk={folder}/data.img"
+                )
                 self.assertNotEqual(result.returncode, 0)
                 self.assertNotIn("key store", result.stdout)
                 self.assertIn("release", result.stdout)
