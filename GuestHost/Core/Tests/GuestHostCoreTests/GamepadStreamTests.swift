@@ -262,6 +262,21 @@ struct GamepadStreamTests {
         #expect(rig.guest.nextFrame() == .destroy(slot: 4))
     }
 
+    @Test func everyReportOfTheSlotWaitingIsWrittenBeforeItsDestroy() {
+        let rig = connected(buffer: 2048)
+        _ = fill(rig, slot: 3)
+        // Two kinds of report wait: the one the connection is writing when the
+        // frame comes is not the only one the frame must follow.
+        let first: [UInt8] = [1, 0, 0]
+        let second: [UInt8] = [5, 0, 0]
+        #expect(rig.stream.send(.input(slot: 3, report: first)))
+        #expect(rig.stream.send(.input(slot: 3, report: second)))
+        #expect(rig.stream.send(.destroy(slot: 3)))
+        let frames = drain(rig)
+        #expect(Array(frames.filter { $0.slot == 3 }.suffix(3))
+            == [.input(slot: 3, report: first), .input(slot: 3, report: second), .destroy(slot: 3)])
+    }
+
     @Test func aDestroyOnAFullConnectionKeepsTheReportsOfOtherSlotsInOrder() {
         let rig = connected(buffer: 2048)
         _ = fill(rig, slot: 0)
