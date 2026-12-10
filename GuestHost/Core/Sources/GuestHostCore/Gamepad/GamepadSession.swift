@@ -13,16 +13,24 @@ public struct GamepadController: Equatable, Sendable {
     /// What a generic controller has.
     public var elements: GamepadElements
     public var haptics: GamepadHaptics
+    /// Whether the session keeps the changes of a button, the direction pad or
+    /// a trigger's press that it is given while the guest has no device for the
+    /// controller yet, and sends each in order once it has (a tap on a touch
+    /// screen is a press and a release a few frames apart, which the newest
+    /// state alone would lose). A hardware controller's state is whatever iOS
+    /// reports next, so it leaves this off.
+    public var keepsEdgesWhileCreating: Bool
 
     public init(
         id: Int, family: GamepadFamily, name: String = "", elements: GamepadElements = .extended,
-        haptics: GamepadHaptics = .none
+        haptics: GamepadHaptics = .none, keepsEdgesWhileCreating: Bool = false
     ) {
         self.id = id
         self.family = family
         self.name = name
         self.elements = elements
         self.haptics = haptics
+        self.keepsEdgesWhileCreating = keepsEdgesWhileCreating
     }
 }
 
@@ -63,6 +71,14 @@ public protocol GamepadIndicators: AnyObject, Sendable {
 /// that suspended itself, as a key does (`wake`). Only a state that is
 /// sent matters: the connection keeps nothing for a guest that is not reading.
 ///
+/// **A tap that comes early.** A controller that asks for it
+/// (`keepsEdgesWhileCreating`) has the changes of its buttons, direction pad
+/// and trigger presses kept, up to `maximumKeptEdges` newest, from the moment it
+/// connects until its device is ready, and each is sent in order then, before
+/// the newest state. Leaving the front, being let go of and a relay that is
+/// lost drop them: a finger that went down and up while the guest was not
+/// ready is a tap, one that is not there any more is not.
+///
 /// **In front.** iOS delivers a controller's input to the application in front
 /// only. Leaving the front lets go of every controller's state (a device still
 /// being made is given the neutral state too), sends each device one neutral
@@ -97,6 +113,9 @@ public final class GamepadSession: @unchecked Sendable {
     /// How long after a device is ready its state is sent once more: a driver
     /// that is still being probed refuses a report.
     public static let settleDelay: UInt64 = 300_000_000
+    /// How many changes of a digital input a controller that asks for it has
+    /// kept for its device that is not ready (`keepsEdgesWhileCreating`).
+    public static let maximumKeptEdges = 16
 
     private enum Phase { case absent, creating, ready, failed }
 
@@ -114,6 +133,9 @@ public final class GamepadSession: @unchecked Sendable {
         var started = false
         /// The newest state, which a device is given when it is ready.
         var state: GamepadState
+        /// The states of the digital changes taken since the device was last
+        /// not ready, oldest first, for a controller that keeps them.
+        var edges: [GamepadState] = []
         var sent: GamepadState?
         var sentAt: UInt64 = 0
         var flushScheduled = false
@@ -264,6 +286,7 @@ public final class GamepadSession: @unchecked Sendable {
         queue.async { [self] in
             guard let index = slot(of: id), var slot = slots[index] else { return }
             slot.state = slot.state.released
+            slot.edges.removeAll()
             slots[index] = slot
             sendNow(index)
         }
@@ -280,6 +303,12 @@ public final class GamepadSession: @unchecked Sendable {
             // which a state of the inputs does not carry.
             slot.state = state
             slot.state.battery = previous.battery
+            if slot.phase != .ready, slot.phase != .failed, slot.controller.keepsEdgesWhileCreating,
+                slot.state.digitalDiffers(from: previous)
+            {
+                slot.edges.append(slot.state)
+                if slot.edges.count > Self.maximumKeptEdges { slot.edges.removeFirst(slot.edges.count - Self.maximumKeptEdges) }
+            }
             slots[index] = slot
             guard slot.phase == .ready else { return }
             if !state.newlyPressed(since: previous).isEmpty { wake() }
@@ -367,6 +396,7 @@ public final class GamepadSession: @unchecked Sendable {
             slot.created = false
             slot.started = false
             slot.sent = nil
+            slot.edges.removeAll()
             slot.flushScheduled = false
             slot.encoder = slot.profile.makeEncoder()
             slot.incarnation = newIncarnation()
@@ -419,6 +449,7 @@ public final class GamepadSession: @unchecked Sendable {
         for index in slots.indices {
             guard var slot = slots[index] else { continue }
             slot.state = slot.state.released
+            slot.edges.removeAll()
             slots[index] = slot
             sendNow(index)
         }
@@ -452,8 +483,22 @@ public final class GamepadSession: @unchecked Sendable {
     private func becomeReady(_ index: Int) {
         guard var slot = slots[index], slot.phase == .creating else { return }
         slot.phase = .ready
+        let edges = slot.edges
+        slot.edges.removeAll()
         slots[index] = slot
-        sendNow(index)
+        if edges.isEmpty {
+            sendNow(index)
+        } else {
+            // What a person did while the device was made, in order, and the
+            // newest state after it unless the last change is it.
+            var before = GamepadState.neutral
+            for edge in edges {
+                if !edge.newlyPressed(since: before).isEmpty { wake() }
+                before = edge
+                send(edge, at: index)
+            }
+            if slot.state != edges.last { sendNow(index) }
+        }
         // A driver still being probed refuses a report, which would leave a
         // held button unseen: once more after the probe has had time to end.
         let incarnation = slot.incarnation
@@ -469,9 +514,15 @@ public final class GamepadSession: @unchecked Sendable {
 
     /// Sends the state at once, whatever the last report was.
     private func sendNow(_ index: Int) {
+        guard let slot = slots[index] else { return }
+        send(slot.state, at: index)
+    }
+
+    /// Sends `state` as the device's, at once: what the newest state is stays.
+    private func send(_ state: GamepadState, at index: Int) {
         guard var slot = slots[index], slot.phase == .ready, let stream else { return }
-        let reports = slot.encoder.reports(for: slot.state, after: slot.sent)
-        slot.sent = slot.state
+        let reports = slot.encoder.reports(for: state, after: slot.sent)
+        slot.sent = state
         slot.sentAt = clock()
         slot.flushScheduled = false
         slots[index] = slot

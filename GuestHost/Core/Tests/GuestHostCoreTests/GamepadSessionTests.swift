@@ -322,6 +322,131 @@ struct GamepadSessionTests {
         #expect(rig.guest.nextFrame() == .input(slot: 0, report: firstReport(pad, GamepadState(buttons: .north))))
     }
 
+    // MARK: A tap made before the device is ready
+
+    /// A pad that keeps what a finger does while its device is being made, with
+    /// reports that carry no counter.
+    private func edgePad(_ id: Int) -> GamepadController {
+        GamepadController(id: id, family: .generic, name: "Pad", elements: .extended, keepsEdgesWhileCreating: true)
+    }
+
+    private func makeAnswered(_ rig: Rig, slot: Int = 0) {
+        rig.guest.send(.created(slot: slot, result: 0))
+        rig.guest.send(.event(slot: slot, event: .start))
+    }
+
+    @Test func aTapMadeWhileTheDeviceIsBeingMadeIsSentInOrderOnceItIsReady() {
+        let rig = greeted()
+        let pad = edgePad(1)
+        rig.session.connect(pad, state: .neutral)
+        #expect(rig.guest.nextFrame() == createFrame(pad, slot: 0))
+        let press = GamepadState(buttons: .south)
+        rig.session.submit(press, for: 1)
+        rig.session.submit(.neutral, for: 1)
+        #expect(noFrame(rig))
+        #expect(rig.wakes.count == 0)
+        makeAnswered(rig)
+        #expect(rig.guest.nextFrame() == .input(slot: 0, report: firstReport(pad, press)))
+        #expect(rig.guest.nextFrame() == .input(slot: 0, report: firstReport(pad, .neutral)))
+        #expect(rig.wakes.count == 1)
+        // Nothing more: the newest state is the last change, and is not repeated.
+        #expect(barrier(rig))
+    }
+
+    @Test func aTapMadeBeforeTheRelayHasSaidHelloIsKeptToo() {
+        let rig = rig()
+        rig.session.update(running: true, booted: true, foreground: true)
+        #expect(gamepadEventually { rig.guest.connections == 1 })
+        let pad = edgePad(1)
+        rig.session.connect(pad, state: .neutral)
+        let press = GamepadState(buttons: .east)
+        rig.session.submit(press, for: 1)
+        rig.session.submit(.neutral, for: 1)
+        rig.guest.send(.hello(version: 1, slotCount: 8))
+        #expect(rig.guest.nextFrame() == createFrame(pad, slot: 0))
+        makeAnswered(rig)
+        #expect(rig.guest.nextFrame() == .input(slot: 0, report: firstReport(pad, press)))
+        #expect(rig.guest.nextFrame() == .input(slot: 0, report: firstReport(pad, .neutral)))
+    }
+
+    @Test func aControllerThatDoesNotAskForItGetsOnlyTheNewestStateOfADeviceBeingMade() {
+        let rig = greeted()
+        let pad = plainPad(1)
+        rig.session.connect(pad, state: .neutral)
+        _ = rig.guest.nextFrame()
+        rig.session.submit(GamepadState(buttons: .south), for: 1)
+        rig.session.submit(.neutral, for: 1)
+        makeAnswered(rig)
+        #expect(rig.guest.nextFrame() == .input(slot: 0, report: firstReport(pad, .neutral)))
+        #expect(barrier(rig))
+    }
+
+    @Test func theChangesKeptForADeviceBeingMadeAreBoundedAndTheNewestIsLast() {
+        let rig = greeted()
+        let pad = edgePad(1)
+        rig.session.connect(pad, state: .neutral)
+        _ = rig.guest.nextFrame()
+        let press = GamepadState(buttons: .south)
+        for index in 0..<40 { rig.session.submit(index % 2 == 0 ? press : .neutral, for: 1) }
+        makeAnswered(rig)
+        let frames = framesUntilBarrier(rig)
+        #expect(frames?.count == GamepadSession.maximumKeptEdges)
+        #expect(frames?.last == .input(slot: 0, report: firstReport(pad, .neutral)))
+    }
+
+    @Test func anAnalogChangeIsNotAKeptChange() {
+        let rig = greeted()
+        let pad = edgePad(1)
+        rig.session.connect(pad, state: .neutral)
+        _ = rig.guest.nextFrame()
+        for value in [0.2, 0.4, 0.6] as [Float] { rig.session.submit(GamepadState(leftStick: GamepadStick(x: value)), for: 1) }
+        makeAnswered(rig)
+        let newest = GamepadState(leftStick: GamepadStick(x: 0.6))
+        #expect(framesUntilBarrier(rig) == [.input(slot: 0, report: firstReport(pad, newest))])
+    }
+
+    @Test func theChangesKeptAreDroppedWhenTheApplicationLeavesOrTheControllerIsLetGoOf() {
+        let leaving = greeted()
+        let pad = edgePad(1)
+        leaving.session.connect(pad, state: .neutral)
+        _ = leaving.guest.nextFrame()
+        leaving.session.submit(GamepadState(buttons: .south), for: 1)
+        leaving.session.submit(.neutral, for: 1)
+        leaving.session.submit(GamepadState(buttons: .north), for: 1)
+        leaving.session.update(running: true, booted: true, foreground: false)
+        leaving.session.update(running: true, booted: true, foreground: true)
+        makeAnswered(leaving)
+        // Only the let-go state: the finger that went down is gone.
+        #expect(framesUntilBarrier(leaving) == [.input(slot: 0, report: firstReport(pad, .neutral))])
+
+        let letGo = greeted()
+        letGo.session.connect(pad, state: .neutral)
+        _ = letGo.guest.nextFrame()
+        letGo.session.submit(GamepadState(buttons: .south), for: 1)
+        letGo.session.submit(GamepadState(buttons: .east), for: 1)
+        letGo.session.letGo(id: 1)
+        makeAnswered(letGo)
+        #expect(framesUntilBarrier(letGo) == [.input(slot: 0, report: firstReport(pad, .neutral))])
+    }
+
+    @Test func aControllerThatLeavesWhileItsDeviceIsBeingMadeKeepsNothingForTheNextOneInItsSlot() {
+        let rig = greeted()
+        let first = edgePad(1)
+        rig.session.connect(first, state: .neutral)
+        _ = rig.guest.nextFrame()
+        rig.session.submit(GamepadState(buttons: .south), for: 1)
+        rig.session.submit(.neutral, for: 1)
+        rig.session.disconnect(id: 1)
+        let second = edgePad(2)
+        rig.session.connect(second, state: .neutral)
+        #expect(framesUntilBarrier(rig)?.count == 2, "a destroy and a create")
+        // Both CREATEs are answered, in order.
+        rig.guest.send(.created(slot: 0, result: 0))
+        rig.guest.send(.created(slot: 0, result: 0))
+        rig.guest.send(.event(slot: 0, event: .start))
+        #expect(framesUntilBarrier(rig) == [.input(slot: 0, report: firstReport(second, .neutral))])
+    }
+
     @Test func theStateIsSentOnceMoreAfterTheDeviceHasHadTimeToSettle() {
         let rig = greeted()
         let pad = dualSense(1)
