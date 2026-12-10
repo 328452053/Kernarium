@@ -19,7 +19,7 @@ on the generated pack:
   arm64-absent-mte-tbi case is the TBI variant of a kept case, and the
   rewrite's addition counts match those records; and
 - --authored-only refreshes a partial dump (--features) and a dump made
-  before FEAT_HBC was retired, and refuses a feature it does not know.
+  before FEAT_HBC and FEAT_PAuth were retired, and refuses an unknown feature.
 
 The rewrite's drop, strip and replacement counts describe the export it read,
 which the repository does not keep, so they are not checked beyond bounding
@@ -32,7 +32,9 @@ arm64-instruction-corpus-sme-native, arm64-instruction-corpus-sm0-vl and
 arm64-instruction-corpus-tbi-equivalence check them. The BC.cond records of
 bc-cond-corpus.py hold the encodings of FEAT_HBC, which the rewrite still
 drops from the producer's cases (RETIRED_FEATURES) and the virtual CPU
-implements; arm64-instruction-corpus-bc-cond checks them.
+implements; arm64-instruction-corpus-bc-cond checks them. The authored
+disabled-address-key PAuth records likewise replace the legacy producer
+cases, and the engine corpus checks their architectural outcomes.
 """
 
 from __future__ import annotations
@@ -105,7 +107,9 @@ def check(rewrite, records: list[dict], step: dict) -> str:
     kept: dict[tuple, list[tuple[dict, dict]]] = collections.defaultdict(list)
     count = 0
     for item in records:
-        if item["producer"] in NATIVE_PRODUCERS:
+        if item["producer"] in NATIVE_PRODUCERS or item["producer"].startswith(
+            "arm64-pauth-disabled-"
+        ):
             continue
         if item["producer"].startswith("arm64-absent-"):
             authored.append(item)
@@ -207,7 +211,7 @@ def check_authored_only(rewrite) -> str:
 
     with tempfile.TemporaryDirectory() as directory:
         root = pathlib.Path(directory)
-        for names in (["ssbs"], ["ssbs", "hbc"]):
+        for names in (["ssbs"], ["ssbs", "hbc", "pauth"]):
             result = refresh(root, names)
             step = result["header"]["meta"]["absent_features"]
             records = [item["record"] for item in result["records"]]
