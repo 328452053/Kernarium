@@ -491,6 +491,7 @@ class RebootTransportTests(unittest.TestCase):
         def __init__(self) -> None:
             self.connects = 0
             self.process = None
+            self.log = Path("launcher.log")
             self.replies = [done(""), done(""), done("boot-2\n"), done("1\n")]
             self.sent: list[tuple[str, ...]] = []
 
@@ -535,12 +536,15 @@ class RebootTransportTests(unittest.TestCase):
             "boot-1\n" if arguments[0] == "shell" else ""
         )  # type: ignore
         clock = iter([0.0, 1.0, 2.0, 1000.0, 1001.0])
+        guest.process = mock.Mock()
         with (
             mock.patch.object(runner.time, "sleep"),
             mock.patch.object(runner.time, "monotonic", lambda: next(clock)),
+            mock.patch.object(runner, "sample_launcher") as sample,
             self.assertRaisesRegex(runner.Failure, "did not boot again"),
         ):
             runner.reboot(guest, 600)
+        sample.assert_called_once_with(guest.process, guest.log)
 
 
 class RegistrationTests(unittest.TestCase):
