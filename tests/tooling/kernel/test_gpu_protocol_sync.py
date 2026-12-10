@@ -11,6 +11,7 @@ a directory that is not a kernel tree.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -78,15 +79,22 @@ def main() -> int:
             return path
 
         def run(path, *flags):
-            return subprocess.run([sys.executable, "-B", str(tool), "--kernel-source", str(path), *flags],
-                                  stdin=subprocess.DEVNULL, capture_output=True, text=True)
+            return subprocess.run(
+                [sys.executable, "-B", str(tool), "--kernel-source", str(path), *flags],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+            )
 
         good = tree("good")
         copied = good / "drivers/gpu/drm/virtio/virtgpu_uml.h"
 
         result = run(good)
         check("sync", result.returncode == 0, result.stderr)
-        check("sync copies the header", copied.is_file() and copied.read_bytes() == header.read_bytes())
+        check(
+            "sync copies the header",
+            copied.is_file() and copied.read_bytes() == header.read_bytes(),
+        )
 
         result = run(good, "--verify")
         check("verify", result.returncode == 0, result.stderr)
@@ -101,40 +109,81 @@ def main() -> int:
         for name, line, code in (
             ("feature bit", "#define VIRTIO_GPU_F_OTHER 23\n", "VIRTIO_GPU_F_UML_MEMORY_REPORT"),
             ("colour feature bit", "#define VIRTIO_GPU_F_OTHER 22\n", "VIRTIO_GPU_F_UML_COLOR"),
-            ("10-bit feature bit", "#define VIRTIO_GPU_F_OTHER 21\n", "VIRTIO_GPU_F_UML_SCANOUT_10BIT"),
-            ("event bit", "#define VIRTIO_GPU_EVENT_OTHER (1 << 1)\n", "VIRTIO_GPU_EVENT_UML_MEMORY"),
+            (
+                "10-bit feature bit",
+                "#define VIRTIO_GPU_F_OTHER 21\n",
+                "VIRTIO_GPU_F_UML_SCANOUT_10BIT",
+            ),
+            (
+                "event bit",
+                "#define VIRTIO_GPU_EVENT_OTHER (1 << 1)\n",
+                "VIRTIO_GPU_EVENT_UML_MEMORY",
+            ),
             ("command", "#define VIRTIO_GPU_CMD_OTHER 0x0f00\n", "VIRTIO_GPU_CMD_UML_GET_MEMORY"),
-            ("description command", "#define VIRTIO_GPU_CMD_OTHER 0x0f01\n",
-             "VIRTIO_GPU_CMD_UML_SET_SCANOUT_DESCRIPTION"),
-            ("format", "#define VIRTIO_GPU_FORMAT_OTHER 0x0f01\n", "VIRTIO_GPU_UML_FORMAT_R10G10B10X2_UNORM"),
-            ("response", "#define VIRTIO_GPU_RESP_OK_OTHER 0x11f0\n", "VIRTIO_GPU_RESP_OK_UML_MEMORY"),
+            (
+                "description command",
+                "#define VIRTIO_GPU_CMD_OTHER 0x0f01\n",
+                "VIRTIO_GPU_CMD_UML_SET_SCANOUT_DESCRIPTION",
+            ),
+            (
+                "format",
+                "#define VIRTIO_GPU_FORMAT_OTHER 0x0f01\n",
+                "VIRTIO_GPU_UML_FORMAT_R10G10B10X2_UNORM",
+            ),
+            (
+                "response",
+                "#define VIRTIO_GPU_RESP_OK_OTHER 0x11f0\n",
+                "VIRTIO_GPU_RESP_OK_UML_MEMORY",
+            ),
         ):
             result = run(tree(f"collides-{name.replace(' ', '-')}", UPSTREAM + line))
-            check(f"{name} collision", result.returncode != 0 and code in result.stderr
-                  and "collide" in result.stderr, result.stderr)
+            check(
+                f"{name} collision",
+                result.returncode != 0 and code in result.stderr and "collide" in result.stderr,
+                result.stderr,
+            )
         # An enumerator that reaches the code by counting up collides too.
-        counting = UPSTREAM.replace("VIRTIO_GPU_RESP_ERR_UNSPEC = 0x1200", "VIRTIO_GPU_RESP_OTHER = 0x11ef,\n"
-                                    "\tVIRTIO_GPU_RESP_ERR_UNSPEC")
+        counting = UPSTREAM.replace(
+            "VIRTIO_GPU_RESP_ERR_UNSPEC = 0x1200",
+            "VIRTIO_GPU_RESP_OTHER = 0x11ef,\n\tVIRTIO_GPU_RESP_ERR_UNSPEC",
+        )
         result = run(tree("collides-counting", counting))
-        check("enumerator that counts up to a code", result.returncode != 0
-              and "VIRTIO_GPU_RESP_OK_UML_MEMORY" in result.stderr, result.stderr)
+        check(
+            "enumerator that counts up to a code",
+            result.returncode != 0 and "VIRTIO_GPU_RESP_OK_UML_MEMORY" in result.stderr,
+            result.stderr,
+        )
         # A code of another class with the same number is not a collision: the
         # header's own format 0x0f01 and command 0x0f01 coexist.
-        result = run(tree("same-number-elsewhere", UPSTREAM + "#define VIRTIO_GPU_SHM_ID_OTHER 23\n"))
+        result = run(
+            tree("same-number-elsewhere", UPSTREAM + "#define VIRTIO_GPU_SHM_ID_OTHER 23\n")
+        )
         check("a number in another class", result.returncode == 0, result.stderr)
         # A header that uses one number twice in a class is refused.
         twice = header.read_text().replace("VIRTIO_GPU_F_UML_COLOR 22", "VIRTIO_GPU_F_UML_COLOR 21")
         header.write_text(twice)
         result = run(tree("duplicate-in-header"))
-        check("a code used twice by the header", result.returncode != 0 and "also" in result.stderr
-              and "VIRTIO_GPU_F_UML_" in result.stderr, result.stderr)
+        check(
+            "a code used twice by the header",
+            result.returncode != 0
+            and "also" in result.stderr
+            and "VIRTIO_GPU_F_UML_" in result.stderr,
+            result.stderr,
+        )
         shutil.copy(arguments.header, header)
 
         result = run(tree("no-upstream", upstream=None))
-        check("missing upstream header", result.returncode != 0 and "virtio_gpu.h" in result.stderr, result.stderr)
+        check(
+            "missing upstream header",
+            result.returncode != 0 and "virtio_gpu.h" in result.stderr,
+            result.stderr,
+        )
         result = run(root / "not-a-tree")
-        check("not a kernel tree", result.returncode != 0 and "prepared Linux source tree" in result.stderr,
-              result.stderr)
+        check(
+            "not a kernel tree",
+            result.returncode != 0 and "prepared Linux source tree" in result.stderr,
+            result.stderr,
+        )
 
     if failures:
         print("\n".join(failures), file=sys.stderr)

@@ -36,6 +36,7 @@ implements; arm64-instruction-corpus-bc-cond checks them.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -53,13 +54,18 @@ REPOSITORY = pathlib.Path(__file__).resolve().parents[3]
 REWRITE = REPOSITORY / "tools" / "arm64-tests" / "absent-feature-corpus.py"
 TBI_NAME = re.compile(r"^(.*) with TBI tag 0x([0-9a-f]{2})$")
 # Native SME cases and the authored SM=0, TBI and BC.cond records.
-NATIVE_PRODUCERS = ("arm64-sme-native", "arm64-sme-native-decode", "arm64-sme-gpr",
-                    "arm64-sm0-vl", "arm64-tbi-equivalence", "arm64-bc-cond")
+NATIVE_PRODUCERS = (
+    "arm64-sme-native",
+    "arm64-sme-native-decode",
+    "arm64-sme-gpr",
+    "arm64-sm0-vl",
+    "arm64-tbi-equivalence",
+    "arm64-bc-cond",
+)
 
 
 def load_rewrite():
-    spec = importlib.util.spec_from_file_location("absent_feature_corpus",
-                                                  REWRITE)
+    spec = importlib.util.spec_from_file_location("absent_feature_corpus", REWRITE)
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
@@ -77,13 +83,15 @@ def entry_of(program: dict) -> int:
 def encoding_owner(rewriter):
     """rewriter.encoding_feature, with its patterns indexed by the top
     encoding byte as build-unit-corpus.py's Classifier indexes its own."""
-    by_top = [[(pattern, name) for pattern, name in rewriter.encodings
-               if pattern.admits_top_byte(top)] for top in range(256)]
+    by_top = [
+        [(pattern, name) for pattern, name in rewriter.encodings if pattern.admits_top_byte(top)]
+        for top in range(256)
+    ]
 
     @functools.cache
     def owner(word: int) -> str | None:
-        return next((name for pattern, name in by_top[word >> 24]
-                     if pattern.matches(word)), None)
+        return next((name for pattern, name in by_top[word >> 24] if pattern.matches(word)), None)
+
     return owner
 
 
@@ -111,23 +119,23 @@ def check(rewrite, records: list[dict], step: dict) -> str:
             if feature is not None:
                 raise SystemExit(f"{where}: exercises removed {feature}")
             if case["event"] != "illegal-instruction":
-                feature = next((owner for owner in map(
-                    encoding_feature, words) if owner), None)
+                feature = next((owner for owner in map(encoding_feature, words) if owner), None)
                 if feature is not None:
-                    raise SystemExit(f"{where}: holds a {feature} encoding "
-                                     "without expecting it to be undefined")
+                    raise SystemExit(
+                        f"{where}: holds a {feature} encoding without expecting it to be undefined"
+                    )
             if gates & set(case["native"]):
                 raise SystemExit(f"{where}: keeps a host-gate requirement")
             # afp_rule rewrites only the native requirement.
-            rule = rewrite.afp_rule(dict(case, native=list(case["native"])),
-                                    entry_of(program))
+            rule = rewrite.afp_rule(dict(case, native=list(case["native"])), entry_of(program))
             if rule in ("added", "gate"):
-                raise SystemExit(f"{where}: FEAT_AFP requirement does not "
-                                 "match its FPCR controls")
+                raise SystemExit(f"{where}: FEAT_AFP requirement does not match its FPCR controls")
             if (rule == "pin") != pinned:
-                raise SystemExit(f"{where}: FEAT_AFP RES0 pin is "
-                                 f"{'outside' if rule == 'pin' else 'in'} "
-                                 "a without_afp record")
+                raise SystemExit(
+                    f"{where}: FEAT_AFP RES0 pin is "
+                    f"{'outside' if rule == 'pin' else 'in'} "
+                    "a without_afp record"
+                )
             kept[(case["name"], words)].append((item, case))
             count += 1
 
@@ -135,49 +143,57 @@ def check(rewrite, records: list[dict], step: dict) -> str:
     for feature in step["features"]:
         for record in rewrite.undefined_records(feature):
             expected[record["record"]] = record
-    replacements = [item for item in authored
-                    if item["producer"] == rewrite.REPLACEMENT_PRODUCER]
-    others = {item["record"]: item for item in authored
-              if item["producer"] != rewrite.REPLACEMENT_PRODUCER}
+    replacements = [item for item in authored if item["producer"] == rewrite.REPLACEMENT_PRODUCER]
+    others = {
+        item["record"]: item
+        for item in authored
+        if item["producer"] != rewrite.REPLACEMENT_PRODUCER
+    }
     if others != expected:
         names = sorted(set(others) ^ set(expected)) or sorted(
-            name for name in expected if others[name] != expected[name])
+            name for name in expected if others[name] != expected[name]
+        )
         raise SystemExit(f"{names[0]}: not the rewrite's record")
     added = sum(len(item["cases"]) for item in expected.values())
     if added != step["added_cases"]:
-        raise SystemExit(f"{added} absent-feature cases, but the rewrite "
-                         f"counts {step['added_cases']}")
+        raise SystemExit(
+            f"{added} absent-feature cases, but the rewrite counts {step['added_cases']}"
+        )
 
     replaced = 0
     for item in replacements:
         for case in item["cases"]:
             program = item["programs"][case["program"]]
             match = TBI_NAME.match(case["name"])
-            candidates = [] if match is None else \
-                kept[(match.group(1), words_of(program))]
+            candidates = [] if match is None else kept[(match.group(1), words_of(program))]
             if not any(
-                    (record["profiles"], record["options"]) ==
-                    (item["profiles"], item["options"]) and
-                    rewrite.tbi_variant(original, entry_of(program),
-                                        int(match.group(2), 16)) ==
-                    dict(case, program=original["program"])
-                    for record, original in candidates):
-                raise SystemExit(f"{item['record']}: {case['name']}: not the "
-                                 "TBI variant of a kept case")
+                (record["profiles"], record["options"]) == (item["profiles"], item["options"])
+                and rewrite.tbi_variant(original, entry_of(program), int(match.group(2), 16))
+                == dict(case, program=original["program"])
+                for record, original in candidates
+            ):
+                raise SystemExit(
+                    f"{item['record']}: {case['name']}: not the TBI variant of a kept case"
+                )
             replaced += 1
     # The rewrite counts the export's replacements; those of the retired
     # 16 KiB profile are gone from the pack.
     if replaced > step["tbi_replacement_cases"]:
-        raise SystemExit(f"{replaced} TBI replacement cases, but the rewrite "
-                         f"counts {step['tbi_replacement_cases']}")
-    return (f"absent-feature rewrite: {count} kept cases hold no removed "
-            f"feature; {added} absent-feature and {replaced} TBI replacement "
-            "cases are the rewrite's")
+        raise SystemExit(
+            f"{replaced} TBI replacement cases, but the rewrite "
+            f"counts {step['tbi_replacement_cases']}"
+        )
+    return (
+        f"absent-feature rewrite: {count} kept cases hold no removed "
+        f"feature; {added} absent-feature and {replaced} TBI replacement "
+        "cases are the rewrite's"
+    )
 
 
 def check_authored_only(rewrite) -> str:
     """--authored-only on a partial dump and on a dump that names a retired
     feature, as the rewrite's own steps leave them."""
+
     def refresh(root: pathlib.Path, names: list[str]) -> dict:
         header = {"meta": {"absent_features": {"features": names}}}
         source = root / "source.jsonl"
@@ -187,8 +203,7 @@ def check_authored_only(rewrite) -> str:
         if status != 0:
             raise SystemExit(f"--authored-only exited {status}")
         lines = output.read_text(encoding="utf-8").splitlines()
-        return {"header": json.loads(lines[0]),
-                "records": [json.loads(line) for line in lines[1:]]}
+        return {"header": json.loads(lines[0]), "records": [json.loads(line) for line in lines[1:]]}
 
     with tempfile.TemporaryDirectory() as directory:
         root = pathlib.Path(directory)
@@ -196,30 +211,31 @@ def check_authored_only(rewrite) -> str:
             result = refresh(root, names)
             step = result["header"]["meta"]["absent_features"]
             records = [item["record"] for item in result["records"]]
-            if step["features"] != ["ssbs"] or \
-                    records != [item["record"] for feature in ["ssbs"]
-                                for item in rewrite.undefined_records(feature)]:
-                raise SystemExit(f"--authored-only on {names}: not the "
-                                 "records of the features that remain")
-            if sum(len(item["cases"]) for item in result["records"]) != \
-                    step["added_cases"]:
-                raise SystemExit(f"--authored-only on {names}: the added "
-                                 "case count does not match the records")
+            if step["features"] != ["ssbs"] or records != [
+                item["record"]
+                for feature in ["ssbs"]
+                for item in rewrite.undefined_records(feature)
+            ]:
+                raise SystemExit(
+                    f"--authored-only on {names}: not the records of the features that remain"
+                )
+            if sum(len(item["cases"]) for item in result["records"]) != step["added_cases"]:
+                raise SystemExit(
+                    f"--authored-only on {names}: the added case count does not match the records"
+                )
         try:
             refresh(root, ["ssbs", "no-such-feature"])
         except SystemExit:
             pass
         else:
             raise SystemExit("--authored-only accepted an unknown feature")
-    return ("--authored-only refreshes a partial dump and drops a retired "
-            "feature")
+    return "--authored-only refreshes a partial dump and drops a retired feature"
 
 
 def main() -> int:
     rewrite = load_rewrite()
     builder = rewrite.corpus
-    corpus, _tokens = builder.decode_pack(
-        pathlib.Path(sys.argv[1]).read_bytes())
+    corpus, _tokens = builder.decode_pack(pathlib.Path(sys.argv[1]).read_bytes())
     records = list(builder.dump_records(corpus))
     print(check(rewrite, records, corpus.meta["absent_features"]))
     print(check_authored_only(rewrite))

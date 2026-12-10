@@ -31,7 +31,9 @@ def reject_nonlocal_syntax(raw: str) -> None:
         fail("release source must use local filesystem path syntax")
 
 
-def print_acceptance(source: Path, repository: Path, *, kernel_descriptor: Path | None = None) -> str:
+def print_acceptance(
+    source: Path, repository: Path, *, kernel_descriptor: Path | None = None
+) -> str:
     manifest = release.verify_release(source, repository, kernel_descriptor=kernel_descriptor)
     text = release.render_acceptance(manifest, manifest.sha256)
     with tempfile.TemporaryDirectory(prefix="print-acceptance.") as scratch:
@@ -74,14 +76,21 @@ def install(source: Path, repository: Path, destination_root: Path, acceptance: 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--source", required=True, help="the published release directory")
-    parser.add_argument("--print-acceptance", action="store_true",
-                        help="print the descriptor text that selects the release; install nothing")
-    parser.add_argument("--install", action="store_true",
-                        help="install the release the committed descriptor names")
+    parser.add_argument(
+        "--print-acceptance",
+        action="store_true",
+        help="print the descriptor text that selects the release; install nothing",
+    )
+    parser.add_argument(
+        "--install", action="store_true", help="install the release the committed descriptor names"
+    )
     parser.add_argument("--destination-root", type=Path)
     parser.add_argument("--acceptance", type=Path)
-    parser.add_argument("--kernel-descriptor", type=Path,
-                        help="descriptor of the x86-64 kernel candidate for --print-acceptance")
+    parser.add_argument(
+        "--kernel-descriptor",
+        type=Path,
+        help="descriptor of the x86-64 kernel candidate for --print-acceptance",
+    )
     parser.add_argument("--repository", type=Path, default=release.REPOSITORY)
     arguments = parser.parse_args(argv)
     if arguments.print_acceptance == arguments.install:
@@ -94,7 +103,9 @@ def main(argv: list[str] | None = None) -> int:
     if arguments.print_acceptance:
         if arguments.destination_root or arguments.acceptance:
             fail("--print-acceptance takes only --source")
-        sys.stdout.write(print_acceptance(source, repository, kernel_descriptor=arguments.kernel_descriptor))
+        sys.stdout.write(
+            print_acceptance(source, repository, kernel_descriptor=arguments.kernel_descriptor)
+        )
         return 0
     if arguments.kernel_descriptor is not None:
         parser.error("--kernel-descriptor requires --print-acceptance")

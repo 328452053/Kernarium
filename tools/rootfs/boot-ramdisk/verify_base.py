@@ -10,6 +10,7 @@ descriptor's architecture with 16 KiB segment alignment.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -73,11 +74,23 @@ REQUIRED_LINKS = {
 }
 # File type and permission bits are part of the archive contract.
 ENTRY_MODES = {
-    **dict.fromkeys((
-        "bin", "dev", "etc", "etc/network/if-down.d", "etc/network/if-post-down.d",
-        "etc/network/if-pre-up.d", "etc/network/if-up.d", "newroot", "proc",
-        "sbin", "sys", "var/www",
-    ), DIRECTORY | 0o755),
+    **dict.fromkeys(
+        (
+            "bin",
+            "dev",
+            "etc",
+            "etc/network/if-down.d",
+            "etc/network/if-post-down.d",
+            "etc/network/if-pre-up.d",
+            "etc/network/if-up.d",
+            "newroot",
+            "proc",
+            "sbin",
+            "sys",
+            "var/www",
+        ),
+        DIRECTORY | 0o755,
+    ),
     **dict.fromkeys(REQUIRED_LINKS, SYMLINK | 0o777),
     **dict.fromkeys(REQUIRED_PROGRAMS, REGULAR | 0o755),
     ".": DIRECTORY | 0o700,
@@ -138,9 +151,7 @@ def read_descriptor(path: Path) -> dict[str, str]:
     if values["SCHEMA"] != "1":
         raise VerificationError(f"{path}: unsupported schema {values['SCHEMA']}")
     if values["ARCHITECTURE"] not in ELF_MACHINES:
-        raise VerificationError(
-            f"{path}: unsupported architecture {values['ARCHITECTURE']}"
-        )
+        raise VerificationError(f"{path}: unsupported architecture {values['ARCHITECTURE']}")
     if values["FILE"] != f"uml-boot-base-{values['ARCHITECTURE']}.cpio.gz":
         raise VerificationError(f"{path}: FILE does not name its architecture")
     if not values["SIZE"].isdigit():
@@ -157,9 +168,7 @@ def gunzip_single_member(data: bytes) -> bytes:
     except zlib.error as error:
         raise VerificationError(f"the archive is not gzip: {error}") from error
     if len(unpacked) > MAXIMUM_UNPACKED_BYTES or decompressor.unconsumed_tail:
-        raise VerificationError(
-            f"the archive unpacks to more than {MAXIMUM_UNPACKED_BYTES} bytes"
-        )
+        raise VerificationError(f"the archive unpacks to more than {MAXIMUM_UNPACKED_BYTES} bytes")
     if not decompressor.eof:
         raise VerificationError("the gzip member is truncated")
     if decompressor.unused_data:
@@ -228,9 +237,7 @@ def check_elf(name: str, contents: bytes, machine: int) -> None:
         if segment_type == 1:
             loads += 1
             if alignment < MINIMUM_SEGMENT_ALIGNMENT:
-                raise VerificationError(
-                    f"{name} has a load segment aligned to {alignment:#x}"
-                )
+                raise VerificationError(f"{name} has a load segment aligned to {alignment:#x}")
     if loads == 0:
         raise VerificationError(f"{name} has no load segment")
 
@@ -259,8 +266,7 @@ def check_archive(entries: list[Entry], architecture: str) -> None:
         device = (5, 1) if name == "dev/console" else (0, 0)
         if (entry.major, entry.minor) != device:
             raise VerificationError(
-                f"{name}: device {entry.major}:{entry.minor},"
-                f" expected {device[0]}:{device[1]}"
+                f"{name}: device {entry.major}:{entry.minor}, expected {device[0]}:{device[1]}"
             )
 
     if by_name["usr"].contents:
@@ -269,9 +275,7 @@ def check_archive(entries: list[Entry], architecture: str) -> None:
     if not init.contents.startswith(b"#!/bin/sh\n"):
         raise VerificationError("init is not a /bin/sh script")
     if BASE_ERROR_MARKER not in init.contents:
-        raise VerificationError(
-            "init does not fail loudly when no per-run /init follows"
-        )
+        raise VerificationError("init does not fail loudly when no per-run /init follows")
     for name, target in REQUIRED_LINKS.items():
         if by_name[name].contents != target.encode():
             raise VerificationError(f"{name} does not point to {target}")
@@ -291,9 +295,7 @@ def verify(descriptor_path: Path, archive: Path) -> dict[str, object]:
     except OSError as error:
         raise VerificationError(f"cannot read {archive}: {error}") from error
     if len(data) != int(descriptor["SIZE"]):
-        raise VerificationError(
-            f"{archive} is {len(data)} bytes, expected {descriptor['SIZE']}"
-        )
+        raise VerificationError(f"{archive} is {len(data)} bytes, expected {descriptor['SIZE']}")
     if hashlib.sha256(data).hexdigest() != descriptor["SHA256"]:
         raise VerificationError(f"{archive} does not match the descriptor SHA-256")
     unpacked = gunzip_single_member(data)

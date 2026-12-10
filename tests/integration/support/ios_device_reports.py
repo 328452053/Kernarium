@@ -58,6 +58,7 @@ what stopped it.
 """
 
 from __future__ import annotations
+
 # Imported support must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -155,7 +156,8 @@ def parse_listing(text: str) -> list[ListedFile]:
         # Only the two documented objects may be nested in an entry, and the
         # listing is flat: no entry holds a list or object of further entries.
         if "children" in entry or any(
-            isinstance(value, (list, dict)) for key, value in entry.items()
+            isinstance(value, (list, dict))
+            for key, value in entry.items()
             if key not in ("metadata", "resources")
         ):
             raise not_understood("a nested listing")
@@ -178,8 +180,12 @@ def parse_listing(text: str) -> list[ListedFile]:
         if directory:
             continue
         pure = pathlib.PurePosixPath(path)
-        if (str(pure) != path or pure.is_absolute() or "\0" in path
-                or any(part in (".", "..") for part in pure.parts)):
+        if (
+            str(pure) != path
+            or pure.is_absolute()
+            or "\0" in path
+            or any(part in (".", "..") for part in pure.parts)
+        ):
             raise not_understood("a path is not a plain relative path")
         metadata = entry.get("metadata")
         size = metadata.get("size") if isinstance(metadata, dict) else None
@@ -202,9 +208,7 @@ def basenames(paths: Iterable[str]) -> list[str]:
     return [pathlib.PurePosixPath(path).name for path in paths]
 
 
-def count_reports(
-    paths: Iterable[str], processes: Sequence[str]
-) -> dict[str, int]:
+def count_reports(paths: Iterable[str], processes: Sequence[str]) -> dict[str, int]:
     """Reports held per kind: ``JetsamEvent`` and each process's crashes."""
     counts = {JETSAM: 0, **{process: 0 for process in processes}}
     for name in map(report_name, basenames(paths)):
@@ -215,27 +219,25 @@ def count_reports(
 
 def unparsed_reports(paths: Iterable[str], processes: Sequence[str]) -> int:
     """Files named for a kind a run needs that this module cannot count."""
-    prefixes = tuple(
-        f"{name}{separator}"
-        for name in (JETSAM, *processes) for separator in "-._"
-    )
+    prefixes = tuple(f"{name}{separator}" for name in (JETSAM, *processes) for separator in "-._")
     return sum(
-        1 for name in basenames(paths)
-        if name.startswith(prefixes) and report_name(name) is None
+        1 for name in basenames(paths) if name.startswith(prefixes) and report_name(name) is None
     )
 
 
 def short_kinds(counts: dict[str, int]) -> list[str]:
-    return [
-        name for name, held in counts.items() if REPORT_CAP - held < FREE_SLOTS
-    ]
+    return [name for name, held in counts.items() if REPORT_CAP - held < FREE_SLOTS]
 
 
 def default_destination() -> pathlib.Path:
     """A per-user folder outside any checkout, new for each run."""
     return (
-        pathlib.Path(os.path.expanduser("~")) / "Library" / "Logs" / "Kernarium"
-        / "device-reports" / time.strftime("%Y%m%d-%H%M%S")
+        pathlib.Path(os.path.expanduser("~"))
+        / "Library"
+        / "Logs"
+        / "Kernarium"
+        / "device-reports"
+        / time.strftime("%Y%m%d-%H%M%S")
     )
 
 
@@ -282,9 +284,7 @@ def validate_destination(destination: pathlib.Path) -> pathlib.Path:
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 
 
-def open_path(
-    start: int, names: Sequence[str], *, create: bool
-) -> int:
+def open_path(start: int, names: Sequence[str], *, create: bool) -> int:
     """A handle on the directory ``names`` below the handle ``start``, found
     one component at a time without following a symlink. Missing directories
     are made private when ``create`` is set. The caller closes the handle."""
@@ -347,13 +347,14 @@ class ReportDirectory:
     def confirm(self) -> None:
         """Raise unless each path string still names the directory this run
         created, by its real path and outside every checkout."""
-        for path, descriptor in ((self.path, self.run_fd),
-                                 (self.copy, self.copy_fd),
-                                 (self.mover, self.mover_fd)):
+        for path, descriptor in (
+            (self.path, self.run_fd),
+            (self.copy, self.copy_fd),
+            (self.mover, self.mover_fd),
+        ):
             try:
                 named, held = os.stat(path), os.fstat(descriptor)
-                same = (named.st_dev, named.st_ino) == (
-                    held.st_dev, held.st_ino)
+                same = (named.st_dev, named.st_ino) == (held.st_dev, held.st_ino)
                 real = pathlib.Path(os.path.realpath(path))
             except OSError:
                 same, real = False, pathlib.Path()
@@ -405,9 +406,7 @@ def prepare_destination(path: pathlib.Path) -> ReportDirectory:
     return directory
 
 
-def run_tool(
-    command: Sequence[str], timeout: int, what: str
-) -> subprocess.CompletedProcess[bytes]:
+def run_tool(command: Sequence[str], timeout: int, what: str) -> subprocess.CompletedProcess[bytes]:
     """Run a tool with its output captured and never repeated."""
     try:
         return subprocess.run(
@@ -437,9 +436,18 @@ class DeviceStore:
         """The device's report files, from ``devicectl`` in memory."""
         completed = run_tool(
             ios_device.device_command(
-                "device", "info", "files", "--device", self.device,
-                "--domain-type", CRASH_LOG_DOMAIN,
-                "--json-output", "-", "--quiet", "--timeout", str(LIST_TIMEOUT),
+                "device",
+                "info",
+                "files",
+                "--device",
+                self.device,
+                "--domain-type",
+                CRASH_LOG_DOMAIN,
+                "--json-output",
+                "-",
+                "--quiet",
+                "--timeout",
+                str(LIST_TIMEOUT),
             ),
             LIST_TIMEOUT + 30,
             "listing the device's diagnostic reports",
@@ -459,8 +467,15 @@ class DeviceStore:
         """The device's hardware UDID, which the mover is given exactly."""
         completed = run_tool(
             ios_device.device_command(
-                "device", "info", "details", "--device", self.device,
-                "--json-output", "-", "--quiet", "--timeout",
+                "device",
+                "info",
+                "details",
+                "--device",
+                self.device,
+                "--json-output",
+                "-",
+                "--quiet",
+                "--timeout",
                 str(RESOLVE_TIMEOUT),
             ),
             RESOLVE_TIMEOUT + 30,
@@ -470,8 +485,7 @@ class DeviceStore:
         if completed.returncode == 0:
             try:
                 result = json.loads(completed.stdout.decode("utf-8"))["result"]
-                for keys in (("properties", "hardware", "udid"),
-                             ("hardwareProperties", "udid")):
+                for keys in (("properties", "hardware", "udid"), ("hardwareProperties", "udid")):
                     node = result
                     for key in keys:
                         node = node.get(key) if isinstance(node, dict) else None
@@ -481,9 +495,7 @@ class DeviceStore:
             except (ValueError, KeyError, TypeError, AttributeError):
                 found = None
         if found is None or UDID.match(found) is None:
-            raise DeviceError(
-                "cannot resolve the device's UDID, so no report was removed"
-            )
+            raise DeviceError("cannot resolve the device's UDID, so no report was removed")
         if UDID.match(self.device) and self.device.lower() != found.lower():
             raise DeviceError(
                 "devicectl resolved the device to another UDID than the one "
@@ -491,9 +503,7 @@ class DeviceStore:
             )
         return found
 
-    def copy_verified(
-        self, files: Sequence[ListedFile], directory: ReportDirectory
-    ) -> None:
+    def copy_verified(self, files: Sequence[ListedFile], directory: ReportDirectory) -> None:
         """Copy every listed file into ``directory.copy`` and check each copy
         against the listing: it exists at its relative path, as a regular
         file, no link, of the listed size.
@@ -503,10 +513,7 @@ class DeviceStore:
         checked through the open handle of ``copy/`` instead, so a misplaced
         copy is missing there and fails the run before any removal."""
         if len({folded(file.path) for file in files}) != len(files):
-            raise DeviceError(
-                "two reports would share a path on this Mac; nothing was "
-                "removed"
-            )
+            raise DeviceError("two reports would share a path on this Mac; nothing was removed")
         deadline = time.monotonic() + COPY_BUDGET
         for file in files:
             names = pathlib.PurePosixPath(file.path).parts
@@ -514,19 +521,29 @@ class DeviceStore:
                 os.close(open_path(directory.copy_fd, names[:-1], create=True))
             except OSError:
                 raise DeviceError(
-                    "the report directory cannot be written; nothing was "
-                    "removed") from None
+                    "the report directory cannot be written; nothing was removed"
+                ) from None
             if time.monotonic() >= deadline:
                 raise DeviceError(
                     f"copying the reports took longer than {COPY_BUDGET} "
-                    "seconds; nothing was removed")
+                    "seconds; nothing was removed"
+                )
             completed = run_tool(
                 ios_device.device_command(
-                    "device", "copy", "from", "--device", self.device,
-                    "--domain-type", CRASH_LOG_DOMAIN,
-                    "--source", file.path,
-                    "--destination", str(directory.copy / file.path),
-                    "--quiet", "--timeout", str(COPY_TIMEOUT),
+                    "device",
+                    "copy",
+                    "from",
+                    "--device",
+                    self.device,
+                    "--domain-type",
+                    CRASH_LOG_DOMAIN,
+                    "--source",
+                    file.path,
+                    "--destination",
+                    str(directory.copy / file.path),
+                    "--quiet",
+                    "--timeout",
+                    str(COPY_TIMEOUT),
                 ),
                 COPY_TIMEOUT + 30,
                 "copying a report",
@@ -542,8 +559,7 @@ class DeviceStore:
             try:
                 parent = open_path(directory.copy_fd, names[:-1], create=False)
                 try:
-                    found = os.stat(
-                        names[-1], dir_fd=parent, follow_symlinks=False)
+                    found = os.stat(names[-1], dir_fd=parent, follow_symlinks=False)
                 finally:
                     os.close(parent)
                 good = stat.S_ISREG(found.st_mode) and found.st_size == file.size
@@ -575,8 +591,7 @@ class DeviceStore:
         tool = shutil.which(MOVE_TOOL)
         if tool is None:
             raise DeviceError(f"{MOVE_TOOL} is not on PATH")
-        completed = run_tool(
-            [tool, "-u", udid, str(directory.mover)], MOVE_TIMEOUT, MOVE_TOOL)
+        completed = run_tool([tool, "-u", udid, str(directory.mover)], MOVE_TIMEOUT, MOVE_TOOL)
         if completed.returncode != 0:
             raise DeviceError(
                 f"{MOVE_TOOL} exited {completed.returncode} after the reports "
@@ -611,27 +626,22 @@ def label(name: str) -> str:
 
 def summary_line(slots: ReportSlots) -> str:
     counts = ", ".join(
-        f"{label(name)} {held} -> {slots.after[name]}"
-        for name, held in slots.before.items()
+        f"{label(name)} {held} -> {slots.after[name]}" for name, held in slots.before.items()
     )
     if not slots.short:
         outcome = "nothing to move"
     elif slots.dry_run:
         outcome = f"would move the whole store ({slots.held} reports)"
     elif slots.left:
-        outcome = "left in place, short: " + ", ".join(
-            label(name) for name in slots.short)
+        outcome = "left in place, short: " + ", ".join(label(name) for name in slots.short)
     elif slots.refused:
-        outcome = "refused, nothing moved, short: " + ", ".join(
-            label(name) for name in slots.short)
+        outcome = "refused, nothing moved, short: " + ", ".join(label(name) for name in slots.short)
     elif slots.failed:
         outcome = "could not move them"
     else:
-        outcome = (f"moved the whole store ({slots.moved} reports) to "
-                   f"{slots.destination}")
+        outcome = f"moved the whole store ({slots.moved} reports) to {slots.destination}"
     return (
-        f"device reports (cap {REPORT_CAP} per kind, {FREE_SLOTS} free "
-        f"needed): {counts}; {outcome}"
+        f"device reports (cap {REPORT_CAP} per kind, {FREE_SLOTS} free needed): {counts}; {outcome}"
     )
 
 
@@ -657,8 +667,7 @@ def ensure_report_slots(
     store and a listing that cannot be read. ``dry_run`` also moves nothing but
     reports what a move would do."""
     if leave and move:
-        raise DeviceError("--leave-device-reports and --move-device-reports "
-                          "exclude each other")
+        raise DeviceError("--leave-device-reports and --move-device-reports exclude each other")
     if move and destination is None and not dry_run:
         raise DeviceError("no directory was named for moved reports")
     if destination is not None and (move or dry_run) and not leave:
@@ -679,8 +688,14 @@ def ensure_report_slots(
             "test but cannot be counted as reports, so the free slots are "
             "unknown; --leave-device-reports runs without counting them"
         )
-    slots = ReportSlots(dict(before), dict(before), short_kinds(before),
-                        held=len(files), dry_run=dry_run, left=leave)
+    slots = ReportSlots(
+        dict(before),
+        dict(before),
+        short_kinds(before),
+        held=len(files),
+        dry_run=dry_run,
+        left=leave,
+    )
     if not slots.short or leave or dry_run:
         emit(summary_line(slots))
         return slots
@@ -688,14 +703,16 @@ def ensure_report_slots(
         slots.refused = True
         emit(summary_line(slots))
         free = ", ".join(
-            f"{label(name)} {max(REPORT_CAP - slots.before[name], 0)} free"
-            for name in slots.short)
+            f"{label(name)} {max(REPORT_CAP - slots.before[name], 0)} free" for name in slots.short
+        )
         raise ReportsShort(
             f"the device's report store is short of {FREE_SLOTS} free slots "
             f"({free}): a report past a kind's free slots is dropped, so a "
             "process kill during the run may leave none; nothing was moved. "
             "--leave-device-reports runs with the store as it is, and "
-            f"--move-device-reports empties it first with {MOVE_TOOL}", slots)
+            f"--move-device-reports empties it first with {MOVE_TOOL}",
+            slots,
+        )
     assert destination is not None
     slots.destination = destination
     try:
@@ -750,30 +767,36 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     if parser.allow_abbrev:
         raise ValueError(
             "a parser with the device-report options needs "
-            "allow_abbrev=False: --m would select --move-device-reports")
+            "allow_abbrev=False: --m would select --move-device-reports"
+        )
     group = parser.add_argument_group("diagnostic reports")
     group.add_argument(
-        "--device-reports-dir", type=pathlib.Path, metavar="DIR",
+        "--device-reports-dir",
+        type=pathlib.Path,
+        metavar="DIR",
         default=pathlib.Path(os.environ[DIRECTORY_VARIABLE])
-        if os.environ.get(DIRECTORY_VARIABLE) else None,
+        if os.environ.get(DIRECTORY_VARIABLE)
+        else None,
         help="with --move-device-reports: a directory that does not exist "
-             "yet, outside every checkout and with no symlink in its path, "
-             f"for the reports moved off the device (default: "
-             f"${DIRECTORY_VARIABLE}, else a per-user folder)",
+        "yet, outside every checkout and with no symlink in its path, "
+        f"for the reports moved off the device (default: "
+        f"${DIRECTORY_VARIABLE}, else a per-user folder)",
     )
     # One mode at a time; the default counts and refuses a short store.
     modes = group.add_mutually_exclusive_group()
     modes.add_argument(
-        "--leave-device-reports", action="store_true",
+        "--leave-device-reports",
+        action="store_true",
         help="count the device's reports but never move any, and run even "
-             f"when a kind has fewer than {FREE_SLOTS} free slots (the "
-             "default counts too, but refuses to run then)",
+        f"when a kind has fewer than {FREE_SLOTS} free slots (the "
+        "default counts too, but refuses to run then)",
     )
     modes.add_argument(
-        "--move-device-reports", action="store_true",
+        "--move-device-reports",
+        action="store_true",
         help="when a kind has fewer than "
-             f"{FREE_SLOTS} free slots, move the whole report store off the "
-             f"device first (a {MOVE_TOOL} run, libimobiledevice)",
+        f"{FREE_SLOTS} free slots, move the whole report store off the "
+        f"device first (a {MOVE_TOOL} run, libimobiledevice)",
     )
 
 
@@ -812,20 +835,25 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         allow_abbrev=False,
         description="Count a device's diagnostic reports against the free "
-                    "slots a run needs; with --move-device-reports, free "
-                    "them by moving the store. Exit status: 0 every kind has "
-                    f"its free slots, {EXIT_REPORTS_SHORT} a kind is short "
-                    "and nothing was moved (only --move-device-reports moves "
-                    "anything), 1 a failure.")
-    parser.add_argument("--device", required=True,
-                        help="a devicectl identifier (any name or UDID)")
+        "slots a run needs; with --move-device-reports, free "
+        "them by moving the store. Exit status: 0 every kind has "
+        f"its free slots, {EXIT_REPORTS_SHORT} a kind is short "
+        "and nothing was moved (only --move-device-reports moves "
+        "anything), 1 a failure.",
+    )
+    parser.add_argument("--device", required=True, help="a devicectl identifier (any name or UDID)")
     parser.add_argument(
-        "--process", action="append", metavar="NAME",
+        "--process",
+        action="append",
+        metavar="NAME",
         help="a process whose crash reports a run needs slots for "
-             f"(repeatable; default: {', '.join(APPLICATION_PROCESSES)})")
-    parser.add_argument("--dry-run", action="store_true",
-                        help="count and report what a move would do, moving "
-                             "nothing")
+        f"(repeatable; default: {', '.join(APPLICATION_PROCESSES)})",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="count and report what a move would do, moving nothing",
+    )
     add_arguments(parser)
     options = parser.parse_args(argv)
     try:

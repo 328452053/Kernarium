@@ -44,8 +44,11 @@ COPIED = (
     "scripts/ios_runtime_framework.py",
     "Andarium/scripts/check-release-archive.py",
 )
-HEADERS = ("darwin/platform/host_battery.hpp", "darwin/platform/video_encoder.hpp",
-           "darwin/platform/video_decoder.hpp")
+HEADERS = (
+    "darwin/platform/host_battery.hpp",
+    "darwin/platform/video_encoder.hpp",
+    "darwin/platform/video_decoder.hpp",
+)
 RUNTIME = "KRuntime_Android_6_18_4K"
 # The runtime API version of the fixture's header, of the stamp its runtime carries and of the bundle
 # version of every fixture framework (scripts/check-runtime-api-version.py reads all three).
@@ -66,8 +69,17 @@ LC_SEGMENT_64 = 0x19
 class Sdk:
     """One packaged SDK: how its frameworks are built and where the script looks for them."""
 
-    def __init__(self, name, slice_name, xcrun_sdk, minimum_flag, tree, gpu_variable, gpu_directory,
-                 vulkan_driver):
+    def __init__(
+        self,
+        name,
+        slice_name,
+        xcrun_sdk,
+        minimum_flag,
+        tree,
+        gpu_variable,
+        gpu_directory,
+        vulkan_driver,
+    ):
         self.name = name
         self.vulkan_driver = vulkan_driver
         self.slice = slice_name
@@ -78,24 +90,46 @@ class Sdk:
         self.gpu_directory = gpu_directory
 
 
-DEVICE = Sdk("device", SLICE_DEVICE, "iphoneos", "-mios-version-min=17.0",
-             "kernarium-runtime-ios-device-android-4k", "KERNARIUM_DEVICE_GPU_PREFIX", "gpu-device",
-             "KosmicKrisp")
-SIMULATOR = Sdk("simulator", SLICE_SIMULATOR, "iphonesimulator", "-mios-simulator-version-min=17.0",
-                "kernarium-runtime-ios-simulator-android-4k", "KERNARIUM_SIMULATOR_GPU_PREFIX", "gpu-simulator",
-                "Lavapipe")
+DEVICE = Sdk(
+    "device",
+    SLICE_DEVICE,
+    "iphoneos",
+    "-mios-version-min=17.0",
+    "kernarium-runtime-ios-device-android-4k",
+    "KERNARIUM_DEVICE_GPU_PREFIX",
+    "gpu-device",
+    "KosmicKrisp",
+)
+SIMULATOR = Sdk(
+    "simulator",
+    SLICE_SIMULATOR,
+    "iphonesimulator",
+    "-mios-simulator-version-min=17.0",
+    "kernarium-runtime-ios-simulator-android-4k",
+    "KERNARIUM_SIMULATOR_GPU_PREFIX",
+    "gpu-simulator",
+    "Lavapipe",
+)
 
 
 def run(command, **kwargs):
-    result = subprocess.run([str(part) for part in command], stdin=subprocess.DEVNULL,
-                            capture_output=True, text=True, check=False, **kwargs)
+    result = subprocess.run(
+        [str(part) for part in command],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        check=False,
+        **kwargs,
+    )
     return result
 
 
 def run_checked(command, **kwargs):
     result = run(command, **kwargs)
     if result.returncode != 0:
-        raise RuntimeError(f"{command[0]} failed ({result.returncode}): {result.stderr}{result.stdout}")
+        raise RuntimeError(
+            f"{command[0]} failed ({result.returncode}): {result.stderr}{result.stdout}"
+        )
     return result
 
 
@@ -111,11 +145,11 @@ def macho_section(path: Path, segment: str, section: str) -> bytes:
         if command == LC_SEGMENT_64:
             entry = position + 72
             for _ in range(struct.unpack_from("<I", data, position + 64)[0]):
-                name = data[entry:entry + 16].rstrip(b"\0").decode()
-                owner = data[entry + 16:entry + 32].rstrip(b"\0").decode()
+                name = data[entry : entry + 16].rstrip(b"\0").decode()
+                owner = data[entry + 16 : entry + 32].rstrip(b"\0").decode()
                 length, offset = struct.unpack_from("<QI", data, entry + 40)
                 if (owner, name) == (segment, section):
-                    return data[offset:offset + length]
+                    return data[offset : offset + length]
                 entry += 80
         position += size
     raise AssertionError(f"{path} has no {segment},{section} section")
@@ -146,19 +180,22 @@ class Fixture:
         self.bin = root / "bin"
         self.bin.mkdir()
         cmake = self.bin / "cmake"
-        cmake.write_text(f'#!/bin/sh\n[ "$1" = --build ] && exit 0\nexec "{shutil.which("cmake")}" "$@"\n')
+        cmake.write_text(
+            f'#!/bin/sh\n[ "$1" = --build ] && exit 0\nexec "{shutil.which("cmake")}" "$@"\n'
+        )
         cmake.chmod(0o755)
         xcodebuild = self.bin / "xcodebuild"
         xcodebuild.write_text(
             f'#!/bin/sh\n"{shutil.which("xcodebuild")}" "$@" || exit $?\n'
             f'[ -n "${{{PLANTED_SLICE}:-}}" ] || exit 0\n'
-            'for argument; do output=$argument; done\n'
+            "for argument; do output=$argument; done\n"
             'case "$output" in\n'
-            '*/KosmicKrisp.xcframework)\n'
+            "*/KosmicKrisp.xcframework)\n"
             f'\tslice="$(dirname "$output")/Lavapipe.xcframework/{SLICE_DEVICE}"\n'
             f'\tmkdir -p "$slice" && cp -R "${PLANTED_SLICE}" "$slice/Lavapipe.framework"\n'
-            '\t;;\n'
-            'esac\n')
+            "\t;;\n"
+            "esac\n"
+        )
         xcodebuild.chmod(0o755)
         for sdk in (DEVICE, SIMULATOR):
             self.build_sdk(sdk)
@@ -185,14 +222,28 @@ class Fixture:
     def framework(self, sdk: Sdk, directory: Path, name: str, source: str, *flags: str) -> Path:
         """A framework bundle holding a dynamic library whose install name is its own."""
         bundle = directory / f"{name}.framework"
-        self.compile(sdk, bundle / name, source, "-dynamiclib",
-                     "-install_name", f"@rpath/{name}.framework/{name}", *flags)
-        (bundle / "Info.plist").write_bytes(plistlib.dumps({
-            "CFBundleIdentifier": f"test.{name}", "CFBundleExecutable": name, "CFBundleName": name,
-            "CFBundlePackageType": "FMWK", "CFBundleShortVersionString": "1.0",
-            "CFBundleVersion": str(API_VERSION),
-            "MinimumOSVersion": "17.0",
-        }))
+        self.compile(
+            sdk,
+            bundle / name,
+            source,
+            "-dynamiclib",
+            "-install_name",
+            f"@rpath/{name}.framework/{name}",
+            *flags,
+        )
+        (bundle / "Info.plist").write_bytes(
+            plistlib.dumps(
+                {
+                    "CFBundleIdentifier": f"test.{name}",
+                    "CFBundleExecutable": name,
+                    "CFBundleName": name,
+                    "CFBundlePackageType": "FMWK",
+                    "CFBundleShortVersionString": "1.0",
+                    "CFBundleVersion": str(API_VERSION),
+                    "MinimumOSVersion": "17.0",
+                }
+            )
+        )
         return bundle
 
     def make_symbols(self, bundle: Path, symbols: Path):
@@ -209,9 +260,17 @@ class Fixture:
         # The GPU frameworks. The Simulator's rendering is the software one, and each SDK has its own
         # Vulkan driver.
         for name in (*GL, sdk.vulkan_driver):
-            software = "int softpipe_create_screen(void) { return 0; }\n" \
-                if sdk is SIMULATOR and name == "MesaGallium" else ""
-            bundle = self.framework(sdk, gpu / "Frameworks", name, f"{software}int {name.lower()}(void) {{ return 0; }}\n")
+            software = (
+                "int softpipe_create_screen(void) { return 0; }\n"
+                if sdk is SIMULATOR and name == "MesaGallium"
+                else ""
+            )
+            bundle = self.framework(
+                sdk,
+                gpu / "Frameworks",
+                name,
+                f"{software}int {name.lower()}(void) {{ return 0; }}\n",
+            )
             self.make_symbols(bundle, gpu / f"dSYMs/{name}.framework.dSYM")
         self.build_runtime(sdk, sdk.vulkan_driver)
         # The two archives the runtime tree makes for the capability tests.
@@ -230,27 +289,41 @@ class Fixture:
         shutil.rmtree(runtime_directory, ignore_errors=True)
         # The runtime links the AOT framework, carries the kernel's symbols only in its dSYM, and names the
         # silent audio setting only on the Simulator.
-        setting = f'const char *audio_setting(void) {{ return "{AUDIO_SETTING}"; }}\n' \
-            if sdk is SIMULATOR else ""
+        setting = (
+            f'const char *audio_setting(void) {{ return "{AUDIO_SETTING}"; }}\n'
+            if sdk is SIMULATOR
+            else ""
+        )
         loaded = []
         calls = "uml_aot_entry()"
         declarations = ""
         for driver in drivers:
             # The runtime is linked with a stand-in of the same install name, so it may name the other
             # SDK's driver.
-            stub = self.framework(sdk, self.scratch / f"{sdk.name}-drivers", driver,
-                                  f"int {driver.lower()}(void) {{ return 0; }}\n")
+            stub = self.framework(
+                sdk,
+                self.scratch / f"{sdk.name}-drivers",
+                driver,
+                f"int {driver.lower()}(void) {{ return 0; }}\n",
+            )
             loaded.append(stub / driver)
             declarations += f"extern int {driver.lower()}(void);\n"
             calls += f" + {driver.lower()}()"
         runtime = self.framework(
-            sdk, runtime_directory, RUNTIME,
+            sdk,
+            runtime_directory,
+            RUNTIME,
             "extern int uml_aot_entry(void);\n"
             f"{declarations}"
             "__attribute__((used)) static int __uml_kernel_symbols = 1;\n"
             f'__attribute__((used)) const char runtime_api_stamp[] = "kernarium-runtime-api-version={API_VERSION}U";\n'
             f"{setting}int runtime(void) {{ return {calls}; }}\n",
-            "-Wl,-rpath,@loader_path/..", "-x", "none", aot / AOT, *loaded)
+            "-Wl,-rpath,@loader_path/..",
+            "-x",
+            "none",
+            aot / AOT,
+            *loaded,
+        )
         self.make_symbols(runtime, runtime_directory / f"{RUNTIME}.framework.dSYM")
         run_checked(["xcrun", "strip", "-x", runtime / RUNTIME])
 
@@ -266,8 +339,11 @@ class Fixture:
         if planted_slice is not None:
             environment[PLANTED_SLICE] = str(planted_slice)
         selected = [part for sdk in sdks for part in ("--sdk", sdk.name)]
-        return run(["/bin/sh", self.checkout / SCRIPT, *selected, "--runtimes", "android"],
-                   env=environment, timeout=240)
+        return run(
+            ["/bin/sh", self.checkout / SCRIPT, *selected, "--runtimes", "android"],
+            env=environment,
+            timeout=240,
+        )
 
 
 def codesign_verifies(path: Path) -> bool:
@@ -293,9 +369,14 @@ class PackageFrameworkSignatureTests(unittest.TestCase):
         result = cls.fixture.package(cls.output)
         if result.returncode != 0:
             raise AssertionError(f"packaging failed ({result.returncode}): {result.stderr}")
-        cls.built_aot = {sdk: macho_section(
-            cls.fixture.checkout / ".build" / sdk.tree / "lib" / f"{AOT}.framework" / AOT, "__TEXT", "__text")
-            for sdk in (DEVICE, SIMULATOR)}
+        cls.built_aot = {
+            sdk: macho_section(
+                cls.fixture.checkout / ".build" / sdk.tree / "lib" / f"{AOT}.framework" / AOT,
+                "__TEXT",
+                "__text",
+            )
+            for sdk in (DEVICE, SIMULATOR)
+        }
 
     def slices(self):
         # The runtime, MesaEGL, MesaGallium and the AOT framework in each slice, and each SDK's Vulkan
@@ -307,9 +388,11 @@ class PackageFrameworkSignatureTests(unittest.TestCase):
     @staticmethod
     def driver_slices(output: Path) -> list[str]:
         """The slices of the two Vulkan drivers a published set holds."""
-        return sorted(path.relative_to(output).as_posix()
-                      for name in ("KosmicKrisp", "Lavapipe")
-                      for path in output.glob(f"{name}.xcframework/ios-*"))
+        return sorted(
+            path.relative_to(output).as_posix()
+            for name in ("KosmicKrisp", "Lavapipe")
+            for path in output.glob(f"{name}.xcframework/ios-*")
+        )
 
     def package_again(self, name: str, **options):
         output = Path(self.scratch.name) / name
@@ -317,15 +400,19 @@ class PackageFrameworkSignatureTests(unittest.TestCase):
         return output, self.fixture.package(output, **options)
 
     def test_each_vulkan_driver_has_the_slice_of_its_own_sdk_alone(self):
-        self.assertEqual(self.driver_slices(self.output),
-                         [f"KosmicKrisp.xcframework/{SLICE_DEVICE}", f"Lavapipe.xcframework/{SLICE_SIMULATOR}"])
+        self.assertEqual(
+            self.driver_slices(self.output),
+            [f"KosmicKrisp.xcframework/{SLICE_DEVICE}", f"Lavapipe.xcframework/{SLICE_SIMULATOR}"],
+        )
 
     def test_a_run_for_one_sdk_packages_that_sdks_vulkan_driver_alone(self):
         for sdk, other in ((DEVICE, SIMULATOR), (SIMULATOR, DEVICE)):
             with self.subTest(sdk.name):
                 output, result = self.package_again(f"only-{sdk.name}", sdks=(sdk,))
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(self.driver_slices(output), [f"{sdk.vulkan_driver}.xcframework/{sdk.slice}"])
+                self.assertEqual(
+                    self.driver_slices(output), [f"{sdk.vulkan_driver}.xcframework/{sdk.slice}"]
+                )
                 self.assertFalse((output / f"{other.vulkan_driver}.xcframework").exists())
 
     def test_a_device_slice_of_lavapipe_fails_a_run_for_the_device_alone(self):
@@ -353,9 +440,11 @@ class PackageFrameworkSignatureTests(unittest.TestCase):
 
     def test_a_simulator_runtime_loads_lavapipe_and_no_other_vulkan_driver(self):
         self.addCleanup(self.fixture.build_runtime, SIMULATOR, SIMULATOR.vulkan_driver)
-        for drivers, message in (((), "does not load Lavapipe"),
-                                 (("KosmicKrisp",), "does not load Lavapipe"),
-                                 (("Lavapipe", "KosmicKrisp"), "loads KosmicKrisp")):
+        for drivers, message in (
+            ((), "does not load Lavapipe"),
+            (("KosmicKrisp",), "does not load Lavapipe"),
+            (("Lavapipe", "KosmicKrisp"), "loads KosmicKrisp"),
+        ):
             with self.subTest(drivers):
                 self.fixture.build_runtime(SIMULATOR, *drivers)
                 output, result = self.package_again("wrong-driver", sdks=(SIMULATOR,))
@@ -393,8 +482,10 @@ class PackageFrameworkSignatureTests(unittest.TestCase):
                     alone.unlink()
                     self.assertTrue(verified, "the linker's signature no longer matches the binary")
                 else:
-                    self.assertTrue(codesign_verifies(bundle),
-                                    run(["/usr/bin/codesign", "--verify", "--strict", bundle]).stderr)
+                    self.assertTrue(
+                        codesign_verifies(bundle),
+                        run(["/usr/bin/codesign", "--verify", "--strict", bundle]).stderr,
+                    )
 
     def test_signing_leaves_the_code_of_the_aot_framework_as_its_build_made_it(self):
         # scripts/check-embedded-artifacts.py compares this section with the accepted AOT artifact.
@@ -403,7 +494,8 @@ class PackageFrameworkSignatureTests(unittest.TestCase):
                 packaged = self.output / f"{AOT}.xcframework" / sdk.slice / f"{AOT}.framework" / AOT
                 self.assertEqual(
                     hashlib.sha256(macho_section(packaged, "__TEXT", "__text")).hexdigest(),
-                    hashlib.sha256(self.built_aot[sdk]).hexdigest())
+                    hashlib.sha256(self.built_aot[sdk]).hexdigest(),
+                )
 
 
 if __name__ == "__main__":

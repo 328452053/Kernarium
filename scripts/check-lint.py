@@ -23,11 +23,14 @@ Selection = FORMAT["Selection"]
 invoke = FORMAT["invoke"]
 git = FORMAT["git"]
 POLICY = FORMAT["POLICY"]
-CONFIG = {"python": "ruff.toml", "swift": ".swiftlint.yml",
-          "shell": ".shellcheckrc", "markdown": ".rumdl.toml"}
+CONFIG = {
+    "python": "ruff.toml",
+    "swift": ".swiftlint.yml",
+    "shell": ".shellcheckrc",
+    "markdown": ".rumdl.toml",
+}
 BASELINES = {language: f"tools/style/baselines/{language}.tsv" for language in CONFIG}
-HEADER = ("# SPDX-License-Identifier: GPL-2.0-or-later\n"
-          "# rule\tsource fingerprint\tcount\n")
+HEADER = "# SPDX-License-Identifier: GPL-2.0-or-later\n# rule\tsource fingerprint\tcount\n"
 LEGACY_COLUMNS = "# path\trule\tsource fingerprint\tcount"
 POSITIONS = re.compile(r"\b(lines?|columns?)\s+\d+(?:[:-]\d+)?", re.IGNORECASE)
 COORDINATES = re.compile(r"(?<=<path>):\d+(?::\d+)?\b|:\d+:\d+\b")
@@ -57,15 +60,42 @@ def batches(paths):
 def diagnostics(selection, tools, language, jobs):
     config = selection.config(CONFIG[language])
     commands = {
-        "python": [tools / "ruff", "check", "--no-cache", "--no-fix", "--no-fix-only",
-                   "--no-respect-gitignore", "--no-force-exclude", "--output-format", "json",
-                   "--config", config],
-        "swift": [tools / "swiftlint", "lint", "--quiet", "--no-cache",
-                  "--config", config, "--reporter", "json"],
+        "python": [
+            tools / "ruff",
+            "check",
+            "--no-cache",
+            "--no-fix",
+            "--no-fix-only",
+            "--no-respect-gitignore",
+            "--no-force-exclude",
+            "--output-format",
+            "json",
+            "--config",
+            config,
+        ],
+        "swift": [
+            tools / "swiftlint",
+            "lint",
+            "--quiet",
+            "--no-cache",
+            "--config",
+            config,
+            "--reporter",
+            "json",
+        ],
         "shell": [tools / "shellcheck", "--rcfile=" + config, "--format=json1"],
-        "markdown": [tools / "rumdl", "check", "--no-cache", "--no-code-block-tools",
-                     "--deny-config-warnings", "--no-exclude", "--config", config,
-                     "--output-format", "json"],
+        "markdown": [
+            tools / "rumdl",
+            "check",
+            "--no-cache",
+            "--no-code-block-tools",
+            "--deny-config-warnings",
+            "--no-exclude",
+            "--config",
+            config,
+            "--output-format",
+            "json",
+        ],
     }
     groups = defaultdict(list)
     for path, _, dialect in jobs:
@@ -76,8 +106,11 @@ def diagnostics(selection, tools, language, jobs):
         if dialect:
             command.append("--shell=" + dialect)
         for batch in batches(paths):
-            output = invoke([*command, "--", *batch], selection.root,
-                            accepted=(0, 1, 2) if language == "swift" else (0, 1))
+            output = invoke(
+                [*command, "--", *batch],
+                selection.root,
+                accepted=(0, 1, 2) if language == "swift" else (0, 1),
+            )
             findings = json.loads(output)
             if language == "shell":
                 findings = findings["comments"]
@@ -88,16 +121,22 @@ def diagnostics(selection, tools, language, jobs):
 
 def finding_fields(diagnostic, language):
     if language == "python":
-        return (diagnostic["filename"], diagnostic["code"], diagnostic["message"],
-                diagnostic["location"]["row"])
+        return (
+            diagnostic["filename"],
+            diagnostic["code"],
+            diagnostic["message"],
+            diagnostic["location"]["row"],
+        )
     if language == "swift":
-        return (diagnostic["file"], diagnostic["rule_id"], diagnostic["reason"],
-                diagnostic["line"])
+        return (diagnostic["file"], diagnostic["rule_id"], diagnostic["reason"], diagnostic["line"])
     if language == "shell":
-        return (diagnostic["file"], f"SC{diagnostic['code']}", diagnostic["message"],
-                diagnostic["line"])
-    return (diagnostic["file"], diagnostic["rule"], diagnostic["message"],
-            diagnostic["line"])
+        return (
+            diagnostic["file"],
+            f"SC{diagnostic['code']}",
+            diagnostic["message"],
+            diagnostic["line"],
+        )
+    return (diagnostic["file"], diagnostic["rule"], diagnostic["message"], diagnostic["line"])
 
 
 def without_location(message):
@@ -125,7 +164,11 @@ def git_blobs(root, rev, paths):
     query = "".join(f"{rev}:{path}\n" for path in paths).encode()
     raw = subprocess.run(
         ["/usr/bin/git", "cat-file", "--batch"],
-        cwd=root, input=query, capture_output=True, timeout=30, check=True,
+        cwd=root,
+        input=query,
+        capture_output=True,
+        timeout=30,
+        check=True,
     ).stdout
     blobs = {}
     offset = 0
@@ -139,12 +182,22 @@ def git_blobs(root, rev, paths):
         if len(parts) != 3 or parts[1] != "blob":
             raise ValueError(f"expected blob at {rev}:{path}, got: {header}")
         size = int(parts[2])
-        blobs[path] = raw[offset:offset + size]
+        blobs[path] = raw[offset : offset + size]
         offset += size + 1
     return blobs
 
 
-def collect_for(root, tools, language, jobs, *, rev=None, config_bytes=None, config_path=None):
+def collect_for(
+    root,
+    tools,
+    language,
+    jobs,
+    *,
+    rev=None,
+    config_bytes=None,
+    config_path=None,
+    blob_overrides=None,
+):
     if not jobs:
         return 0, Counter(), {}, {}
     selected = {path for path, _, _ in jobs}
@@ -158,15 +211,33 @@ def collect_for(root, tools, language, jobs, *, rev=None, config_bytes=None, con
         all_paths = [config_name, *(path for path, _, _ in jobs)]
         blobs = git_blobs(root, rev, all_paths)
         config_data = blobs.pop(config_name)
+        if blob_overrides:
+            blobs.update(
+                {path: blob_overrides[path] for path in selected if path in blob_overrides}
+            )
+        # Ruff resolves top-level first-party packages against directories in
+        # the project root; mirror tracked directories so snapshot runs match
+        # whole-tree runs (including case-insensitive matches on macOS).
+        tracked_dirs = [
+            os.fsdecode(directory)
+            for directory in git(root, "ls-tree", "-d", "-r", "--name-only", "-z", rev).split(b"\0")
+            if directory
+        ]
     else:
         blobs = None
         config_data = config_bytes
+        tracked_dirs = []
 
-    with (tempfile.TemporaryDirectory(dir=scratch_parent(root), prefix="check-lint-")
-          if rev is not None else nullcontext()) as temp_dir:
+    with (
+        tempfile.TemporaryDirectory(dir=scratch_parent(root), prefix="check-lint-")
+        if rev is not None
+        else nullcontext()
+    ) as temp_dir:
         if rev is not None:
             work_root = Path(temp_dir)
             (work_root / config_name).write_bytes(config_data)
+            for directory in tracked_dirs:
+                (work_root / POLICY["normalized"](directory)).mkdir(parents=True, exist_ok=True)
             for path, data in blobs.items():
                 destination = work_root / path
                 destination.parent.mkdir(parents=True, exist_ok=True)
@@ -174,12 +245,15 @@ def collect_for(root, tools, language, jobs, *, rev=None, config_bytes=None, con
             selection_or_cfg = work_root / config_name
             rel_prefix = (
                 work_root.relative_to(root).as_posix() + "/"
-                if work_root.is_relative_to(root) else ""
+                if work_root.is_relative_to(root)
+                else ""
             )
             abs_work = work_root.resolve()
         else:
             work_root = root
-            selection_or_cfg = Path(config_path) if config_path else POLICY["regular_path"](root, config_name)
+            selection_or_cfg = (
+                Path(config_path) if config_path else POLICY["regular_path"](root, config_name)
+            )
             rel_prefix = ""
             abs_work = root.resolve()
 
@@ -209,7 +283,7 @@ def collect_for(root, tools, language, jobs, *, rev=None, config_bytes=None, con
                     path = path.relative_to(root)
             posix_path = path.as_posix()
             if rel_prefix and posix_path.startswith(rel_prefix):
-                posix_path = posix_path[len(rel_prefix):]
+                posix_path = posix_path[len(rel_prefix) :]
             path = POLICY["normalized"](posix_path)
             if path not in selected:
                 raise ValueError(f"diagnostic from outside selected files: {path}")
@@ -233,7 +307,10 @@ def collect_for(root, tools, language, jobs, *, rev=None, config_bytes=None, con
 def collect(selection, tools, language):
     jobs = list(selection.select([language]))
     size, counts, locations, _ = collect_for(
-        selection.root, tools, language, jobs,
+        selection.root,
+        tools,
+        language,
+        jobs,
         config_path=selection.config(CONFIG[language]),
     )
     return size, counts, locations
@@ -249,9 +326,12 @@ def baseline(text, *, legacy=False):
             POLICY["normalized"](path)
         rule, fingerprint, count = fields
         key = (path, rule, fingerprint) if legacy else (rule, fingerprint)
-        if (key in entries or not re.fullmatch(r"[A-Za-z0-9_-]+", rule)
-                or not re.fullmatch(r"[a-f0-9]{64}", fingerprint)
-                or not re.fullmatch(r"[1-9][0-9]*", count)):
+        if (
+            key in entries
+            or not re.fullmatch(r"[A-Za-z0-9_-]+", rule)
+            or not re.fullmatch(r"[a-f0-9]{64}", fingerprint)
+            or not re.fullmatch(r"[1-9][0-9]*", count)
+        ):
             raise ValueError(f"baseline line {number}: invalid or duplicate entry")
         entries[key] = int(count)
     return entries
@@ -323,10 +403,14 @@ def rekey_transitions(root, tools, language, before_rev, after_rev):
             raise ValueError(f"{label}: re-key cannot modify {protected}")
     ordered = sorted(changed)
     before_selection = Selection(
-        root, scope="all", rev_range=f"{before_rev}..{before_rev}", paths=ordered,
+        root,
+        scope="all",
+        rev_range=f"{before_rev}..{before_rev}",
+        paths=ordered,
     )
     after_selection = Selection(
-        root, scope="all",
+        root,
+        scope="all",
         rev_range=(f"{after_rev}..{after_rev}" if after_rev is not None else None),
         paths=ordered,
     )
@@ -347,11 +431,16 @@ def rekey_transitions(root, tools, language, before_rev, after_rev):
     if language == "swift":
         FORMAT["verify_swift"](root)
     fmt_config_name = FORMAT["CONFIG"].get(language)
-    with (tempfile.TemporaryDirectory(dir=scratch_parent(root), prefix="check-lint-fmt-")
-          if fmt_config_name else nullcontext()) as temp_dir:
+    with (
+        tempfile.TemporaryDirectory(dir=scratch_parent(root), prefix="check-lint-fmt-")
+        if fmt_config_name
+        else nullcontext()
+    ) as temp_dir:
         if fmt_config_name:
             fmt_config_path = Path(temp_dir) / fmt_config_name
-            fmt_config_path.write_bytes(git_blobs(root, before_rev, [fmt_config_name])[fmt_config_name])
+            fmt_config_path.write_bytes(
+                git_blobs(root, before_rev, [fmt_config_name])[fmt_config_name]
+            )
             fmt_config = str(fmt_config_path)
         else:
             fmt_config = None
@@ -359,7 +448,11 @@ def rekey_transitions(root, tools, language, before_rev, after_rev):
         def is_formatter_only(job):
             try:
                 _, _, formatted = FORMAT["format_one"](
-                    before_selection, tools, job, (), fmt_config,
+                    before_selection,
+                    tools,
+                    job,
+                    (),
+                    fmt_config,
                 )
             except ValueError:
                 return False
@@ -370,33 +463,57 @@ def rekey_transitions(root, tools, language, before_rev, after_rev):
     fmt_jobs = [job for job, matched in zip(candidates, flags, strict=True) if matched]
     if not fmt_jobs:
         return []
+    formatted_blobs = {job[0]: after_selection.read(job[0]) for job in fmt_jobs}
     _, _, _, before_groups = collect_for(root, tools, language, fmt_jobs, rev=before_rev)
+    _, _, _, formatted_groups = collect_for(
+        root,
+        tools,
+        language,
+        fmt_jobs,
+        rev=before_rev,
+        blob_overrides=formatted_blobs,
+    )
     _, _, _, after_groups = collect_for(root, tools, language, fmt_jobs, rev=after_rev)
     transitions = []
-    for key in sorted(before_groups.keys() | after_groups.keys()):
+    for key in sorted(before_groups.keys() | formatted_groups.keys()):
         path, rule, _ = key
         before_fps = before_groups.get(key, Counter())
-        after_fps = after_groups.get(key, Counter())
-        if sum(before_fps.values()) != sum(after_fps.values()):
+        fmt_fps = formatted_groups.get(key, Counter())
+        if sum(fmt_fps.values()) > sum(before_fps.values()):
             raise ValueError(
-                f"{label}: {path}: {rule} findings changed "
-                f"({sum(before_fps.values())} -> {sum(after_fps.values())})"
+                f"{label}: {path}: {rule} findings increased "
+                f"({sum(before_fps.values())} -> {sum(fmt_fps.values())})"
             )
-        common = before_fps & after_fps
+        common = before_fps & fmt_fps
         old_fps = before_fps - common
-        new_fps = after_fps - common
+        new_fps = fmt_fps - common
         if old_fps or new_fps:
-            transitions.append((
-                Counter({(rule, fp): count for fp, count in old_fps.items()}),
-                Counter({(rule, fp): count for fp, count in new_fps.items()}),
-            ))
+            transitions.append(
+                (
+                    Counter({(rule, fp): count for fp, count in old_fps.items()}),
+                    Counter({(rule, fp): count for fp, count in new_fps.items()}),
+                )
+            )
+    for key in sorted(formatted_groups.keys() | after_groups.keys()):
+        path, rule, _ = key
+        fmt_fps = formatted_groups.get(key, Counter())
+        after_fps = after_groups.get(key, Counter())
+        if sum(after_fps.values()) > sum(fmt_fps.values()):
+            raise ValueError(
+                f"{label}: {path}: {rule} findings increased "
+                f"({sum(fmt_fps.values())} -> {sum(after_fps.values())})"
+            )
+        if after_fps - fmt_fps:
+            raise ValueError(f"{label}: {path}: {rule} findings changed outside formatted source")
     return transitions
 
 
 def verify_history_complete(root, filename):
     if git(root, "rev-parse", "--is-shallow-repository").strip() == b"true":
         raise ValueError(f"{filename}: shallow repository lacks full baseline ancestry")
-    graft_candidates = [os.fsdecode(git(root, "rev-parse", "--git-path", "info/grafts").rstrip(b"\n"))]
+    graft_candidates = [
+        os.fsdecode(git(root, "rev-parse", "--git-path", "info/grafts").rstrip(b"\n"))
+    ]
     env_graft = os.environ.get("GIT_GRAFT_FILE")
     if env_graft:
         graft_candidates.append(env_graft)
@@ -414,9 +531,19 @@ def verify_history_complete(root, filename):
 
 def baseline_commits(root, filename):
     raw = git(
-        root, "--no-replace-objects", "log", "--full-history", "-m",
-        "--format=__COMMIT__%n%H %P%n", "--raw", "--no-abbrev", "--no-renames",
-        "-z", "HEAD", "--", filename,
+        root,
+        "--no-replace-objects",
+        "log",
+        "--full-history",
+        "-m",
+        "--format=__COMMIT__%n%H %P%n",
+        "--raw",
+        "--no-abbrev",
+        "--no-renames",
+        "-z",
+        "HEAD",
+        "--",
+        filename,
     )
     commits = {}
     for chunk in raw.split(b"__COMMIT__\n")[1:]:
@@ -431,17 +558,27 @@ def baseline_commits(root, filename):
 
 
 def commit_parents(root, rev):
-    fields = git(root, "--no-replace-objects", "rev-list", "--parents", "-n", "1", rev).decode().split()
+    fields = (
+        git(root, "--no-replace-objects", "rev-list", "--parents", "-n", "1", rev).decode().split()
+    )
     return tuple(fields[1:])
 
 
 def topo_sweeps_between(root, parent, commit, ignored):
     if not ignored:
         return []
-    revs = git(
-        root, "--no-replace-objects", "rev-list", "--reverse", "--topo-order",
-        f"{parent}..{commit}",
-    ).decode().splitlines()
+    revs = (
+        git(
+            root,
+            "--no-replace-objects",
+            "rev-list",
+            "--reverse",
+            "--topo-order",
+            f"{parent}..{commit}",
+        )
+        .decode()
+        .splitlines()
+    )
     return [rev for rev in revs if rev in ignored]
 
 
@@ -466,7 +603,9 @@ def apply_transitions(base, transitions, target):
     return +allowed
 
 
-def verify_shrinkage(root, tools, language, filename, allowances, merge_cap=None):
+def verify_shrinkage(
+    root, tools, language, filename, allowances, merge_cap=None, extra_ignored=None
+):
     verify_history_complete(root, filename)
     history = baseline_commits(root, filename)
     entry = git(root, "ls-tree", "-z", "HEAD", "--", filename)
@@ -481,7 +620,7 @@ def verify_shrinkage(root, tools, language, filename, allowances, merge_cap=None
     cap = tracked if merge_cap is None else merge_cap
     if grew(allowances, cap):
         raise ValueError(f"{filename}: working baseline grew relative to HEAD")
-    ignored = ignore_revs(root)
+    ignored = ignore_revs(root) | (extra_ignored or set())
     blob_cache = {}
     rekey_cache = {}
     for commit, parents in history:
@@ -498,7 +637,9 @@ def verify_shrinkage(root, tools, language, filename, allowances, merge_cap=None
                 continue
             sweeps = topo_sweeps_between(root, parent, commit, ignored)
             if not sweeps or any(len(key) == 3 for key in previous):
-                raise ValueError(f"{filename}: committed baseline grew relative to an earlier version")
+                raise ValueError(
+                    f"{filename}: committed baseline grew relative to an earlier version"
+                )
             allowed = previous.copy()
             for sweep in sweeps:
                 if sweep not in rekey_cache:
@@ -506,11 +647,17 @@ def verify_shrinkage(root, tools, language, filename, allowances, merge_cap=None
                     if len(sweep_parents) != 1:
                         raise ValueError(f"{sweep}: re-key sweep must have one parent")
                     rekey_cache[sweep] = rekey_transitions(
-                        root, tools, language, sweep_parents[0], sweep,
+                        root,
+                        tools,
+                        language,
+                        sweep_parents[0],
+                        sweep,
                     )
                 allowed = apply_transitions(allowed, rekey_cache[sweep], current)
             if grew(current, allowed):
-                raise ValueError(f"{filename}: committed baseline grew relative to an earlier version")
+                raise ValueError(
+                    f"{filename}: committed baseline grew relative to an earlier version"
+                )
 
 
 def merge_allowances(root, tools, language, filename):
@@ -522,7 +669,10 @@ def merge_allowances(root, tools, language, filename):
     theirs = baseline(git(root, "show", f":3:{filename}").decode())
     merge_head = subprocess.run(
         ["/usr/bin/git", "rev-parse", "--verify", "--quiet", "MERGE_HEAD^{commit}"],
-        cwd=root, capture_output=True, text=True, timeout=10,
+        cwd=root,
+        capture_output=True,
+        text=True,
+        timeout=10,
     )
     if merge_head.returncode == 0:
         other = merge_head.stdout.strip()
@@ -538,7 +688,11 @@ def merge_allowances(root, tools, language, filename):
                 if len(sweep_parents) != 1:
                     raise ValueError(f"{sweep}: re-key sweep must have one parent")
                 transitions = rekey_transitions(
-                    root, tools, language, sweep_parents[0], sweep,
+                    root,
+                    tools,
+                    language,
+                    sweep_parents[0],
+                    sweep,
                 )
                 projected = apply_transitions(target_map, transitions, peer_map)
                 if target_map is theirs:
@@ -549,8 +703,9 @@ def merge_allowances(root, tools, language, filename):
 
 
 def render(entries):
-    return HEADER + "".join("\t".join((*key, str(count))) + "\n"
-                            for key, count in sorted(entries.items()))
+    return HEADER + "".join(
+        "\t".join((*key, str(count))) + "\n" for key, count in sorted(entries.items())
+    )
 
 
 def main():
@@ -558,13 +713,28 @@ def main():
     parser.add_argument("--language", required=True, choices=CONFIG)
     parser.add_argument("--tools-prefix")
     output = parser.add_mutually_exclusive_group()
-    output.add_argument("--initialize", action="store_true",
-                        help="print initial baseline to stdout when the baseline is absent")
-    output.add_argument("--refresh", action="store_true",
-                        help="atomically remove stale allowances in place")
-    output.add_argument("--rekey", action="store_true",
-                        help="atomically re-key allowances changed only by formatting")
+    output.add_argument(
+        "--initialize",
+        action="store_true",
+        help="print initial baseline to stdout when the baseline is absent",
+    )
+    output.add_argument(
+        "--refresh", action="store_true", help="atomically remove stale allowances in place"
+    )
+    output.add_argument(
+        "--rekey",
+        action="store_true",
+        help="atomically re-key allowances changed only by formatting",
+    )
+    parser.add_argument(
+        "--pending-sweep",
+        action="append",
+        default=[],
+        help="with --rekey, treat an earlier sweep commit as pending ignore",
+    )
     args = parser.parse_args()
+    if args.pending_sweep and not args.rekey:
+        parser.error("--pending-sweep requires --rekey")
     root = Path(os.fsdecode(git(Path.cwd(), "rev-parse", "--show-toplevel").rstrip(b"\n")))
     filename = BASELINES[args.language]
     tools = FORMAT["verify_tools"](root, args.tools_prefix)
@@ -576,10 +746,14 @@ def main():
     original = None
     merging = False
     rekey_count = 0
+    dropped_count = 0
     if args.initialize:
         verify_history_complete(root, filename)
-        if ((root / filename).exists() or (root / filename).is_symlink()
-                or baseline_commits(root, filename)):
+        if (
+            (root / filename).exists()
+            or (root / filename).is_symlink()
+            or baseline_commits(root, filename)
+        ):
             raise ValueError(f"{filename}: baseline already exists")
         allowances = Counter()
     else:
@@ -590,7 +764,10 @@ def main():
             raise ValueError(f"{filename}: baseline merge conflict. Refresh with: {refresh}")
         if not merging:
             allowances = baseline(original.decode())
-        verify_shrinkage(root, tools, args.language, filename, allowances, merge_cap)
+        pending = {FORMAT["revision"](root, rev).lower() for rev in args.pending_sweep}
+        verify_shrinkage(
+            root, tools, args.language, filename, allowances, merge_cap, extra_ignored=pending
+        )
         if args.rekey:
             if args.language not in FORMAT["LANGUAGES"]:
                 raise ValueError(f"{args.language}: re-key requires a pinned formatter")
@@ -603,6 +780,9 @@ def main():
             transitions = rekey_transitions(root, tools, args.language, "HEAD", None)
             allowances = apply_transitions(tracked, transitions, Counter())
             rekey_count = sum(sum(new_fps.values()) for _, new_fps in transitions)
+            dropped_count = sum(
+                sum(old_fps.values()) - sum(new_fps.values()) for old_fps, new_fps in transitions
+            )
     size, current, locations = collect(selection, tools, args.language)
     new = current - allowances
     stale = allowances - current
@@ -613,14 +793,17 @@ def main():
         updated = render(allowances).encode()
         if updated != original:
             FORMAT["replace_source"](root, filename, original, updated)
-        print(f"{filename}: re-keyed {rekey_count} allowances")
+        suffix = f", dropped {dropped_count}" if dropped_count else ""
+        print(f"{filename}: re-keyed {rekey_count} allowances{suffix}")
         return 0
     if args.refresh and not new:
         updated = render(current).encode()
         if updated != original:
             FORMAT["replace_source"](root, filename, original, updated)
-        print(f"{filename}: refreshed {sum(stale.values())} stale allowances"
-              + (" and resolved baseline contents" if merging else ""))
+        print(
+            f"{filename}: refreshed {sum(stale.values())} stale allowances"
+            + (" and resolved baseline contents" if merging else "")
+        )
         return 0
     for (rule, fingerprint), count in sorted(new.items()):
         occurrences = sorted(locations[rule, fingerprint])
@@ -632,8 +815,10 @@ def main():
         print(f"{filename}: stale baseline for {rule} ({fingerprint}, {count})")
     if stale and not new:
         print(f"Refresh with: {refresh}")
-    print(f"{args.language}: checked {size} files, {sum(current.values())} findings, "
-          f"{sum(new.values())} new, {sum(stale.values())} stale")
+    print(
+        f"{args.language}: checked {size} files, {sum(current.values())} findings, "
+        f"{sum(new.values())} new, {sum(stale.values())} stale"
+    )
     return int(bool(new or stale))
 
 

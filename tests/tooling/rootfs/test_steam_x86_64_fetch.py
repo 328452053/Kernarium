@@ -46,9 +46,11 @@ def digest(data):
 
 
 def manifest(package, *, name=PACKAGE, size=None, sha=None, key=fetcher.PACKAGE_KEY):
-    return (f'"steamrt64" {{ "version" "1790000001" '
-            f'"{key}" {{ "file" "{name}" "size" "{len(package) if size is None else size}" '
-            f'"sha2" "{sha or digest(package)}" }} }}').encode()
+    return (
+        f'"steamrt64" {{ "version" "1790000001" '
+        f'"{key}" {{ "file" "{name}" "size" "{len(package) if size is None else size}" '
+        f'"sha2" "{sha or digest(package)}" }} }}'
+    ).encode()
 
 
 class Response(io.BytesIO):
@@ -249,20 +251,29 @@ class Fetch(unittest.TestCase):
 
         self.parent.mkdir(parents=True)
         self.receipt.parent.mkdir(parents=True)
-        with mock.patch.object(os, "fsync", sync_directory), mock.patch.object(os, "replace", record_replace):
+        with (
+            mock.patch.object(os, "fsync", sync_directory),
+            mock.patch.object(os, "replace", record_replace),
+        ):
             self.assertEqual(fetcher.fetch(self.home), fetcher.State.READY)
-        self.assertEqual(command, [("rename", "binary"), ("sync", "binary"),
-                                   ("rename", "receipt"), ("sync", "receipt")])
+        self.assertEqual(
+            command,
+            [("rename", "binary"), ("sync", "binary"), ("rename", "receipt"), ("sync", "receipt")],
+        )
 
     def test_publish_failure_leaves_old_leaf_and_no_record(self):
         self.parent.mkdir(parents=True)
         self.binary.write_bytes(b"nonexecutable")
-        with mock.patch.object(fetcher.os, "replace", side_effect=OSError(errno.ENOSPC, "full")) as replace:
+        with mock.patch.object(
+            fetcher.os, "replace", side_effect=OSError(errno.ENOSPC, "full")
+        ) as replace:
             self.fails(fetcher.State.DISK)
         source, target = replace.call_args.args
         self.assertTrue(source.startswith(".steam."))
         self.assertEqual(target, "steam")
-        self.assertEqual(replace.call_args.kwargs["src_dir_fd"], replace.call_args.kwargs["dst_dir_fd"])
+        self.assertEqual(
+            replace.call_args.kwargs["src_dir_fd"], replace.call_args.kwargs["dst_dir_fd"]
+        )
         self.assertEqual(self.binary.read_bytes(), b"nonexecutable")
         self.assertFalse(list(self.receipt.parent.iterdir()))
 
@@ -278,7 +289,10 @@ class Fetch(unittest.TestCase):
     def test_transport_states(self):
         for error, state in (
             (URLError(socket.gaierror()), fetcher.State.OFFLINE),
-            (URLError(ConnectionRefusedError(errno.ECONNREFUSED, "refused")), fetcher.State.OFFLINE),
+            (
+                URLError(ConnectionRefusedError(errno.ECONNREFUSED, "refused")),
+                fetcher.State.OFFLINE,
+            ),
             (URLError(ssl.SSLCertVerificationError()), fetcher.State.TLS),
             (TimeoutError(), fetcher.State.SERVER),
             (Response(b"unavailable", status=503), fetcher.State.SERVER),
@@ -289,11 +303,15 @@ class Fetch(unittest.TestCase):
                 self.fails(state)
 
     def test_invalid_manifest_states(self):
-        for body in (b"<html>", b"\xff", manifest(self.payload, name="../" + PACKAGE),
-                     manifest(self.payload).replace(b'"version"', b'"wrong"'),
-                     manifest(self.payload, sha="short"),
-                     manifest(self.payload, size=0),
-                     manifest(self.payload).replace(b'"sha2"', b'"size"')):
+        for body in (
+            b"<html>",
+            b"\xff",
+            manifest(self.payload, name="../" + PACKAGE),
+            manifest(self.payload).replace(b'"version"', b'"wrong"'),
+            manifest(self.payload, sha="short"),
+            manifest(self.payload, size=0),
+            manifest(self.payload).replace(b'"sha2"', b'"size"'),
+        ):
             with self.subTest(body=body):
                 self.opener.open.reset_mock()
                 self.answers[fetcher.MANIFEST] = Response(body)
@@ -302,9 +320,11 @@ class Fetch(unittest.TestCase):
         self.assertFalse(self.binary.exists())
 
     def test_well_formed_manifest_that_offers_a_different_entry(self):
-        for body in (manifest(self.payload, key="changed"),
-                     manifest(self.payload, name="different.zip"),
-                     manifest(self.payload).replace(b'"steamrt64"', b'"other-platform"', 1)):
+        for body in (
+            manifest(self.payload, key="changed"),
+            manifest(self.payload, name="different.zip"),
+            manifest(self.payload).replace(b'"steamrt64"', b'"other-platform"', 1),
+        ):
             with self.subTest(body=body):
                 self.opener.open.reset_mock()
                 self.answers[fetcher.MANIFEST] = Response(body)
@@ -313,21 +333,27 @@ class Fetch(unittest.TestCase):
 
     def test_manifest_with_signature_objects_uses_only_the_primary_entry(self):
         body = manifest(self.payload)
-        body = body.replace(b' } }', b' "zipvz" "unused" "sha2vz" "unused" } }')
+        body = body.replace(b" } }", b' "zipvz" "unused" "sha2vz" "unused" } }')
         self.answers[fetcher.MANIFEST] = Response(
             body + b'\n"kvsign2" { "sample" "synthetic-one" }'
-                   b'\n"kvsignatures" { "sample" "synthetic-two" }\n')
+            b'\n"kvsignatures" { "sample" "synthetic-two" }\n'
+        )
         self.assertEqual(fetcher.fetch(self.home), fetcher.State.READY)
         self.assertEqual(self.binary.read_bytes(), CLIENT)
-        self.assertEqual(json.loads(self.receipt.read_bytes())["package_sha256"], digest(self.payload))
+        self.assertEqual(
+            json.loads(self.receipt.read_bytes())["package_sha256"], digest(self.payload)
+        )
 
     def test_malformed_or_ambiguous_manifest_trailers_are_refused(self):
-        for trailer in (b' garbage', b' "kvsign2" "not-an-object"',
-                        b' "kvsign2" { "key" "value"',
-                        b' "kvsign2" { "key" "one" "key" "two" }',
-                        b' "kvsign2" {} "kvsign2" {}',
-                        b' "steamrt64" {}',
-                        b' "kvsign2" {} "'):
+        for trailer in (
+            b" garbage",
+            b' "kvsign2" "not-an-object"',
+            b' "kvsign2" { "key" "value"',
+            b' "kvsign2" { "key" "one" "key" "two" }',
+            b' "kvsign2" {} "kvsign2" {}',
+            b' "steamrt64" {}',
+            b' "kvsign2" {} "',
+        ):
             with self.subTest(trailer=trailer):
                 self.opener.open.reset_mock()
                 self.answers[fetcher.MANIFEST] = Response(manifest(self.payload) + trailer)
@@ -360,8 +386,14 @@ class Fetch(unittest.TestCase):
         self.assertTrue(redirect.closed)
 
     def test_redirect_requires_https_and_same_origin(self):
-        for url in (fetcher.CDN.replace("https:", "http:") + "/target",
-                    "https://example.invalid/target", "https://[bad", "/bad path", "/café", ""):
+        for url in (
+            fetcher.CDN.replace("https:", "http:") + "/target",
+            "https://example.invalid/target",
+            "https://[bad",
+            "/bad path",
+            "/café",
+            "",
+        ):
             with self.subTest(url=url):
                 self.opener.open.reset_mock()
                 redirect = Response(b"ignored", status=302, location=url)
@@ -409,7 +441,9 @@ class Fetch(unittest.TestCase):
         self.assertEqual(response.read_sizes, [9])
 
     def test_package_size_cap_checked_before_request(self):
-        self.answers[fetcher.MANIFEST] = Response(manifest(self.payload, size=fetcher.MAX_PACKAGE + 1))
+        self.answers[fetcher.MANIFEST] = Response(
+            manifest(self.payload, size=fetcher.MAX_PACKAGE + 1)
+        )
         self.fails(fetcher.State.OFFER_CHANGED)
         self.assertEqual(self.opener.open.call_count, 1)
 
@@ -443,15 +477,23 @@ class Fetch(unittest.TestCase):
         self.assertFalse(self.binary.exists())
 
     def test_requires_one_member_with_exact_name(self):
-        for entries in ((), (("steam", CLIENT),), ((fetcher.MEMBER, CLIENT), ("also", CLIENT)),
-                        ((fetcher.MEMBER, CLIENT), (fetcher.MEMBER, CLIENT))):
+        for entries in (
+            (),
+            (("steam", CLIENT),),
+            ((fetcher.MEMBER, CLIENT), ("also", CLIENT)),
+            ((fetcher.MEMBER, CLIENT), (fetcher.MEMBER, CLIENT)),
+        ):
             with self.subTest(entries=entries):
                 self.bad_zip(archive(*entries))
 
     def test_member_size_checked_before_opening(self):
         data = archive((fetcher.MEMBER, CLIENT))
-        with mock.patch.object(fetcher, "MAX_MEMBER", len(CLIENT) - 1), \
-                mock.patch.object(zipfile.ZipFile, "open", side_effect=AssertionError("ZIP member opened")) as opening:
+        with (
+            mock.patch.object(fetcher, "MAX_MEMBER", len(CLIENT) - 1),
+            mock.patch.object(
+                zipfile.ZipFile, "open", side_effect=AssertionError("ZIP member opened")
+            ) as opening,
+        ):
             self.bad_zip(data)
             opening.assert_not_called()
 
@@ -465,7 +507,7 @@ class Fetch(unittest.TestCase):
     def test_member_must_be_little_endian_64_bit_x86_elf(self):
         for offset in (0, 4, 5, 6, 16, 18):
             with self.subTest(offset=offset):
-                wrong = CLIENT[:offset] + b"\0" + CLIENT[offset+1:]
+                wrong = CLIENT[:offset] + b"\0" + CLIENT[offset + 1 :]
                 self.bad_zip(archive((fetcher.MEMBER, wrong)))
 
 

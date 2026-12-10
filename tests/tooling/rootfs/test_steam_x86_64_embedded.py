@@ -35,14 +35,30 @@ class EmbeddedImage(unittest.TestCase):
         self.installed, self.staged, self.app = self.fixture.accepted()
 
     def run_check(self, *arguments: str, decision: str | None = None, app: bool = True):
-        environment = {key: value for key, value in os.environ.items() if key != "PENDING_INPUTS_DECISION"}
+        environment = {
+            key: value for key, value in os.environ.items() if key != "PENDING_INPUTS_DECISION"
+        }
         if decision is not None:
             environment["PENDING_INPUTS_DECISION"] = decision
-        command = [sys.executable, "-B", str(SCRIPT), "--repository", str(self.repo), "--deckarium-image"]
+        command = [
+            sys.executable,
+            "-B",
+            str(SCRIPT),
+            "--repository",
+            str(self.repo),
+            "--deckarium-image",
+        ]
         if app:
             command += ["--app", str(self.app)]
-        return subprocess.run(command + list(arguments), env=environment, check=False,
-                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+        return subprocess.run(
+            command + list(arguments),
+            env=environment,
+            check=False,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
 
     def passes(self, result) -> None:
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -77,8 +93,16 @@ class EmbeddedImage(unittest.TestCase):
     def test_a_staged_release_that_is_not_the_accepted_one_fails(self) -> None:
         other = self.fixture.publish("zstd3-1m", "other-1")
         with contextlib.redirect_stdout(io.StringIO()):
-            self.fixture.stager.main(["--release", str(other), "--repository", str(self.repo),
-                                      "--output", str(self.staged)])
+            self.fixture.stager.main(
+                [
+                    "--release",
+                    str(other),
+                    "--repository",
+                    str(self.repo),
+                    "--output",
+                    str(self.staged),
+                ]
+            )
         self.fails(self.run_check(app=False), "is not the accepted Deckarium image release")
 
     def test_a_staged_image_changed_after_staging_fails(self) -> None:
@@ -118,12 +142,17 @@ class EmbeddedImage(unittest.TestCase):
     def test_a_packaged_system_from_another_stage_fails(self) -> None:
         other = self.fixture.publish("zstd3-1m", "other-1")
         shutil.rmtree(self.app / "deckarium-system")
-        shutil.copytree(other, self.app / "deckarium-system",
-                        ignore=shutil.ignore_patterns("provenance.json", "packages.tsv", "binaries.tsv"))
+        shutil.copytree(
+            other,
+            self.app / "deckarium-system",
+            ignore=shutil.ignore_patterns("provenance.json", "packages.tsv", "binaries.tsv"),
+        )
         self.fails(self.run_check(), "the packaged system")
 
     def test_a_packaged_file_that_is_not_the_staged_one_fails(self) -> None:
-        (self.app / "deckarium-system/inventory/licences.tsv").write_text("package\tlicence\nother\tMIT\n")
+        (self.app / "deckarium-system/inventory/licences.tsv").write_text(
+            "package\tlicence\nother\tMIT\n"
+        )
         self.fails(self.run_check(), "the packaged")
 
     def test_a_missing_packaged_system_fails(self) -> None:
@@ -134,8 +163,12 @@ class EmbeddedImage(unittest.TestCase):
         fx.write(self.repo, f"{fx.RELATIVE}/overlay/etc/example", "two\n")
         fx.commit(self.repo, "change the overlay")
         result = self.run_check()
-        self.fails(result, f"{fx.RELATIVE}/overlay changed", "change the overlay",
-                   f"PENDING_INPUTS_DECISION={fx.RELEASE_ID}")
+        self.fails(
+            result,
+            f"{fx.RELATIVE}/overlay changed",
+            "change the overlay",
+            f"PENDING_INPUTS_DECISION={fx.RELEASE_ID}",
+        )
 
     def test_a_decision_covers_the_pending_change_of_that_release_only(self) -> None:
         fx.write(self.repo, f"{fx.RELATIVE}/overlay/etc/example", "two\n")
@@ -152,7 +185,9 @@ class EmbeddedImage(unittest.TestCase):
 
     def test_a_dirty_input_fails_and_no_decision_covers_it(self) -> None:
         fx.write(self.repo, f"{fx.RELATIVE}/build.sh", "#!/bin/sh\necho dirty\n")
-        self.fails(self.run_check(decision=fx.RELEASE_ID), "uncommitted changes", f"{fx.RELATIVE}/build.sh")
+        self.fails(
+            self.run_check(decision=fx.RELEASE_ID), "uncommitted changes", f"{fx.RELATIVE}/build.sh"
+        )
 
     def test_a_dirty_descriptor_fails(self) -> None:
         fx.write(self.repo, image_release.DESCRIPTOR, image_release.render_no_release())
@@ -160,8 +195,12 @@ class EmbeddedImage(unittest.TestCase):
 
     def test_an_input_added_to_the_list_is_pending(self) -> None:
         fx.write(self.repo, "tools/rootfs/extra.txt", "x\n")
-        fx.write(self.repo, image_release.INPUT_LIST,
-                 (self.repo / image_release.INPUT_LIST).read_text() + "input\ttools/rootfs/extra.txt\tnew\n")
+        fx.write(
+            self.repo,
+            image_release.INPUT_LIST,
+            (self.repo / image_release.INPUT_LIST).read_text()
+            + "input\ttools/rootfs/extra.txt\tnew\n",
+        )
         fx.commit(self.repo, "add an input")
         self.fails(self.run_check(), "is an input now and was not when the release was built")
 
@@ -174,13 +213,29 @@ class EmbeddedImage(unittest.TestCase):
         elsewhere = self.root / "plain"
         elsewhere.mkdir()
         result = subprocess.run(
-            [sys.executable, "-B", str(SCRIPT), "--repository", str(elsewhere), "--deckarium-image"],
-            check=False, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+            [
+                sys.executable,
+                "-B",
+                str(SCRIPT),
+                "--repository",
+                str(elsewhere),
+                "--deckarium-image",
+            ],
+            check=False,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+        )
         self.fails(result, "not a Git work tree")
 
     def test_the_check_is_named_with_the_other_artifacts(self) -> None:
-        result = subprocess.run([sys.executable, "-B", str(SCRIPT), "--repository", str(self.repo)],
-                                check=False, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        result = subprocess.run(
+            [sys.executable, "-B", str(SCRIPT), "--repository", str(self.repo)],
+            check=False,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+        )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("--deckarium-image", result.stderr)
 

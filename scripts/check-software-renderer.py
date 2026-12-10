@@ -112,8 +112,7 @@ def names_vulkan_driver(path: Path, otool: list[str]) -> bool | str:
     )
     if listed.returncode != 0:
         return f"{path}: otool failed: {listed.stderr.strip()}"
-    return any(line.split()[:1] == [VULKAN_DRIVER]
-               for line in listed.stdout.splitlines())
+    return any(line.split()[:1] == [VULKAN_DRIVER] for line in listed.stdout.splitlines())
 
 
 def main() -> int:
@@ -158,24 +157,21 @@ def main() -> int:
                 carriers += 1
             if arguments.absent:
                 if defined:
-                    failures.append(
-                        f"{path}: defines the software renderer's "
-                        f"{defined[0]}")
+                    failures.append(f"{path}: defines the software renderer's {defined[0]}")
                 if llvm:
                     failures.append(f"{path}: defines the LLVM symbol {llvm[0]}")
                 if marked:
-                    failures.append(
-                        f"{path}: holds the software provider's marker")
+                    failures.append(f"{path}: holds the software provider's marker")
                 named = names_vulkan_driver(path, otool)
                 if isinstance(named, str):
                     failures.append(named)
                 elif named:
-                    failures.append(
-                        f"{path}: its load commands name {VULKAN_DRIVER}")
+                    failures.append(f"{path}: its load commands name {VULKAN_DRIVER}")
     if arguments.present and carriers == 0 and not failures:
         failures.append(
             "no binary defines a software Gallium screen: "
-            + ", ".join(str(root) for root in arguments.paths))
+            + ", ".join(str(root) for root in arguments.paths)
+        )
     if failures:
         print("\n".join(failures), file=sys.stderr)
         return 1

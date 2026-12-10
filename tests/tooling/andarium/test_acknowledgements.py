@@ -63,7 +63,12 @@ class AcknowledgementsTests(unittest.TestCase):
         digests = json.loads(ack.RENDERED_DIGESTS.read_bytes())
         self.assertEqual(ack.check_rendered(self.document, digests), [])
         for name, edit in (
-            ("libffi", lambda texts: texts[0].update(text=texts[0]["text"].replace("granted", "denied", 1))),
+            (
+                "libffi",
+                lambda texts: texts[0].update(
+                    text=texts[0]["text"].replace("granted", "denied", 1)
+                ),
+            ),
             ("pcre2", lambda texts: texts[0].update(text=texts[0]["text"][:500])),
             ("libslirp", lambda texts: texts.pop(1)),
         ):
@@ -72,16 +77,30 @@ class AcknowledgementsTests(unittest.TestCase):
                 project = next(row for row in document["projects"] if row["id"] == name)
                 edit(project["texts"])
                 self.assertEqual(self.problems(document), [])
-                self.assertEqual(ack.check_rendered(document, digests),
-                                 [f"project {name}: rendered notice differs from the verified digest"])
+                self.assertEqual(
+                    ack.check_rendered(document, digests),
+                    [f"project {name}: rendered notice differs from the verified digest"],
+                )
 
     def test_shipped_host_notices_include_verbatim_attributions_and_terms(self) -> None:
         # Digests of the source notice spans and the pinned LLVM archive
         # members, independent of the generated digest file.
         expected = (
-            ("mesa", "KosmicKrisp", "b0f7fbe70f6d8e5be4defae0f6bb857ad0d810bd6cfd6e8a90410979d2d4087c"),
-            ("mesa", "KosmicKrisp", "8d91c47ba3d45ba9ae72f5b454fd0e53eb586267c96d52545d64fca72e79a3d8"),
-            ("mesa", "KosmicKrisp", "705cc62bcb39b4c18da5b04c639b330ee006572c4551899f2cb1fcea915daf2d"),
+            (
+                "mesa",
+                "KosmicKrisp",
+                "b0f7fbe70f6d8e5be4defae0f6bb857ad0d810bd6cfd6e8a90410979d2d4087c",
+            ),
+            (
+                "mesa",
+                "KosmicKrisp",
+                "8d91c47ba3d45ba9ae72f5b454fd0e53eb586267c96d52545d64fca72e79a3d8",
+            ),
+            (
+                "mesa",
+                "KosmicKrisp",
+                "705cc62bcb39b4c18da5b04c639b330ee006572c4551899f2cb1fcea915daf2d",
+            ),
             ("mesa", None, "5e440b642bce3465837714c8efae0415b9410be043ef47d1c3a7cf4f623cc21c"),
             ("mesa", None, "e3dd8f67eab9869c1fc4937d718a76d7e8954621dbf67909d002eebca3589d91"),
             ("mesa", None, "7686e44bc0755c24cd38c687d024ada13325ecbb4689dad85ab7af30eca8e7d1"),
@@ -89,20 +108,39 @@ class AcknowledgementsTests(unittest.TestCase):
             ("mesa", None, "31279e12ebd426fb9c4a8e379e7d5d7a718c95276d1698b0f43f5abaeb1d1cc8"),
             ("mesa", None, "64ff347a61e8f111098afc7d01b15b09ec1029bbe180953e538f9f18854f145c"),
             ("mesa", None, "6a94bedb8b707ed97f6e310d0d015ab14e0683ffa0a612b02958581b9cc9fc0e"),
-            ("virglrenderer", None, "8d91c47ba3d45ba9ae72f5b454fd0e53eb586267c96d52545d64fca72e79a3d8"),
+            (
+                "virglrenderer",
+                None,
+                "8d91c47ba3d45ba9ae72f5b454fd0e53eb586267c96d52545d64fca72e79a3d8",
+            ),
             ("libslirp", None, "eacc5db76b5a668e2f6614f3cc7ddfd36e1034165d20cb581ac7a87aba0f0b42"),
             ("libslirp", None, "845e3335aaf4d5c29ee762f3be835208f2c07f1e62605046be1c2038cf729bfa"),
-            ("llvm", "Lavapipe", "8d85c1057d742e597985c7d4e6320b015a9139385cff4cbae06ffc0ebe89afee"),
-            ("llvm", "Lavapipe", "c66aa20ba642ec682ba33135277d3ec39cd76e02b30d04ba78474694f6ce4ee6"),
-            ("llvm", "Lavapipe", "b1cf8c131fde359482a311e7392deb93e5f6c4823af202458848f6acef6c3af5"),
+            (
+                "llvm",
+                "Lavapipe",
+                "8d85c1057d742e597985c7d4e6320b015a9139385cff4cbae06ffc0ebe89afee",
+            ),
+            (
+                "llvm",
+                "Lavapipe",
+                "c66aa20ba642ec682ba33135277d3ec39cd76e02b30d04ba78474694f6ce4ee6",
+            ),
+            (
+                "llvm",
+                "Lavapipe",
+                "b1cf8c131fde359482a311e7392deb93e5f6c4823af202458848f6acef6c3af5",
+            ),
         )
         projects = {project["id"]: project for project in self.document["projects"]}
         for name, framework, digest in expected:
             with self.subTest(project=name, digest=digest):
                 project = projects[name]
                 self.assertEqual(
-                    [text.get("requires_framework", project.get("requires_framework"))
-                     for text in project["texts"] if hashlib.sha256(text["text"].encode()).hexdigest() == digest],
+                    [
+                        text.get("requires_framework", project.get("requires_framework"))
+                        for text in project["texts"]
+                        if hashlib.sha256(text["text"].encode()).hexdigest() == digest
+                    ],
                     [framework],
                 )
 
@@ -119,13 +157,19 @@ class AcknowledgementsTests(unittest.TestCase):
             with self.subTest(framework=framework):
                 document = copy.deepcopy(self.document)
                 for project in document["projects"]:
-                    project["frameworks"] = [name for name in project["frameworks"] if name != framework]
+                    project["frameworks"] = [
+                        name for name in project["frameworks"] if name != framework
+                    ]
                 # A framework only the Simulator embeds is covered by the generator's table.
-                table = {name: covering for name, covering in ack.SIMULATOR_ONLY_FRAMEWORKS.items()
-                         if name != framework}
+                table = {
+                    name: covering
+                    for name, covering in ack.SIMULATOR_ONLY_FRAMEWORKS.items()
+                    if name != framework
+                }
                 found = ack.check_document(document, self.frameworks, self.components, table)
                 self.assertTrue(
-                    any(f"framework {framework} has no acknowledgement" in line for line in found), found
+                    any(f"framework {framework} has no acknowledgement" in line for line in found),
+                    found,
                 )
 
     def test_an_unacknowledged_library_fails(self) -> None:
@@ -133,19 +177,26 @@ class AcknowledgementsTests(unittest.TestCase):
             with self.subTest(component=component):
                 document = copy.deepcopy(self.document)
                 for project in document["projects"]:
-                    project["components"] = [name for name in project["components"] if name != component]
+                    project["components"] = [
+                        name for name in project["components"] if name != component
+                    ]
                 found = self.problems(document)
                 self.assertTrue(
-                    any(f"library {component} has no acknowledgement" in line for line in found), found
+                    any(f"library {component} has no acknowledgement" in line for line in found),
+                    found,
                 )
 
     def test_a_new_framework_or_library_fails(self) -> None:
-        found = ack.check_document(self.document, self.frameworks | {"NewFramework"}, self.components | {"newlib"})
+        found = ack.check_document(
+            self.document, self.frameworks | {"NewFramework"}, self.components | {"newlib"}
+        )
         self.assertTrue(any("NewFramework" in line for line in found), found)
         self.assertTrue(any("newlib" in line for line in found), found)
 
     def test_a_stale_entry_fails(self) -> None:
-        found = ack.check_document(self.document, self.frameworks - {"MesaEGL"}, self.components - {"libslirp"})
+        found = ack.check_document(
+            self.document, self.frameworks - {"MesaEGL"}, self.components - {"libslirp"}
+        )
         self.assertTrue(any("MesaEGL is not embedded" in line for line in found), found)
         self.assertTrue(any("libslirp is in no iOS device prefix" in line for line in found), found)
 
@@ -172,7 +223,13 @@ class AcknowledgementsTests(unittest.TestCase):
     def test_the_overlapping_and_unshipped_names_are_gone(self) -> None:
         names = {project["name"] for project in self.document["projects"]}
         self.assertEqual(names & set(NOT_ACKNOWLEDGED), set())
-        for expected in ("Android Open Source Project", "LineageOS", "Linux", "Mesa", "virglrenderer"):
+        for expected in (
+            "Android Open Source Project",
+            "LineageOS",
+            "Linux",
+            "Mesa",
+            "virglrenderer",
+        ):
             self.assertIn(expected, names)
 
     def test_a_simulator_only_framework_gates_its_notices(self) -> None:
@@ -188,13 +245,21 @@ class AcknowledgementsTests(unittest.TestCase):
         def problems(frameworks, table):
             return ack.check_document(self.document, frameworks, self.components, table)
 
-        self.assertIn("embedded framework Lavapipe has no acknowledgement", problems(self.frameworks, {}))
+        self.assertIn(
+            "embedded framework Lavapipe has no acknowledgement", problems(self.frameworks, {})
+        )
         found = problems(self.frameworks, {"Lavapipe": "no-such-project"})
-        self.assertIn("Simulator-only framework Lavapipe: 'no-such-project' is not a project", found)
-        self.assertIn("acknowledged framework Lavapipe is not embedded",
-                      problems(self.frameworks - {"Lavapipe"}, ack.SIMULATOR_ONLY_FRAMEWORKS))
-        self.assertIn("llvm: requires framework Lavapipe that the application does not embed",
-                      problems(self.frameworks - {"Lavapipe"}, {}))
+        self.assertIn(
+            "Simulator-only framework Lavapipe: 'no-such-project' is not a project", found
+        )
+        self.assertIn(
+            "acknowledged framework Lavapipe is not embedded",
+            problems(self.frameworks - {"Lavapipe"}, ack.SIMULATOR_ONLY_FRAMEWORKS),
+        )
+        self.assertIn(
+            "llvm: requires framework Lavapipe that the application does not embed",
+            problems(self.frameworks - {"Lavapipe"}, {}),
+        )
 
     def test_the_command_line_check_passes(self) -> None:
         result = subprocess.run(
@@ -231,42 +296,74 @@ class TranslatedLibrariesTests(unittest.TestCase):
         components = ack.device_components()
         document = copy.deepcopy(self.document)
         next(p for p in document["projects"] if p["id"] == ack.TRANSLATED_ID)["parent"] = "nothing"
-        self.assertTrue(any("parent 'nothing' is not a project" in line
-                            for line in ack.check_document(document, frameworks, components)))
-        self.assertTrue(any("requires framework UmlArm64Aot that the application does not embed" in line
-                            for line in ack.check_document(self.document, frameworks - {ack.AOT_FRAMEWORK}, components)))
+        self.assertTrue(
+            any(
+                "parent 'nothing' is not a project" in line
+                for line in ack.check_document(document, frameworks, components)
+            )
+        )
+        self.assertTrue(
+            any(
+                "requires framework UmlArm64Aot that the application does not embed" in line
+                for line in ack.check_document(
+                    self.document, frameworks - {ack.AOT_FRAMEWORK}, components
+                )
+            )
+        )
         document = copy.deepcopy(self.document)
         for project in document["projects"]:
-            project["frameworks"] = [name for name in project["frameworks"] if name != ack.AOT_FRAMEWORK]
-        self.assertTrue(any("requires framework UmlArm64Aot that no project acknowledges" in line
-                            for line in ack.check_document(document, frameworks, components)))
+            project["frameworks"] = [
+                name for name in project["frameworks"] if name != ack.AOT_FRAMEWORK
+            ]
+        self.assertTrue(
+            any(
+                "requires framework UmlArm64Aot that no project acknowledges" in line
+                for line in ack.check_document(document, frameworks, components)
+            )
+        )
 
     def artifact(self, libraries: list) -> pathlib.Path:
         directory = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
         (directory / "licences.json").write_text(
-            json.dumps({"release_id": "x", "libraries": libraries}), encoding="utf-8")
+            json.dumps({"release_id": "x", "libraries": libraries}), encoding="utf-8"
+        )
         return directory
 
     def test_each_distinct_notice_is_listed_once_in_a_fixed_order(self) -> None:
         apache = "\n   Apache License\n   Version 2.0\n\n   The terms of the license apply to every file.\n"
         padded = apache.replace("\n\n", "\n  \n")
         libraries = [
-            {"path": "/system/lib64/a.so", "labels": [], "notices": [
-                {"id": "b2", "text": "Permission is hereby granted, free of charge.\n"},
-                {"id": "a1", "text": padded}]},
-            {"path": "/system/lib64/b.so", "labels": [], "notices": [
-                {"id": "a1", "text": apache}, {"id": "c3", "text": "=====\nZ notice\n"}]},
+            {
+                "path": "/system/lib64/a.so",
+                "labels": [],
+                "notices": [
+                    {"id": "b2", "text": "Permission is hereby granted, free of charge.\n"},
+                    {"id": "a1", "text": padded},
+                ],
+            },
+            {
+                "path": "/system/lib64/b.so",
+                "labels": [],
+                "notices": [
+                    {"id": "a1", "text": apache},
+                    {"id": "c3", "text": "=====\nZ notice\n"},
+                ],
+            },
         ]
         with mock.patch.object(ack.release_artifact, "verify", return_value={}):
             notices, _ = ack.translated_notices(self.artifact(libraries))
-        self.assertEqual([n["title"] for n in notices],
-                         ["Apache License", "Permission is hereby granted, free of charge.", "Z notice"])
+        self.assertEqual(
+            [n["title"] for n in notices],
+            ["Apache License", "Permission is hereby granted, free of charge.", "Z notice"],
+        )
         self.assertEqual(notices[0]["text"], min(apache, padded))
         self.assertEqual(notices[1]["text"], "Permission is hereby granted, free of charge.\n")
         self.assertEqual(notices[2]["text"], "=====\nZ notice\n")
         # The same notice under one identifier with texts that differ in white space: one entry.
         with mock.patch.object(ack.release_artifact, "verify", return_value={}):
-            self.assertEqual(ack.translated_notices(self.artifact(list(reversed(libraries))))[0], notices)
+            self.assertEqual(
+                ack.translated_notices(self.artifact(list(reversed(libraries))))[0], notices
+            )
 
     def test_an_artifact_that_is_not_one_or_has_no_notice_is_refused(self) -> None:
         empty = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -278,8 +375,13 @@ class TranslatedLibrariesTests(unittest.TestCase):
                 ack.translated_notices(self.artifact([{"path": "/p", "labels": [], "notices": []}]))
 
     def test_licences_that_do_not_list_notices_are_refused(self) -> None:
-        for licences in ({}, {"libraries": None}, {"libraries": [{"path": "/p"}]},
-                         {"libraries": [{"notices": [{"id": "a"}]}]}, {"libraries": []}):
+        for licences in (
+            {},
+            {"libraries": None},
+            {"libraries": [{"path": "/p"}]},
+            {"libraries": [{"notices": [{"id": "a"}]}]},
+            {"libraries": []},
+        ):
             with self.subTest(licences=licences), self.assertRaises(ack.Problem):
                 ack.notices_of(licences)
 
@@ -310,10 +412,16 @@ class TranslatedLibrariesTests(unittest.TestCase):
         # Spanish end with it and a full stop; the Chinese and Japanese sentences go on after the quoted title.
         self.assertTrue(APPROVED_PARAGRAPH.endswith(f"{ROW_TITLE}."))
         for language, title in strings[ROW_TITLE]["localizations"].items():
-            paragraph = strings[APPROVED_PARAGRAPH]["localizations"][language]["stringUnit"]["value"]
+            paragraph = strings[APPROVED_PARAGRAPH]["localizations"][language]["stringUnit"][
+                "value"
+            ]
             self.assertIn(title["stringUnit"]["value"], paragraph, language)
         spanish = strings[ROW_TITLE]["localizations"]["es"]["stringUnit"]["value"]
-        self.assertTrue(strings[APPROVED_PARAGRAPH]["localizations"]["es"]["stringUnit"]["value"].endswith(f"{spanish}."))
+        self.assertTrue(
+            strings[APPROVED_PARAGRAPH]["localizations"]["es"]["stringUnit"]["value"].endswith(
+                f"{spanish}."
+            )
+        )
 
 
 class GeneratedFromTests(unittest.TestCase):
@@ -334,7 +442,10 @@ class GeneratedFromTests(unittest.TestCase):
             ("not an object", lambda d: d.__setitem__(ack.GENERATED_FROM, "x")),
             ("no digest", lambda d: d[ack.GENERATED_FROM].clear()),
             ("short", lambda d: d[ack.GENERATED_FROM].update({ack.AOT_LICENCES_KEY: "ab" * 31})),
-            ("upper case", lambda d: d[ack.GENERATED_FROM].update({ack.AOT_LICENCES_KEY: "AB" * 32})),
+            (
+                "upper case",
+                lambda d: d[ack.GENERATED_FROM].update({ack.AOT_LICENCES_KEY: "AB" * 32}),
+            ),
             ("not text", lambda d: d[ack.GENERATED_FROM].update({ack.AOT_LICENCES_KEY: 7})),
         ):
             with self.subTest(label):
@@ -345,16 +456,26 @@ class GeneratedFromTests(unittest.TestCase):
 
     def test_the_digest_is_that_of_the_licences_the_notices_were_read_from(self) -> None:
         directory = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
-        libraries = [{"path": "/system/lib64/a.so", "labels": [], "notices": [{"id": "a", "text": "Notice A\n"}]}]
+        libraries = [
+            {
+                "path": "/system/lib64/a.so",
+                "labels": [],
+                "notices": [{"id": "a", "text": "Notice A\n"}],
+            }
+        ]
         (directory / "licences.json").write_text(
-            json.dumps({"release_id": "x", "libraries": libraries}), encoding="utf-8")
+            json.dumps({"release_id": "x", "libraries": libraries}), encoding="utf-8"
+        )
         with mock.patch.object(ack.release_artifact, "verify", return_value={}):
             _, digest = ack.translated_notices(directory)
-        self.assertEqual(digest, hashlib.sha256((directory / "licences.json").read_bytes()).hexdigest())
+        self.assertEqual(
+            digest, hashlib.sha256((directory / "licences.json").read_bytes()).hexdigest()
+        )
 
     def test_the_archive_check_reads_the_keys_the_generator_writes(self) -> None:
         spec = importlib.util.spec_from_file_location(
-            "check_embedded_artifacts", REPOSITORY / "scripts/check-embedded-artifacts.py")
+            "check_embedded_artifacts", REPOSITORY / "scripts/check-embedded-artifacts.py"
+        )
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         self.assertEqual(module.ACKNOWLEDGEMENTS_FROM, ack.GENERATED_FROM)
@@ -396,12 +517,17 @@ class RootProjectsTests(unittest.TestCase):
         for identifier, (copyright, label, spdx) in wanted.items():
             with self.subTest(project=identifier):
                 project = self.projects[identifier]
-                self.assertEqual((project["copyright"], project["license"], project["spdx"]), (copyright, label, spdx))
+                self.assertEqual(
+                    (project["copyright"], project["license"], project["spdx"]),
+                    (copyright, label, spdx),
+                )
 
     def test_each_names_the_magisk_project_and_the_version_as_the_source(self) -> None:
         for identifier in ("magisk", "busybox"):
             with self.subTest(project=identifier):
-                notice = next(t for t in self.projects[identifier]["texts"] if t["title"] == "Source code")
+                notice = next(
+                    t for t in self.projects[identifier]["texts"] if t["title"] == "Source code"
+                )
                 self.assertEqual(notice["text"], ack.MAGISK_SOURCE_NOTICE)
         self.assertIn(ack.MAGISK_SOURCE, ack.MAGISK_SOURCE_NOTICE)
         self.assertEqual(ack.MAGISK_SOURCE, "https://github.com/topjohnwu/Magisk")
@@ -417,12 +543,18 @@ class RootProjectsTests(unittest.TestCase):
         root = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
         original = b"GNU GENERAL PUBLIC LICENSE\r\nVersion 3\r\n"
         pins = {}
-        for name, data in (("one", original), ("two", original), ("three", original.replace(b"\r\n", b"\n"))):
+        for name, data in (
+            ("one", original),
+            ("two", original),
+            ("three", original.replace(b"\r\n", b"\n")),
+        ):
             (root / name).mkdir()
             (root / name / "COPYING").write_bytes(data)
             pins[f"{name}/COPYING"] = hashlib.sha256(data).hexdigest()
         texts = ack.Texts(root, None, pins)
-        self.assertEqual(texts.agreeing((("one", "COPYING"), ("two", "COPYING"))).encode(), original)
+        self.assertEqual(
+            texts.agreeing((("one", "COPYING"), ("two", "COPYING"))).encode(), original
+        )
         with self.assertRaisesRegex(ack.Problem, "copies of one license text differ"):
             texts.agreeing((("one", "COPYING"), ("three", "COPYING")))
 
@@ -441,14 +573,17 @@ class VerbatimNoticesTests(unittest.TestCase):
         "\ta copy of this software and its associated documentation files, with\r\n"
         "\tthe conditions given below.  \r\n"
     )
-    EPOXY_NOTICE = "/*\n * Example libepoxy notice.\n * Copyright Example Author <author@example.org>.\n */\n"
+    EPOXY_NOTICE = (
+        "/*\n * Example libepoxy notice.\n * Copyright Example Author <author@example.org>.\n */\n"
+    )
     PCRE_NOTICE = "PCRE2 fixture\n\n| File | SPDX identifier |\n| pcre2.c | BSD-3-Clause |\n"
     GVDB_NOTICE = "   GVDB's own LGPL copy\n"
     GPL3_NOTICE = "   Independent GPL-3 text\n"
     SOURCES = {
         "mesa/docs/license.rst": MESA_NOTICE,
         "mesa/src/mesa/main/context.c": MESA_HEADER + "\nvoid render(void);\n",
-        "mesa/licenses/MIT": "License-Text:\nCopyright (c) <year> <copyright holders>\n\n" + MIT_TERMS,
+        "mesa/licenses/MIT": "License-Text:\nCopyright (c) <year> <copyright holders>\n\n"
+        + MIT_TERMS,
         "venus-protocol/templates/common.h": VENUS_HEADER + "\nint fixture;\n",
         "venus-protocol/xmls/VK_MESA_venus_protocol.xml": f"<registry><comment>{VENUS_XML}</comment></registry>",
         "virglrenderer/COPYING": VIRGL_NOTICE,
@@ -480,7 +615,9 @@ class VerbatimNoticesTests(unittest.TestCase):
 
     def generate(self) -> tuple[dict, dict]:
         llvm = ack.project_entry(id="llvm", texts=[{"text": "Synthetic LLVM permission.\n"}])
-        table = ack.build(self.texts, [{"title": "Notice", "text": "Notice"}], "cd" * 32, llvm, "BLAKE3 terms")
+        table = ack.build(
+            self.texts, [{"title": "Notice", "text": "Notice"}], "cd" * 32, llvm, "BLAKE3 terms"
+        )
         document = json.loads(ack.render(table))
         return document, {project["id"]: project for project in document["projects"]}
 
@@ -496,8 +633,10 @@ class VerbatimNoticesTests(unittest.TestCase):
 
     def test_graphics_use_original_notices_not_a_filled_template(self) -> None:
         document, projects = self.generate()
-        self.assertEqual(projects["mesa"]["texts"],
-                         [{"text": self.MESA_NOTICE}, {"text": self.MESA_HEADER}, {"text": "BLAKE3 terms"}])
+        self.assertEqual(
+            projects["mesa"]["texts"],
+            [{"text": self.MESA_NOTICE}, {"text": self.MESA_HEADER}, {"text": "BLAKE3 terms"}],
+        )
         venus = projects["venus-protocol"]
         self.assertEqual(venus["texts"], [{"text": self.VENUS_HEADER}, {"text": self.VENUS_XML}])
         self.assertEqual(venus["licenses"], ["mit"])
@@ -506,7 +645,9 @@ class VerbatimNoticesTests(unittest.TestCase):
     def test_changed_source_bytes_do_not_match_the_reviewed_digest(self) -> None:
         relative = "virglrenderer/COPYING"
         (self.root / relative).write_bytes(self.VIRGL_NOTICE.encode() + b"\n")
-        with self.assertRaisesRegex(ack.Problem, f"{relative} does not match its pinned notice digest"):
+        with self.assertRaisesRegex(
+            ack.Problem, f"{relative} does not match its pinned notice digest"
+        ):
             self.generate()
 
 

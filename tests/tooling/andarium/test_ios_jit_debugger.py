@@ -39,9 +39,9 @@ REGION = 0x10_4000_0000
 PAGE = debugger.PAGE_BYTES
 
 
-def service(*, fail_at: int | None = None,
-            mode: debugger.BlessMode = debugger.BlessMode()
-            ) -> tuple[debugger.JitService, list[int], list[str]]:
+def service(
+    *, fail_at: int | None = None, mode: debugger.BlessMode = debugger.BlessMode()
+) -> tuple[debugger.JitService, list[int], list[str]]:
     writes: list[int] = []
     messages: list[str] = []
     sizes: list[int] = []
@@ -74,8 +74,8 @@ class ServiceTests(unittest.TestCase):
 
     def test_a_request_the_debugger_cannot_serve_is_refused_with_no_write(self) -> None:
         for address, length in (
-            (0, PAGE),                       # the process must map the region
-            (REGION + 8, PAGE),              # not page aligned
+            (0, PAGE),  # the process must map the region
+            (REGION + 8, PAGE),  # not page aligned
             (debugger.ADDRESS_LIMIT - PAGE, 2 * PAGE),  # past 40 bits
         ):
             with self.subTest(address=address):
@@ -94,8 +94,8 @@ class ServiceTests(unittest.TestCase):
     def test_an_empty_region_needs_no_write(self) -> None:
         jit, writes, _ = service()
         self.assertEqual(
-            jit.handle(debugger.decode(debugger.PREPARE, REGION, 0)),
-            debugger.Reply(x0=REGION))
+            jit.handle(debugger.decode(debugger.PREPARE, REGION, 0)), debugger.Reply(x0=REGION)
+        )
         self.assertEqual(writes, [])
 
     def test_detach_is_asked_for_once_and_remembered(self) -> None:
@@ -125,8 +125,10 @@ class BlessModeTests(unittest.TestCase):
 
     def test_the_modes_are_named_as_given(self) -> None:
         for text, kind, pages in (
-            ("packet", "packet", 1), ("sbwrite", "sbwrite", 1),
-            ("chunk:1", "chunk", 1), ("chunk:8", "chunk", 8),
+            ("packet", "packet", 1),
+            ("sbwrite", "sbwrite", 1),
+            ("chunk:1", "chunk", 1),
+            ("chunk:8", "chunk", 8),
             ("chunk:1024", "chunk", 1024),
         ):
             with self.subTest(text=text):
@@ -136,8 +138,19 @@ class BlessModeTests(unittest.TestCase):
         self.assertEqual(debugger.BlessMode(), debugger.parse_bless_mode("packet"))
 
     def test_any_other_mode_is_refused(self) -> None:
-        for text in ("", "Packet", "packet:2", "sbwrite:1", "chunk", "chunk:",
-                     "chunk:0", "chunk:-8", "chunk:1025", "chunk:8x", "pages:8"):
+        for text in (
+            "",
+            "Packet",
+            "packet:2",
+            "sbwrite:1",
+            "chunk",
+            "chunk:",
+            "chunk:0",
+            "chunk:-8",
+            "chunk:1025",
+            "chunk:8x",
+            "pages:8",
+        ):
             with self.subTest(text=text):
                 with self.assertRaises(argparse.ArgumentTypeError):
                     debugger.parse_bless_mode(text)
@@ -152,8 +165,7 @@ class BlessModeTests(unittest.TestCase):
 
     def test_the_writes_cover_the_region_once_in_order(self) -> None:
         for pages in (1, 2, 8, 64):
-            for length in (1, PAGE, PAGE + 1, 7 * PAGE, 64 * PAGE, 65 * PAGE - 8,
-                           7584 * PAGE):
+            for length in (1, PAGE, PAGE + 1, 7 * PAGE, 64 * PAGE, 65 * PAGE - 8, 7584 * PAGE):
                 with self.subTest(pages=pages, length=length):
                     spans = list(debugger.write_spans(REGION, length, pages))
                     self.assertEqual(spans[0][0], REGION)
@@ -163,8 +175,7 @@ class BlessModeTests(unittest.TestCase):
                     self.assertEqual(sum(size for _, size in spans), length)
                     self.assertLessEqual(spans[-1][1], pages * PAGE)
                     self.assertGreater(spans[-1][1], 0)
-                    self.assertEqual(
-                        len(spans), -(-debugger.page_count(length) // pages))
+                    self.assertEqual(len(spans), -(-debugger.page_count(length) // pages))
                     self.assertTrue(all(start % PAGE == 0 for start, _ in spans))
 
     def test_a_chunked_request_writes_spans_and_counts_every_page(self) -> None:
@@ -177,12 +188,10 @@ class BlessModeTests(unittest.TestCase):
         self.assertRegex(messages[-1], r"19 pages in [0-9.]+ s \(chunk:8, 3 writes\)$")
         # The runner still reads the region and its time from the line.
         record = runner.jit_record("", messages[-1])
-        self.assertEqual(
-            (record["region_bytes"], record["region_pages"]), (19 * PAGE, 19))
+        self.assertEqual((record["region_bytes"], record["region_pages"]), (19 * PAGE, 19))
 
     def test_a_chunk_that_fails_refuses_the_whole_request(self) -> None:
-        jit, writes, messages = service(
-            fail_at=1, mode=debugger.BlessMode("chunk", 8))
+        jit, writes, messages = service(fail_at=1, mode=debugger.BlessMode("chunk", 8))
         reply = jit.handle(debugger.decode(debugger.PREPARE, REGION, 19 * PAGE))
         self.assertEqual(reply, debugger.Reply(x0=0))
         self.assertEqual(len(writes), 1)
@@ -220,9 +229,14 @@ class FakeLldb:
         def Succeeded(self) -> bool:
             return self.ok
 
-    def __init__(self, requests: list[tuple[int, int, int]], *,
-                 write_memory_short: bool = False, read_cache: str = "false",
-                 read_cache_fault: str = "") -> None:
+    def __init__(
+        self,
+        requests: list[tuple[int, int, int]],
+        *,
+        write_memory_short: bool = False,
+        read_cache: str = "false",
+        read_cache_fault: str = "",
+    ) -> None:
         # The debugger's disable-memory-cache setting, and how a command on
         # it goes wrong: "show" or "set" fails, or "ignored" succeeds and
         # changes nothing.
@@ -256,8 +270,9 @@ class FakeLldb:
             if self.read_cache_fault == verb:
                 result.ok = False
             elif verb == "show":
-                result.output = (f"target.process.disable-memory-cache "
-                                 f"(boolean) = {self.read_cache}\n")
+                result.output = (
+                    f"target.process.disable-memory-cache (boolean) = {self.read_cache}\n"
+                )
             elif self.read_cache_fault != "ignored":
                 self.read_cache = words[-1]
         packet = debugger.re.search(r'packet send "([^"]*)"', command)
@@ -326,8 +341,13 @@ class FakeLldb:
     def serve(self, **options) -> list[str]:
         messages: list[str] = []
         module = types.ModuleType("lldb")
-        for name in ("SBError", "SBCommandReturnObject", "eStateStopped",
-                     "eStateExited", "eStateDetached"):
+        for name in (
+            "SBError",
+            "SBCommandReturnObject",
+            "eStateStopped",
+            "eStateExited",
+            "eStateDetached",
+        ):
             setattr(module, name, getattr(self, name))
         with mock.patch.dict(sys.modules, {"lldb": module}):
             debugger._serve(self, 60, messages.append, **options)
@@ -341,9 +361,13 @@ class LldbTests(unittest.TestCase):
         return [(debugger.PREPARE, REGION, pages * PAGE), (debugger.DETACH, 0, 0)]
 
     def packets(self, fake: FakeLldb) -> list[str]:
-        return [match[1] for event in fake.events if event[0] == "command"
-                for match in [debugger.re.search(r'send "([^"]*)"', event[1])]
-                if match]
+        return [
+            match[1]
+            for event in fake.events
+            if event[0] == "command"
+            for match in [debugger.re.search(r'send "([^"]*)"', event[1])]
+            if match
+        ]
 
     def writes(self, fake: FakeLldb) -> list[tuple[int, bytes]]:
         return [(event[1], event[2]) for event in fake.events if event[0] == "write"]
@@ -351,25 +375,28 @@ class LldbTests(unittest.TestCase):
     def test_the_default_sends_one_packet_for_a_byte_of_each_page(self) -> None:
         fake = FakeLldb(self.requests(3))
         fake.serve()
-        self.assertEqual(
-            self.packets(fake), [f"M{REGION + n * PAGE:x},1:69" for n in range(3)])
+        self.assertEqual(self.packets(fake), [f"M{REGION + n * PAGE:x},1:69" for n in range(3)])
         self.assertEqual(self.writes(fake), [])
         self.assertEqual(fake.results, [REGION])
 
     def test_sbwrite_writes_that_byte_through_the_scripting_api(self) -> None:
         fake = FakeLldb(self.requests(3))
         fake.serve(mode=debugger.parse_bless_mode("sbwrite"))
-        self.assertEqual(
-            self.writes(fake), [(REGION + n * PAGE, b"\x69") for n in range(3)])
+        self.assertEqual(self.writes(fake), [(REGION + n * PAGE, b"\x69") for n in range(3)])
         self.assertEqual(self.packets(fake), [])
         self.assertEqual(fake.results, [REGION])
 
     def test_chunk_writes_zero_filled_pages(self) -> None:
         fake = FakeLldb(self.requests(5))
         fake.serve(mode=debugger.parse_bless_mode("chunk:2"))
-        self.assertEqual(self.writes(fake), [
-            (REGION, bytes(2 * PAGE)), (REGION + 2 * PAGE, bytes(2 * PAGE)),
-            (REGION + 4 * PAGE, bytes(PAGE))])
+        self.assertEqual(
+            self.writes(fake),
+            [
+                (REGION, bytes(2 * PAGE)),
+                (REGION + 2 * PAGE, bytes(2 * PAGE)),
+                (REGION + 4 * PAGE, bytes(PAGE)),
+            ],
+        )
         self.assertEqual(fake.results, [REGION])
 
     def test_a_write_that_stays_short_refuses_the_request(self) -> None:
@@ -387,21 +414,18 @@ class LldbTests(unittest.TestCase):
         first = fake.events.index(("continue",))
         before = fake.events[:first]
         self.assertEqual(
-            [event for event in before if event[0] == "read"], [("read", 0x1000, 1)] * 4)
+            [event for event in before if event[0] == "read"], [("read", 0x1000, 1)] * 4
+        )
         commands = [event[1] for event in before if event[0] == "command"]
-        self.assertEqual(
-            sum('packet send "qC"' in command for command in commands), 4)
+        self.assertEqual(sum('packet send "qC"' in command for command in commands), 4)
         # The cache is off while the calls are timed and as before after them.
-        off = commands.index(
-            "settings set target.process.disable-memory-cache true")
-        back = commands.index(
-            "settings set target.process.disable-memory-cache false")
-        self.assertTrue(all(
-            off < n < back for n, command in enumerate(commands)
-            if "qC" in command))
+        off = commands.index("settings set target.process.disable-memory-cache true")
+        back = commands.index("settings set target.process.disable-memory-cache false")
+        self.assertTrue(
+            all(off < n < back for n, command in enumerate(commands) if "qC" in command)
+        )
         self.assertEqual(fake.read_cache, "false")
-        self.assertEqual(
-            sum(message.startswith("round trip probe: 4 ") for message in messages), 2)
+        self.assertEqual(sum(message.startswith("round trip probe: 4 ") for message in messages), 2)
 
     def test_the_probe_leaves_a_cache_that_was_off_as_it_was(self) -> None:
         fake = FakeLldb(self.requests(1), read_cache="true")
@@ -409,21 +433,22 @@ class LldbTests(unittest.TestCase):
         self.assertEqual(fake.read_cache, "true")
 
     def test_the_probe_times_nothing_unless_the_cache_is_off(self) -> None:
-        for fault, said in (("show", "could not be read"),
-                            ("set", "could not be turned off"),
-                            ("ignored", "could not be turned off")):
+        for fault, said in (
+            ("show", "could not be read"),
+            ("set", "could not be turned off"),
+            ("ignored", "could not be turned off"),
+        ):
             with self.subTest(fault=fault):
                 fake = FakeLldb(self.requests(1), read_cache_fault=fault)
                 messages = fake.serve(probes=4)
+                self.assertFalse([event for event in fake.events if event[0] == "read"])
                 self.assertFalse(
-                    [event for event in fake.events if event[0] == "read"])
-                self.assertFalse(any(
-                    "qC" in event[1] for event in fake.events
-                    if event[0] == "command"))
+                    any("qC" in event[1] for event in fake.events if event[0] == "command")
+                )
                 self.assertEqual(fake.read_cache, "false")
-                (line,) = [m for m in messages
-                           if m.startswith("round trip probe:")
-                           and "put back" not in m]
+                (line,) = [
+                    m for m in messages if m.startswith("round trip probe:") and "put back" not in m
+                ]
                 self.assertIn(said, line)
                 # The region is served all the same.
                 self.assertEqual(fake.results, [REGION])
@@ -432,8 +457,11 @@ class LldbTests(unittest.TestCase):
         fake = FakeLldb(self.requests(1))
         fake.serve()
         self.assertFalse([event for event in fake.events if event[0] == "read"])
-        self.assertFalse(any("disable-memory-cache" in event[1]
-                             for event in fake.events if event[0] == "command"))
+        self.assertFalse(
+            any(
+                "disable-memory-cache" in event[1] for event in fake.events if event[0] == "command"
+            )
+        )
 
 
 class HostSideTests(unittest.TestCase):
@@ -442,15 +470,25 @@ class HostSideTests(unittest.TestCase):
     attaching to that one leaves the new process stopped for ever; devicectl
     writes no report of the launch while it holds the console."""
 
-    LISTING = {"result": {"runningProcesses": [
-        {"executable": "file:///usr/libexec/other", "processIdentifier": 90},
-        {"executable": "file:///private/var/containers/Bundle/Application/X/Andarium.app/Andarium",
-         "processIdentifier": 1234},
-        {"executable": "file:///private/var/containers/Bundle/Application/Y/Andarium.app/Andarium",
-         "processIdentifier": 2345},
-        {"executable": "file:///private/var/containers/Bundle/Application/Z/AndariumPreview.app/AndariumPreview",
-         "processIdentifier": 3456},
-    ]}}
+    LISTING = {
+        "result": {
+            "runningProcesses": [
+                {"executable": "file:///usr/libexec/other", "processIdentifier": 90},
+                {
+                    "executable": "file:///private/var/containers/Bundle/Application/X/Andarium.app/Andarium",
+                    "processIdentifier": 1234,
+                },
+                {
+                    "executable": "file:///private/var/containers/Bundle/Application/Y/Andarium.app/Andarium",
+                    "processIdentifier": 2345,
+                },
+                {
+                    "executable": "file:///private/var/containers/Bundle/Application/Z/AndariumPreview.app/AndariumPreview",
+                    "processIdentifier": 3456,
+                },
+            ]
+        }
+    }
 
     def test_every_pid_of_the_application_is_found(self) -> None:
         self.assertEqual(debugger.find_pids(self.LISTING, "Andarium"), {1234, 2345})
@@ -473,25 +511,32 @@ class HostSideTests(unittest.TestCase):
     def test_the_launch_s_process_is_the_one_not_listed_before_it(self) -> None:
         # The older instance (1234) is still listed after the launch, and
         # is the larger of the two pids this time.
-        with self.listings({1234, 9000}, {1234, 9000}, {1234, 9000, 8000}), \
-                mock.patch.object(debugger.time, "sleep"):
+        with (
+            self.listings({1234, 9000}, {1234, 9000}, {1234, 9000, 8000}),
+            mock.patch.object(debugger.time, "sleep"),
+        ):
             self.assertEqual(debugger.launched_pid("device", "Andarium", {1234, 9000}, 30), 8000)
 
     def test_an_older_instance_alone_is_not_the_launch(self) -> None:
         clock = iter(range(0, 1000, 5))
-        with self.listings({1234}), \
-                mock.patch.object(debugger.time, "sleep"), \
-                mock.patch.object(debugger.time, "monotonic", side_effect=lambda: next(clock)):
+        with (
+            self.listings({1234}),
+            mock.patch.object(debugger.time, "sleep"),
+            mock.patch.object(debugger.time, "monotonic", side_effect=lambda: next(clock)),
+        ):
             with self.assertRaises(debugger.DebuggerError):
                 debugger.launched_pid("device", "Andarium", {1234}, 20)
 
     def test_a_failed_listing_is_tried_again_until_the_bound(self) -> None:
         clock = iter(range(0, 1000, 5))
         failing = mock.patch.object(
-            debugger, "application_pids",
-            side_effect=[debugger.DebuggerError("no list"), {7}])
-        with failing, mock.patch.object(debugger.time, "sleep"), \
-                mock.patch.object(debugger.time, "monotonic", side_effect=lambda: next(clock)):
+            debugger, "application_pids", side_effect=[debugger.DebuggerError("no list"), {7}]
+        )
+        with (
+            failing,
+            mock.patch.object(debugger.time, "sleep"),
+            mock.patch.object(debugger.time, "monotonic", side_effect=lambda: next(clock)),
+        ):
             self.assertEqual(debugger.launched_pid("device", "Andarium", set(), 60), 7)
 
     def test_a_listing_the_device_does_not_give_is_an_error_not_an_empty_baseline(self) -> None:
@@ -507,8 +552,7 @@ class HostSideTests(unittest.TestCase):
         self.assertEqual(command[-1], "com.example.app")
 
     def test_lldb_attaches_to_the_pid_and_serves_with_a_log_and_a_bound(self) -> None:
-        command = debugger.attach_command(
-            "device", 77, pathlib.Path("/work/serve.log"), 900)
+        command = debugger.attach_command("device", 77, pathlib.Path("/work/serve.log"), 900)
         self.assertEqual(command[:3], ["xcrun", "lldb", "-b"])
         script = " ".join(command)
         self.assertIn("device select device", script)
@@ -517,17 +561,21 @@ class HostSideTests(unittest.TestCase):
         self.assertIn("jit_serve --log /work/serve.log --timeout 900", script)
 
     def test_the_default_serve_asks_for_nothing_new(self) -> None:
-        command = debugger.attach_command(
-            "device", 77, pathlib.Path("/work/serve.log"), 900)
+        command = debugger.attach_command("device", 77, pathlib.Path("/work/serve.log"), 900)
         script = " ".join(command)
         for absent in ("--bless-mode", "--rtt-probe", "load-on-demand"):
             self.assertNotIn(absent, script)
 
     def test_the_options_reach_lldb_and_the_serving_command(self) -> None:
         command = debugger.attach_command(
-            "device", 77, pathlib.Path("/work/serve.log"), 900,
+            "device",
+            77,
+            pathlib.Path("/work/serve.log"),
+            900,
             bless_mode=debugger.parse_bless_mode("chunk:8"),
-            rtt_probe_count=100, lazy_symbols=True)
+            rtt_probe_count=100,
+            lazy_symbols=True,
+        )
         setting = command.index("settings set symbols.load-on-demand true")
         self.assertLess(setting, command.index("device select device"))
         self.assertEqual(command[setting - 1], "-o")
@@ -536,25 +584,29 @@ class HostSideTests(unittest.TestCase):
     def test_the_serving_command_reads_its_own_options(self) -> None:
         seen: dict = {}
         command = debugger.attach_command(
-            "device", 77, pathlib.Path("/work/serve.log"), 60,
-            bless_mode=debugger.parse_bless_mode("sbwrite"), rtt_probe_count=9)
+            "device",
+            77,
+            pathlib.Path("/work/serve.log"),
+            60,
+            bless_mode=debugger.parse_bless_mode("sbwrite"),
+            rtt_probe_count=9,
+        )
         name, arguments = command[-1].split(" ", 1)
         self.assertEqual(name, "jit_serve")
         arguments = arguments.replace("/work/serve.log", "/dev/null")
-        with mock.patch.object(debugger, "_serve",
-                               side_effect=lambda *_, **options: seen.update(options)):
+        with mock.patch.object(
+            debugger, "_serve", side_effect=lambda *_, **options: seen.update(options)
+        ):
             debugger.serve(None, arguments, None, None, None)
-        self.assertEqual(
-            seen, {"mode": debugger.BlessMode("sbwrite"), "probes": 9})
+        self.assertEqual(seen, {"mode": debugger.BlessMode("sbwrite"), "probes": 9})
 
     def test_serving_starts_lldb_on_the_given_pid_without_listing_processes(self) -> None:
         capture = mock.Mock(redact=debugger.ios_device.device_pattern("device"))
         with mock.patch.object(debugger.subprocess, "run") as run:
             debugger.start_serving(
-                "device", 4242, pathlib.Path("/work/serve.log"),
-                serve_timeout=60, capture=capture)
-        self.assertIn("device process attach -p 4242",
-                      " ".join(capture.start.call_args.args[0]))
+                "device", 4242, pathlib.Path("/work/serve.log"), serve_timeout=60, capture=capture
+            )
+        self.assertIn("device process attach -p 4242", " ".join(capture.start.call_args.args[0]))
         run.assert_not_called()
 
     def test_the_stand_in_filters_both_debugger_logs(self) -> None:
@@ -566,23 +618,30 @@ class HostSideTests(unittest.TestCase):
         def popen(command, *, env, **kwargs):
             self.assertEqual(kwargs["stdout"], debugger.subprocess.PIPE)
             stderr = io.StringIO()
-            with mock.patch.dict(debugger.os.environ, env, clear=True), \
-                    contextlib.redirect_stderr(stderr), \
-                    mock.patch.object(debugger, "_serve",
-                                      side_effect=lambda _lldb, _timeout, log, **_: log(diagnostics)):
+            with (
+                mock.patch.dict(debugger.os.environ, env, clear=True),
+                contextlib.redirect_stderr(stderr),
+                mock.patch.object(
+                    debugger,
+                    "_serve",
+                    side_effect=lambda _lldb, _timeout, log, **_: log(diagnostics),
+                ),
+            ):
                 command_name, arguments = command[-1].split(" ", 1)
                 self.assertEqual(command_name, "jit_serve")
                 debugger.serve(None, arguments, None, None, None)
-            return mock.Mock(stdout=io.BytesIO(
-                f"(lldb) device select {selector}\n{stderr.getvalue()}".encode()
-            ))
+            return mock.Mock(
+                stdout=io.BytesIO(f"(lldb) device select {selector}\n{stderr.getvalue()}".encode())
+            )
 
         with tempfile.TemporaryDirectory() as scratch:
             root = pathlib.Path(scratch)
             lldb_log = root / "lldb.log"
             service_log = root / "jit-debugger.log"
-            with lldb_log.open("wb") as output, \
-                    mock.patch.object(debugger.subprocess, "Popen", side_effect=popen):
+            with (
+                lldb_log.open("wb") as output,
+                mock.patch.object(debugger.subprocess, "Popen", side_effect=popen),
+            ):
                 capture = debugger.ios_device.DeviceLog(output, redact)
                 debugger.start_serving(selector, 42, service_log, capture=capture)
                 capture.finish()
@@ -600,72 +659,76 @@ INSTANCE = "ANDARIUM_GUEST_INSTANCE=debugger-test"
 
 def andarium_settings(pairs: list[str], **keywords: bool) -> dict[str, str]:
     return debugger.launch_settings(
-        andarium.BUNDLE_ID, [INSTANCE, *pairs], process_name="Andarium",
-        **keywords)
+        andarium.BUNDLE_ID, [INSTANCE, *pairs], process_name="Andarium", **keywords
+    )
 
 
 def orchid_settings(pairs: list[str], **keywords: bool) -> dict[str, str]:
     """The settings of an application that is not Andarium."""
-    return debugger.launch_settings(
-        "com.example.Orchid", pairs, process_name="Orchid", **keywords)
+    return debugger.launch_settings("com.example.Orchid", pairs, process_name="Orchid", **keywords)
 
 
 # An Andarium signed under another identifier, and where a device keeps an
 # installed application.
 RESIGNED = "com.example.ABCDE12345.andarium"
-INSTALLED_PATH = (
-    "/private/var/containers/Bundle/Application/synthetic/Andarium.app")
+INSTALLED_PATH = "/private/var/containers/Bundle/Application/synthetic/Andarium.app"
 
 
 class LaunchSettingsTests(unittest.TestCase):
     def test_an_andarium_launch_keeps_the_phone_silent_by_default(self) -> None:
         self.assertEqual(
             andarium_settings(["ANDARIUM_JIT=1"]),
-            {"ANDARIUM_GUEST_INSTANCE": "debugger-test",
-             "ANDARIUM_JIT": "1", "ANDARIUM_HAPTICS": "0",
-             "ANDARIUM_JIT_DEBUGGER": "1"})
+            {
+                "ANDARIUM_GUEST_INSTANCE": "debugger-test",
+                "ANDARIUM_JIT": "1",
+                "ANDARIUM_HAPTICS": "0",
+                "ANDARIUM_JIT_DEBUGGER": "1",
+            },
+        )
 
     def test_an_andarium_launch_without_a_test_guest_is_refused(self) -> None:
-        for pairs in ([], ["ANDARIUM_GUEST_INSTANCE="],
-                      ["ANDARIUM_GUEST_INSTANCE=not valid!"],
-                      ["ANDARIUM_GUEST_INSTANCE=" + "n" * 65]):
+        for pairs in (
+            [],
+            ["ANDARIUM_GUEST_INSTANCE="],
+            ["ANDARIUM_GUEST_INSTANCE=not valid!"],
+            ["ANDARIUM_GUEST_INSTANCE=" + "n" * 65],
+        ):
             with self.subTest(pairs=pairs):
-                with self.assertRaisesRegex(
-                        andarium.AndariumError, "ANDARIUM_GUEST_INSTANCE=NAME"):
-                    debugger.launch_settings(
-                        andarium.BUNDLE_ID, pairs, process_name="Andarium")
+                with self.assertRaisesRegex(andarium.AndariumError, "ANDARIUM_GUEST_INSTANCE=NAME"):
+                    debugger.launch_settings(andarium.BUNDLE_ID, pairs, process_name="Andarium")
 
     def test_andarium_is_known_by_its_identifier_or_by_its_name(self) -> None:
         for bundle_id, process_name in (
-                (andarium.BUNDLE_ID, "Orchid"),
-                (andarium.BUNDLE_ID.upper(), "Orchid"),
-                (RESIGNED, "Andarium"),
-                (RESIGNED, "andarium")):
+            (andarium.BUNDLE_ID, "Orchid"),
+            (andarium.BUNDLE_ID.upper(), "Orchid"),
+            (RESIGNED, "Andarium"),
+            (RESIGNED, "andarium"),
+        ):
             with self.subTest(bundle_id=bundle_id, process_name=process_name):
-                with self.assertRaisesRegex(
-                        andarium.AndariumError, "ANDARIUM_GUEST_INSTANCE=NAME"):
-                    debugger.launch_settings(
-                        bundle_id, [], process_name=process_name)
+                with self.assertRaisesRegex(andarium.AndariumError, "ANDARIUM_GUEST_INSTANCE=NAME"):
+                    debugger.launch_settings(bundle_id, [], process_name=process_name)
         self.assertEqual(
-            debugger.launch_settings(
-                RESIGNED, [INSTANCE], process_name="Andarium"),
-            andarium_settings([]))
+            debugger.launch_settings(RESIGNED, [INSTANCE], process_name="Andarium"),
+            andarium_settings([]),
+        )
 
     def test_a_run_that_tests_haptics_states_no_haptics_setting(self) -> None:
         self.assertEqual(
             andarium_settings(["ANDARIUM_JIT=1"], haptics=True),
-            {"ANDARIUM_GUEST_INSTANCE": "debugger-test",
-             "ANDARIUM_JIT": "1", "ANDARIUM_JIT_DEBUGGER": "1"})
+            {
+                "ANDARIUM_GUEST_INSTANCE": "debugger-test",
+                "ANDARIUM_JIT": "1",
+                "ANDARIUM_JIT_DEBUGGER": "1",
+            },
+        )
 
-    def test_the_helper_tells_a_debug_build_that_it_serves_unless_told_otherwise(
-            self) -> None:
+    def test_the_helper_tells_a_debug_build_that_it_serves_unless_told_otherwise(self) -> None:
         self.assertEqual(andarium_settings([])["ANDARIUM_JIT_DEBUGGER"], "1")
         self.assertEqual(
-            andarium_settings(
-                ["ANDARIUM_JIT_DEBUGGER=0"])["ANDARIUM_JIT_DEBUGGER"], "0")
+            andarium_settings(["ANDARIUM_JIT_DEBUGGER=0"])["ANDARIUM_JIT_DEBUGGER"], "0"
+        )
         # Another application is told nothing about Andarium's setting.
-        self.assertNotIn(
-            "ANDARIUM_JIT_DEBUGGER", orchid_settings([]))
+        self.assertNotIn("ANDARIUM_JIT_DEBUGGER", orchid_settings([]))
 
     def test_an_andarium_launch_states_its_jit_policy_unless_told_otherwise(self) -> None:
         self.assertEqual(andarium_settings([])["ANDARIUM_JIT"], "1")
@@ -673,10 +736,9 @@ class LaunchSettingsTests(unittest.TestCase):
         for value in ("auto", "0", "1"):
             with self.subTest(value=value):
                 self.assertEqual(
-                    andarium_settings([f"ANDARIUM_JIT={value}"])["ANDARIUM_JIT"],
-                    value)
-        self.assertNotIn(
-            "ANDARIUM_JIT", orchid_settings([]))
+                    andarium_settings([f"ANDARIUM_JIT={value}"])["ANDARIUM_JIT"], value
+                )
+        self.assertNotIn("ANDARIUM_JIT", orchid_settings([]))
 
     def test_both_helpers_state_the_jit_policy_by_default(self) -> None:
         # The runner's settings state it for either engine, and this helper
@@ -692,11 +754,8 @@ class LaunchSettingsTests(unittest.TestCase):
         self.assertEqual(andarium.JIT_SETTING, "ANDARIUM_JIT")
 
     def test_another_application_is_launched_as_asked(self) -> None:
-        self.assertEqual(
-            orchid_settings(["A=b", "C=d=e"]),
-            {"A": "b", "C": "d=e"})
-        self.assertEqual(
-            orchid_settings([], haptics=True), {})
+        self.assertEqual(orchid_settings(["A=b", "C=d=e"]), {"A": "b", "C": "d=e"})
+        self.assertEqual(orchid_settings([], haptics=True), {})
 
     def test_the_haptics_setting_is_the_option_s_and_not_an_env_pair(self) -> None:
         for haptics in (False, True):
@@ -711,16 +770,27 @@ class MainOptionTests(unittest.TestCase):
     def serving(self, *arguments: str) -> dict:
         with tempfile.TemporaryDirectory() as name:
             command = [
-                "--device", "fake-device", "--bundle-id", "com.example.Orchid",
-                "--process-name", "Orchid", "--log", str(pathlib.Path(name) / "log"),
-                "--hold-seconds", "0", *arguments]
-            with mock.patch.object(debugger.ios_device_reports, "preflight"), \
-                    mock.patch.object(debugger, "application_pids", return_value=set()), \
-                    mock.patch.object(debugger, "launched_pid", return_value=123), \
-                    mock.patch.object(debugger, "start_serving") as serving, \
-                    mock.patch.object(debugger.ios_device, "device_redactor"), \
-                    mock.patch.object(debugger.ios_device.DeviceLog, "start") as start, \
-                    contextlib.redirect_stdout(io.StringIO()):
+                "--device",
+                "fake-device",
+                "--bundle-id",
+                "com.example.Orchid",
+                "--process-name",
+                "Orchid",
+                "--log",
+                str(pathlib.Path(name) / "log"),
+                "--hold-seconds",
+                "0",
+                *arguments,
+            ]
+            with (
+                mock.patch.object(debugger.ios_device_reports, "preflight"),
+                mock.patch.object(debugger, "application_pids", return_value=set()),
+                mock.patch.object(debugger, "launched_pid", return_value=123),
+                mock.patch.object(debugger, "start_serving") as serving,
+                mock.patch.object(debugger.ios_device, "device_redactor"),
+                mock.patch.object(debugger.ios_device.DeviceLog, "start") as start,
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
                 start.return_value.poll.return_value = 0
                 self.assertEqual(debugger.main(command), 0)
             return serving.call_args.kwargs
@@ -732,8 +802,7 @@ class MainOptionTests(unittest.TestCase):
         self.assertFalse(options["lazy_symbols"])
 
     def test_the_options_are_passed_on(self) -> None:
-        options = self.serving(
-            "--bless-mode", "chunk:64", "--rtt-probe", "1000", "--lazy-symbols")
+        options = self.serving("--bless-mode", "chunk:64", "--rtt-probe", "1000", "--lazy-symbols")
         self.assertEqual(options["bless_mode"], debugger.BlessMode("chunk", 64))
         self.assertEqual(options["rtt_probe_count"], 1000)
         self.assertTrue(options["lazy_symbols"])
@@ -753,25 +822,38 @@ class LaunchEnvironmentTests(unittest.TestCase):
     KEY = "DEVICECTL_CHILD_ANDARIUM_HAPTICS"
 
     def launched_environment(
-            self, *arguments: str, inherited: dict[str, str],
-            instance: tuple[str, ...] = ("--env", INSTANCE),
-            target: tuple[str, str] = (andarium.BUNDLE_ID, "Andarium"),
-            ) -> dict[str, str]:
+        self,
+        *arguments: str,
+        inherited: dict[str, str],
+        instance: tuple[str, ...] = ("--env", INSTANCE),
+        target: tuple[str, str] = (andarium.BUNDLE_ID, "Andarium"),
+    ) -> dict[str, str]:
         with tempfile.TemporaryDirectory() as name:
             bundle_id, process_name = target
             command = [
-                "--device", "fake-device", "--bundle-id", bundle_id,
-                "--process-name", process_name,
-                "--log", str(pathlib.Path(name) / "log"),
-                "--hold-seconds", "0", *instance, *arguments]
-            with mock.patch.dict(debugger.os.environ, inherited, clear=True), \
-                    mock.patch.object(debugger.ios_device_reports, "preflight"), \
-                    mock.patch.object(debugger, "application_pids", return_value=set()), \
-                    mock.patch.object(debugger, "launched_pid", return_value=123), \
-                    mock.patch.object(debugger, "start_serving"), \
-                    mock.patch.object(debugger.ios_device, "device_redactor"), \
-                    mock.patch.object(debugger.ios_device.DeviceLog, "start") as start, \
-                    contextlib.redirect_stdout(io.StringIO()):
+                "--device",
+                "fake-device",
+                "--bundle-id",
+                bundle_id,
+                "--process-name",
+                process_name,
+                "--log",
+                str(pathlib.Path(name) / "log"),
+                "--hold-seconds",
+                "0",
+                *instance,
+                *arguments,
+            ]
+            with (
+                mock.patch.dict(debugger.os.environ, inherited, clear=True),
+                mock.patch.object(debugger.ios_device_reports, "preflight"),
+                mock.patch.object(debugger, "application_pids", return_value=set()),
+                mock.patch.object(debugger, "launched_pid", return_value=123),
+                mock.patch.object(debugger, "start_serving"),
+                mock.patch.object(debugger.ios_device, "device_redactor"),
+                mock.patch.object(debugger.ios_device.DeviceLog, "start") as start,
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
                 start.return_value.poll.return_value = 0
                 self.assertEqual(debugger.main(command), 0)
             return start.call_args.kwargs["env"]
@@ -785,36 +867,55 @@ class LaunchEnvironmentTests(unittest.TestCase):
 
     def test_the_launch_names_its_test_guest(self) -> None:
         environment = self.launched_environment(inherited={})
-        self.assertEqual(
-            environment["DEVICECTL_CHILD_ANDARIUM_GUEST_INSTANCE"],
-            "debugger-test")
+        self.assertEqual(environment["DEVICECTL_CHILD_ANDARIUM_GUEST_INSTANCE"], "debugger-test")
 
     def test_without_a_test_guest_nothing_is_launched(self) -> None:
         # An inherited child setting is not the caller's statement.
-        with mock.patch.object(debugger.ios_device.DeviceLog, "start") as start, \
-                mock.patch.object(debugger.ios_device_reports, "preflight") as count, \
-                contextlib.redirect_stderr(io.StringIO()) as stderr:
+        with (
+            mock.patch.object(debugger.ios_device.DeviceLog, "start") as start,
+            mock.patch.object(debugger.ios_device_reports, "preflight") as count,
+            contextlib.redirect_stderr(io.StringIO()) as stderr,
+        ):
             with self.assertRaises(SystemExit) as raised:
-                debugger.main([
-                    "--device", "fake-device", "--bundle-id", andarium.BUNDLE_ID,
-                    "--process-name", "Andarium", "--log", "unused"])
+                debugger.main(
+                    [
+                        "--device",
+                        "fake-device",
+                        "--bundle-id",
+                        andarium.BUNDLE_ID,
+                        "--process-name",
+                        "Andarium",
+                        "--log",
+                        "unused",
+                    ]
+                )
         self.assertEqual(raised.exception.code, 2)
         self.assertIn("ANDARIUM_GUEST_INSTANCE=NAME", stderr.getvalue())
         start.assert_not_called()
         count.assert_not_called()
 
-    def refused(self, bundle_id: str, process_name: str,
-                *arguments: str) -> str:
+    def refused(self, bundle_id: str, process_name: str, *arguments: str) -> str:
         """What `main` says as it refuses a launch, having touched nothing."""
-        with mock.patch.object(debugger.ios_device.DeviceLog, "start") as start, \
-                mock.patch.object(debugger.ios_device_reports, "preflight") as count, \
-                mock.patch.object(debugger, "application_pids") as listing, \
-                contextlib.redirect_stderr(io.StringIO()) as stderr:
+        with (
+            mock.patch.object(debugger.ios_device.DeviceLog, "start") as start,
+            mock.patch.object(debugger.ios_device_reports, "preflight") as count,
+            mock.patch.object(debugger, "application_pids") as listing,
+            contextlib.redirect_stderr(io.StringIO()) as stderr,
+        ):
             with self.assertRaises(SystemExit) as raised:
-                debugger.main([
-                    "--device", "fake-device", "--bundle-id", bundle_id,
-                    "--process-name", process_name, "--log", "unused",
-                    *arguments])
+                debugger.main(
+                    [
+                        "--device",
+                        "fake-device",
+                        "--bundle-id",
+                        bundle_id,
+                        "--process-name",
+                        process_name,
+                        "--log",
+                        "unused",
+                        *arguments,
+                    ]
+                )
         self.assertEqual(raised.exception.code, 2)
         start.assert_not_called()
         count.assert_not_called()
@@ -823,56 +924,52 @@ class LaunchEnvironmentTests(unittest.TestCase):
 
     def test_a_path_in_the_identifier_s_place_is_refused(self) -> None:
         # With a test guest named too: the identifier is what the rule reads.
-        for path in (INSTALLED_PATH, INSTALLED_PATH + "/", "Payload/Andarium.app",
-                     "file://" + INSTALLED_PATH):
+        for path in (
+            INSTALLED_PATH,
+            INSTALLED_PATH + "/",
+            "Payload/Andarium.app",
+            "file://" + INSTALLED_PATH,
+        ):
             for process_name in ("Andarium", "Orchid"):
                 with self.subTest(path=path, process_name=process_name):
-                    self.assertIn("not a path", self.refused(
-                        path, process_name, "--env", INSTANCE))
+                    self.assertIn("not a path", self.refused(path, process_name, "--env", INSTANCE))
 
     def test_an_application_s_name_that_is_no_name_is_refused(self) -> None:
         for process_name in ("Andarium.app", "Payload/Andarium", ""):
             with self.subTest(process_name=process_name):
-                self.assertIn("<name> of <name>.app", self.refused(
-                    RESIGNED, process_name))
+                self.assertIn("<name> of <name>.app", self.refused(RESIGNED, process_name))
 
     def test_a_copy_under_another_identifier_needs_a_test_guest(self) -> None:
-        self.assertIn(
-            "ANDARIUM_GUEST_INSTANCE=NAME",
-            self.refused(RESIGNED, "Andarium"))
-        environment = self.launched_environment(
-            inherited={}, target=(RESIGNED, "Andarium"))
-        self.assertEqual(
-            environment["DEVICECTL_CHILD_ANDARIUM_GUEST_INSTANCE"],
-            "debugger-test")
+        self.assertIn("ANDARIUM_GUEST_INSTANCE=NAME", self.refused(RESIGNED, "Andarium"))
+        environment = self.launched_environment(inherited={}, target=(RESIGNED, "Andarium"))
+        self.assertEqual(environment["DEVICECTL_CHILD_ANDARIUM_GUEST_INSTANCE"], "debugger-test")
         self.assertEqual(environment[self.KEY], "0")
 
     def test_kernarium_and_deckarium_need_no_test_guest(self) -> None:
-        for target in (("com.imxieyi.Kernarium", "Kernarium"),
-                       ("com.imxieyi.deckarium", "Deckarium")):
+        for target in (
+            ("com.imxieyi.Kernarium", "Kernarium"),
+            ("com.imxieyi.deckarium", "Deckarium"),
+        ):
             with self.subTest(target=target):
                 self.assertEqual(
-                    self.launched_environment(
-                        inherited={"KEPT": "x"}, target=target, instance=()),
-                    {"KEPT": "x"})
+                    self.launched_environment(inherited={"KEPT": "x"}, target=target, instance=()),
+                    {"KEPT": "x"},
+                )
 
     def test_a_run_that_tests_haptics_does_not_forward_an_inherited_silence(self) -> None:
-        environment = self.launched_environment(
-            "--haptics", inherited={"KEPT": "x", self.KEY: "0"})
+        environment = self.launched_environment("--haptics", inherited={"KEPT": "x", self.KEY: "0"})
         self.assertNotIn(self.KEY, environment)
         self.assertEqual(environment["KEPT"], "x")
 
 
 class RunnerTests(unittest.TestCase):
     def test_a_jit_run_asks_for_the_application_s_jit_setting(self) -> None:
-        settings = andarium.settings_for(
-            cpus=2, memory_mib=1536, engine="jit", host_port=21100)
+        settings = andarium.settings_for(cpus=2, memory_mib=1536, engine="jit", host_port=21100)
         self.assertEqual(settings["ANDARIUM_JIT"], "1")
         # The runtime's own selection stays automatic: the application's
         # setting, and the debugger, decide.
         self.assertEqual(settings["KERNARIUM_EXECUTION_ENGINE"], "auto")
-        gadgets = andarium.settings_for(
-            cpus=2, memory_mib=1536, engine="gadgets", host_port=21100)
+        gadgets = andarium.settings_for(cpus=2, memory_mib=1536, engine="gadgets", host_port=21100)
         # A run on the gadgets keeps them whatever is attached: the
         # application turns the JIT on by itself for an attached debugger.
         self.assertEqual(gadgets["ANDARIUM_JIT"], "0")
@@ -884,14 +981,20 @@ class RunnerTests(unittest.TestCase):
             "10:00:41 prepared 0x10400000000+0x6000000: 6144 pages in 40.8 s\n"
         )
         ran = runner.jit_record("Andarium: JIT ready\n", debugger_transcript)
-        self.assertEqual(ran, {
-            "ran": True, "fallback": None, "region_bytes": 0x6000000,
-            "region_pages": 6144, "bless_seconds": 40.8})
-        fell = runner.jit_record(
-            "Andarium: Started without JIT: StikDebug is not connected.\n", "")
-        self.assertEqual(fell, {
-            "ran": False,
-            "fallback": "Started without JIT: StikDebug is not connected."})
+        self.assertEqual(
+            ran,
+            {
+                "ran": True,
+                "fallback": None,
+                "region_bytes": 0x6000000,
+                "region_pages": 6144,
+                "bless_seconds": 40.8,
+            },
+        )
+        fell = runner.jit_record("Andarium: Started without JIT: StikDebug is not connected.\n", "")
+        self.assertEqual(
+            fell, {"ran": False, "fallback": "Started without JIT: StikDebug is not connected."}
+        )
 
 
 if __name__ == "__main__":

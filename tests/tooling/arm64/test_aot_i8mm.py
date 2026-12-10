@@ -14,12 +14,32 @@ import elf64
 import fixture
 import rewrite
 
-FORMS = (0x0f00f000, 0x4f20f800, 0x0f80f000, 0x4fa0f800, 0x0e809c00,
-         0x4e809c00, 0x4e80a400, 0x6e80a400, 0x4e80ac00)
-NEIGHBOURS = (0x0e80a400, 0x6e80ac00, 0x4f40f000, 0x4fc0f000,
-              0x6e40ec00, 0x2e40fc00, 0x0ea16800, 0x1e634000,
-              0x44807800, 0x44a01800, 0x45009800, 0x0f00e000)
-BODY = 0x7c20
+FORMS = (
+    0x0F00F000,
+    0x4F20F800,
+    0x0F80F000,
+    0x4FA0F800,
+    0x0E809C00,
+    0x4E809C00,
+    0x4E80A400,
+    0x6E80A400,
+    0x4E80AC00,
+)
+NEIGHBOURS = (
+    0x0E80A400,
+    0x6E80AC00,
+    0x4F40F000,
+    0x4FC0F000,
+    0x6E40EC00,
+    0x2E40FC00,
+    0x0EA16800,
+    0x1E634000,
+    0x44807800,
+    0x44A01800,
+    0x45009800,
+    0x0F00E000,
+)
+BODY = 0x7C20
 STUB = BODY - 8
 GAP = fixture.SYMBOLS_NO_RANGE[0]
 CALL = fixture.COVER_CALLER
@@ -41,12 +61,12 @@ def test_elf() -> bytes:
         b"unclassified": (b"outside", OUTSIDE, 0),
     }
     for at in range(symtab, symtab + size, 24):
-        name, = struct.unpack_from("<I", image, at)
+        (name,) = struct.unpack_from("<I", image, at)
         end = image.index(0, strings + name)
-        old = bytes(image[strings + name:end])
+        old = bytes(image[strings + name : end])
         if old in edits:
             new, value, length = edits[old]
-            image[strings + name:end] = new.ljust(len(old), b"\0")
+            image[strings + name : end] = new.ljust(len(old), b"\0")
             struct.pack_into("<QQ", image, at + 8, value, length)
     sequences = {
         BODY: (*FORMS, *NEIGHBOURS, fixture.RET),
@@ -66,37 +86,40 @@ class I8MMTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as scratch:
             path = pathlib.Path(scratch) / "fixture.so"
             path.write_bytes(test_elf())
-            return rewrite.build_unit((0, name, str(path), False, False,
-                                       False, override))
+            return rewrite.build_unit((0, name, str(path), False, False, False, override))
 
     def test_exact_forms_and_positions(self):
         unit = self.build(sorted(rewrite.I8MM_DISPATCHED)[0])
         sites = unit["i8mm"]["native"]
-        self.assertEqual([at for at, _ in sites],
-                         list(range(BODY, BODY + 4 * len(FORMS), 4)) +
-                         list(range(fixture.I8MM_AT,
-                                    fixture.I8MM_AT + 4 * len(DIFFERENTIAL_FORMS), 4)))
+        self.assertEqual(
+            [at for at, _ in sites],
+            list(range(BODY, BODY + 4 * len(FORMS), 4))
+            + list(range(fixture.I8MM_AT, fixture.I8MM_AT + 4 * len(DIFFERENTIAL_FORMS), 4)),
+        )
         for (_, position), expected in zip(sites, FORMS + DIFFERENTIAL_FORMS):
-            self.assertEqual(struct.unpack_from("<I", unit["unit"], position),
-                             (expected,))
+            self.assertEqual(struct.unpack_from("<I", unit["unit"], position), (expected,))
         self.assertEqual(unit["i8mm"]["stepped"], [GAP, OUTSIDE])
         for index in range(len(NEIGHBOURS)):
-            self.assertIn(BODY + 4 * (len(FORMS) + index),
-                          dict(unit["step_list"]))
+            self.assertIn(BODY + 4 * (len(FORMS) + index), dict(unit["step_list"]))
         self.assertEqual(dict(unit["step_list"])[GAP], "asimdelem:USDOT:FEAT_I8MM")
         _, manifest = rewrite.build_blob(
-            [unit], rewrite.read_layout(rewrite.LAYOUT_HEADER), "fixture", False,
-            manifest_sha256="00" * 32, system_sha256="00" * 32)
+            [unit],
+            rewrite.read_layout(rewrite.LAYOUT_HEADER),
+            "fixture",
+            False,
+            manifest_sha256="00" * 32,
+            system_sha256="00" * 32,
+        )
         self.assertEqual(manifest["libraries"][0]["i8mm"], unit["i8mm"])
 
     def test_unlisted_library_steps_and_test_override_copies(self):
         unit = self.build()
         self.assertEqual(unit["i8mm"]["native"], [])
-        self.assertEqual(len(unit["i8mm"]["stepped"]),
-                         len(FORMS + DIFFERENTIAL_FORMS) + 2)
+        self.assertEqual(len(unit["i8mm"]["stepped"]), len(FORMS + DIFFERENTIAL_FORMS) + 2)
         self.assertEqual(unit["i8mm_excluded"], [])
-        self.assertEqual(len(self.build(override=True)["i8mm"]["native"]),
-                         len(FORMS + DIFFERENTIAL_FORMS))
+        self.assertEqual(
+            len(self.build(override=True)["i8mm"]["native"]), len(FORMS + DIFFERENTIAL_FORMS)
+        )
 
     def test_direct_and_fallthrough_predecessors(self):
         elf = elf64.Elf(test_elf())
@@ -105,12 +128,9 @@ class I8MMTests(unittest.TestCase):
         self.assertTrue({STUB, STUB + 4, CFI, CALL} <= e)
         self.assertNotIn(CALL + 4, e)
         unit = self.build(override=True)
-        self.assertTrue(any(start <= STUB < BODY < end
-                            for start, end in unit["i8mm_excluded"]))
-        self.assertTrue(any(start <= STUB < end
-                            for start, end in unit["functions"]))
-        self.assertFalse(any(start <= CALL + 4 < end
-                             for start, end in unit["i8mm_excluded"]))
+        self.assertTrue(any(start <= STUB < BODY < end for start, end in unit["i8mm_excluded"]))
+        self.assertTrue(any(start <= STUB < end for start, end in unit["functions"]))
+        self.assertFalse(any(start <= CALL + 4 < end for start, end in unit["i8mm_excluded"]))
 
     def test_conditional_branch_precedes_native_i8mm(self):
         branch = 0x1000
@@ -120,18 +140,23 @@ class I8MMTests(unittest.TestCase):
         for hint in (0, 0x10):
             with self.subTest(hint=hint):
                 image = bytearray(fixture.build())
-                struct.pack_into("<III", image, branch,
-                                 fixture.b_cond(0, branch, native) | hint,
-                                 fixture.b(loop, loop), 0x4e80a400)  # SMMLA
+                struct.pack_into(
+                    "<III",
+                    image,
+                    branch,
+                    fixture.b_cond(0, branch, native) | hint,
+                    fixture.b(loop, loop),
+                    0x4E80A400,
+                )  # SMMLA
                 excluded = rewrite.i8mm_entry_predecessors(
-                    elf64.Elf(image), {native}, decoder, set())
+                    elf64.Elf(image), {native}, decoder, set()
+                )
                 self.assertTrue({branch, native} <= excluded)
                 self.assertNotIn(loop, excluded)
 
     def test_stepped_words_cut_both_kinds_of_predecessor(self):
         elf = elf64.Elf(test_elf())
-        e = rewrite.i8mm_entry_predecessors(
-            elf, {BODY}, a64decode.Decoder(), {STUB + 4, CALL})
+        e = rewrite.i8mm_entry_predecessors(elf, {BODY}, a64decode.Decoder(), {STUB + 4, CALL})
         self.assertTrue({BODY, CFI} <= e)
         self.assertFalse({STUB, STUB + 4, CALL} & e)
 

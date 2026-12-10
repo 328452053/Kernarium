@@ -5,3 +5,9 @@
 
 # Reformat eligible shell scripts with tabs
 8d7ccef9ef1d6a0565c3fe1ce0e4639d93f1c6c4
+
+# Reformat eligible Python files outside tests
+e6119fcbda134c76984c3a84d648dc1ffcd11f5e
+
+# Reformat eligible Python files under tests
+1cc2a577ccecb41ae5fafe5d1182e51440d31786

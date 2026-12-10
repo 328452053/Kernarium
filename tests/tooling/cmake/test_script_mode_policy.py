@@ -66,9 +66,7 @@ def main() -> int:
     failures = []
     for label, text, refused in FIXTURES:
         if bool(uses_operator(text)) != refused:
-            failures.append(
-                f"the check {'accepted' if refused else 'refused'} {label}"
-            )
+            failures.append(f"the check {'accepted' if refused else 'refused'} {label}")
 
     scripts = sorted((root / "dependencies" / "cmake").glob("*.cmake"))
     scripts.append(root / "scripts" / "audit-cmake-file-api.cmake")
@@ -88,10 +86,7 @@ def main() -> int:
 
     if failures:
         raise SystemExit("\n".join(failures))
-    print(
-        f"{len(scripts)} cmake -P scripts use no IN_LIST "
-        f"({len(FIXTURES)} fixtures)"
-    )
+    print(f"{len(scripts)} cmake -P scripts use no IN_LIST ({len(FIXTURES)} fixtures)")
     return 0
 
 

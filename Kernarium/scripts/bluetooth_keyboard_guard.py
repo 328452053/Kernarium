@@ -33,10 +33,20 @@ GUARD = "/usr/local/libexec/kernarium-bluetooth-keyboard/bluetooth_keyboard_guar
 STATE_DIR = Path("/var/lib/bluetooth/kernarium-keyboard-row")
 LEGACY_STATE = Path("/run/kernarium-bluetooth-keyboard/state.json")
 RECOVERY_REQUIRED = "previous keyboard row could not be recovered"
-ADAPTER_FIELDS = ("Address", "Powered", "Discoverable", "Discovering", "Alias",
-                  "Pairable", "PairableTimeout", "UUIDs", "ActiveInstances")
-RETRYABLE = {BLUEZ + ".Error." + reason for reason in
-             ("Busy", "InProgress", "DoesNotExist", "NotConnected")}
+ADAPTER_FIELDS = (
+    "Address",
+    "Powered",
+    "Discoverable",
+    "Discovering",
+    "Alias",
+    "Pairable",
+    "PairableTimeout",
+    "UUIDs",
+    "ActiveInstances",
+)
+RETRYABLE = {
+    BLUEZ + ".Error." + reason for reason in ("Busy", "InProgress", "DoesNotExist", "NotConnected")
+}
 RETRYABLE.add("org.freedesktop.DBus.Error.NoReply")
 
 
@@ -116,8 +126,11 @@ def peer_identity(props):
 
 
 def saved_bonds(devices):
-    return {path: [*peer_identity(props), bool(props["Trusted"])]
-            for path, props in devices.items() if bonded(props)}
+    return {
+        path: [*peer_identity(props), bool(props["Trusted"])]
+        for path, props in devices.items()
+        if bonded(props)
+    }
 
 
 def daemon_error(error):
@@ -137,15 +150,25 @@ class Row:
         if self.state is not None:
             raise ValueError("previous keyboard row still needs recovery")
         adapter, devices = self.bluez.snapshot()
-        if not adapter["Powered"] or any(adapter[key] for key in
-                ("Pairable", "Discoverable", "Discovering", "ActiveInstances")) or any(
-                    props["Connected"] for props in devices.values()):
+        if (
+            not adapter["Powered"]
+            or any(
+                adapter[key]
+                for key in ("Pairable", "Discoverable", "Discovering", "ActiveInstances")
+            )
+            or any(props["Connected"] for props in devices.values())
+        ):
             raise ValueError("controller must be powered and idle")
-        self.state = dict(salt=secrets.token_hex(32), opened=None,
-                          witnessed=[], owned=None, trust=None)
-        self.state.update(before=self.digest(adapter), controller=self.digest(adapter["Address"]),
-                          pairable=adapter["Pairable"], timeout=adapter["PairableTimeout"],
-                          bonds=self.bonds(devices))
+        self.state = dict(
+            salt=secrets.token_hex(32), opened=None, witnessed=[], owned=None, trust=None
+        )
+        self.state.update(
+            before=self.digest(adapter),
+            controller=self.digest(adapter["Address"]),
+            pairable=adapter["Pairable"],
+            timeout=adapter["PairableTimeout"],
+            bonds=self.bonds(devices),
+        )
         self.save()
 
     def digest(self, value):
@@ -153,8 +176,10 @@ class Row:
         return hashlib.sha256(bytes.fromhex(self.state["salt"]) + data).hexdigest()
 
     def bonds(self, devices):
-        return {self.digest(path): [self.digest(info[:2]), info[2]]
-                for path, info in saved_bonds(devices).items()}
+        return {
+            self.digest(path): [self.digest(info[:2]), info[2]]
+            for path, info in saved_bonds(devices).items()
+        }
 
     def save(self):
         self.journal.save(self.state)
@@ -169,8 +194,12 @@ class Row:
 
     def observe(self, link):
         opened = self.state["opened"]
-        if (not link.peripheral or self.pair_closed or opened is None
-                or not opened <= link.started <= opened + PAIR_TIMEOUT * 10**9):
+        if (
+            not link.peripheral
+            or self.pair_closed
+            or opened is None
+            or not opened <= link.started <= opened + PAIR_TIMEOUT * 10**9
+        ):
             return
         if self.first_link is None:
             self.first_link = link
@@ -197,22 +226,37 @@ class Row:
 
     def candidate(self, path, props):
         identity = self.digest(peer_identity(props))
-        return (self.digest(path) not in self.state["bonds"]
-                and all(identity != old[0] for old in self.state["bonds"].values())
-                and identity in self.state["witnessed"])
+        return (
+            self.digest(path) not in self.state["bonds"]
+            and all(identity != old[0] for old in self.state["bonds"].values())
+            and identity in self.state["witnessed"]
+        )
 
     def owned(self, devices):
         entry = self.state["owned"]
         if entry is None:
-            matches = [path for path, props in devices.items()
-                       if bonded(props) and self.candidate(path, props)]
+            matches = [
+                path
+                for path, props in devices.items()
+                if bonded(props) and self.candidate(path, props)
+            ]
             if len(matches) != 1:
                 return None
             path = matches[0]
-            entry = self.state["owned"] = [self.digest(path), self.digest(peer_identity(devices[path]))]
+            entry = self.state["owned"] = [
+                self.digest(path),
+                self.digest(peer_identity(devices[path])),
+            ]
             self.save()
-        return next((path for path, props in devices.items() if self.candidate(path, props)
-                     and entry == [self.digest(path), self.digest(peer_identity(props))]), None)
+        return next(
+            (
+                path
+                for path, props in devices.items()
+                if self.candidate(path, props)
+                and entry == [self.digest(path), self.digest(peer_identity(props))]
+            ),
+            None,
+        )
 
     def close_pairing(self, adapter=None):
         if self.state["opened"] is None:
@@ -273,12 +317,16 @@ class Row:
                     self.close_pairing(adapter)
                     pairing_restored = True
                 if not self.forget(devices):
-                    connected = [(path, props) for path, props in devices.items()
-                                 if props["Connected"]]
+                    connected = [
+                        (path, props) for path, props in devices.items() if props["Connected"]
+                    ]
                     if len(connected) == 1 and self.candidate(*connected[0]):
                         self.bluez.disconnect(connected[0][0])
-                    matched = (not connected and self.digest(adapter) == self.state["before"]
-                               and self.bonds(devices) == self.state["bonds"])
+                    matched = (
+                        not connected
+                        and self.digest(adapter) == self.state["before"]
+                        and self.bonds(devices) == self.state["bonds"]
+                    )
                 else:
                     matched = False
             except Exception as error:
@@ -349,8 +397,13 @@ class BlueZ:
 
     def set_trust(self, path, value):
         obj = self.bus.get_object(BLUEZ, path)
-        obj.Set(DEVICE, "Trusted", self.dbus.Boolean(value), dbus_interface=PROPS,
-                timeout=self.timeout())
+        obj.Set(
+            DEVICE,
+            "Trusted",
+            self.dbus.Boolean(value),
+            dbus_interface=PROPS,
+            timeout=self.timeout(),
+        )
 
     def disconnect(self, path):
         obj = self.bus.get_object(BLUEZ, path)
@@ -372,7 +425,7 @@ class Monitor:
         self.socket.setsockopt(socket.SOL_SOCKET, self.SO_TIMESTAMPNS, 1)
         self.socket.setsockopt(socket.SOL_SOCKET, self.SO_RXQ_OVFL, 1)
         self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024 * 1024)
-        address = struct.pack("=HHH", socket.AF_BLUETOOTH, 0xffff, 2)
+        address = struct.pack("=HHH", socket.AF_BLUETOOTH, 0xFFFF, 2)
         libc = ctypes.CDLL(None, use_errno=True)
         if libc.bind(self.socket.fileno(), address, len(address)) < 0:
             raise OSError(ctypes.get_errno(), "could not bind HCI monitor")
@@ -430,8 +483,9 @@ def operate(row, monitor, line):
             return not row.pair_closed and path in devices and row.candidate(path, devices[path])
         case ["owned", path]:
             _, devices = row.bluez.snapshot()
-            return row.owned(devices) == path and bool(devices[path].get("Bonded",
-                                                                       devices[path]["Paired"]))
+            return row.owned(devices) == path and bool(
+                devices[path].get("Bonded", devices[path]["Paired"])
+            )
         case ["disconnect", bool() as reconnect]:
             row.disconnect(reconnect)
         case ["forget"]:
@@ -439,14 +493,19 @@ def operate(row, monitor, line):
             if not row.forget(devices):
                 raise ValueError("no row-owned bond")
         case ["arm", int() as attribute, str() as report] if (
-                0 < attribute <= 0xffff and len(report) == 16):
+            0 < attribute <= 0xFFFF and len(report) == 16
+        ):
             _, devices = row.bluez.snapshot()
             path = row.owned(devices)
             if path is None or not devices[path]["Connected"]:
                 raise ValueError("no connected row-owned bond")
             monitor.drain()
-            return monitor.trace.arm(tuple(peer_identity(devices[path])), attribute,
-                                     bytes.fromhex(report), time.time_ns())
+            return monitor.trace.arm(
+                tuple(peer_identity(devices[path])),
+                attribute,
+                bytes.fromhex(report),
+                time.time_ns(),
+            )
         case ["evidence"]:
             return monitor.trace.result()
         case ["finish"]:
@@ -482,7 +541,8 @@ def serve(row, monitor, exporter, transport, reply, deadline):
                 except Exception as error:
                     name = daemon_error(error)
                     if not isinstance(error, ValueError) and not name.startswith(
-                            ("org.bluez.Error.", "org.freedesktop.DBus.Error.")):
+                        ("org.bluez.Error.", "org.freedesktop.DBus.Error.")
+                    ):
                         raise
                     reply(["error"])
                 else:

@@ -24,8 +24,14 @@ EMULATOR = ""
 
 def launcher(*arguments: str) -> subprocess.CompletedProcess:
     return subprocess.run(
-        [EMULATOR, "--help", *arguments], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT, text=True, timeout=60, check=False)
+        [EMULATOR, "--help", *arguments],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        timeout=60,
+        check=False,
+    )
 
 
 class DesktopLauncherColourOptionTests(unittest.TestCase):
@@ -34,19 +40,29 @@ class DesktopLauncherColourOptionTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout)
 
     def test_the_colour_test_options_and_the_wide_colour_switch_are_refused(self) -> None:
-        for argument in ("--wide-colour-boot-arg", "--display-colour=p3", "--display-colour=p3-hdr:115:both",
-                         "--display-colour", "--offer-scanout-10bit"):
+        for argument in (
+            "--wide-colour-boot-arg",
+            "--display-colour=p3",
+            "--display-colour=p3-hdr:115:both",
+            "--display-colour",
+            "--offer-scanout-10bit",
+        ):
             with self.subTest(argument):
                 result = launcher(argument)
                 self.assertNotEqual(result.returncode, 0, f"accepted: {argument!r}")
                 self.assertIn("colour test launcher", result.stdout)
 
-
     def test_the_android_wide_colour_property_is_refused_in_every_form(self) -> None:
-        for argument in ("androidboot.kernarium.wide_colour=1", "androidboot.kernarium.wide_colour=0",
-                         "androidboot.kernarium.wide_colour=", "androidboot.kernarium.wide_colour",
-                         '"androidboot.kernarium.wide_colour=1"', "quiet androidboot.kernarium.wide_colour=1",
-                         "quiet androidboot.kernarium.wide_colour", "x=y androidboot.kernarium.wide_colour=1 z"):
+        for argument in (
+            "androidboot.kernarium.wide_colour=1",
+            "androidboot.kernarium.wide_colour=0",
+            "androidboot.kernarium.wide_colour=",
+            "androidboot.kernarium.wide_colour",
+            '"androidboot.kernarium.wide_colour=1"',
+            "quiet androidboot.kernarium.wide_colour=1",
+            "quiet androidboot.kernarium.wide_colour",
+            "x=y androidboot.kernarium.wide_colour=1 z",
+        ):
             with self.subTest(argument):
                 result = launcher(argument)
                 self.assertNotEqual(result.returncode, 0, f"accepted: {argument!r}")

@@ -60,6 +60,7 @@ class Fetcher:
         except (urllib.error.URLError, TimeoutError, OSError):
             return None
 
+
 class Report:
     def __init__(self, echo: bool = True) -> None:
         self.lines: list[str] = []
@@ -75,12 +76,15 @@ def month_listings(now: datetime.datetime, archive: str) -> list[str]:
     """This month's and the previous month's listing URLs of a snapshot archive."""
     first = now.replace(day=1)
     previous = first - datetime.timedelta(days=1)
-    return [f"{inputs.SNAPSHOT}/{archive}/?year={moment.year}&month={moment.month}"
-            for moment in (first, previous)]
+    return [
+        f"{inputs.SNAPSHOT}/{archive}/?year={moment.year}&month={moment.month}"
+        for moment in (first, previous)
+    ]
 
 
-def resolve_snapshot(fetcher: Fetcher, archive: str, suites: tuple[str, ...],
-                     now: datetime.datetime, report: Report) -> dict:
+def resolve_snapshot(
+    fetcher: Fetcher, archive: str, suites: tuple[str, ...], now: datetime.datetime, report: Report
+) -> dict:
     stamps: list[str] = []
     for url in month_listings(now, archive):
         status, body = fetcher.get(url, limit=8 * MEBIBYTE)
@@ -106,8 +110,11 @@ def resolve_snapshot(fetcher: Fetcher, archive: str, suites: tuple[str, ...],
         if status != 200:
             raise RuntimeError(f"snapshot {chosen} of {archive} has no {suite} Release file")
         date = re.search(rb"^Date: (.+)$", body, re.M)
-        releases[suite] = {"bytes": len(body), "sha256": inputs.sha256_bytes(body),
-                           "date": date[1].decode() if date else None}
+        releases[suite] = {
+            "bytes": len(body),
+            "sha256": inputs.sha256_bytes(body),
+            "date": date[1].decode() if date else None,
+        }
     report.say(f"snapshot {archive}: {chosen} of {len(set(stamps))} listed")
     return {"timestamp": chosen, "releases": releases}
 
@@ -117,8 +124,12 @@ def check_graphics_sources(sources: Path, report: Report) -> dict:
     findings = {}
     git = shutil.which("git")
     with sources.open(newline="", encoding="utf-8") as stream:
-        rows = [row for row in csv.DictReader(
-            (line for line in stream if not line.startswith("#")), delimiter="\t")]
+        rows = [
+            row
+            for row in csv.DictReader(
+                (line for line in stream if not line.startswith("#")), delimiter="\t"
+            )
+        ]
     for row in rows:
         if row["component"] == "vk-gl-cts":
             continue  # the CTS never enters the image
@@ -129,15 +140,25 @@ def check_graphics_sources(sources: Path, report: Report) -> dict:
         reference = f"refs/tags/{row['release_ref']}"
         result = subprocess.run(
             [git, "ls-remote", row["repository"], reference, reference + "^{}"],
-            capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL, check=False)
+            capture_output=True,
+            text=True,
+            timeout=120,
+            stdin=subprocess.DEVNULL,
+            check=False,
+        )
         peeled = {}
         for line in result.stdout.splitlines():
             commit, _, ref = line.partition("\t")
             peeled[ref] = commit
         commit = peeled.get(reference + "^{}") or peeled.get(reference)
         ok = result.returncode == 0 and commit == row["base_commit"]
-        findings[name] = {"checked": True, "ok": ok, "tag": row["release_ref"],
-                          "tag_commit": commit, "pinned_commit": row["base_commit"]}
+        findings[name] = {
+            "checked": True,
+            "ok": ok,
+            "tag": row["release_ref"],
+            "tag_commit": commit,
+            "pinned_commit": row["base_commit"],
+        }
         report.say(f"git ls-remote {name} {row['release_ref']}: {'ok' if ok else 'DIFFERS'}")
     return findings
 
@@ -166,35 +187,71 @@ def estimate_debian(work: Path, lock: dict, names: dict[str, list[str]], report:
     (state / "status").write_text("")
     keyring = "/usr/share/keyrings/debian-archive-keyring.pgp"
     (state / "sources.list").write_text(
-        "\n".join(inputs.snapshot_source_lines(lock, signed_by=keyring)) + "\n")
+        "\n".join(inputs.snapshot_source_lines(lock, signed_by=keyring)) + "\n"
+    )
     options = [
-        "-o", f"Dir::State={state / 'state'}", "-o", f"Dir::State::status={state / 'status'}",
-        "-o", f"Dir::Cache={state / 'cache'}", "-o", f"Dir::Etc::sourcelist={state / 'sources.list'}",
-        "-o", "Dir::Etc::sourceparts=/nonexistent", "-o", "APT::Architecture=amd64",
-        "-o", "Debug::NoLocking=1", "-o", "Acquire::Languages=none",
-        "-o", "APT::Install-Recommends=false",
+        "-o",
+        f"Dir::State={state / 'state'}",
+        "-o",
+        f"Dir::State::status={state / 'status'}",
+        "-o",
+        f"Dir::Cache={state / 'cache'}",
+        "-o",
+        f"Dir::Etc::sourcelist={state / 'sources.list'}",
+        "-o",
+        "Dir::Etc::sourceparts=/nonexistent",
+        "-o",
+        "APT::Architecture=amd64",
+        "-o",
+        "Debug::NoLocking=1",
+        "-o",
+        "Acquire::Languages=none",
+        "-o",
+        "APT::Install-Recommends=false",
     ]
-    update = subprocess.run(["apt-get", *options, "update"], capture_output=True, text=True,
-                            timeout=1200, stdin=subprocess.DEVNULL, check=False)
-    index_bytes = sum(path.stat().st_size for path in (state / "state/lists").glob("*") if path.is_file())
+    update = subprocess.run(
+        ["apt-get", *options, "update"],
+        capture_output=True,
+        text=True,
+        timeout=1200,
+        stdin=subprocess.DEVNULL,
+        check=False,
+    )
+    index_bytes = sum(
+        path.stat().st_size for path in (state / "state/lists").glob("*") if path.is_file()
+    )
     report.say(f"apt-get update: rc={update.returncode}, indexes {index_bytes / MEBIBYTE:.1f} MiB")
     if update.returncode != 0:
-        return {"estimated": False,
-                "why": (update.stderr.strip().splitlines() or ["apt-get update failed"])[-1]}
+        return {
+            "estimated": False,
+            "why": (update.stderr.strip().splitlines() or ["apt-get update failed"])[-1],
+        }
     result = {"estimated": True, "indexes_bytes": index_bytes}
     for label, request in (("base", names["base"]), ("builder", names["base"] + names["builder"])):
         plan = subprocess.run(
             ["apt-get", *options, "--print-uris", "-y", "install", "apt", *request],
-            capture_output=True, text=True, timeout=600, stdin=subprocess.DEVNULL, check=False)
+            capture_output=True,
+            text=True,
+            timeout=600,
+            stdin=subprocess.DEVNULL,
+            check=False,
+        )
         packages = parse_print_uris(plan.stdout)
-        report.say(f"apt-get --print-uris {label}: rc={plan.returncode}, {len(packages)} packages, "
-                   f"{sum(size for _, size in packages) / MEBIBYTE:.1f} MiB")
+        report.say(
+            f"apt-get --print-uris {label}: rc={plan.returncode}, {len(packages)} packages, "
+            f"{sum(size for _, size in packages) / MEBIBYTE:.1f} MiB"
+        )
         if plan.returncode != 0 or not packages:
-            result[label] = {"estimated": False,
-                             "why": (plan.stderr.strip().splitlines() or ["apt-get failed"])[-1]}
+            result[label] = {
+                "estimated": False,
+                "why": (plan.stderr.strip().splitlines() or ["apt-get failed"])[-1],
+            }
             continue
-        result[label] = {"estimated": True, "packages": len(packages),
-                         "bytes": sum(size for _, size in packages)}
+        result[label] = {
+            "estimated": True,
+            "packages": len(packages),
+            "bytes": sum(size for _, size in packages),
+        }
     shutil.rmtree(state, ignore_errors=True)
     return result
 
@@ -232,23 +289,29 @@ def main(argv: list[str] | None = None) -> int:
     pins: dict = {"generated_utc": f"{now:%Y-%m-%dT%H:%M:%SZ}"}
     pins["debian"] = resolve_snapshot(fetcher, "debian", inputs.DEBIAN_SUITES, now, report)
     pins["debian_security"] = resolve_snapshot(
-        fetcher, "debian-security", inputs.SECURITY_SUITES, now, report)
+        fetcher, "debian-security", inputs.SECURITY_SUITES, now, report
+    )
     pins["graphics_sources"] = check_graphics_sources(options.graphics_sources, report)
     lock = proposed_lock(pins, options.graphics_sources)
     pins["proposed_lock"] = lock
     pins["estimate"] = {"skipped": True}
     if not options.skip_estimate:
-        names = {"base": inputs.package_list("base", options.packages),
-                 "builder": inputs.package_list("builder", options.packages)}
+        names = {
+            "base": inputs.package_list("base", options.packages),
+            "builder": inputs.package_list("builder", options.packages),
+        }
         pins["estimate"] = estimate_debian(options.work, lock, names, report)
     debian = pins["estimate"].get("builder", {})
     total = pins["estimate"].get("indexes_bytes", 0) + debian.get("bytes", 0)
     pins["download_estimate_bytes"] = total
-    report.say(f"estimated download: {total / MEBIBYTE:.0f} MiB "
-               "(Debian builder-root packages and indexes; "
-               "guest graphics sources are shallow Git fetches, not counted)")
+    report.say(
+        f"estimated download: {total / MEBIBYTE:.0f} MiB "
+        "(Debian builder-root packages and indexes; "
+        "guest graphics sources are shallow Git fetches, not counted)"
+    )
     complete = all(
-        item.get("ok", False) for item in pins["graphics_sources"].values() if item.get("checked"))
+        item.get("ok", False) for item in pins["graphics_sources"].values() if item.get("checked")
+    )
     report.say("pins: complete" if complete else "pins: INCOMPLETE, see report")
     (options.out / "pins.json").write_text(json.dumps(pins, indent=2, sort_keys=True) + "\n")
     (options.out / "report.txt").write_text("\n".join(report.lines) + "\n")
