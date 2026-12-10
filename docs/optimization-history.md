@@ -1050,3 +1050,9 @@ misses. Measured. Reuse reduced repeated translation within the bounded
 geometry. Equal cache charges can still produce different process footprints,
 and comparisons against the shipping Mac geometry expose a separate speed
 trade-off.
+
+A single translated-code tier shared in place by all vCPUs aimed to cut
+duplicate translation further. Measured on a lab branch and closed after
+it lost to the store at equal memory charge. A shared tier pays only with
+full-size private buffers and linked code. The store already removes the
+repeated translation work.
