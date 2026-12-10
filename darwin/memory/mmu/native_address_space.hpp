@@ -12,8 +12,10 @@
 #include <cstring>
 #include <mutex>
 #include <memory>
+#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #ifndef UML_MEMORY_ALLOCATION_TESTING
@@ -48,22 +50,22 @@ public:
 		epoch_.fetch_add(1, std::memory_order_acq_rel);
 	}
 
-	void remember(std::uintptr_t slot, std::size_t host_page) noexcept
+	void remember(std::uintptr_t slot, unsigned host_page_shift) noexcept
 	{
 		if (!eligible(slot))
 			return;
 		const auto epoch = epoch_.load(std::memory_order_relaxed);
-		slots_[(slot / host_page) % entries].store(word(slot, epoch),
+		slots_[(slot >> host_page_shift) % entries].store(word(slot, epoch),
 			std::memory_order_release);
 	}
 
 	[[nodiscard]] bool contains(std::uintptr_t slot,
-		std::size_t host_page) const noexcept
+		unsigned host_page_shift) const noexcept
 	{
 		if (!eligible(slot))
 			return false;
 		const auto epoch = epoch_.load(std::memory_order_acquire);
-		const auto entry = slots_[(slot / host_page) % entries].load(
+		const auto entry = slots_[(slot >> host_page_shift) % entries].load(
 			std::memory_order_acquire);
 		/* A published entry is a verdict reached under the mutex. The
 		 * full epoch check also rejects a reader that overlaps tag reuse. */
@@ -143,13 +145,63 @@ public:
 private:
 	friend struct testing::NativeDirectSyncAccess;
 
+	class WriterGuard;
+	class ReaderGuard;
+
+	class SlotMutex final {
+		friend class WriterGuard;
+		friend class ReaderGuard;
+
+		void lock() const { mutex_.lock(); }
+		void unlock() const noexcept { mutex_.unlock(); }
+
+		mutable std::mutex mutex_;
+	};
+
 	class WriterGuard final {
 	public:
 		explicit WriterGuard(NativeAddressSpace &space);
+		~WriterGuard();
+		WriterGuard(const WriterGuard &) = delete;
+		WriterGuard &operator=(const WriterGuard &) = delete;
 
 	private:
-		std::lock_guard<std::mutex> lock_;
+		NativeAddressSpace &space_;
 	};
+
+	class ReaderGuard final {
+	public:
+		/* The const receiver and copied result keep the locked observation
+		 * inside the guard. */
+		template<auto Read, typename... Args>
+		[[nodiscard]] static auto read(const NativeAddressSpace &space,
+			Args &&...args)
+		{
+			static_assert(std::is_integral_v<decltype(
+				(space.*Read)(std::forward<Args>(args)...))>);
+			const ReaderGuard guard{space.slot_mutex_};
+			return (space.*Read)(std::forward<Args>(args)...);
+		}
+
+		ReaderGuard(const ReaderGuard &) = delete;
+		ReaderGuard &operator=(const ReaderGuard &) = delete;
+
+	private:
+		explicit ReaderGuard(const SlotMutex &mutex) : mutex_{mutex}
+		{
+			mutex_.lock();
+		}
+		~ReaderGuard() { mutex_.unlock(); }
+
+		const SlotMutex &mutex_;
+	};
+
+	int sync_direct_locked(std::uintptr_t address, std::uint64_t length) const;
+	int retry_direct_locked(std::uintptr_t address, bool execute, bool write) const;
+	int retry_locked(std::uintptr_t address, bool execute, bool write) const;
+	[[nodiscard]] std::size_t mapping_count_locked() const noexcept;
+	[[nodiscard]] std::size_t materialized_slot_count_locked() const noexcept;
+	[[nodiscard]] std::size_t direct_mapping_count_locked() const noexcept;
 
 	[[nodiscard]] bool cached_direct_range(
 		std::uintptr_t address, std::uint64_t length) const noexcept;
@@ -249,8 +301,7 @@ private:
 	/* Every index below takes its nodes from this heap, which retire() gives
 	 * back whole. It is declared first so that it outlives them. */
 	DomainHeap heap_;
-	/* A mutable slot operation must acquire this through WriterGuard. */
-	mutable std::mutex mutex_;
+	SlotMutex slot_mutex_;
 	mutable NativeDirectSyncCache<28> direct_sync_cache_;
 	PageAddressMap<Mapping> mappings_{DomainAllocator<char>{&heap_}};
 	std::unordered_multimap<BackingPageKey, std::uintptr_t,
@@ -286,7 +337,9 @@ private:
 	void note_shadow_offset_locked(std::uint64_t offset) noexcept;
 	void rebuild_shadow_filter_locked() noexcept;
 	/* A cache hit is already ordered against retirement by its epoch.
-	 * Locked operations check retirement here. */
+	 * Locked operations check retirement here. The compiler treats errno's
+	 * accessor as potentially throwing, so noexcept would add a terminate
+	 * handler to its callers. */
 	[[nodiscard]] bool refuse_retired_locked() const
 	{
 		if (!retired_.load(std::memory_order_acquire))

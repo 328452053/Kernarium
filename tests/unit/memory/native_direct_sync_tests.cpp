@@ -130,16 +130,17 @@ void check_writer(std::string_view writer)
 void check_wrap()
 {
 	uml::memory::NativeDirectSyncCache<2> cache;
-	constexpr std::size_t host_page = 16384;
-	cache.remember(host_page, host_page);
-	require(cache.contains(host_page, host_page));
+	constexpr unsigned host_page_shift = 14;
+	constexpr std::size_t host_page = std::size_t{1} << host_page_shift;
+	cache.remember(host_page, host_page_shift);
+	require(cache.contains(host_page, host_page_shift));
 	for (int epoch = 0; epoch < 4; ++epoch) {
 		cache.advance();
-		require(!cache.contains(host_page, host_page),
+		require(!cache.contains(host_page, host_page_shift),
 			"old entry survived epoch tag reuse");
 	}
-	cache.remember(host_page, host_page);
-	require(cache.contains(host_page, host_page), "wrapped epoch was unusable");
+	cache.remember(host_page, host_page_shift);
+	require(cache.contains(host_page, host_page_shift), "wrapped epoch was unusable");
 }
 
 void check_ranges()
