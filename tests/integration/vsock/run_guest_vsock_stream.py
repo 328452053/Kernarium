@@ -44,7 +44,6 @@ import tempfile
 import threading
 import time
 
-
 REPOSITORY = pathlib.Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
 
@@ -58,7 +57,6 @@ from run_guest_suspend_holds import (  # noqa: E402
     hold,
     require_clean,
 )
-
 
 VCPUS = 2
 BOOT_SECONDS = 180
@@ -767,13 +765,13 @@ def check_refused(port: int, what: str) -> None:
         stream.close()
 
 
-def run_restart(guest: Guest, ports: dict[int, int]) -> None:
+def run_restart(guest: Guest, ports: dict[int, int], private: pathlib.Path) -> None:
     port = ports[SERVER_PORT]
     stream = open_stream(port, "echo restart")
     stream.sendall(b"p")
     if stream.recv(1) != b"p":
         raise RuntimeError("restart: the echo stream did not echo")
-    guest.restart_to_shell(BOOT_SECONDS)
+    guest.restart_to_shell(BOOT_SECONDS, sample_report=private / "launcher.sample.txt")
     expect_end(stream, RESTART_EOF_SECONDS, "restart", True)
     stream.close()
     # The new boot has its own device and server. The forwarder is the
@@ -837,7 +835,7 @@ def main() -> int:
             if log:
                 raise RuntimeError(f"the guest server reported:\n{log}")
             require_clean(guest, "vsock", request)
-            run_restart(guest, ports)
+            run_restart(guest, ports, private)
             print(json.dumps(report))
             if not guest.shutdown(60):
                 raise RuntimeError("the guest did not power off")

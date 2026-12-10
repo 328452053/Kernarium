@@ -33,3 +33,11 @@ uml_add_tooling_test(
     LABELS audit
     TIMEOUT 60
 )
+
+uml_add_tooling_test(
+    NAME replacement-boot-launcher-sample
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/support/test_launcher_sample.py
+    LABELS guest
+    TIMEOUT 30
+)

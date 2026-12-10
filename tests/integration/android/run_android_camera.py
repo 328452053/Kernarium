@@ -114,6 +114,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 REPOSITORY = HERE.parents[2]
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
 import slot_ports  # noqa: E402
+from launcher_sample import copy_sample, sample_launcher  # noqa: E402
 
 
 def load(name: str, path: pathlib.Path):
@@ -4083,7 +4084,14 @@ def launcher_arguments(
     ]
 
 
-def start_guest(options: argparse.Namespace, plan: Plan, adb: str, private: pathlib.Path) -> Guest:
+def start_guest(
+    options: argparse.Namespace,
+    plan: Plan,
+    adb: str,
+    private: pathlib.Path,
+    *,
+    replacement_boot: bool = False,
+) -> Guest:
     # The side keys (and the VNC display they need) come from the hardware_input option, which main() sets
     # with wants_hardware_input. An importer that builds its own options and does not set it starts the guest
     # offscreen, without the side keys: a blocked session then holds no hardware toggle.
@@ -4179,8 +4187,15 @@ def start_guest(options: argparse.Namespace, plan: Plan, adb: str, private: path
             hardware_input=hardware_input,
             edge=edge,
         )
-        boot_android.wait_for_adb(adb, serial, process, options.boot_timeout)
+        try:
+            boot_android.wait_for_adb(adb, serial, process, options.boot_timeout)
+        except boot_android.LauncherError:
+            if replacement_boot:
+                sample_launcher(process, log.with_suffix(".sample.txt"))
+            raise
         if not boot_android.wait_for_boot_completed(adb, serial, process, options.boot_timeout):
+            if replacement_boot:
+                sample_launcher(process, log.with_suffix(".sample.txt"))
             raise Failure("Android did not reach sys.boot_completed")
         boot_android.android_instance.booted(instance, identity)
         if not options.instance:
@@ -4212,7 +4227,7 @@ def restart_guest(
             "layout": AUTO_LAYOUT,
         }
     )
-    return start_guest(restarted, again, adb, second), again
+    return start_guest(restarted, again, adb, second, replacement_boot=True), again
 
 
 def positive_integer(text: str) -> int:
@@ -4452,6 +4467,9 @@ def keep_launcher_logs(private: pathlib.Path, output_dir: pathlib.Path | None) -
     for name, path in launcher_logs(private):
         output_dir.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, output_dir / name)
+        sample = path.with_suffix(".sample.txt")
+        if sample.is_file():
+            copy_sample(sample, (output_dir / name).with_suffix(".sample.txt"))
 
 
 def main() -> int:

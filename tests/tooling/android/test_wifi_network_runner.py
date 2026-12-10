@@ -24,7 +24,6 @@ import http.client
 import importlib.util
 import inspect
 import io
-from pathlib import Path
 import re
 import select
 import socket
@@ -36,9 +35,10 @@ import threading
 import time
 import types
 import unittest
-from unittest import mock
 import zipfile
 from collections.abc import Callable
+from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import wifi_dump_fixtures  # noqa: E402
@@ -3161,7 +3161,13 @@ class CrashEvidenceAcrossARestartTests(unittest.TestCase):
         self,
     ) -> None:
         self.guest.adb_answers = lambda: "no answer"
-        self.report.section("restarts", self.guest, self.guest.restart)
+        self.guest.process = mock.Mock()
+        self.guest.log = Path("launcher.log")
+        with mock.patch.object(runner, "sample_launcher") as sample:
+            self.report.section("restarts", self.guest, self.guest.restart)
+        sample.assert_called_once_with(
+            self.guest.process, self.guest.log.with_suffix(".sample.txt")
+        )
         self.assertEqual(len(self.report.failures), 1)
         self.assertIn("the guest restarts", self.report.failures[0])
 

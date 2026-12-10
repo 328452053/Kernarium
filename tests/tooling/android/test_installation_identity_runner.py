@@ -17,7 +17,6 @@ import importlib.util
 import io
 import json
 import os
-from pathlib import Path
 import random
 import shutil
 import struct
@@ -27,8 +26,8 @@ import tempfile
 import unittest
 import zipfile
 import zlib
+from pathlib import Path
 from unittest import mock
-
 
 SCRIPT = (
     Path(__file__).resolve().parents[2] / "integration/android/run_android_installation_identity.py"
@@ -435,6 +434,7 @@ class MaskTests(unittest.TestCase):
 
 class FakeProcess:
     def __init__(self) -> None:
+        self.pid = 123
         self.alive = True
         self.signals = 0
 
@@ -454,6 +454,16 @@ class FakeProcess:
 
 class RunnerLifecycleTests(unittest.TestCase):
     """main() with the guests replaced: what it prints on a failure and what it stops."""
+
+    def setUp(self) -> None:
+        self.enterContext(
+            mock.patch.object(
+                runner.boot_android,
+                "signal_guest",
+                side_effect=lambda process, signum: process.send_signal(signum),
+            )
+        )
+        self.enterContext(mock.patch.object(runner.boot_android, "remove_emulator_run_directories"))
 
     def run_main(self, guest_class) -> tuple[int | None, str, bool]:
         escaped = False
@@ -478,7 +488,7 @@ class RunnerLifecycleTests(unittest.TestCase):
             def __init__(self, options, instance, log) -> None:
                 super().__init__(options, instance, log)
 
-            def start(self) -> None:
+            def start(self, *, replacement_boot: bool = False) -> None:
                 self.instance.mkdir(parents=True, exist_ok=True)
                 (self.instance / runner.IDENTITY_FILE).write_text(
                     json.dumps(
@@ -532,7 +542,7 @@ class RunnerLifecycleTests(unittest.TestCase):
                 super().__init__(options, instance, log)
                 self.device = FakeDevice(serial=serial, boot_serial=serial, address=address)  # type: ignore[assignment]
 
-            def start(self) -> None:
+            def start(self, *, replacement_boot: bool = False) -> None:
                 starts.append(self.instance)
                 self.instance.mkdir(parents=True, exist_ok=True)
                 self.connected = False
@@ -596,7 +606,7 @@ class RunnerLifecycleTests(unittest.TestCase):
                 self.device = Device(self.number)
                 made.append(self)
 
-            def start(self) -> None:
+            def start(self, *, replacement_boot: bool = False) -> None:
                 self.connected = True
                 self.process = self.child = FakeProcess()
                 # A start makes the Bluetooth file when the instance has none, as the launcher does.
@@ -1471,7 +1481,7 @@ class ImageFailureOutputTests(unittest.TestCase):
         key = "probe" + "aaaabbbbccccdddd"
 
         class Failing(runner.Guest):
-            def start(self) -> None:
+            def start(self, *, replacement_boot: bool = False) -> None:
                 self.log.write_text(
                     f"emulator args: androidboot.kernarium.adb_key={key} androidboot.kernarium.identity_probe=aaaabbbbccccdddd\n"
                     f"[ro.boot.kernarium.adb_key]: [{key}]\nadb_key: {key}\nthe key {key} again\n"

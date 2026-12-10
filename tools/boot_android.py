@@ -604,7 +604,7 @@ def wait_for_adb(
     adb: Path,
     serial: str,
     guest: subprocess.Popen[bytes],
-    timeout: int,
+    timeout: float,
 ) -> None:
     deadline = time.monotonic() + timeout
     last_response = ""

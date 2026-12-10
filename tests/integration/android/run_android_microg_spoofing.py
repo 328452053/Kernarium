@@ -42,11 +42,13 @@ import tempfile
 HERE = pathlib.Path(__file__).resolve().parent
 REPOSITORY = HERE.parents[2]
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
+import android_test_launcher  # noqa: E402
 import slot_ports  # noqa: E402
+from android_test_launcher import boot_android  # noqa: E402
 
 
 def load_adb_runner():
-    """The adb debugging runner's guest helpers (Device, wait_booted, stop_launcher), read from its file."""
+    """The adb debugging runner's guest helpers (Device, wait_booted), read from its file."""
     path = HERE / "run_android_adb_debugging.py"
     spec = importlib.util.spec_from_file_location("run_android_adb_debugging", path)
     module = importlib.util.module_from_spec(spec)
@@ -286,12 +288,12 @@ def main() -> int:
         log_path = scratch / "launcher.log"
         try:
             apks = apk_paths(options.probe_dir)
+            device = base.Device(adb, serial, environment)
             if not options.serial:
+                instance = scratch / "instance"
                 command = [
-                    sys.executable,
-                    str(base.LAUNCHER),
                     "--instance",
-                    str(scratch / "instance"),
+                    str(instance),
                     "--adb",
                     adb,
                     "--adb-port",
@@ -307,24 +309,26 @@ def main() -> int:
                     command += ["--release", str(options.release)]
                 if options.emulator:
                     command += ["--emulator", str(options.emulator)]
-                launcher_environment = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
-                with open(log_path, "wb") as log:
-                    guest = subprocess.Popen(
-                        command,
-                        stdin=subprocess.DEVNULL,
-                        stdout=log,
-                        stderr=subprocess.STDOUT,
-                        env=launcher_environment,
-                    )
-            device = base.Device(adb, serial, environment)
-            base.wait_booted(device, options.boot_timeout, guest)
+                guest, identity = android_test_launcher.launch(
+                    command,
+                    log_path,
+                    lambda seconds, process: base.wait_booted(device, seconds, process),
+                )
+            else:
+                base.wait_booted(device, options.boot_timeout, None)
             if options.mode == "regression":
                 check_regression(device, apks)
             else:
                 check_report(device, apks, options.expect)
             print("PASS")
             return 0
-        except (Failure, subprocess.TimeoutExpired, OSError) as problem:
+        except (
+            Failure,
+            boot_android.LauncherError,
+            boot_android.android_instance.InstanceError,
+            subprocess.TimeoutExpired,
+            OSError,
+        ) as problem:
             print(f"FAIL: {problem}", file=sys.stderr)
             if log_path.is_file():
                 print(
@@ -336,18 +340,7 @@ def main() -> int:
         finally:
             base.ignore_termination()
             if guest is not None:
-                base.stop_launcher(guest)
-                # The shared server stays up; only the guest this run launched is dropped. A guest named by
-                # --serial is someone else's and stays connected.
-                subprocess.run(
-                    [adb, "disconnect", serial],
-                    env=environment,
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=30,
-                    check=False,
-                )
+                android_test_launcher.stop(guest, instance, identity, adb, serial)
 
 
 if __name__ == "__main__":

@@ -1021,20 +1021,30 @@ class Guest(ConsoleProcess):
         self,
         timeout_seconds: float = BOOT_TIMEOUT_SECONDS,
         command: str = "reboot -f",
+        *,
+        sample_report: pathlib.Path,
     ) -> None:
         """Restart the guest and reach the root shell of its next boot.
 
         The launcher boots a guest that restarts itself again in the same
         emulator process, so the console, the process and its ID carry on and
         only the guest is new."""
+        from launcher_sample import sample_launcher
+
         start = len(self._transcript)
         self._write(f"sync; {command}\n")
-        ready = self._read_until(
-            re.compile(console_text(f"{SESSION_READY_MARKER}/bin/sh") + _KERNEL_LINES + rb"\r?\n"),
-            timeout_seconds,
-            start,
-        )
-        self._read_until(re.compile(ROOT_PROMPT), timeout_seconds, ready.end() - 1)
+        try:
+            ready = self._read_until(
+                re.compile(
+                    console_text(f"{SESSION_READY_MARKER}/bin/sh") + _KERNEL_LINES + rb"\r?\n"
+                ),
+                timeout_seconds,
+                start,
+            )
+            self._read_until(re.compile(ROOT_PROMPT), timeout_seconds, ready.end() - 1)
+        except TimeoutError:
+            sample_launcher(self._process, sample_report)
+            raise
 
     def shutdown(self, timeout_seconds: float = 30) -> bool:
         """Request an orderly halt and wait for the emulator to exit."""

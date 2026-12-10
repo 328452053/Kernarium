@@ -11,10 +11,10 @@ against each other and the runner's reading of `am instrument -r` output; the ru
 
 from __future__ import annotations
 
-__import__("sys").dont_write_bytecode = True
-
+import ast
 import hashlib
 import importlib.util
+import inspect
 import io
 import re
 import subprocess
@@ -24,6 +24,8 @@ import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from unittest import mock
+
+sys.dont_write_bytecode = True
 
 ROOT = Path(__file__).resolve().parents[3]
 PROBE = ROOT / "tests/integration/android/microg"
@@ -38,6 +40,19 @@ assert SPEC is not None and SPEC.loader is not None
 runner = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = runner
 SPEC.loader.exec_module(runner)
+
+
+class RunnerDependenciesTests(unittest.TestCase):
+    def test_main_only_reads_names_present_in_the_shared_runner(self) -> None:
+        names = {
+            node.attr
+            for node in ast.walk(ast.parse(inspect.getsource(runner.main)))
+            if isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "base"
+        }
+        self.assertIn("wait_booted", names)
+        self.assertFalse({name for name in names if not hasattr(runner.base, name)})
 
 
 def decoy(directory: str) -> tuple[str, str, str]:
