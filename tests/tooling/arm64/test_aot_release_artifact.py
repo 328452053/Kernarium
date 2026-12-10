@@ -708,6 +708,15 @@ class ArtifactTests(unittest.TestCase):
         self.refuses("tools/aot/rewrite.py")
         self.check(accepted=descriptor)
         self.assertEqual(R.generator_changes(description, self.tree), ["tools/aot/rewrite.py"])
+
+    def test_accepted_v4_can_keep_its_previous_rewriter(self) -> None:
+        artifact = self.artifact / "artifact.json"
+        descriptor = self.scratch / "accepted-aot.env"
+        descriptor.write_text(R.render_accepted(R.load_json(artifact), R.sha256_file(artifact)))
+        rewriter = self.tree / "tools/aot/rewrite.py"
+        rewriter.write_text("BLOB_VERSION = 5\n")
+        self.refuses("tools/aot/rewrite.py")
+        self.check(accepted=descriptor)
         descriptor.write_text(text.replace(description["blob"]["sha256"], "11" * 32))
         self.refuses("ACCEPTED_AOT_BLOB_SHA256", accepted=descriptor)
         descriptor.write_text(text)
@@ -845,7 +854,7 @@ class ArtifactTests(unittest.TestCase):
         self.assertGreater(len(libraries), 40)
         self.assertEqual(len(libraries), len(set(libraries)))
         self.assertEqual(boot, ["/system/framework/arm64/boot*.oat"])
-        self.assertEqual(R.blob_version(R.repository_root()), 4)
+        self.assertEqual(R.blob_version(R.repository_root()), 5)
 
 
 class QualificationTests(unittest.TestCase):

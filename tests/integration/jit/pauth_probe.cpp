@@ -9,6 +9,8 @@ unsigned long probe_ldraa(unsigned long, const unsigned long *);
 void probe_retab();
 unsigned long probe_braa();
 unsigned long probe_pacga(unsigned long, unsigned long);
+long probe_clone_thread(void *stack, int *tid);
+[[noreturn]] void pauth_reset_thread();
 extern const char probe_pacia_word, probe_ldraa_word, probe_retab_word,
 	probe_braa_word, probe_pacga_word;
 }
@@ -55,13 +57,27 @@ probe_pacga:
 probe_pacga_word:
 	.inst 0x9ac13000 // pacga x0, x0, x1
 	ret
+
+	.global probe_clone_thread
+probe_clone_thread:
+	mov x4, x1
+	mov x1, x0
+	mov x0, #0x900
+	movk x0, #0x21, lsl #16 // VM | SIGHAND | THREAD | CHILD_CLEARTID
+	mov x2, xzr
+	mov x3, xzr
+	mov x8, #220
+	svc #0
+	cbz x0, pauth_reset_thread
+	ret
 )");
 
 namespace {
 
 enum Syscall : long {
 	mkdirat = 34, mount = 40, openat = 56, read = 63, write = 64,
-	exit_group = 94, rt_sigaction = 134, reboot = 142, prctl = 167,
+	exit_thread = 93, exit_group = 94, futex = 98, ptrace = 117,
+	kill = 129, rt_sigaction = 134, reboot = 142, prctl = 167,
 	getpid = 172, clone = 220, execve = 221, wait4 = 260,
 };
 
@@ -100,8 +116,11 @@ void print(const char (&text)[N])
 
 [[noreturn]] void finish(int status)
 {
-	if (call(getpid) == 1)
-		call(reboot, 0xfee1dead, 672274793, 0x4321fedc);
+	if (call(getpid) == 1) {
+		const auto fd = status == 0 ? -1 : call(openat, -100, address("/proc/exitcode"), 1);
+		if (status == 0 || (fd >= 0 && call(write, fd, address("1\n"), 2) == 2))
+			call(reboot, 0xfee1dead, 672274793, 0x4321fedc);
+	}
 	call(exit_group, status);
 	__builtin_trap();
 }
@@ -194,8 +213,6 @@ bool contains(const char *text, long size, const char *feature)
 void check_cpuinfo()
 {
 	static char text[4096];
-	call(mkdirat, -100, address("/proc"), 0555);
-	call(mount, address("proc"), address("/proc"), address("proc"));
 	const auto fd = call(openat, -100, address("/proc/cpuinfo"));
 	check(fd >= 0, "open cpuinfo");
 	const auto size = call(read, fd, address(text), sizeof(text));
@@ -214,6 +231,84 @@ GenericCodes codes()
 {
 	return {probe_pacga(0x12345678, 0x9abcdef0),
 		probe_pacga(0x87654321, 0x0fedcba9)};
+}
+
+GenericCodes thread_parent;
+GenericCodes signal_codes;
+alignas(16) char thread_stack[65536];
+int thread_tid = 1;
+bool thread_ok;
+
+void on_reset_signal(int, void*, UContext*)
+{
+	check(call(prctl, pac_reset_keys, generic_key) == 0, "signal RESET");
+	signal_codes = codes();
+}
+
+void check_task_keys()
+{
+	thread_parent = codes();
+	check(probe_clone_thread(thread_stack + sizeof(thread_stack), &thread_tid) > 0,
+		"CLONE_VM thread");
+	while (__atomic_load_n(&thread_tid, __ATOMIC_ACQUIRE) != 0)
+		call(futex, address(&thread_tid), 0, 1);
+	check(__atomic_load_n(&thread_ok, __ATOMIC_ACQUIRE) && codes() == thread_parent,
+		"sibling RESET isolation");
+
+	const SigAction action{on_reset_signal, 4, nullptr, 0};
+	check(call(rt_sigaction, 10, address(&action), 0, 8) == 0, "install RESET handler");
+	check(call(kill, call(getpid), 10) == 0, "send RESET signal");
+	check(signal_codes != thread_parent && codes() == signal_codes,
+		"signal RESET lost across sigreturn");
+}
+
+struct IoVec {
+	void* base;
+	unsigned long length;
+};
+
+void check_regsets(long child)
+{
+	constexpr long get_regset = 0x4204, set_regset = 0x4205;
+	constexpr long pac_mask = 0x406, pac_enabled = 0x40a;
+	constexpr unsigned long lower = 0x007f800000000000UL;
+	constexpr unsigned long upper = 0xff00000000000000UL;
+	unsigned long masks[2]{};
+	IoVec io{masks, sizeof(masks)};
+	check(call(ptrace, get_regset, child, pac_mask, address(&io)) == 0 &&
+			io.length == sizeof(masks) && masks[1] == (lower | upper) &&
+			(masks[0] == lower || masks[0] == (lower | upper)),
+		"PAC mask regset");
+	unsigned long enabled = ~0UL;
+	io = {&enabled, sizeof(enabled)};
+	check(call(ptrace, get_regset, child, pac_enabled, address(&io)) == 0 &&
+			io.length == sizeof(enabled) && enabled == 0,
+		"PAC enabled regset");
+	check(call(ptrace, set_regset, child, pac_enabled, address(&io)) == 0, "PAC regset disable");
+	enabled = 1;
+	check(call(ptrace, set_regset, child, pac_enabled, address(&io)) == -22, "PAC regset enable");
+}
+
+bool equal(const char* left, const char* right)
+{
+	while (*left != '\0' && *left == *right) {
+		++left;
+		++right;
+	}
+	return *left == *right;
+}
+
+bool expected_before(const unsigned long* stack)
+{
+	for (const auto* env = stack + 2 + stack[0]; *env != 0; ++env) {
+		const auto* value = reinterpret_cast<const char*>(*env);
+		if (equal(value, "PAUTH_PROBE_ARM=before"))
+			return true;
+		if (equal(value, "PAUTH_PROBE_ARM=after"))
+			return false;
+	}
+	check(false, "PAUTH_PROBE_ARM must select before or after");
+	finish(1);
 }
 
 void write_hex(char *text, unsigned long value)
@@ -235,24 +330,36 @@ unsigned long read_hex(const char *text)
 
 } // namespace
 
+extern "C" [[noreturn]] void pauth_reset_thread()
+{
+	const bool inherited = codes() == thread_parent;
+	const bool reset = call(prctl, pac_reset_keys, generic_key) == 0 && codes() != thread_parent;
+	__atomic_store_n(&thread_ok, inherited && reset, __ATOMIC_RELEASE);
+	call(exit_thread, 0);
+	__builtin_unreachable();
+}
+
 extern "C" [[noreturn]] void pauth_probe_start(const unsigned long *stack)
 {
+	call(mkdirat, -100, address("/proc"), 0555);
+	call(mount, address("proc"), address("/proc"), address("proc"));
 	const SigAction action{on_sigill, 4, nullptr, 0};
 	check(call(rt_sigaction, 4, address(&action), 0, 8) == 0, "install SIGILL handler");
 
-	if (stack[0] == 3) {
+	const auto* arm = reinterpret_cast<const char*>(stack[2]);
+	if (stack[0] == 4 && equal(arm, "pauth-exec")) {
 		const GenericCodes old{
-			read_hex(reinterpret_cast<const char *>(stack[2])),
-			read_hex(reinterpret_cast<const char *>(stack[3])),
+			read_hex(reinterpret_cast<const char*>(stack[3])),
+			read_hex(reinterpret_cast<const char*>(stack[4])),
 		};
 		check(codes() != old, "generic key preserved across exec");
 		print("PAuth PASS fork=same exec=changed reset=verified\n");
 		finish(0);
 	}
 
+	const bool before = expected_before(stack);
 	const auto caps = (hwcap(stack) >> 30) & 3;
-	check(caps == 0 || caps == 3, "PACA and PACG must be reported together");
-	const bool before = caps == 0;
+	check(caps == (before ? 0UL : 3UL), "unexpected PACA/PACG for requested arm");
 	if (!before) {
 		unsigned long isar1;
 		asm volatile("mrs %0, S3_0_C0_C6_1" : "=r"(isar1));
@@ -260,6 +367,8 @@ extern "C" [[noreturn]] void pauth_probe_start(const unsigned long *stack)
 		check_cpuinfo();
 		check(call(prctl, pac_set_enabled_keys, address_keys, 0) == 0, "disable keys");
 		check(call(prctl, pac_set_enabled_keys, address_keys, 1) == -22, "enable key");
+		check(call(prctl, pac_set_enabled_keys, generic_key, 0) == -22,
+		      "SET accepted generic key");
 		check(call(prctl, pac_get_enabled_keys) == 0, "enabled keys");
 	}
 
@@ -288,20 +397,36 @@ extern "C" [[noreturn]] void pauth_probe_start(const unsigned long *stack)
 	check(call(prctl, pac_reset_keys, generic_key) == 0 && codes() != original,
 	      "generic reset preserved key");
 
+	const auto reset = codes();
+	check(
+		call(prctl, pac_reset_keys, 32) == -22 && codes() == reset, "RESET accepted unknown bits");
+	check_task_keys();
+
 	const auto parent = codes();
 	const auto child = call(clone, 17);
 	check(child >= 0, "fork");
-	if (child == 0)
-		finish(codes() == parent ? 0 : 1);
+	if (child == 0) {
+		check(codes() == parent, "fork key mismatch");
+		check(call(ptrace, 0) == 0 && call(kill, call(getpid), 19) == 0, "stop tracee");
+		const char* const argv[]{"/pauth-compat", nullptr};
+		const char* const env[]{nullptr};
+		call(execve, address(argv[0]), address(argv), address(env));
+		check(false, "exec compat probe");
+		finish(1);
+	}
 	int status = -1;
-	check(call(wait4, child, address(&status)) == child && status == 0, "fork key mismatch");
+	check(call(wait4, child, address(&status)) == child && status == 0x137f, "ptrace stop");
+	check_regsets(child);
+	check(call(ptrace, 17, child) == 0, "detach tracee");
+	check(call(wait4, child, address(&status)) == child && status == 0,
+		"compat rejected PAuth controls");
 
 	char first[17];
 	char second[17];
 	write_hex(first, parent.first);
 	write_hex(second, parent.second);
 	const auto *path = reinterpret_cast<const char *>(stack[1]);
-	const char *const argv[]{path, first, second, nullptr};
+	const char *const argv[]{path, "pauth-exec", first, second, nullptr};
 	const char *const env[]{nullptr};
 	call(execve, address(path), address(argv), address(env));
 	check(false, "exec");

@@ -486,7 +486,8 @@ void apply_sme_sections(Reader &reader, std::span<std::byte> image,
 /* Applies a sparse state; `image` receives its SME sections when the
  * record has an SVL. */
 void apply_sparse(arm64::CpuState &state, std::span<const std::byte> encoded,
-                  unsigned svl = 0, std::span<std::byte> image = {}) {
+                  unsigned svl, std::span<std::byte> image,
+                  std::array<std::uint64_t, 2> *key = nullptr) {
   Reader reader{encoded};
   const auto registers = reader.u32();
   for (unsigned index = 0; index < 32U; ++index)
@@ -565,10 +566,12 @@ void apply_sparse(arm64::CpuState &state, std::span<const std::byte> encoded,
       state.tpidr2 = reader.u64();
       break;
     case Field::pacga_key_low:
-      state.pacga_key[0] = reader.u64();
+      if (const auto value = reader.u64(); key != nullptr)
+        (*key)[0] = value;
       break;
     case Field::pacga_key_high:
-      state.pacga_key[1] = reader.u64();
+      if (const auto value = reader.u64(); key != nullptr)
+        (*key)[1] = value;
       break;
     default:
       throw CorpusError{"unknown state field " + std::to_string(identifier)};
@@ -1389,7 +1392,8 @@ public:
 
   [[nodiscard]] Outcome
   run(Lane lane, const arm64::CpuState &initial, StaticGuestMemory &memory,
-      std::optional<std::uintptr_t> written_granule, bool step = false) {
+      std::optional<std::uintptr_t> written_granule, bool step = false,
+      const std::array<std::uint64_t, 2> &key = {}) {
     const bool check_distant_monitor = step_past_pack_monitor(initial);
     const auto slot_before = written_granule ?
         reservation::reservation_version(*written_granule) : 0U;
@@ -1399,8 +1403,13 @@ public:
      * the register file stale, so a program that touches the vectors without
      * being marked as doing so loses its writes, and read them back as the
      * context switch saves them. */
-    auto saved = initial.vectors;
-    outcome.cpu.defer_fp_load(saved.data(), initial.fpcr, initial.fpsr,
+    struct SavedImage {
+      std::array<std::uint64_t, 2> key;
+      decltype(initial.vectors) vectors;
+    };
+    static_assert(offsetof(SavedImage, vectors) == 16);
+    SavedImage saved{key, initial.vectors};
+    outcome.cpu.defer_fp_load(saved.vectors.data(), initial.fpcr, initial.fpsr,
                               ~std::uint32_t{0});
     outcome.cpu.vectors = {};
     auto result = run_engine(lane, outcome.cpu, memory, execution_limit, step);
@@ -1429,12 +1438,12 @@ public:
             std::to_string(slot_after) + ")";
     }
     if (outcome.cpu.fp_dirty)
-      saved = outcome.cpu.vectors;
+      saved.vectors = outcome.cpu.vectors;
     outcome.cpu.fpcr = outcome.cpu.effective_fpcr();
     outcome.cpu.fpsr =
         (outcome.cpu.effective_fpsr() & arm64::fpsr_writable_mask) |
         (initial.fpsr & ~arm64::fpsr_writable_mask);
-    outcome.cpu.vectors = saved;
+    outcome.cpu.vectors = saved.vectors;
     outcome.cpu.fp_loaded = true;
     outcome.event = event_for(result.reason);
     outcome.reason = result.reason;
@@ -2420,7 +2429,8 @@ private:
     std::vector<std::byte> entry_sme;
     if (record.svl != 0U)
       entry_sme = sme_base_image(record.svl);
-    apply_sparse(entry, test_case.initial, record.svl, entry_sme);
+    std::array<std::uint64_t, 2> key{};
+    apply_sparse(entry, test_case.initial, record.svl, entry_sme, &key);
     const auto lowers = [&](std::uint32_t word) {
       return arm64::jit::v2::lowers(word, entry.svcr);
     };
@@ -2600,9 +2610,9 @@ private:
           start.defer_sme_load(task.data(), initial->svcr, initial->tpidr2);
         }
         /* Only the JIT lanes track stores in the reservation table. */
-        auto outcome = engines.run(lane, start, memory_,
-                                   lane == Lane::gadgets ? std::nullopt
-                                                         : written_granule);
+        auto outcome = engines.run(
+            lane, start, memory_,
+            lane == Lane::gadgets ? std::nullopt : written_granule, false, key);
         if (record.svl != 0U)
           outcome.cpu.write_back_sme_state();
         if (fault_ != nullptr && (attempts == 1U || fault_->every_attempt)) {

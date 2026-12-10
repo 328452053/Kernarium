@@ -122,6 +122,8 @@ struct CpuState final {
 	std::uint64_t exclusive_value2{};
 	std::uint64_t exclusive_version{};
 	std::uint8_t exclusive_size{};
+	/* The native task image places its PACGA key immediately before V0.
+	 * The pointer stays valid after FP materialization until guest exit. */
 	const std::byte *deferred_vectors{};
 	std::uint32_t deferred_fpcr{};
 	std::uint32_t deferred_fpsr{};
@@ -252,7 +254,6 @@ struct CpuState final {
 	/* The JIT's account of the open software reservation, appended so that
 	 * no earlier offset moves. */
 	JitReservationLife jit_reservation{};
-	std::array<std::uint64_t, 2> pacga_key{};
 	[[nodiscard]] std::uint64_t untag_data_address(
 		std::uint64_t address) const noexcept
 	{

@@ -974,6 +974,8 @@ def series_functions() -> tuple[tuple[int, int], ...]:
 # after a step) at their addresses.
 SVC_STEP_AT = TEXT + 0x2400
 FPCR_AT = TEXT + 0x2440
+XPACLRI_AT = TEXT + 0x2480
+XPACLRI_DONE_AT = XPACLRI_AT + 0x10
 ADD_X0_X0_1 = 0x91000400
 ADD_X0_X0_2 = 0x91000800
 MSR_FPCR_X1 = 0xD51B4401
@@ -985,6 +987,8 @@ def boundary_code() -> dict[int, int]:
     for at, words in (
         (SVC_STEP_AT, (ADD_X0_X0_1, SVC, ADD_X0_X0_2, RET)),
         (FPCR_AT, (MSR_FPCR_X1, FADD_D0_D0_D1, RET)),
+        (XPACLRI_AT, (0xD50320FF, 0xAA1E03E0, 0xD65F01E0)),
+        (XPACLRI_DONE_AT, (SVC, RET)),
     ):
         for index, word in enumerate(words):
             code[at + 4 * index] = word
@@ -992,7 +996,7 @@ def boundary_code() -> dict[int, int]:
 
 
 def boundary_functions() -> tuple[tuple[int, int], ...]:
-    return ((SVC_STEP_AT, 16), (FPCR_AT, 12))
+    return ((SVC_STEP_AT, 16), (FPCR_AT, 12), (XPACLRI_AT, 12), (XPACLRI_DONE_AT, 8))
 
 
 # A covered addition, and then words that rewritten code leaves to the engine

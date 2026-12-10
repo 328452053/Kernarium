@@ -761,11 +761,18 @@ void lower_pacga(UnitBuilder &unit, std::uint32_t word) noexcept
 		unit.load_guest(scratch1, rm);
 		rm = scratch1;
 	}
-	unit.emit(encode::load_sp(scratch2, UML_V2_SLOT_CPU));
-	unit.emit(encode::load_x(scratch2, scratch2, UML_ARM64_CPU_PACGA_KEY));
+	const auto load_key_half = [&](unsigned bytes_before_vectors) {
+		unit.emit(encode::load_sp(scratch2, UML_V2_SLOT_CPU));
+		unit.emit(encode::load_x(scratch2, scratch2,
+					 offsetof(CpuState, deferred_vectors)));
+		/* An engine state without a saved task image uses a zero key. */
+		unit.emit(0xb400'0040U | scratch2); // CBZ +8
+		unit.emit(0xf840'0000U | ((512U - bytes_before_vectors) << 12U) |
+			  (scratch2 << 5U) | scratch2); // LDUR X
+	};
+	load_key_half(UML_ARM64_PACGA_KEY_BEFORE_VECTORS);
 	unit.emit(encode::eor_shifted_right(scratch0, rn, scratch2, 0));
-	unit.emit(encode::load_sp(scratch2, UML_V2_SLOT_CPU));
-	unit.emit(encode::load_x(scratch2, scratch2, UML_ARM64_CPU_PACGA_KEY + 8));
+	load_key_half(UML_ARM64_PACGA_KEY_BEFORE_VECTORS - sizeof(std::uint64_t));
 	unit.emit(encode::eor_shifted_right(scratch1, rm, scratch2, 0));
 	/* Match the data-only gadget: mix the keyed modifier into the keyed
 	 * input, multiply, then fold the high bits back before truncating. */

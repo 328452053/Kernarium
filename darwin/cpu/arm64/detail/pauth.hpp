@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
-#define UML_ARM64_CPU_PACGA_KEY 1680
+/* The task's saved key immediately precedes its deferred FP vectors. */
+#define UML_ARM64_PACGA_KEY_BEFORE_VECTORS 16
 #define UML_ARM64_PAC_ADDRESS_BITS 47
 #define UML_ARM64_PAC_RANGE_BIT 55
 #define UML_ARM64_PACGA_MULTIPLIER 0x9e3779b97f4a7c15

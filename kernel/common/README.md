@@ -95,7 +95,8 @@ named `guest-*` / `kernel-darwin-*` tests enforce them.
 - Arm64 tasks see `paca` and `pacg`. The four address keys stay disabled.
   Exec draws a generic key, children inherit it, and `PR_PAC_RESET_KEYS`
   can replace it. `PR_PAC_GET_ENABLED_KEYS` returns zero and
-  `PR_PAC_SET_ENABLED_KEYS` accepts disable requests.
+  `PR_PAC_SET_ENABLED_KEYS` accepts disable requests. Ptrace and core files
+  expose the instruction and data PAC masks and the zero enabled-key mask.
 - The tagged-address ABI (without MTE, and without tag bits in `si_addr`) is
   offered only while `darwin_uml_guest_top_byte_ignore()` is 1
   (`guest-tagged-addr-*`).

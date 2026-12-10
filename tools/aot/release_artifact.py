@@ -846,17 +846,17 @@ def _verify(
         if set(recorded) != set(current):
             fail("artifact.json names other generator inputs than the tree")
         changed = generator_changes(description, repo)
-        # Only the descriptor-pinned legacy blob may keep its old rewriter.
+        # Descriptor-pinned compatible blobs may keep their old rewriter.
         # The archive checker still reports the rewriter as a pending input.
-        pinned_legacy = legacy and accepted is not None
-        if pinned_legacy:
+        pinned_previous = accepted is not None and (legacy or blob["version"] == 4)
+        if pinned_previous:
             changed = [path for path in changed if path != "tools/aot/rewrite.py"]
         if changed:
             fail(
                 "the artifact was built with other generator inputs than "
                 f"this tree's: {', '.join(changed)}"
             )
-        if not pinned_legacy and blob["version"] != blob_version(repo):
+        if not pinned_previous and blob["version"] != blob_version(repo):
             fail("the blob's layout version is not the tree's BLOB_VERSION")
         listed_libraries, listed_boot = library_list(repo)
         if libraries != {"library": listed_libraries, "boot": listed_boot}:

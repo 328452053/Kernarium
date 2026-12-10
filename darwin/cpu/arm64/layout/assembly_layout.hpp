@@ -98,7 +98,6 @@ static_assert(offsetof(CpuState, a32_fp_standard) ==
  * byte fits the 16-bit operand a gadget carries. */
 static_assert(UML_ARM64_CPU_A32_FP_STANDARD < 0x1'0000);
 static_assert(offsetof(CpuState, code_sequence) == UML_ARM64_CPU_CODE_SEQUENCE);
-static_assert(offsetof(CpuState, pacga_key) == UML_ARM64_CPU_PACGA_KEY);
 static_assert(offsetof(CpuState, code_sequence_seen) ==
 	UML_ARM64_CPU_CODE_SEQUENCE_SEEN);
 /* Each is one scaled LDR from CpuState. */

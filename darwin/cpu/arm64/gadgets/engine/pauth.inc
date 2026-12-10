@@ -10,8 +10,12 @@ gadget pacga
 	ubfx x10, x8, #16, #16
 	ldr x9, [_vcpu, x9]
 	ldr x10, [_vcpu, x10]
-	ldr x11, [_vcpu, #UML_ARM64_CPU_PACGA_KEY]
-	ldr x12, [_vcpu, #(UML_ARM64_CPU_PACGA_KEY + 8)]
+	mov x11, xzr
+	mov x12, xzr
+	ldr x13, [_vcpu, #UML_GADGET_CPU_DEFERRED_VECTORS]
+	cbz x13, 1f
+	ldp x11, x12, [x13, #-UML_ARM64_PACGA_KEY_BEFORE_VECTORS]
+1:
 	eor x9, x9, x11
 	eor x10, x10, x12
 	ror x10, x10, #17

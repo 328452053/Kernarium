@@ -114,8 +114,7 @@ void state_is_appended_at_the_pinned_offsets()
 	/* The JIT's reservation account is appended after it, so that no
 	 * earlier offset moves. */
 	require(offsetof(arm64::CpuState, jit_reservation) == 1616 &&
-		offsetof(arm64::CpuState, pacga_key) == 1680 &&
-		sizeof(arm64::CpuState) == 1696 &&
+		sizeof(arm64::CpuState) == 1680 &&
 		alignof(arm64::CpuState) == 16);
 
 	/* A fresh state is an A64 one: every AArch32 field is zero. */
