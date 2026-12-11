@@ -33,6 +33,9 @@ kernel replay. The host-only contracts `darwin/include/uml_darwin_guest.h`,
 sync outputs. Field layouts and import semantics are owned by the comments in
 the canonical headers.
 
+An arm64 task's FP tail follows its general registers. PACGA reads the generic
+key immediately before the FP vectors through the existing saved-vector pointer.
+
 For an intentional bridge declaration change:
 
 1. set the new version and the computed kernel fingerprint in `identity.env`;

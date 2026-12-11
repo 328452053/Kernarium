@@ -42,15 +42,15 @@ void inline_tlb_and_cross_page_fallback()
 	backing.put32(16, 0xf86a'6805U); // ldr x5, [x0, x10]
 	backing.put32(20, 0xd400'0001U); // svc #0
 	JitMapping mapping{generation, base, backing, 3};
-	darwin_uml_guest_registers registers{};
-	uml::testing::GuestFpTail fp{};
+	uml::testing::GuestRegisterImage image{};
+	auto &registers = image.registers;
 	registers.pc = base;
 	registers.x[0] = base + page;
 	registers.x[1] = value;
 	registers.x[4] = base + 2 * page - 4;
 	registers.x[10] = page - 4;
 
-	require(enter_jit(registers, fp, generation) ==
+	require(enter_arm64_guest(image, generation) ==
 		DARWIN_UML_EVENT_SYSCALL);
 	require(registers.x[2] == value);
 	require(registers.x[3] == value);
@@ -67,12 +67,12 @@ void write_fault_is_precise()
 	backing.put32(0, 0xf900'0021U); // str x1, [x1]
 	JitMapping mapping{
 		generation, base, backing, 2, PROT_READ | PROT_EXEC};
-	darwin_uml_guest_registers registers{};
-	uml::testing::GuestFpTail fp{};
+	uml::testing::GuestRegisterImage image{};
+	auto &registers = image.registers;
 	registers.pc = base;
 	registers.x[1] = base + page;
 
-	require(enter_jit(registers, fp, generation) ==
+	require(enter_arm64_guest(image, generation) ==
 		DARWIN_UML_EVENT_FAULT);
 	require(registers.pc == base);
 	require(registers.fault.address == base + page);
@@ -87,10 +87,10 @@ void guest_jit_code_invalidation()
 	backing.put32(0, 0xd280'0020U); // movz x0, #1
 	backing.put32(4, 0xd400'0001U); // svc #0
 	JitMapping mapping{generation, base, backing, 1};
-	darwin_uml_guest_registers registers{};
-	uml::testing::GuestFpTail fp{};
+	uml::testing::GuestRegisterImage image{};
+	auto &registers = image.registers;
 	registers.pc = base;
-	require(enter_jit(registers, fp, generation) ==
+	require(enter_arm64_guest(image, generation) ==
 		DARWIN_UML_EVENT_SYSCALL);
 	require(registers.x[0] == 1);
 
@@ -102,7 +102,7 @@ void guest_jit_code_invalidation()
 	std::memcpy(code, &replacement, sizeof(replacement));
 	darwin_uml_static_vm_invalidate_code(base);
 	registers.pc = base;
-	require(enter_jit(registers, fp, generation) ==
+	require(enter_arm64_guest(image, generation) ==
 		DARWIN_UML_EVENT_SYSCALL);
 	require(registers.x[0] == 2);
 }
@@ -116,13 +116,13 @@ void coherent_data_cache_maintenance_retires()
 	backing.put32(4, 0x9100'0400U); // add x0, x0, #1
 	backing.put32(8, 0xd400'0001U); // svc #0
 	JitMapping mapping{generation, base, backing, 1};
-	darwin_uml_guest_registers registers{};
-	uml::testing::GuestFpTail fp{};
+	uml::testing::GuestRegisterImage image{};
+	auto &registers = image.registers;
 	registers.pc = base;
 	registers.x[0] = 6;
 	registers.x[12] = 0x1234'5678;
 
-	require(enter_jit(registers, fp, generation) ==
+	require(enter_arm64_guest(image, generation) ==
 		DARWIN_UML_EVENT_SYSCALL);
 	require(registers.pc == base + 12);
 	require(registers.x[0] == 7);
@@ -146,12 +146,12 @@ void emulated_identification_registers_read_sanitized_values()
 	backing.put32(12, 0xd538'061fU); // mrs xzr, id_aa64isar0_el1
 	backing.put32(16, 0xd400'0001U); // svc #0
 	JitMapping mapping{generation, base, backing, 1};
-	darwin_uml_guest_registers registers{};
-	uml::testing::GuestFpTail fp{};
+	uml::testing::GuestRegisterImage image{};
+	auto &registers = image.registers;
 	registers.pc = base;
 	registers.x[3] = untouched;
 
-	require(enter_jit(registers, fp, generation) ==
+	require(enter_arm64_guest(image, generation) ==
 		DARWIN_UML_EVENT_SYSCALL);
 	require(registers.pc == base + 20);
 	require(registers.x[1] == detail::emulated_midr_el1);
@@ -169,11 +169,11 @@ void unemulated_identification_register_is_illegal()
 	backing.put32(0, 0xd538'0104U); // mrs x4, id_pfr0_el1
 	backing.put32(4, 0xd400'0001U); // svc #0
 	JitMapping mapping{generation, base, backing, 1};
-	darwin_uml_guest_registers registers{};
-	uml::testing::GuestFpTail fp{};
+	uml::testing::GuestRegisterImage image{};
+	auto &registers = image.registers;
 	registers.pc = base;
 
-	require(enter_jit(registers, fp, generation) ==
+	require(enter_arm64_guest(image, generation) ==
 		DARWIN_UML_EVENT_ILLEGAL_INSTRUCTION);
 	require(registers.pc == base);
 	require(registers.x[4] == 0);
@@ -191,11 +191,11 @@ void guest_code_synchronization_instruction_invalidates_jit()
 	backing.put32(invalidator_offset + 4, 0x9100'0442U); // add x2, x2, #1
 	backing.put32(invalidator_offset + 8, 0xd400'0001U); // svc #0
 	JitMapping mapping{generation, base, backing, 1};
-	darwin_uml_guest_registers registers{};
-	uml::testing::GuestFpTail fp{};
+	uml::testing::GuestRegisterImage image{};
+	auto &registers = image.registers;
 
 	registers.pc = base;
-	require(enter_jit(registers, fp, generation) ==
+	require(enter_arm64_guest(image, generation) ==
 		DARWIN_UML_EVENT_SYSCALL);
 	require(registers.x[0] == 1);
 
@@ -210,13 +210,13 @@ void guest_code_synchronization_instruction_invalidates_jit()
 	registers.pc = base + invalidator_offset;
 	registers.x[1] = base;
 	registers.x[2] = 0;
-	require(enter_jit(registers, fp, generation) ==
+	require(enter_arm64_guest(image, generation) ==
 		DARWIN_UML_EVENT_SYSCALL);
 	require(registers.x[2] == 1);
 	require(darwin_uml_static_vm_code_changes(generation) == before + 1);
 
 	registers.pc = base;
-	require(enter_jit(registers, fp, generation) ==
+	require(enter_arm64_guest(image, generation) ==
 		DARWIN_UML_EVENT_SYSCALL);
 	require(registers.x[0] == 2);
 }
@@ -359,14 +359,14 @@ void pair_cross_page_slow_path_resumes_native_translation()
 	backing.put32(4, pair(2, false, true, 2, 0, 2, 5, 6));
 	backing.put32(8, 0xd400'0001U);
 	JitMapping mapping{generation, base, backing, 3};
-	darwin_uml_guest_registers registers{};
-	uml::testing::GuestFpTail fp{};
+	uml::testing::GuestRegisterImage image{};
+	auto &registers = image.registers;
 	registers.pc = base;
 	registers.x[2] = base + 2 * page - 8;
 	registers.x[3] = first;
 	registers.x[4] = second;
 
-	require(enter_jit(registers, fp, generation) ==
+	require(enter_arm64_guest(image, generation) ==
 		DARWIN_UML_EVENT_SYSCALL);
 	require(registers.x[5] == first);
 	require(registers.x[6] == second);
@@ -382,12 +382,12 @@ void deferred_fp_source_is_materialized_and_refreshed()
 	backing.put32(0, 0x9e66'0000U); // fmov x0, d0
 	backing.put32(4, 0xd400'0001U); // svc #0
 	JitMapping mapping{generation, base, backing, 1};
-	darwin_uml_guest_registers registers{};
-	uml::testing::GuestFpTail fp{};
+	uml::testing::GuestRegisterImage image{};
+	auto &registers = image.registers;
 	registers.pc = base;
-	std::memcpy(fp.vectors[0], &first, sizeof(first));
+	std::memcpy(image.fp.vectors[0], &first, sizeof(first));
 
-	require(enter_jit(registers, fp, generation) ==
+	require(enter_arm64_guest(image, generation) ==
 		DARWIN_UML_EVENT_SYSCALL);
 	require(registers.x[0] == first);
 
@@ -396,8 +396,8 @@ void deferred_fp_source_is_materialized_and_refreshed()
 	 * loading a vector register.
 	 */
 	registers.pc = base;
-	std::memcpy(fp.vectors[0], &second, sizeof(second));
-	require(enter_jit(registers, fp, generation) ==
+	std::memcpy(image.fp.vectors[0], &second, sizeof(second));
+	require(enter_arm64_guest(image, generation) ==
 		DARWIN_UML_EVENT_SYSCALL);
 	require(registers.x[0] == second);
 }

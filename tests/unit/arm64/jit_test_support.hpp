@@ -129,13 +129,13 @@ private:
 	std::size_t length_;
 };
 
-inline int enter_jit(darwin_uml_guest_registers &registers,
-		     uml::testing::GuestFpTail &fp,
-		     unsigned long generation)
+inline int enter_arm64_guest(
+	uml::testing::GuestRegisterImage &image, unsigned long generation,
+	decltype(&darwin_uml_jit_enter_guest) entry = darwin_uml_jit_enter_guest)
 {
 	unsigned long tls = 0;
-	return darwin_uml_jit_enter_guest(
-		&registers, &fp, sizeof(fp), generation, &tls);
+	return entry(&image.registers, &image.fp, DARWIN_UML_ABI_GUEST_ARM64_TAIL_SIZE,
+		     generation, &tls);
 }
 
 } // namespace uml::emulator::tests

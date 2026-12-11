@@ -238,6 +238,16 @@ if(UML_AOT_SOURCE STREQUAL "image")
         endif()
     endforeach()
 
+elseif(UML_AOT_SOURCE STREQUAL "fixture")
+    file(MAKE_DIRECTORY "${_uml_aot_image_dir}/root")
+    set(_uml_aot_release_id "test-fixtures")
+    string(REPEAT "0" 64 _uml_aot_release_manifest_sha256)
+    set(_uml_aot_system_sha256 "${_uml_aot_release_manifest_sha256}")
+    set(UML_AOT_LIBRARIES "")
+    set(UML_AOT_BOOT_CODE "")
+endif()
+
+if(NOT UML_AOT_SOURCE STREQUAL "artifact")
     # A diagnostics build also rewrites a small library of its own, whose control
     # flow the differential test needs and no release library is certain to have.
     set(_uml_aot_generated_args)
@@ -367,7 +377,7 @@ set_source_files_properties(
     aot_blob.S
     PROPERTIES COMPILE_DEFINITIONS "AOT_BLOB=\"${_uml_aot_blob}\"" OBJECT_DEPENDS ${_uml_aot_blob}
 )
-if(UML_AOT_SOURCE STREQUAL "image")
+if(NOT UML_AOT_SOURCE STREQUAL "artifact")
     target_sources(
         uml_arm64_aot_framework
         PRIVATE
@@ -437,7 +447,7 @@ set_property(GLOBAL PROPERTY UML_AOT_MANIFEST "${_uml_aot_manifest}")
 set_property(GLOBAL PROPERTY UML_AOT_SOURCE "${UML_AOT_SOURCE}")
 set_property(GLOBAL PROPERTY UML_AOT_RELEASE_ID "${_uml_aot_release_id}")
 set_property(GLOBAL PROPERTY UML_AOT_ARTIFACT_DIR "${UML_AOT_ARTIFACT_DIR}")
-if(UML_AOT_SOURCE STREQUAL "image")
+if(NOT UML_AOT_SOURCE STREQUAL "artifact")
     # What the tests that read the generated tables and the unpacked image
     # need; an artifact carries none of it.
     set_property(GLOBAL PROPERTY UML_AOT_IMAGE_ROOT "${_uml_aot_image_dir}/root")

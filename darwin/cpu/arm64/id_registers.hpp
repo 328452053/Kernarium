@@ -173,10 +173,9 @@ inline constexpr std::uint32_t id_aa64mmfr2_el1 = 0xd538'0740U;
 		 * sets on some cores, such as the M1, for a subnormal FPCR.FZ
 		 * flushes, so JSCVT follows the host. The gadget bank has a
 		 * native RCpc load and store for every size. DPB stays zero
-		 * because no engine implements DC CVAP, and the
-		 * pointer-authentication fields because the virtual CPU has no
-		 * FEAT_PAuth. */
-		std::uint64_t value = 0;
+		 * because no engine implements DC CVAP. API and GPI advertise
+		 * implementation-defined PAuth with the address keys disabled. */
+		std::uint64_t value = field(1, 8) | field(1, 28);
 		if (host.has(ArmFeature::jscvt))
 			value |= field(1, 12);
 		if (host.has(ArmFeature::fcma))
@@ -266,6 +265,8 @@ inline constexpr HwcapField hwcap_fields[]{
 	{id_aa64isar0_el1, 48, 1, 23},		/* FHM: ASIMDFHM */
 	{id_aa64isar0_el1, 52, 1, 27},		/* TS: FLAGM */
 	{id_aa64isar0_el1, 52, 2, 64 + 7},	/* TS: FLAGM2 */
+	{id_aa64isar1_el1, 8, 1, 30},		/* API: PACA */
+	{id_aa64isar1_el1, 28, 1, 31},		/* GPI: PACG */
 	{id_aa64isar1_el1, 12, 1, 13},		/* JSCVT */
 	{id_aa64isar1_el1, 16, 1, 14},		/* FCMA */
 	{id_aa64isar1_el1, 20, 1, 15},		/* LRCPC */

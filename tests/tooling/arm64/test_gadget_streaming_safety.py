@@ -17,9 +17,8 @@ mode
   FP&SIMD words (cpu/arm64/detail/sme_encodings.hpp);
 - calls a helper outside the region, through its veneer, or branches to a
   register other than a return or a gadget dispatch; or
-- leaves the region up to the SME part's end, so reaches the SVE part,
-  which follows it and runs only outside streaming mode, or reaches a zero
-  word.
+- leaves the base and SME parts or the integer-only PAuth tail, or
+  reaches a zero word.
 
 usage: test_gadget_streaming_safety.py IMAGE...
 """
@@ -78,10 +77,17 @@ class Walker:
         self.image = image
         self.path = path
         self.text = image.sections[("__TEXT", "__text")]
-        self.region = (
-            image.symbol("uml_arm64_gadget_region_bank"),
-            image.symbol("uml_arm64_gadget_sme_section_end"),
-        )
+        self.regions = [
+            (
+                image.symbol("uml_arm64_gadget_region_bank"),
+                image.symbol("uml_arm64_gadget_sme_section_end"),
+            )
+        ]
+        # Run heads precede this tail and remain outside the streaming audit.
+        if "_" + PREFIX + "pacga" in image.symbols:
+            self.regions.append(
+                (image.symbol(PREFIX + "pacga"), image.symbol(PREFIX + "runs_section_end"))
+            )
         self.veneers = (
             image.symbol("uml_arm64_gadget_veneer_section_begin"),
             image.symbol("uml_arm64_gadget_veneer_section_end"),
@@ -132,7 +138,7 @@ class Walker:
                 if (pc, state) in self.seen:
                     break
                 self.seen.add((pc, state))
-                if not self.region[0] <= pc < self.region[1]:
+                if not any(begin <= pc < end for begin, end in self.regions):
                     errors.append(f"{self.where(pc)}: leaves the region")
                     break
                 word = self.word(pc)

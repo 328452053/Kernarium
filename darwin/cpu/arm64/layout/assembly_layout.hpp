@@ -4,6 +4,7 @@
 #include "cpu/arm64/cpu_state.hpp"
 #include "cpu/arm64/detail/floating_exception.hpp"
 #include "cpu/arm64/layout/assembly_offsets.h"
+#include "cpu/arm64/detail/pauth.hpp"
 #include "cpu/execution_types.hpp"
 #include "memory/tlb.hpp"
 

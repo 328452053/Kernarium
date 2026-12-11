@@ -9,7 +9,7 @@ through the gadget and JIT engines and fails if an entry has none.
 ## Status
 
 An entry is `verified` when the virtual CPU implements it and the corpus pins
-it, and `absent` when it needs an omitted feature (MTE, GCS, CPA, PAuth, later
+it, and `absent` when it needs an omitted feature (MTE, GCS, CPA, later
 memory/SIMD&FP/branch/wait extensions, non-streaming `FEAT_SVE`, and SVE/SME
 extensions outside the profile). Omitted non-hint encodings are UNDEFINED and
 hint-space forms are NOPs. An entry stays `verified` when only one form needs

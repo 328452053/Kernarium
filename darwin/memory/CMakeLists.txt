@@ -74,7 +74,7 @@ function(_uml_add_static_mmu TARGET AUDIT)
 endfunction()
 
 _uml_add_static_mmu(uml_static_mmu 0)
-if(UML_AOT_DIAGNOSTICS AND UML_AOT_IMAGE)
+if(UML_AOT_DIAGNOSTICS AND (UML_AOT_IMAGE OR UML_AOT_TEST_FIXTURES))
     _uml_add_static_mmu(uml_static_mmu_audited 1)
     set_property(GLOBAL PROPERTY UML_STATIC_MMU_TARGET uml_static_mmu_audited)
 else()

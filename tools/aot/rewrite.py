@@ -111,11 +111,12 @@ ENTRY_REACH = 4 * 254
 # reach (Library.estimate_rows); the final layout decides, and adds a row
 # for a group the estimate missed.
 ENTRY_SLACK = 8
-# The version of the layout the magic names (see the runtime's blob_version):
+# The versions the current and legacy blob magics identify:
 # 2 adds the count of libraries the rewriter left to the engine, 3 the
 # digests of the release's manifest and system partition beside its ID, which
 # bind the blob to the system a launch boots. Version 4 requires FEAT_SHA512.
-BLOB_VERSION = 4
+# Version 5 strips the instruction PAC in XPACLRI.
+BLOB_VERSION = 5
 HEADER_SIZE = 256
 LIB_RECORD_SIZE = 256
 
@@ -448,6 +449,9 @@ XB_SHARE_WORDS = 192 * 1024
 HINT_MASK = 0xfffff01f
 HINT_BASE = 0xd503201f
 HINT_EFFECTS = (1, 6, 20, 22)
+XPACLRI = 0xd50320ff
+PAC_ADDRESS_BITS = 47
+PAC_RANGE_BIT = 55
 SITE_SAMPLES = 8
 # LDAR/LDARB/LDARH and STLR/STLRB/STLRH (size in bits 31:30), the LSE atomic
 # memory operations (LDADD, LDCLR, LDEOR, LDSET, LDSMAX, LDSMIN, LDUMAX,
@@ -1599,6 +1603,13 @@ class Library:
 
     def _hint(self, offset: int, word: int) -> bool:
         self._site_key = "hint"
+        if word == XPACLRI:
+            # The range bit fills bits above the virtual address, including
+            # the top byte because instruction fetch uses the full PC.
+            self.asm.word(0x93400000 | PAC_RANGE_BIT << 16 |
+                          PAC_RANGE_BIT << 10 | 30 << 5 | T0)  # SBFX T0, X30, #55, #1
+            self.asm.word(0xb3400000 | (64 - PAC_ADDRESS_BITS) << 16 |
+                          (63 - PAC_ADDRESS_BITS) << 10 | T0 << 5 | 30)  # BFI X30, T0
         if ((word >> 5) & 0x7f) in HINT_EFFECTS:
             return self._step(offset, "hint-effect")
         self.stats.inlined += 1
@@ -3349,7 +3360,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="another unpacked tree (a partition or an "
                         "APEX payload) that holds the files under GUESTPATH; "
                         "repeatable")
-    parser.add_argument("--library", action="append", required=True,
+    parser.add_argument("--library", action="append", default=[],
                         help="a library's guest path, e.g. "
                         "/system/lib64/libz.so, or a pattern in its last "
                         "component, e.g. /system/framework/arm64/boot*.oat "
@@ -3387,6 +3398,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--jobs", type=int, default=0,
                         help="worker processes (default: about half the CPUs)")
     arguments = parser.parse_args(argv)
+    if not arguments.library and not arguments.generated:
+        parser.error("at least one --library or --generated input is required")
     mounts: dict[str, pathlib.Path] = {}
     for item in arguments.mount:
         guest, _, directory = item.partition("=")

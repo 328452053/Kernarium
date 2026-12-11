@@ -206,6 +206,10 @@ Lveneer_\symbol:
 /* Only into the run part, behind the run heads, so no established gadget
  * moves. */
 #include "engine/same_base.inc"
+/* The PACGA and strip gadgets follow all established entries. */
+	.pushsection GADGET_SECTION_RUNS
+#include "engine/pauth.inc"
+	.popsection
 /* The tail every chain-limit exit of follow_block_link (engine/control.inc)
  * shares. It goes last in the cold part, as the other late cold code does, so
  * that no established gadget moves for it and the exit stays inside the

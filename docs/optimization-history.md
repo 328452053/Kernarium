@@ -661,7 +661,7 @@ on the Mac, and landed only when every probe and workload was neutral or faster.
 
 | Attempt | Disposition and lesson |
 | --- | --- |
-| Implement and advertise FEAT_PAuth with a cheap FEAT_PACIMP algorithm | Rejected; PAuth was removed. Even with PACIxSP+STP and AUTIxSP+RET fused in the gadget engine, a four-round AES-based PACIMP cost 1.39 percent on llc on the iPad, since frame signing runs on every non-leaf call and return. Hint-space forms stay NOPs. |
+| Implement and advertise FEAT_PAuth with a cheap FEAT_PACIMP algorithm | Rejected; the signing path was removed. Even with PACIxSP+STP and AUTIxSP+RET fused in the gadget engine, a four-round AES-based PACIMP cost 1.39 percent on llc on the iPad, since frame signing runs on every non-leaf call and return. |
 
 ## Floating-point control features
 
