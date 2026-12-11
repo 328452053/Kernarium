@@ -2301,6 +2301,57 @@ struct StikDebugCallModelTests {
         #expect(said.texts.count == 1, "said \(said.texts)")
     }
 
+    /// Andarium refreshes the attachment as it resigns, before the poll is
+    /// paused, so a debugger that connects between two reads of the poll is seen
+    /// first by that refresh. What it left is no observation of the deadline:
+    /// the wait still ends as a timeout, said once, with nothing read and
+    /// nothing prepared while Andarium is away; the return reads the debugger
+    /// itself and serves it only if it is there.
+    @Test(arguments: [false, true])
+    func aDebuggerSeenAsAndariumResignedIsNoObservationAtTheDeadline(staysAttached: Bool) async {
+        let r = rig()
+        let deadline = WaitPacer()
+        deadline.holds = true
+        r.model.jitCoordinator.deadlineSleep = { await deadline.sleep($0) }
+        let said = Announcements()
+        r.model.announcer = { text, _, _ in said.texts.append(text) }
+        r.driver.holdsJit = true
+        r.pacer.holds = true
+        r.model.turnOnJit()
+        await until { r.pacer.sleepers == 1 && deadline.sleepers == 1 }
+
+        r.driver.debuggerAttached = true
+        r.model.applicationActive = false
+        #expect(r.model.jit.debuggerAttached, "the refresh as Andarium resigned did not see the debugger")
+        r.driver.debuggerAttached = staysAttached
+        r.pacer.holds = false
+        r.pacer.release()
+        await settle()
+        let reads = r.driver.attachmentReads
+        r.pacer.advance(StikDebugRequest.waitLimit)
+        deadline.holds = false
+        deadline.release()
+        await until { r.model.jit.call == .timedOut || r.model.jit.call == .none }
+        #expect(r.model.jit.call == .timedOut, "the wait did not end as a timeout")
+        #expect(said.texts == [JitStatusLook.timedOut.spoken])
+        #expect(r.driver.attachmentReads == reads, "the attachment was read while Andarium was away")
+        #expect(r.driver.jitAsked.isEmpty, "the memory was prepared while Andarium was away")
+
+        r.model.applicationActive = true
+        await settle()
+        if staysAttached {
+            #expect(r.driver.jitAsked.count == 1)
+            r.driver.releaseJit()
+            await r.model.waitForJit()
+            #expect(r.model.jitStatus.state == .active)
+        } else {
+            #expect(r.driver.jitAsked.isEmpty)
+            #expect(r.model.jitStatus.state == .timedOut)
+            #expect(r.model.jitTurnOnOffered)
+        }
+        #expect(said.texts.count == 1, "said \(said.texts)")
+    }
+
     /// A debugger that vanished while the first poll slept, a second tap, and
     /// the first poll waking: one poll reads, not two.
     @Test func aRetryAfterNoDebuggerLeavesOnePollAndALeftHomeLeavesNone() async {

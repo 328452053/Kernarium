@@ -224,6 +224,30 @@ struct JitStatusTests {
         #expect(leaving.call == .none, "Home going away ends it quietly")
     }
 
+    /// A look that read nothing (the application is away at the deadline) does
+    /// not take a debugger that an earlier read saw for one that is there now:
+    /// the deadline ends the wait as a timeout, and what may not go on still
+    /// ends it quietly.
+    @Test func aLookThatReadNothingDoesNotCountTheAttachmentAnEarlierReadLeft() {
+        var made = status()
+        made.askStikDebug(at: 100, stikDebugOpenable: true, homeShowing: true)
+        made.read(debuggerAttached: true, guest: shape, memoryFitsGuest: false)
+        #expect(made.waited(at: 150, homeShowing: true, attachmentRead: false) == .keepWaiting)
+        #expect(made.call == .waiting(until: 190))
+        #expect(made.waited(at: 190, homeShowing: true, attachmentRead: false) == .over)
+        #expect(made.call == .timedOut)
+
+        var read = status()
+        read.askStikDebug(at: 100, stikDebugOpenable: true, homeShowing: true)
+        read.read(debuggerAttached: true, guest: shape, memoryFitsGuest: false)
+        #expect(read.waited(at: 190, homeShowing: true) == .debuggerAttached, "a look that read it counts it")
+
+        var leaving = status()
+        leaving.askStikDebug(at: 0, stikDebugOpenable: true, homeShowing: true)
+        #expect(leaving.waited(at: 90, homeShowing: false, attachmentRead: false) == .over)
+        #expect(leaving.call == .none, "Home going away still ends it quietly")
+    }
+
     @Test func aCallThatCannotBeMadeEndsAsATimeoutAndAStartEndsTheWait() {
         var made = status()
         made.askStikDebug(at: 0, stikDebugOpenable: true, homeShowing: true)

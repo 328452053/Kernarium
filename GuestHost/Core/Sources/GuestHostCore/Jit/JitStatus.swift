@@ -191,14 +191,17 @@ public struct JitStatus: Equatable, Sendable {
     /// debugger that is attached ends the wait and the preparation takes over
     /// at once; the deadline ends it as a timeout; and a wait that may not go
     /// on (Home is not showing, or the process cannot take the memory any
-    /// more) ends quietly.
-    public mutating func waited(at now: TimeInterval, homeShowing: Bool) -> StikDebugWait {
+    /// more) ends quietly. `attachmentRead` is false for a look that read
+    /// nothing, at the deadline of a wait the application is away from:
+    /// `debuggerAttached` is then what an earlier read left, which a debugger
+    /// that has gone since makes false, so it ends no wait.
+    public mutating func waited(at now: TimeInterval, homeShowing: Bool, attachmentRead: Bool = true) -> StikDebugWait {
         guard case .waiting(let deadline) = call else { return .over }
         guard available, !policy.keepsGadgets, homeShowing, region == .unprepared else {
             call = .none
             return .over
         }
-        if debuggerAttached {
+        if attachmentRead, debuggerAttached {
             call = .none
             return .debuggerAttached
         }

@@ -789,6 +789,60 @@ struct JitCoordinatorTests {
         #expect(rig.driver.reads == readsAtTheTap)
     }
 
+    /// Both applications refresh the attachment as they resign, before the
+    /// poll is paused, so a debugger that connects between two reads of the
+    /// poll is seen first by that refresh. What the refresh left is no
+    /// observation of the deadline: the wait still ends as a timeout, said
+    /// once, with nothing read and nothing prepared while the application is
+    /// away, and the return reads the debugger itself, serving it only if it
+    /// is there.
+    @Test(arguments: [false, true])
+    func aDebuggerSeenAsTheApplicationResignedIsNoObservationAtTheDeadline(staysAttached: Bool) async {
+        let rig = Rig()
+        let sleeps = DeadlineSleeps()
+        let pollSleep = SleepGate()
+        rig.coordinator.deadlineSleep = { await sleeps.sleep($0) }
+        rig.coordinator.waitSleep = { _ in await pollSleep.wait() }
+        rig.coordinator.refresh()
+        rig.coordinator.turnOn()
+        await turns { sleeps.isSleeping && pollSleep.isWaiting }
+
+        // The debugger connects between two reads; the resign's refresh sees it.
+        rig.driver.attached = true
+        rig.host.active = false
+        rig.coordinator.refresh()
+        rig.coordinator.settleStikDebugWait()
+        #expect(rig.coordinator.status.debuggerAttached, "the refresh did not see the debugger")
+        rig.driver.attached = staysAttached
+        let reads = rig.driver.reads
+
+        rig.clock.now += StikDebugRequest.waitLimit
+        sleeps.release()
+        await turns { rig.coordinator.status.call == .timedOut || rig.coordinator.status.call == .none }
+        #expect(rig.coordinator.status.call == .timedOut, "the wait did not end as a timeout")
+        #expect(rig.host.timeouts == 1)
+        #expect(rig.host.quietEnds == 0)
+        #expect(rig.driver.reads == reads, "the debugger was read while the application was away")
+        #expect(rig.driver.asked.isEmpty, "the memory was prepared while the application was away")
+        #expect(!rig.coordinator.requestInFlight)
+
+        // The return, as the applications make it: ask the debugger that is there, then settle the wait.
+        rig.host.active = true
+        rig.coordinator.prepareIfAttached()
+        rig.coordinator.settleStikDebugWait()
+        await rig.coordinator.waitForJit()
+        #expect(rig.host.timeouts == 1, "the return announces no second timeout")
+        if staysAttached {
+            #expect(rig.coordinator.currentStatus.state == .active)
+            #expect(rig.driver.asked.count == 1)
+        } else {
+            #expect(rig.coordinator.currentStatus.state == .timedOut)
+            #expect(rig.driver.asked.isEmpty)
+            #expect(rig.coordinator.turnOnOffered)
+        }
+        pollSleep.release()
+    }
+
     /// The deadline is a timeout like any other: a debugger that attaches
     /// after it is served when the application becomes the active one.
     @Test func aDebuggerThatAttachesAfterTheDeadlineIsServedAtTheNextActivation() async {

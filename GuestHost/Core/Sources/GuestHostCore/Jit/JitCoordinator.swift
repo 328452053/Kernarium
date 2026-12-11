@@ -292,10 +292,12 @@ public final class JitCoordinator {
     /// How long until the wait's deadline, in seconds of the wait's clock, or
     /// nil when the wait is over (it ended, or this deadline is no longer the
     /// call's). At the deadline the wait is looked at once more, and it ends.
-    /// The look reads the attachment only where the poll would, while the
-    /// application is the active one: a wait that the poll is not there to end
-    /// is a timeout without a read, and a debugger that attaches later is
-    /// served at the next activation. The sleep counts the time the device
+    /// While the application is the active one the look reads the attachment
+    /// as the poll's does. While it is away nothing is read, and what an
+    /// earlier read left (the refresh as the application resigned) is no
+    /// observation of now: the wait ends from Home, the build and the memory
+    /// alone, in a timeout, and a debugger that is attached is served at the
+    /// next activation, which reads it. The sleep counts the time the device
     /// sleeps and the wait's clock does not, so a sleep that wakes early finds
     /// time left and sleeps again.
     private func stikDebugTimeLeft(generation: Int) -> TimeInterval? {
@@ -303,17 +305,19 @@ public final class JitCoordinator {
         else { return nil }
         let now = waitClock()
         if now < deadline { return deadline - now }
-        if applicationActive { readDebugger() }
-        lookAtWait(at: now)
+        let attachmentRead = applicationActive
+        if attachmentRead { readDebugger() }
+        lookAtWait(at: now, attachmentRead: attachmentRead)
         return nil
     }
 
-    /// A look at the wait with what is read now: true while it goes on. When
+    /// A look at the wait with what is read now, or, with `attachmentRead`
+    /// false, without a read of the attachment: true while it goes on. When
     /// the wait ends, so do the tasks of the call, the deadline's among them.
     @discardableResult
-    private func lookAtWait(at now: TimeInterval) -> Bool {
+    private func lookAtWait(at now: TimeInterval, attachmentRead: Bool = true) -> Bool {
         let before = status.call
-        switch status.waited(at: now, homeShowing: homeShowingWithGuest) {
+        switch status.waited(at: now, homeShowing: homeShowingWithGuest, attachmentRead: attachmentRead) {
         case .keepWaiting:
             return true
         case .debuggerAttached:
