@@ -164,6 +164,32 @@ struct JitDebuggerGateTests {
         #endif
     }
 
+    @Test @MainActor func aBuildWhoseGateCountsNoAttachedDebuggerIsOfferedNoCallToStikDebug() {
+        let link = StikDebugLink(
+            canOpen: { true }, open: { _ in true }, bundleIdentifier: { "com.example.app" }, processIdentifier: { 1 })
+        func offered(_ environment: [String: String], debugBuild: Bool) -> Bool {
+            JitDebugger.offering(link, in: environment, debugBuild: debugBuild) != nil
+        }
+        // Debug without the setting, and Release run under Xcode: not offered.
+        #expect(!offered([:], debugBuild: true))
+        #expect(!offered(["ANDARIUM_JIT_DEBUGGER": "0"], debugBuild: true))
+        #expect(!offered(["ANDARIUM_JIT_DEBUGGER": "0"], debugBuild: false))
+        // Debug with the setting "1", and Release: offered as before.
+        #expect(offered(["ANDARIUM_JIT_DEBUGGER": "1"], debugBuild: true))
+        #expect(offered([:], debugBuild: false))
+        #expect(offered(["ANDARIUM_JIT_DEBUGGER": "1"], debugBuild: false))
+        // The one this build installs reads the launch it was given.
+        #if DEBUG
+        #expect(JitDebugger(environment: [:]).offering(link) == nil)
+        #expect(
+            JitDebugger(environment: ["ANDARIUM_JIT_DEBUGGER": "1"]).offering(link)?.bundleIdentifier()
+                == "com.example.app")
+        #else
+        #expect(JitDebugger(environment: ["ANDARIUM_JIT_DEBUGGER": "0"]).offering(link) == nil)
+        #expect(JitDebugger(environment: [:]).offering(link)?.bundleIdentifier() == "com.example.app")
+        #endif
+    }
+
     @Test func withoutAServingDebuggerNoRequestReachesTheRuntime() async {
         // Neither a request to prepare nor one to detach: the gate says no.
         #if DEBUG

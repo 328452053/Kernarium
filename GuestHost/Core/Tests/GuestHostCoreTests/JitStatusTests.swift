@@ -72,6 +72,29 @@ struct JitDebuggerGateTests {
         #expect(!gate.serves(in: ["OTHER": "1"], debugBuild: true))
         #expect(gate.serves(in: ["OTHER": "0"], debugBuild: false))
     }
+
+    @MainActor
+    private func offered(in environment: [String: String], debugBuild: Bool) -> String? {
+        let link = StikDebugLink(
+            canOpen: { true }, open: { _ in true }, bundleIdentifier: { "com.example.app" },
+            processIdentifier: { 1 })
+        return gate.offering(link, in: environment, debugBuild: debugBuild)?.bundleIdentifier()
+    }
+
+    @Test @MainActor func aBuildWhoseGateCountsNoAttachedDebuggerIsOfferedNoCallToMake() {
+        // A Debug build the launch does not say serves.
+        #expect(offered(in: [:], debugBuild: true) == nil)
+        #expect(offered(in: ["APP_JIT_DEBUGGER": "0"], debugBuild: true) == nil)
+        #expect(offered(in: ["APP_JIT_DEBUGGER": "2"], debugBuild: true) == nil)
+        // A Release build the launch says does not (run under Xcode).
+        #expect(offered(in: ["APP_JIT_DEBUGGER": "0"], debugBuild: false) == nil)
+    }
+
+    @Test @MainActor func aBuildWhoseGateCountsAnAttachedDebuggerKeepsTheCall() {
+        #expect(offered(in: ["APP_JIT_DEBUGGER": "1"], debugBuild: true) == "com.example.app")
+        #expect(offered(in: [:], debugBuild: false) == "com.example.app")
+        #expect(offered(in: ["APP_JIT_DEBUGGER": "1"], debugBuild: false) == "com.example.app")
+    }
 }
 
 /// The status as a pure function of what is read and what the runtime says.

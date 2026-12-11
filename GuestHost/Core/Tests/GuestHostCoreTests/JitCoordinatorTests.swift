@@ -717,6 +717,26 @@ struct JitCoordinatorTests {
         #expect(rig.coordinator.currentStatus.state == .off)
     }
 
+    @Test(arguments: [
+        (debugBuild: true, setting: String?.none, offered: false), (true, "1", true),
+        (false, nil, true), (false, "0", false),
+    ])
+    func theCallIsOfferedOnlyWhereTheBuildsGateCountsAnAttachedDebugger(
+        debugBuild: Bool, setting: String?, offered: Bool
+    ) {
+        let rig = Rig()
+        let environment = setting.map { ["APP_JIT_DEBUGGER": $0] } ?? [:]
+        rig.coordinator.stikDebug = JitDebuggerGate(setting: "APP_JIT_DEBUGGER")
+            .offering(rig.link.link, in: environment, debugBuild: debugBuild)
+        rig.coordinator.refresh()
+        #expect(rig.coordinator.stikDebugOpenable == offered)
+        #expect(rig.coordinator.turnOnOffered == offered)
+        rig.coordinator.turnOn()
+        #expect(rig.coordinator.currentStatus.state == (offered ? .waiting : .off))
+        rig.coordinator.endStikDebugWait()
+        if !offered { #expect(rig.link.opened.isEmpty) }
+    }
+
     @Test func theWaitPausesWhileTheApplicationIsNotTheActiveOne() async {
         let rig = Rig()
         rig.coordinator.refresh()
