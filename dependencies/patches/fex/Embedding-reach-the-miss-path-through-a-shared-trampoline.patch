@@ -32,7 +32,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  6 files changed, 145 insertions(+), 18 deletions(-)
 
 diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
-index 6b193c4ed2fd66efd0b6a2d07b9e29f4b5a4ea33..eeb11722401f20df8b5697e18d32ee01bbcb4543 100644
+index 183029a1f0ba9b4982e9a7b4bcea5202ce51b305..9149acf9c4af322557de34494495abeb07c44d3f 100644
 --- a/FEXCore/Source/Interface/Core/Core.cpp
 +++ b/FEXCore/Source/Interface/Core/Core.cpp
 @@ -172,6 +172,8 @@ uint64_t ContextImpl::RestoreRIPFromHostPC(FEXCore::Core::InternalThreadState* T

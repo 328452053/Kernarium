@@ -15,7 +15,7 @@ out.
  1 file changed, 44 insertions(+), 26 deletions(-)
 
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-index fed87edb03f7851bba6494b1919192be84f71069..5a1a7f45e7145c0de20f1bdfd89b5033cbccc029 100644
+index 147ab611d753a49d90ffa88ea46b2c454e8830f5..9ae0a1e27a84cc6ecdb5ed2878123075abab2625 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 @@ -1520,14 +1520,23 @@ void OpDispatchBuilder::SHLDOp(OpcodeArgs) {

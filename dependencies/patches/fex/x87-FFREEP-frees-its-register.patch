@@ -12,7 +12,7 @@ only moved TOP, so the registers stayed full.
  3 files changed, 9 insertions(+), 6 deletions(-)
 
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-index 86b32bd0a1a5652ea850069afdfd1b9f6b979b42..e8dce1966a1da254fa6cbb88c002a8ddf16b8a74 100644
+index 75963b3810df677dc987e4c7b48af5f624e9f087..b4970a26e568bb00b04f65d00db4ed7d75e38107 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
 @@ -761,6 +761,7 @@ public:

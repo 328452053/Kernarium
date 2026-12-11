@@ -161,11 +161,11 @@ index 64c0d129dcd9ac5b3c72edb8d678e6393566aa40..da4d44936eb5e05040cd9f19296ea300
  public:
    // Context base class implementation.
 diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
-index ba91b2897f8f149b898af9851cb004585da12314..5de5cab8c38c8c26cda219644041ff10ba8c9e8b 100644
+index 1ac61463ea3b53c34b8449def2f1633d778866d9..df137d852bdfd07847d5fc4388b7f2f6befb73e0 100644
 --- a/FEXCore/Source/Interface/Core/Core.cpp
 +++ b/FEXCore/Source/Interface/Core/Core.cpp
-@@ -651,7 +651,10 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
-         Thread->OpDispatcher->FlushRegisterCache(!Embedded);
+@@ -652,7 +652,10 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
+         Thread->OpDispatcher->FlushRegisterCache(Embedded ? RegisterCacheFlush::WriteThrough : RegisterCacheFlush::SRAOnly);
  
          if (ExtendedDebugInfo || Embedded || Thread->OpDispatcher->CanHaveSideEffects(TableInfo, DecodedInfo)) {
 -          Thread->OpDispatcher->_GuestOpcode(InstAddress - GuestRIP);
@@ -176,7 +176,7 @@ index ba91b2897f8f149b898af9851cb004585da12314..5de5cab8c38c8c26cda219644041ff10
          }
  
          if (Config.SMCChecks == FEXCore::Config::CONFIG_SMC_FULL || Block.ForceFullSMCDetection) {
-@@ -705,7 +708,22 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
+@@ -706,7 +709,22 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
            }
  
            Thread->OpDispatcher->SetForceTSO(ForceTSO);
@@ -199,7 +199,7 @@ index ba91b2897f8f149b898af9851cb004585da12314..5de5cab8c38c8c26cda219644041ff10
            if (Embedded) {
              Thread->OpDispatcher->EmbedderFPEndInstruction();
            }
-@@ -904,6 +922,7 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
+@@ -905,6 +923,7 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
    }
  
    auto Thread = Frame->Thread;
@@ -207,7 +207,7 @@ index ba91b2897f8f149b898af9851cb004585da12314..5de5cab8c38c8c26cda219644041ff10
    FEXCORE_PROFILE_SCOPED("CompileBlock");
    FEXCORE_PROFILE_ACCUMULATION(Thread, AccumulatedJITTime);
  
-@@ -1097,6 +1116,7 @@ bool ContextImpl::WaitsForX87(const FEXCore::X86Tables::X86InstInfo* TableInfo,
+@@ -1098,6 +1117,7 @@ bool ContextImpl::WaitsForX87(const FEXCore::X86Tables::X86InstInfo* TableInfo,
  uintptr_t ContextImpl::CompileSingleStep(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestRIP) {
    FEXCORE_PROFILE_SCOPED("CompileSingleStep");
    auto Thread = Frame->Thread;
@@ -635,7 +635,7 @@ index ee15b31c38f5f9d8152524a58e77fec190b49e32..979a4ffe3db229344b9be08fbb429383
      }
    };
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-index 7c60c4c00e7e1bd4696049e591932a584de0573a..05b32cb739df6bdcb0172c28dcf1762998aebb1d 100644
+index 52d4081fddfebd0e18b0c843329d1dfa62fc2402..afe3d73159aee0e90f9c0791dacabf1ccd7b1f1c 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
 @@ -326,8 +326,15 @@ public:
@@ -655,7 +655,7 @@ index 7c60c4c00e7e1bd4696049e591932a584de0573a..05b32cb739df6bdcb0172c28dcf17629
    void EmbedderFPEndInstruction();
  
    void ResetHandledLock() {
-@@ -1510,6 +1517,11 @@ private:
+@@ -1514,6 +1521,11 @@ private:
    void VMOVScalarOpImpl(OpcodeArgs, IR::OpSize ElementSize);
  
    Ref VFCMPOpImpl(OpSize Size, IR::OpSize ElementSize, Ref Src1, Ref Src2, uint8_t CompType);
@@ -667,7 +667,7 @@ index 7c60c4c00e7e1bd4696049e591932a584de0573a..05b32cb739df6bdcb0172c28dcf17629
  
    void VTESTOpImpl(OpSize SrcSize, IR::OpSize ElementSize, Ref Src1, Ref Src2);
  
-@@ -1565,9 +1577,12 @@ private:
+@@ -1569,9 +1581,12 @@ private:
    void X87InvalidForNaN(Ref Unordered);
    // Sets ES and B to whether FSW holds a flag FCW unmasks.
    void X87UpdatePending(Ref FSW, Ref FCW);
@@ -683,7 +683,7 @@ index 7c60c4c00e7e1bd4696049e591932a584de0573a..05b32cb739df6bdcb0172c28dcf17629
    // Ends an instruction that loads MXCSR: a change of the floating-point
    // mode the context translates for leaves the dispatch.
    void EmbedderFPModeCheck(OpcodeArgs);
-@@ -2347,11 +2362,13 @@ private:
+@@ -2359,11 +2374,13 @@ private:
      return _NZCVSelect(OpSize, Cond, TrueV, FalseV);
    }
  
