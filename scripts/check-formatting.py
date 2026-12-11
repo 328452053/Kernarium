@@ -52,6 +52,40 @@ def git(root, *args):
     return invoke(["/usr/bin/git", *args], root)
 
 
+def git_blobs(root, queries, *, allow_missing=False):
+    queries = list(dict.fromkeys(queries))
+    if not queries:
+        return {}
+    if any("\n" in query or "\0" in query for query in queries):
+        raise ValueError("invalid path in git blob query")
+    raw = invoke(
+        ["/usr/bin/git", "cat-file", "--batch"],
+        root,
+        os.fsencode("\n".join(queries) + "\n"),
+        timeout=30,
+    )
+    blobs = {}
+    offset = 0
+    for query in queries:
+        newline = raw.find(b"\n", offset)
+        if newline < 0:
+            raise ValueError(f"truncated git cat-file response for {query}")
+        header = raw[offset:newline]
+        offset = newline + 1
+        if allow_missing and header == os.fsencode(query) + b" missing":
+            blobs[query] = None
+            continue
+        parts = header.split()
+        if len(parts) != 3 or parts[1] != b"blob":
+            raise ValueError(f"expected blob at {query}, got: {os.fsdecode(header)}")
+        end = offset + int(parts[2])
+        if raw[end : end + 1] != b"\n":
+            raise ValueError(f"truncated git blob for {query}")
+        blobs[query] = raw[offset:end]
+        offset = end + 1
+    return blobs
+
+
 def index_entries(root):
     for entry in git(root, "ls-files", "--stage", "-z").split(b"\0"):
         if entry:
@@ -131,11 +165,21 @@ def shell_of(data, mapped=None):
 
 class Selection:
     def __init__(
-        self, root, *, scope="all", base=None, rev_range=None, paths=(), ignore_unmerged=()
+        self,
+        root,
+        *,
+        scope="all",
+        base=None,
+        rev_range=None,
+        tree=None,
+        paths=(),
+        ignore_unmerged=(),
     ):
         self.root = root
-        self.tree = None
+        self.tree = tree
         self.staged = scope == "staged"
+        self.blobs = {}
+        self.unmerged = set()
         if rev_range:
             left, sep, right = rev_range.partition("..")
             if not sep or not left or not right or right.startswith("."):
@@ -143,6 +187,13 @@ class Selection:
             base, self.tree = revision(root, left), revision(root, right)
         if self.tree:
             self.tracked = POLICY["tracked_paths"](root, self.tree)
+            policy_paths = (POLICY["MANIFEST"], POLICY["DIALECTS"])
+            for path in policy_paths:
+                POLICY["require_regular"](self.tracked, path)
+            queries = {f"{self.tree}:{path}": path for path in policy_paths}
+            self.blobs.update(
+                (queries[query], data) for query, data in git_blobs(root, queries).items()
+            )
         else:
             self.tracked = {}
             for path, mode, _, stage in index_entries(root):
@@ -150,6 +201,8 @@ class Selection:
                     self.tracked[path] = mode.decode()
                 elif path not in ignore_unmerged:
                     raise ValueError(f"unmerged path: {path}")
+                else:
+                    self.unmerged.add(path)
         self.excludes = POLICY["read_manifest"](self.read(POLICY["MANIFEST"]).decode())
         self.excluded_trees = tuple(p for p in self.excludes if p.endswith("/"))
         self.dialects = {}
@@ -181,6 +234,8 @@ class Selection:
     def read(self, path):
         if self.tree or self.staged:
             POLICY["require_regular"](self.tracked, path)
+            if path in self.blobs:
+                return self.blobs[path]
             return git(self.root, "show", f"{self.tree or ''}:{path}")
         return POLICY["regular_path"](self.root, path).read_bytes()
 
@@ -190,13 +245,13 @@ class Selection:
             raise ValueError(f"working configuration differs from selected snapshot: {path}")
         return str(config)
 
-    def select(self, languages):
+    def matching_candidates(self, languages):
         for path in self.candidates:
-            name = Path(path).name
-            suffix = Path(path).suffix
+            file = Path(path)
+            suffix = file.suffix
             if POLICY["suffix_is"](path, POLICY["C_EXTENSIONS"]):
                 family = "cpp"
-            elif name in {"CMakeLists.txt", "CMakeLists.txt.in"} or path.endswith(
+            elif file.name in {"CMakeLists.txt", "CMakeLists.txt.in"} or path.endswith(
                 (".cmake", ".cmake.in")
             ):
                 family = "cmake"
@@ -209,10 +264,18 @@ class Selection:
                     ".bash": "shell",
                     ".md": "markdown",
                 }.get(suffix)
-            if family not in languages and not (
-                family is None and "shell" in languages and not suffix
-            ):
-                continue
+            if family in languages or (family is None and "shell" in languages and not suffix):
+                yield path, family
+
+    def select(self, languages, *, batch=False):
+        candidates = self.matching_candidates(languages)
+        if batch and self.tree:
+            candidates = list(candidates)
+            queries = {f"{self.tree}:{path}": path for path, _ in candidates}
+            self.blobs.update(
+                (queries[query], data) for query, data in git_blobs(self.root, queries).items()
+            )
+        for path, family in candidates:
             if not (self.staged or self.tree):
                 # A tracked path may have been deleted or replaced locally.
                 # Detect a symlink even when its target is missing.

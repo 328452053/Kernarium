@@ -22,6 +22,7 @@ FORMAT = runpy.run_path(str(Path(__file__).with_name("check-formatting.py")))
 Selection = FORMAT["Selection"]
 invoke = FORMAT["invoke"]
 git = FORMAT["git"]
+git_blobs = FORMAT["git_blobs"]
 POLICY = FORMAT["POLICY"]
 CONFIG = {
     "python": "ruff.toml",
@@ -57,8 +58,8 @@ def batches(paths):
         yield batch
 
 
-def diagnostics(selection, tools, language, jobs):
-    config = selection.config(CONFIG[language])
+def diagnostics(root, tools, language, jobs, config):
+    config = str(config)
     commands = {
         "python": [
             tools / "ruff",
@@ -99,7 +100,7 @@ def diagnostics(selection, tools, language, jobs):
     }
     groups = defaultdict(list)
     for path, _, dialect in jobs:
-        POLICY["regular_path"](selection.root, path)
+        POLICY["regular_path"](root, path)
         groups[dialect].append("./" + path)
     for dialect, paths in groups.items():
         command = commands[language].copy()
@@ -108,7 +109,7 @@ def diagnostics(selection, tools, language, jobs):
         for batch in batches(paths):
             output = invoke(
                 [*command, "--", *batch],
-                selection.root,
+                root,
                 accepted=(0, 1, 2) if language == "swift" else (0, 1),
             )
             findings = json.loads(output)
@@ -158,46 +159,27 @@ def scratch_parent(root):
     return None
 
 
-def git_blobs(root, rev, paths):
-    if not paths:
-        return {}
-    query = "".join(f"{rev}:{path}\n" for path in paths).encode()
-    raw = subprocess.run(
-        ["/usr/bin/git", "cat-file", "--batch"],
-        cwd=root,
-        input=query,
-        capture_output=True,
-        timeout=30,
-        check=True,
-    ).stdout
-    blobs = {}
-    offset = 0
-    for path in paths:
-        newline = raw.find(b"\n", offset)
-        if newline < 0:
-            raise ValueError(f"truncated git cat-file response for {rev}:{path}")
-        header = raw[offset:newline].decode()
-        offset = newline + 1
-        parts = header.split()
-        if len(parts) != 3 or parts[1] != "blob":
-            raise ValueError(f"expected blob at {rev}:{path}, got: {header}")
-        size = int(parts[2])
-        blobs[path] = raw[offset : offset + size]
-        offset += size + 1
-    return blobs
+def tracked_directories(root, rev):
+    # Ruff resolves first-party packages against directories in the project
+    # root, including case-insensitive matches on macOS.
+    return [
+        POLICY["normalized"](os.fsdecode(path))
+        for path in git(root, "ls-tree", "-d", "-r", "--name-only", "-z", rev).split(b"\0")
+        if path
+    ]
 
 
-def collect_for(
-    root,
-    tools,
-    language,
-    jobs,
-    *,
-    rev=None,
-    config_bytes=None,
-    config_path=None,
-    blob_overrides=None,
-):
+def write_snapshot(work_root, config_name, config_data, directories, blobs):
+    (work_root / config_name).write_bytes(config_data)
+    for directory in directories:
+        (work_root / directory).mkdir(parents=True, exist_ok=True)
+    for path, data in blobs.items():
+        destination = work_root / path
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(data)
+
+
+def collect_for(root, tools, language, jobs, *, work_root=None, config_path, blobs=None):
     if not jobs:
         return 0, Counter(), {}, {}
     selected = {path for path, _, _ in jobs}
@@ -205,102 +187,48 @@ def collect_for(
     counts = Counter()
     locations = defaultdict(list)
     grouped = defaultdict(Counter)
-    config_name = CONFIG[language]
+    rel_prefix = ""
+    if work_root is None:
+        work_root = root
+    elif work_root.is_relative_to(root):
+        rel_prefix = work_root.relative_to(root).as_posix() + "/"
+    abs_work = work_root.resolve()
 
-    if rev is not None:
-        all_paths = [config_name, *(path for path, _, _ in jobs)]
-        blobs = git_blobs(root, rev, all_paths)
-        config_data = blobs.pop(config_name)
-        if blob_overrides:
-            blobs.update(
-                {path: blob_overrides[path] for path in selected if path in blob_overrides}
+    for finding in diagnostics(work_root, tools, language, jobs, config_path):
+        filename, rule, message, line = finding_fields(finding, language)
+        path = Path(filename)
+        if path.is_absolute():
+            if path.is_relative_to(abs_work):
+                path = path.relative_to(abs_work)
+            elif path.is_relative_to(work_root):
+                path = path.relative_to(work_root)
+            elif path.is_relative_to(root):
+                path = path.relative_to(root)
+        posix_path = path.as_posix()
+        if rel_prefix and posix_path.startswith(rel_prefix):
+            posix_path = posix_path[len(rel_prefix) :]
+        path = POLICY["normalized"](posix_path)
+        if path not in selected:
+            raise ValueError(f"diagnostic from outside selected files: {path}")
+        if not rule:
+            raise ValueError(f"{path}:{line}: linter could not parse source: {message}")
+        if path not in sources:
+            data = (
+                blobs[path]
+                if blobs is not None
+                else POLICY["regular_path"](work_root, path).read_bytes()
             )
-        # Ruff resolves top-level first-party packages against directories in
-        # the project root; mirror tracked directories so snapshot runs match
-        # whole-tree runs (including case-insensitive matches on macOS).
-        tracked_dirs = [
-            os.fsdecode(directory)
-            for directory in git(root, "ls-tree", "-d", "-r", "--name-only", "-z", rev).split(b"\0")
-            if directory
-        ]
-    else:
-        blobs = None
-        config_data = config_bytes
-        tracked_dirs = []
-
-    with (
-        tempfile.TemporaryDirectory(dir=scratch_parent(root), prefix="check-lint-")
-        if rev is not None
-        else nullcontext()
-    ) as temp_dir:
-        if rev is not None:
-            work_root = Path(temp_dir)
-            (work_root / config_name).write_bytes(config_data)
-            for directory in tracked_dirs:
-                (work_root / POLICY["normalized"](directory)).mkdir(parents=True, exist_ok=True)
-            for path, data in blobs.items():
-                destination = work_root / path
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                destination.write_bytes(data)
-            selection_or_cfg = work_root / config_name
-            rel_prefix = (
-                work_root.relative_to(root).as_posix() + "/"
-                if work_root.is_relative_to(root)
-                else ""
-            )
-            abs_work = work_root.resolve()
-        else:
-            work_root = root
-            selection_or_cfg = (
-                Path(config_path) if config_path else POLICY["regular_path"](root, config_name)
-            )
-            rel_prefix = ""
-            abs_work = root.resolve()
-
-        class SnapshotSelection:
-            def __init__(self, root_dir, config_file):
-                self.root = root_dir
-                self._config = str(config_file)
-
-            def config(self, _path):
-                return self._config
-
-            def read(self, path):
-                if blobs is not None:
-                    return blobs[path]
-                return POLICY["regular_path"](self.root, path).read_bytes()
-
-        active_selection = SnapshotSelection(work_root, selection_or_cfg)
-        for finding in diagnostics(active_selection, tools, language, jobs):
-            filename, rule, message, line = finding_fields(finding, language)
-            path = Path(filename)
-            if path.is_absolute():
-                if path.is_relative_to(abs_work):
-                    path = path.relative_to(abs_work)
-                elif path.is_relative_to(work_root):
-                    path = path.relative_to(work_root)
-                elif path.is_relative_to(root):
-                    path = path.relative_to(root)
-            posix_path = path.as_posix()
-            if rel_prefix and posix_path.startswith(rel_prefix):
-                posix_path = posix_path[len(rel_prefix) :]
-            path = POLICY["normalized"](posix_path)
-            if path not in selected:
-                raise ValueError(f"diagnostic from outside selected files: {path}")
-            if not rule:
-                raise ValueError(f"{path}:{line}: linter could not parse source: {message}")
-            if path not in sources:
-                sources[path] = active_selection.read(path).splitlines()
-            lines = sources[path]
-            # Count identical findings separately. The key follows the finding
-            # through a rename, while the real path and position stay in reports.
-            snippet = lines[line - 1].strip() if line and 1 <= line <= len(lines) else b""
-            description = without_location(message)
-            fingerprint = hashlib.sha256(description.encode() + b"\0" + snippet).hexdigest()
-            key = (rule, fingerprint)
-            counts[key] += 1
-            locations[key].append((path, line, message))
-            grouped[path, rule, description][fingerprint] += 1
+            sources[path] = data.splitlines()
+        lines = sources[path]
+        # Count identical findings separately. The key follows the finding
+        # through a rename, while the real path and position stay in reports.
+        snippet = lines[line - 1].strip() if line and 1 <= line <= len(lines) else b""
+        description = without_location(message)
+        fingerprint = hashlib.sha256(description.encode() + b"\0" + snippet).hexdigest()
+        key = (rule, fingerprint)
+        counts[key] += 1
+        locations[key].append((path, line, message))
+        grouped[path, rule, description][fingerprint] += 1
     return len(jobs), counts, locations, grouped
 
 
@@ -337,9 +265,13 @@ def baseline(text, *, legacy=False):
     return entries
 
 
-def baseline_blob(root, oid):
-    text = git(root, "cat-file", "blob", oid).decode()
+def parse_committed_baseline(data):
+    text = data.decode()
     return baseline(text, legacy=LEGACY_COLUMNS in text.splitlines())
+
+
+def baseline_blob(root, oid):
+    return parse_committed_baseline(git(root, "cat-file", "blob", oid))
 
 
 def by_rule(entries):
@@ -370,23 +302,11 @@ def ignore_revs(root, rev="HEAD"):
     return revs
 
 
-def committed_baseline(root, rev, filename, cache):
-    key = (rev, filename)
-    if key in cache:
-        return cache[key]
-    entry = git(root, "ls-tree", "-z", rev, "--", filename)
-    if not entry:
-        cache[key] = None
-        return None
-    oid = entry.split(b"\t", 1)[0].split()[2].decode()
-    result = baseline_blob(root, oid)
-    cache[key] = result
-    return result
-
-
 def rekey_transitions(root, tools, language, before_rev, after_rev):
     if language not in FORMAT["LANGUAGES"]:
         return []
+    if before_rev == "HEAD":
+        before_rev = FORMAT["revision"](root, before_rev)
     if after_rev is None:
         changed = FORMAT["diff_paths"](root, before_rev)
         label = "working tree"
@@ -405,17 +325,21 @@ def rekey_transitions(root, tools, language, before_rev, after_rev):
     before_selection = Selection(
         root,
         scope="all",
-        rev_range=f"{before_rev}..{before_rev}",
+        tree=before_rev,
         paths=ordered,
     )
     after_selection = Selection(
         root,
         scope="all",
-        rev_range=(f"{after_rev}..{after_rev}" if after_rev is not None else None),
+        tree=after_rev,
         paths=ordered,
     )
-    before_jobs = [job for job in before_selection.select([language]) if job[0] in changed]
-    after_jobs = [job for job in after_selection.select([language]) if job[0] in changed]
+    before_jobs = [
+        job for job in before_selection.select([language], batch=True) if job[0] in changed
+    ]
+    after_jobs = [
+        job for job in after_selection.select([language], batch=True) if job[0] in changed
+    ]
     if not before_jobs and not after_jobs:
         return []
     before_map = {job[0]: job for job in before_jobs}
@@ -438,9 +362,8 @@ def rekey_transitions(root, tools, language, before_rev, after_rev):
     ) as temp_dir:
         if fmt_config_name:
             fmt_config_path = Path(temp_dir) / fmt_config_name
-            fmt_config_path.write_bytes(
-                git_blobs(root, before_rev, [fmt_config_name])[fmt_config_name]
-            )
+            query = f"{before_rev}:{fmt_config_name}"
+            fmt_config_path.write_bytes(git_blobs(root, [query])[query])
             fmt_config = str(fmt_config_path)
         else:
             fmt_config = None
@@ -463,17 +386,64 @@ def rekey_transitions(root, tools, language, before_rev, after_rev):
     fmt_jobs = [job for job, matched in zip(candidates, flags, strict=True) if matched]
     if not fmt_jobs:
         return []
+    config_name = CONFIG[language]
+    query = f"{before_rev}:{config_name}"
+    config_data = git_blobs(root, [query])[query]
+    before_dirs = tracked_directories(root, before_rev)
+    after_dirs = tracked_directories(root, after_rev) if after_rev is not None else None
+    before_blobs = {job[0]: before_selection.read(job[0]) for job in fmt_jobs}
     formatted_blobs = {job[0]: after_selection.read(job[0]) for job in fmt_jobs}
-    _, _, _, before_groups = collect_for(root, tools, language, fmt_jobs, rev=before_rev)
-    _, _, _, formatted_groups = collect_for(
-        root,
-        tools,
-        language,
-        fmt_jobs,
-        rev=before_rev,
-        blob_overrides=formatted_blobs,
-    )
-    _, _, _, after_groups = collect_for(root, tools, language, fmt_jobs, rev=after_rev)
+    with tempfile.TemporaryDirectory(dir=scratch_parent(root), prefix="check-lint-") as temp_dir:
+        work_root = Path(temp_dir)
+        write_snapshot(work_root, config_name, config_data, before_dirs, before_blobs)
+        _, _, _, before_groups = collect_for(
+            root,
+            tools,
+            language,
+            fmt_jobs,
+            work_root=work_root,
+            config_path=work_root / config_name,
+            blobs=before_blobs,
+        )
+        for path, data in formatted_blobs.items():
+            (work_root / path).write_bytes(data)
+        _, _, _, formatted_groups = collect_for(
+            root,
+            tools,
+            language,
+            fmt_jobs,
+            work_root=work_root,
+            config_path=work_root / config_name,
+            blobs=formatted_blobs,
+        )
+
+    if after_rev is None:
+        _, _, _, after_groups = collect_for(
+            root,
+            tools,
+            language,
+            fmt_jobs,
+            config_path=after_selection.config(config_name),
+        )
+    elif after_dirs == before_dirs:
+        # The protected config and selected blobs are already the child
+        # versions. An identical directory layout gives the same lint inputs.
+        after_groups = formatted_groups
+    else:
+        with tempfile.TemporaryDirectory(
+            dir=scratch_parent(root), prefix="check-lint-"
+        ) as temp_dir:
+            work_root = Path(temp_dir)
+            write_snapshot(work_root, config_name, config_data, after_dirs, formatted_blobs)
+            _, _, _, after_groups = collect_for(
+                root,
+                tools,
+                language,
+                fmt_jobs,
+                work_root=work_root,
+                config_path=work_root / config_name,
+                blobs=formatted_blobs,
+            )
     transitions = []
     for key in sorted(before_groups.keys() | formatted_groups.keys()):
         path, rule, _ = key
@@ -509,11 +479,14 @@ def rekey_transitions(root, tools, language, before_rev, after_rev):
 
 
 def verify_history_complete(root, filename):
-    if git(root, "rev-parse", "--is-shallow-repository").strip() == b"true":
+    shallow, graft_path = (
+        git(root, "rev-parse", "--is-shallow-repository", "--git-path", "info/grafts")
+        .rstrip(b"\n")
+        .split(b"\n", 1)
+    )
+    if shallow == b"true":
         raise ValueError(f"{filename}: shallow repository lacks full baseline ancestry")
-    graft_candidates = [
-        os.fsdecode(git(root, "rev-parse", "--git-path", "info/grafts").rstrip(b"\n"))
-    ]
+    graft_candidates = [os.fsdecode(graft_path)]
     env_graft = os.environ.get("GIT_GRAFT_FILE")
     if env_graft:
         graft_candidates.append(env_graft)
@@ -608,27 +581,30 @@ def verify_shrinkage(
 ):
     verify_history_complete(root, filename)
     history = baseline_commits(root, filename)
-    entry = git(root, "ls-tree", "-z", "HEAD", "--", filename)
-    if not entry:
+    revisions = ["HEAD", *(rev for commit, parents in history for rev in (commit, *parents))]
+    blobs = git_blobs(root, (f"{rev}:{filename}" for rev in revisions), allow_missing=True)
+    tracked_data = blobs[f"HEAD:{filename}"]
+    if tracked_data is None:
         if history:
             raise ValueError(f"{filename}: committed baseline was deleted")
         return
     if not history:
         raise ValueError(f"{filename}: committed baseline history is unavailable")
-    tracked_oid = entry.split(b"\t", 1)[0].split()[2].decode()
-    tracked = baseline_blob(root, tracked_oid)
+    parsed = {
+        data: parse_committed_baseline(data) for data in set(blobs.values()) if data is not None
+    }
+    tracked = parsed[tracked_data]
     cap = tracked if merge_cap is None else merge_cap
     if grew(allowances, cap):
         raise ValueError(f"{filename}: working baseline grew relative to HEAD")
     ignored = ignore_revs(root) | (extra_ignored or set())
-    blob_cache = {}
     rekey_cache = {}
     for commit, parents in history:
-        current = committed_baseline(root, commit, filename, blob_cache)
+        current = parsed.get(blobs[f"{commit}:{filename}"])
         if not parents and current:
             raise ValueError(f"{filename}: root commit {commit[:12]} lacks parent baseline history")
         for parent in parents:
-            previous = committed_baseline(root, parent, filename, blob_cache)
+            previous = parsed.get(blobs[f"{parent}:{filename}"])
             if previous is None:
                 continue
             if current is None:
@@ -661,8 +637,6 @@ def verify_shrinkage(
 
 
 def merge_allowances(root, tools, language, filename):
-    if not git(root, "ls-files", "--unmerged", "-z", "--", filename):
-        return None, None
     # Both sides must still allow a finding. Project across any listed sweeps
     # since the merge base so a formatting sweep can merge with a lint fix.
     ours = baseline(git(root, "show", f":2:{filename}").decode())
@@ -758,8 +732,10 @@ def main():
         allowances = Counter()
     else:
         original = POLICY["regular_path"](root, filename).read_bytes()
-        allowances, merge_cap = merge_allowances(root, tools, args.language, filename)
-        merging = allowances is not None
+        merging = filename in selection.unmerged
+        allowances, merge_cap = (
+            merge_allowances(root, tools, args.language, filename) if merging else (None, None)
+        )
         if merging and not args.refresh:
             raise ValueError(f"{filename}: baseline merge conflict. Refresh with: {refresh}")
         if not merging:
