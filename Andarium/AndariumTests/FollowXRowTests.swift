@@ -305,7 +305,9 @@ struct FollowXRowTests {
         let ink = try inkIn(tile) { r, g, b, a in a >= 250 && min(r, g, b) >= 200 }
         try expectAShape(ink, "the logo in the tile")
         if let ink {
-            #expect(ink.width >= 36 && ink.width <= 60 && ink.height >= 36 && ink.height <= 60, "\(ink.width) x \(ink.height)")
+            #expect(
+                ink.width >= 36 && ink.width <= 60 && ink.height >= 36 && ink.height <= 60,
+                "\(ink.width) x \(ink.height)")
         }
     }
 

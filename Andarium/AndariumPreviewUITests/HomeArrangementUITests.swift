@@ -193,7 +193,8 @@ final class HomeArrangementUITests: XCTestCase {
         while shape(app)?.columns != 2, Date() < deadline {
             _ = XCTWaiter.wait(for: [expectation(description: "the screen turns")], timeout: 0.4)
         }
-        XCTAssertEqual(shape(app)?.columns, 2, "an iPad in landscape draws Home in two columns: \(String(describing: shape(app)))")
+        XCTAssertEqual(
+            shape(app)?.columns, 2, "an iPad in landscape draws Home in two columns: \(String(describing: shape(app)))")
         XCUIDevice.shared.orientation = .portrait
         while shape(app)?.columns != 1, Date() < deadline.addingTimeInterval(15) {
             _ = XCTWaiter.wait(for: [expectation(description: "the screen turns back")], timeout: 0.4)
