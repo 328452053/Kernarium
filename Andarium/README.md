@@ -215,9 +215,10 @@ Compiled in under `FOLLOW_X` in Release and AltStore builds only when ignored
 `Config/Developer.local.xcconfig` sets `DEVELOPER_X_HANDLE` (handle only, never
 a URL) and ignored `Config/Local/x-logo.svg` is present (neither is tracked;
 build and archive gates verify both). Debug tests/captures enable it with
-`FOLLOW_X_HANDLE=example_handle` (using `XLogoGlyph.xcassets`, or
-`FOLLOW_X_LOGO_SOURCE=local`). Passive `openURL` row in Info with no tracking,
-badge or stored state (`Shared/FollowX/`, `FollowX` string table).
+`FOLLOW_X_HANDLE=example_handle` (drawing the stand-in cross of
+`XLogoGlyph.xcassets`, or the maker's logo with `FOLLOW_X_LOGO_SOURCE=local`).
+Passive `openURL` row in Info with no tracking, badge or stored state
+(`Shared/FollowX/`, `FollowX` string table).
 
 ### Update notice
 
