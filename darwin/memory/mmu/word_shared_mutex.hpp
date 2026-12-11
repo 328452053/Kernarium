@@ -21,6 +21,24 @@
 
 namespace uml::memory {
 
+/* How a waiter for a shared mutex spends its turn. The holder is normally gone
+ * within a few hundred nanoseconds. Past a short spin it has been preempted, or
+ * it is applying a large batch, and the core is better given away than burned.
+ * A writer can also wait out a reader that holds the lock for as long as a vCPU
+ * stays in its guest; that wait sleeps between its looks. */
+inline void shared_mutex_backoff(unsigned attempt) noexcept
+{
+	if (attempt < 64) {
+		__asm__ volatile("isb");
+		return;
+	}
+	if (attempt < 4096) {
+		std::this_thread::yield();
+		return;
+	}
+	std::this_thread::sleep_for(std::chrono::microseconds{100});
+}
+
 /* A reader-writer lock for a table that vCPU threads read on a hot path and
  * that is held, on either side, for a lookup or an insertion.
  *
@@ -172,22 +190,9 @@ private:
 	static constexpr std::uint64_t pending = 2;
 	static constexpr std::uint64_t reader = 4;
 
-	/* The holder is normally gone within a few hundred nanoseconds. Past a
-	 * short spin it has been preempted, or it is applying a large batch, and
-	 * the core is better given away than burned. A writer can also wait out a
-	 * reader that holds the lock for as long as a vCPU stays in its guest;
-	 * that wait sleeps between its looks. */
 	static void wait(unsigned attempt) noexcept
 	{
-		if (attempt < 64) {
-			__asm__ volatile("isb");
-			return;
-		}
-		if (attempt < 4096) {
-			std::this_thread::yield();
-			return;
-		}
-		std::this_thread::sleep_for(std::chrono::microseconds{100});
+		shared_mutex_backoff(attempt);
 	}
 
 	std::atomic<std::uint64_t> state_{};

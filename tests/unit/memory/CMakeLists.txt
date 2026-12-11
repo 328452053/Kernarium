@@ -82,6 +82,15 @@ uml_add_unit_test(NAME memory-word-shared-mutex
     COMMAND uml_word_shared_mutex_tests LABELS tsan
 )
 
+add_executable(uml_slotted_shared_mutex_tests slotted_shared_mutex_tests.cpp)
+target_include_directories(
+    uml_slotted_shared_mutex_tests
+    PRIVATE ${PROJECT_SOURCE_DIR}/darwin/memory/mmu
+)
+uml_add_unit_test(NAME memory-slotted-shared-mutex
+    COMMAND uml_slotted_shared_mutex_tests LABELS tsan
+)
+
 add_executable(uml_guest_ram_commitment_tests guest_ram_commitment_tests.cpp)
 target_link_libraries(uml_guest_ram_commitment_tests PRIVATE UML::MemorySharedBacking)
 # The footprint assertions read the whole process, which a concurrent

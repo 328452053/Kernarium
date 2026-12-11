@@ -297,6 +297,7 @@ work, and several image workloads were dominated by pair-vector transfers.
 | G299 | Predict arm64 guest returns with the host's return-address stack | Rejected. Using host `blr`/`ret` sped random ring-missing returns but regressed predictable call orders and deep call chains once nesting exceeded the host return stack. A host `ret` helps only where the indirect predictor fails and loses badly on deep stacks. |
 | G300 | Reuse a transfer's translation for the next transfer through the same base | Accepted. Six transfer families reuse the prior same-base, same-direction host address in a register while staying in-page, rewriting an entry into a leader only once a follower appears. Rewrite only where a follower exists, judge past layout pads, and verify register-write tables against execution. |
 | G301 | Keep an arm64 block's stream off the start of a cache line | Rejected at pricing. Touching a second cache line for the pre-stream count byte measured within noise when no field itself was split. Price placement changes with offset copies of one loop before designing for them. |
+| G302 | Count each vCPU's guest-entry lifecycle readers on a cache line of its own | Accepted. Every vCPU took the `WordSharedMutex` behind `Context::thread_execution_state()` twice per guest entry, so in a system-call loop the vCPUs queued on that one line: a getppid loop ran several times slower per worker at four and six vCPUs than at one, and a kernel change that shortened the path between entries made it slower still. Per-thread reader slots, with the writer's mark in each slot word so that a reader is one acquire add, cost what the word did at one vCPU and cut the loop by two thirds at four vCPUs on both engines. A change that loses only as vCPUs are added points to a shared line, not to the change. |
 
 ## Host instructions per guest instruction
 
@@ -597,16 +598,17 @@ often a fast path is taken before assuming its cost is the thing to reduce.
 
 Reading the continuous Mach clock was expected to reduce timer-poll cost.
 Rejected after the cheaper read sped up signal and copy workloads while
-slowing a tight syscall loop on the JIT. Compare whole-workload latency
-on both engines, including the slowest worker, when changing a hot clock
-read.
+slowing a tight syscall loop on the JIT. That loss was G302's shared
+lifecycle lock, which the faster path reached more often. Compare
+whole-workload latency on both engines, including the slowest worker, when
+changing a hot clock read.
 
 Skipping timer-poll clock reads while a deadline was distant was expected
 to speed up syscall-heavy workloads. Rejected after the gate cut clock
 reads and sped up signal delivery and large cross-process reads but missed
-the required improvement on the tight syscall loop. Measure syscall
-latency on both engines and at multiple vCPU counts when reducing work
-at a checkpoint.
+the required improvement on the tight syscall loop. Its multi-vCPU loss
+was also G302's lock. Measure syscall latency on both engines and at
+multiple vCPU counts when reducing work at a checkpoint.
 
 ## Kernel frame pointers
 

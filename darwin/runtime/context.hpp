@@ -4,7 +4,7 @@
 #include "cpu/arm64/aarch32/a32_profile.hpp"
 #include "cpu/engine.hpp"
 #include "execution_engine.hpp"
-#include "memory/mmu/word_shared_mutex.hpp"
+#include "memory/mmu/slotted_shared_mutex.hpp"
 #include "platform/host_capabilities.hpp"
 #include "platform/run_routing.hpp"
 #include "x86_tier.hpp"
@@ -76,13 +76,13 @@ private:
 	friend class Context;
 
 	ThreadExecutionStateAccess(
-		std::shared_lock<memory::WordSharedMutex> lifecycle,
+		std::shared_lock<memory::SlottedSharedMutex> lifecycle,
 		std::shared_ptr<ThreadExecutionState> execution) noexcept
 		: lifecycle_{std::move(lifecycle)}, execution_{std::move(execution)}
 	{
 	}
 
-	std::shared_lock<memory::WordSharedMutex> lifecycle_;
+	std::shared_lock<memory::SlottedSharedMutex> lifecycle_;
 	std::shared_ptr<ThreadExecutionState> execution_;
 };
 
@@ -147,7 +147,7 @@ private:
 	int stop_notification_write_{-1};
 	mutable std::mutex run_mutex_;
 	bool running_{};
-	mutable memory::WordSharedMutex execution_lifecycle_mutex_;
+	mutable memory::SlottedSharedMutex execution_lifecycle_mutex_;
 	mutable std::mutex states_mutex_;
 	std::shared_ptr<ThreadStateStore> state_store_;
 	mutable std::mutex shutdown_mutex_;
