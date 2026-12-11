@@ -537,17 +537,20 @@ uml_add_arm64_unit_test(
 )
 target_compile_definitions(uml_arm64_jit_measurement_tests PRIVATE UML_JIT_MEASUREMENT=1)
 
-if(UML_JIT_MEASUREMENT)
-    uml_add_arm64_unit_test(
-        jit_measurement_executor
-        WITHOUT_HARNESS
-        OBJECTS ${UML_ARM64_RUNTIME_TEST_OBJECTS}
-    )
-    target_compile_definitions(
-        uml_arm64_jit_measurement_executor_tests
-        PRIVATE UML_JIT_MEASUREMENT=1
-    )
-endif()
+# The executor's counters, on the measured copies of the JIT and its executor
+# (darwin/cpu/CMakeLists.txt) in place of the product's, whatever this build's
+# UML_JIT_MEASUREMENT is.
+set(_uml_measured_runtime_test_objects ${UML_ARM64_RUNTIME_TEST_OBJECTS})
+list(
+    TRANSFORM _uml_measured_runtime_test_objects
+    REPLACE "uml_arm64_jit(_executor)?>" "uml_arm64_jit_measured\\1>"
+)
+uml_add_arm64_unit_test(
+    jit_measurement_executor
+    WITHOUT_HARNESS
+    OBJECTS ${_uml_measured_runtime_test_objects}
+)
+target_compile_definitions(uml_arm64_jit_measurement_executor_tests PRIVATE UML_JIT_MEASUREMENT=1)
 
 uml_add_arm64_unit_test(
     jit_executor_pool

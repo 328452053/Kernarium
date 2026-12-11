@@ -688,16 +688,22 @@ set(_uml_cpu_jit_executor_sources
 
 # The executor and its diagnostics variant differ in one definition. A
 # measurement build (UML_JIT_MEASUREMENT) adds the counters to the executor
-# that a product links, never to the diagnostics variant.
+# that a product links, never to the diagnostics variant. A unit tree's
+# measured copy (the optional word MEASURED) has them whatever the build's own
+# option is, and stands on the measured copy of the JIT objects.
 function(_uml_add_jit_executor TARGET DIAGNOSTICS ENABLE_AOT)
     set(_measurement 0)
+    set(_jit uml_arm64_jit)
     set(_sources ${_uml_cpu_jit_executor_sources})
-    if(UML_JIT_MEASUREMENT AND NOT DIAGNOSTICS)
+    if("MEASURED" IN_LIST ARGN)
+        set(_jit uml_arm64_jit_measured)
+    endif()
+    if("MEASURED" IN_LIST ARGN OR (UML_JIT_MEASUREMENT AND NOT DIAGNOSTICS))
         set(_measurement 1)
         list(APPEND _sources arm64/jit/jit_measurement.cpp)
     endif()
     _uml_add_cpu_objects(${TARGET} native ${_sources})
-    target_link_libraries(${TARGET} PUBLIC uml_arm64_jit uml_arm64_execution_helpers)
+    target_link_libraries(${TARGET} PUBLIC ${_jit} uml_arm64_execution_helpers)
     target_compile_definitions(
         ${TARGET}
         PRIVATE
@@ -724,6 +730,18 @@ if(UML_BUILD_UNIT_TESTS)
     # narrow variant; ordinary products and conformance tests use the exact
     # production executor above with every diagnostic site preprocessed out.
     _uml_add_jit_executor(uml_arm64_jit_diagnostics_executor 1 "${UML_AOT}")
+
+    # The JIT and its executor with the measurement counters, whatever the
+    # build's own UML_JIT_MEASUREMENT is: the unit test of the executor's
+    # counters composes these in place of the product's objects, which it
+    # leaves as they are (tests/unit/arm64/engine.cmake).
+    _uml_add_cpu_objects(uml_arm64_jit_measured native ${_uml_cpu_jit_sources})
+    target_compile_definitions(uml_arm64_jit_measured PRIVATE UML_JIT_MEASUREMENT=1)
+    target_link_libraries(
+        uml_arm64_jit_measured
+        PRIVATE uml_cpu_executable_memory uml_arm64_aarch32_decoder uml_arm64_aarch32_semantics
+    )
+    _uml_add_jit_executor(uml_arm64_jit_measured_executor 0 "${UML_AOT}" MEASURED)
 endif()
 
 # Some CPU implementation translation units contain inline assembly using the
@@ -739,6 +757,9 @@ if(UML_APPLE_CPU_INLINE_ASM_COMPILE_OPTION)
     )
     if(TARGET uml_arm64_jit_diagnostics_executor)
         list(APPEND _uml_inline_asm_targets uml_arm64_jit_diagnostics_executor)
+    endif()
+    if(TARGET uml_arm64_jit_measured)
+        list(APPEND _uml_inline_asm_targets uml_arm64_jit_measured uml_arm64_jit_measured_executor)
     endif()
     foreach(_uml_inline_asm_target IN LISTS _uml_inline_asm_targets)
         target_compile_options(
