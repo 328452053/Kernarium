@@ -43,6 +43,8 @@ def fixture_tools():
 
 
 class RepoCase(unittest.TestCase):
+    commit_configuration = True
+
     def setUp(self):
         scratch = tempfile.TemporaryDirectory(dir=BUILD, prefix="style-fixture-")
         self.addCleanup(scratch.cleanup)
@@ -63,14 +65,17 @@ class RepoCase(unittest.TestCase):
             '    cmake_parse_arguments(FIXTURE "" "NAME" "SOURCES" ${ARGN})\n'
             "endfunction()\n",
         )
-        self.commit(
-            "Fixture configuration",
+        paths = (
             MANIFEST,
             DIALECTS,
             ".gersemirc",
             "fixture-commands.cmake",
             *sorted(configs),
         )
+        if self.commit_configuration:
+            self.stage_and_commit("Fixture configuration", *paths)
+        else:
+            self.git("add", "--", *paths)
 
     def run_command(self, *args, expected=0, text=None, **kwargs):
         result = subprocess.run(
@@ -101,10 +106,18 @@ class RepoCase(unittest.TestCase):
         file.write_text(content)
         return file
 
-    def commit(self, message, *paths):
+    def stage_and_commit(self, message, *paths):
         self.git("add", "--", *paths)
         self.git("-c", "commit.gpgsign=false", "commit", "-q", "-F", "-", input=message + "\n")
+
+    def commit(self, message, *paths):
+        self.stage_and_commit(message, *paths)
         return self.git("rev-parse", "HEAD")
+
+    def remove_loose_blob(self, rev, path):
+        oid = self.git("rev-parse", f"{rev}:{path}")
+        (self.repo / ".git/objects" / oid[:2] / oid[2:]).unlink()
+        return oid
 
     def formatter(self, *args, **kwargs):
         return self.run_command(sys.executable, FORMATTER, *args, **kwargs)
@@ -847,6 +860,9 @@ class EquivalenceCases(RepoCase):
 
 
 class LintCases(RepoCase):
+    # Each history test can include the configuration in its first commit.
+    commit_configuration = False
+
     def test_all_four_linters_report_new_findings(self):
         fixtures = {
             "python": ("fresh.py", "import math\n"),
@@ -856,26 +872,95 @@ class LintCases(RepoCase):
         }
         for family, (path, data) in fixtures.items():
             with self.subTest(family=family):
-                name = f"tools/style/baselines/{family}.tsv"
+                name = LINT["BASELINES"][family]
                 self.put(name, "")
                 self.put(path, data)
-                self.commit("Add lint source", path, name)
+                self.stage_and_commit("Add lint source", path, name)
                 self.linter(family, expected=1, text=f"{path}:")
 
     BASELINE = "tools/style/baselines/python.tsv"
 
-    def enroll(self):
-        contents = self.linter("python", "--initialize", subprocess_cli=True)
+    def enroll(self, *, subprocess_cli=False):
+        contents = self.linter("python", "--initialize", subprocess_cli=subprocess_cli)
         self.put(self.BASELINE, contents)
-        self.commit("Enroll baseline", self.BASELINE)
+        self.stage_and_commit("Enroll baseline", self.BASELINE)
         return contents
+
+    def test_missing_parent_blob_is_not_first_enrollment(self):
+        self.put("one.py", "import math\n")
+        self.stage_and_commit("Add source without a baseline", "one.py")
+        initial = self.enroll()
+        peers = {family: path for family, path in LINT["BASELINES"].items() if family != "python"}
+        # Reuse the same blob to exercise ancestry for each baseline family.
+        for path in peers.values():
+            self.put(path, initial)
+        self.stage_and_commit("Enroll the other baseline families", *peers.values())
+        self.linter("python", text="1 findings, 0 new, 0 stale")
+        for family, path in peers.items():
+            LINT["verify_shrinkage"](
+                self.repo, fixture_tools(), family, path, LINT["baseline"](initial)
+            )
+
+        self.put("two.py", "import os\n")
+        self.git("add", "--", "two.py")
+        grown = self.linter_baseline_snapshot("python")
+        for path in LINT["BASELINES"].values():
+            self.put(path, grown)
+        parent = self.git("rev-parse", "HEAD")
+        self.stage_and_commit("Grow the baselines", *LINT["BASELINES"].values(), "two.py")
+        self.linter("python", expected=1, text="committed baseline grew")
+        oid = self.remove_loose_blob(parent, self.BASELINE)
+        self.linter("python", expected=1, text=oid)
+        for family, path in peers.items():
+            with self.subTest(family=family), self.assertRaisesRegex(ValueError, oid):
+                LINT["verify_shrinkage"](
+                    self.repo, fixture_tools(), family, path, LINT["baseline"](grown)
+                )
+
+    def test_rekey_skips_unpaired_sources_with_missing_objects(self):
+        self.put("old.swift", "let old = 1\n")
+        self.put(LINT["BASELINES"]["swift"], LINT["HEADER"])
+        before = self.commit(
+            "Add Swift source and empty baseline", "old.swift", LINT["BASELINES"]["swift"]
+        )
+        self.remove_loose_blob(before, "old.swift")
+        (self.repo / "old.swift").unlink()
+        self.linter("swift", "--rekey", text="re-keyed 0 allowances")
+
+        self.git("rm", "--", "old.swift")
+        self.put("new.swift", "let new = 2\n")
+        after = self.commit("Replace the source with a different path", "new.swift")
+        self.remove_loose_blob(after, "new.swift")
+        self.assertEqual(
+            LINT["rekey_transitions"](self.repo, fixture_tools(), "swift", before, after), []
+        )
+
+    def test_git_blob_batches_are_bounded(self):
+        read_blobs = FORMAT["git_blobs"]
+        scope = read_blobs.__globals__
+        limit = 64
+        paths = [f"source-{n}.py" for n in range(limit + 1)]
+        for path in paths:
+            self.put(path, "value = 1\n")
+        self.stage_and_commit("Add sources for the blob reader", *paths)
+        invoke = scope["invoke"]
+        sizes = []
+
+        def record_batch(command, root, data, **kwargs):
+            sizes.append(len(data.splitlines()))
+            return invoke(command, root, data, **kwargs)
+
+        with patch.dict(scope, invoke=record_batch):
+            blobs = read_blobs(self.repo, [f"HEAD:{path}" for path in paths])
+        self.assertEqual(list(blobs.values()), [b"value = 1\n"] * len(paths))
+        self.assertEqual(sizes, [limit, 1])
 
     def test_ruff_shadowing_survives_embedded_line_number_changes(self):
         path = "shadowed.py"
         code = "import math\n\nprint(math.pi)\nfor math in range(2):\n    print(math)\n"
         self.put(path, code)
-        self.commit("Add shadowed import", path)
-        contents = self.enroll()
+        self.stage_and_commit("Add shadowed import", path)
+        contents = self.enroll(subprocess_cli=True)
         self.assertIn("\nF402\t", contents)
         self.put(path, "# A comment above the import.\n" + code)
         self.linter("python", text="0 new, 0 stale")
@@ -895,8 +980,9 @@ class LintCases(RepoCase):
 
     def test_identical_rename_preserves_allowance_and_new_copy_fails(self):
         self.put("before.py", "import math\n")
-        self.commit("Add undiscovered import", "before.py")
-        contents = self.enroll()
+        self.stage_and_commit("Add undiscovered import", "before.py")
+        contents = self.enroll(subprocess_cli=True)
+        self.assertIn("\nF401\t", contents)
         (self.repo / "nested").mkdir()
         self.git("mv", "--", "before.py", "nested/after.py")
         self.linter("python", text="0 new, 0 stale")
@@ -908,30 +994,30 @@ class LintCases(RepoCase):
     def test_fixed_or_deleted_finding_requires_atomic_refresh(self):
         for name, module in (("fixed.py", "math"), ("deleted.py", "os")):
             self.put(name, f"import {module}\n")
-        self.commit("Add two unused imports", "fixed.py", "deleted.py")
+        self.stage_and_commit("Add two unused imports", "fixed.py", "deleted.py")
         contents = self.enroll()
         self.put("fixed.py", "value = 1\n")
         self.linter(
             "python", expected=1, text="python3 scripts/check-lint.py --language python --refresh"
         )
         self.linter("python", "--refresh", text="refreshed 1 stale allowances")
-        self.commit("Remove first allowance", self.BASELINE, "fixed.py")
+        self.stage_and_commit("Remove first allowance", self.BASELINE, "fixed.py")
         self.git("rm", "--", "deleted.py")
         self.linter(
             "python", expected=1, text="python3 scripts/check-lint.py --language python --refresh"
         )
         self.linter("python", "--refresh", text="refreshed 1 stale allowances")
-        self.commit("Remove remaining allowance", self.BASELINE)
+        self.stage_and_commit("Remove remaining allowance", self.BASELINE)
         self.linter("python", text="0 new, 0 stale")
         self.put(self.BASELINE, contents)
         self.linter("python", expected=1, text="working baseline grew")
-        self.commit("Restore old allowances", self.BASELINE)
+        self.stage_and_commit("Restore old allowances", self.BASELINE)
         self.linter("python", expected=1, text="committed baseline grew")
 
     def test_refresh_rejects_new_findings_and_keeps_allowances(self):
         path = "case.py"
         self.put(path, "import math\n")
-        self.commit("Add unused import", path)
+        self.stage_and_commit("Add unused import", path)
         contents = self.enroll()
         self.put(path, "import os\n")
         self.linter("python", "--refresh", expected=1, text="case.py:1: F401:")
@@ -946,28 +1032,36 @@ class LintCases(RepoCase):
         modules = ("math", "os", "sys", "time", "json", "re")
         for module in modules:
             self.put(f"{module}_test.py", f"import {module}\n")
-        self.commit("Add independently fixable warnings", *(f"{m}_test.py" for m in modules))
-        enrolled = self.enroll()
-        enrollment = self.git("rev-parse", "HEAD")
-
-        digest_order = []
+        self.stage_and_commit(
+            "Add independently fixable warnings", *(f"{m}_test.py" for m in modules)
+        )
         selection = LINT["Selection"](self.repo)
-        _, _, locations = LINT["collect"](selection, fixture_tools(), "python")
-        for key in sorted(locations):
-            digest_order.append(locations[key][0][0])
+        _, counts, locations = LINT["collect"](selection, fixture_tools(), "python")
+        enrolled = LINT["render"](counts)
+        self.put(self.BASELINE, enrolled)
+        enrollment = self.commit("Enroll baseline", self.BASELINE)
+        digest_order = sorted(locations)
 
         for conflict in (False, True):
             with self.subTest(conflict=conflict):
                 ours = digest_order[0]
-                theirs = digest_order[1 if conflict else -1]
-                for branch, fixed in (
-                    (f"topic-{conflict}", ours),
-                    (f"upstream-{conflict}", theirs),
+                theirs = digest_order[1 if conflict else -2]
+                for branch, removed, refresh in (
+                    (f"topic-{conflict}", ours, False),
+                    (f"upstream-{conflict}", theirs, not conflict),
                 ):
                     self.git("switch", "-c", branch, enrollment)
+                    [(fixed, _, _)] = locations[removed]
                     self.put(fixed, "value = 1\n")
-                    self.linter("python", "--refresh", text="refreshed 1 stale allowances")
-                    self.commit("Remove one unused import", fixed, self.BASELINE)
+                    remaining = counts.copy()
+                    del remaining[removed]
+                    expected = LINT["render"](remaining)
+                    if refresh:
+                        self.linter("python", "--refresh", text="refreshed 1 stale allowances")
+                        self.assertEqual((self.repo / self.BASELINE).read_text(), expected)
+                    else:
+                        self.put(self.BASELINE, expected)
+                    self.stage_and_commit("Remove one unused import", fixed, self.BASELINE)
 
                 self.git("switch", f"topic-{conflict}")
                 self.run_command(
@@ -983,7 +1077,7 @@ class LintCases(RepoCase):
                 if conflict:
                     self.linter("python", expected=1, text="baseline merge conflict")
                     self.linter("python", "--refresh", text="resolved baseline contents")
-                    self.commit("Merge both lint reductions", self.BASELINE)
+                    self.stage_and_commit("Merge both lint reductions", self.BASELINE)
                 self.linter("python", text="0 new, 0 stale")
                 self.assertEqual(
                     len((self.repo / self.BASELINE).read_text().splitlines()),
@@ -993,17 +1087,17 @@ class LintCases(RepoCase):
     def test_descendant_keeps_second_parent_baseline_cap(self):
         self.put("first.py", "import math\n")
         self.put("second.py", "import os\n")
-        self.commit("Add two findings", "first.py", "second.py")
+        self.stage_and_commit("Add two findings", "first.py", "second.py")
         self.enroll()
         self.git("switch", "-c", "topic")
         self.put("first.py", "value = 1\n")
         self.linter("python", "--refresh")
-        self.commit("Shrink topic baseline", "first.py", self.BASELINE)
+        self.stage_and_commit("Shrink topic baseline", "first.py", self.BASELINE)
         ours = (self.repo / self.BASELINE).read_text()
         self.git("switch", "main")
         self.put("second.py", "value = 2\n")
         self.linter("python", "--refresh")
-        self.commit("Shrink main baseline", "second.py", self.BASELINE)
+        self.stage_and_commit("Shrink main baseline", "second.py", self.BASELINE)
         self.git("switch", "topic")
         self.run_command(
             "/usr/bin/git",
@@ -1017,9 +1111,9 @@ class LintCases(RepoCase):
         )
         self.put(self.BASELINE, ours)
         self.put("second.py", "import os\n")
-        self.commit("Reintroduce a finding in the merge", self.BASELINE, "second.py")
+        self.stage_and_commit("Reintroduce a finding in the merge", self.BASELINE, "second.py")
         self.put("unrelated.txt", "Another commit\n")
-        self.commit("Add unrelated file", "unrelated.txt")
+        self.stage_and_commit("Add unrelated file", "unrelated.txt")
         self.linter("python", "--refresh", expected=1, text="committed baseline grew")
         self.assertEqual((self.repo / self.BASELINE).read_text(), ours)
 
@@ -1028,14 +1122,16 @@ class LintCases(RepoCase):
             self.put(path, "import math\n" if path != "fresh.py" else "value = 1\n")
         baseline = "tools/style/baselines/python.tsv"
         self.put(baseline, "")
-        self.commit("Add new source and held files", MOPS, "generated/new.py", "fresh.py", baseline)
+        self.stage_and_commit(
+            "Add new source and held files", MOPS, "generated/new.py", "fresh.py", baseline
+        )
         self.linter("python", text="checked 1 files, 0 findings")
 
     def enroll_language(self, language):
         baseline_path = f"tools/style/baselines/{language}.tsv"
         contents = self.linter(language, "--initialize")
         self.put(baseline_path, contents)
-        self.commit(f"Enroll {language} baseline", baseline_path)
+        self.stage_and_commit(f"Enroll {language} baseline", baseline_path)
         return baseline_path, contents
 
     def test_rekey_passes_across_languages_and_blocks_later_additions(self):
@@ -1065,7 +1161,7 @@ class LintCases(RepoCase):
         self.put("b.sh", bash_script)
         self.put("c.py", python_script)
         self.put("d.swift", swift_script)
-        self.commit("Add sources with lint findings", "a.sh", "b.sh", "c.py", "d.swift")
+        self.stage_and_commit("Add sources with lint findings", "a.sh", "b.sh", "c.py", "d.swift")
 
         for language, paths in (
             ("shell", ("a.sh", "b.sh")),
@@ -1101,21 +1197,18 @@ class LintCases(RepoCase):
                     else ""
                 )
                 self.put(".git-blame-ignore-revs", ignore + f"{sweep}\n")
-                self.commit(f"Ignore {language} sweep", ".git-blame-ignore-revs")
+                self.stage_and_commit(f"Ignore {language} sweep", ".git-blame-ignore-revs")
                 self.linter(language, text="0 new, 0 stale")
                 # A later ordinary commit cannot restore old rows or add a new row.
                 self.put(baseline_path, before_text)
                 self.linter(language, expected=1, text="working baseline grew")
-                self.commit("Sneak old baseline row", baseline_path)
+                self.stage_and_commit("Sneak old baseline row", baseline_path)
                 self.linter(language, expected=1, text="committed baseline grew")
-                # Restore valid baseline so subsequent subtests on other languages stay clean.
-                self.put(baseline_path, self.git("show", f"{sweep}:{baseline_path}") + "\n")
-                self.commit("Restore valid baseline", baseline_path)
 
     def test_rekey_refuses_added_moved_rule_file_description_or_extra_rows(self):
         self.put("one.py", "def f( ):\n    x=1\n    return 0\n")
         self.put("two.py", "value = 1\n")
-        self.commit("Add Python files", "one.py", "two.py")
+        self.stage_and_commit("Add Python files", "one.py", "two.py")
         baseline_path, original = self.enroll_language("python")
         base_commit = self.git("rev-parse", "HEAD")
 
@@ -1130,7 +1223,7 @@ class LintCases(RepoCase):
         self.put(baseline_path, original + "F841\t" + ("a" * 64) + "\t1\n")
         bad_add = self.commit("Add finding in sweep", "one.py", baseline_path)
         self.put(".git-blame-ignore-revs", f"{bad_add}\n")
-        self.commit("List bad-add", ".git-blame-ignore-revs")
+        self.stage_and_commit("List bad-add", ".git-blame-ignore-revs")
         self.linter("python", expected=1, text="committed baseline grew")
 
         # (b) Commit moves finding to another rule (F841 -> F401) in same file.
@@ -1140,7 +1233,7 @@ class LintCases(RepoCase):
         self.put(baseline_path, self.linter_baseline_snapshot("python"))
         bad_rule = self.commit("Trade rule in sweep", "one.py", baseline_path)
         self.put(".git-blame-ignore-revs", f"{bad_rule}\n")
-        self.commit("List bad-rule", ".git-blame-ignore-revs")
+        self.stage_and_commit("List bad-rule", ".git-blame-ignore-revs")
         self.linter("python", expected=1, text="committed baseline grew")
 
         # (c) Commit moves finding to another file (one.py -> two.py), same rule.
@@ -1151,7 +1244,7 @@ class LintCases(RepoCase):
         self.put(baseline_path, self.linter_baseline_snapshot("python"))
         bad_file = self.commit("Move finding across files", "one.py", "two.py", baseline_path)
         self.put(".git-blame-ignore-revs", f"{bad_file}\n")
-        self.commit("List bad-file", ".git-blame-ignore-revs")
+        self.stage_and_commit("List bad-file", ".git-blame-ignore-revs")
         self.linter("python", expected=1, text="committed baseline grew")
 
         # (d) Commit changes diagnostic description under same file and rule (x -> y in F841).
@@ -1161,7 +1254,7 @@ class LintCases(RepoCase):
         self.put(baseline_path, self.linter_baseline_snapshot("python"))
         bad_desc = self.commit("Change finding description", "one.py", baseline_path)
         self.put(".git-blame-ignore-revs", f"{bad_desc}\n")
-        self.commit("List bad-desc", ".git-blame-ignore-revs")
+        self.stage_and_commit("List bad-desc", ".git-blame-ignore-revs")
         self.linter("python", expected=1, text="committed baseline grew")
 
         # (e) Listed formatter commit also keeps old row alongside new row in baseline.
@@ -1177,7 +1270,7 @@ class LintCases(RepoCase):
         self.put(baseline_path, original + rekeyed_line.splitlines()[-1] + "\n")
         bad_extra = self.commit("Format and duplicate baseline row", "one.py", baseline_path)
         self.put(".git-blame-ignore-revs", f"{bad_extra}\n")
-        self.commit("List bad-extra", ".git-blame-ignore-revs")
+        self.stage_and_commit("List bad-extra", ".git-blame-ignore-revs")
         self.linter("python", expected=1, text="committed baseline grew")
 
     def test_rekey_refuses_mixed_edit_and_hand_edit_in_listed_commit(self):
@@ -1190,7 +1283,7 @@ class LintCases(RepoCase):
         mixed_after = '#!/bin/sh\ndir=${1-}\ncache=${2-}\necho "$dir"\nmkdir -p $cache\n'
         self.put("clean.sh", clean_before)
         self.put("mixed.sh", mixed_before)
-        self.commit("Add shell scripts", "clean.sh", "mixed.sh")
+        self.stage_and_commit("Add shell scripts", "clean.sh", "mixed.sh")
         baseline_path, original = self.enroll_language("shell")
         base_commit = self.git("rev-parse", "HEAD")
 
@@ -1204,7 +1297,7 @@ class LintCases(RepoCase):
         self.put(baseline_path, self.linter_baseline_snapshot("shell"))
         mixed_commit = self.commit("Mixed quote swap", "mixed.sh", baseline_path)
         self.put(".git-blame-ignore-revs", f"{mixed_commit}\n")
-        self.commit("List mixed commit", ".git-blame-ignore-revs")
+        self.stage_and_commit("List mixed commit", ".git-blame-ignore-revs")
         self.linter("shell", expected=1, text="committed baseline grew")
 
         # Listed commit formats clean.sh while hand-editing mixed.sh (even after shfmt):
@@ -1244,12 +1337,12 @@ class LintCases(RepoCase):
             baseline_path,
         )
         self.put(".git-blame-ignore-revs", f"{combo_commit}\n")
-        self.commit("List combo commit", ".git-blame-ignore-revs")
+        self.stage_and_commit("List combo commit", ".git-blame-ignore-revs")
         self.linter("shell", expected=1, text="committed baseline grew")
 
     def test_lint_fails_loudly_on_shallow_grafted_and_replace_history(self):
         self.put("a.py", "def f():\n    x = 1\n    return 0\n")
-        self.commit("Add Python file", "a.py")
+        self.stage_and_commit("Add Python file", "a.py")
         baseline_path, _ = self.enroll_language("python")
         enrolled_commit = self.git("rev-parse", "HEAD")
 
@@ -1315,7 +1408,7 @@ class LintCases(RepoCase):
     def test_rekey_survives_merge_with_independent_shrink(self):
         self.put("a.py", "def f( ):\n    x=1\n    return 0\n")
         self.put("b.py", "import math\n")
-        self.commit("Add two Python files", "a.py", "b.py")
+        self.stage_and_commit("Add two Python files", "a.py", "b.py")
         baseline_path, _ = self.enroll_language("python")
         base_commit = self.git("rev-parse", "HEAD")
 
@@ -1335,7 +1428,7 @@ class LintCases(RepoCase):
         self.git("switch", "-c", "shrink-branch", base_commit)
         self.put("b.py", "value = 1\n")
         self.linter("python", "--refresh", text="refreshed 1 stale allowances")
-        self.commit("Fix b.py", "b.py", baseline_path)
+        self.stage_and_commit("Fix b.py", "b.py", baseline_path)
 
         # Merging shrink-branch while retaining sweep-branch's old b.py row is refused.
         self.git("switch", "-c", "bad-merge", "sweep-branch")
@@ -1352,7 +1445,7 @@ class LintCases(RepoCase):
         )
         self.put(baseline_path, ours_sweep)
         self.put("b.py", "import math\n")
-        self.commit("Keep un-shrunk row in merge", baseline_path, "b.py")
+        self.stage_and_commit("Keep un-shrunk row in merge", baseline_path, "b.py")
         self.linter("python", expected=1, text="committed baseline grew")
 
         self.git("switch", "sweep-branch")
@@ -1367,7 +1460,7 @@ class LintCases(RepoCase):
             text="CONFLICT",
         )
         self.linter("python", "--refresh", text="resolved baseline contents")
-        self.commit("Merge shrink into sweep", baseline_path)
+        self.stage_and_commit("Merge shrink into sweep", baseline_path)
         self.linter("python", text="0 new, 0 stale")
 
         # Merging sweep-branch into shrink-branch (other direction) also resolves cleanly.
@@ -1383,7 +1476,7 @@ class LintCases(RepoCase):
             text="CONFLICT",
         )
         self.linter("python", "--refresh", text="resolved baseline contents")
-        self.commit("Merge sweep into shrink", baseline_path, ".git-blame-ignore-revs")
+        self.stage_and_commit("Merge sweep into shrink", baseline_path, ".git-blame-ignore-revs")
         self.linter("python", text="0 new, 0 stale")
 
     def test_rekey_accepts_formatter_dropped_rows_and_refuses_added_rows(self):
@@ -1401,7 +1494,7 @@ class LintCases(RepoCase):
         )
         self.put("imp.py", before)
         self.put("only_drop.py", pure_drop)
-        self.commit("Add import-lint Python fixtures", "imp.py", "only_drop.py")
+        self.stage_and_commit("Add import-lint Python fixtures", "imp.py", "only_drop.py")
         baseline_path, original = self.enroll_language("python")
         base_commit = self.git("rev-parse", "HEAD")
 
@@ -1419,7 +1512,7 @@ class LintCases(RepoCase):
         self.put(baseline_path, rekeyed + "F401\t" + ("b" * 64) + "\t1\n")
         bad_added = self.commit("Format imp.py and add extra row", "imp.py", baseline_path)
         self.put(".git-blame-ignore-revs", f"{bad_added}\n")
-        self.commit("List bad-added", ".git-blame-ignore-revs")
+        self.stage_and_commit("List bad-added", ".git-blame-ignore-revs")
         self.linter("python", expected=1, text="committed baseline grew")
 
         self.git("switch", "-c", "keep-dropped-row", base_commit)
@@ -1437,7 +1530,7 @@ class LintCases(RepoCase):
             "Format imp.py without dropping resolved row", "imp.py", baseline_path
         )
         self.put(".git-blame-ignore-revs", f"{bad_kept}\n")
-        self.commit("List bad-kept", ".git-blame-ignore-revs")
+        self.stage_and_commit("List bad-kept", ".git-blame-ignore-revs")
         self.linter("python", expected=1, text="committed baseline grew")
 
         # Hand-edit alongside formatting fails even when findings only shrink.
@@ -1449,7 +1542,7 @@ class LintCases(RepoCase):
         self.put(baseline_path, self.linter_baseline_snapshot("python"))
         bad_hand = self.commit("Hand-edit imp.py", "imp.py", baseline_path)
         self.put(".git-blame-ignore-revs", f"{bad_hand}\n")
-        self.commit("List bad-hand", ".git-blame-ignore-revs")
+        self.stage_and_commit("List bad-hand", ".git-blame-ignore-revs")
         self.linter("python", expected=1, text="committed baseline grew")
 
         # Clean formatter-only sweeps that drop resolved rows (with or without re-keys) pass,
@@ -1487,7 +1580,7 @@ class LintCases(RepoCase):
         self.linter("python", expected=1, text="committed baseline grew")
         self.linter("python", "--pending-sweep", sweep1, expected=2, subprocess_cli=True)
         self.put(".git-blame-ignore-revs", f"{sweep1}\n{sweep2}\n")
-        self.commit("List both Python sweeps", ".git-blame-ignore-revs")
+        self.stage_and_commit("List both Python sweeps", ".git-blame-ignore-revs")
         self.linter("python", text="0 new, 0 stale")
 
     def test_rekey_preserves_top_level_namespace_detection(self):
@@ -1500,7 +1593,9 @@ class LintCases(RepoCase):
             "import mypkg  # noqa: E402\n\n\n"
             "def f():\n    return aaa,mypkg\n",
         )
-        self.commit("Add namespace-sensitive fixture", "mypkg/README.txt", "tests/support.py")
+        self.stage_and_commit(
+            "Add namespace-sensitive fixture", "mypkg/README.txt", "tests/support.py"
+        )
         baseline_path, _ = self.enroll_language("python")
         self.run_cli(
             FORMAT["main"],
@@ -1512,7 +1607,7 @@ class LintCases(RepoCase):
         self.linter("python", "--rekey", text="re-keyed 0 allowances")
         sweep = self.commit("Format tests", "tests/support.py", baseline_path)
         self.put(".git-blame-ignore-revs", f"{sweep}\n")
-        self.commit("List namespace-sensitive sweep", ".git-blame-ignore-revs")
+        self.stage_and_commit("List namespace-sensitive sweep", ".git-blame-ignore-revs")
         self.linter("python", text="0 new, 0 stale")
 
     def test_rekey_refuses_new_or_changed_findings_from_added_directory(self):
@@ -1534,7 +1629,7 @@ class LintCases(RepoCase):
         self.put("imports.py", source)
         self.put("sibling.py", sibling)
         self.put("fix_only.py", fix_only)
-        self.commit("Add imports fixtures", "imports.py", "sibling.py", "fix_only.py")
+        self.stage_and_commit("Add imports fixtures", "imports.py", "sibling.py", "fix_only.py")
         baseline_path, original = self.enroll_language("python")
         base_commit = self.git("rev-parse", "HEAD")
 
@@ -1556,7 +1651,7 @@ class LintCases(RepoCase):
             "Format imports and introduce package", "imports.py", "mypkg/README.txt", baseline_path
         )
         self.put(".git-blame-ignore-revs", f"{bad_sweep}\n")
-        self.commit("List pkg-transfer sweep", ".git-blame-ignore-revs")
+        self.stage_and_commit("List pkg-transfer sweep", ".git-blame-ignore-revs")
         self.linter("python", expected=1, text="I001 findings increased (0 -> 1)")
 
         # (b) Untouched already-formatted sibling gaining a finding from the new directory fails.
@@ -1589,7 +1684,7 @@ class LintCases(RepoCase):
             baseline_path,
         )
         self.put(".git-blame-ignore-revs", f"{bad_sibling}\n")
-        self.commit("List pkg-untouched-sibling sweep", ".git-blame-ignore-revs")
+        self.stage_and_commit("List pkg-untouched-sibling sweep", ".git-blame-ignore-revs")
         self.linter("python", expected=1, text="committed baseline grew")
 
         # (c) Genuine formatter-only drop without adding a package directory passes.
@@ -1604,7 +1699,7 @@ class LintCases(RepoCase):
         self.linter("python", "--rekey", text="re-keyed 0 allowances, dropped 1")
         good_sweep = self.commit("Format imports only", "imports.py", baseline_path)
         self.put(".git-blame-ignore-revs", f"{good_sweep}\n")
-        self.commit("List genuine drop", ".git-blame-ignore-revs")
+        self.stage_and_commit("List genuine drop", ".git-blame-ignore-revs")
         self.linter("python", text="0 new, 0 stale")
 
 

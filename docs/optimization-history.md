@@ -1056,3 +1056,10 @@ duplicate translation further. Measured on a lab branch and closed after
 it lost to the store at equal memory charge. A shared tier pays only with
 full-size private buffers and linked code. The store already removes the
 repeated translation work.
+
+## Guest user-memory synchronization
+
+Cache single-slot direct verdicts by mapping epoch and reuse the native space
+on each thread to avoid shared lock contention. Accepted, with larger copy and
+signal gains on the phone than on the Mac. Cache only locally owned direct
+slots so that one writer guard can invalidate verdicts before slot changes.
