@@ -760,6 +760,34 @@ struct JitCoordinatorTests {
         rig.coordinator.endStikDebugWait()
     }
 
+    /// The poll that sleeps when the application resigns is cancelled, and
+    /// the return begins one again.
+    @Test func thePollsSleepIsCancelledAsTheApplicationResignsAndTheReturnBeginsAnother() async {
+        let rig = Rig()
+        let sleeps = DeadlineSleeps()
+        rig.coordinator.waitSleep = { await sleeps.sleep($0) }
+        rig.coordinator.refresh()
+        rig.coordinator.turnOn()
+        await turns { sleeps.isSleeping }
+        #expect(sleeps.started.count == 1, "the poll did not sleep")
+
+        rig.host.active = false
+        rig.coordinator.refresh()
+        rig.coordinator.settleStikDebugWait()
+        await turns { sleeps.cancelled == 1 }
+        #expect(sleeps.cancelled == 1, "the sleep of the poll was not cancelled")
+        let reads = rig.driver.reads
+        for _ in 0..<50 { await Task.yield() }
+        #expect(sleeps.started.count == 1 && !sleeps.isSleeping, "the poll went on while the application was away")
+        #expect(rig.driver.reads == reads)
+
+        rig.host.active = true
+        rig.coordinator.settleStikDebugWait()
+        await turns { sleeps.started.count == 2 }
+        #expect(sleeps.started.count == 2, "the return did not begin the poll again")
+        rig.coordinator.endStikDebugWait()
+    }
+
     // MARK: The wait's deadline
 
     /// The poll pauses while the application is not the active one (an iPad
@@ -996,6 +1024,59 @@ struct JitCoordinatorTests {
         }
         rig.coordinator.endStikDebugWait()
         pollSleep.release()
+    }
+
+    /// StikDebug goes away while the timed-out Home is in front (a device
+    /// management tool can remove it), and the application resigns: the
+    /// refresh as it resigns clears the timeout before the settle looks at
+    /// the call, which then stands at none. The watch's pending sleep is
+    /// cancelled all the same, so that none outlives the active state.
+    @Test func theWatchIsCancelledAsTheApplicationResignsAfterTheRefreshClearedTheTimeout() async {
+        let rig = Rig(step: StikDebugRequest.waitLimit)
+        rig.coordinator.refresh()
+        rig.coordinator.turnOn()
+        await rig.coordinator.waitForStikDebugCall()
+        await turns { rig.watch.isSleeping }
+        #expect(rig.watch.started.count == 1, "the watch did not begin")
+
+        // The resign, in the order the applications make it: refresh, then settle.
+        rig.link.installed = false
+        rig.host.active = false
+        rig.coordinator.refresh()
+        let reads = rig.driver.reads
+        #expect(rig.coordinator.status.call == .none, "the refresh did not clear the timeout")
+        rig.coordinator.settleStikDebugWait()
+        await turns { rig.watch.cancelled == 1 }
+        #expect(rig.watch.cancelled == 1, "the sleep of the watch was not cancelled")
+        for _ in 0..<50 { await Task.yield() }
+        #expect(!rig.watch.isSleeping, "the watch still sleeps")
+        #expect(rig.watch.started.count == 1, "the watch slept again")
+        #expect(rig.driver.reads == reads, "the debugger was read after the application resigned")
+        #expect(rig.host.timeouts == 1)
+    }
+
+    /// The refresh that clears the timeout ends the watch with it, whether or
+    /// not the application leaves: the sleep ends at once and nothing is read
+    /// after.
+    @Test func theWatchEndsWithTheTimeoutWhenARefreshClearsItWhileTheApplicationStaysInFront() async {
+        let rig = Rig(step: StikDebugRequest.waitLimit)
+        rig.coordinator.refresh()
+        rig.coordinator.turnOn()
+        await rig.coordinator.waitForStikDebugCall()
+        await turns { rig.watch.isSleeping }
+        #expect(rig.watch.started.count == 1, "the watch did not begin")
+
+        rig.link.installed = false
+        rig.coordinator.refresh()
+        let reads = rig.driver.reads
+        #expect(rig.coordinator.status.call == .none, "the refresh did not clear the timeout")
+        await turns { rig.watch.cancelled == 1 }
+        #expect(rig.watch.cancelled == 1, "the sleep of the watch was not cancelled")
+        for _ in 0..<50 { await Task.yield() }
+        #expect(!rig.watch.isSleeping, "the watch still sleeps")
+        #expect(rig.watch.started.count == 1, "the watch slept again")
+        #expect(rig.driver.reads == reads, "the debugger was read after the timeout was cleared")
+        #expect(rig.host.timeouts == 1)
     }
 
     /// A coordinator that goes away takes its watch with it.

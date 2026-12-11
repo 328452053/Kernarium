@@ -2442,6 +2442,28 @@ struct StikDebugCallModelTests {
         #expect(r.driver.attachmentReads == readsAfterHomeLeft, "the attachment was read after Home was left")
     }
 
+    /// StikDebug goes away while the timed-out Home is in front, and Andarium
+    /// resigns: the refresh as it resigns clears the timeout before the settle
+    /// looks at the call. The sleep of the watch is cancelled all the same, so
+    /// that none outlives the active state.
+    @Test func theWatchForALateAttachIsCancelledWhenStikDebugGoesAsAndariumResigns() async {
+        let r = rig()
+        r.model.turnOnJit()
+        await r.model.waitForStikDebugCall()
+        await until { r.watch.sleepers == 1 }
+        #expect(r.model.jitStatus.state == .timedOut)
+
+        r.stik.installed = false
+        r.model.applicationActive = false
+        await until { r.watch.sleepers == 0 }
+        #expect(r.watch.sleepers == 0, "the sleep of the watch outlived the active state")
+        #expect(r.model.jit.call == .none, "the refresh did not clear the timeout")
+        let reads = r.driver.attachmentReads
+        await settle()
+        #expect(r.watch.waits.count == 1, "the watch slept again")
+        #expect(r.driver.attachmentReads == reads, "the attachment was read after Andarium resigned")
+    }
+
     /// A debugger that vanished while the first poll slept, a second tap, and
     /// the first poll waking: one poll reads, not two.
     @Test func aRetryAfterNoDebuggerLeavesOnePollAndALeftHomeLeavesNone() async {

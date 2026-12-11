@@ -218,8 +218,9 @@ public final class JitCoordinator {
         let openable = stikDebug?.canOpen() ?? false
         if stikDebugOpenable != openable { stikDebugOpenable = openable }
         // The words of a timeout are no good where the call cannot be made
-        // again: StikDebug is gone, and nothing is offered under them.
-        if !openable, stikDebug != nil, case .timedOut = status.call { status.endedWait() }
+        // again: StikDebug is gone, and nothing is offered under them. Nor is
+        // the watch for a late attach, which ends with them.
+        if !openable, stikDebug != nil, case .timedOut = status.call { endStikDebugWait() }
     }
 
     /// The attachment alone, which the wait reads at every turn; false where
@@ -415,24 +416,20 @@ public final class JitCoordinator {
     /// is read meanwhile and the deadline still ends the wait; on the return
     /// the check for an attached debugger has run first, and the poll goes on
     /// if the wait does, to its deadline. A call that timed out has no poll
-    /// but the watch for a late attach, which stops while the application is
-    /// away and begins again at the return.
+    /// but the watch for a late attach, which begins again at the return. The
+    /// poll and the watch never outlive the active state, whatever the call
+    /// stands at when the application resigns: a refresh as it resigns can
+    /// have ended the call already.
     public func settleStikDebugWait() {
+        guard applicationActive else {
+            stikDebugPoll?.cancel()
+            stikDebugWatch?.cancel()
+            return
+        }
         switch status.call {
-        case .waiting:
-            if applicationActive {
-                startStikDebugPoll()
-            } else {
-                stikDebugPoll?.cancel()
-            }
-        case .timedOut:
-            if applicationActive {
-                watchForLateAttach()
-            } else {
-                stikDebugWatch?.cancel()
-            }
-        case .none:
-            break
+        case .waiting: startStikDebugPoll()
+        case .timedOut: watchForLateAttach()
+        case .none: break
         }
     }
 
