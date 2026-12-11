@@ -6,6 +6,7 @@
 include("${CMAKE_CURRENT_LIST_DIR}/cmake/ToolingTests.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/kernel/ToolingTests.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/android/ToolingTests.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/android/ReleaseRequestTests.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/abi/ToolingTests.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/dependencies/ToolingTests.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/ltp/ToolingTests.cmake")
