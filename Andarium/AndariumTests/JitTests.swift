@@ -2233,6 +2233,48 @@ struct StikDebugCallModelTests {
         r.stik.answer(true)
     }
 
+    /// Andarium visible beside StikDebug and not the active application (Split
+    /// View, Stage Manager, a window, a system alert) for as long as the person
+    /// likes: the wait still ends at its deadline as a timeout, said once, with
+    /// nothing read meanwhile and the Start it held free; the return says nothing
+    /// more.
+    @Test func aWaitThatAndariumStaysAwayFromEndsAtItsDeadlineAsATimeout() async {
+        let r = rig()
+        let deadline = WaitPacer()
+        deadline.holds = true
+        r.model.jitCoordinator.deadlineSleep = { await deadline.sleep($0) }
+        let said = Announcements()
+        r.model.announcer = { text, _, _ in said.texts.append(text) }
+        r.pacer.holds = true
+        r.model.turnOnJit()
+        await until { r.pacer.sleepers == 1 && deadline.sleepers == 1 }
+        #expect(deadline.waits == [.seconds(StikDebugRequest.waitLimit)])
+
+        // The tap's own switch to StikDebug; the poll pauses, and Andarium stays away.
+        r.model.applicationActive = false
+        r.pacer.holds = false
+        r.pacer.release()
+        await settle()
+        #expect(r.model.jitStatus.state == .waiting)
+        #expect(r.model.jitCoordinator.startWaitsForStikDebug)
+        let reads = r.driver.attachmentReads
+        r.pacer.advance(StikDebugRequest.waitLimit)
+        deadline.holds = false
+        deadline.release()
+        await until { r.model.jitStatus.state == .timedOut }
+        #expect(r.model.jitStatus.state == .timedOut)
+        #expect(said.texts == [JitStatusLook.timedOut.spoken])
+        #expect(r.driver.attachmentReads == reads, "the attachment was read while Andarium was away")
+        #expect(r.driver.jitAsked.isEmpty)
+        #expect(!r.model.jitCoordinator.startWaitsForStikDebug, "Start stays held by a wait that is over")
+        #expect(r.model.jitTurnOnOffered)
+
+        r.model.applicationActive = true
+        await settle()
+        #expect(r.model.jitStatus.state == .timedOut)
+        #expect(said.texts.count == 1, "said \(said.texts)")
+    }
+
     /// A debugger that vanished while the first poll slept, a second tap, and
     /// the first poll waking: one poll reads, not two.
     @Test func aRetryAfterNoDebuggerLeavesOnePollAndALeftHomeLeavesNone() async {
