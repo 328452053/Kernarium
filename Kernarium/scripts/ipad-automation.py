@@ -33,7 +33,9 @@ keeps the phone silent by stating ANDARIUM_HAPTICS=0; `launch --haptics` leaves
 that out for a run that tests haptics. `activate` of an Andarium that is not
 running is refused, since the host starts it with no environment: use `launch`
 (`activate --ordinary-vm --haptics` starts the ordinary virtual machine for a
-run that tests haptics).
+run that tests haptics). The same goes for tap, wait, exists, drag, type, key
+and tree while it is not running; `state`, `terminate`, `screenshot`,
+`orientation`, `siri` and every other application go through as they were.
 
 A coordinate tap or drag names points as offsets from the origin of that
 application's frame, which `tree` prints; springboard's frame is the whole
@@ -541,6 +543,11 @@ REPORT_PROCESSES = (*ios_device_reports.APPLICATION_PROCESSES, "KernariumAutomat
 BUNDLE_PROCESSES = {"com.imxieyi.Kernarium": "Kernarium"}
 # The host operations that start an application on the device.
 STARTING_COMMANDS = ("launch", "activate")
+# The host operations that act through the application's own object. XCTest
+# starts an application that is not running before the first of them, with no
+# launch environment. `screenshot`, `orientation` and `siri` use the screen
+# or the device and never touch it.
+ACTING_COMMANDS = ("tap", "wait", "exists", "drag", "type", "key", "tree")
 APPROVAL_GUARDED_COMMANDS = (*STARTING_COMMANDS, "tap")
 
 # XCTest types a key from the character it produces. On a device it delivers
@@ -5417,6 +5424,37 @@ def bundle_process(bundle):
 NOT_RUNNING_STATES = (0, 1)
 
 
+def application_running(options):
+    """Whether the host says `options.bundle` runs: True or False, or None
+    (logged) when it cannot tell. A reply with no state is taken as not
+    running."""
+    reply = send(options, {"op": "state"}, options.timeout)
+    if not reply.get("ok"):
+        log(f"cannot tell whether {options.bundle} is running: {reply.get('error', reply)}")
+        return None
+    state = reply.get("state")
+    return state is not None and state not in NOT_RUNNING_STATES
+
+
+def acting_allowed(options):
+    """Whether an operation that acts through the application may go to the
+    host. It starts a stopped application with no launch environment, so a
+    stopped Andarium would open the device's ordinary virtual machine: the
+    operation is refused, and `launch` is the way to start it."""
+    if not names_andarium(options.bundle):
+        return True
+    running = application_running(options)
+    if running is None:
+        return False
+    if not running:
+        log(
+            f"refusing {options.command} on {options.bundle}: it is not running, and "
+            "the host would start it on the device's ordinary virtual machine; "
+            f"launch it first with `launch --env {andarium.INSTANCE_SETTING}=NAME`"
+        )
+    return running
+
+
 def activation_allowed(options):
     """Whether `activate` may go to the host. The host's activation starts a
     stopped application with no launch environment (and a host that is running
@@ -5426,12 +5464,10 @@ def activation_allowed(options):
     and tests haptics. A running application is only brought to the front."""
     if not names_andarium(options.bundle) or (options.ordinary_vm and options.haptics):
         return True
-    reply = send(options, {"op": "state"}, options.timeout)
-    if not reply.get("ok"):
-        log(f"cannot tell whether {options.bundle} is running: {reply.get('error', reply)}")
+    running = application_running(options)
+    if running is None:
         return False
-    state = reply.get("state")
-    if state is None or state in NOT_RUNNING_STATES:
+    if not running:
         if not options.ordinary_vm:
             log(
                 f"refusing to activate {options.bundle}: it is not running, and an "
@@ -5467,6 +5503,8 @@ def run_op(options):
         if refusal is not None:
             return refusal
     if op == "activate" and not activation_allowed(options):
+        return EXIT_FAILED
+    if op in ACTING_COMMANDS and not acting_allowed(options):
         return EXIT_FAILED
     reply = send(options, command, options.timeout)
     data = reply.pop("data", None)
