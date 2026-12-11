@@ -6,9 +6,14 @@
 #include <cstdint>
 #include <thread>
 
+/* Under ThreadSanitizer the shared mutexes describe themselves to it as
+ * mutexes. A test defines UML_WORD_SHARED_MUTEX_TSAN as 0 to leave that out,
+ * so that only a lock's own atomic orderings order what it protects. */
+#ifndef UML_WORD_SHARED_MUTEX_TSAN
 #if defined(__has_feature)
 #if __has_feature(thread_sanitizer)
 #define UML_WORD_SHARED_MUTEX_TSAN 1
+#endif
 #endif
 #endif
 #ifndef UML_WORD_SHARED_MUTEX_TSAN

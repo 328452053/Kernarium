@@ -3,6 +3,7 @@
 #include "slotted_shared_mutex.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <mutex>
 #include <set>
@@ -46,9 +47,11 @@ constexpr const char *lock_name = "slotted shared mutex";
 		"two live threads shared a reader slot");
 }
 
-/* A thread keeps its slot, so a second shared hold on it counts twice and a
- * writer waits for both releases. */
-[[nodiscard]] bool a_thread_may_hold_twice()
+/* With no writer about, a second shared hold on one thread counts in the same
+ * slot, and a writer waits for both releases. The lock is not recursive: a
+ * writer that marked the slot between the two holds would wait for the first
+ * while the second waited for it. */
+[[nodiscard]] bool two_uncontended_holds_count_twice()
 {
 	SlottedSharedMutex mutex;
 	const auto before = SlottedSharedMutex::thread_slot();
@@ -166,6 +169,77 @@ constexpr const char *lock_name = "slotted shared mutex";
 			"an unlocked writer left readers turned away");
 }
 
+/* A blocking writer waits for a reader on any slot, the last included: it
+ * enters only once the reader has released. A writer that skipped the
+ * reader's slot while draining would enter at once. */
+[[nodiscard]] bool a_blocking_writer_waits_for_the_last_slot()
+{
+	constexpr auto last = SlottedSharedMutex::slot_count - 1;
+	SlottedSharedMutex mutex;
+	std::atomic<std::size_t> probe_slot{SlottedSharedMutex::slot_count};
+	std::atomic<bool> holding{false};
+	std::atomic<bool> release{false};
+	std::atomic<bool> released{false};
+	const auto hold_on_the_last_slot = [&] {
+		const auto slot = SlottedSharedMutex::thread_slot();
+		if (slot != last) {
+			probe_slot.store(slot);
+			return;
+		}
+		mutex.lock_shared();
+		holding.store(true);
+		probe_slot.store(slot);
+		(void)uml::testing::waitUntil([&] { return release.load(); },
+			std::chrono::seconds{10});
+		released.store(true);
+		mutex.unlock_shared();
+	};
+
+	/* Each new thread takes the next slot; within one round of them one
+	 * lands on the last. */
+	std::thread holder;
+	for (std::size_t round = 0;
+	     !holding.load() && round <= SlottedSharedMutex::slot_count;
+	     ++round) {
+		probe_slot.store(SlottedSharedMutex::slot_count);
+		holder = std::thread{hold_on_the_last_slot};
+		(void)uml::testing::waitUntil(
+			[&] {
+				return probe_slot.load() !=
+					SlottedSharedMutex::slot_count;
+			},
+			std::chrono::seconds{10});
+		if (!holding.load())
+			holder.join();
+	}
+
+	std::atomic<bool> entered{false};
+	std::atomic<bool> entered_beside_reader{false};
+	std::thread writer;
+	if (holding.load()) {
+		writer = std::thread{[&] {
+			std::lock_guard lock{mutex};
+			entered_beside_reader.store(!released.load());
+			entered.store(true);
+		}};
+	}
+	/* A writer that missed the reader is in within this time. */
+	const bool kept_out = !uml::testing::waitUntil(
+		[&] { return entered.load(); }, std::chrono::milliseconds{200});
+	release.store(true);
+	const bool entered_after_release = uml::testing::waitUntil(
+		[&] { return entered.load(); }, std::chrono::seconds{10});
+	if (holder.joinable())
+		holder.join();
+	if (writer.joinable())
+		writer.join();
+	return expect(lock_name, holding.load(), "no thread held the last slot") &&
+		expect(lock_name, kept_out && !entered_beside_reader.load(),
+			"a writer entered beside a reader on the last slot") &&
+		expect(lock_name, entered_after_release,
+			"a writer stayed out after the last reader left");
+}
+
 } // namespace
 
 int main()
@@ -176,8 +250,10 @@ int main()
 			lock_name) &&
 		readers_hold_the_lock_together<SlottedSharedMutex>(lock_name) &&
 		a_waiting_writer_is_not_starved<SlottedSharedMutex>(lock_name) &&
-		live_threads_take_separate_slots() && a_thread_may_hold_twice() &&
+		live_threads_take_separate_slots() &&
+		two_uncontended_holds_count_twice() &&
 		threads_that_share_a_slot_both_hold() &&
-		a_refused_writer_leaves_readers_admitted();
+		a_refused_writer_leaves_readers_admitted() &&
+		a_blocking_writer_waits_for_the_last_slot();
 	return passed ? 0 : 1;
 }

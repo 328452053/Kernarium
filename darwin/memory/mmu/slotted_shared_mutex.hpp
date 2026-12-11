@@ -24,11 +24,14 @@ namespace uml::memory {
  *
  * A thread keeps one slot for its life; threads past the slot count share
  * slots, which costs only contention. A shared hold is released on the thread
- * that took it. Writers take turns on a flag; the writer that holds it marks
- * every slot, which turns new readers away so that they cannot starve it, and
- * waits for every slot to empty. It meets the standard SharedMutex
- * requirements, so std::shared_lock, std::unique_lock and std::lock_guard work
- * on it unchanged.
+ * that took it. The lock is not recursive: a thread that holds it must not
+ * take it again, because a writer that marks the slot between the two waits
+ * for the first hold while the second waits for the writer.
+ *
+ * Writers take turns on a flag; the writer that holds it marks every slot,
+ * which turns new readers away so that they cannot starve it, and waits for
+ * every slot to empty. It meets the standard SharedMutex requirements, so
+ * std::shared_lock, std::unique_lock and std::lock_guard work on it unchanged.
  */
 class SlottedSharedMutex final {
 public:
