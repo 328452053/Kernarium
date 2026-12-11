@@ -719,8 +719,11 @@ reloaded the upper halves, which have no host register, from the guest
 context at every instruction. Writing each value through once and keeping
 the values without a host register cached across the boundary was accepted:
 a loop built for 256-bit vectors ran more than twice as fast and code that
-does not use them did not change. The cache is correct only if every reset
-and invalidation path clears the written-back mark with the value.
+does not use them did not change. An iPhone running the JIT on one vCPU
+agreed: the 256-bit build ran a little over twice as fast, a 128-bit build
+about a fifth faster, and code that does not use them stayed within noise.
+The cache is correct only if every reset and invalidation path clears the
+written-back mark with the value.
 Flushing only the registers that have host registers at an instruction
 boundary, as FEXCore does outside embedding, was rejected: the upper halves
 of vector registers and the MMX registers stayed in the cache and were lost
