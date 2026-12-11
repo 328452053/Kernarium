@@ -601,6 +601,13 @@ slowing a tight syscall loop on the JIT. Compare whole-workload latency
 on both engines, including the slowest worker, when changing a hot clock
 read.
 
+Skipping timer-poll clock reads while a deadline was distant was expected
+to speed up syscall-heavy workloads. Rejected after the gate cut clock
+reads and sped up signal delivery and large cross-process reads but missed
+the required improvement on the tight syscall loop. Measure syscall
+latency on both engines and at multiple vCPU counts when reducing work
+at a checkpoint.
+
 ## Kernel frame pointers
 
 | Attempt | Disposition and lesson |
@@ -654,7 +661,7 @@ on the Mac, and landed only when every probe and workload was neutral or faster.
 
 | Attempt | Disposition and lesson |
 | --- | --- |
-| Implement and advertise FEAT_PAuth with a cheap FEAT_PACIMP algorithm | Rejected; PAuth was removed. Even with PACIxSP+STP and AUTIxSP+RET fused in the gadget engine, a four-round AES-based PACIMP cost 1.39 percent on llc on the iPad, since frame signing runs on every non-leaf call and return. Hint-space forms stay NOPs. |
+| Implement and advertise FEAT_PAuth with a cheap FEAT_PACIMP algorithm | Rejected; the signing path was removed. Even with PACIxSP+STP and AUTIxSP+RET fused in the gadget engine, a four-round AES-based PACIMP cost 1.39 percent on llc on the iPad, since frame signing runs on every non-leaf call and return. |
 
 ## Floating-point control features
 

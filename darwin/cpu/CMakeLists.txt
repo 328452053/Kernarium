@@ -132,6 +132,7 @@ set(UML_AOT_ARTIFACT
     CACHE PATH
     "A release's AOT artifact directory (tools/aot/release_artifact.py); empty takes the accepted artifact installed below .build/android/aot when android/lineage-24/metadata/accepted-aot.env names one"
 )
+option(UML_AOT_TEST_FIXTURES "Build the AOT diagnostic fixtures without a release image" OFF)
 if(NOT UML_AOT_MODE MATCHES "^(AUTO|ON|OFF)$")
     message(FATAL_ERROR "UML_AOT_MODE must be AUTO, ON or OFF")
 endif()
@@ -147,6 +148,21 @@ if(UML_AOT_MODE STREQUAL "OFF")
     endif()
 elseif(UML_AOT_IMAGE AND UML_AOT_ARTIFACT)
     message(FATAL_ERROR "UML_AOT_IMAGE and UML_AOT_ARTIFACT name two blobs; name one")
+elseif(UML_AOT_TEST_FIXTURES)
+    if(
+        UML_AOT_IMAGE
+        OR UML_AOT_ARTIFACT
+        OR NOT UML_AOT_DIAGNOSTICS
+        OR NOT UML_TARGET_MACOS
+        OR NOT UML_BUILD_UNIT_TESTS
+        OR UML_BUILD_KERNEL_RUNNER
+    )
+        message(
+            FATAL_ERROR
+            "UML_AOT_TEST_FIXTURES requires a macOS unit build with AOT diagnostics and no release"
+        )
+    endif()
+    set(UML_AOT_SOURCE fixture)
 elseif(UML_AOT_IMAGE OR UML_AOT_ARTIFACT)
     if(UML_AOT_IMAGE)
         if(NOT UML_TARGET_MACOS)

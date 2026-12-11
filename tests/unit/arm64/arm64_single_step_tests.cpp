@@ -32,6 +32,7 @@ constexpr std::uint32_t fmov_d0_one = 0x1e6e'1000U;
 constexpr std::uint32_t cmp_x6_three = 0xf100'0cdfU; // subs xzr, x6, #3
 constexpr std::uint32_t bc_eq_forward_12 = 0x5400'0070U;
 constexpr std::uint64_t compare_branch_offset = 0x100;
+constexpr std::uint64_t pauth_offset = 0x140;
 
 [[noreturn]] void fail(const char *engine, const char *message) {
   std::fprintf(stderr, "arm64-single-step: %s: %s\n", engine, message);
@@ -46,6 +47,7 @@ void require(bool condition, const char *engine, const char *message) {
 struct Step final {
   ExitReason reason{ExitReason::fatal};
   std::size_t retired{};
+  ::uml::cpu::FaultInfo fault{};
 };
 
 /* One memory view per engine, as each runtime thread keeps. */
@@ -60,7 +62,7 @@ Step run(CpuEngine &engine, ::uml::memory::StaticGuestMemory &memory,
       .single_step = single_step,
   };
   const auto result = engine.run(request);
-  return {result.reason, result.retired_instructions};
+  return {result.reason, result.retired_instructions, result.fault};
 }
 
 /* A debugger steps straight-line code, a taken branch, and FP/SIMD code one
@@ -141,6 +143,41 @@ void steps_compare_and_bc_cond(EngineKind kind, const char *name) {
   }
 }
 
+void steps_pauth_and_reports_load_faults(EngineKind kind, const char* name) {
+    auto engine = ::uml::cpu::make_cpu_engine(kind);
+    require(engine != nullptr, name, "engine was not created");
+    auto memory = std::make_unique<::uml::memory::StaticGuestMemory>();
+    const auto start = code_base + pauth_offset;
+    arm64::CpuState cpu{};
+    cpu.pc = start;
+    cpu.registers[1] = start + 8;
+    auto step = run(*engine, *memory, cpu, true);
+    require(step.reason == ExitReason::single_step && step.retired == 1 && cpu.pc == start + 8 &&
+            cpu.registers[30] == start + 4,
+        name, "BLRAA did not step to its target and set LR");
+    step = run(*engine, *memory, cpu, true);
+    require(step.reason == ExitReason::single_step && step.retired == 1 && cpu.pc == start + 4,
+        name, "RETAB did not step back to LR");
+
+    constexpr auto boundary = code_base + DARWIN_UML_GUEST_PAGE_SIZE;
+    cpu.pc = start + 12;
+    cpu.sp = boundary - 12;
+    cpu.registers[0] = 0xff;
+    step = run(*engine, *memory, cpu, true);
+    require(step.reason == ExitReason::memory_fault && step.fault.alignment &&
+            step.fault.address == boundary - 12 && step.retired == 0 && cpu.pc == start + 12 &&
+            cpu.sp == boundary - 12 && cpu.registers[0] == 0xff,
+        name, "LDRAA did not fault on the misaligned SP before writeback");
+
+    cpu.pc = start + 16;
+    cpu.registers[1] = boundary - 12;
+    step = run(*engine, *memory, cpu, true);
+    require(step.reason == ExitReason::memory_fault && !step.fault.alignment &&
+            step.fault.address == boundary && step.retired == 0 && cpu.pc == start + 16 &&
+            cpu.registers[1] == boundary - 12 && cpu.registers[0] == 0xff,
+        name, "LDRAA did not fault on the second page before writeback");
+}
+
 } // namespace
 
 int main() {
@@ -156,16 +193,23 @@ int main() {
   backing.put32(compare_branch_offset + 0x4, bc_eq_forward_12);
   backing.put32(compare_branch_offset + 0x8, system_call);
   backing.put32(compare_branch_offset + 0x10, system_call);
+  backing.put32(pauth_offset, 0xd73f'0822U);      // BLRAA X1, X2
+  backing.put32(pauth_offset + 4, system_call);
+  backing.put32(pauth_offset + 8, 0xd65f'0fffU);  // RETAB
+  backing.put32(pauth_offset + 12, 0xf820'1fe0U); // LDRAA X0, [SP, #8]!
+  backing.put32(pauth_offset + 16, 0xf820'1c20U); // LDRAA X0, [X1, #8]!
   JitMapping mapping{generation, code_base, backing, 1};
 
   steps_one_instruction(EngineKind::gadgets, "gadgets");
   steps_compare_and_bc_cond(EngineKind::gadgets, "gadgets");
+  steps_pauth_and_reports_load_faults(EngineKind::gadgets, "gadgets");
   if (::uml::cpu::cpu_engine_available(EngineKind::jit)) {
     const auto budget = arm64::minimum_jit_cache_budget(1);
     require(budget != 0 && arm64::set_jit_cache_budget(budget, 1), "jit",
             "could not publish the JIT cache budget");
     steps_one_instruction(EngineKind::jit, "jit");
     steps_compare_and_bc_cond(EngineKind::jit, "jit");
+    steps_pauth_and_reports_load_faults(EngineKind::jit, "jit");
   }
   return EXIT_SUCCESS;
 }

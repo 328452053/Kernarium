@@ -110,6 +110,7 @@ test's header holds the mechanics.
 | `guest-v4l2-encode` | `UML_V4L2_ENCODE_PROBE_BINARY` | the Virtio video encoder |
 | `guest-v4l2-mmap-capture` | `UML_V4L2_MMAP_CAPTURE_PROBE_BINARY` | blob-backed capture buffer allocation on an idle guest |
 | `guest-futex-atomic` | `UML_FUTEX_PROBE_BINARY` | futex contract in the [common kernel README](../kernel/common/README.md) |
+| `guest-pauth-gadgets`, `guest-pauth-jit` (and their `-no-tbi` variants) | `UML_TEST_ARM64_PAUTH` | [disabled-address-key PAuth](../kernel/common/README.md), compat controls, and the PAC masks for each data TBI setting |
 | `guest-gbm-dmabuf` | `UML_GBM_DMABUF_PROBE_BINARY` | virtio-gpu dma-buf contract |
 | `guest-drm-vblank` | `UML_DRM_FLIP_PROBE_BINARY` | Virtio-GPU vblank pacing across idle gaps |
 | `guest-aarch32-kernel` | built from `tests/integration/aarch32/` | kernel AArch32 task support (needs `python3`, `as`, `ld` in rootfs) |
@@ -260,13 +261,16 @@ xcodebuild test -project Andarium/Andarium.xcodeproj -scheme Andarium \
 
 - Enable accessibility in the Simulator first (`xcrun simctl spawn <udid>
   defaults write com.apple.Accessibility ApplicationAccessibilityEnabled -bool
-  true`; cleared on reboot), or accessibility-tree suites fail.
+  true`; cleared on reboot and by a UI test run), or accessibility-tree suites
+  fail.
 - `AndariumTests` runs suites serially over one key window (`HostWindow.take()`);
   `AndariumUITests` requires `-parallel-testing-enabled NO`. The Test action
   pins English.
 - Gates run `AndariumTests` on iOS 26 and iOS 27 Simulators and an iPhone Duo
   Simulator (plus `AndariumPreviewUITests` on iPhone Duo for fold layout; an
-  external harness sets `TEST_RUNNER_ANDARIUM_FOLD_POSE`). `AndariumUITests`
+  external harness puts the Simulator in a pose and states it in
+  `TEST_RUNNER_ANDARIUM_FOLD_POSE`, and the suite fails a statement the
+  window contradicts; a Duo starts on its cover). `AndariumUITests`
   runs on iPad and iPhone Simulators; `NoGoogleNoticeUITests` boots a real
   Simulator guest and needs the packaged Simulator Android runtime and staged
   system image ([Build](../Andarium/README.md#build)).
@@ -424,9 +428,9 @@ cannot hold has focused tests whose headers say what they check
 `SIGILL` is a correctness blocker in every suite.
 
 - **Ahead-of-time code.** `arm64-aot-differential` and `arm64-aot-reporter`
-  register only when configured with `UML_AOT_IMAGE`, `UML_AOT_FSCK_EROFS`, and
-  `UML_AOT_DIAGNOSTICS`, which no checked-in preset sets (a local user preset
-  does); an ordinary `check-unit` does not test AOT differential execution.
+  register with `UML_AOT_DIAGNOSTICS` and either `UML_AOT_TEST_FIXTURES` for
+  the synthetic unit libraries or `UML_AOT_IMAGE` with `UML_AOT_FSCK_EROFS`
+  for a release image.
   `arm64-aot-code-synchronize` checks IC IVAU fault and retry through the
   shared AOT entry loop on both engines in the image-free macOS unit build.
   Opt-in `aot-guest-workloads` and

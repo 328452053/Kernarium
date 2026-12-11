@@ -31,7 +31,8 @@ layout at build time.
   accepted AOT artifact.
 - The blob magic identifies incompatible changes to the layout or host
   requirements. The runtime accepts version 3 with the legacy magic and
-  `BLOB_VERSION` or newer with the current magic.
+  version 4 or newer with the current magic. A blob older than version 5
+  executes XPACLRI as a no-op.
   `rewrite.py`, `release_artifact.py`, and `aot_runtime.hpp` own the binary
   layout; `UML_AOT_INSTANCE_CAPACITY` (a CMake cache value) sizes the runtime's
   library instances and does not affect the blob.
@@ -47,6 +48,7 @@ Homebrew `erofs-utils` is built without libzstd and cannot read the release
 Entry points are `ctest -R '^arm64-aot-tools$'` for the encoders, decoder and
 assembler, and `ctest -R '^arm64-aot-differential(-jit)?$'` (a configuration with
 `UML_AOT_DIAGNOSTICS=ON`) for gadget and JIT differential execution.
+`UML_AOT_TEST_FIXTURES=ON` limits a diagnostics unit build to the synthetic libraries.
 
 Before acceptance, set `UML_AOT_ARTIFACT` and `UML_AOT_GUEST_RELEASE` and
 require both AOT guest workload rows to report qualification on a host without

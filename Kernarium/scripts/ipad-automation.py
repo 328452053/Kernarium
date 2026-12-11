@@ -104,8 +104,17 @@ what it could not establish and ends with a status of its own.
   is unknown and starts the count again, whether the watch has run for a day
   or has just started, and a sleep of the Mac does the same. A host's heartbeat
   cannot be read for 15 minutes: the watch ends with status 7 and the state
-  cannot-observe, having replaced nothing. A device that never had a host
-  (nothing to read) is one it cannot tell: `start` makes the first.
+  cannot-observe, having replaced nothing. From the first minute of that, a
+  watch that is watching or starting, with no replacement being tried, says so
+  in its log and its record until a read works again: `detail`, `blind_since`
+  (the Mac's time of the first read that failed), `blind_supervisor_ended`
+  (whether the host's supervisor has ended, as that turn's one lookup showed;
+  null when the watch follows no host or could not tell) and `blind_invocation`
+  (the watch that wrote them). `status` shows them, and that `detail`, only of
+  the watch that runs (or of the cannot-observe end). It is said, not acted
+  on: no verdict, replacement, latch or bound depends on it. A device that
+  never had a host (nothing to read) is one it cannot tell: `start` makes the
+  first.
 - Retiring the old host and starting the next run under the launch lock that
   `start` takes, from before the watch checks again that the heartbeat is still
   the one it judged, and that no start was published meanwhile (either one
@@ -164,14 +173,19 @@ for as long as that `start` waits, and `start` and `watch` launch one at a time.
 
 A command sent while the watch is starting a host, or has not seen the host
 beat for 15 s, waits for a host that beats, up to 180 s (a hard bound), and
-fails with status 3 as before when no watch runs or the watch has ended. A
-command that is running or waiting when its host ends is not repeated for the
-replacement, which starts with an empty inbox: it may have run, and its
-sender gets the same status 3. `stop --force` ends the watch first (only the
-process that holds this device's watch lock), so that it does not start the host
-again, and then the host. While a watch runs, `start` is allowed only in
-needs-approval. Ending the watch alone (SIGTERM, or the job manager's stop)
-leaves a serving host running.
+fails with status 3 when none does. While the running watch's record says it
+cannot read the heartbeat (`blind_since`, above) such a command fails at once
+with status 3 and says why: that watch replaces nothing, and no replacement is
+under way. A command goes on to the host, as before, when no watch runs or the
+watch has ended, when the watch has just seen the host beat (also when it
+does so while the command checks the record) and when it has stopped
+turning. A command that is running or waiting when its host
+ends is not repeated for the replacement, which starts with an empty inbox: it
+may have run, and its sender gets the same status 3. `stop --force` ends the
+watch first (only the process that holds this device's watch lock), so that it
+does not start the host again, and then the host. While a watch runs, `start`
+is allowed only in needs-approval. Ending the watch alone (SIGTERM, or the job
+manager's stop) leaves a serving host running.
 
 A watch that stops turning is no watch. Its loop stamps `turn_at` in
 watch.json at least every 10 s, also through the waits of a replacement; a step
@@ -305,6 +319,10 @@ WATCH_DEAD_PULLS = 3
 # The heartbeat cannot be read for this long: the watch ends without having
 # replaced anything, as it does not know the host is gone.
 WATCH_UNKNOWN_LIMIT = 900
+# The heartbeat cannot be read for this long: the watch says so in its log and
+# in its record (`detail`, `blind_since`) until a read works again. It decides
+# nothing by it.
+WATCH_BLIND_SAY = 60
 # One command that has run longer than this, and longer than the process that
 # sent it waits for it, is a host whose main thread is hung.
 WATCH_BUSY_LIMIT = 1800
@@ -484,6 +502,10 @@ CANNOT_OBSERVE, REMAINDER = "cannot-observe", "remainder"
 REPORTS_SHORT = "reports-short"
 STOPPED, WATCH_ERROR = "stopped", "error"
 ACTIVE_STATES = (WATCHING, RESTARTING, STARTING)
+# What the record says while the watch cannot read the host's heartbeat, and
+# the invocation of the watch that said it; it says so in these states only.
+BLIND_FIELDS = ("blind_since", "blind_supervisor_ended", "blind_invocation")
+BLIND_STATES = (WATCHING, STARTING)
 # What the watch's record says for each ended state.
 STATE_TEXT = {
     NEEDS_APPROVAL: "needs approval at the device",
@@ -834,6 +856,13 @@ def local_record(options):
     return read_json(state_dir(options) / "host.json")
 
 
+# `recorded_supervisor` answers None both for a supervisor that is not there and
+# for a question it could not ask (the process list failed or timed out, or the
+# record names no pid). A question that could not be asked sets this flag, for a
+# caller that says what it saw (the observer); no decision reads it.
+_unasked = threading.local()
+
+
 def process_table(own_user=False):
     """Every process (only this user's with `own_user`) as (pid, pgid, stat,
     command); None when `ps` fails."""
@@ -853,8 +882,10 @@ def process_table(own_user=False):
             timeout=30,
         )
     except (OSError, subprocess.TimeoutExpired):
+        _unasked.value = True
         return None
     if done.returncode != 0:
+        _unasked.value = True
         return None
     rows = []
     for line in done.stdout.splitlines():
@@ -953,6 +984,7 @@ def recorded_supervisor(record):
     name any process, including another agent's process-group leader. The
     pid is trusted only while its command line still carries `_supervise`
     and the record's nonce."""
+    _unasked.value = False
     pid = record.get("supervisor")
     nonce = record.get("nonce")
     if not nonce:
@@ -961,6 +993,7 @@ def recorded_supervisor(record):
         # The launch that wrote the record ended before it knew the pid.
         return find_supervisor(nonce)
     if not isinstance(pid, int) or pid <= 0:
+        _unasked.value = True
         return None
     try:
         done = subprocess.run(
@@ -972,8 +1005,13 @@ def recorded_supervisor(record):
             timeout=query_timeout(10),
         )
     except (OSError, subprocess.TimeoutExpired):
+        _unasked.value = True
         return None
     words = done.stdout.split()
+    if done.returncode < 0:
+        # ps was ended by a signal: it said nothing of the process.
+        _unasked.value = True
+        return None
     if done.returncode != 0 or "_supervise" not in words:
         return None
     for index, word in enumerate(words[:-1]):
@@ -1295,6 +1333,16 @@ class WatchRecord:
         finally:
             self.write_lock.release()
 
+    def update_when(self, decide):
+        """Writes what `decide(data)` returns (None writes nothing). It runs
+        under the write lock, on the record as it is then, so that what it
+        compared or checked is what the write replaces: a writer that took
+        the lock first (the watchdog's end) is seen, not overwritten."""
+        with self.write_lock:
+            fields = decide(self.data)
+            if fields is not None:
+                self._update(fields)
+
     def _update(self, fields):
         mono = self.clock.monotonic()
         if "turn_at" in fields:
@@ -1307,6 +1355,12 @@ class WatchRecord:
             )
         if fields.get("state", self.data.get("state")) != self.data.get("state"):
             fields["since"] = time.time()
+            if fields["state"] != CANNOT_OBSERVE:
+                # What the record said of an unreadable heartbeat belongs to
+                # the state it was said in (that end keeps it).
+                for key in BLIND_FIELDS:
+                    if self.data.get(key) is not None:
+                        fields.setdefault(key, None)
         self.data.update(fields, updated=time.time())
         write_json(self.path, self.data)
 
@@ -1408,9 +1462,23 @@ def watch_summary(options):
             summary["meaning"] = STATE_TEXT.get(state, state)
         elif pid is None:
             summary["meaning"] = "the watch ended without recording why"
+        blind = number(record.get("blind_since")) and (
+            state == CANNOT_OBSERVE
+            or (state in ACTIVE_STATES and blind_is_current(options, record, pid))
+        )
         for key in ("detail", "restarts", "last_replacement", "last_end", "last_stuck"):
+            # (blind fields that the running watch did not write are not
+            # shown, nor is the detail that said them)
+            if key == "detail" and number(record.get("blind_since")) and not blind:
+                continue
             if record.get(key) not in (None, ""):
                 summary[key] = record[key]
+        if blind:
+            summary["blind_since"] = time.strftime(
+                "%Y-%m-%d %H:%M:%S", time.localtime(record["blind_since"])
+            )
+            if record.get("blind_supervisor_ended") is not None:
+                summary["blind_supervisor_ended"] = record["blind_supervisor_ended"]
         if "last_replacement_restart_times" in record and record[
             "last_replacement_restart_times"
         ] != record.get("restart_times"):
@@ -1613,41 +1681,115 @@ def answer_age(options, nonce, now, mono=None):
     return stamp_age(read_json(answered_path(options)), "time", "mono", now, mono)
 
 
+def clock_time(wall):
+    return time.strftime("%H:%M:%S", time.localtime(wall))
+
+
+def says_blind(record):
+    """Whether the record says that its watch cannot read the host's
+    heartbeat: it says so only in the states it publishes it in."""
+    return record.get("state") in BLIND_STATES and number(record.get("blind_since"))
+
+
+def blind_is_current(options, record, pid):
+    """Whether those words are those of the watch that runs now: `pid` holds
+    the watch lock (see `watcher_pid`), and the lock names the invocation that
+    wrote them. A watch that ended while it said so, a new watch that has not
+    written yet, and a watch of an older script that carried the fields over
+    in a record it wrote again, are not believed."""
+    owner = read_json(state_path(options) / "watch.lock")
+    invocation = record.get("blind_invocation")
+    return (
+        bool(pid)
+        and owner.get("pid") == pid
+        and bool(invocation)
+        and (owner.get("invocation") == invocation)
+    )
+
+
+def blind_message(record):
+    """What a command is told when the watch's record says the heartbeat
+    cannot be read: nothing is being replaced, and it is not known whether a
+    host serves."""
+    ended = record.get("blind_supervisor_ended")
+    return (
+        "the watch cannot read the host's heartbeat (since "
+        f"{clock_time(record['blind_since'])}"
+        + (
+            ""
+            if ended is None
+            else "; the host's supervisor has ended"
+            if ended
+            else "; the host's supervisor has not ended"
+        )
+        + "), so it is not known whether a host serves; the watch replaces "
+        "nothing while it cannot, and no replacement is under way"
+    )
+
+
+def serves_without_waiting(record, clock):
+    """Whether a command does not wait for the watch that wrote this record: it
+    is stuck (see `watch_stuck`), or it has just seen the host beat."""
+    stuck = watch_stuck(record, clock.time(), clock.monotonic())
+    if stuck is not None:
+        # A watch that stopped turning is no watch: nothing is
+        # replacing a host while the command waits for it.
+        log(
+            f"the watch has not turned its loop for {stuck:.0f} s: "
+            "sending the command to the host without it"
+        )
+        return True
+    return (
+        record.get("state") == WATCHING
+        and clock.time() - record.get("alive_at", 0) <= WATCH_ALIVE_FRESH
+    )
+
+
 def wait_for_replacement(options, clock=None):
     """With a watch running, a command waits while the watch says it is
     starting a host, or has not seen the host's heartbeat advance lately (the
     watch may not have noticed a death yet), until it has, or the watch ends;
-    it returns at once, and fails as it always did, when no watch runs. The
+    it returns at once, to go on to the host, when no watch runs. The
     wait is a hard bound: its deadline starts before the first question about
     a process, each of those gets what is left of it, and an expired deadline
     fails the command even when the record just turned ready. It makes no
     device read, and reads only the watch's own record, whose times are the
     Mac's. A watch whose record is not stamped for WATCH_STUCK_AGE (see
-    `watch_stuck`) is stuck and is not waited for."""
+    `watch_stuck`) is stuck and is not waited for, nor is one that has just seen
+    the host beat. Otherwise a record of the running watch that says it cannot
+    read the heartbeat (`blind_since`: see `blind_is_current`) fails the
+    command at once with status 3 and says so, since that watch replaces
+    nothing; the record is read again after the lock owner is looked up, and a
+    watch that has published a change meanwhile is judged again (as stuck, or
+    as having seen the host beat, it is not refused). Where no watch runs, the
+    command goes on to the host as it always did."""
     clock = clock or CLOCK
     deadline = clock.monotonic() + WATCH_COMMAND_WAIT
     announced = False
     with Budget(lambda: deadline - clock.monotonic()):
         while True:
             record = read_watch_record(options)
-            if watcher_pid(options) is None or record.get("state") not in ACTIVE_STATES:
+            pid = watcher_pid(options)
+            if pid is None or record.get("state") not in ACTIVE_STATES:
                 return
             if clock.monotonic() >= deadline:
                 raise NoHost(f"the host was still being replaced after {WATCH_COMMAND_WAIT} s")
-            stuck = watch_stuck(record, clock.time(), clock.monotonic())
-            if stuck is not None:
-                # A watch that stopped turning is no watch: nothing is
-                # replacing a host while the command waits for it.
-                log(
-                    f"the watch has not turned its loop for {stuck:.0f} s: "
-                    "sending the command to the host without it"
-                )
+            if serves_without_waiting(record, clock):
                 return
-            if (
-                record.get("state") == WATCHING
-                and clock.time() - record.get("alive_at", 0) <= WATCH_ALIVE_FRESH
-            ):
-                return
+            if says_blind(record):
+                current = blind_is_current(options, record, pid)
+                again = read_watch_record(options)
+                same = {key: again.get(key) for key in ("state", *BLIND_FIELDS)} == {
+                    key: record.get(key) for key in ("state", *BLIND_FIELDS)
+                }
+                if current and same:
+                    if serves_without_waiting(again, clock):
+                        return
+                    raise NoHost(blind_message(again))
+                if not same:
+                    # The watch wrote meanwhile (a read that works again, for
+                    # one): whatever it says now is judged from the top.
+                    continue
             if record.get("state") == WATCHING:
                 # Request the usual read cadence while this command needs
                 # fresh evidence. A later command can renew the request.
@@ -2985,8 +3127,13 @@ class HostObserver:
         self.last_pull = now
         self.last_read = None
         # When the first read of the current stretch of reads that did not
-        # work started.
+        # work started: on the monotonic clock (which bounds the stretch), and
+        # on the wall clock (which tells the person reading the record when).
         self.unknown_since = None
+        self.unknown_wall = None
+        # What the lookup of the supervisor in the turn's `check` established:
+        # True (ended), False (running), or None (it could not tell).
+        self.supervisor_ended = None
         self.recovering = False
         self.candidate = None
         self.relaunched = False
@@ -3004,14 +3151,24 @@ class HostObserver:
             self.note(state, started, ended)
 
     def supervisor_gone(self):
+        """Whether the verdict counts the host's supervisor as ended. The one
+        lookup of a turn: `supervisor_ended` keeps what it established, for the
+        watch to say, so that nothing looks again. A supervisor that is not
+        found where the question could not be asked, or a host record that is
+        not this host's, counts as it always did and establishes nothing."""
+        self.supervisor_ended = None
         if self.process is not None:
-            return self.process.poll() is not None
+            gone = self.process.poll() is not None
+            self.supervisor_ended = gone
+            return gone
         record = local_record(self.options)
-        return (
-            bool(self.nonce)
-            and record.get("nonce") == self.nonce
-            and (recorded_supervisor(record) is None)
-        )
+        if not (bool(self.nonce) and record.get("nonce") == self.nonce):
+            return False
+        _unasked.value = False
+        gone = recorded_supervisor(record) is None
+        if not (gone and _unasked.value):
+            self.supervisor_ended = gone
+        return gone
 
     def progressed(self):
         if self.on_progress is not None:
@@ -3040,7 +3197,7 @@ class HostObserver:
         """A read of this host's heartbeat that worked."""
         beat = state.get("time", 0)
         self.state = state
-        self.unknown_since = None
+        self.unknown_since = self.unknown_wall = None
         if self.run is not None and beat == self.beat:
             first_end, _, count = self.run
             self.run = (first_end, started, count + 1)
@@ -3052,15 +3209,17 @@ class HostObserver:
         self.beat = beat
         self.run = (ended, started, 1)
 
-    def lose(self, started):
+    def lose(self, started, wall=None):
         """A read that said nothing about this host. The beat read before it
         goes too: the next read may show a beat the host wrote just before it
-        died, which is not progress."""
+        died, which is not progress. `wall` is the Mac's wall time at the
+        start of the read, kept with the first of a stretch."""
         self.beat = None
         self.run = None
         self.recovering = True
         if self.unknown_since is None:
             self.unknown_since = started
+            self.unknown_wall = self.clock.time() if wall is None else wall
 
     def pull(self, since=None, timeout=None):
         """One read of the heartbeat. `since` is the (monotonic, wall) time at
@@ -3087,11 +3246,11 @@ class HostObserver:
         self.last_read = state
         if state is None:
             self.candidate = None
-            self.lose(started)
+            self.lose(started, wall)
         elif self.nonce is None:
             self.follow(state, started, ended)
         elif state.get("nonce") != self.nonce:
-            self.lose(started)
+            self.lose(started, wall)
             self.consider(state, started, ended)
         else:
             self.note(state, started, ended)
@@ -3104,7 +3263,7 @@ class HostObserver:
         self.scan = LogScan(record.get("log") if record.get("nonce") == nonce else None)
         self.scan.read()
         self.runners = self.scan.runner_up
-        self.beat = self.run = self.candidate = self.unknown_since = None
+        self.beat = self.run = self.candidate = self.unknown_since = self.unknown_wall = None
         self.note(state, started, ended)
 
     def consider(self, state, started, ended):
@@ -3317,7 +3476,9 @@ class Watch:
         # before the watch exists and hands the stamp over here.
         self.alive = alive or LoopStamp(clock)
         self.turn_written = None
-        self.blind_said = False
+        # What the watch last said of a heartbeat it cannot read (the text of
+        # the log line and of the record's `detail`); None while reads work.
+        self.blind_said = None
         # The hosts the replacement in hand retired (see `replace`).
         self.retired = set()
         self.restarts = 0
@@ -3388,6 +3549,7 @@ class Watch:
         self.record.update(
             state=STARTING,
             detail="",
+            **dict.fromkeys(BLIND_FIELDS),
             pid=os.getpid(),
             script_revision={
                 "digest": self.script_revision,
@@ -3443,7 +3605,7 @@ class Watch:
                 self.adopt()
             # Whatever the observer concludes from what it saw before, a
             # heartbeat that cannot be read for too long ends the watch.
-            code = self.watch_blind()
+            code = self.watch_blind(acting=reason is not None)
             if code is not None:
                 return code
             if reason is None:
@@ -3543,9 +3705,11 @@ class Watch:
         if self.adopted and self.record.data.get("state") == RESTARTING:
             self.record.update(state=WATCHING, detail="")
 
-    def watch_blind(self):
+    def watch_blind(self, acting=False):
         """Says so when the heartbeat cannot be read, and ends the watch, with
-        nothing replaced, when that lasts too long."""
+        nothing replaced, when that lasts too long. It decides nothing else.
+        `acting`: a verdict stands this turn, so a replacement is being
+        tried, and the record is left to it."""
         blind = self.observer.blind_for()
         if blind >= WATCH_UNKNOWN_LIMIT:
             latch = self.latch.read()
@@ -3562,15 +3726,76 @@ class Watch:
                 ),
                 EXIT_WATCH_CANNOT_OBSERVE,
             )
-        if blind >= 60 and not self.blind_said:
-            self.say(
-                f"the host's heartbeat cannot be read for {blind:.0f} s; "
-                "a host that cannot be seen is left alone"
-            )
-            self.blind_said = True
-        elif blind == 0:
-            self.blind_said = False
+        if blind >= WATCH_BLIND_SAY:
+            self.say_blind(acting)
+        elif self.observer.unknown_since is None:
+            self.clear_blind()
         return None
+
+    def say_blind(self, acting):
+        """From WATCH_BLIND_SAY of unreadable heartbeat until a read works
+        again, the log and the record (`detail`, `blind_since`,
+        `blind_supervisor_ended`, `blind_invocation`) say so, and say whether
+        the host's supervisor has ended, as far as this turn's lookup
+        established it (the observer's; it is not asked again). That is local
+        evidence: it is said, not acted on, since a runner that still beats
+        serves whatever happened to its supervisor. The record is written in
+        the states in which a command would otherwise be told a replacement is
+        under way, and not while a verdict stands (a replacement is being
+        tried), checked and merged under the record's write lock."""
+        observer = self.observer
+        since = observer.unknown_wall
+        if since is None:
+            since = self.clock.time() - observer.blind_for()
+        ended = observer.supervisor_ended if observer.nonce else None
+        if not observer.nonce:
+            supervisor = "it follows no host yet"
+        elif ended is None:
+            supervisor = "it cannot tell whether its supervisor has ended"
+        elif ended:
+            supervisor = f"its supervisor has ended ({observer.scan.describe()})"
+        else:
+            supervisor = "its supervisor has not ended"
+        text = (
+            f"the host's heartbeat cannot be read since {clock_time(since)}; "
+            f"{supervisor}; a host that cannot be seen is left alone, and the "
+            f"watch ends after {WATCH_UNKNOWN_LIMIT} s of this"
+        )
+        if text != self.blind_said:
+            self.say(text)
+            self.blind_said = text
+        fields = {
+            "detail": text,
+            "blind_since": since,
+            "blind_supervisor_ended": ended,
+            "blind_invocation": self.invocation,
+        }
+
+        def publish(data):
+            if acting or data.get("state") not in BLIND_STATES:
+                return None
+            return fields
+
+        # (this loop is the only writer of these fields: a record that has
+        # them already needs no lock)
+        data = self.record.data
+        if not all(data.get(key) == value for key, value in fields.items()):
+            self.record.update_when(publish)
+
+    def clear_blind(self):
+        """A read works again: the record stops saying the heartbeat cannot be
+        read. A `detail` that something else has written since stays."""
+        said = self.blind_said
+
+        def retract(data):
+            fields = dict.fromkeys(BLIND_FIELDS)
+            if said is not None and data.get("detail") == said:
+                fields["detail"] = ""
+            return fields
+
+        if any(self.record.data.get(key) is not None for key in BLIND_FIELDS):
+            self.record.update_when(retract)
+        self.blind_said = None
 
     def settle_last_launch(self):
         """Before the watch looks at anything: a host another launch is still

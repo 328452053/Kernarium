@@ -41,30 +41,29 @@ constexpr std::uint64_t feature_gate_pc = 0x4f90'0000;
 		(immediate >= 24U && immediate <= 31U);
 }
 
-/* The virtual CPU implements no FEAT_PAuth. Its non-hint encodings compile to
- * the same illegal terminal as an unknown word, and its hint-space forms to
- * the same code as NOP, so neither a host key nor added work reaches the
- * translation. */
-void pointer_authentication_compiles_as_absent()
+/* No guest address or generic key operation executes a host PAuth word.
+ * Disabled-key hints lower exactly like NOP. */
+void pointer_authentication_uses_no_host_keys()
 {
 	constexpr std::uint64_t pc = 0x4fa0'0000;
-	constexpr std::array undefined{
+	constexpr std::array supported{
 		0xdac1'0020U, // pacia x0, x1
 		0xdac1'23e0U, // paciza x0
 		0xdac1'43e0U, // xpaci x0
+		0xd503'20ffU, // xpaclri
 		0x9ac2'3020U, // pacga x0, x1, x2
-		0xd61f'083fU, // braa x1, sp
+		0xd71f'083fU, // braa x1, sp
 		0xd63f'081fU, // blraaz x0
 		0xd65f'0bffU, // retaa
 		0xf820'0420U, // ldraa x0, [x1]
 		0xf8a0'0c20U, // ldrab x0, [x1]!
 	};
-	for (const auto instruction : undefined) {
+	for (const auto instruction : supported) {
 		const std::array guest{instruction};
 		v2::UnitBuilder v2_unit{pc, guest.size()};
 		v2::lower_unit(v2_unit, guest);
-		require(v2_unit.ok() && v2_exit_test::exits_illegal(v2_unit),
-			"v2 accepted a non-hint pointer authentication instruction");
+		require(v2_unit.ok() && !v2_exit_test::exits_illegal(v2_unit),
+			"v2 rejected an allocated pointer authentication instruction");
 		require(std::ranges::none_of(v2_unit.words(), is_host_key_operation));
 	}
 	const std::array nop{0xd503'201fU, 0xd400'0001U};
@@ -72,7 +71,7 @@ void pointer_authentication_compiles_as_absent()
 	v2::lower_unit(v2_nop, nop);
 	require(v2_nop.ok());
 	for (const auto immediate :
-	     {7U, 8U, 10U, 12U, 14U, 24U, 25U, 26U, 27U, 28U, 29U, 30U, 31U,
+	     {8U, 10U, 12U, 14U, 24U, 25U, 26U, 27U, 28U, 29U, 30U, 31U,
 	      39U}) {
 		const std::array guest{0xd503'201fU | immediate << 5,
 				       0xd400'0001U};
@@ -183,7 +182,7 @@ int main()
 	require(jit_available() == 1);
 	require(uml::cpu::arm64::jit::testing::block_link_table_is_bounded(1));
 	require(uml::cpu::arm64::jit::testing::block_link_table_is_bounded(7));
-	pointer_authentication_compiles_as_absent();
+	pointer_authentication_uses_no_host_keys();
 	stateful_system_instructions_are_translation_feature_gated();
 	ordered_accesses_need_their_host_feature();
 	require(uml::cpu::arm64::jit::testing::

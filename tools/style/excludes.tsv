@@ -216,6 +216,7 @@ corpus	tools/arm64-tests/lowered-words-corpus.py	byte-pinned by tests/unit/arm64
 corpus	tools/arm64-tests/lse2-alignment-corpus.py	byte-pinned by tests/unit/arm64/corpus/provenance.json, byte-pinned by tests/unit/arm64/corpus/source/index.json
 corpus	tools/arm64-tests/mops-resume-corpus.py	byte-pinned by tests/unit/arm64/corpus/source/index.json
 corpus	tools/arm64-tests/ordered-inline-corpus.py	byte-pinned by tests/unit/arm64/corpus/provenance.json, byte-pinned by tests/unit/arm64/corpus/source/index.json
+corpus	tools/arm64-tests/pauth-disabled-corpus.py	byte-pinned by tests/unit/arm64/corpus/source/index.json
 corpus	tools/arm64-tests/retire-16k-corpus.py	byte-pinned by tests/unit/arm64/corpus/provenance.json, byte-pinned by tests/unit/arm64/corpus/source/index.json
 corpus	tools/arm64-tests/sm0-vl-corpus.py	byte-pinned by tests/unit/arm64/corpus/provenance.json, byte-pinned by tests/unit/arm64/corpus/source/index.json
 corpus	tools/arm64-tests/sme-native-corpus.py	byte-pinned by tests/unit/arm64/corpus/provenance.json, byte-pinned by tests/unit/arm64/corpus/source/index.json

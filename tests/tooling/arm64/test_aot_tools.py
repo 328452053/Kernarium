@@ -1219,6 +1219,16 @@ class HintAndFloatingPointTests(unittest.TestCase):
         for word in (0xD503203F, 0xD50320DF):
             self.assertEqual(self.steps(word), 1, hex(word))
 
+    def test_xpaclri_strips_while_nonhint_pauth_steps(self) -> None:
+        xpaclri = 0xD50320FF
+        library = library_of([xpaclri, 0xAA1E03E0, RET], [(0, 12)])
+        words = unit_words(library)
+        self.assertEqual(library.stats.steps, 0)
+        self.assertIn(0x9377DFDA, words)  # SBFX X26, X30, #55, #1
+        self.assertIn(0xB351435E, words)  # BFI X30, X26, #47, #17
+        for word in (0xDAC10020, 0xDAC143E0, 0x9AC23020, 0xF8200420, 0xD71F083F, 0xD65F0BFF):
+            self.assertEqual(self.steps(word), 1, hex(word))
+
     def test_single_and_double_precision_are_inlined(self) -> None:
         for word in (
             0x1E622820,  # fadd d0, d1, d2

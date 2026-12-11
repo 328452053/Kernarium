@@ -714,6 +714,15 @@ class ArtifactTests(unittest.TestCase):
         (self.tree / "tools/aot/asm.py").write_text("changed\n")
         self.refuses("tools/aot/asm.py", accepted=descriptor)
 
+    def test_accepted_v4_can_keep_its_previous_rewriter(self) -> None:
+        artifact = self.artifact / "artifact.json"
+        descriptor = self.scratch / "accepted-aot.env"
+        descriptor.write_text(R.render_accepted(R.load_json(artifact), R.sha256_file(artifact)))
+        rewriter = self.tree / "tools/aot/rewrite.py"
+        rewriter.write_text("BLOB_VERSION = 5\n")
+        self.refuses("tools/aot/rewrite.py")
+        self.check(accepted=descriptor)
+
     def test_changed_library_list_is_refused(self) -> None:
         with open(self.tree / "tools/aot/libraries.txt", "a") as handle:
             handle.write("library /system/lib64/libm.so\n")
@@ -845,7 +854,7 @@ class ArtifactTests(unittest.TestCase):
         self.assertGreater(len(libraries), 40)
         self.assertEqual(len(libraries), len(set(libraries)))
         self.assertEqual(boot, ["/system/framework/arm64/boot*.oat"])
-        self.assertEqual(R.blob_version(R.repository_root()), 4)
+        self.assertEqual(R.blob_version(R.repository_root()), 5)
 
 
 class QualificationTests(unittest.TestCase):
