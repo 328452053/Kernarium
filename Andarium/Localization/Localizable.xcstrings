@@ -6078,34 +6078,6 @@
         }
       }
     },
-    "Copy and paste text between Android and this device." : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Copia y pega texto entre Android y este dispositivo."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Androidとこのデバイスの間でテキストをコピー＆ペーストできます。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在Android与此设备之间拷贝和粘贴文本。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在Android與此裝置之間拷貝和貼上文字。"
-          }
-        }
-      }
-    },
     "Copy command" : {
       "localizations" : {
         "es" : {

@@ -636,7 +636,7 @@ struct ClipboardRow: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        OptionRow(title: ClipboardWords.title, symbol: "doc.on.clipboard", detail: ClipboardWords.detail) {
+        OptionRow(title: ClipboardWords.title, symbol: "doc.on.clipboard") {
             Toggle(ClipboardWords.title, isOn: Binding(
                 get: { model.clipboardShownOn },
                 set: { model.setClipboard($0) }
