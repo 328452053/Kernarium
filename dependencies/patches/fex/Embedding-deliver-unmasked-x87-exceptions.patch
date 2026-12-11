@@ -75,10 +75,10 @@ index 2326df3419507d614e52d47b2130ea5ef9a1bae7..feb61f5dac04d5d85b30eac798d4b4f5
  
    uint64_t RestoreRIPFromHostPC(FEXCore::Core::InternalThreadState* Thread, uint64_t HostPC) override;
 diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
-index cdf4c316163c6ba576ac1a57e3ddedf20a092b8a..ba91b2897f8f149b898af9851cb004585da12314 100644
+index 06e5beebb2c0d9ceb7ab6c231de98d7b85173b0f..1ac61463ea3b53c34b8449def2f1633d778866d9 100644
 --- a/FEXCore/Source/Interface/Core/Core.cpp
 +++ b/FEXCore/Source/Interface/Core/Core.cpp
-@@ -688,6 +688,9 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
+@@ -689,6 +689,9 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
  
          if (TableInfo && TableInfo->OpcodeDispatcher.OpDispatch) {
            auto Fn = TableInfo->OpcodeDispatcher.OpDispatch;
@@ -88,7 +88,7 @@ index cdf4c316163c6ba576ac1a57e3ddedf20a092b8a..ba91b2897f8f149b898af9851cb00458
            Thread->OpDispatcher->ResetHandledLock();
            Thread->OpDispatcher->ResetDecodeFailure();
            IR::ForceTSOMode ForceTSO = IR::ForceTSOMode::NoOverride;
-@@ -1063,6 +1066,34 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
+@@ -1064,6 +1067,34 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
    return (uintptr_t)CodePtr;
  }
  
@@ -291,10 +291,10 @@ index b4357548792ce55525a4f32314382755480c9e65..bc1d6e3c45e3d291a4f857bb145ff23a
    // charges the budget for, and their offsets from the entry in order.
    uint32_t EmbedderBlockInstructions {};
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-index 498cb516c03cb0ca6cb4d40aa31fc1ce806c9322..e4b4d65e30cedfd64f2823964e8667fad6f64bf1 100644
+index 20f35c8a9710e55e0b82b43da3d129cb1639761b..c104541051d21e4f935fb3761e521bd7900ea548 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-@@ -1548,6 +1548,16 @@ private:
+@@ -1552,6 +1552,16 @@ private:
    // reads them.
    void EmbedderFPExceptions(Core::EmbedderFPKind Kind, IR::OpSize ElementSize, uint32_t Lanes, Ref Source1, Ref Source2 = nullptr,
                              uint32_t Imm = 0, uint32_t Flags = 0);

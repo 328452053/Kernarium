@@ -343,7 +343,7 @@ index 57b7522125e59aad0ffc9c9840f6140e15ed037a..7c9695b9355ece6bdeed3b6e64c5caef
  };
  
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-index d5cdbb7510177f712fddaed61570a00c6c623b53..7c60c4c00e7e1bd4696049e591932a584de0573a 100644
+index fc72dca630bc1873199a8e62762bfe71d89a662c..52d4081fddfebd0e18b0c843329d1dfa62fc2402 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
 @@ -779,6 +779,7 @@ public:

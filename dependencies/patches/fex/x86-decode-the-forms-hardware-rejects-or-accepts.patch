@@ -92,7 +92,7 @@ index 6f054a181ee8535223d3837f7ed0d37ffd4288a3..962752889a6b81e781dc3becf1bfb77e
        break;
      case 0x64: // FS prefix
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-index ab31744d712500a055348cf536524599d5509ad7..8db7f1fb83426b770a6961c71a80ca4ef12034d9 100644
+index 84264efca823e836447ac6e1dfbee48fd0354cfd..9589fabd42e38b3d35b72a75ef8d7cd4411cf8e2 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 @@ -1389,6 +1389,26 @@ void OpDispatchBuilder::MOVSegOp(OpcodeArgs, bool ToSeg) {
@@ -152,7 +152,7 @@ index ab31744d712500a055348cf536524599d5509ad7..8db7f1fb83426b770a6961c71a80ca4e
    Ref Function = LoadGPRRegister(X86State::REG_RCX);
  
    auto RAX = _AllocateGPR(false);
-@@ -5391,9 +5407,9 @@ void OpDispatchBuilder::CLFLUSHOPT(OpcodeArgs) {
+@@ -5393,9 +5409,9 @@ void OpDispatchBuilder::CLFLUSHOPT(OpcodeArgs) {
    _CacheLineClear(DestMem, false);
  }
  
@@ -164,7 +164,7 @@ index ab31744d712500a055348cf536524599d5509ad7..8db7f1fb83426b770a6961c71a80ca4e
      _Fence(FenceType::Load);
    } else {
      XRstorOpImpl(Op);
-@@ -5401,8 +5417,8 @@ void OpDispatchBuilder::LoadFenceOrXRSTOR(OpcodeArgs) {
+@@ -5403,8 +5419,8 @@ void OpDispatchBuilder::LoadFenceOrXRSTOR(OpcodeArgs) {
  }
  
  void OpDispatchBuilder::MemFenceOrXSAVEOPT(OpcodeArgs) {
@@ -175,7 +175,7 @@ index ab31744d712500a055348cf536524599d5509ad7..8db7f1fb83426b770a6961c71a80ca4e
      _Fence(FenceType::LoadStore);
    } else {
      XSaveOp(Op);
-@@ -5410,8 +5426,8 @@ void OpDispatchBuilder::MemFenceOrXSAVEOPT(OpcodeArgs) {
+@@ -5412,8 +5428,8 @@ void OpDispatchBuilder::MemFenceOrXSAVEOPT(OpcodeArgs) {
  }
  
  void OpDispatchBuilder::StoreFenceOrCLFlush(OpcodeArgs) {
@@ -186,7 +186,7 @@ index ab31744d712500a055348cf536524599d5509ad7..8db7f1fb83426b770a6961c71a80ca4e
      _Fence(FenceType::Store);
    } else {
      // This is a CLFlush
-@@ -5421,6 +5437,11 @@ void OpDispatchBuilder::StoreFenceOrCLFlush(OpcodeArgs) {
+@@ -5423,6 +5439,11 @@ void OpDispatchBuilder::StoreFenceOrCLFlush(OpcodeArgs) {
  }
  
  void OpDispatchBuilder::SerializeOp(OpcodeArgs) {
@@ -198,7 +198,7 @@ index ab31744d712500a055348cf536524599d5509ad7..8db7f1fb83426b770a6961c71a80ca4e
    _Fence(FenceType::Inst);
    _Fence(FenceType::Store);
  }
-@@ -5598,6 +5619,40 @@ void OpDispatchBuilder::UnimplementedOp(OpcodeArgs) {
+@@ -5600,6 +5621,40 @@ void OpDispatchBuilder::UnimplementedOp(OpcodeArgs) {
                });
  }
  
@@ -240,7 +240,7 @@ index ab31744d712500a055348cf536524599d5509ad7..8db7f1fb83426b770a6961c71a80ca4e
    BreakOp(Op, FEXCore::IR::BreakDefinition {
                  .ErrorRegister = 0,
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-index f9b7908dcf359051d4d21bd7e38ba940d05db412..ee4f3845bf3f5aadace10dd6312b1a6b634b11f0 100644
+index 697839d4b5dd9a90956ccce467302975d220d2a7..a03c002ac4cad549e61a21b01363f4bdf9772b3e 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
 @@ -427,6 +427,10 @@ public:
