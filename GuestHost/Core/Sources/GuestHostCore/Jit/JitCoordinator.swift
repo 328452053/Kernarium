@@ -91,6 +91,11 @@ public final class JitCoordinator {
     @ObservationIgnored public var waitSleep: @MainActor (Duration) async -> Void = { duration in
         try? await Task.sleep(for: duration)
     }
+    /// What the wait's deadline sleeps with, apart from the poll's
+    /// `waitSleep`: a test replaces it to reach the deadline.
+    @ObservationIgnored public var deadlineSleep: @MainActor (Duration) async -> Void = { duration in
+        try? await Task.sleep(for: duration)
+    }
 
     /// The application's name on the lines the coordinator prints.
     @ObservationIgnored public let logPrefix: String
@@ -105,10 +110,14 @@ public final class JitCoordinator {
     /// while there is none.
     @ObservationIgnored private var jitStandard: JitShape?
     /// The call to StikDebug, which answers when the system has opened it or
-    /// has not, and the wait for a debugger that is read at every turn of its
-    /// poll. A start, Home going away and the memory being prepared end both.
+    /// has not, the wait for a debugger that is read at every turn of its
+    /// poll, and the deadline that ends the wait whether or not the poll runs
+    /// (it pauses while the application is not the active one, and a window
+    /// beside StikDebug can stay inactive for as long as the person likes). A
+    /// start, Home going away and the memory being prepared end all three.
     @ObservationIgnored private var stikDebugOpening: Task<Void, Never>?
     @ObservationIgnored private var stikDebugPoll: Task<Void, Never>?
+    @ObservationIgnored private var stikDebugDeadline: Task<Void, Never>?
     /// Tells the tasks of a call that ended from the ones of the call that
     /// replaced it: a task that is still unwinding does nothing.
     @ObservationIgnored private var stikDebugGeneration = 0
@@ -155,6 +164,7 @@ public final class JitCoordinator {
     isolated deinit {
         stikDebugOpening?.cancel()
         stikDebugPoll?.cancel()
+        stikDebugDeadline?.cancel()
     }
 
     private var driver: (any JitDriver)? { host?.jitDriver }
@@ -216,12 +226,15 @@ public final class JitCoordinator {
     /// The person asks "Turn on JIT": StikDebug is opened with this process
     /// and its script, and the status waits for the debugger to attach. A tap
     /// where Home does not offer it does nothing. The wait reads the
-    /// attachment every half second for at most 90 seconds, while the
-    /// application is the active one and Home shows with a virtual machine to
-    /// start; the first attached read prepares the memory as for any attached
-    /// debugger. The 90 seconds hold whether or not the system ever says that
-    /// StikDebug was opened. A call that cannot be made, or gets nothing in
-    /// time, leaves the status off with its words.
+    /// attachment every half second, while the application is the active one
+    /// and Home shows with a virtual machine to start; the first attached read
+    /// prepares the memory as for any attached debugger. The wait ends after
+    /// 90 seconds whether or not the application is the active one, and
+    /// whether or not the system ever says that StikDebug was opened: while
+    /// the application is away nothing is read, and a debugger that attaches
+    /// after the deadline is served as after any timeout, when the
+    /// application becomes the active one. A call that cannot be made, or gets
+    /// nothing in time, leaves the status off with its words.
     public func turnOn() {
         guard let link = stikDebug else { return }
         guard status.askStikDebug(at: waitClock(), stikDebugOpenable: stikDebugOpenable, homeShowing: homeShowing)
@@ -237,6 +250,12 @@ public final class JitCoordinator {
         }
         stopStikDebugTasks()
         let generation = stikDebugGeneration
+        let sleep = deadlineSleep
+        stikDebugDeadline = Task { [weak self] in
+            while let left = self?.stikDebugTimeLeft(generation: generation) {
+                await sleep(.seconds(left))
+            }
+        }
         // The tap makes the application inactive, so the answer may come
         // while the poll is paused; it is heard either way.
         stikDebugOpening = Task { [weak self] in
@@ -244,7 +263,7 @@ public final class JitCoordinator {
             guard let self, !Task.isCancelled, self.stikDebugGeneration == generation, !opened else { return }
             let standing = self.status.call
             self.status.stikDebugDidNotOpen()
-            self.stikDebugPoll?.cancel()
+            self.stopStikDebugTasks()
             self.announceTimeout(from: standing)
         }
         if applicationActive { startStikDebugPoll() }
@@ -267,18 +286,46 @@ public final class JitCoordinator {
     private func stikDebugTick(generation: Int) -> (@MainActor (Duration) async -> Void)? {
         guard !Task.isCancelled, generation == stikDebugGeneration else { return nil }
         readDebugger()
+        return lookAtWait(at: waitClock()) ? waitSleep : nil
+    }
+
+    /// How long until the wait's deadline, in seconds of the wait's clock, or
+    /// nil when the wait is over (it ended, or this deadline is no longer the
+    /// call's). At the deadline the wait is looked at once more, and it ends.
+    /// The look reads the attachment only where the poll would, while the
+    /// application is the active one: a wait that the poll is not there to end
+    /// is a timeout without a read, and a debugger that attaches later is
+    /// served at the next activation. The sleep counts the time the device
+    /// sleeps and the wait's clock does not, so a sleep that wakes early finds
+    /// time left and sleeps again.
+    private func stikDebugTimeLeft(generation: Int) -> TimeInterval? {
+        guard !Task.isCancelled, generation == stikDebugGeneration, case .waiting(let deadline) = status.call
+        else { return nil }
+        let now = waitClock()
+        if now < deadline { return deadline - now }
+        if applicationActive { readDebugger() }
+        lookAtWait(at: now)
+        return nil
+    }
+
+    /// A look at the wait with what is read now: true while it goes on. When
+    /// the wait ends, so do the tasks of the call, the deadline's among them.
+    @discardableResult
+    private func lookAtWait(at now: TimeInterval) -> Bool {
         let before = status.call
-        switch status.waited(at: waitClock(), homeShowing: homeShowingWithGuest) {
+        switch status.waited(at: now, homeShowing: homeShowingWithGuest) {
         case .keepWaiting:
-            return waitSleep
+            return true
         case .debuggerAttached:
+            stopStikDebugTasks()
             prepareIfAttached()
             host?.jitAnnounceWaitEnded()
-            return nil
+            return false
         case .over:
+            stopStikDebugTasks()
             announceTimeout(from: before)
             if case .waiting = before, case .none = status.call { host?.jitWaitEndedQuietly() }
-            return nil
+            return false
         }
     }
 
@@ -288,11 +335,12 @@ public final class JitCoordinator {
         host?.jitAnnounceTimeout()
     }
 
-    /// Stops the tasks of the call: the open that has not answered and the
-    /// poll.
+    /// Stops the tasks of the call: the open that has not answered, the poll
+    /// and the deadline.
     private func stopStikDebugTasks() {
         stikDebugOpening?.cancel()
         stikDebugPoll?.cancel()
+        stikDebugDeadline?.cancel()
         stikDebugGeneration += 1
     }
 
@@ -304,10 +352,11 @@ public final class JitCoordinator {
     }
 
     /// The application left the front or came back. A wait that goes on only
-    /// pauses while the application is not the active one (the tap itself
-    /// makes it inactive, and the call is still in flight), so nothing is read
-    /// meanwhile; on the return the check for an attached debugger has run
-    /// first, and the poll goes on if the wait does, to its deadline.
+    /// pauses its poll while the application is not the active one (the tap
+    /// itself makes it inactive, and the call is still in flight), so nothing
+    /// is read meanwhile and the deadline still ends the wait; on the return
+    /// the check for an attached debugger has run first, and the poll goes on
+    /// if the wait does, to its deadline.
     public func settleStikDebugWait() {
         guard case .waiting = status.call else { return }
         if applicationActive {

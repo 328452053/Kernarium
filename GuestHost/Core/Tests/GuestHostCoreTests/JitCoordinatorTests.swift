@@ -43,6 +43,45 @@ private final class SleepGate {
     }
 }
 
+/// The sleeps of the wait's deadline, as a test plays them: each lasts until
+/// `release`, or until its task is cancelled (as `Task.sleep` does), which is
+/// counted.
+@MainActor
+private final class DeadlineSleeps {
+    private(set) var started: [Duration] = []
+    private(set) var cancelled = 0
+    private var sleepers: [Int: CheckedContinuation<Void, Never>] = [:]
+    var isSleeping: Bool { !sleepers.isEmpty }
+
+    func sleep(_ duration: Duration) async {
+        let number = started.count
+        started.append(duration)
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { sleepers[number] = $0 }
+        } onCancel: {
+            Task { @MainActor in
+                self.cancelled += 1
+                self.sleepers.removeValue(forKey: number)?.resume()
+            }
+        }
+    }
+
+    /// Every sleep that lasts ends now.
+    func release() {
+        let ending = sleepers
+        sleepers = [:]
+        for sleeper in ending.values { sleeper.resume() }
+    }
+}
+
+/// Turns of the main actor, for as long as `condition` is false (and at most a
+/// few thousand): a wait that never reaches it ends the test with the failed
+/// expectation rather than waiting for ever.
+@MainActor
+private func turns(until condition: () -> Bool) async {
+    for _ in 0..<5000 where !condition() { await Task.yield() }
+}
+
 @MainActor
 private struct Rig {
     let coordinator: JitCoordinator
@@ -83,6 +122,12 @@ private struct Rig {
 /// Why a wait of Home's call to StikDebug may not go on.
 enum WaitStops: CaseIterable {
     case jitNotOffered, launchKeepsTheEngine, homeLeft, memoryPreparedElsewhere
+}
+
+/// How a wait ends before its deadline, which has to stop the deadline.
+enum EarlyEnds: CaseIterable {
+    case theDebuggerIsSeenByThePoll, thePollTimesOut, theWaitMayNotGoOn, theCallIsNotOpened
+    case theActivationPreparesTheMemory, aStartOrHomeGoingAwayEndsIt
 }
 
 /// The preparation, the wait and the start, as an application drives them.
@@ -684,6 +729,289 @@ struct JitCoordinatorTests {
         #expect(rig.clock.now == before, "nothing is read while the application is away")
         #expect(rig.coordinator.currentStatus.state == .waiting)
         rig.coordinator.endStikDebugWait()
+    }
+
+    // MARK: The wait's deadline
+
+    /// The poll pauses while the application is not the active one (an iPad
+    /// window beside StikDebug, a system alert, Control Center), and the wait
+    /// still ends at its deadline: as a timeout, announced once, with nothing
+    /// read from the debugger.
+    @Test func aWaitStandingAtItsDeadlineWhileTheApplicationIsAwayEndsAsATimeout() async {
+        let rig = Rig()
+        let sleeps = DeadlineSleeps()
+        rig.coordinator.deadlineSleep = { await sleeps.sleep($0) }
+        rig.coordinator.refresh()
+        rig.host.active = false
+        rig.coordinator.turnOn()
+        await turns { sleeps.isSleeping }
+        #expect(sleeps.started == [.seconds(StikDebugRequest.waitLimit)])
+        #expect(rig.coordinator.currentStatus.state == .waiting)
+        let readsAtTheTap = rig.driver.reads
+
+        rig.clock.now += StikDebugRequest.waitLimit
+        sleeps.release()
+        await turns { rig.coordinator.currentStatus.state != .waiting }
+        #expect(rig.coordinator.currentStatus.state == .timedOut)
+        #expect(rig.host.timeouts == 1)
+        #expect(rig.host.quietEnds == 0, "a timeout is announced, not quiet")
+        #expect(rig.driver.reads == readsAtTheTap, "the debugger was read after the tap")
+        #expect(rig.driver.asked.isEmpty)
+        #expect(rig.coordinator.turnOnOffered, "the call can be made again")
+        #expect(!rig.coordinator.startWaitsForStikDebug, "a start held for the wait is let go")
+
+        // The return says nothing more and starts no poll.
+        rig.host.active = true
+        rig.coordinator.settleStikDebugWait()
+        await rig.coordinator.waitForStikDebugCall()
+        #expect(rig.coordinator.currentStatus.state == .timedOut)
+        #expect(rig.host.timeouts == 1)
+        #expect(rig.driver.reads == readsAtTheTap)
+    }
+
+    /// The deadline is a timeout like any other: a debugger that attaches
+    /// after it is served when the application becomes the active one.
+    @Test func aDebuggerThatAttachesAfterTheDeadlineIsServedAtTheNextActivation() async {
+        let rig = Rig()
+        let sleeps = DeadlineSleeps()
+        rig.coordinator.deadlineSleep = { await sleeps.sleep($0) }
+        rig.coordinator.refresh()
+        rig.host.active = false
+        rig.coordinator.turnOn()
+        await turns { sleeps.isSleeping }
+        rig.clock.now += StikDebugRequest.waitLimit
+        sleeps.release()
+        await turns { rig.coordinator.currentStatus.state != .waiting }
+        #expect(rig.coordinator.currentStatus.state == .timedOut)
+
+        rig.driver.attached = true
+        rig.host.active = true
+        rig.coordinator.prepareIfAttached()
+        rig.coordinator.settleStikDebugWait()
+        await rig.coordinator.waitForJit()
+        #expect(rig.coordinator.currentStatus.state == .active)
+        #expect(rig.driver.asked.count == 1)
+        #expect(rig.host.timeouts == 1, "the activation announces no second timeout")
+    }
+
+    /// The deadline sleeps on the continuous clock and the wait counts by the
+    /// suspending one, which the device's own sleep does not move: a sleep that
+    /// wakes before the wait's clock reaches the deadline sleeps for the rest.
+    @Test func aDeadlineSleepThatWakesEarlySleepsAgainForWhatIsLeft() async {
+        let rig = Rig()
+        let sleeps = DeadlineSleeps()
+        rig.coordinator.deadlineSleep = { await sleeps.sleep($0) }
+        rig.coordinator.refresh()
+        rig.host.active = false
+        rig.coordinator.turnOn()
+        await turns { sleeps.isSleeping }
+
+        rig.clock.now += 30
+        sleeps.release()
+        await turns { sleeps.started.count == 2 }
+        #expect(sleeps.started == [.seconds(90), .seconds(60)])
+        #expect(rig.coordinator.currentStatus.state == .waiting)
+        #expect(rig.host.timeouts == 0)
+
+        rig.clock.now += 60
+        sleeps.release()
+        await turns { rig.coordinator.currentStatus.state != .waiting }
+        #expect(rig.coordinator.currentStatus.state == .timedOut)
+        #expect(rig.host.timeouts == 1)
+        #expect(sleeps.started.count == 2)
+    }
+
+    /// While the application is the active one the deadline looks as the
+    /// poll's own look at it does: a debugger that attached serves, and none
+    /// is a timeout, said once.
+    @Test(arguments: [true, false])
+    func aWaitReachingItsDeadlineWhileTheApplicationIsActiveLooksAsThePollDoes(attached: Bool) async {
+        let rig = Rig()
+        let sleeps = DeadlineSleeps()
+        let pollSleep = SleepGate()
+        rig.coordinator.deadlineSleep = { await sleeps.sleep($0) }
+        rig.coordinator.waitSleep = { _ in await pollSleep.wait() }
+        rig.coordinator.refresh()
+        rig.coordinator.turnOn()
+        await turns { sleeps.isSleeping && pollSleep.isWaiting }
+        let readsByThePoll = rig.driver.reads
+        #expect(readsByThePoll >= 2, "the poll looked")
+
+        rig.driver.attached = attached
+        rig.clock.now += StikDebugRequest.waitLimit
+        sleeps.release()
+        await turns { rig.coordinator.status.call == .none || rig.coordinator.status.call == .timedOut }
+        #expect(rig.driver.reads > readsByThePoll, "the attachment was read where the poll would read it")
+        if attached {
+            await rig.coordinator.waitForJit()
+            #expect(rig.coordinator.currentStatus.state == .active)
+            #expect(rig.host.timeouts == 0)
+        } else {
+            #expect(rig.coordinator.currentStatus.state == .timedOut)
+            #expect(rig.host.timeouts == 1)
+        }
+        // The poll that slept through it does not look again.
+        let readsAfter = rig.driver.reads
+        pollSleep.release()
+        for _ in 0..<50 { await Task.yield() }
+        #expect(rig.driver.reads == readsAfter)
+        #expect(rig.host.timeouts == (attached ? 0 : 1))
+    }
+
+    /// A wait that may not go on ends quietly at its deadline too, as at a
+    /// look of the poll's: what waited for it is settled, nothing is said.
+    @Test func aWaitThatMayNotGoOnEndsQuietlyAtItsDeadlineWhileTheApplicationIsAway() async {
+        let rig = Rig()
+        let sleeps = DeadlineSleeps()
+        rig.coordinator.deadlineSleep = { await sleeps.sleep($0) }
+        rig.coordinator.refresh()
+        rig.host.active = false
+        rig.coordinator.turnOn()
+        await turns { sleeps.isSleeping }
+        rig.host.home = false
+        rig.clock.now += StikDebugRequest.waitLimit
+        sleeps.release()
+        await turns { rig.coordinator.status.call == .none }
+        #expect(rig.coordinator.status.call == .none)
+        #expect(rig.host.quietEnds == 1)
+        #expect(rig.host.timeouts == 0)
+    }
+
+    /// A wait that ends before its deadline stops the deadline, whichever way
+    /// it ends, so that none is left to end a later call's wait or to keep
+    /// the sleep.
+    @Test(arguments: EarlyEnds.allCases)
+    func aWaitThatEndsEarlyCancelsItsDeadline(_ end: EarlyEnds) async {
+        let rig = Rig(step: end == .thePollTimesOut ? StikDebugRequest.waitLimit : 1)
+        let sleeps = DeadlineSleeps()
+        let pollSleep = SleepGate()
+        rig.coordinator.deadlineSleep = { await sleeps.sleep($0) }
+        rig.coordinator.refresh()
+        switch end {
+        case .theDebuggerIsSeenByThePoll, .aStartOrHomeGoingAwayEndsIt:
+            rig.coordinator.waitSleep = { _ in await pollSleep.wait() }
+        case .theWaitMayNotGoOn:
+            rig.coordinator.waitSleep = { _ in rig.host.home = false }
+        case .theCallIsNotOpened:
+            rig.link.opens = false
+        case .thePollTimesOut, .theActivationPreparesTheMemory:
+            break
+        }
+        // The activation case waits away from the front: no poll.
+        rig.host.active = end != .theActivationPreparesTheMemory
+        rig.coordinator.turnOn()
+        let parksThePoll = end == .theDebuggerIsSeenByThePoll
+        await turns { !sleeps.started.isEmpty && (!parksThePoll || pollSleep.isWaiting) }
+        #expect(sleeps.started == [.seconds(StikDebugRequest.waitLimit)], "\(end): the deadline's sleep did not start")
+
+        switch end {
+        case .theDebuggerIsSeenByThePoll:
+            rig.driver.attached = true
+            pollSleep.release()
+            await rig.coordinator.waitForStikDebugCall()
+            await rig.coordinator.waitForJit()
+        case .thePollTimesOut, .theWaitMayNotGoOn:
+            await rig.coordinator.waitForStikDebugCall()
+        case .theCallIsNotOpened:
+            await turns { rig.coordinator.currentStatus.state != .waiting }
+        case .theActivationPreparesTheMemory:
+            rig.driver.attached = true
+            rig.coordinator.prepareIfAttached()
+            await rig.coordinator.waitForJit()
+        case .aStartOrHomeGoingAwayEndsIt:
+            rig.coordinator.endStikDebugWait()
+        }
+        await turns { sleeps.cancelled == 1 }
+        #expect(sleeps.cancelled == 1, "\(end): the deadline was not stopped")
+        #expect(sleeps.started.count == 1, "\(end)")
+        #expect(!sleeps.isSleeping, "\(end): the deadline still sleeps")
+        let timeouts = end == .thePollTimesOut || end == .theCallIsNotOpened ? 1 : 0
+        #expect(rig.host.timeouts == timeouts, "\(end)")
+        #expect(rig.host.quietEnds == (end == .theWaitMayNotGoOn ? 1 : 0), "\(end)")
+        pollSleep.release()
+    }
+
+    /// A coordinator that goes away takes its deadline with it.
+    @Test func aDeadlineDoesNotOutliveItsCoordinator() async {
+        let sleeps = DeadlineSleeps()
+        do {
+            let rig = Rig()
+            rig.coordinator.deadlineSleep = { await sleeps.sleep($0) }
+            rig.coordinator.refresh()
+            rig.host.active = false
+            rig.coordinator.turnOn()
+            await turns { sleeps.isSleeping }
+            #expect(sleeps.cancelled == 0)
+        }
+        await turns { sleeps.cancelled == 1 }
+        #expect(sleeps.cancelled == 1)
+    }
+
+    /// A tap while the wait stands does nothing and leaves its deadline; a tap
+    /// after the timeout makes a new call with a deadline of its own, which
+    /// the first one's end does not shorten.
+    @Test func aSecondTapStartsTheDeadlineAnewAndOnlyAfterTheFirstEnded() async {
+        let rig = Rig()
+        let sleeps = DeadlineSleeps()
+        rig.coordinator.deadlineSleep = { await sleeps.sleep($0) }
+        rig.coordinator.refresh()
+        rig.host.active = false
+        rig.coordinator.turnOn()
+        await turns { sleeps.isSleeping }
+        let firstDeadline = rig.coordinator.status.call
+        rig.clock.now += 40
+        rig.coordinator.turnOn()
+        for _ in 0..<20 { await Task.yield() }
+        #expect(rig.coordinator.status.call == firstDeadline, "a tap while waiting moved the deadline")
+        #expect(sleeps.started == [.seconds(90)], "a tap while waiting started another deadline")
+
+        rig.clock.now += 50
+        sleeps.release()
+        await turns { rig.coordinator.currentStatus.state == .timedOut }
+        #expect(rig.coordinator.currentStatus.state == .timedOut)
+        #expect(rig.host.timeouts == 1)
+
+        rig.coordinator.turnOn()
+        #expect(rig.coordinator.currentStatus.state == .waiting)
+        await turns { sleeps.isSleeping }
+        #expect(sleeps.started == [.seconds(90), .seconds(90)], "the second call has a deadline of its own")
+        #expect(sleeps.cancelled == 0)
+        rig.clock.now += 89
+        sleeps.release()
+        await turns { sleeps.started.count == 3 }
+        #expect(rig.coordinator.currentStatus.state == .waiting, "the first call's deadline cut the second short")
+        #expect(sleeps.started.last == .seconds(1))
+        rig.clock.now += 1
+        sleeps.release()
+        await turns { rig.coordinator.currentStatus.state == .timedOut }
+        #expect(rig.coordinator.currentStatus.state == .timedOut)
+        #expect(rig.host.timeouts == 2)
+    }
+
+    /// A call that ended by some other turn, and is made again while its old
+    /// deadline is being stopped, leaves the new call alone.
+    @Test func aCallMadeAgainAfterAnEarlyEndKeepsItsOwnDeadline() async {
+        let rig = Rig()
+        let sleeps = DeadlineSleeps()
+        rig.coordinator.deadlineSleep = { await sleeps.sleep($0) }
+        rig.coordinator.refresh()
+        rig.host.active = false
+        rig.coordinator.turnOn()
+        await turns { sleeps.isSleeping }
+        rig.coordinator.endStikDebugWait()
+        rig.coordinator.turnOn()
+        #expect(rig.coordinator.currentStatus.state == .waiting)
+        await turns { sleeps.cancelled == 1 && sleeps.isSleeping }
+        #expect(sleeps.cancelled == 1)
+        #expect(sleeps.started == [.seconds(90), .seconds(90)])
+        for _ in 0..<50 { await Task.yield() }
+        #expect(rig.coordinator.currentStatus.state == .waiting, "the stopped deadline ended the new call")
+        #expect(rig.host.timeouts == 0)
+        rig.clock.now += StikDebugRequest.waitLimit
+        sleeps.release()
+        await turns { rig.coordinator.currentStatus.state == .timedOut }
+        #expect(rig.coordinator.currentStatus.state == .timedOut)
+        #expect(rig.host.timeouts == 1)
     }
 
     // MARK: The console
