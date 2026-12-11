@@ -33,7 +33,7 @@ index 77faf75a28ff075c6e4e68b0e678c79974f4a848..154dd7a6e2c9ad7cad61f168ab420114
      EmbedderFPMode = Mode;
    }
 diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
-index 4eeed23b925308a7722d105b4c413370cb57c386..6b193c4ed2fd66efd0b6a2d07b9e29f4b5a4ea33 100644
+index 4f8c077fc2e68989c240ceaa82e2bbf5eb4ad707..183029a1f0ba9b4982e9a7b4bcea5202ce51b305 100644
 --- a/FEXCore/Source/Interface/Core/Core.cpp
 +++ b/FEXCore/Source/Interface/Core/Core.cpp
 @@ -93,15 +93,6 @@ ContextImpl::ContextImpl(const FEXCore::HostFeatures& Features)
@@ -71,7 +71,7 @@ index 4eeed23b925308a7722d105b4c413370cb57c386..6b193c4ed2fd66efd0b6a2d07b9e29f4
      // Start with a larger code buffer to avoid resizes that would discard code
      StartMaximalCodeBuffer();
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-index 9d751f6e1517c58728ef9ee7575c73d3c03a7994..575fc9cbd86616dac47c5826375ad761294ef014 100644
+index a4781982f32c60b54335dbce3f6999ee5d1ddc3f..e60603840d423296717b14929bffff04415322f6 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 @@ -3463,16 +3463,16 @@ void OpDispatchBuilder::SLDTOp(OpcodeArgs) {

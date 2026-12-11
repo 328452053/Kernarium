@@ -85,10 +85,10 @@ index feb61f5dac04d5d85b30eac798d4b4f58c923338..64c0d129dcd9ac5b3c72edb8d678e639
  
    bool ExitOnHLT = false;
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-index e87c3d39eee3b9b4c3b5ec32997f05cd6f3216f7..894555415ff4208c9db7a9350cbc2cb0beb48ed8 100644
+index 6d49d131d9c7314038dcddf700c5c076cef698f8..327116a1ca3676be43836fe551e676654e6cc6d8 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-@@ -1665,9 +1665,12 @@ private:
+@@ -1669,9 +1669,12 @@ private:
      return !(Load && (Operand.IsLiteral() || Operand.IsLiteralRelocation() || Operand.IsLiteralPatchable())) && !Operand.IsGPR();
    }
  

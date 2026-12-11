@@ -21,10 +21,10 @@ go with it.
  8 files changed, 52 insertions(+), 40 deletions(-)
 
 diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
-index a5505e46ac549c084f8ab5963f0d4f591587dc94..9db3f128ebdb32e6c3c8ab6b0dc2ecce9fc9853a 100644
+index 374adcba8aa95a11bf00bbacc3873ca27d414e39..579ac85c06124379498b4dad9c8df58952f8bda4 100644
 --- a/FEXCore/Source/Interface/Core/Core.cpp
 +++ b/FEXCore/Source/Interface/Core/Core.cpp
-@@ -713,22 +713,7 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
+@@ -714,22 +714,7 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
            if (Embedded && !BlockInfo->Is64BitMode) {
              Thread->OpDispatcher->EmbedderSegmentCheck(DecodedInfo);
            }
@@ -85,7 +85,7 @@ index b82c6f9136eb66ad761fced628506878028c5040..1b0b6a24cbffeaf0f3f1df5283daf693
    const auto Op = IROp->C<IR::IROp_EmbedderRaiseInexact>();
    LOGMAN_THROW_A_FMT(Embedded(), "EmbedderRaiseInexact outside embedding");
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-index ee0fe8b43150aef3f7bd20b5c35783990dc860f9..1a355ee166c38d0145cc7b4953663c382cd76a13 100644
+index eeb087d273fa9c882f892053b3ddb5548974238d..2f4519d7c2d3e98b1aa56c584151edae7b3df76d 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
 @@ -392,6 +392,7 @@ public:

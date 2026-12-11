@@ -45,10 +45,10 @@ index d637184015dfc54cf7380804a743db16cdd0dd3d..4c56c973569d1c389099e69e8f1b29f6
      mrs(GetReg(Node), Op->GetReseeded ? ARMEmitter::SystemRegister::RNDRRS : ARMEmitter::SystemRegister::RNDR);
      return;
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-index 5a1a7f45e7145c0de20f1bdfd89b5033cbccc029..e41ac959a0f68f50c6e813a7decc64195cf6bc0b 100644
+index 9ae0a1e27a84cc6ecdb5ed2878123075abab2625..2b901700b8b16cbb5229b9143204aa47aa1f092d 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-@@ -5374,6 +5374,16 @@ void OpDispatchBuilder::CRC32(OpcodeArgs) {
+@@ -5376,6 +5376,16 @@ void OpDispatchBuilder::CRC32(OpcodeArgs) {
  }
  
  void OpDispatchBuilder::RDRANDOp(OpcodeArgs, bool Reseed) {

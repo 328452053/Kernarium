@@ -62,7 +62,7 @@ index e6eb9698dd129fca5dde1aca2f50ef86f0636bce..2326df3419507d614e52d47b2130ea5e
    uint32_t StrictSplitLockMutex {};
  
 diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
-index 5c43a0905dd26744b0f222db85d0edfa23788e2d..cdf4c316163c6ba576ac1a57e3ddedf20a092b8a 100644
+index 57a1ce33f1e766bc1b56c8325d01b1647f6ba3fd..06e5beebb2c0d9ceb7ab6c231de98d7b85173b0f 100644
 --- a/FEXCore/Source/Interface/Core/Core.cpp
 +++ b/FEXCore/Source/Interface/Core/Core.cpp
 @@ -386,10 +386,13 @@ void ContextImpl::HandleCallback(FEXCore::Core::InternalThreadState* Thread, uin
@@ -80,7 +80,7 @@ index 5c43a0905dd26744b0f222db85d0edfa23788e2d..cdf4c316163c6ba576ac1a57e3ddedf2
  }
  
  void ContextImpl::ExecuteThread(FEXCore::Core::InternalThreadState* Thread) {
-@@ -700,6 +703,9 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
+@@ -701,6 +704,9 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
  
            Thread->OpDispatcher->SetForceTSO(ForceTSO);
            std::invoke(Fn, Thread->OpDispatcher, DecodedInfo);
@@ -90,7 +90,7 @@ index 5c43a0905dd26744b0f222db85d0edfa23788e2d..cdf4c316163c6ba576ac1a57e3ddedf2
            if (Thread->OpDispatcher->HadDecodeFailure()) {
              HadDispatchError = true;
              Refused = true;
-@@ -1067,7 +1073,13 @@ uintptr_t ContextImpl::CompileSingleStep(FEXCore::Core::CpuStateFrame* Frame, ui
+@@ -1068,7 +1074,13 @@ uintptr_t ContextImpl::CompileSingleStep(FEXCore::Core::CpuStateFrame* Frame, ui
    auto lk = GuardSignalDeferringSection<std::shared_lock>(CodeInvalidationMutex, Thread);
  
    Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, GuestRIP, 1);
@@ -523,7 +523,7 @@ index 1b56b8cfc64625349c7a58a1234ded9761f9a8c7..b4357548792ce55525a4f32314382755
    // The instructions the unit runs from its entry to its end, which its entry
    // charges the budget for, and their offsets from the entry in order.
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-index e8dce1966a1da254fa6cbb88c002a8ddf16b8a74..498cb516c03cb0ca6cb4d40aa31fc1ce806c9322 100644
+index b4970a26e568bb00b04f65d00db4ed7d75e38107..20f35c8a9710e55e0b82b43da3d129cb1639761b 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
 @@ -326,6 +326,10 @@ public:
@@ -537,7 +537,7 @@ index e8dce1966a1da254fa6cbb88c002a8ddf16b8a74..498cb516c03cb0ca6cb4d40aa31fc1ce
    void ResetHandledLock() {
      HandledLock = false;
    }
-@@ -1538,6 +1542,15 @@ private:
+@@ -1542,6 +1546,15 @@ private:
    Ref EmbedderFPArith(IROps IROp, IR::OpSize ElementSize, IR::OpSize Size, Ref Result, Ref Source1, Ref Source2);
    // An FMA's EMBEDDER_FP_FMA_* flags for its host IR op.
    static uint32_t EmbedderFMAFlags(IROps IROp);

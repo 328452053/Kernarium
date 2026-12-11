@@ -545,10 +545,10 @@ index e7159d6e20e974850d0715377125fbdf455bf669..43acaf1a7a160e4d49b736a37953a2a4
    }
  };
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-index ca809269f5084737f2b20dc64bbad06909de94e3..899c4d877c018de303a56e610b13dd478c23d463 100644
+index 5eed9a41a641b409871319f62e5014b83d234e78..4d29d27ebb093981f6e1df3a63c89c49b537e6aa 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-@@ -2541,7 +2541,7 @@ private:
+@@ -2553,7 +2553,7 @@ private:
    Ref GetX87FTW_Helper();
    void SetX87Top(Ref Value);
    void StoreX87FIP(FEXCore::X86Tables::DecodedOp Op) {

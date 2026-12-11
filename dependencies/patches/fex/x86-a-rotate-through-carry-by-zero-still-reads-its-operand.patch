@@ -13,7 +13,7 @@ the zero-count path now reads it too.
  2 files changed, 10 insertions(+), 2 deletions(-)
 
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-index 8db7f1fb83426b770a6961c71a80ca4ef12034d9..82696a9f16859b84753478974bda1d7bcf628fc3 100644
+index 9589fabd42e38b3d35b72a75ef8d7cd4411cf8e2..5ba3f6b7dc3b28f0495187fd1e141c54f70bc42f 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 @@ -2441,7 +2441,7 @@ void OpDispatchBuilder::RCRSmallerOp(OpcodeArgs, bool UseRCX) {
@@ -35,10 +35,10 @@ index 8db7f1fb83426b770a6961c71a80ca4ef12034d9..82696a9f16859b84753478974bda1d7b
  
  void OpDispatchBuilder::BTOp(OpcodeArgs, uint32_t SrcIndex, BTAction Action) {
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-index ee4f3845bf3f5aadace10dd6312b1a6b634b11f0..4f9f9fe1362849fd3e4690fe693242fcbea7f3fd 100644
+index a03c002ac4cad549e61a21b01363f4bdf9772b3e..e1a276b908d5b68c3e486bd149e13e59e6ca466a 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-@@ -2461,6 +2461,14 @@ private:
+@@ -2473,6 +2473,14 @@ private:
  
    using ZeroShiftFunctionPtr = void (OpDispatchBuilder::*)(FEXCore::X86Tables::DecodedOp Op);
  
