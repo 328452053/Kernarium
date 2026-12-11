@@ -27,6 +27,7 @@
 #include <exception>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <fcntl.h>
 #include <poll.h>
 #include <ranges>
@@ -431,9 +432,9 @@ void test_context_destruction_retires_state_before_domain()
 
 /* The resolution cache is one thread-local entry, so a thread that alternates
  * between two live contexts must be answered from the right one. Without the
- * context comparison the second resolution returns the first context's object,
- * and the two would share engine slots and guest memory across a boundary that
- * exists precisely to keep them apart. */
+ * generation comparison the second resolution returns the first context's
+ * object, and the two would share engine slots and guest memory across a
+ * boundary that exists precisely to keep them apart. */
 void test_execution_state_is_not_shared_between_contexts()
 {
 	uml::runtime::Context first;
@@ -450,6 +451,97 @@ void test_execution_state_is_not_shared_between_contexts()
 		"second context did not resolve to its own object");
 	require(&*first.thread_execution_state() == first_state,
 		"first context did not resolve to its own object");
+}
+
+/* The cache keys its object by the generation of the Context's execution
+ * objects, not by the Context's address: a Context built where a destroyed one
+ * stood must not be answered with the object its predecessor's destruction
+ * retired. */
+void test_context_at_a_reused_address_resolves_its_own_state()
+{
+	constexpr std::uint64_t marker = 0x0bad'cafe'0dd5'0eedULL;
+	alignas(uml::runtime::Context) std::byte storage[sizeof(
+		uml::runtime::Context)];
+	std::atomic_size_t destroyed{};
+	auto *first = ::new (static_cast<void *>(storage)) uml::runtime::Context;
+	{
+		auto state = first->thread_execution_state();
+		state->cpu.registers[0] = marker;
+		state->engines.slot<EngineKind::gadgets>() =
+			std::make_unique<DestructionCounterEngine>(destroyed);
+	}
+	first->~Context();
+	require(destroyed.load(std::memory_order_acquire) == 1,
+		"Context destruction did not destroy its execution object");
+
+	auto *second = ::new (static_cast<void *>(storage)) uml::runtime::Context;
+	bool fresh = false;
+	{
+		auto state = second->thread_execution_state();
+		fresh = execution_state_is_fresh(*state, marker);
+	}
+	second->~Context();
+	require(fresh, "a Context at a reused address resolved its predecessor's "
+		"execution object");
+}
+
+/* A run boundary takes the lifecycle lock exclusively, so it completes only if
+ * every shared hold was released exactly once. A lock left unbalanced would
+ * keep it waiting for good, so the test ends there rather than joining it. */
+void require_run_boundary_completes(uml::runtime::Context &context,
+	const char *message)
+{
+	auto completed = std::make_shared<std::atomic_bool>(false);
+	std::thread boundary{[&context, completed] {
+		if (context.begin_run())
+			context.end_run();
+		completed->store(true, std::memory_order_release);
+	}};
+	const auto deadline = std::chrono::steady_clock::now() + 5s;
+	while (!completed->load(std::memory_order_acquire) &&
+	       std::chrono::steady_clock::now() < deadline)
+		std::this_thread::sleep_for(1ms);
+	if (!completed->load(std::memory_order_acquire)) {
+		std::fprintf(stderr, "runtime context test failed: %s\n", message);
+		std::_Exit(EXIT_FAILURE);
+	}
+	boundary.join();
+}
+
+/* An access releases its hold once, from wherever it was moved to. */
+void test_moved_execution_state_access_releases_once()
+{
+	uml::runtime::Context context;
+	{
+		auto first = context.thread_execution_state();
+		auto *const object = &*first;
+		auto second{std::move(first)};
+		require(&*second == object,
+			"a moved access changed its execution object");
+	}
+	require_run_boundary_completes(context,
+		"a moved access left the lifecycle lock unbalanced");
+}
+
+/* A resolution that fails to allocate releases the hold it took, and the next
+ * one resolves. */
+void test_failed_resolution_releases_its_hold()
+{
+	uml::runtime::Context context;
+	uml::testing::fail_next_allocation();
+	bool failed = false;
+	try {
+		[[maybe_unused]] auto state = context.thread_execution_state();
+	} catch (const std::bad_alloc &) {
+		failed = true;
+	}
+	require(failed && !uml::testing::cancel_pending_allocation_failure(),
+		"execution-state resolution did not fail on its allocation");
+	require_run_boundary_completes(context,
+		"a failed resolution kept its lifecycle hold");
+	auto state = context.thread_execution_state();
+	require(state.operator->() != nullptr,
+		"execution-state resolution did not recover after a failure");
 }
 
 void test_named_engine_slots_share_execution_state_lifetime()
@@ -1140,6 +1232,9 @@ int main()
 		test_rejected_begin_preserves_active_execution_state();
 		test_context_destruction_retires_state_before_domain();
 		test_execution_state_is_not_shared_between_contexts();
+		test_context_at_a_reused_address_resolves_its_own_state();
+		test_moved_execution_state_access_releases_once();
+		test_failed_resolution_releases_its_hold();
 		test_named_engine_slots_share_execution_state_lifetime();
 		test_run_admission_waits_for_pre_run_execution_state_access();
 		test_run_retirement_waits_for_execution_state_access();

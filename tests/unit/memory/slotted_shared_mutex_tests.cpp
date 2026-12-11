@@ -240,6 +240,24 @@ constexpr const char *lock_name = "slotted shared mutex";
 			"a writer stayed out after the last reader left");
 }
 
+/* A caller that keeps its thread's slot takes and releases a hold with it,
+ * and a writer stays out until that release. */
+[[nodiscard]] bool a_hold_with_a_kept_slot_turns_a_writer_away()
+{
+	SlottedSharedMutex mutex;
+	const auto slot = SlottedSharedMutex::thread_slot();
+	mutex.lock_shared(slot);
+	const bool refused = !mutex.try_lock();
+	mutex.unlock_shared(slot);
+	const bool admitted = mutex.try_lock();
+	if (admitted)
+		mutex.unlock();
+	return expect(lock_name, refused,
+		       "a writer entered beside a hold with a kept slot") &&
+		expect(lock_name, admitted,
+			"a writer stayed out after a kept-slot hold left");
+}
+
 } // namespace
 
 int main()
@@ -254,6 +272,7 @@ int main()
 		two_uncontended_holds_count_twice() &&
 		threads_that_share_a_slot_both_hold() &&
 		a_refused_writer_leaves_readers_admitted() &&
-		a_blocking_writer_waits_for_the_last_slot();
+		a_blocking_writer_waits_for_the_last_slot() &&
+		a_hold_with_a_kept_slot_turns_a_writer_away();
 	return passed ? 0 : 1;
 }

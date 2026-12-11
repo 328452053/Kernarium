@@ -24,9 +24,10 @@ namespace uml::memory {
  *
  * A thread keeps one slot for its life; threads past the slot count share
  * slots, which costs only contention. A shared hold is released on the thread
- * that took it. The lock is not recursive: a thread that holds it must not
- * take it again, because a writer that marks the slot between the two waits
- * for the first hold while the second waits for the writer.
+ * that took it, or with the slot it was taken with. The lock is not recursive:
+ * a thread that holds it must not take it again, because a writer that marks
+ * the slot between the two waits for the first hold while the second waits for
+ * the writer.
  *
  * Writers take turns on a flag; the writer that holds it marks every slot,
  * which turns new readers away so that they cannot starve it, and waits for
@@ -109,13 +110,21 @@ public:
 
 	void lock_shared() noexcept
 	{
+		lock_shared(thread_slot());
+	}
+
+	/* A shared hold counted in slot `slot_index`, the calling thread's
+	 * thread_slot() as a caller with per-thread state of its own keeps it.
+	 * The hold is released with the same slot. */
+	void lock_shared(std::size_t slot_index) noexcept
+	{
 #if UML_WORD_SHARED_MUTEX_TSAN
 		__tsan_mutex_pre_lock(this, __tsan_mutex_read_lock);
 #endif
 		/* The add and a writer's mark are read-modify-writes of one word,
 		 * so one of them sees the other: the reader sees the mark, or the
 		 * writer waits for this count. */
-		auto &slot = slots_[thread_slot()];
+		auto &slot = slots_[slot_index];
 		if (slot.state.fetch_add(1, std::memory_order_acquire) & writer_mark)
 			[[unlikely]]
 			wait_out_writer(slot);
@@ -145,10 +154,15 @@ public:
 
 	void unlock_shared() noexcept
 	{
+		unlock_shared(thread_slot());
+	}
+
+	void unlock_shared(std::size_t slot_index) noexcept
+	{
 #if UML_WORD_SHARED_MUTEX_TSAN
 		__tsan_mutex_pre_unlock(this, __tsan_mutex_read_lock);
 #endif
-		slots_[thread_slot()].state.fetch_sub(1, std::memory_order_release);
+		slots_[slot_index].state.fetch_sub(1, std::memory_order_release);
 #if UML_WORD_SHARED_MUTEX_TSAN
 		__tsan_mutex_post_unlock(this, __tsan_mutex_read_lock);
 #endif
