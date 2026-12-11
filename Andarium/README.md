@@ -66,7 +66,9 @@ is `NO` in `Config/Info.plist`.
   stay fixed.
 - **iPad:** full-screen or windowed, host drives rotation (Android stays at
   rotation 0, display follows the scene, sensor axes follow interface
-  orientation via `MotionMount` / `SessionOrientationPolicy`).
+  orientation via `MotionMount` / `SessionOrientationPolicy`). Home draws one
+  column, or two where its space is wider than tall (`HomeArrangement`); a
+  sheet, an alert or the keyboard over it never changes that.
 - **Folding iPhone:** cover display behaves as an iPhone (with a camera-strip
   side-key column unless Whole screen is active); inner display behaves as an
   iPad, splitting Home/sheets around the hinge when bent and using a laptop
