@@ -362,6 +362,9 @@ public final class JitCoordinator {
     /// call stands timed out, Home shows with a guest and the application is
     /// the active one, and never otherwise: each of those ends the watch at
     /// once, and the next activation (`settleStikDebugWait`) begins it again.
+    /// A debugger that a computer attaches after the limit, with Home in front
+    /// throughout, is served at the next activation: the limit keeps a
+    /// timed-out Home from waking the process for ever.
     private func watchForLateAttach() {
         stikDebugWatch?.cancel()
         stikDebugWatch = nil
