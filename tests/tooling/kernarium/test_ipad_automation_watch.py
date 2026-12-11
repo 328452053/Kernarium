@@ -2019,6 +2019,55 @@ class ClockBoundTests(unittest.TestCase):
                 self.wait_for(pid=holder)
                 self.assertEqual(self.clock.waited > waited, waits)
 
+    def test_a_blind_record_whose_watch_sees_a_beat_or_stops_meanwhile_is_not_refused(self) -> None:
+        # Rule (R3, R9): the record read again after the lock's holder is
+        # looked up is judged as the first read is: a host that serves on the
+        # returning device (another launch's) makes the watch publish a fresh
+        # beat and nothing else, the words still stand, and the command goes to
+        # that host; a watch that has stopped turning by then says nothing. The
+        # first case is the control: nothing changes, and the command is told.
+        self.lock()
+        real = automation.blind_is_current
+        for name in ("nothing changes", "only the beat freshens", "the watch stops turning"):
+            with self.subTest(name):
+                self.blind_record()
+                self.clock.hooks[:] = []
+                waited = self.clock.waited
+                before = json.loads(
+                    (Path(self.scratch.name) / "00000000-0000000000000000/watch.json").read_text()
+                )
+                changed = []
+
+                def holder(options, name=name, before=before, changed=changed):
+                    # The lookup of the lock's holder takes this long: a read
+                    # of the host's beat works meanwhile.
+                    if name == "only the beat freshens" and not changed:
+                        self.blind_record(alive_at=self.clock.time())
+                        after = json.loads(
+                            (
+                                Path(self.scratch.name) / "00000000-0000000000000000/watch.json"
+                            ).read_text()
+                        )
+                        changed.extend(key for key in after if after[key] != before.get(key))
+                    return 1
+
+                def slow(options, record, pid, name=name):
+                    # (the reread follows this check of the lock's owner)
+                    answer = real(options, record, pid)
+                    if name == "the watch stops turning":
+                        self.clock.advance(automation.WATCH_STUCK_AGE + 1)
+                    return answer
+
+                with mock.patch.object(automation, "blind_is_current", slow):
+                    if name == "nothing changes":
+                        with self.assertRaises(automation.NoHost):
+                            self.wait_for(pid=holder)
+                    else:
+                        self.wait_for(pid=holder)
+                if name == "only the beat freshens":
+                    self.assertEqual(changed, ["alive_at"])
+                self.assertEqual(self.clock.waited, waited)
+
     def beats(self, clock) -> None:
         """The watch sees the host beat, as soon as the command has waited."""
         self.record(state=automation.WATCHING, turn_at=clock.time(), alive_at=clock.time())
@@ -2026,7 +2075,8 @@ class ClockBoundTests(unittest.TestCase):
     def test_status_shows_what_the_running_watch_says_of_its_heartbeat_only(self) -> None:
         # Rule (R3, R9): `status` tells the heartbeat cannot be read of the
         # watch that runs and wrote it, and of the end that kept it; the
-        # record a watch that ended, or another invocation, left says nothing.
+        # record a watch that ended, or another invocation, left says nothing,
+        # in its fields or in the `detail` that said it.
         options = self.options("status")
         for name, lock, pid, fields, shown in (
             ("the writer", {}, 1, {}, True),
@@ -2036,13 +2086,26 @@ class ClockBoundTests(unittest.TestCase):
         ):
             with self.subTest(name):
                 self.lock(**lock)
-                self.blind_record(**fields)
-                with (
-                    mock.patch.object(automation, "watcher_pid", lambda options, pid=pid: pid),
-                    mock.patch.object(automation, "starting_watches", lambda options: []),
-                ):
-                    summary = automation.watch_summary(options)
+                self.blind_record(
+                    detail="the host's heartbeat cannot be read since 10:00:00", **fields
+                )
+                summary = self.summary(options, pid)
                 self.assertEqual("blind_since" in summary, shown, summary)
+                # (so does the detail that said it: a previous watch's words)
+                self.assertEqual("detail" in summary, shown, summary)
+        with self.subTest("a detail that says nothing of the heartbeat"):
+            self.lock(invocation="the-new-watch")
+            self.record(state=automation.WATCHING, detail="adopted a serving host")
+            summary = self.summary(options, 1)
+            self.assertEqual(summary.get("detail"), "adopted a serving host")
+            self.assertNotIn("blind_since", summary)
+
+    def summary(self, options, pid):
+        with (
+            mock.patch.object(automation, "watcher_pid", lambda options: pid),
+            mock.patch.object(automation, "starting_watches", lambda options: []),
+        ):
+            return automation.watch_summary(options)
 
     def test_a_start_that_waits_longer_than_the_watch_is_waited_for(self) -> None:
         # Rule (R4): the wait the starting `start` recorded is the one the
@@ -3595,13 +3658,14 @@ class VerdictBoundaryTests(unittest.TestCase):
         self.assertIsNone(watch.record.data.get("blind_since"))
         self.assertIn("cannot be read since", watch.blind_said)
 
-    def test_the_watch_looks_up_its_supervisor_once_a_turn_and_ends_at_the_same_turn(self) -> None:
+    def test_the_watch_looks_up_its_supervisor_once_a_turn(self) -> None:
         # Rule (R3, unchanged): the watch ends when the heartbeat has not been
         # read for WATCH_UNKNOWN_LIMIT, as the turn that reads last sees it,
         # and the lookup of the supervisor that each turn makes takes time
         # (here 0.75 s of each turn). Saying that the heartbeat cannot be read
-        # looks nothing up again, so that the turn it ends in is the one it
-        # ended in before the watch said anything.
+        # looks nothing up of its own: the turns' lookups are all that is
+        # asked. (The writes of the record cost no time here; on a slow volume
+        # they take some, and this row does not pin the turn they end in.)
         cost = 0.75
         watch, snapshots, failing, result, ended, started = self.blind_after(20, cost=cost)
         self.assertEqual((result, ended, started), (automation.EXIT_WATCH_CANNOT_OBSERVE, 0, 0))
@@ -4331,6 +4395,7 @@ class ObserverTests(unittest.TestCase):
             ("another process", recorded, ps("vim x"), True, True),
             ("a ps that timed out", recorded, ps(error=timeout), True, None),
             ("a ps that cannot run", recorded, ps(error=OSError()), True, None),
+            ("a ps that a signal ended", recorded, ps("", -15), True, None),
             ("no pid recorded, found", unnamed, ps(listed), False, False),
             ("no pid recorded, not listed", unnamed, ps(""), True, True),
             ("no pid recorded, list failed", unnamed, ps("", 1), True, None),

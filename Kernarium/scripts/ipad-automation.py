@@ -110,9 +110,11 @@ what it could not establish and ends with a status of its own.
   (the Mac's time of the first read that failed), `blind_supervisor_ended`
   (whether the host's supervisor has ended, as that turn's one lookup showed;
   null when the watch follows no host or could not tell) and `blind_invocation`
-  (the watch that wrote them). `status` shows them of the watch that runs. It
-  is said, not acted on. A device that never had a host (nothing to read) is
-  one it cannot tell: `start` makes the first.
+  (the watch that wrote them). `status` shows them, and that `detail`, only of
+  the watch that runs (or of the cannot-observe end). It is said, not acted
+  on: no verdict, replacement, latch or bound depends on it. A device that
+  never had a host (nothing to read) is one it cannot tell: `start` makes the
+  first.
 - Retiring the old host and starting the next run under the launch lock that
   `start` takes, from before the watch checks again that the heartbeat is still
   the one it judged, and that no start was published meanwhile (either one
@@ -171,11 +173,12 @@ for as long as that `start` waits, and `start` and `watch` launch one at a time.
 
 A command sent while the watch is starting a host, or has not seen the host
 beat for 15 s, waits for a host that beats, up to 180 s (a hard bound), and
-fails with status 3 as before when no watch runs or the watch has ended. While
-the running watch's record says it cannot read the heartbeat (`blind_since`,
-above) such a command fails at once with status 3 and says why: that watch
-replaces nothing, and no replacement is under way. A command goes on to the
-host, as before, when the watch has just seen the host beat or has stopped
+fails with status 3 when none does. While the running watch's record says it
+cannot read the heartbeat (`blind_since`, above) such a command fails at once
+with status 3 and says why: that watch replaces nothing, and no replacement is
+under way. A command goes on to the host, as before, when no watch runs or the
+watch has ended, when the watch has just seen the host beat (also when it
+does so while the command checks the record) and when it has stopped
 turning. A command that is running or waiting when its host
 ends is not repeated for the replacement, which starts with an empty inbox: it
 may have run, and its sender gets the same status 3. `stop --force` ends the
@@ -1005,6 +1008,10 @@ def recorded_supervisor(record):
         _unasked.value = True
         return None
     words = done.stdout.split()
+    if done.returncode < 0:
+        # ps was ended by a signal: it said nothing of the process.
+        _unasked.value = True
+        return None
     if done.returncode != 0 or "_supervise" not in words:
         return None
     for index, word in enumerate(words[:-1]):
@@ -1455,13 +1462,18 @@ def watch_summary(options):
             summary["meaning"] = STATE_TEXT.get(state, state)
         elif pid is None:
             summary["meaning"] = "the watch ended without recording why"
-        for key in ("detail", "restarts", "last_replacement", "last_end", "last_stuck"):
-            if record.get(key) not in (None, ""):
-                summary[key] = record[key]
-        if number(record.get("blind_since")) and (
+        blind = number(record.get("blind_since")) and (
             state == CANNOT_OBSERVE
             or (state in ACTIVE_STATES and blind_is_current(options, record, pid))
-        ):
+        )
+        for key in ("detail", "restarts", "last_replacement", "last_end", "last_stuck"):
+            # (blind fields that the running watch did not write are not
+            # shown, nor is the detail that said them)
+            if key == "detail" and number(record.get("blind_since")) and not blind:
+                continue
+            if record.get(key) not in (None, ""):
+                summary[key] = record[key]
+        if blind:
             summary["blind_since"] = time.strftime(
                 "%Y-%m-%d %H:%M:%S", time.localtime(record["blind_since"])
             )
@@ -1715,11 +1727,29 @@ def blind_message(record):
     )
 
 
+def serves_without_waiting(record, clock):
+    """Whether a command does not wait for the watch that wrote this record: it
+    is stuck (see `watch_stuck`), or it has just seen the host beat."""
+    stuck = watch_stuck(record, clock.time(), clock.monotonic())
+    if stuck is not None:
+        # A watch that stopped turning is no watch: nothing is
+        # replacing a host while the command waits for it.
+        log(
+            f"the watch has not turned its loop for {stuck:.0f} s: "
+            "sending the command to the host without it"
+        )
+        return True
+    return (
+        record.get("state") == WATCHING
+        and clock.time() - record.get("alive_at", 0) <= WATCH_ALIVE_FRESH
+    )
+
+
 def wait_for_replacement(options, clock=None):
     """With a watch running, a command waits while the watch says it is
     starting a host, or has not seen the host's heartbeat advance lately (the
     watch may not have noticed a death yet), until it has, or the watch ends;
-    it returns at once, and fails as it always did, when no watch runs. The
+    it returns at once, to go on to the host, when no watch runs. The
     wait is a hard bound: its deadline starts before the first question about
     a process, each of those gets what is left of it, and an expired deadline
     fails the command even when the record just turned ready. It makes no
@@ -1730,8 +1760,9 @@ def wait_for_replacement(options, clock=None):
     read the heartbeat (`blind_since`: see `blind_is_current`) fails the
     command at once with status 3 and says so, since that watch replaces
     nothing; the record is read again after the lock owner is looked up, and a
-    watch that has published a change meanwhile is judged again. Where no watch
-    runs, the command goes on to the host as it always did."""
+    watch that has published a change meanwhile is judged again (as stuck, or
+    as having seen the host beat, it is not refused). Where no watch runs, the
+    command goes on to the host as it always did."""
     clock = clock or CLOCK
     deadline = clock.monotonic() + WATCH_COMMAND_WAIT
     announced = False
@@ -1743,19 +1774,7 @@ def wait_for_replacement(options, clock=None):
                 return
             if clock.monotonic() >= deadline:
                 raise NoHost(f"the host was still being replaced after {WATCH_COMMAND_WAIT} s")
-            stuck = watch_stuck(record, clock.time(), clock.monotonic())
-            if stuck is not None:
-                # A watch that stopped turning is no watch: nothing is
-                # replacing a host while the command waits for it.
-                log(
-                    f"the watch has not turned its loop for {stuck:.0f} s: "
-                    "sending the command to the host without it"
-                )
-                return
-            if (
-                record.get("state") == WATCHING
-                and clock.time() - record.get("alive_at", 0) <= WATCH_ALIVE_FRESH
-            ):
+            if serves_without_waiting(record, clock):
                 return
             if says_blind(record):
                 current = blind_is_current(options, record, pid)
@@ -1764,6 +1783,8 @@ def wait_for_replacement(options, clock=None):
                     key: record.get(key) for key in ("state", *BLIND_FIELDS)
                 }
                 if current and same:
+                    if serves_without_waiting(again, clock):
+                        return
                     raise NoHost(blind_message(again))
                 if not same:
                     # The watch wrote meanwhile (a read that works again, for
