@@ -60,8 +60,13 @@ struct SpeechOfflineProbeTests {
         #expect(state.buffers > 1)
         try #require(state.width > 0 && state.hertz > 0)
         #if targetEnvironment(simulator)
-        if voice.quality == .standard {
-            // The standard Simulator provider uses whole-utterance offsets.
+        // The standard Simulator provider uses whole-utterance offsets. Before iOS 27 the Simulator gives no word
+        // markers, and the renderer then reports no ranges.
+        let markersOptional = !ProcessInfo.processInfo.isOperatingSystemAtLeast(
+            OperatingSystemVersion(majorVersion: 27, minorVersion: 0, patchVersion: 0))
+        if voice.quality == .standard, markersOptional, state.words.isEmpty {
+            #expect(seen.isEmpty)
+        } else if voice.quality == .standard {
             #expect(state.words.count >= 3)
             #expect(state.words.contains { $0.offset > state.largestBuffer * state.width })
             let expected = state.words.compactMap { word -> WordSample? in

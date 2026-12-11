@@ -191,6 +191,19 @@ enum ScreenTree {
         return look()
     }
 
+    /// Scrolls the first scrolling view under `root` that has more below it by a page, as a person reaches the
+    /// rest of a list; false at its end.
+    static func scrollAPage(in root: UIView) -> Bool {
+        for scroller in nodes(in: root).compactMap({ $0 as? UIScrollView }) {
+            let end = scroller.contentSize.height + scroller.adjustedContentInset.bottom - scroller.bounds.height
+            guard scroller.contentOffset.y < end - 1 else { continue }
+            let next = min(scroller.contentOffset.y + scroller.bounds.height * 0.8, end)
+            scroller.setContentOffset(CGPoint(x: scroller.contentOffset.x, y: next), animated: false)
+            return true
+        }
+        return false
+    }
+
     static func eventuallyTrue(_ condition: () -> Bool) async -> Bool {
         await eventually { condition() ? true : nil } == true
     }
