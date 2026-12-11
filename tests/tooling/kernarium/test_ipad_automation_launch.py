@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""The UI automation host's `launch` and `activate` of Andarium.
+"""The UI automation host's `launch`, `activate` and acting commands on Andarium.
 
 A launch of Andarium names a test guest, or says `--ordinary-vm`: with neither
 it would open the device's ordinary virtual machine, and it is not sent. An
@@ -8,9 +8,11 @@ automated run on the phone also plays no haptics unless it tests them: the
 launch states `ANDARIUM_HAPTICS=0`, and `--haptics` (the runners' name for a
 run that tests haptics) states nothing, so the application's own Haptics switch
 decides. The host's `activate` starts a stopped application with no
-environment, so a stopped Andarium is activated only with both options. A copy
-signed under another identifier is Andarium still. Kernarium and every other
-application are launched and activated as they were.
+environment, so a stopped Andarium is activated only with both options. So do
+tap, wait, exists, drag, type, key and tree, which have no such options: they
+are refused while no process of Andarium runs. A copy signed under another
+identifier is Andarium still. Kernarium and every other application are
+launched, activated and acted on as they were.
 """
 
 from __future__ import annotations
@@ -27,6 +29,9 @@ from unittest import mock
 
 
 SCRIPT = Path(__file__).resolve().parents[3] / "Kernarium/scripts/ipad-automation.py"
+HOST_SOURCE = (
+    Path(__file__).resolve().parents[3] / "Kernarium/KernariumAutomation/AutomationHost.swift"
+)
 SPEC = importlib.util.spec_from_file_location("ipad_automation", SCRIPT)
 assert SPEC is not None and SPEC.loader is not None
 automation = importlib.util.module_from_spec(SPEC)
@@ -292,6 +297,157 @@ class ActivationTests(unittest.TestCase):
         self.assertEqual(status, automation.EXIT_FAILED)
         self.assertEqual(sent, ["state"])
         self.assertEqual(checked, ["Andarium"])
+
+
+# The operations that act through the application, with arguments that parse.
+ACTING = {
+    "tap": ["--id", "home-jit-turn-on"],
+    "wait": ["--id", "home-jit-status"],
+    "exists": ["--label", "Start"],
+    "drag": ["10", "20", "30", "40"],
+    "type": ["text"],
+    "key": ["return"],
+    "tree": [],
+}
+# The operations that leave the application alone, or name it to start it.
+OTHER_OPERATIONS = {
+    "state": [],
+    "terminate": [],
+    "orientation": ["portrait"],
+    "siri": ["a request"],
+    "screenshot": ["-o", "screen.png"],
+}
+SPRINGBOARD = ["--bundle", "com.apple.springboard"]
+
+
+def host_operations_on_the_application() -> set[str]:
+    """The operations of the host's source that act on the application it is
+    given by `application(command)`, with the ones that start, bring up, end
+    or query it left out."""
+    source = HOST_SOURCE.read_text()
+    body = source[source.index("private mutating func perform(") :]
+    operations = set()
+    for case in body.split('\n        case "')[1:]:
+        if "application(command)" in case:
+            operations.add(case.split('"', 1)[0])
+    return operations - {"launch", "activate", "terminate", "state"}
+
+
+class ActingTests(unittest.TestCase):
+    """An operation that acts through an application that is not running
+    starts it, with no environment, so it is refused for a stopped Andarium
+    and the refusal tells how to start a test guest."""
+
+    def setUp(self) -> None:
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.state_dir = Path(scratch.name) / "state"
+
+    def run_operation(
+        self,
+        name: str,
+        arguments: list[str],
+        application=ANDARIUM,
+        state: int | None = 4,
+        state_ok: bool = True,
+    ):
+        """Runs one operation against a host that reports `state` for the
+        application; returns the status, what was sent and what was logged."""
+        sent: list[str] = []
+
+        def send(options, command, timeout):
+            sent.append(command["op"])
+            if command["op"] == "state":
+                return {"ok": state_ok, **({"state": state} if state_ok else {})}
+            return {"ok": True, "exists": True, "tree": ""}
+
+        options = automation.parse(
+            [*DEVICE, "--state-dir", str(self.state_dir), *application, name, *arguments]
+        )
+        errors = io.StringIO()
+        with (
+            mock.patch.object(automation, "send", send),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(errors),
+        ):
+            status = automation.run_op(options)
+        return status, sent, errors.getvalue()
+
+    def test_the_guarded_operations_are_the_ones_the_host_acts_with(self) -> None:
+        # An operation the host later gains that acts on the application, and
+        # is not named here, would start a stopped Andarium unguarded.
+        self.assertEqual(set(automation.ACTING_COMMANDS), host_operations_on_the_application())
+        self.assertEqual(set(automation.ACTING_COMMANDS), set(ACTING))
+
+    def test_a_stopped_andarium_is_refused_before_anything_is_sent(self) -> None:
+        # XCUIApplication.State: unknown 0, notRunning 1.
+        for name, arguments in ACTING.items():
+            for state in (0, 1):
+                with self.subTest(name=name, state=state):
+                    status, sent, errors = self.run_operation(name, arguments, state=state)
+                    self.assertEqual(status, automation.EXIT_FAILED)
+                    self.assertEqual(sent, ["state"])
+                    self.assertEqual(len(errors.strip().splitlines()), 1)
+                    self.assertIn(f"refusing {name}", errors)
+                    self.assertIn("com.imxieyi.andarium", errors)
+                    self.assertIn("launch", errors)
+                    self.assertIn("ANDARIUM_GUEST_INSTANCE", errors)
+
+    def test_a_running_andarium_is_acted_on(self) -> None:
+        # runningBackgroundSuspended 2, runningBackground 3, runningForeground 4.
+        for name, arguments in ACTING.items():
+            for state in (2, 3, 4):
+                with self.subTest(name=name, state=state):
+                    status, sent, errors = self.run_operation(name, arguments, state=state)
+                    self.assertEqual(status, 0)
+                    self.assertEqual(sent, ["state", name])
+                    self.assertEqual(errors, "")
+
+    def test_a_stopped_copy_under_another_identifier_is_refused(self) -> None:
+        for bundle in COPIES:
+            for name in ("tap", "tree"):
+                with self.subTest(bundle=bundle, name=name):
+                    status, sent, _ = self.run_operation(
+                        name, ACTING[name], application=["--bundle", bundle], state=1
+                    )
+                    self.assertEqual(status, automation.EXIT_FAILED)
+                    self.assertEqual(sent, ["state"])
+
+    def test_another_application_is_acted_on_as_it_was(self) -> None:
+        applications = ([], SPRINGBOARD, *(["--bundle", bundle] for bundle in OTHERS))
+        for application in applications:
+            for name, arguments in ACTING.items():
+                with self.subTest(application=application, name=name):
+                    status, sent, _ = self.run_operation(
+                        name, arguments, application=application, state=1
+                    )
+                    self.assertEqual(status, 0)
+                    self.assertEqual(sent, [name])
+
+    def test_the_operations_that_never_start_it_are_sent_unprobed(self) -> None:
+        for name, arguments in OTHER_OPERATIONS.items():
+            with self.subTest(name=name):
+                status, sent, errors = self.run_operation(name, arguments, state=1)
+                self.assertEqual(status, 0)
+                self.assertEqual(sent, [name])
+                self.assertEqual(errors, "")
+
+    def test_a_reply_with_no_state_is_taken_as_not_running(self) -> None:
+        status, sent, errors = self.run_operation("tap", ACTING["tap"], state=None)
+        self.assertEqual(status, automation.EXIT_FAILED)
+        self.assertEqual(sent, ["state"])
+        self.assertIn("refusing tap", errors)
+
+    def test_a_state_the_host_cannot_give_stops_the_operation(self) -> None:
+        status, sent, errors = self.run_operation("tree", [], state_ok=False)
+        self.assertEqual(status, automation.EXIT_FAILED)
+        self.assertEqual(sent, ["state"])
+        self.assertIn("cannot tell whether", errors)
+
+    def test_an_argument_the_script_refuses_is_refused_before_the_probe(self) -> None:
+        status, sent, _ = self.run_operation("key", ["escape"], state=1)
+        self.assertEqual(status, automation.EXIT_FAILED)
+        self.assertEqual(sent, [])
 
 
 if __name__ == "__main__":

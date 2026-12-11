@@ -58,7 +58,8 @@ uml_add_tooling_test(
     TIMEOUT 30
 )
 
-# A launch of Andarium keeps the phone silent unless the run tests haptics.
+# A launch of Andarium keeps the phone silent unless the run tests haptics, and
+# a command that would start a stopped Andarium without a guest is refused.
 uml_add_tooling_test(
     NAME kernarium-ipad-automation-launch
     COMMAND ${Python3_EXECUTABLE}
