@@ -34,6 +34,21 @@ enum SessionKeys {
         default: return .unstated
         }
     }
+
+    /// Why the Duo's display is not the one the harness states, or nil: a Duo boots on its cover, and a pose
+    /// stated without posing the Simulator would read the cover's rail as keys that start open.
+    static func poseMismatch(in app: XCUIApplication) -> String? {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["SIMULATOR_MODEL_IDENTIFIER"] == "iPhone19,4", let stated = environment["ANDARIUM_FOLD_POSE"]
+        else { return nil }
+        let window = app.windows.firstMatch
+        guard window.exists else { return nil }
+        let size = window.frame.size
+        let onCover = min(size.width, size.height) < 600
+        guard onCover != (stated == "cover") else { return nil }
+        return "the harness states \(stated) but the app is on the \(onCover ? "cover" : "inner display") "
+            + "(\(Int(size.width)) by \(Int(size.height)) points): the Simulator was not put in that pose"
+    }
 }
 
 extension XCTestCase {
@@ -47,6 +62,10 @@ extension XCTestCase {
         let closed = app.descendants(matching: .any)["side-keys"]
         let power = app.descendants(matching: .any)["side-keys-power"]
         let expected = SessionKeys.expected
+        if let mismatch = SessionKeys.poseMismatch(in: app) {
+            XCTFail(mismatch, file: file, line: line)
+            return nil
+        }
         let deadline = Date().addingTimeInterval(timeout)
         repeat {
             if closed.exists {

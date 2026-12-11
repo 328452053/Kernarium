@@ -595,6 +595,19 @@ often a fast path is taken before assuming its cost is the thing to reduce.
 | Skip the idle exit's IPI pipe drain when the wait found the pipe empty | Accepted in narrow form. Skipping the drain when the wait reports the pipe unreadable removes an unnecessary `poll()`, while keeping the drain when a pending vector exists avoids leaving a stale byte that immediately wakes the next wait. |
 | Wait for idle with one `kevent()` per virtual CPU | Accepted. Folding the critical one-shot deadline timer into the idle `kevent()` (with CPU0's notification wake moved to a user event) replaced multi-call `pselect()` setup/teardown while preserving non-coalesced wake deadlines. |
 
+Reading the continuous Mach clock was expected to reduce timer-poll cost.
+Rejected after the cheaper read sped up signal and copy workloads while
+slowing a tight syscall loop on the JIT. Compare whole-workload latency
+on both engines, including the slowest worker, when changing a hot clock
+read.
+
+Skipping timer-poll clock reads while a deadline was distant was expected
+to speed up syscall-heavy workloads. Rejected after the gate cut clock
+reads and sped up signal delivery and large cross-process reads but missed
+the required improvement on the tight syscall loop. Measure syscall
+latency on both engines and at multiple vCPU counts when reducing work
+at a checkpoint.
+
 ## Kernel frame pointers
 
 | Attempt | Disposition and lesson |

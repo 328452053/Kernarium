@@ -51,12 +51,17 @@ final class VirtualMachinesUITests: XCTestCase {
             .matching(NSPredicate(format: "label == %@ OR label BEGINSWITH %@", name, name + ",")).firstMatch
     }
 
+    private func profilesList(_ app: XCUIApplication) -> XCUIElement {
+        app.collectionViews.containing(.any, identifier: "profiles-root").firstMatch
+    }
+
     @MainActor
     private func open(_ app: XCUIApplication, root name: String) {
         let row = root(app, name)
         _ = row.waitForExistence(timeout: 5)
-        // The list makes a tree further down only when it is scrolled to.
-        for _ in 0..<4 where !row.isHittable { app.swipeUp() }
+        // The list makes a tree further down only when it is scrolled to. It is swiped by its own frame: the
+        // window's middle is beside the sheet on a folding iPhone's inner display in a book.
+        for _ in 0..<4 where !row.isHittable { profilesList(app).swipeUp() }
         XCTAssertTrue(row.waitForExistence(timeout: 5), "no root for \(name)")
         row.tap()
     }
@@ -99,7 +104,10 @@ final class VirtualMachinesUITests: XCTestCase {
         XCTAssertTrue(alert.waitForNonExistence(timeout: 5))
         XCTAssertEqual(app.state, .runningForeground)
         XCTAssertTrue(root(app, "Work").label.contains("Chosen for next start"), root(app, "Work").label)
-        app.buttons["profiles-done"].tap()
+        // On a folding iPhone's cover the sheet's bar scrolls away with the list; it is back at the top.
+        let done = app.buttons["profiles-done"]
+        for _ in 0..<8 where !done.exists { profilesList(app).swipeDown() }
+        done.tap()
         XCTAssertTrue(row(app).waitForExistence(timeout: 5))
         XCTAssertTrue(row(app).label.contains("Next start: Work"), row(app).label)
         XCTAssertTrue(app.staticTexts["Close and reopen Andarium to start “Work”."].exists)
@@ -135,7 +143,7 @@ final class VirtualMachinesUITests: XCTestCase {
         // The one chosen offers nothing: its root is no button and opens no dialog.
         let games = root(app, "Games")
         _ = games.waitForExistence(timeout: 5)
-        for _ in 0..<4 where !games.isHittable { app.swipeUp() }
+        for _ in 0..<4 where !games.isHittable { profilesList(app).swipeUp() }
         XCTAssertTrue(games.waitForExistence(timeout: 5), "no root for Games")
         XCTAssertFalse(games.elementType == .button, "the root of the profile chosen is a button")
         games.tap()

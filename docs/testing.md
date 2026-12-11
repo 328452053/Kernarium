@@ -261,13 +261,16 @@ xcodebuild test -project Andarium/Andarium.xcodeproj -scheme Andarium \
 
 - Enable accessibility in the Simulator first (`xcrun simctl spawn <udid>
   defaults write com.apple.Accessibility ApplicationAccessibilityEnabled -bool
-  true`; cleared on reboot), or accessibility-tree suites fail.
+  true`; cleared on reboot and by a UI test run), or accessibility-tree suites
+  fail.
 - `AndariumTests` runs suites serially over one key window (`HostWindow.take()`);
   `AndariumUITests` requires `-parallel-testing-enabled NO`. The Test action
   pins English.
 - Gates run `AndariumTests` on iOS 26 and iOS 27 Simulators and an iPhone Duo
   Simulator (plus `AndariumPreviewUITests` on iPhone Duo for fold layout; an
-  external harness sets `TEST_RUNNER_ANDARIUM_FOLD_POSE`). `AndariumUITests`
+  external harness puts the Simulator in a pose and states it in
+  `TEST_RUNNER_ANDARIUM_FOLD_POSE`, and the suite fails a statement the
+  window contradicts; a Duo starts on its cover). `AndariumUITests`
   runs on iPad and iPhone Simulators; `NoGoogleNoticeUITests` boots a real
   Simulator guest and needs the packaged Simulator Android runtime and staged
   system image ([Build](../Andarium/README.md#build)).
