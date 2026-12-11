@@ -148,8 +148,15 @@ void v2_placement(Fixture& fixture) {
     const auto lower = delta("v2_lower_ticks");
     const auto store = delta("v2_store_ticks");
     const auto install = delta("v2_install_ticks");
-    require(length > 0 && lower > 0 && store > 0 && install > 0 && delta("v2_reset_ticks") == 0 &&
-            delta("compile_ticks_v2") >= length + lower + store + install,
+    const auto outer = delta("compile_ticks_v2");
+    // The parts are read off a 24 MHz counter, about 42 ns a tick, and the last of them
+    // (the install of one word) takes less than a tick in about one run of twenty, so any
+    // one part may read zero. The parts have to add up to some time that the outer timer
+    // holds. Each is also held to the outer timer alone, as a counter that ran backwards
+    // would give a part that wraps to a huge value.
+    const auto parts = length + lower + store + install;
+    require(length <= outer && lower <= outer && store <= outer && install <= outer && parts > 0 &&
+            parts <= outer && delta("v2_reset_ticks") == 0,
         "v2 placement parts fit inside the outer timer");
     std::array<char, 8192> line{};
     const auto used = arm64::format_jit_measurement(line.data(), line.size(), "snap", 0, 0);
