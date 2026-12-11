@@ -96,6 +96,12 @@ public final class JitCoordinator {
     @ObservationIgnored public var deadlineSleep: @MainActor (Duration) async -> Void = { duration in
         try? await Task.sleep(for: duration)
     }
+    /// What the watch for a debugger that attaches after a timeout sleeps
+    /// with between two reads, apart from the wait's own sleeps: a test
+    /// replaces it.
+    @ObservationIgnored public var watchSleep: @MainActor (Duration) async -> Void = { duration in
+        try? await Task.sleep(for: duration)
+    }
 
     /// The application's name on the lines the coordinator prints.
     @ObservationIgnored public let logPrefix: String
@@ -118,6 +124,9 @@ public final class JitCoordinator {
     @ObservationIgnored private var stikDebugOpening: Task<Void, Never>?
     @ObservationIgnored private var stikDebugPoll: Task<Void, Never>?
     @ObservationIgnored private var stikDebugDeadline: Task<Void, Never>?
+    /// The watch that follows a timeout (`watchForLateAttach`), which they
+    /// end as well.
+    @ObservationIgnored private var stikDebugWatch: Task<Void, Never>?
     /// Tells the tasks of a call that ended from the ones of the call that
     /// replaced it: a task that is still unwinding does nothing.
     @ObservationIgnored private var stikDebugGeneration = 0
@@ -165,6 +174,7 @@ public final class JitCoordinator {
         stikDebugOpening?.cancel()
         stikDebugPoll?.cancel()
         stikDebugDeadline?.cancel()
+        stikDebugWatch?.cancel()
     }
 
     private var driver: (any JitDriver)? { host?.jitDriver }
@@ -233,8 +243,9 @@ public final class JitCoordinator {
     /// whether or not the system ever says that StikDebug was opened: while
     /// the application is away nothing is read, and a debugger that attaches
     /// after the deadline is served as after any timeout, when the
-    /// application becomes the active one. A call that cannot be made, or gets
-    /// nothing in time, leaves the status off with its words.
+    /// application becomes the active one, or sooner, while Home shows with the
+    /// application the active one (`watchForLateAttach`). A call that cannot be
+    /// made, or gets nothing in time, leaves the status off with its words.
     public func turnOn() {
         guard let link = stikDebug else { return }
         guard status.askStikDebug(at: waitClock(), stikDebugOpenable: stikDebugOpenable, homeShowing: homeShowing)
@@ -333,18 +344,61 @@ public final class JitCoordinator {
         }
     }
 
-    /// The application announces the call's end in a timeout, once.
+    /// The application announces the call's end in a timeout, once, and a
+    /// debugger that attaches later is watched for.
     private func announceTimeout(from before: StikDebugCall) {
         guard case .waiting = before, case .timedOut = status.call else { return }
         host?.jitAnnounceTimeout()
+        watchForLateAttach()
     }
 
-    /// Stops the tasks of the call: the open that has not answered, the poll
-    /// and the deadline.
+    /// Watches for a debugger that attaches after the call timed out: the
+    /// person confirms in StikDebug and comes back, and the attach lands a few
+    /// seconds later, with no further turn of the application to show it.
+    /// Home keeps offering the call again, and Start is not held, but a
+    /// debugger that is attached is prepared for as at any other look. The
+    /// attachment is read every poll interval for one wait limit, while the
+    /// call stands timed out, Home shows with a guest and the application is
+    /// the active one, and never otherwise: each of those ends the watch at
+    /// once, and the next activation (`settleStikDebugWait`) begins it again.
+    private func watchForLateAttach() {
+        stikDebugWatch?.cancel()
+        stikDebugWatch = nil
+        guard watchesForLateAttach else { return }
+        let generation = stikDebugGeneration
+        let until = waitClock() + StikDebugRequest.waitLimit
+        let sleep = watchSleep
+        stikDebugWatch = Task { [weak self] in
+            repeat {
+                await sleep(StikDebugRequest.pollInterval)
+            } while self?.lookForLateAttach(generation: generation, until: until) == true
+        }
+    }
+
+    private var watchesForLateAttach: Bool {
+        guard case .timedOut = status.call else { return false }
+        return applicationActive && homeShowingWithGuest
+    }
+
+    /// One look of the watch, after its sleep: true while it goes on. It
+    /// reads nothing once it can no longer serve what it finds. A debugger
+    /// that is attached is prepared for, which ends the call's words.
+    private func lookForLateAttach(generation: Int, until: TimeInterval) -> Bool {
+        guard !Task.isCancelled, generation == stikDebugGeneration, watchesForLateAttach, waitClock() < until,
+            readDebugger()
+        else { return false }
+        guard status.debuggerAttached else { return true }
+        prepareIfAttached()
+        return false
+    }
+
+    /// Stops the tasks of the call: the open that has not answered, the poll,
+    /// the deadline and the watch for a late attach.
     private func stopStikDebugTasks() {
         stikDebugOpening?.cancel()
         stikDebugPoll?.cancel()
         stikDebugDeadline?.cancel()
+        stikDebugWatch?.cancel()
         stikDebugGeneration += 1
     }
 
@@ -360,13 +414,25 @@ public final class JitCoordinator {
     /// itself makes it inactive, and the call is still in flight), so nothing
     /// is read meanwhile and the deadline still ends the wait; on the return
     /// the check for an attached debugger has run first, and the poll goes on
-    /// if the wait does, to its deadline.
+    /// if the wait does, to its deadline. A call that timed out has no poll
+    /// but the watch for a late attach, which stops while the application is
+    /// away and begins again at the return.
     public func settleStikDebugWait() {
-        guard case .waiting = status.call else { return }
-        if applicationActive {
-            startStikDebugPoll()
-        } else {
-            stikDebugPoll?.cancel()
+        switch status.call {
+        case .waiting:
+            if applicationActive {
+                startStikDebugPoll()
+            } else {
+                stikDebugPoll?.cancel()
+            }
+        case .timedOut:
+            if applicationActive {
+                watchForLateAttach()
+            } else {
+                stikDebugWatch?.cancel()
+            }
+        case .none:
+            break
         }
     }
 

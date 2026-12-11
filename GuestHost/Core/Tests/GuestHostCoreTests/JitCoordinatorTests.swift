@@ -90,6 +90,8 @@ private struct Rig {
     let clock: StepClock
     let lines: RecordedLines
     let link: FakeLink
+    /// The sleeps of the watch for a late attach, which last until released.
+    let watch = DeadlineSleeps()
 
     init(
         available: Bool = true, policy: JitLaunchPolicy = .automatic, withDriver: Bool = true,
@@ -116,12 +118,19 @@ private struct Rig {
             clock.now += clock.step
             await Task.yield()
         }
+        let watch = watch
+        coordinator.watchSleep = { await watch.sleep($0) }
     }
 }
 
 /// Why a wait of Home's call to StikDebug may not go on.
 enum WaitStops: CaseIterable {
     case jitNotOffered, launchKeepsTheEngine, homeLeft, memoryPreparedElsewhere
+}
+
+/// What ends the watch for a debugger that attaches after a timeout.
+enum WatchEnds: CaseIterable {
+    case theApplicationLeaves, homeLeaves, itsLimitPasses, theCallIsMadeAgain, aStartEndsTheCall
 }
 
 /// How a wait ends before its deadline, which has to stop the deadline.
@@ -787,6 +796,7 @@ struct JitCoordinatorTests {
         #expect(rig.coordinator.currentStatus.state == .timedOut)
         #expect(rig.host.timeouts == 1)
         #expect(rig.driver.reads == readsAtTheTap)
+        rig.coordinator.endStikDebugWait()
     }
 
     /// Both applications refresh the attachment as they resign, before the
@@ -841,6 +851,162 @@ struct JitCoordinatorTests {
             #expect(rig.coordinator.turnOnOffered)
         }
         pollSleep.release()
+    }
+
+    // MARK: A debugger that attaches after the timeout
+
+    /// The person confirms in StikDebug after the wait ended, and the attach
+    /// lands while Home stays visible and the application the active one,
+    /// whether the timeout came while the application was away (and it came
+    /// back before the attach) or while it was in front: Home notices, and
+    /// prepares the memory, with no other turn of the application.
+    @Test(arguments: [true, false])
+    func aDebuggerThatAttachesAfterTheTimeoutWhileHomeStaysActiveIsServed(awayAtTheTimeout: Bool) async {
+        let rig = Rig(step: awayAtTheTimeout ? 1 : StikDebugRequest.waitLimit)
+        let sleeps = DeadlineSleeps()
+        rig.coordinator.deadlineSleep = { await sleeps.sleep($0) }
+        rig.coordinator.refresh()
+        if awayAtTheTimeout {
+            rig.host.active = false
+            rig.coordinator.turnOn()
+            await turns { sleeps.isSleeping }
+            rig.clock.now += StikDebugRequest.waitLimit
+            sleeps.release()
+            await turns { rig.coordinator.status.call == .timedOut }
+            for _ in 0..<50 { await Task.yield() }
+            #expect(rig.watch.started.isEmpty, "a watch began while the application was away")
+            // The return: the activation reads once (nothing is there yet), then settles the call.
+            rig.host.active = true
+            rig.coordinator.prepareIfAttached()
+            rig.coordinator.settleStikDebugWait()
+        } else {
+            rig.coordinator.turnOn()
+            await rig.coordinator.waitForStikDebugCall()
+        }
+        #expect(rig.coordinator.status.call == .timedOut)
+        #expect(rig.host.timeouts == 1)
+        await turns { rig.watch.isSleeping }
+        #expect(rig.watch.started == [StikDebugRequest.pollInterval])
+        #expect(rig.coordinator.turnOnOffered, "the call can be made again")
+        #expect(!rig.coordinator.startWaitsForStikDebug, "Start is not held")
+
+        // A look finds nothing and the watch goes on.
+        let reads = rig.driver.reads
+        rig.watch.release()
+        await turns { rig.watch.started.count == 2 }
+        #expect(rig.driver.reads == reads + 1)
+        #expect(rig.coordinator.currentStatus.state == .timedOut)
+
+        // The debugger attaches: the next look prepares the memory.
+        rig.driver.attached = true
+        rig.watch.release()
+        await turns { rig.coordinator.requestInFlight || rig.coordinator.status.region != .unprepared }
+        await rig.coordinator.waitForJit()
+        #expect(rig.coordinator.currentStatus.state == .active)
+        #expect(rig.driver.asked.count == 1)
+        #expect(rig.host.timeouts == 1, "the attach after a timeout announces no second timeout")
+        #expect(rig.watch.started.count == 2, "the watch went on after the memory was prepared")
+        #expect(!rig.watch.isSleeping)
+    }
+
+    /// A debugger that attached before the return is served by the return, as
+    /// without a watch, and begins none.
+    @Test func aDebuggerThatAttachedBeforeTheReturnIsServedAtTheReturnAndNoWatchBegins() async {
+        let rig = Rig()
+        let sleeps = DeadlineSleeps()
+        rig.coordinator.deadlineSleep = { await sleeps.sleep($0) }
+        rig.coordinator.refresh()
+        rig.host.active = false
+        rig.coordinator.turnOn()
+        await turns { sleeps.isSleeping }
+        rig.clock.now += StikDebugRequest.waitLimit
+        sleeps.release()
+        await turns { rig.coordinator.status.call == .timedOut }
+
+        rig.driver.attached = true
+        rig.host.active = true
+        rig.coordinator.prepareIfAttached()
+        rig.coordinator.settleStikDebugWait()
+        await rig.coordinator.waitForJit()
+        #expect(rig.coordinator.currentStatus.state == .active)
+        #expect(rig.driver.asked.count == 1)
+        for _ in 0..<50 { await Task.yield() }
+        #expect(rig.watch.started.isEmpty, "a watch began for a call that is no longer timed out")
+        #expect(rig.host.timeouts == 1)
+    }
+
+    /// The watch reads only while it can serve what it finds: it ends as the
+    /// application leaves the front (and begins again at the return), as
+    /// Home goes away, after one wait limit, when the call is made again and
+    /// when a start ends the call, and nothing is read or slept after.
+    @Test(arguments: WatchEnds.allCases)
+    func theWatchForALateAttachEndsWhereItCannotServeAndNothingIsReadAfter(_ end: WatchEnds) async {
+        let rig = Rig(step: StikDebugRequest.waitLimit)
+        rig.coordinator.refresh()
+        rig.coordinator.turnOn()
+        await rig.coordinator.waitForStikDebugCall()
+        await turns { rig.watch.isSleeping }
+        #expect(rig.watch.started.count == 1, "\(end): the watch did not begin")
+        var reads = rig.driver.reads
+        let pollSleep = SleepGate()
+
+        switch end {
+        case .theApplicationLeaves:
+            rig.host.active = false
+            rig.coordinator.settleStikDebugWait()
+            await turns { rig.watch.cancelled == 1 }
+            #expect(rig.watch.cancelled == 1, "\(end): the sleep of the watch was not cancelled")
+        case .homeLeaves:
+            rig.host.home = false
+            rig.watch.release()
+        case .itsLimitPasses:
+            rig.clock.now += StikDebugRequest.waitLimit
+            rig.watch.release()
+        case .theCallIsMadeAgain:
+            // The new call's poll looks once at the tap and then sleeps.
+            rig.coordinator.waitSleep = { _ in await pollSleep.wait() }
+            rig.coordinator.turnOn()
+            await turns { rig.watch.cancelled == 1 && pollSleep.isWaiting }
+            #expect(rig.watch.cancelled == 1, "\(end): the sleep of the watch was not cancelled")
+            #expect(rig.coordinator.currentStatus.state == .waiting)
+            reads = rig.driver.reads
+        case .aStartEndsTheCall:
+            rig.coordinator.endStikDebugWait()
+            await turns { rig.watch.cancelled == 1 }
+            #expect(rig.watch.cancelled == 1, "\(end): the sleep of the watch was not cancelled")
+        }
+        for _ in 0..<50 { await Task.yield() }
+        #expect(rig.watch.started.count == 1, "\(end): the watch slept again")
+        #expect(!rig.watch.isSleeping, "\(end): the watch still sleeps")
+        #expect(rig.driver.reads == reads, "\(end): the debugger was read after the watch ended")
+        #expect(rig.host.timeouts == 1)
+
+        if end == .theApplicationLeaves {
+            // The return begins it again, with a limit of its own.
+            rig.host.active = true
+            rig.coordinator.settleStikDebugWait()
+            await turns { rig.watch.isSleeping }
+            #expect(rig.watch.started.count == 2, "\(end): the return did not begin the watch again")
+            rig.coordinator.endStikDebugWait()
+        }
+        rig.coordinator.endStikDebugWait()
+        pollSleep.release()
+    }
+
+    /// A coordinator that goes away takes its watch with it.
+    @Test func aWatchForALateAttachDoesNotOutliveItsCoordinator() async {
+        let watch = DeadlineSleeps()
+        do {
+            let rig = Rig(step: StikDebugRequest.waitLimit)
+            rig.coordinator.watchSleep = { await watch.sleep($0) }
+            rig.coordinator.refresh()
+            rig.coordinator.turnOn()
+            await rig.coordinator.waitForStikDebugCall()
+            await turns { watch.isSleeping }
+            #expect(watch.cancelled == 0)
+        }
+        await turns { watch.cancelled == 1 }
+        #expect(watch.cancelled == 1)
     }
 
     /// The deadline is a timeout like any other: a debugger that attaches
