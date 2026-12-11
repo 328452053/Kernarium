@@ -601,6 +601,13 @@ slowing a tight syscall loop on the JIT. Compare whole-workload latency
 on both engines, including the slowest worker, when changing a hot clock
 read.
 
+Skipping timer-poll clock reads while a deadline was distant was expected
+to speed up syscall-heavy workloads. Rejected after the gate cut clock
+reads and sped up signal delivery and large cross-process reads but missed
+the required improvement on the tight syscall loop. Measure syscall
+latency on both engines and at multiple vCPU counts when reducing work
+at a checkpoint.
+
 ## Kernel frame pointers
 
 | Attempt | Disposition and lesson |
