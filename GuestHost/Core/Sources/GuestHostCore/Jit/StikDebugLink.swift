@@ -69,4 +69,14 @@ public struct JitDebuggerGate: Sendable {
         let value = environment[setting]
         return debugBuild ? value == "1" : value != "0"
     }
+
+    /// The way Home reaches StikDebug in a build: `link` where an attached
+    /// debugger counts as serving, and none where it never would (a Debug
+    /// build the launch does not say serves). A call made there could only
+    /// wait out its deadline, so Home does not offer it.
+    public func offering(
+        _ link: StikDebugLink, in environment: [String: String], debugBuild: Bool
+    ) -> StikDebugLink? {
+        serves(in: environment, debugBuild: debugBuild) ? link : nil
+    }
 }
