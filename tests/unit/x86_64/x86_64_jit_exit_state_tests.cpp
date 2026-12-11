@@ -72,6 +72,13 @@ struct Program {
 		bytes.insert(bytes.end(), instruction);
 		return *this;
 	}
+
+	Program &add_bytes(const std::vector<std::uint8_t> &instruction)
+	{
+		at.push_back(code_base + bytes.size());
+		bytes.insert(bytes.end(), instruction.begin(), instruction.end());
+		return *this;
+	}
 };
 
 struct Machine {
@@ -613,6 +620,157 @@ void vector_exits()
 	}
 }
 
+bool vector_bytes_are(const x86_64::CpuState &cpu, unsigned reg, std::size_t first,
+	std::size_t last, std::byte value)
+{
+	const auto &ymm = cpu.vectors[reg];
+	return std::all_of(ymm.begin() + first, ymm.begin() + last,
+		[value](std::byte byte) { return byte == value; });
+}
+
+/* A register defined twice in one block. The first value has been published at
+ * an instruction boundary and may be kept for reuse; the second replaces it and
+ * must be published before the next instruction can fault or exit. A register
+ * that is written only once, as in vector_exits, cannot tell a translator that
+ * keeps a replaced value's "already published" mark from one that drops it.
+ * The registers are the upper halves of YMM0 to YMM3, which only a 256-bit
+ * instruction writes in full; MM0; and the direction flag. Each case exits by a
+ * page fault on a load that touches none of them, and by SYSCALL. */
+void redefinitions()
+{
+	using Bytes = std::vector<std::uint8_t>;
+	struct Case {
+		const char *name;
+		std::vector<Bytes> instructions;
+		void (*prepare)(Machine &, x86_64::CpuState &);
+		void (*check)(const x86_64::CpuState &, const std::string &);
+	};
+	static constexpr std::uint64_t first_mmx = 0x0123456789abcdefULL;
+	static constexpr std::uint64_t second_mmx = 0xfedcba9876543210ULL;
+	const Bytes ones0{0xc5, 0xfd, 0x76, 0xc0};   // vpcmpeqd ymm0, ymm0, ymm0
+	const Bytes ones2{0xc5, 0xed, 0x76, 0xd2};   // vpcmpeqd ymm2, ymm2, ymm2
+	const Bytes ones3{0xc5, 0xe5, 0x76, 0xdb};   // vpcmpeqd ymm3, ymm3, ymm3
+	const Bytes zero0{0xc5, 0xf9, 0xef, 0xc0};   // vpxor xmm0, xmm0, xmm0
+	const Bytes zero2{0xc5, 0xe9, 0xef, 0xd2};   // vpxor xmm2, xmm2, xmm2
+	const Bytes zero3{0xc5, 0xe1, 0xef, 0xdb};   // vpxor xmm3, xmm3, xmm3
+	const Bytes copy0{0xc5, 0xf9, 0x6f, 0xc1};   // vmovdqa xmm0, xmm1
+	const Bytes load0{0xc5, 0xfe, 0x6f, 0x07};   // vmovdqu ymm0, [rdi]
+	const Bytes inc_rax{0x48, 0xff, 0xc0};       // inc rax
+	const Bytes inc_rcx{0x48, 0xff, 0xc1};       // inc rcx
+	const Bytes std_{0xfd};                      // std
+	const Bytes cld{0xfc};                       // cld
+	const Bytes movq_rbx{0x48, 0x0f, 0x6e, 0xc3}; // movq mm0, rbx
+	const Bytes movq_rcx{0x48, 0x0f, 0x6e, 0xc1}; // movq mm0, rcx
+	const auto none = [](Machine &, x86_64::CpuState &) {};
+	const std::vector<Case> cases_to_run = {
+		{"YMM0 zeroed by a VEX.128 idiom", {ones0, zero0}, none,
+			[](const x86_64::CpuState &cpu, const std::string &label) {
+				expect(vector_bytes_are(cpu, 0, 0, 32, std::byte{0}), label,
+					"YMM0 is zero");
+			}},
+		{"YMM0 low half copied, upper half zeroed", {ones0, copy0},
+			[](Machine &, x86_64::CpuState &cpu) {
+				cpu.vectors[1].fill(std::byte{0x5a});
+			},
+			[](const x86_64::CpuState &cpu, const std::string &label) {
+				expect(vector_bytes_are(cpu, 0, 0, 16, std::byte{0x5a}), label,
+					"XMM0 is the copy");
+				expect(vector_bytes_are(cpu, 0, 16, 32, std::byte{0}), label,
+					"YMM0 upper half is zero");
+			}},
+		{"YMM0 zeroed after other instructions",
+			{ones0, inc_rax, inc_rcx, inc_rax, copy0, inc_rcx, inc_rax},
+			[](Machine &, x86_64::CpuState &cpu) {
+				cpu.vectors[1].fill(std::byte{0x5a});
+			},
+			[](const x86_64::CpuState &cpu, const std::string &label) {
+				expect(vector_bytes_are(cpu, 0, 0, 16, std::byte{0x5a}), label,
+					"XMM0 is the copy");
+				expect(vector_bytes_are(cpu, 0, 16, 32, std::byte{0}), label,
+					"YMM0 upper half is zero");
+			}},
+		{"YMM0 replaced by a 256-bit load", {ones0, load0},
+			[](Machine &machine, x86_64::CpuState &cpu) {
+				cpu.gpr(Register::rdi) = first_load;
+				for (std::uint8_t index = 0; index < 32; ++index)
+					machine.data[first_load - data_base + index] =
+						static_cast<std::byte>(index + 1);
+			},
+			[](const x86_64::CpuState &cpu, const std::string &label) {
+				bool same = true;
+				for (std::size_t index = 0; index < 32; ++index)
+					same = same && cpu.vectors[0][index] ==
+						static_cast<std::byte>(index + 1);
+				expect(same, label, "YMM0 is the load");
+			}},
+		{"YMM3 zeroed beside YMM2", {ones2, ones3, zero3}, none,
+			[](const x86_64::CpuState &cpu, const std::string &label) {
+				expect(vector_bytes_are(cpu, 2, 0, 32, std::byte{0xff}), label,
+					"YMM2 is kept");
+				expect(vector_bytes_are(cpu, 3, 0, 32, std::byte{0}), label,
+					"YMM3 is zero");
+			}},
+		{"YMM2 zeroed beside YMM3", {ones2, ones3, zero2}, none,
+			[](const x86_64::CpuState &cpu, const std::string &label) {
+				expect(vector_bytes_are(cpu, 2, 0, 32, std::byte{0}), label,
+					"YMM2 is zero");
+				expect(vector_bytes_are(cpu, 3, 0, 32, std::byte{0xff}), label,
+					"YMM3 is kept");
+			}},
+		{"MM0 written twice", {movq_rbx, movq_rcx},
+			[](Machine &, x86_64::CpuState &cpu) {
+				cpu.gpr(Register::rbx) = first_mmx;
+				cpu.gpr(Register::rcx) = second_mmx;
+			},
+			[](const x86_64::CpuState &cpu, const std::string &label) {
+				expect(cpu.mmx[0] == second_mmx && cpu.x87[0].sign_exponent == 0xffff,
+					label, "MM0 is the second value");
+			}},
+		{"direction flag set, then cleared", {std_, cld}, none,
+			[](const x86_64::CpuState &cpu, const std::string &label) {
+				expect((cpu.rflags & x86_64::rflags_direction) == 0, label,
+					"DF is clear");
+			}},
+		{"direction flag cleared, then set", {cld, std_}, none,
+			[](const x86_64::CpuState &cpu, const std::string &label) {
+				expect((cpu.rflags & x86_64::rflags_direction) != 0, label,
+					"DF is set");
+			}},
+	};
+	for (const auto &test : cases_to_run) {
+		for (const bool by_fault : {true, false}) {
+			const std::string label = std::string{"redefinition "} + test.name +
+				(by_fault ? " fault" : " syscall");
+			Program program;
+			for (const auto &instruction : test.instructions)
+				program.add_bytes(instruction);
+			const auto exits_at = program.at.size();
+			if (by_fault)
+				program.add({0x48, 0x8b, 0x06}); // mov rax, [rsi]
+			else
+				program.add({0x0f, 0x05});       // syscall
+			program.add({0x0f, 0x05});
+			Machine machine{program};
+			auto cpu = entry_state();
+			cpu.gpr(Register::rsi) = unmapped;
+			test.prepare(machine, cpu);
+			const auto result = machine.run(cpu, 4096);
+			dump(label, result, cpu, machine.digest());
+			if (by_fault) {
+				expect(result.reason == ExitReason::memory_fault, label, "reason");
+				expect_fault(result, unmapped, MemoryAccess::read, label);
+				expect(result.retired_instructions == exits_at, label, "retired");
+				expect(cpu.rip == program.at[exits_at], label, "rip");
+			} else {
+				expect(result.reason == ExitReason::system_call, label, "reason");
+				expect(result.retired_instructions == exits_at + 1, label, "retired");
+				expect(cpu.rip == program.at[exits_at + 1], label, "rip");
+			}
+			test.check(cpu, label);
+		}
+	}
+}
+
 /* The far cases. Each block counts itself with a locked add across a granule,
  * pushes and pops fourteen times in the same page, and loads once from another
  * page that shares its lookup slot, so every block misses, and branches to the
@@ -747,6 +905,7 @@ int main(int argc, char **argv)
 		}
 		stepped_locked_add();
 		vector_exits();
+		redefinitions();
 	}
 	std::printf("exit state checks: %d, failed: %d\n", cases, failures);
 	return failures != 0 ? 1 : 0;
