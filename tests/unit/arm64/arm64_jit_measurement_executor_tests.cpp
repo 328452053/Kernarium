@@ -117,8 +117,11 @@ void loop_and_retry(Fixture& fixture) {
     std::fprintf(stderr, "A32 executor: %llu retries, %llu ns outer, %llu ns parts\n",
         static_cast<unsigned long long>(value(line, "a32_stores_retried")),
         static_cast<unsigned long long>(outer), static_cast<unsigned long long>(parts));
-    require(outer >= parts && (outer - parts) * 100 <= outer,
-        "A32 parts cover the request within one percent");
+    // The parts leave out the request's own clock reads, about 0.3 % of it, and an interrupt
+    // that lands between two reads adds about 6 us, which is 1.3 % of a run this short. Three
+    // percent holds both, and fails when the store part (5 % of the request) is left out.
+    require(outer >= parts && (outer - parts) * 100 <= outer * 3,
+        "A32 parts cover the request within three percent");
 }
 
 void v2_placement(Fixture& fixture) {
