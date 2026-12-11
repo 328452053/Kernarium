@@ -16,7 +16,8 @@ struct HomeView: View {
         @Bindable var model = model
         NavigationStack {
             GeometryReader { geo in
-                let wide = geo.size.width >= 700
+                let arrangement = HomeArrangement(size: geo.size)
+                let wide = arrangement != .narrow
                 Group {
                     if model.guest != nil, let fold = model.fold,
                         let pages = HomePages(fold, frame: geo.frame(in: .global))
@@ -25,12 +26,10 @@ struct HomeView: View {
                     } else if model.guest != nil {
                         ScrollViewReader { proxy in
                             ScrollView {
-                                if wide && geo.size.width > geo.size.height {
-                                    wideLayout
-                                } else if wide {
-                                    tallLayout
-                                } else {
-                                    narrowLayout
+                                switch arrangement {
+                                case .wide: wideLayout
+                                case .tall: tallLayout
+                                case .narrow: narrowLayout
                                 }
                             }
                             .onAppear {
@@ -43,6 +42,10 @@ struct HomeView: View {
                     }
                 }
             }
+            // Home has no field of its own, so a keyboard that a sheet or an
+            // alert brings up (docked or floating) neither shortens the space
+            // the arrangement is chosen from nor lifts Start.
+            .ignoresSafeArea(.keyboard)
             .background(Color(.systemGroupedBackground))
             // The control under the JIT status comes and goes with the wait:
             // the rows below it slide instead of jumping.
