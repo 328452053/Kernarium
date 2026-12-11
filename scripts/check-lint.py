@@ -334,21 +334,22 @@ def rekey_transitions(root, tools, language, before_rev, after_rev):
         tree=after_rev,
         paths=ordered,
     )
-    before_jobs = [
-        job for job in before_selection.select([language], batch=True) if job[0] in changed
+    before_paths = dict(before_selection.matching_candidates([language]))
+    after_paths = {path for path, _ in after_selection.matching_candidates([language])}
+    paired = [
+        (path, before_paths[path])
+        for path in sorted(before_paths.keys() & after_paths & changed)
+        if before_selection.tracked[path] == after_selection.tracked[path]
+        and (after_rev is not None or (root / path).is_file())
     ]
-    after_jobs = [
-        job for job in after_selection.select([language], batch=True) if job[0] in changed
-    ]
-    if not before_jobs and not after_jobs:
-        return []
-    before_map = {job[0]: job for job in before_jobs}
-    after_map = {job[0]: job for job in after_jobs}
+    before_selection.prefetch(path for path, _ in paired)
+    after_selection.prefetch(path for path, _ in paired)
+    before_map = {job[0]: job for job in before_selection.jobs(paired)}
+    after_map = {job[0]: job for job in after_selection.jobs(paired)}
     candidates = [
         before_map[path]
         for path in sorted(before_map.keys() & after_map.keys())
         if before_map[path] == after_map[path]
-        and before_selection.tracked.get(path) == after_selection.tracked.get(path)
     ]
     if not candidates:
         return []
@@ -576,35 +577,44 @@ def apply_transitions(base, transitions, target):
     return +allowed
 
 
+def committed_baseline_oid(root, rev, filename):
+    entry = git(root, "ls-tree", "-z", rev, "--", filename)
+    if not entry:
+        return None
+    return entry.split(b"\t", 1)[0].split()[2].decode()
+
+
 def verify_shrinkage(
     root, tools, language, filename, allowances, merge_cap=None, extra_ignored=None
 ):
     verify_history_complete(root, filename)
     history = baseline_commits(root, filename)
-    revisions = ["HEAD", *(rev for commit, parents in history for rev in (commit, *parents))]
-    blobs = git_blobs(root, (f"{rev}:{filename}" for rev in revisions), allow_missing=True)
-    tracked_data = blobs[f"HEAD:{filename}"]
-    if tracked_data is None:
+    head = FORMAT["revision"](root, "HEAD")
+    revisions = [head, *(rev for commit, parents in history for rev in (commit, *parents))]
+    # A tree entry can name a missing object. Only an absent entry means
+    # this revision predates enrollment.
+    oids = {rev: committed_baseline_oid(root, rev, filename) for rev in dict.fromkeys(revisions)}
+    tracked_oid = oids[head]
+    if tracked_oid is None:
         if history:
             raise ValueError(f"{filename}: committed baseline was deleted")
         return
     if not history:
         raise ValueError(f"{filename}: committed baseline history is unavailable")
-    parsed = {
-        data: parse_committed_baseline(data) for data in set(blobs.values()) if data is not None
-    }
-    tracked = parsed[tracked_data]
+    blobs = git_blobs(root, (oid for oid in oids.values() if oid is not None))
+    parsed = {oid: parse_committed_baseline(data) for oid, data in blobs.items()}
+    tracked = parsed[tracked_oid]
     cap = tracked if merge_cap is None else merge_cap
     if grew(allowances, cap):
         raise ValueError(f"{filename}: working baseline grew relative to HEAD")
     ignored = ignore_revs(root) | (extra_ignored or set())
     rekey_cache = {}
     for commit, parents in history:
-        current = parsed.get(blobs[f"{commit}:{filename}"])
+        current = parsed.get(oids[commit])
         if not parents and current:
             raise ValueError(f"{filename}: root commit {commit[:12]} lacks parent baseline history")
         for parent in parents:
-            previous = parsed.get(blobs[f"{parent}:{filename}"])
+            previous = parsed.get(oids[parent])
             if previous is None:
                 continue
             if current is None:

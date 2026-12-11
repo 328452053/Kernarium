@@ -31,6 +31,7 @@ CONFIG = {
 }
 SWIFT_FORMAT = ["/usr/bin/xcrun", "swift-format"]
 SWIFT_VERSION = b"6.4.4"
+GIT_BLOB_BATCH_SIZE = 64
 
 
 def invoke(command, root, data=None, *, accepted=(0,), timeout=25):
@@ -52,12 +53,18 @@ def git(root, *args):
     return invoke(["/usr/bin/git", *args], root)
 
 
-def git_blobs(root, queries, *, allow_missing=False):
+def git_blobs(root, queries):
     queries = list(dict.fromkeys(queries))
-    if not queries:
-        return {}
     if any("\n" in query or "\0" in query for query in queries):
         raise ValueError("invalid path in git blob query")
+    blobs = {}
+    for start in range(0, len(queries), GIT_BLOB_BATCH_SIZE):
+        batch = queries[start : start + GIT_BLOB_BATCH_SIZE]
+        blobs.update(read_blob_batch(root, batch))
+    return blobs
+
+
+def read_blob_batch(root, queries):
     raw = invoke(
         ["/usr/bin/git", "cat-file", "--batch"],
         root,
@@ -72,9 +79,6 @@ def git_blobs(root, queries, *, allow_missing=False):
             raise ValueError(f"truncated git cat-file response for {query}")
         header = raw[offset:newline]
         offset = newline + 1
-        if allow_missing and header == os.fsencode(query) + b" missing":
-            blobs[query] = None
-            continue
         parts = header.split()
         if len(parts) != 3 or parts[1] != b"blob":
             raise ValueError(f"expected blob at {query}, got: {os.fsdecode(header)}")
@@ -190,10 +194,7 @@ class Selection:
             policy_paths = (POLICY["MANIFEST"], POLICY["DIALECTS"])
             for path in policy_paths:
                 POLICY["require_regular"](self.tracked, path)
-            queries = {f"{self.tree}:{path}": path for path in policy_paths}
-            self.blobs.update(
-                (queries[query], data) for query, data in git_blobs(root, queries).items()
-            )
+            self.prefetch(policy_paths)
         else:
             self.tracked = {}
             for path, mode, _, stage in index_entries(root):
@@ -245,6 +246,13 @@ class Selection:
             raise ValueError(f"working configuration differs from selected snapshot: {path}")
         return str(config)
 
+    def prefetch(self, paths):
+        if self.tree:
+            queries = {f"{self.tree}:{path}": path for path in paths}
+            self.blobs.update(
+                (queries[query], data) for query, data in git_blobs(self.root, queries).items()
+            )
+
     def matching_candidates(self, languages):
         for path in self.candidates:
             file = Path(path)
@@ -264,18 +272,10 @@ class Selection:
                     ".bash": "shell",
                     ".md": "markdown",
                 }.get(suffix)
-            if family in languages or (family is None and "shell" in languages and not suffix):
-                yield path, family
-
-    def select(self, languages, *, batch=False):
-        candidates = self.matching_candidates(languages)
-        if batch and self.tree:
-            candidates = list(candidates)
-            queries = {f"{self.tree}:{path}": path for path, _ in candidates}
-            self.blobs.update(
-                (queries[query], data) for query, data in git_blobs(self.root, queries).items()
-            )
-        for path, family in candidates:
+            if family not in languages and not (
+                family is None and "shell" in languages and not suffix
+            ):
+                continue
             if not (self.staged or self.tree):
                 # A tracked path may have been deleted or replaced locally.
                 # Detect a symlink even when its target is missing.
@@ -288,6 +288,13 @@ class Selection:
                     raise
                 if not source.exists():
                     continue
+            yield path, family
+
+    def select(self, languages):
+        return self.jobs(self.matching_candidates(languages))
+
+    def jobs(self, candidates):
+        for path, family in candidates:
             dialect = None
             if family in {None, "shell"}:
                 if self.staged or self.tree:

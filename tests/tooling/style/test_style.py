@@ -114,6 +114,11 @@ class RepoCase(unittest.TestCase):
         self.stage_and_commit(message, *paths)
         return self.git("rev-parse", "HEAD")
 
+    def remove_loose_blob(self, rev, path):
+        oid = self.git("rev-parse", f"{rev}:{path}")
+        (self.repo / ".git/objects" / oid[:2] / oid[2:]).unlink()
+        return oid
+
     def formatter(self, *args, **kwargs):
         return self.run_command(sys.executable, FORMATTER, *args, **kwargs)
 
@@ -865,15 +870,12 @@ class LintCases(RepoCase):
             "shell": ("fresh.sh", "#!/bin/sh\nunused=hi\necho hello\n"),
             "markdown": ("fresh.md", "Title\n=====\n\n```\ncode\n```\n"),
         }
-        paths = []
         for family, (path, data) in fixtures.items():
-            name = f"tools/style/baselines/{family}.tsv"
-            self.put(name, "")
-            self.put(path, data)
-            paths.extend((path, name))
-        self.stage_and_commit("Add lint sources", *paths)
-        for family, (path, _) in fixtures.items():
             with self.subTest(family=family):
+                name = LINT["BASELINES"][family]
+                self.put(name, "")
+                self.put(path, data)
+                self.stage_and_commit("Add lint source", path, name)
                 self.linter(family, expected=1, text=f"{path}:")
 
     BASELINE = "tools/style/baselines/python.tsv"
@@ -883,6 +885,75 @@ class LintCases(RepoCase):
         self.put(self.BASELINE, contents)
         self.stage_and_commit("Enroll baseline", self.BASELINE)
         return contents
+
+    def test_missing_parent_blob_is_not_first_enrollment(self):
+        self.put("one.py", "import math\n")
+        self.stage_and_commit("Add source without a baseline", "one.py")
+        initial = self.enroll()
+        peers = {family: path for family, path in LINT["BASELINES"].items() if family != "python"}
+        # Reuse the same blob to exercise ancestry for each baseline family.
+        for path in peers.values():
+            self.put(path, initial)
+        self.stage_and_commit("Enroll the other baseline families", *peers.values())
+        self.linter("python", text="1 findings, 0 new, 0 stale")
+        for family, path in peers.items():
+            LINT["verify_shrinkage"](
+                self.repo, fixture_tools(), family, path, LINT["baseline"](initial)
+            )
+
+        self.put("two.py", "import os\n")
+        self.git("add", "--", "two.py")
+        grown = self.linter_baseline_snapshot("python")
+        for path in LINT["BASELINES"].values():
+            self.put(path, grown)
+        parent = self.git("rev-parse", "HEAD")
+        self.stage_and_commit("Grow the baselines", *LINT["BASELINES"].values(), "two.py")
+        self.linter("python", expected=1, text="committed baseline grew")
+        oid = self.remove_loose_blob(parent, self.BASELINE)
+        self.linter("python", expected=1, text=oid)
+        for family, path in peers.items():
+            with self.subTest(family=family), self.assertRaisesRegex(ValueError, oid):
+                LINT["verify_shrinkage"](
+                    self.repo, fixture_tools(), family, path, LINT["baseline"](grown)
+                )
+
+    def test_rekey_skips_unpaired_sources_with_missing_objects(self):
+        self.put("old.swift", "let old = 1\n")
+        self.put(LINT["BASELINES"]["swift"], LINT["HEADER"])
+        before = self.commit(
+            "Add Swift source and empty baseline", "old.swift", LINT["BASELINES"]["swift"]
+        )
+        self.remove_loose_blob(before, "old.swift")
+        (self.repo / "old.swift").unlink()
+        self.linter("swift", "--rekey", text="re-keyed 0 allowances")
+
+        self.git("rm", "--", "old.swift")
+        self.put("new.swift", "let new = 2\n")
+        after = self.commit("Replace the source with a different path", "new.swift")
+        self.remove_loose_blob(after, "new.swift")
+        self.assertEqual(
+            LINT["rekey_transitions"](self.repo, fixture_tools(), "swift", before, after), []
+        )
+
+    def test_git_blob_batches_are_bounded(self):
+        read_blobs = FORMAT["git_blobs"]
+        scope = read_blobs.__globals__
+        limit = 64
+        paths = [f"source-{n}.py" for n in range(limit + 1)]
+        for path in paths:
+            self.put(path, "value = 1\n")
+        self.stage_and_commit("Add sources for the blob reader", *paths)
+        invoke = scope["invoke"]
+        sizes = []
+
+        def record_batch(command, root, data, **kwargs):
+            sizes.append(len(data.splitlines()))
+            return invoke(command, root, data, **kwargs)
+
+        with patch.dict(scope, invoke=record_batch):
+            blobs = read_blobs(self.repo, [f"HEAD:{path}" for path in paths])
+        self.assertEqual(list(blobs.values()), [b"value = 1\n"] * len(paths))
+        self.assertEqual(sizes, [limit, 1])
 
     def test_ruff_shadowing_survives_embedded_line_number_changes(self):
         path = "shadowed.py"
@@ -910,7 +981,8 @@ class LintCases(RepoCase):
     def test_identical_rename_preserves_allowance_and_new_copy_fails(self):
         self.put("before.py", "import math\n")
         self.stage_and_commit("Add undiscovered import", "before.py")
-        contents = self.enroll()
+        contents = self.enroll(subprocess_cli=True)
+        self.assertIn("\nF401\t", contents)
         (self.repo / "nested").mkdir()
         self.git("mv", "--", "before.py", "nested/after.py")
         self.linter("python", text="0 new, 0 stale")
@@ -973,17 +1045,22 @@ class LintCases(RepoCase):
         for conflict in (False, True):
             with self.subTest(conflict=conflict):
                 ours = digest_order[0]
-                theirs = digest_order[1 if conflict else -1]
-                for branch, removed in (
-                    (f"topic-{conflict}", ours),
-                    (f"upstream-{conflict}", theirs),
+                theirs = digest_order[1 if conflict else -2]
+                for branch, removed, refresh in (
+                    (f"topic-{conflict}", ours, False),
+                    (f"upstream-{conflict}", theirs, not conflict),
                 ):
                     self.git("switch", "-c", branch, enrollment)
                     [(fixed, _, _)] = locations[removed]
                     self.put(fixed, "value = 1\n")
                     remaining = counts.copy()
                     del remaining[removed]
-                    self.put(self.BASELINE, LINT["render"](remaining))
+                    expected = LINT["render"](remaining)
+                    if refresh:
+                        self.linter("python", "--refresh", text="refreshed 1 stale allowances")
+                        self.assertEqual((self.repo / self.BASELINE).read_text(), expected)
+                    else:
+                        self.put(self.BASELINE, expected)
                     self.stage_and_commit("Remove one unused import", fixed, self.BASELINE)
 
                 self.git("switch", f"topic-{conflict}")
