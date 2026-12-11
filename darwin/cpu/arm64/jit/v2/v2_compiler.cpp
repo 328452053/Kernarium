@@ -1089,6 +1089,10 @@ UnitSpan scan_unit(std::span<const std::uint32_t> words, bool tracked,
 void lower_unit(UnitBuilder &unit,
 		std::span<const std::uint32_t> words, const UnitPlan &plan) noexcept
 {
+	/* The check is for a caller's mistake and does not read the words: that
+	 * they are the words the plan decoded is the caller's to keep. A refusal
+	 * is a lowering failure, which the executor ends in a fatal event, and
+	 * not a unit to lower again or a word to run alone. */
 	if (words.size() != unit.length() || plan.count() != words.size() ||
 	    plan.tracked() != unit.tracking()) {
 		unit.fail();

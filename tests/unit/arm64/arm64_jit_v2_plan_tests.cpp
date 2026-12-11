@@ -12,7 +12,8 @@
  * without the top-byte tag, with the guest in each streaming mode, for
  * builders that run out of room and so retry from a prefix. One plan
  * serves the whole stream, so a plan that keeps what an earlier unit left
- * is caught too. A plan is refused for a unit it was not made for.
+ * is caught too. The lowering uses the decodes of the scan and not a decode
+ * of its own. A plan is refused for a unit it was not made for.
  */
 #include "jit_test_support.hpp"
 #include "cpu/arm64/detail/memory_copy_set.hpp"
@@ -472,6 +473,60 @@ void the_stream_reaches_every_kind_of_word_the_plan_holds()
 		require(kinds_seen[kind] != 0U, "a kind of word is never planned by the stream");
 }
 
+/* The lowering reads the decodes of the scan and does not decode the words
+ * again. CTZ is the host's own word where the host has FEAT_CSSC and a
+ * sequence of the compiler's own where it has not, so a unit scanned under
+ * one host and lowered under the other shows which of the two decodes the
+ * lowering used. */
+void a_unit_is_lowered_from_the_decodes_of_its_scan()
+{
+	const std::array<std::uint32_t, 1> words{0x5ac0'1800U}; // ctz w0, w0
+	static v2::UnitBuilder unit;
+	static v2::UnitPlan plan;
+	const auto poor = uml::cpu::baseline_host_capabilities();
+	const auto rich = rich_host(false);
+	const auto lowered = [&](const v2::UnitPlan *scanned) {
+		unit.limit(v2::UnitBuilder::capacity_words, v2::UnitBuilder::maximum_sites);
+		unit.reset(0x40'0000U, 1, false, v2::UnitMode::linked);
+		if (scanned != nullptr)
+			v2::lower_unit(unit, words, *scanned);
+		else
+			v2::lower_unit(unit, words, std::uint8_t{0});
+		require(unit.ok(), "a CTZ is not lowered");
+		return capture(unit, 1);
+	};
+	const auto scan = [&](const uml::cpu::HostCapabilities &host) {
+		const uml::cpu::HostCapabilitiesScope scope{host};
+		require(v2::scan_unit(words, false, 0, plan).length == 1 && plan.count() == 1,
+			"a CTZ is not scanned");
+		require(plan.decoded(0).kind == (host.cssc ? Kind::data_processing : Kind::cssc),
+			"the host does not decide how a CTZ is decoded");
+	};
+	const auto alone = [&](const uml::cpu::HostCapabilities &host) {
+		const uml::cpu::HostCapabilitiesScope scope{host};
+		return lowered(nullptr);
+	};
+	const auto native = alone(rich);
+	const auto emulated = alone(poor);
+	require(!same(native, emulated), "the two hosts lower a CTZ alike");
+	/* Scanned where the host has CSSC and lowered where it has not. */
+	scan(rich);
+	{
+		const uml::cpu::HostCapabilitiesScope scope{poor};
+		require(same(lowered(&plan), native),
+			"the lowering does not use the decode of the scan: a CTZ scanned as the "
+			"host's own word is lowered as the sequence");
+	}
+	/* And the other way. */
+	scan(poor);
+	{
+		const uml::cpu::HostCapabilitiesScope scope{rich};
+		require(same(lowered(&plan), emulated),
+			"the lowering does not use the decode of the scan: a CTZ scanned as the "
+			"sequence is lowered as the host's own word");
+	}
+}
+
 void a_plan_is_refused_for_a_unit_it_was_not_made_for()
 {
 	const std::array<std::uint32_t, 4> words{0x9100'0400U, 0x9100'0400U, 0x9100'0400U,
@@ -504,6 +559,7 @@ int main()
 {
 	a_unit_lowered_from_its_plan_is_the_unit_of_its_words_on_their_own();
 	the_stream_reaches_every_kind_of_word_the_plan_holds();
+	a_unit_is_lowered_from_the_decodes_of_its_scan();
 	a_plan_is_refused_for_a_unit_it_was_not_made_for();
 	return 0;
 }
