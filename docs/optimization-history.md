@@ -1060,7 +1060,6 @@ repeated translation work.
 ## Guest user-memory synchronization
 
 Cache single-slot direct verdicts by mapping epoch and reuse the native space
-on each thread to avoid shared lock contention. The prototype reduced copy and
-signal times. The product uses a single guard to invalidate verdicts before
-slot changes. Cache only locally owned direct slots, whose validity the owning
-space can track.
+on each thread to avoid shared lock contention. Accepted, with larger copy and
+signal gains on the phone than on the Mac. Cache only locally owned direct
+slots so that one writer guard can invalidate verdicts before slot changes.
