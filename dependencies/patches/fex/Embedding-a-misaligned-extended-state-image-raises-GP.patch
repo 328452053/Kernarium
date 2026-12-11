@@ -13,10 +13,10 @@ Embedded, each now checks its address first and breaks with that fault.
  2 files changed, 33 insertions(+)
 
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-index 894555415ff4208c9db7a9350cbc2cb0beb48ed8..d5cdbb7510177f712fddaed61570a00c6c623b53 100644
+index 327116a1ca3676be43836fe551e676654e6cc6d8..fc72dca630bc1873199a8e62762bfe71d89a662c 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-@@ -1550,6 +1550,10 @@ private:
+@@ -1554,6 +1554,10 @@ private:
                              uint32_t Imm = 0, uint32_t Flags = 0);
    // Embedded, while RFLAGS.AC is set: an EmbedderAlignmentCheck op.
    void EmbedderAlignmentCheck(Ref Addr, uint32_t Alignment, bool Exempt);

@@ -208,7 +208,7 @@ index 82560621dc675f1280d874b82e7f5b3da4a6f8b8..ebc570f5fc630aabbc6ab298ce05f3a2
    }
  
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-index 82696a9f16859b84753478974bda1d7bcf628fc3..e6a85b74edb8763ef663db83b9e301203122cf09 100644
+index 5ba3f6b7dc3b28f0495187fd1e141c54f70bc42f..f4995d874784054ac0e7e375fa71af275df45fe5 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 @@ -176,6 +176,8 @@ void OpDispatchBuilder::IRETOp(OpcodeArgs) {
@@ -284,10 +284,10 @@ index 82696a9f16859b84753478974bda1d7bcf628fc3..e6a85b74edb8763ef663db83b9e30120
    auto NewRIP = GetRelocatedPC(Op);
    ExitFunction(NewRIP, BranchHint::CheckTF);
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-index e4b4d65e30cedfd64f2823964e8667fad6f64bf1..e87c3d39eee3b9b4c3b5ec32997f05cd6f3216f7 100644
+index c104541051d21e4f935fb3761e521bd7900ea548..6d49d131d9c7314038dcddf700c5c076cef698f8 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-@@ -1548,6 +1548,8 @@ private:
+@@ -1552,6 +1552,8 @@ private:
    // reads them.
    void EmbedderFPExceptions(Core::EmbedderFPKind Kind, IR::OpSize ElementSize, uint32_t Lanes, Ref Source1, Ref Source2 = nullptr,
                              uint32_t Imm = 0, uint32_t Flags = 0);

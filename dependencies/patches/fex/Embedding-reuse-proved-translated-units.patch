@@ -120,7 +120,7 @@ index d946b290bdb1e5775c85eec5af9e41771a45a98c..c5fb9dc0fae449da970424b7edf8412b
      virtual CompiledCode LoadCachedCode(std::span<const uint8_t> HostBytes) {
        return {};
 diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
-index eeb11722401f20df8b5697e18d32ee01bbcb4543..b7117dd80f9ac8a38eb66b2332f52f1ee82a4ee5 100644
+index 9149acf9c4af322557de34494495abeb07c44d3f..e45e4baa0c8b5b6f54031dab8abf4806bbeb534e 100644
 --- a/FEXCore/Source/Interface/Core/Core.cpp
 +++ b/FEXCore/Source/Interface/Core/Core.cpp
 @@ -61,6 +61,7 @@ $end_info$
@@ -131,7 +131,7 @@ index eeb11722401f20df8b5697e18d32ee01bbcb4543..b7117dd80f9ac8a38eb66b2332f52f1e
  #include <chrono>
  #include <condition_variable>
  #include <fcntl.h>
-@@ -861,7 +862,53 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
+@@ -862,7 +863,53 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
    };
  }
  
@@ -186,7 +186,7 @@ index eeb11722401f20df8b5697e18d32ee01bbcb4543..b7117dd80f9ac8a38eb66b2332f52f1e
    if (SourcecodeResolver && Config.GDBSymbols()) {
      auto MappedSection = SyscallHandler->LookupExecutableFileSection(Thread, GuestRIP);
      if (MappedSection) {
-@@ -905,7 +952,14 @@ ContextImpl::CompileCodeResult ContextImpl::CompileCode(FEXCore::Core::InternalT
+@@ -906,7 +953,14 @@ ContextImpl::CompileCodeResult ContextImpl::CompileCode(FEXCore::Core::InternalT
      // If the trap flag is set we generate single instruction blocks that each check to generate a single step exception.
      bool TFSet = Thread->CurrentFrame->State.flags[X86State::RFLAG_TF_RAW_LOC];
  
@@ -202,7 +202,7 @@ index eeb11722401f20df8b5697e18d32ee01bbcb4543..b7117dd80f9ac8a38eb66b2332f52f1e
  
      // Release the IR
      Thread->OpDispatcher->DelayedDisownBuffer();
-@@ -921,6 +975,8 @@ ContextImpl::CompileCodeResult ContextImpl::CompileCode(FEXCore::Core::InternalT
+@@ -922,6 +976,8 @@ ContextImpl::CompileCodeResult ContextImpl::CompileCode(FEXCore::Core::InternalT
        }
        ++Thread->CurrentFrame->Embedder.CodeBufferSplits;
        MaxInst = TotalInstructions / 2;
@@ -211,7 +211,7 @@ index eeb11722401f20df8b5697e18d32ee01bbcb4543..b7117dd80f9ac8a38eb66b2332f52f1e
        Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, GuestRIP, MaxInst);
        continue;
      }
-@@ -950,7 +1006,7 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
+@@ -951,7 +1007,7 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
    auto Thread = Frame->Thread;
    EmbedderFPSRGuard FPSRGuard {Embedded};
    FEXCORE_PROFILE_SCOPED("CompileBlock");
@@ -220,7 +220,7 @@ index eeb11722401f20df8b5697e18d32ee01bbcb4543..b7117dd80f9ac8a38eb66b2332f52f1e
  
    static_cast<ContextImpl*>(Thread->CTX)->SyscallHandler->PreCompile();
  
-@@ -963,6 +1019,47 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
+@@ -964,6 +1020,47 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
      return HostCode;
    }
  
@@ -268,7 +268,7 @@ index eeb11722401f20df8b5697e18d32ee01bbcb4543..b7117dd80f9ac8a38eb66b2332f52f1e
    Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, GuestRIP, MaxInst);
  
    std::optional<ExecutableFileSectionInfo> Region = SyscallHandler->LookupExecutableFileSection(Thread, GuestRIP);
-@@ -1007,7 +1104,7 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
+@@ -1008,7 +1105,7 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
    // Accumulate a JIT count now, as even if another thread raced us, it should count as a compile.
    FEXCORE_PROFILE_INSTANT_INCREMENT(Thread, AccumulatedJITCount, 1);
  

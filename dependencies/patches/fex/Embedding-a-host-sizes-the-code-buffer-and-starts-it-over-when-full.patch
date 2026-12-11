@@ -94,7 +94,7 @@ index ed9463c79cdfd92273c13b4c467da3e4d71efb2f..d946b290bdb1e5775c85eec5af9e4177
  
      // Header that can live at the start of a JIT block.
 diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
-index 24d429c3e2aaecb3edef6200365ba761e7069727..4eeed23b925308a7722d105b4c413370cb57c386 100644
+index cbb8312302aafd96c5e9d835f9bf7e4bc3c8b109..4f8c077fc2e68989c240ceaa82e2bbf5eb4ad707 100644
 --- a/FEXCore/Source/Interface/Core/Core.cpp
 +++ b/FEXCore/Source/Interface/Core/Core.cpp
 @@ -428,6 +428,9 @@ void ContextImpl::InitializeCompiler(FEXCore::Core::InternalThreadState* Thread)
@@ -125,7 +125,7 @@ index 24d429c3e2aaecb3edef6200365ba761e7069727..4eeed23b925308a7722d105b4c413370
    if (NewCodeBuffer) {
      // Allocate new CodeBuffer + L3 LookupCache and clear L1+L2 caches
      Thread->CPUBackend->ClearCache();
-@@ -859,54 +866,69 @@ ContextImpl::CompileCodeResult ContextImpl::CompileCode(FEXCore::Core::InternalT
+@@ -860,54 +867,69 @@ ContextImpl::CompileCodeResult ContextImpl::CompileCode(FEXCore::Core::InternalT
      }
    }
  

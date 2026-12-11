@@ -15,7 +15,7 @@ SetPackedRFLAG takes the mask of the flags it writes.
  3 files changed, 23 insertions(+), 12 deletions(-)
 
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-index beab90cee390279722cadb1ce824ebb931ae1248..278c9fd93f52eacc37e0f252ddba86a1905d39c3 100644
+index 5ac91a3e3e751cd64cfa3d3ccd8fa51d10c98854..bbfe26febf91d879e35dc5e264f789ec5a24b652 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 @@ -176,8 +176,9 @@ void OpDispatchBuilder::IRETOp(OpcodeArgs) {
@@ -59,7 +59,7 @@ index beab90cee390279722cadb1ce824ebb931ae1248..278c9fd93f52eacc37e0f252ddba86a1
    auto NewRIP = GetRelocatedPC(Op);
    ExitFunction(NewRIP, BranchHint::CheckTF);
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-index 17c46b06cd7a884e15efd192f6a6e642a8ab2c43..ca809269f5084737f2b20dc64bbad06909de94e3 100644
+index b285d2914b3fd8db4413569e579a655f63835b39..5eed9a41a641b409871319f62e5014b83d234e78 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
 @@ -1155,7 +1155,14 @@ public:
