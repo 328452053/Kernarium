@@ -122,15 +122,30 @@ final class HomeArrangementUITests: XCTestCase {
         keyboard.frame.width < app.frame.width - 1
     }
 
-    /// Floats or docks the keyboard with the pinch the system takes for it, a bounded number of times.
+    /// Drags a floating keyboard by the bar under it down to the bottom edge, where it docks.
+    @MainActor
+    private func dragKeyboardToTheBottom(_ keyboard: XCUIElement, in app: XCUIApplication) {
+        let frame = keyboard.frame
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let bar = origin.withOffset(CGVector(dx: frame.midX, dy: frame.maxY + 10))
+        bar.press(
+            forDuration: 0.3, thenDragTo: origin.withOffset(CGVector(dx: frame.midX, dy: app.frame.maxY - 4)))
+    }
+
+    /// Floats or docks the keyboard with the gesture the system takes for it (a pinch, and for docking a
+    /// drag of the floating keyboard to the bottom edge too), a bounded number of times.
     @MainActor
     @discardableResult
     private func putKeyboard(floating: Bool, in app: XCUIApplication) -> Bool {
         let keyboard = app.keyboards.firstMatch
-        for _ in 0..<4 where keyboard.exists && isFloating(keyboard, in: app) != floating {
+        for attempt in 0..<4 where keyboard.exists && isFloating(keyboard, in: app) != floating {
             // Let the keyboard settle first: a gesture aimed at one that is still moving is refused.
             _ = XCTWaiter.wait(for: [expectation(description: "the keyboard settles")], timeout: 1)
-            keyboard.pinch(withScale: floating ? 0.4 : 2.5, velocity: floating ? -1 : 2)
+            if floating || attempt % 2 == 0 {
+                keyboard.pinch(withScale: floating ? 0.4 : 2.5, velocity: floating ? -1 : 2)
+            } else {
+                dragKeyboardToTheBottom(keyboard, in: app)
+            }
             _ = XCTWaiter.wait(for: [expectation(description: "the keyboard lands")], timeout: 2.5)
         }
         return keyboard.exists && isFloating(keyboard, in: app) == floating
