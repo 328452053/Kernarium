@@ -19,7 +19,8 @@ Before changing a subsystem, read:
 - the nearest subsystem README.
 
 Inspect `git status --short` before editing. Preserve unrelated changes and
-avoid unrelated formatting churn. There is no repository-wide formatter.
+avoid unrelated formatting churn. Source formatting and lint follow the
+[style policy](tools/style/README.md) and its `check-style` workflow.
 
 ## Build and product boundaries
 

@@ -659,6 +659,11 @@ directory deleted unconditionally afterwards, rewrites release certificates to
 `keys/releasekey.x509.pem` (`verify-target-files.py --signed`), and requires
 `otacerts.zip` in system and recovery to trust only the release certificate.
 
+The [attended release request](../../tools/android-release-request) gates
+installation on the signing invocation's final result, checks selected signing
+keys against public identities from the prior release before transfer, and
+requires operator settlement after an interrupted run.
+
 ### Root files
 
 Releases may carry Magisk root files under `root/` (`init_boot-magisk.img` and

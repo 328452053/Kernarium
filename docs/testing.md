@@ -384,7 +384,8 @@ fixtures against the image producer.
 [Deckarium](../Deckarium/README.md#targets) owns the hosted application tests
 and the runtime-free Preview UI tests. Run each scheme's test action on a
 Simulator dedicated to the run. The hosted scheme needs the packaged x86-64
-runtime and graphics frameworks.
+runtime and graphics frameworks, and the Simulator's accessibility enabled as
+for [Andarium](#andarium): its tests read SwiftUI's accessibility tree.
 
 ```sh
 xcodebuild -project Deckarium/Deckarium.xcodeproj -scheme Deckarium \
