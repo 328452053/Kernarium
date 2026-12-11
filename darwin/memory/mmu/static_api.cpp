@@ -372,10 +372,7 @@ extern "C" int darwin_uml_vm_sync_from_backing(unsigned long address)
 #if UML_MEMORY_HAS_NATIVE_VM
 	if (range == AddressDomain::guest)
 		return 0;
-	auto native_space = uml::memory::native_address_space();
-	/* Kernel uaccess asks for every page it touches, nearly always one the
-	 * space maps directly, so that answer comes from one hold of its lock. */
-	return native_address_call(native_space, [&](auto &space) {
+	const auto sync = [&](auto &space) {
 		const auto direct = space.sync_direct_unless_shadow(
 			address, DARWIN_UML_GUEST_PAGE_SIZE);
 		if (direct <= 0)
@@ -386,7 +383,9 @@ extern "C" int darwin_uml_vm_sync_from_backing(unsigned long address)
 #else
 		return space.refresh(address, DARWIN_UML_GUEST_PAGE_SIZE);
 #endif
-	});
+	};
+	return uml::memory::bridge_call(uml::memory::borrow_native_address_space,
+		sync, [] {});
 #else
 	(void)address;
 	return 0;
