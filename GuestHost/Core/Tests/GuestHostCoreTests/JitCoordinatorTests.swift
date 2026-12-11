@@ -655,7 +655,7 @@ struct JitCoordinatorTests {
         #expect(rig.coordinator.stikDebugOpenable && rig.coordinator.turnOnOffered)
         rig.coordinator.turnOn()
         #expect(rig.coordinator.currentStatus.state == .waiting)
-        await Task.yield()
+        await turns { !rig.link.opened.isEmpty }
         #expect(
             rig.link.opened.map(\.absoluteString)
                 == ["stikdebug://enable-jit?bundle-id=com.example.app&pid=4242&script-name=universal.js"])
@@ -1119,29 +1119,33 @@ struct JitCoordinatorTests {
 
     /// A wait that ends before its deadline stops the deadline, whichever way
     /// it ends, so that none is left to end a later call's wait or to keep
-    /// the sleep.
+    /// the sleep. Each end comes once the deadline is asleep: the poll, the
+    /// open and the activation wait for the test, so that the order of the
+    /// tasks the tap made decides nothing.
     @Test(arguments: EarlyEnds.allCases)
     func aWaitThatEndsEarlyCancelsItsDeadline(_ end: EarlyEnds) async {
-        let rig = Rig(step: end == .thePollTimesOut ? StikDebugRequest.waitLimit : 1)
+        let rig = Rig()
         let sleeps = DeadlineSleeps()
         let pollSleep = SleepGate()
+        let openGate = SleepGate()
         rig.coordinator.deadlineSleep = { await sleeps.sleep($0) }
-        rig.coordinator.refresh()
-        switch end {
-        case .theDebuggerIsSeenByThePoll, .aStartOrHomeGoingAwayEndsIt:
-            rig.coordinator.waitSleep = { _ in await pollSleep.wait() }
-        case .theWaitMayNotGoOn:
-            rig.coordinator.waitSleep = { _ in rig.host.home = false }
-        case .theCallIsNotOpened:
-            rig.link.opens = false
-        case .thePollTimesOut, .theActivationPreparesTheMemory:
-            break
+        rig.coordinator.waitSleep = { _ in await pollSleep.wait() }
+        if end == .theCallIsNotOpened {
+            rig.coordinator.stikDebug = StikDebugLink(
+                canOpen: { true },
+                open: { _ in
+                    await openGate.wait()
+                    return false
+                },
+                bundleIdentifier: { "com.example.app" }, processIdentifier: { 4242 })
         }
+        rig.coordinator.refresh()
         // The activation case waits away from the front: no poll.
         rig.host.active = end != .theActivationPreparesTheMemory
         rig.coordinator.turnOn()
-        let parksThePoll = end == .theDebuggerIsSeenByThePoll
-        await turns { !sleeps.started.isEmpty && (!parksThePoll || pollSleep.isWaiting) }
+        let polls = rig.host.active
+        let opens = end == .theCallIsNotOpened
+        await turns { sleeps.isSleeping && (!polls || pollSleep.isWaiting) && (!opens || openGate.isWaiting) }
         #expect(sleeps.started == [.seconds(StikDebugRequest.waitLimit)], "\(end): the deadline's sleep did not start")
 
         switch end {
@@ -1150,9 +1154,16 @@ struct JitCoordinatorTests {
             pollSleep.release()
             await rig.coordinator.waitForStikDebugCall()
             await rig.coordinator.waitForJit()
-        case .thePollTimesOut, .theWaitMayNotGoOn:
+        case .thePollTimesOut:
+            rig.clock.now += StikDebugRequest.waitLimit
+            pollSleep.release()
+            await rig.coordinator.waitForStikDebugCall()
+        case .theWaitMayNotGoOn:
+            rig.host.home = false
+            pollSleep.release()
             await rig.coordinator.waitForStikDebugCall()
         case .theCallIsNotOpened:
+            openGate.release()
             await turns { rig.coordinator.currentStatus.state != .waiting }
         case .theActivationPreparesTheMemory:
             rig.driver.attached = true
@@ -1169,6 +1180,23 @@ struct JitCoordinatorTests {
         #expect(rig.host.timeouts == timeouts, "\(end)")
         #expect(rig.host.quietEnds == (end == .theWaitMayNotGoOn ? 1 : 0), "\(end)")
         pollSleep.release()
+    }
+
+    /// A wait that ends before the task of its deadline has had its first turn
+    /// leaves that task nothing to sleep for: no sleep starts at all.
+    @Test func aWaitThatEndsBeforeItsDeadlineHasStartedSleepsNoDeadline() async {
+        let rig = Rig()
+        let sleeps = DeadlineSleeps()
+        rig.coordinator.deadlineSleep = { await sleeps.sleep($0) }
+        rig.coordinator.refresh()
+        rig.host.active = false
+        rig.coordinator.turnOn()
+        rig.coordinator.endStikDebugWait()
+        for _ in 0..<50 { await Task.yield() }
+        #expect(sleeps.started.isEmpty, "a deadline that was stopped before it began slept")
+        #expect(!sleeps.isSleeping)
+        #expect(rig.coordinator.currentStatus.state == .off)
+        #expect(rig.host.timeouts == 0)
     }
 
     /// A coordinator that goes away takes its deadline with it.

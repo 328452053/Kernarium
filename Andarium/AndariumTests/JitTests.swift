@@ -2281,7 +2281,11 @@ struct StikDebugCallModelTests {
         r.pacer.holds = true
         r.model.turnOnJit()
         await until { r.pacer.sleepers == 1 && deadline.sleepers == 1 }
-        #expect(deadline.waits == [.seconds(StikDebugRequest.waitLimit)])
+        // The poll's first sleep moves the shared clock by one interval, and may come
+        // before the deadline's first look: the deadline sleeps what is left.
+        #expect(deadline.waits.count == 1)
+        let limit = Duration.seconds(StikDebugRequest.waitLimit)
+        #expect(deadline.waits.allSatisfy { $0 <= limit && $0 >= limit - StikDebugRequest.pollInterval })
 
         // The tap's own switch to StikDebug; the poll pauses, and Andarium stays away.
         r.model.applicationActive = false
