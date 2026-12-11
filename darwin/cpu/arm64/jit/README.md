@@ -161,7 +161,12 @@ dispatch retires at most 4,096 instructions whatever a unit holds, and the
 ahead-of-time step returns at a back-edge's target. A unit that overflows the
 builder it is lowered into (its words, fixups or stub records) is lowered again
 from a shorter prefix, down to one word. The words after the prefix start
-subsequent units.
+subsequent units. The scan decodes each word once and leaves the result as a plan
+on the compile's stack (`v2/v2_plan.hpp`), whose primary decodes the lowering
+reuses; a unit lowered from its plan is the unit its words lower to alone. That
+the words are the ones the plan decoded is the caller's to keep: the lowering
+checks the lengths and the tracking, not the words, and fails on a mismatch. The
+cold path of a memory run that shares one probe decodes its members again.
 
 **Links.** The dispatcher links a unit's direct exits to the units they lead to,
 patching only `nop` to `b` words through the arena's writer and only between

@@ -189,7 +189,10 @@ JitExecutor::Implementation::compile_v2_block(
       (translation_key_mode(key) & translation_mode_tracked) != 0U;
   const auto mode = tracked ? v2::UnitMode::tracked : v2::UnitMode::linked;
   const auto sme_mode = translation_key_mode(key) & svcr_mask;
-  const auto span = v2::scan_unit(fetched, tracked, sme_mode);
+  /* The scan decodes each word of the unit once, and leaves the decodes for
+   * its lowering. The plan is on this frame: it is the one unit's. */
+  v2::UnitPlan plan;
+  const auto span = v2::scan_unit(fetched, tracked, sme_mode, plan);
   auto length = span.length;
   if (length == 0)
     return {.status = V2Status::fetch_fault};
@@ -203,7 +206,7 @@ JitExecutor::Implementation::compile_v2_block(
   /* The executor's own builder: its bytes are not on this frame. */
   auto &unit = v2_context_->unit;
   unit.reset(pc, length, tbi, mode);
-  v2::lower_unit(unit, fetched.first(length), sme_mode);
+  v2::lower_unit(unit, fetched.first(length), plan);
 #if UML_JIT_RUNTIME_DIAGNOSTICS
   if (v2_compile_failure_ ==
       JitExecutorDiagnosticsOptions::V2CompileFailure::lowering)
@@ -220,9 +223,10 @@ JitExecutor::Implementation::compile_v2_block(
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     ++cache_validation_diagnostics_.v2_prefix_relowers;
 #endif
-    length = v2::unit_length(fetched.first(length / 2U), tracked, sme_mode);
+    length = v2::scan_unit(fetched.first(length / 2U), tracked, sme_mode, plan)
+                 .length;
     unit.reset(pc, length, tbi, mode);
-    v2::lower_unit(unit, fetched.first(length), sme_mode);
+    v2::lower_unit(unit, fetched.first(length), plan);
   }
   if (!unit.ok())
     return {.status = unit.exhausted() ? V2Status::builder_full
@@ -995,13 +999,14 @@ JitExecutor::Implementation::place_v2_single(
     const CpuState &cpu, std::uint32_t instruction, std::uint8_t mode,
     bool tracked, CompiledBlock &block) {
   const std::array<std::uint32_t, 1> words{instruction};
-  const auto span = v2::scan_unit(words, tracked, mode & svcr_mask);
+  v2::UnitPlan plan;
+  const auto span = v2::scan_unit(words, tracked, mode & svcr_mask, plan);
   if (span.decoder_miss)
     note_v2_status(V2Status::decoder_miss);
   auto &unit = v2_context_->unit;
   unit.reset(cpu.pc, 1U, (mode & translation_mode_tbi) != 0U,
              tracked ? v2::UnitMode::tracked : v2::UnitMode::unlinked);
-  v2::lower_unit(unit, words, mode & svcr_mask);
+  v2::lower_unit(unit, words, plan);
   if (!unit.ok())
     return unit.exhausted() ? V2Status::builder_full
                             : V2Status::lowering_failed;

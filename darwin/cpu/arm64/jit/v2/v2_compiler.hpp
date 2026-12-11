@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
+#include "cpu/arm64/jit/v2/v2_plan.hpp"
 #include "cpu/arm64/jit/v2/v2_unit.hpp"
 
 #include <cstddef>
@@ -54,7 +55,13 @@ struct UnitSpan final {
  * them, where a run of it is found; one that begins a unit is the unit of its
  * run, or a unit of its own. An undecodable first word has a one-word illegal
  * exit unit. A tracked unit (`tracked`)
- * fuses the runs that decode_exclusive_run() accepts for one. */
+ * fuses the runs that decode_exclusive_run() accepts for one. Leaves in
+ * `plan` the plan of the unit's words, for lower_unit(). */
+[[nodiscard]] UnitSpan scan_unit(std::span<const std::uint32_t> words,
+				 bool tracked, std::uint8_t sme_mode,
+				 UnitPlan &plan) noexcept;
+
+/* The span of the unit alone. */
 [[nodiscard]] UnitSpan scan_unit(std::span<const std::uint32_t> words,
 				 bool tracked, std::uint8_t sme_mode) noexcept;
 
@@ -67,7 +74,15 @@ struct UnitSpan final {
 
 /* Lowers `words`, whose length is the unit's, into `unit`, and finishes it:
  * the unit's last word is a branch, or the unit falls through to the word
- * after it. Check unit.ok() before installing. */
+ * after it. Check unit.ok() before installing. `plan` is the plan of exactly
+ * these words, which scan_unit() leaves for the unit it measured; a unit that
+ * does not match the plan (its length, its tracking) is not lowered. */
+void lower_unit(UnitBuilder &unit,
+		std::span<const std::uint32_t> words,
+		const UnitPlan &plan) noexcept;
+
+/* The same for words that no scan has planned: each is decoded here, in the
+ * guest mode `sme_mode`. */
 void lower_unit(UnitBuilder &unit,
 		std::span<const std::uint32_t> words,
 		std::uint8_t sme_mode = 0) noexcept;
