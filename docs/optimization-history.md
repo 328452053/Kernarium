@@ -701,15 +701,18 @@ per guest byte and buffer restarts both fell.
 ## x86-64 JIT register cache
 
 Embedded FEXCore stored every cached register at the start of each
-instruction, because the host reads the state of the instruction that
-faulted or exited. The same flush dropped the cache, so a loop of 256-bit
-vector instructions reloaded the upper halves, which have no host register,
-from the guest context at every instruction.
-
-| Attempt | Disposition and lesson |
-| --- | --- |
-| Write each value through once at the start of the next instruction and keep the values without a host register cached across the boundary | Accepted. A loop built for 256-bit vectors ran more than twice as fast, and code that does not use them did not change. Cache state is correct only if every reset and invalidation path clears the written-back mark with the value. |
-| Flush only the registers that have host registers at an instruction boundary, as FEXCore does outside embedding | Rejected. The upper halves of vector registers and the MMX registers stayed in the cache and were lost when an instruction faulted or exited, as at a floating-point mode change. The flush belongs at the start of every instruction, not at the end of a block. |
+instruction and dropped the cache, so a loop of 256-bit vector instructions
+reloaded the upper halves, which have no host register, from the guest
+context at every instruction. Writing each value through once and keeping
+the values without a host register cached across the boundary was accepted:
+a loop built for 256-bit vectors ran more than twice as fast and code that
+does not use them did not change. The cache is correct only if every reset
+and invalidation path clears the written-back mark with the value.
+Flushing only the registers that have host registers at an instruction
+boundary, as FEXCore does outside embedding, was rejected: the upper halves
+of vector registers and the MMX registers stayed in the cache and were lost
+when an instruction faulted or exited, as at a floating-point mode change.
+The flush belongs at the start of every instruction.
 
 ## AArch32 gadget engine
 
