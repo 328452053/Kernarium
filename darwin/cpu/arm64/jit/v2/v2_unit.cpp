@@ -3,6 +3,7 @@
 
 #include "cpu/arm64/jit/jit_runtime_contract.hpp"
 
+#include <algorithm>
 #include <cstddef>
 
 namespace uml::cpu::arm64::jit::v2 {
@@ -30,6 +31,7 @@ void UnitBuilder::reset(std::uint64_t pc, std::size_t length, bool tbi,
 	restores_entry_state_ = false;
 	entry_test_ = false;
 	exhausted_ = false;
+	ordered_fixups_ = every_fixup;
 	pc_ = pc;
 	length_ = length;
 	tbi_ = tbi;
@@ -126,15 +128,18 @@ std::size_t UnitBuilder::emit_forward(std::uint32_t word,
 
 void UnitBuilder::bind_forward(std::size_t word) noexcept
 {
-	/* Fixups are kept in the order they are added, so the one of `word` is
-	 * found by its index. */
-	auto &table = fixups_;
-	for (std::size_t index = 0; index < table.size(); ++index) {
-		if (table.fixups()[index].word == word &&
-		    !table.fixups()[index].external) {
-			table.retarget(index, static_cast<std::uint32_t>(count_));
-			return;
-		}
+	/* Every lowering adds the fixup of the word it has just emitted, so the
+	 * fixups are in the order of their words, and the one of `word` is found
+	 * by bisection. The ones finish() adds are not, and are no label's. */
+	const auto all = fixups_.fixups();
+	const auto ordered = all.first(std::min<std::size_t>(all.size(), ordered_fixups_));
+	const auto found = std::lower_bound(
+		ordered.begin(), ordered.end(), word,
+		[](const Fixup &fixup, std::size_t target) { return fixup.word < target; });
+	if (found != ordered.end() && found->word == word && !found->external) {
+		fixups_.retarget(static_cast<std::size_t>(found - ordered.begin()),
+				 static_cast<std::uint32_t>(count_));
+		return;
 	}
 	failed_ = true;
 }
@@ -466,6 +471,10 @@ void UnitBuilder::finish(bool streaming) noexcept
 	if (store_mask_ != 0U && !tracking())
 		words_[1] = encode::test_bit_nonzero(host_budget,
 						     store_charge_bit);
+	/* The fixups of the words so far are the ones bind_forward() finds (a
+	 * unit finished again keeps them). */
+	if (ordered_fixups_ == every_fixup)
+		ordered_fixups_ = static_cast<std::uint16_t>(fixups_.size());
 	/* The charge's sign test (word 1) leaves for the exit that follows. */
 	const auto stub = count_;
 	if (!fixups_.add({.word = 1, .kind = FixupKind::test14, .external = false,

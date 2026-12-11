@@ -625,6 +625,10 @@ private:
 	bool entry_test_{};
 	bool failed_{true};
 	bool exhausted_{};
+	/* How many of the first fixups are in the order of their words: all of
+	 * them while the unit is lowered; finish() adds the others. */
+	static constexpr std::uint16_t every_fixup = 0xffff;
+	std::uint16_t ordered_fixups_{every_fixup};
 	std::size_t word_limit_{capacity_words};
 	std::size_t site_limit_{maximum_sites};
 };
