@@ -467,7 +467,8 @@ show the end screen and require reopening the app.
   JIT status (absent from the AltStore configuration) prepares executable memory
   when StikDebug attaches (or via
   `stikdebug://enable-jit`, `Jit.swift`, `JitDebugger.swift`; Debug builds
-  require `ANDARIUM_JIT_DEBUGGER=1` and Release builds honor `=0` for Xcode),
+  require `ANDARIUM_JIT_DEBUGGER=1` and Release builds honor `=0` for Xcode;
+  a build whose launch counts no attached debugger offers no "Turn on JIT"),
   falling back to gadgets when unprepared; JIT cold code runs slower on
   startup/app launches than gadgets
   ([cold code](../darwin/cpu/arm64/jit/README.md#cold-code)). A start by a

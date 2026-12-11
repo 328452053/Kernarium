@@ -72,6 +72,29 @@ struct JitDebuggerGateTests {
         #expect(!gate.serves(in: ["OTHER": "1"], debugBuild: true))
         #expect(gate.serves(in: ["OTHER": "0"], debugBuild: false))
     }
+
+    @MainActor
+    private func offered(in environment: [String: String], debugBuild: Bool) -> String? {
+        let link = StikDebugLink(
+            canOpen: { true }, open: { _ in true }, bundleIdentifier: { "com.example.app" },
+            processIdentifier: { 1 })
+        return gate.offering(link, in: environment, debugBuild: debugBuild)?.bundleIdentifier()
+    }
+
+    @Test @MainActor func aBuildWhoseGateCountsNoAttachedDebuggerIsOfferedNoCallToMake() {
+        // A Debug build the launch does not say serves.
+        #expect(offered(in: [:], debugBuild: true) == nil)
+        #expect(offered(in: ["APP_JIT_DEBUGGER": "0"], debugBuild: true) == nil)
+        #expect(offered(in: ["APP_JIT_DEBUGGER": "2"], debugBuild: true) == nil)
+        // A Release build the launch says does not (run under Xcode).
+        #expect(offered(in: ["APP_JIT_DEBUGGER": "0"], debugBuild: false) == nil)
+    }
+
+    @Test @MainActor func aBuildWhoseGateCountsAnAttachedDebuggerKeepsTheCall() {
+        #expect(offered(in: ["APP_JIT_DEBUGGER": "1"], debugBuild: true) == "com.example.app")
+        #expect(offered(in: [:], debugBuild: false) == "com.example.app")
+        #expect(offered(in: ["APP_JIT_DEBUGGER": "1"], debugBuild: false) == "com.example.app")
+    }
 }
 
 /// The status as a pure function of what is read and what the runtime says.
@@ -199,6 +222,33 @@ struct JitStatusTests {
         look = leaving.waited(at: 1, homeShowing: false)
         #expect(look == .over)
         #expect(leaving.call == .none, "Home going away ends it quietly")
+    }
+
+    /// A look that read nothing (the application is away at the deadline) does
+    /// not take a debugger that an earlier read saw for one that is there now:
+    /// the deadline ends the wait as a timeout, and what may not go on still
+    /// ends it quietly.
+    @Test func aLookThatReadNothingDoesNotCountTheAttachmentAnEarlierReadLeft() {
+        var made = status()
+        made.askStikDebug(at: 100, stikDebugOpenable: true, homeShowing: true)
+        made.read(debuggerAttached: true, guest: shape, memoryFitsGuest: false)
+        #expect(made.waited(at: 150, homeShowing: true, attachmentRead: false) == .keepWaiting)
+        #expect(made.call == .waiting(until: 190))
+        #expect(made.waited(at: 190, homeShowing: true, attachmentRead: false) == .over)
+        #expect(made.call == .timedOut)
+        #expect(made.state == .timedOut, "the earlier read's attachment hides the timeout")
+        #expect(made.offersTurnOn(stikDebugOpenable: true, homeShowing: true), "the call is not offered again")
+        #expect(!made.debuggerAttached, "the timeout leaves an attachment that nothing read")
+
+        var read = status()
+        read.askStikDebug(at: 100, stikDebugOpenable: true, homeShowing: true)
+        read.read(debuggerAttached: true, guest: shape, memoryFitsGuest: false)
+        #expect(read.waited(at: 190, homeShowing: true) == .debuggerAttached, "a look that read it counts it")
+
+        var leaving = status()
+        leaving.askStikDebug(at: 0, stikDebugOpenable: true, homeShowing: true)
+        #expect(leaving.waited(at: 90, homeShowing: false, attachmentRead: false) == .over)
+        #expect(leaving.call == .none, "Home going away still ends it quietly")
     }
 
     @Test func aCallThatCannotBeMadeEndsAsATimeoutAndAStartEndsTheWait() {

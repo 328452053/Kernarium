@@ -301,7 +301,9 @@ struct AppEntry {
         // on a Mac or a Vision Pro cannot, the Simulator is not here, and a
         // build without the JIT (`NO_JIT`) has no debugger to call.
         model.jitAvailable = JitStatus.available(simulator: false, host: model.padAppHost)
-        if model.jitAvailable { model.stikDebug = .live }
+        // A build whose gate counts no attached debugger as serving (Debug
+        // without `ANDARIUM_JIT_DEBUGGER=1`) is offered no call to make.
+        if model.jitAvailable { model.stikDebug = JitDebugger().offering(.live) }
         #endif
         // The rulers offer no size the carried system's data disk would refuse.
         model.releaseMaximumGiB = storage.release.maximumGiB
