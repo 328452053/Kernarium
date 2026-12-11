@@ -684,10 +684,11 @@ run_a64_units_on_tlb_for_testing(std::span<const std::uint32_t> instructions,
   while (!instructions.empty()) {
     const auto mode = cpu.svcr;
     const auto pc = cpu.pc;
-    const auto length = v2::unit_length(instructions, false, mode);
+    v2::UnitPlan plan;
+    const auto length = v2::scan_unit(instructions, false, mode, plan).length;
     v2::UnitBuilder unit;
     unit.reset(pc, length, cpu.tbi_enabled, v2::UnitMode::unlinked);
-    v2::lower_unit(unit, instructions.first(length), mode);
+    v2::lower_unit(unit, instructions.first(length), plan);
     if (!unit.ok())
       return Event::fatal;
     const auto installed = v2::install(arena, unit, 0U);

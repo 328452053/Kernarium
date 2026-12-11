@@ -588,6 +588,7 @@ foreach(
         v2_fixup
         v2_runtime
         v2_compiler
+        v2_plan
         v2_executor
         v2_memory
         v2_fp
