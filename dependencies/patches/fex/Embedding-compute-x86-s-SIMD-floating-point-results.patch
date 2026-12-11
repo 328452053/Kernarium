@@ -594,7 +594,7 @@ index 4c56c973569d1c389099e69e8f1b29f67789f654..e4e1e95c4f36bafa118713ae5921bb89
    if (Op->SetDAZ && HostSupportsAFP) {
      // Extract DAZ from MXCSR and insert to in FPCR.FIZ
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-index 4f9f9fe1362849fd3e4690fe693242fcbea7f3fd..c83411f63fe70963e76f98ccbd5ae06f6fb042a3 100644
+index e1a276b908d5b68c3e486bd149e13e59e6ca466a..17e3ae04f325fde0466666481d80c0520d146615 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
 @@ -11,6 +11,7 @@
@@ -613,7 +613,7 @@ index 4f9f9fe1362849fd3e4690fe693242fcbea7f3fd..c83411f63fe70963e76f98ccbd5ae06f
  #include <stddef.h>
  #include <utility>
  #include <xxhash.h>
-@@ -1430,6 +1432,7 @@ private:
+@@ -1434,6 +1436,7 @@ private:
    Ref CVTGPR_To_FPRImpl(OpcodeArgs, IR::OpSize DstElementSize, const X86Tables::DecodedOperand& Src1Op, const X86Tables::DecodedOperand& Src2Op);
  
    Ref DPPOpImpl(IR::OpSize DstSize, Ref Src1, Ref Src2, uint8_t Mask, IR::OpSize ElementSize);
@@ -621,7 +621,7 @@ index 4f9f9fe1362849fd3e4690fe693242fcbea7f3fd..c83411f63fe70963e76f98ccbd5ae06f
  
    Ref VDPPSOpImpl(OpcodeArgs, const X86Tables::DecodedOperand& Src1, const X86Tables::DecodedOperand& Src2, const X86Tables::DecodedOperand& Imm);
  
-@@ -1519,6 +1522,25 @@ private:
+@@ -1523,6 +1526,25 @@ private:
    Ref VectorScalarInsertALUOpImpl(OpcodeArgs, IROps IROp, IR::OpSize DstSize, IR::OpSize ElementSize,
                                    const X86Tables::DecodedOperand& Src1Op, const X86Tables::DecodedOperand& Src2Op, bool ZeroUpperBits);
  

@@ -43,10 +43,10 @@ index c5fb9dc0fae449da970424b7edf8412b8a86c4d8..e469880a1eac510e82b8e3207ae05ba9
  
    class CPUBackend {
 diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
-index b7117dd80f9ac8a38eb66b2332f52f1ee82a4ee5..81c087ebf404f08ceef85d62c1cd5dc1f68561df 100644
+index e45e4baa0c8b5b6f54031dab8abf4806bbeb534e..282d8139458dddd976024ac998bf4cf09878e29d 100644
 --- a/FEXCore/Source/Interface/Core/Core.cpp
 +++ b/FEXCore/Source/Interface/Core/Core.cpp
-@@ -862,6 +862,14 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
+@@ -863,6 +863,14 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
    };
  }
  
@@ -61,7 +61,7 @@ index b7117dd80f9ac8a38eb66b2332f52f1ee82a4ee5..81c087ebf404f08ceef85d62c1cd5dc1
  StoreConfiguration ContextImpl::GetStoreConfiguration() const {
    const auto Features = HostFeatures.HashForCaching();
    return {{
-@@ -890,6 +898,38 @@ uintptr_t ContextImpl::TryPlaceStoredCode(Core::InternalThreadState* Thread, uin
+@@ -891,6 +899,38 @@ uintptr_t ContextImpl::TryPlaceStoredCode(Core::InternalThreadState* Thread, uin
    }
  
    const auto GuestPage = GuestRIP & FEXCore::Utils::FEX_PAGE_MASK;
@@ -100,7 +100,7 @@ index b7117dd80f9ac8a38eb66b2332f52f1ee82a4ee5..81c087ebf404f08ceef85d62c1cd5dc1
    if (!CodeStore->ReadyToPublish()) {
      Thread->FrontendDecoder->ResetExecutableRangeCache();
      Page = nullptr;
-@@ -904,6 +944,9 @@ uintptr_t ContextImpl::TryPlaceStoredCode(Core::InternalThreadState* Thread, uin
+@@ -905,6 +945,9 @@ uintptr_t ContextImpl::TryPlaceStoredCode(Core::InternalThreadState* Thread, uin
    auto* HostEntry = Destination.BufferAllocationOffset + Unit.EntryOffset;
    Thread->LookupCache->AddBlockMapping(Thread, GuestRIP, std::span {&GuestPage, 1}, HostEntry);
    CodeStore->Placed();
@@ -110,7 +110,7 @@ index b7117dd80f9ac8a38eb66b2332f52f1ee82a4ee5..81c087ebf404f08ceef85d62c1cd5dc1
    return reinterpret_cast<uintptr_t>(HostEntry);
  }
  
-@@ -933,7 +976,11 @@ ContextImpl::CompileCodeResult ContextImpl::CompileCode(FEXCore::Core::InternalT
+@@ -934,7 +977,11 @@ ContextImpl::CompileCodeResult ContextImpl::CompileCode(FEXCore::Core::InternalT
      // We could lock CodeBufferWriteMutex earlier to prevent this from happening,
      // but this would increase lock contention. Redundant frontend runs aren't
      // as expensive and are easily reverted.
@@ -123,7 +123,7 @@ index b7117dd80f9ac8a38eb66b2332f52f1ee82a4ee5..81c087ebf404f08ceef85d62c1cd5dc1
        if (auto Block = Thread->LookupCache->FindBlock(Thread, GuestRIP)) {
          // Raced to compile, release the OpDispatcher IR.
          Thread->OpDispatcher->DelayedDisownBuffer();
-@@ -955,6 +1002,9 @@ ContextImpl::CompileCodeResult ContextImpl::CompileCode(FEXCore::Core::InternalT
+@@ -956,6 +1003,9 @@ ContextImpl::CompileCodeResult ContextImpl::CompileCode(FEXCore::Core::InternalT
      // The store only handles the usual embedded basic block and its
      // complete, single-page source observation.
      if (Store &&
@@ -133,7 +133,7 @@ index b7117dd80f9ac8a38eb66b2332f52f1ee82a4ee5..81c087ebf404f08ceef85d62c1cd5dc1
          (!NeedsAddGuestCodeRanges || StartAddr != GuestRIP || Length == 0 ||
           Thread->FrontendDecoder->GetDecodedBlockInfo()->CodePages.size() != 1)) {
        Store = nullptr;
-@@ -1113,6 +1163,10 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
+@@ -1114,6 +1164,10 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
      return reinterpret_cast<uintptr_t>(CodePtr);
    }
  

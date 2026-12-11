@@ -147,7 +147,7 @@ index 2f782ab60f21f7cb3ccc4ddb49565b88302f9916..82560621dc675f1280d874b82e7f5b3d
        const auto Dst = GetReg(Node);
        switch (OpSize) {
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-index e41ac959a0f68f50c6e813a7decc64195cf6bc0b..63d0d5ca5f17d88f2fc83a86e58eed751fd0d926 100644
+index 2b901700b8b16cbb5229b9143204aa47aa1f092d..4a246c295e7d4617b45136b0de023e4906bbf551 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 @@ -168,6 +168,10 @@ void OpDispatchBuilder::IRETOp(OpcodeArgs) {

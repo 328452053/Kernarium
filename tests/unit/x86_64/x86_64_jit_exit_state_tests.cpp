@@ -19,6 +19,8 @@
 
 #include "jit_flat_memory.hpp"
 
+#include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -68,6 +70,13 @@ struct Program {
 	{
 		at.push_back(code_base + bytes.size());
 		bytes.insert(bytes.end(), instruction);
+		return *this;
+	}
+
+	Program &add_bytes(const std::vector<std::uint8_t> &instruction)
+	{
+		at.push_back(code_base + bytes.size());
+		bytes.insert(bytes.end(), instruction.begin(), instruction.end());
 		return *this;
 	}
 };
@@ -507,6 +516,261 @@ void stepped_locked_add()
 	expect(machine.get(data_base + 0x10c) == before + 5, "step locked", "operand");
 }
 
+/* These exits observe the state between guest instructions, before a corpus
+ * program could reach its final HLT. MMX and x87 alias the same registers,
+ * so exercise each in a separate dispatch. */
+void vector_exits()
+{
+	struct Case {
+		const char *name;
+		std::initializer_list<std::uint8_t> instruction;
+		ExitReason reason;
+	};
+	const Case exits[] = {
+		{"page fault", {0xc5, 0xfe, 0x6f, 0x06}, ExitReason::memory_fault}, // vmovdqu ymm0, [rsi]
+		{"alignment fault", {0x48, 0x8b, 0x06}, ExitReason::memory_fault}, // mov rax, [rsi]
+		{"SIMD exception", {0xf3, 0x0f, 0x5e, 0xd3}, ExitReason::floating_point_trap}, // divss xmm2, xmm3
+		{"FP mode change", {0x0f, 0xae, 0x16}, ExitReason::instruction_budget}, // ldmxcsr [rsi]
+		{"cooperative yield", {0xf3, 0xaa}, ExitReason::instruction_budget}, // rep stosb
+		{"block budget", {0xeb, 0x00}, ExitReason::instruction_budget}, // jmp next
+		{"debugger step", {0x0f, 0x05}, ExitReason::single_step},
+		{"breakpoint", {0xcc}, ExitReason::breakpoint},
+		{"syscall", {0x0f, 0x05}, ExitReason::system_call},
+	};
+	constexpr std::uint64_t mmx_value = 0x0123456789abcdefULL;
+	constexpr std::size_t yield_bytes = 64 * 1024;
+	for (const auto &test : exits) {
+		const std::string name = test.name;
+		const bool step = test.reason == ExitReason::single_step;
+		const bool yield = name == "cooperative yield";
+		const bool fault = test.reason == ExitReason::memory_fault ||
+			test.reason == ExitReason::floating_point_trap;
+		for (const bool mmx : {false, true}) {
+			const auto label = "vector " + name + (mmx ? " MMX" : " x87");
+			Program program;
+			program.add({0xc5, 0xfd, 0x76, 0xc0}) // vpcmpeqd ymm0, ymm0, ymm0
+				.add({0x66, 0x0f, 0xef, 0xc0}); // pxor xmm0, xmm0, preserving the upper half
+			if (mmx)
+				program.add({0x48, 0x0f, 0x6e, 0xc3}); // movq mm0, rbx
+			else
+				program.add({0xd9, 0xe8}); // fld1
+			program.add(test.instruction).add({0x0f, 0x05});
+			Machine machine{program};
+			auto cpu = entry_state();
+			cpu.gpr(Register::rbx) = mmx_value;
+			cpu.vectors[0].fill(std::byte{0x5a});
+			const std::atomic_bool interrupted{true};
+			if (name == "page fault") {
+				cpu.gpr(Register::rsi) = unmapped;
+			} else if (name == "alignment fault") {
+				cpu.gpr(Register::rsi) = first_load + 1;
+				cpu.rflags |= 1ULL << 18; // AC
+			} else if (name == "SIMD exception") {
+				cpu.mxcsr &= ~(1U << 9); // unmask divide-by-zero
+				constexpr std::uint32_t one = 0x3f800000;
+				std::memcpy(cpu.vectors[2].data(), &one, sizeof one);
+			} else if (name == "FP mode change") {
+				machine.put(first_load, cpu.mxcsr | (1U << 15)); // set FTZ
+			} else if (yield) {
+				machine.memory.add_region(data_end, yield_bytes + 0x1000, false);
+				cpu.gpr(Register::rdi) = data_end;
+				cpu.gpr(Register::rcx) = yield_bytes + 1;
+				machine.interrupt.stop = &interrupted;
+			}
+			if (step) {
+				cpu.rflags |= trap_flag;
+				for (std::size_t i = 0; i < 2; ++i) {
+					const auto result = machine.run(cpu, 100);
+					expect(result.reason == ExitReason::single_step &&
+						result.retired_instructions == 1 &&
+						cpu.rip == program.at[i + 1], label, "step through setup");
+				}
+			}
+			const auto budget = name == "block budget" ? 4U : 4096U;
+			const auto result = machine.run(cpu, budget);
+			expect(result.reason == test.reason, label, "reason");
+			expect(result.retired_instructions == (step ? 1U : fault || yield ? 3U : 4U),
+				label, "retired");
+			expect(cpu.rip == program.at[fault || yield || step ? 3 : 4], label, "rip");
+			if (name == "page fault")
+				expect_fault(result, unmapped, MemoryAccess::read, label);
+			if (name == "alignment fault")
+				expect(result.fault.alignment, label, "#AC");
+			if (name == "SIMD exception")
+				expect(result.syndrome == 19, label, "#XM");
+			if (name == "FP mode change")
+				expect(cpu.mxcsr == 0x9f80, label, "FTZ set");
+			if (yield)
+				expect(cpu.gpr(Register::rcx) == 1 &&
+					(cpu.rflags & x86_64::rflags_resume) != 0, label, "yield after 64 KiB");
+			const auto &ymm = cpu.vectors[0];
+			expect(std::all_of(ymm.begin(), ymm.begin() + 16,
+				[](std::byte byte) { return byte == std::byte{0}; }), label, "XMM0");
+			expect(std::all_of(ymm.begin() + 16, ymm.end(),
+				[](std::byte byte) { return byte == std::byte{0xff}; }), label, "YMM0 upper half");
+			if (mmx) {
+				expect(cpu.mmx[0] == mmx_value && cpu.x87[0].sign_exponent == 0xffff,
+					label, "MM0");
+			} else {
+				expect(cpu.x87_top == 7 && cpu.x87_tag == 0x3fff &&
+					cpu.x87[7].significand == (1ULL << 63) &&
+					cpu.x87[7].sign_exponent == 0x3fff, label, "ST(0), TOP and tag");
+			}
+		}
+	}
+}
+
+bool vector_bytes_are(const x86_64::CpuState &cpu, unsigned reg, std::size_t first,
+	std::size_t last, std::byte value)
+{
+	const auto &ymm = cpu.vectors[reg];
+	return std::all_of(ymm.begin() + first, ymm.begin() + last,
+		[value](std::byte byte) { return byte == value; });
+}
+
+/* A register defined twice in one block. The first value has been published at
+ * an instruction boundary and may be kept for reuse; the second replaces it and
+ * must be published before the next instruction can fault or exit. A register
+ * that is written only once, as in vector_exits, cannot tell a translator that
+ * keeps a replaced value's "already published" mark from one that drops it.
+ * The registers are the upper halves of YMM0 to YMM3, which only a 256-bit
+ * instruction writes in full; MM0; and the direction flag. Each case exits by a
+ * page fault on a load that touches none of them, and by SYSCALL. */
+void redefinitions()
+{
+	using Bytes = std::vector<std::uint8_t>;
+	struct Case {
+		const char *name;
+		std::vector<Bytes> instructions;
+		void (*prepare)(Machine &, x86_64::CpuState &);
+		void (*check)(const x86_64::CpuState &, const std::string &);
+	};
+	static constexpr std::uint64_t first_mmx = 0x0123456789abcdefULL;
+	static constexpr std::uint64_t second_mmx = 0xfedcba9876543210ULL;
+	const Bytes ones0{0xc5, 0xfd, 0x76, 0xc0};   // vpcmpeqd ymm0, ymm0, ymm0
+	const Bytes ones2{0xc5, 0xed, 0x76, 0xd2};   // vpcmpeqd ymm2, ymm2, ymm2
+	const Bytes ones3{0xc5, 0xe5, 0x76, 0xdb};   // vpcmpeqd ymm3, ymm3, ymm3
+	const Bytes zero0{0xc5, 0xf9, 0xef, 0xc0};   // vpxor xmm0, xmm0, xmm0
+	const Bytes zero2{0xc5, 0xe9, 0xef, 0xd2};   // vpxor xmm2, xmm2, xmm2
+	const Bytes zero3{0xc5, 0xe1, 0xef, 0xdb};   // vpxor xmm3, xmm3, xmm3
+	const Bytes copy0{0xc5, 0xf9, 0x6f, 0xc1};   // vmovdqa xmm0, xmm1
+	const Bytes load0{0xc5, 0xfe, 0x6f, 0x07};   // vmovdqu ymm0, [rdi]
+	const Bytes inc_rax{0x48, 0xff, 0xc0};       // inc rax
+	const Bytes inc_rcx{0x48, 0xff, 0xc1};       // inc rcx
+	const Bytes std_{0xfd};                      // std
+	const Bytes cld{0xfc};                       // cld
+	const Bytes movq_rbx{0x48, 0x0f, 0x6e, 0xc3}; // movq mm0, rbx
+	const Bytes movq_rcx{0x48, 0x0f, 0x6e, 0xc1}; // movq mm0, rcx
+	const auto none = [](Machine &, x86_64::CpuState &) {};
+	const std::vector<Case> cases_to_run = {
+		{"YMM0 zeroed by a VEX.128 idiom", {ones0, zero0}, none,
+			[](const x86_64::CpuState &cpu, const std::string &label) {
+				expect(vector_bytes_are(cpu, 0, 0, 32, std::byte{0}), label,
+					"YMM0 is zero");
+			}},
+		{"YMM0 low half copied, upper half zeroed", {ones0, copy0},
+			[](Machine &, x86_64::CpuState &cpu) {
+				cpu.vectors[1].fill(std::byte{0x5a});
+			},
+			[](const x86_64::CpuState &cpu, const std::string &label) {
+				expect(vector_bytes_are(cpu, 0, 0, 16, std::byte{0x5a}), label,
+					"XMM0 is the copy");
+				expect(vector_bytes_are(cpu, 0, 16, 32, std::byte{0}), label,
+					"YMM0 upper half is zero");
+			}},
+		{"YMM0 zeroed after other instructions",
+			{ones0, inc_rax, inc_rcx, inc_rax, copy0, inc_rcx, inc_rax},
+			[](Machine &, x86_64::CpuState &cpu) {
+				cpu.vectors[1].fill(std::byte{0x5a});
+			},
+			[](const x86_64::CpuState &cpu, const std::string &label) {
+				expect(vector_bytes_are(cpu, 0, 0, 16, std::byte{0x5a}), label,
+					"XMM0 is the copy");
+				expect(vector_bytes_are(cpu, 0, 16, 32, std::byte{0}), label,
+					"YMM0 upper half is zero");
+			}},
+		{"YMM0 replaced by a 256-bit load", {ones0, load0},
+			[](Machine &machine, x86_64::CpuState &cpu) {
+				cpu.gpr(Register::rdi) = first_load;
+				for (std::uint8_t index = 0; index < 32; ++index)
+					machine.data[first_load - data_base + index] =
+						static_cast<std::byte>(index + 1);
+			},
+			[](const x86_64::CpuState &cpu, const std::string &label) {
+				bool same = true;
+				for (std::size_t index = 0; index < 32; ++index)
+					same = same && cpu.vectors[0][index] ==
+						static_cast<std::byte>(index + 1);
+				expect(same, label, "YMM0 is the load");
+			}},
+		{"YMM3 zeroed beside YMM2", {ones2, ones3, zero3}, none,
+			[](const x86_64::CpuState &cpu, const std::string &label) {
+				expect(vector_bytes_are(cpu, 2, 0, 32, std::byte{0xff}), label,
+					"YMM2 is kept");
+				expect(vector_bytes_are(cpu, 3, 0, 32, std::byte{0}), label,
+					"YMM3 is zero");
+			}},
+		{"YMM2 zeroed beside YMM3", {ones2, ones3, zero2}, none,
+			[](const x86_64::CpuState &cpu, const std::string &label) {
+				expect(vector_bytes_are(cpu, 2, 0, 32, std::byte{0}), label,
+					"YMM2 is zero");
+				expect(vector_bytes_are(cpu, 3, 0, 32, std::byte{0xff}), label,
+					"YMM3 is kept");
+			}},
+		{"MM0 written twice", {movq_rbx, movq_rcx},
+			[](Machine &, x86_64::CpuState &cpu) {
+				cpu.gpr(Register::rbx) = first_mmx;
+				cpu.gpr(Register::rcx) = second_mmx;
+			},
+			[](const x86_64::CpuState &cpu, const std::string &label) {
+				expect(cpu.mmx[0] == second_mmx && cpu.x87[0].sign_exponent == 0xffff,
+					label, "MM0 is the second value");
+			}},
+		{"direction flag set, then cleared", {std_, cld}, none,
+			[](const x86_64::CpuState &cpu, const std::string &label) {
+				expect((cpu.rflags & x86_64::rflags_direction) == 0, label,
+					"DF is clear");
+			}},
+		{"direction flag cleared, then set", {cld, std_}, none,
+			[](const x86_64::CpuState &cpu, const std::string &label) {
+				expect((cpu.rflags & x86_64::rflags_direction) != 0, label,
+					"DF is set");
+			}},
+	};
+	for (const auto &test : cases_to_run) {
+		for (const bool by_fault : {true, false}) {
+			const std::string label = std::string{"redefinition "} + test.name +
+				(by_fault ? " fault" : " syscall");
+			Program program;
+			for (const auto &instruction : test.instructions)
+				program.add_bytes(instruction);
+			const auto exits_at = program.at.size();
+			if (by_fault)
+				program.add({0x48, 0x8b, 0x06}); // mov rax, [rsi]
+			else
+				program.add({0x0f, 0x05});       // syscall
+			program.add({0x0f, 0x05});
+			Machine machine{program};
+			auto cpu = entry_state();
+			cpu.gpr(Register::rsi) = unmapped;
+			test.prepare(machine, cpu);
+			const auto result = machine.run(cpu, 4096);
+			dump(label, result, cpu, machine.digest());
+			if (by_fault) {
+				expect(result.reason == ExitReason::memory_fault, label, "reason");
+				expect_fault(result, unmapped, MemoryAccess::read, label);
+				expect(result.retired_instructions == exits_at, label, "retired");
+				expect(cpu.rip == program.at[exits_at], label, "rip");
+			} else {
+				expect(result.reason == ExitReason::system_call, label, "reason");
+				expect(result.retired_instructions == exits_at + 1, label, "retired");
+				expect(cpu.rip == program.at[exits_at + 1], label, "rip");
+			}
+			test.check(cpu, label);
+		}
+	}
+}
+
 /* The far cases. Each block counts itself with a locked add across a granule,
  * pushes and pops fourteen times in the same page, and loads once from another
  * page that shares its lookup slot, so every block misses, and branches to the
@@ -640,6 +904,8 @@ int main(int argc, char **argv)
 			steps(by_flag, 2);
 		}
 		stepped_locked_add();
+		vector_exits();
+		redefinitions();
 	}
 	std::printf("exit state checks: %d, failed: %d\n", cases, failures);
 	return failures != 0 ? 1 : 0;

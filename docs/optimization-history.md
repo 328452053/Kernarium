@@ -711,6 +711,25 @@ per guest byte and buffer restarts both fell.
 | Share the budget exit of a unit's entry, and load the linker's address from the frame | Accepted. Code that no hot path runs is the cheap place to save. |
 | Judge the saving by compilations as well as bytes | Measured. Buffer restarts fell with the bytes, but compilations per instruction while navigating did not clearly fall, since the largest programs still fill the buffer; a smaller translation is not yet a faster one. |
 
+## x86-64 JIT register cache
+
+Embedded FEXCore stored every cached register at the start of each
+instruction and dropped the cache, so a loop of 256-bit vector instructions
+reloaded the upper halves, which have no host register, from the guest
+context at every instruction. Writing each value through once and keeping
+the values without a host register cached across the boundary was accepted:
+a loop built for 256-bit vectors ran more than twice as fast and code that
+does not use them did not change. An iPhone running the JIT on one vCPU
+agreed: the 256-bit build ran a little over twice as fast, a 128-bit build
+about a fifth faster, and code that does not use them stayed within noise.
+The cache is correct only if every reset and invalidation path clears the
+written-back mark with the value.
+Flushing only the registers that have host registers at an instruction
+boundary, as FEXCore does outside embedding, was rejected: the upper halves
+of vector registers and the MMX registers stayed in the cache and were lost
+when an instruction faulted or exited, as at a floating-point mode change.
+The flush belongs at the start of every instruction.
+
 ## AArch32 gadget engine
 
 Measured on the iPad's A15 (gadget engine) with Geekbench 5 armv7 workloads

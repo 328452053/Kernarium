@@ -64,7 +64,7 @@ index 10a2cdf477853821547aab713e126ab66341265f..6f054a181ee8535223d3837f7ed0d37f
    EntryPoint = PC;
    BlockInfo.EntryPoints = {PC};
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-index 63d0d5ca5f17d88f2fc83a86e58eed751fd0d926..c29efcb9797987cc555563fcd10139beb4122323 100644
+index 4a246c295e7d4617b45136b0de023e4906bbf551..33d03e3ebdce582173c73a3531e79850d71db95d 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 @@ -129,6 +129,14 @@ void OpDispatchBuilder::LEAOp(OpcodeArgs) {
@@ -110,7 +110,7 @@ index 63d0d5ca5f17d88f2fc83a86e58eed751fd0d926..c29efcb9797987cc555563fcd10139be
    }
    // Use BFE to extract the selector index in bits [15,3] of the segment register.
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-index 899c4d877c018de303a56e610b13dd478c23d463..81dc955a80da39f6e81265818d522cbdb52580a5 100644
+index 4d29d27ebb093981f6e1df3a63c89c49b537e6aa..c6e4a972e043364b197a176602c1a2d83132f04d 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
 @@ -380,6 +380,7 @@ public:

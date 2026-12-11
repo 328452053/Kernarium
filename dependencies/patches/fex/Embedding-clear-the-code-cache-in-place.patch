@@ -52,7 +52,7 @@ index 1d19bc12338777d37b3fabd889022a2f56279abf..ed9463c79cdfd92273c13b4c467da3e4
      // The returned reference should be kept alive carefully to avoid early deletion of resources.
      [[nodiscard]]
 diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
-index 9db3f128ebdb32e6c3c8ab6b0dc2ecce9fc9853a..24d429c3e2aaecb3edef6200365ba761e7069727 100644
+index 579ac85c06124379498b4dad9c8df58952f8bda4..cbb8312302aafd96c5e9d835f9bf7e4bc3c8b109 100644
 --- a/FEXCore/Source/Interface/Core/Core.cpp
 +++ b/FEXCore/Source/Interface/Core/Core.cpp
 @@ -511,6 +511,16 @@ void ContextImpl::ClearCodeCache(FEXCore::Core::InternalThreadState* Thread, boo
