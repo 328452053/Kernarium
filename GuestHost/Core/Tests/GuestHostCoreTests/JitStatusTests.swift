@@ -236,6 +236,9 @@ struct JitStatusTests {
         #expect(made.call == .waiting(until: 190))
         #expect(made.waited(at: 190, homeShowing: true, attachmentRead: false) == .over)
         #expect(made.call == .timedOut)
+        #expect(made.state == .timedOut, "the earlier read's attachment hides the timeout")
+        #expect(made.offersTurnOn(stikDebugOpenable: true, homeShowing: true), "the call is not offered again")
+        #expect(!made.debuggerAttached, "the timeout leaves an attachment that nothing read")
 
         var read = status()
         read.askStikDebug(at: 100, stikDebugOpenable: true, homeShowing: true)

@@ -2347,6 +2347,8 @@ struct StikDebugCallModelTests {
         #expect(said.texts == [JitStatusLook.timedOut.spoken])
         #expect(r.driver.attachmentReads == reads, "the attachment was read while Andarium was away")
         #expect(r.driver.jitAsked.isEmpty, "the memory was prepared while Andarium was away")
+        #expect(r.model.jitStatus.state == .timedOut, "the row does not show the timeout")
+        #expect(r.model.jitTurnOnOffered, "the call is not offered again")
 
         r.model.applicationActive = true
         await settle()

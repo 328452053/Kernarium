@@ -307,10 +307,10 @@ public final class JitCoordinator {
     /// as the poll's does. While it is away nothing is read, and what an
     /// earlier read left (the refresh as the application resigned) is no
     /// observation of now: the wait ends from Home, the build and the memory
-    /// alone, in a timeout, and a debugger that is attached is served at the
-    /// next activation, which reads it. The sleep counts the time the device
-    /// sleeps and the wait's clock does not, so a sleep that wakes early finds
-    /// time left and sleeps again.
+    /// alone, in a timeout that Home shows at once, and a debugger that is
+    /// attached is served at the next activation, which reads it. The sleep
+    /// counts the time the device sleeps and the wait's clock does not, so a
+    /// sleep that wakes early finds time left and sleeps again.
     private func stikDebugTimeLeft(generation: Int) -> TimeInterval? {
         guard !Task.isCancelled, generation == stikDebugGeneration, case .waiting(let deadline) = status.call
         else { return nil }

@@ -194,7 +194,9 @@ public struct JitStatus: Equatable, Sendable {
     /// more) ends quietly. `attachmentRead` is false for a look that read
     /// nothing, at the deadline of a wait the application is away from:
     /// `debuggerAttached` is then what an earlier read left, which a debugger
-    /// that has gone since makes false, so it ends no wait.
+    /// that has gone since makes false, so it ends no wait; and the timeout it
+    /// records leaves no attachment known, so that Home shows the timeout at
+    /// once. The next read says what is attached.
     public mutating func waited(at now: TimeInterval, homeShowing: Bool, attachmentRead: Bool = true) -> StikDebugWait {
         guard case .waiting(let deadline) = call else { return .over }
         guard available, !policy.keepsGadgets, homeShowing, region == .unprepared else {
@@ -206,6 +208,7 @@ public struct JitStatus: Equatable, Sendable {
             return .debuggerAttached
         }
         if now >= deadline {
+            if !attachmentRead { debuggerAttached = false }
             call = .timedOut
             return .over
         }

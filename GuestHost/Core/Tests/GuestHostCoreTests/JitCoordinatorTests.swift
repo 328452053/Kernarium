@@ -835,6 +835,11 @@ struct JitCoordinatorTests {
         #expect(rig.driver.reads == reads, "the debugger was read while the application was away")
         #expect(rig.driver.asked.isEmpty, "the memory was prepared while the application was away")
         #expect(!rig.coordinator.requestInFlight)
+        // What Home shows while the application is still away is the timeout, not the attachment
+        // the resign's refresh left, which nothing has read since.
+        #expect(rig.coordinator.currentStatus.state == .timedOut, "the row does not show the timeout")
+        #expect(rig.coordinator.turnOnOffered, "the call is not offered again")
+        #expect(!rig.coordinator.startWaitsForStikDebug)
 
         // The return, as the applications make it: ask the debugger that is there, then settle the wait.
         rig.host.active = true
