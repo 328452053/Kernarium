@@ -28,6 +28,7 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <fcntl.h>
 #include <poll.h>
 #include <ranges>
@@ -400,6 +401,21 @@ void test_rejected_begin_preserves_active_execution_state()
 	context.end_run();
 	require(destroyed.load(std::memory_order_acquire) == 1,
 		"active execution state was not retired exactly once");
+	/* Retirement alone, before any next admission, must turn this thread's
+	 * resolved object away. The lookup then resolves afresh and meets the
+	 * injected allocation failure; a stale hit would return the retired
+	 * object without allocating, and it is never dereferenced here. */
+	uml::testing::fail_next_allocation();
+	bool resolved_afresh = false;
+	try {
+		[[maybe_unused]] auto retired = context.thread_execution_state();
+	} catch (const std::bad_alloc &) {
+		resolved_afresh = true;
+	}
+	const bool failure_consumed =
+		!uml::testing::cancel_pending_allocation_failure();
+	require(resolved_afresh && failure_consumed,
+		"run retirement left this thread's execution object resolved");
 	require(context.begin_run(), "admission could not be retried");
 	{
 		auto retried = context.thread_execution_state();
@@ -485,6 +501,16 @@ void test_context_at_a_reused_address_resolves_its_own_state()
 		"execution object");
 }
 
+[[nodiscard]] bool set_within(const std::atomic_bool &flag,
+	std::chrono::milliseconds limit)
+{
+	const auto deadline = std::chrono::steady_clock::now() + limit;
+	while (!flag.load(std::memory_order_acquire) &&
+	       std::chrono::steady_clock::now() < deadline)
+		std::this_thread::sleep_for(1ms);
+	return flag.load(std::memory_order_acquire);
+}
+
 /* A run boundary takes the lifecycle lock exclusively, so it completes only if
  * every shared hold was released exactly once. A lock left unbalanced would
  * keep it waiting for good, so the test ends there rather than joining it. */
@@ -497,28 +523,57 @@ void require_run_boundary_completes(uml::runtime::Context &context,
 			context.end_run();
 		completed->store(true, std::memory_order_release);
 	}};
-	const auto deadline = std::chrono::steady_clock::now() + 5s;
-	while (!completed->load(std::memory_order_acquire) &&
-	       std::chrono::steady_clock::now() < deadline)
-		std::this_thread::sleep_for(1ms);
-	if (!completed->load(std::memory_order_acquire)) {
+	if (!set_within(*completed, 5s)) {
 		std::fprintf(stderr, "runtime context test failed: %s\n", message);
 		std::_Exit(EXIT_FAILURE);
 	}
 	boundary.join();
 }
 
-/* An access releases its hold once, from wherever it was moved to. */
+/* Runs a competing end_run() while the caller holds an access, then calls
+ * release() to drop it, and reports whether retirement waited for the hold.
+ * Retirement that stays stuck after the release fails the test where it
+ * stands, as require_run_boundary_completes() does. */
+template <typename Release>
+[[nodiscard]] bool run_retirement_waits_for(uml::runtime::Context &context,
+	Release release, const char *message)
+{
+	auto started = std::make_shared<std::atomic_bool>(false);
+	auto finished = std::make_shared<std::atomic_bool>(false);
+	std::thread finisher{[&context, started, finished] {
+		started->store(true, std::memory_order_release);
+		context.end_run();
+		finished->store(true, std::memory_order_release);
+	}};
+	const bool finished_while_held =
+		set_within(*started, 5s) && set_within(*finished, 100ms);
+	release();
+	if (!set_within(*finished, 5s)) {
+		std::fprintf(stderr, "runtime context test failed: %s\n", message);
+		std::_Exit(EXIT_FAILURE);
+	}
+	finisher.join();
+	return !finished_while_held;
+}
+
+/* An access releases its hold once, from wherever it was moved to: once the
+ * source is gone, the destination alone keeps retirement waiting, and once
+ * the destination goes too, the lock is balanced. */
 void test_moved_execution_state_access_releases_once()
 {
 	uml::runtime::Context context;
+	require(context.begin_run(), "moved-access run was not admitted");
+	std::optional<uml::runtime::ThreadExecutionStateAccess> destination;
 	{
-		auto first = context.thread_execution_state();
-		auto *const object = &*first;
-		auto second{std::move(first)};
-		require(&*second == object,
+		auto source = context.thread_execution_state();
+		auto *const object = &*source;
+		destination.emplace(std::move(source));
+		require(&**destination == object,
 			"a moved access changed its execution object");
 	}
+	require(run_retirement_waits_for(context, [&] { destination.reset(); },
+			"run retirement stayed stuck after a moved-to access left"),
+		"run retirement did not wait for a moved-to access");
 	require_run_boundary_completes(context,
 		"a moved access left the lifecycle lock unbalanced");
 }
