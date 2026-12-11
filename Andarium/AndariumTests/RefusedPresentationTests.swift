@@ -380,7 +380,11 @@ struct RefusedPresentationTests {
     /// while the tip is still on its way out.
     @Test func anAlertOverTheSideKeysTipShowsOnce() async throws {
         try await onScreen { rig in
-            #expect(await eventually { rig.presented.last?.modalPresentationStyle == .popover }, "no tip")
+            // Only keys on an edge have the tip: a folding iPhone's cover holds them in a column and its standing
+            // deck in a row (`FoldSessionOverlay`).
+            let noEdge = { rig.model.sessionPlan.map { $0.keys != .edge } == true }
+            #expect(await eventually { rig.presented.last?.modalPresentationStyle == .popover || noEdge() }, "no tip")
+            if noEdge() { return }
             try await Task.sleep(for: .milliseconds(700))
             raiseNotice(rig)
             var seen = Set<ObjectIdentifier>()
