@@ -14,6 +14,15 @@
  * the ring waiting for an answer, or more than the ring holds, so that the
  * rest wait for room in it.
  *
+ * churn: the backend is lost while the guest goes on creating resources, so
+ * that some creations are queued after the ring broke and before the driver
+ * learns that the device is going, with room left in the ring. The device
+ * offers no blobs, so that some creations do not wait for it; it answers what
+ * it is asked, and goes a little after the first creation. Those creations
+ * must fail with ENODEV too, release their object once and leave no buffer
+ * behind. The window is narrow, so a single boot can miss it: the run boots
+ * several.
+ *
  * vblank: the vCPU that runs a CRTC's vblank timer is held back. A timer that
  * stops at a tick leaves one more expiry queued, and a restart from another
  * CPU that finds that expiry overdue must still arm a point of its grid in the
@@ -26,6 +35,9 @@
  * its console in a log the parent then checks.
  *
  *   uml_virtgpu_host_fault_tests loss|vblank KERNEL INIT SCRATCH
+ *
+ * The loss case runs loss and then churn. A lost connection closes, so the
+ * guest's later kicks fail instead of filling a socket nobody reads.
  */
 #include "uml/emulator.h"
 #include "start_descriptors.hpp"
@@ -83,6 +95,13 @@ constexpr int hold_descriptor = 3;
 constexpr long vblank_trials = 32;
 /* How many trials must have restarted a stopped timer. */
 constexpr long vblank_restarts_needed = 4;
+/* Creators of the churn run, and the creations each must make before the loss
+ * for the run to have kept them going across it. */
+constexpr long churn_children = 32;
+constexpr long churn_creations_needed = 4;
+/* A boot of the churn run that the loss catches between the queue breaking and
+ * the device going misses it about one time in ten. */
+constexpr int churn_boots = 3;
 
 constexpr std::uint32_t gpu_device_id = 16;
 constexpr std::uint64_t gpu_feature_resource_blob = 1ULL << 3U;
@@ -154,11 +173,12 @@ struct GpuConfiguration final {
 /* What the device kept, read by the child once the guest has stopped. */
 std::atomic_long kept_creations{};
 
-/* The device of both cases: in the loss case it has no scanout, keeps every
- * creation and then goes; in the vblank case it answers everything. */
+/* The device of every run: in the loss run it has no scanout, keeps every
+ * creation and then goes; in the churn run it has no scanout, answers every
+ * command and then goes; in the vblank case it answers everything. */
 class FaultingGpu final : public uml::virtio::VhostUserDevice {
 public:
-    explicit FaultingGpu(bool lose) : lose_{lose} {
+    FaultingGpu(bool lose, bool keep, bool blobs) : lose_{lose}, keep_{keep}, blobs_{blobs} {
         if (::pipe(wake_) != 0)
             throw std::runtime_error{"cannot create the loss pipe"};
         for (const int descriptor : wake_) {
@@ -188,7 +208,7 @@ public:
     }
 
     [[nodiscard]] std::uint64_t features() const noexcept override {
-        return gpu_feature_resource_blob;
+        return blobs_ ? gpu_feature_resource_blob : 0;
     }
 
     [[nodiscard]] std::size_t queueCount() const noexcept override {
@@ -213,7 +233,8 @@ public:
                 header.type == command_resource_create_blob)) {
             if (kept_creations.fetch_add(1) == 0)
                 start_loss_timer();
-            return {.action = VhostUserQueueAction::defer, .response = {}};
+            if (keep_)
+                return {.action = VhostUserQueueAction::defer, .response = {}};
         }
 
         ControlHeader answer{};
@@ -267,6 +288,8 @@ private:
     }
 
     const bool lose_;
+    const bool keep_;
+    const bool blobs_;
     int wake_[2]{-1, -1};
     std::mutex mutex_;
     std::condition_variable stop_;
@@ -345,11 +368,13 @@ void start_holder() {
         std::_Exit(10);
     ::close(descriptor);
 
-    const bool lose = test == "loss";
+    const bool lose = test == "loss" || test == "churn";
+    const bool keep = test == "loss";
+    const bool blobs = test != "churn";
     if (!lose)
         start_holder();
-    uml::gpu::InProcessVhostUserService service{
-        "Faulting GPU", "uml-host-fault", [lose] { return std::make_unique<FaultingGpu>(lose); }};
+    uml::gpu::InProcessVhostUserService service{"Faulting GPU", "uml-host-fault",
+        [lose, keep, blobs] { return std::make_unique<FaultingGpu>(lose, keep, blobs); }};
     /* SLUB checks that nothing is freed twice. */
     std::vector<std::string> command{"uml-virtgpu-host-fault", "ubd0c=" + disk, "initrd=" + initrd,
         "mem=1G", "ncpus=4", "slab_debug=FZPU", "virtgpu.test=" + test, "virtgpu.count=" + count};
@@ -475,10 +500,15 @@ bool report(const char* test, const Run& run, const std::string& passed) {
     return false;
 }
 
-/* Boots one guest with `children` creations and loses the backend. */
+/* Where a run's creations are when the backend goes: all waiting in the ring,
+ * some waiting for room in it, or still going on. */
+enum class Load { in_ring, ring_full, churn };
+
+/* Boots one guest with `children` creators and loses the backend. */
 bool run_loss(const char* self, const char* kernel_path, const char* init_path,
-    const std::string& scratch, long children, bool ring_full) {
-    Run run = boot_guest(self, "loss", kernel_path, init_path, scratch, children);
+    const std::string& scratch, long children, Load load) {
+    const char* test = load == Load::churn ? "churn" : "loss";
+    Run run = boot_guest(self, test, kernel_path, init_path, scratch, children);
     for (const auto expected : {"the vhost-user backend is gone", "LOSS done"})
         if (run.console.find(expected) == std::string::npos)
             run.problems.push_back(std::string{"missing \""} + expected + "\"");
@@ -504,13 +534,20 @@ bool run_loss(const char* self, const char* kernel_path, const char* init_path,
         if (std::stol(result[9]) > std::stol(result[8]) + 2048)
             run.problems.push_back("objects stayed allocated: " + summary);
         const long in_ring = std::stol(held[1]);
-        if (ring_full ? !(in_ring > 0 && in_ring < children) : in_ring != children)
+        if (load == Load::churn) {
+            if (in_ring < churn_creations_needed * children)
+                run.problems.push_back("the creations did not go on "
+                                       "across the loss: " +
+                    summary);
+        } else if (load == Load::ring_full ? !(in_ring > 0 && in_ring < children)
+                                           : in_ring != children) {
             run.problems.push_back("the creations did not wait where "
                                    "this run puts them: " +
                 summary);
+        }
     }
-    return report("loss", run,
-        std::to_string(children) + " creations failed promptly with ENODEV (" + summary + ")");
+    return report(test, run,
+        std::to_string(children) + " creators failed promptly with ENODEV (" + summary + ")");
 }
 
 /* Boots one guest and holds CPU1 behind each stopping vblank timer. */
@@ -568,10 +605,14 @@ int main(int argc, char** argv) {
         std::signal(SIGTERM, stop_guest);
         if (test == "vblank")
             return run_vblank(argv[0], argv[2], argv[3], scratch) ? 0 : 1;
-        /* Answers awaited in the ring, then more than the ring holds. */
-        const bool answered = run_loss(argv[0], argv[2], argv[3], scratch, 4, false);
-        const bool full = run_loss(argv[0], argv[2], argv[3], scratch, 200, true);
-        return answered && full ? 0 : 1;
+        /* Answers awaited in the ring, then more than the ring holds, then
+         * creations that go on while the ring has room. */
+        const bool answered = run_loss(argv[0], argv[2], argv[3], scratch, 4, Load::in_ring);
+        const bool full = run_loss(argv[0], argv[2], argv[3], scratch, 200, Load::ring_full);
+        bool churn = true;
+        for (int boot = 0; boot < churn_boots && churn; ++boot)
+            churn = run_loss(argv[0], argv[2], argv[3], scratch, churn_children, Load::churn);
+        return answered && full && churn ? 0 : 1;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "guest-virtgpu-host-fault: %s\n", error.what());
         return 1;

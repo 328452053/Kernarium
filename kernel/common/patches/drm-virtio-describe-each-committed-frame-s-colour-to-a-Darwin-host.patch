@@ -473,7 +473,7 @@ index 86940e750941fc51d83d699e4ebeac326a1b3934..ec8bbfc1b605775be531740230534366
  static struct virtio_driver virtio_gpu_driver = {
  	.feature_table = features,
 diff --git a/drivers/gpu/drm/virtio/virtgpu_drv.h b/drivers/gpu/drm/virtio/virtgpu_drv.h
-index c8191ee07bd3272eb838d86896ea32236eaaf5e3..f3dae308c70abf4c64c98cdd485cf67aa9cc391d 100644
+index 02711d1ba129f4f5b8c60c3286db8c17da1fc698..93488a0e811281525651e435dd363f69ce29d8c3 100644
 --- a/drivers/gpu/drm/virtio/virtgpu_drv.h
 +++ b/drivers/gpu/drm/virtio/virtgpu_drv.h
 @@ -27,6 +27,7 @@
@@ -540,7 +540,7 @@ index c8191ee07bd3272eb838d86896ea32236eaaf5e3..f3dae308c70abf4c64c98cdd485cf67a
  int virtio_gpu_cmd_get_capset(struct virtio_gpu_device *vgdev,
  			      int idx, int version,
  			      struct virtio_gpu_drv_cap_cache **cache_p);
-@@ -640,6 +670,26 @@ void virtio_gpu_vram_unmap_dma_buf(struct device *dev,
+@@ -642,6 +672,26 @@ void virtio_gpu_vram_unmap_dma_buf(struct device *dev,
  int virtio_gpu_execbuffer_ioctl(struct drm_device *dev, void *data,
  				struct drm_file *file);
  
@@ -827,10 +827,10 @@ index 6a11b4bd33a730311364e3ec107dfc480028fa80..5bcad0cf96dff641b0553eb3ffe3cf8c
 +
  #endif /* VIRTGPU_UML_H */
 diff --git a/drivers/gpu/drm/virtio/virtgpu_vq.c b/drivers/gpu/drm/virtio/virtgpu_vq.c
-index f48f88a1cd8b747693c4f89d0f32c20eb2fa3075..8b302e21ce09be2bde7702497e2463cc5b4e33ad 100644
+index 1c50a1d64b2f96b0244cc1af0f85432cbcb42a37..63dc8d5a03a7dfd8bb7fb0657820d4a6b3184892 100644
 --- a/drivers/gpu/drm/virtio/virtgpu_vq.c
 +++ b/drivers/gpu/drm/virtio/virtgpu_vq.c
-@@ -1111,6 +1111,25 @@ int virtio_gpu_cmd_uml_get_memory(struct virtio_gpu_device *vgdev, u32 flags,
+@@ -1125,6 +1125,25 @@ int virtio_gpu_cmd_uml_get_memory(struct virtio_gpu_device *vgdev, u32 flags,
  	return virtio_gpu_queue_ctrl_buffer(vgdev, vbuf);
  }
  

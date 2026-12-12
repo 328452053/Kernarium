@@ -10,6 +10,15 @@
 // leave no handle, and the shared memory the objects took must come back once
 // the device is gone. It reports one "LOSS" line.
 //
+// churn: the host offers no blobs, answers every creation and loses its
+// backend while the creations go on, so that some are queued on a ring that
+// has room after it broke. Each of virtgpu.count= processes creates and closes
+// resources until a creation fails, which must be with ENODEV and in time; the
+// shared memory must come back as in loss. Three in four create through
+// DRM_IOCTL_VIRTGPU_RESOURCE_CREATE, which waits for the host, and the rest
+// through DRM_IOCTL_MODE_CREATE_DUMB, which queues its command and returns. It
+// reports the same "LOSS" line.
+//
 // vblank: virtgpu.count= times, CPU1 runs the vblank timer of the CRTC and the
 // host then holds CPU1 back past the expiry the stopped timer left queued
 // there, while CPU2 restarts the timer. The vblank CPU2 then reads must be the
@@ -47,6 +56,10 @@ constexpr long clock_monotonic = 1;
 constexpr long enodev = 19;
 constexpr long eintr = 4;
 constexpr long eagain = 11;
+
+/* DRM_IOW(0x09, struct drm_gem_close). */
+constexpr unsigned long ioctl_gem_close =
+    (1UL << 30) | (8UL << 16) | (static_cast<unsigned long>('d') << 8) | 0x09;
 
 constexpr int maximum_children = 512;
 /* A creation that took this long waited for the driver's answer timeout. */
@@ -311,14 +324,27 @@ struct WaitVblank {
 
 constexpr unsigned long ioctl_resource_create = iowr(0x44, sizeof(ResourceCreate));
 constexpr unsigned long ioctl_create_blob = iowr(0x4a, sizeof(CreateBlob));
+constexpr unsigned long ioctl_create_dumb = iowr(0xb2, sizeof(CreateDumb));
+/* How long a creator that does not wait for the host rests between creations,
+ * so that the ring still has room when its backend goes. */
+constexpr long dumb_pause_microseconds = 200;
 
-/* One creation, checked. */
-int create_one(long fd, int index) {
-    const long started = now_ms();
-    long result = 0;
-    unsigned int handle = 0;
+/* The kinds of creation a creator makes. */
+enum class Kind { resource, blob, dumb };
 
-    if (index % 2 == 0) {
+/* One creation; its handle goes in `handle`. */
+long create(long fd, Kind kind, unsigned int& handle) {
+    handle = 0;
+    if (kind == Kind::dumb) {
+        CreateDumb dumb = {};
+        dumb.width = 512;
+        dumb.height = 512; /* object_bytes, at 32 bits a pixel */
+        dumb.bpp = 32;
+        const long result = sys(nr_ioctl, fd, static_cast<long>(ioctl_create_dumb), ptr(&dumb));
+        handle = dumb.handle;
+        return result;
+    }
+    if (kind == Kind::resource) {
         ResourceCreate create;
         create.target = 2; /* PIPE_TEXTURE_2D */
         create.format = 1; /* B8G8R8A8_UNORM */
@@ -334,22 +360,31 @@ int create_one(long fd, int index) {
         create.res_handle = 0;
         create.size = object_bytes;
         create.stride = 0;
-        result = sys(nr_ioctl, fd, static_cast<long>(ioctl_resource_create), ptr(&create));
+        const long result =
+            sys(nr_ioctl, fd, static_cast<long>(ioctl_resource_create), ptr(&create));
         handle = create.bo_handle;
-    } else {
-        CreateBlob create;
-        create.blob_mem = 1; /* VIRTGPU_BLOB_MEM_GUEST */
-        create.blob_flags = 1; /* VIRTGPU_BLOB_FLAG_USE_MAPPABLE */
-        create.bo_handle = 0;
-        create.res_handle = 0;
-        create.size = object_bytes;
-        create.pad = 0;
-        create.cmd_size = 0;
-        create.cmd = 0;
-        create.blob_id = 0;
-        result = sys(nr_ioctl, fd, static_cast<long>(ioctl_create_blob), ptr(&create));
-        handle = create.bo_handle;
+        return result;
     }
+    CreateBlob create;
+    create.blob_mem = 1; /* VIRTGPU_BLOB_MEM_GUEST */
+    create.blob_flags = 1; /* VIRTGPU_BLOB_FLAG_USE_MAPPABLE */
+    create.bo_handle = 0;
+    create.res_handle = 0;
+    create.size = object_bytes;
+    create.pad = 0;
+    create.cmd_size = 0;
+    create.cmd = 0;
+    create.blob_id = 0;
+    const long result = sys(nr_ioctl, fd, static_cast<long>(ioctl_create_blob), ptr(&create));
+    handle = create.bo_handle;
+    return result;
+}
+
+/* One creation, checked. */
+int create_one(long fd, int index) {
+    const long started = now_ms();
+    unsigned int handle = 0;
+    const long result = create(fd, index % 2 == 0 ? Kind::resource : Kind::blob, handle);
 
     if (result == 0 || handle != 0)
         return returned_a_handle;
@@ -358,6 +393,26 @@ int create_one(long fd, int index) {
     if (now_ms() - started >= prompt_milliseconds)
         return took_too_long;
     return failed_with_enodev;
+}
+
+/* Creates and closes resources until a creation fails, and checks that one. */
+int create_until_the_device_goes(long fd, int index) {
+    const Kind kind = index % 4 == 3 ? Kind::dumb : Kind::resource;
+    for (;;) {
+        const long started = now_ms();
+        unsigned int handle = 0;
+        const long result = create(fd, kind, handle);
+        if (now_ms() - started >= prompt_milliseconds)
+            return took_too_long;
+        if (result != 0)
+            return result == -enodev && handle == 0 ? failed_with_enodev : failed_otherwise;
+        unsigned int close[2] = {handle, 0};
+        sys(nr_ioctl, fd, static_cast<long>(ioctl_gem_close), ptr(close));
+        if (kind == Kind::dumb) {
+            const long pause[2] = {0, dumb_pause_microseconds * 1000};
+            sys(nr_nanosleep, ptr(pause), 0);
+        }
+    }
 }
 
 /* A KMS ioctl, restarted if a signal cuts it short. */
@@ -445,14 +500,15 @@ long set_first_mode(long fd) {
     return static_cast<long>(modes[0].htotal) * modes[0].vtotal * 1000000L / modes[0].clock;
 }
 
-[[noreturn]] void run_loss(long fd, long children) {
+[[noreturn]] void run_loss(long fd, long children, bool churn) {
     out("LOSS started\n");
     const long shmem_before = shmem_kib();
     static long child[maximum_children];
     for (int index = 0; index < children; ++index) {
         child[index] = sys(nr_clone, sigchld, 0, 0, 0, 0);
         if (child[index] == 0)
-            sys(nr_exit_group, create_one(fd, index));
+            sys(nr_exit_group,
+                churn ? create_until_the_device_goes(fd, index) : create_one(fd, index));
         if (child[index] < 0) {
             out("LOSS clone failed\n");
             power_off();
@@ -595,6 +651,7 @@ extern "C" [[noreturn]] void _start() {
     read_text("/proc/cmdline", cmdline, sizeof(cmdline));
     const long count = number_after(cmdline, "virtgpu.count=");
     const bool vblank = contains(cmdline, "virtgpu.test=vblank");
+    const bool churn = contains(cmdline, "virtgpu.test=churn");
     for (int attempt = 0; attempt < 200 && !exists("/dev/dri/card0"); ++attempt)
         sleep_ms(100);
     const long fd = sys(nr_openat, at_fdcwd, ptr("/dev/dri/card0"), o_rdwr);
@@ -604,5 +661,5 @@ extern "C" [[noreturn]] void _start() {
     }
     if (vblank)
         run_vblank(fd, count);
-    run_loss(fd, count);
+    run_loss(fd, count, churn);
 }

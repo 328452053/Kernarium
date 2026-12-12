@@ -40,25 +40,34 @@ A creation also fails when the device is going away, with -ENODEV and no
 handle. A backend that is lost answers nothing more, so releasing the
 queues ends the wait rather than the 15 s timeout, and nothing further is
 sent for the object. The create commands now report a submission that
-never reached the ring, for a device that is gone or whose queues were
-released: the command has freed its buffer, and its object array, which
-no completion or reclaim will see, is released by the submission. A
-command that did reach the ring keeps its array until its response or
-the ring's reclaim.
+never reached the ring, for a device that is gone, whose queues were
+released or whose queue broke: the command has freed its buffer, and its
+object array, which no completion or reclaim will see, is released by the
+submission. A command that did reach the ring keeps its array until its
+response or the ring's reclaim.
+
+A queue breaks when the transport loses its backend, before the device
+goes, and a ring with room then takes nothing. The queueing helper
+warned and counted that command as queued, so neither its buffer nor its
+object array was ever released, and the device's removal found the
+buffer's slab cache still in use. It now frees the buffer, signals with
+the error the fence it had already set on the object's reservation, and
+returns it.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- drivers/gpu/drm/virtio/virtgpu_drv.h       | 57 +++++++++++--
- drivers/gpu/drm/virtio/virtgpu_host_blob.c |  2 +-
- drivers/gpu/drm/virtio/virtgpu_ioctl.c     |  2 +-
- drivers/gpu/drm/virtio/virtgpu_object.c    | 97 +++++++++++++++++++--
- drivers/gpu/drm/virtio/virtgpu_prime.c     | 10 ++-
- drivers/gpu/drm/virtio/virtgpu_vq.c        | 99 +++++++++++++++++-----
- drivers/gpu/drm/virtio/virtgpu_vram.c      | 42 ++++++++-
- 7 files changed, 263 insertions(+), 46 deletions(-)
+ drivers/gpu/drm/virtio/virtgpu_drv.h       |  59 +++++++++--
+ drivers/gpu/drm/virtio/virtgpu_fence.c     |  22 ++++
+ drivers/gpu/drm/virtio/virtgpu_host_blob.c |   2 +-
+ drivers/gpu/drm/virtio/virtgpu_ioctl.c     |   2 +-
+ drivers/gpu/drm/virtio/virtgpu_object.c    |  97 +++++++++++++++--
+ drivers/gpu/drm/virtio/virtgpu_prime.c     |  10 +-
+ drivers/gpu/drm/virtio/virtgpu_vq.c        | 115 +++++++++++++++++----
+ drivers/gpu/drm/virtio/virtgpu_vram.c      |  42 +++++++-
+ 8 files changed, 302 insertions(+), 47 deletions(-)
 
 diff --git a/drivers/gpu/drm/virtio/virtgpu_drv.h b/drivers/gpu/drm/virtio/virtgpu_drv.h
-index 6e0248eb416becc61c14436b544240dab1d139bc..c4efea5f748efea555d943603b41f22cc300f8bc 100644
+index 6e0248eb416becc61c14436b544240dab1d139bc..9222bb36f4920349703cad9dc3c9abfefd7debed 100644
 --- a/drivers/gpu/drm/virtio/virtgpu_drv.h
 +++ b/drivers/gpu/drm/virtio/virtgpu_drv.h
 @@ -56,6 +56,32 @@
@@ -152,7 +161,16 @@ index 6e0248eb416becc61c14436b544240dab1d139bc..c4efea5f748efea555d943603b41f22c
  void
  virtio_gpu_cmd_set_scanout_blob(struct virtio_gpu_device *vgdev,
  				uint32_t scanout_id,
-@@ -508,6 +544,8 @@ int virtio_gpu_object_create(struct virtio_gpu_device *vgdev,
+@@ -497,6 +533,8 @@ struct virtio_gpu_fence *virtio_gpu_fence_alloc(struct virtio_gpu_device *vgdev,
+ void virtio_gpu_fence_emit(struct virtio_gpu_device *vgdev,
+ 			  struct virtio_gpu_ctrl_hdr *cmd_hdr,
+ 			  struct virtio_gpu_fence *fence);
++void virtio_gpu_fence_abort(struct virtio_gpu_device *vgdev,
++			    struct virtio_gpu_fence *fence, int error);
+ void virtio_gpu_fence_event_process(struct virtio_gpu_device *vdev,
+ 				    u64 fence_id);
+ 
+@@ -508,6 +546,8 @@ int virtio_gpu_object_create(struct virtio_gpu_device *vgdev,
  			     struct virtio_gpu_object_params *params,
  			     struct virtio_gpu_object **bo_ptr,
  			     struct virtio_gpu_fence *fence);
@@ -161,7 +179,7 @@ index 6e0248eb416becc61c14436b544240dab1d139bc..c4efea5f748efea555d943603b41f22c
  
  bool virtio_gpu_is_shmem(struct virtio_gpu_object *bo);
  
-@@ -539,7 +577,8 @@ void virtio_gpu_host_blob_unregister(struct virtio_gpu_device *vgdev);
+@@ -539,7 +579,8 @@ void virtio_gpu_host_blob_unregister(struct virtio_gpu_device *vgdev);
  bool virtio_gpu_is_vram(struct virtio_gpu_object *bo);
  int virtio_gpu_vram_create(struct virtio_gpu_device *vgdev,
  			   struct virtio_gpu_object_params *params,
@@ -171,6 +189,39 @@ index 6e0248eb416becc61c14436b544240dab1d139bc..c4efea5f748efea555d943603b41f22c
  struct sg_table *virtio_gpu_vram_map_dma_buf(struct virtio_gpu_object *bo,
  					     struct device *dev,
  					     enum dma_data_direction dir);
+diff --git a/drivers/gpu/drm/virtio/virtgpu_fence.c b/drivers/gpu/drm/virtio/virtgpu_fence.c
+index 44c1d8ef3c4d07881e2c4c92cc67f6aba7a5df4f..3a80cf052954d2788f8f38afbf75fe0cc93a7adf 100644
+--- a/drivers/gpu/drm/virtio/virtgpu_fence.c
++++ b/drivers/gpu/drm/virtio/virtgpu_fence.c
+@@ -108,6 +108,28 @@ void virtio_gpu_fence_emit(struct virtio_gpu_device *vgdev,
+ 	}
+ }
+ 
++/*
++ * Takes back the fence emitted for a command that the ring did not take: no
++ * response will signal it.
++ */
++void virtio_gpu_fence_abort(struct virtio_gpu_device *vgdev,
++			    struct virtio_gpu_fence *fence, int error)
++{
++	struct virtio_gpu_fence_driver *drv = &vgdev->fence_drv;
++	unsigned long irq_flags;
++
++	spin_lock_irqsave(&drv->lock, irq_flags);
++	list_del(&fence->node);
++	dma_fence_set_error(&fence->f, error);
++	dma_fence_signal_locked(&fence->f);
++	if (fence->e) {
++		drm_event_cancel_free(vgdev->ddev, &fence->e->base);
++		fence->e = NULL;
++	}
++	spin_unlock_irqrestore(&drv->lock, irq_flags);
++	dma_fence_put(&fence->f);
++}
++
+ void virtio_gpu_fence_event_process(struct virtio_gpu_device *vgdev,
+ 				    u64 fence_id)
+ {
 diff --git a/drivers/gpu/drm/virtio/virtgpu_host_blob.c b/drivers/gpu/drm/virtio/virtgpu_host_blob.c
 index d05897adcb0444cd58813f61654b71ad22f827db..6f6ecbc286a8579c1ec968000fc6b6b3f87d8ca0 100644
 --- a/drivers/gpu/drm/virtio/virtgpu_host_blob.c
@@ -348,7 +399,7 @@ index 7f69e658d652af78f38d0f53ec1b2fe0f8a47d95..e52733c4b2540cb82c5ecff2d85bb366
  	dma_buf_unpin(attach);
  err_pin:
 diff --git a/drivers/gpu/drm/virtio/virtgpu_vq.c b/drivers/gpu/drm/virtio/virtgpu_vq.c
-index f7e7d212fc67c21e17ed06c8286c5903310c0ae8..545d354e7d3d901a2798a8a4518be2a6d25d247a 100644
+index f7e7d212fc67c21e17ed06c8286c5903310c0ae8..5e15c9a8a764b6c176ac932cd0533cf45c0173c9 100644
 --- a/drivers/gpu/drm/virtio/virtgpu_vq.c
 +++ b/drivers/gpu/drm/virtio/virtgpu_vq.c
 @@ -214,7 +214,13 @@ void virtio_gpu_reclaim_vbufs(struct virtio_gpu_device *vgdev)
@@ -366,7 +417,30 @@ index f7e7d212fc67c21e17ed06c8286c5903310c0ae8..545d354e7d3d901a2798a8a4518be2a6
  			virtio_gpu_cleanup_object(vbuf->resp_cb_data);
  		free_vbuf(vgdev, vbuf);
  	}
-@@ -529,6 +535,7 @@ static int virtio_gpu_queue_fenced_ctrl_buffer(struct virtio_gpu_device *vgdev,
+@@ -466,7 +472,21 @@ static int virtio_gpu_queue_ctrl_sgs(struct virtio_gpu_device *vgdev,
+ 	}
+ 
+ 	ret = virtqueue_add_sgs(vq, sgs, outcnt, incnt, vbuf, GFP_ATOMIC);
+-	WARN_ON(ret);
++	if (ret) {
++		/*
++		 * The ring took nothing, as when the queue broke with a lost
++		 * backend: no response or reclaim will see the buffer.
++		 */
++		if (virtqueue_is_broken(vq))
++			ret = -ENODEV;
++		WARN_ON(ret != -ENODEV);
++		if (fence)
++			virtio_gpu_fence_abort(vgdev, fence, ret);
++		spin_unlock(&vgdev->ctrlq.qlock);
++		free_vbuf(vgdev, vbuf);
++		drm_dev_exit(idx);
++		return ret;
++	}
+ 
+ 	vbuf->seqno = ++vgdev->ctrlq.seqno;
+ 	trace_virtio_gpu_cmd_queue(vq, virtio_gpu_vbuf_ctrl_hdr(vbuf), vbuf->seqno);
+@@ -529,6 +549,7 @@ static int virtio_gpu_queue_fenced_ctrl_buffer(struct virtio_gpu_device *vgdev,
  			if (!sgt) {
  				if (fence && vbuf->objs)
  					virtio_gpu_array_unlock_resv(vbuf->objs);
@@ -374,7 +448,7 @@ index f7e7d212fc67c21e17ed06c8286c5903310c0ae8..545d354e7d3d901a2798a8a4518be2a6
  				return -ENOMEM;
  			}
  
-@@ -650,19 +657,62 @@ static void virtio_gpu_queue_cursor(struct virtio_gpu_device *vgdev,
+@@ -650,19 +671,62 @@ static void virtio_gpu_queue_cursor(struct virtio_gpu_device *vgdev,
   * just use dma_alloced pages for the queue objects?
   */
  
@@ -443,7 +517,7 @@ index f7e7d212fc67c21e17ed06c8286c5903310c0ae8..545d354e7d3d901a2798a8a4518be2a6
  
  	cmd_p->hdr.type = cpu_to_le32(VIRTIO_GPU_CMD_RESOURCE_CREATE_2D);
  	cmd_p->resource_id = cpu_to_le32(bo->hw_res_handle);
-@@ -670,8 +720,7 @@ void virtio_gpu_cmd_create_resource(struct virtio_gpu_device *vgdev,
+@@ -670,8 +734,7 @@ void virtio_gpu_cmd_create_resource(struct virtio_gpu_device *vgdev,
  	cmd_p->width = cpu_to_le32(params->width);
  	cmd_p->height = cpu_to_le32(params->height);
  
@@ -453,7 +527,7 @@ index f7e7d212fc67c21e17ed06c8286c5903310c0ae8..545d354e7d3d901a2798a8a4518be2a6
  }
  
  static void virtio_gpu_cmd_unref_cb(struct virtio_gpu_device *vgdev,
-@@ -1206,7 +1255,7 @@ void virtio_gpu_cmd_context_detach_resource(struct virtio_gpu_device *vgdev,
+@@ -1206,7 +1269,7 @@ void virtio_gpu_cmd_context_detach_resource(struct virtio_gpu_device *vgdev,
  	virtio_gpu_queue_ctrl_buffer(vgdev, vbuf);
  }
  
@@ -462,7 +536,7 @@ index f7e7d212fc67c21e17ed06c8286c5903310c0ae8..545d354e7d3d901a2798a8a4518be2a6
  virtio_gpu_cmd_resource_create_3d(struct virtio_gpu_device *vgdev,
  				  struct virtio_gpu_object *bo,
  				  struct virtio_gpu_object_params *params,
-@@ -1216,9 +1265,12 @@ virtio_gpu_cmd_resource_create_3d(struct virtio_gpu_device *vgdev,
+@@ -1216,9 +1279,12 @@ virtio_gpu_cmd_resource_create_3d(struct virtio_gpu_device *vgdev,
  	struct virtio_gpu_resource_create_3d *cmd_p;
  	struct virtio_gpu_vbuffer *vbuf;
  
@@ -476,7 +550,7 @@ index f7e7d212fc67c21e17ed06c8286c5903310c0ae8..545d354e7d3d901a2798a8a4518be2a6
  
  	cmd_p->hdr.type = cpu_to_le32(VIRTIO_GPU_CMD_RESOURCE_CREATE_3D);
  	cmd_p->resource_id = cpu_to_le32(bo->hw_res_handle);
-@@ -1234,9 +1286,7 @@ virtio_gpu_cmd_resource_create_3d(struct virtio_gpu_device *vgdev,
+@@ -1234,9 +1300,7 @@ virtio_gpu_cmd_resource_create_3d(struct virtio_gpu_device *vgdev,
  	cmd_p->nr_samples = cpu_to_le32(params->nr_samples);
  	cmd_p->flags = cpu_to_le32(params->flags);
  
@@ -487,7 +561,7 @@ index f7e7d212fc67c21e17ed06c8286c5903310c0ae8..545d354e7d3d901a2798a8a4518be2a6
  }
  
  void virtio_gpu_cmd_transfer_to_host_3d(struct virtio_gpu_device *vgdev,
-@@ -1485,8 +1535,7 @@ int virtio_gpu_cmd_map(struct virtio_gpu_device *vgdev,
+@@ -1485,8 +1549,7 @@ int virtio_gpu_cmd_map(struct virtio_gpu_device *vgdev,
  	cmd_p->offset = cpu_to_le64(offset);
  	vbuf->objs = objs;
  
@@ -497,7 +571,7 @@ index f7e7d212fc67c21e17ed06c8286c5903310c0ae8..545d354e7d3d901a2798a8a4518be2a6
  }
  
  void virtio_gpu_cmd_unmap(struct virtio_gpu_device *vgdev,
-@@ -1504,18 +1553,24 @@ void virtio_gpu_cmd_unmap(struct virtio_gpu_device *vgdev,
+@@ -1504,18 +1567,24 @@ void virtio_gpu_cmd_unmap(struct virtio_gpu_device *vgdev,
  	virtio_gpu_queue_ctrl_buffer(vgdev, vbuf);
  }
  
@@ -525,7 +599,7 @@ index f7e7d212fc67c21e17ed06c8286c5903310c0ae8..545d354e7d3d901a2798a8a4518be2a6
  
  	cmd_p->hdr.type = cpu_to_le32(VIRTIO_GPU_CMD_RESOURCE_CREATE_BLOB);
  	cmd_p->hdr.ctx_id = cpu_to_le32(params->ctx_id);
-@@ -1529,11 +1584,13 @@ virtio_gpu_cmd_resource_create_blob(struct virtio_gpu_device *vgdev,
+@@ -1529,11 +1598,13 @@ virtio_gpu_cmd_resource_create_blob(struct virtio_gpu_device *vgdev,
  	vbuf->data_buf = ents;
  	vbuf->data_size = sizeof(*ents) * nents;
  
