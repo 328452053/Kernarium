@@ -363,6 +363,13 @@ struct PortForwardFields: View {
         (draft.devicePort ?? fallbackPort).map { Text(PortForwardWords.unnamed(port: $0)) }
     }
 
+    /// An iPad's number pad is a popover that a tap outside puts away with the
+    /// field still focused, and UIKit ends the app when the next tap brings the
+    /// floating keyboard back: there a port takes the keyboard's number keys.
+    private static var portKeyboard: UIKeyboardType {
+        UIDevice.current.userInterfaceIdiom == .pad ? .numbersAndPunctuation : .numberPad
+    }
+
     private func field(
         _ title: LocalizedStringKey, text: Binding<String>, prompt: Text, place: PortForwardProblem.Place, identifier: String
     ) -> some View {
@@ -370,7 +377,7 @@ struct PortForwardFields: View {
             LabeledContent(title) {
                 TextField(title, text: text, prompt: prompt)
                     .labelsHidden()
-                    .keyboardType(.numberPad)
+                    .keyboardType(Self.portKeyboard)
                     .multilineTextAlignment(.trailing)
                     .font(.system(.body, design: .monospaced))
                     .accessibilityIdentifier(identifier)

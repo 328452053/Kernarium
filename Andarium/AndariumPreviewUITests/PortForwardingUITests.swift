@@ -92,31 +92,31 @@ final class PortForwardingUITests: XCTestCase {
     // MARK: Acting
 
     /// Types into a number or name field, replacing what it holds. The fields are right-aligned, so a tap at
-    /// their right end puts the caret behind the text and the deletes take it all. A number goes in with the
-    /// number pad put away (`putNumberPadAway`).
+    /// their right end puts the caret behind the text and the deletes take it all.
     @MainActor
     private func type(_ text: String, into field: XCUIElement) {
         XCTAssertTrue(field.waitForExistence(timeout: 10), "\(field) is not there")
         field.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.5)).tap()
         let held = (field.value as? String) ?? ""
         field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: max(held.count, 12)) + text)
-        if text.allSatisfy(\.isNumber) { putNumberPadAway() }
     }
 
-    /// On an iPad the number pad floats and rises a moment after the typing, and the first tap outside it
-    /// only puts it away: a tap on the apply button or Back that comes while it is up reaches nothing, a tap
-    /// that comes before it rises does. So the typing waits for the keyboard to rise and puts the pad away
-    /// with a tap on the page's title, which does nothing itself; the keyboard under the pad is reachable
-    /// again once it has gone. A phone's number pad is docked and takes no tap.
+    /// Types digits into the focused field with the keys on the screen, as a person does, once its keyboard
+    /// has risen. A Simulator that takes its keyboard from the Mac raises none: the digits go in as text.
     @MainActor
-    private func putNumberPadAway() {
-        guard UIDevice.current.userInterfaceIdiom == .pad else { return }
-        let app = XCUIApplication()
-        let keyboard = app.keyboards.firstMatch
-        // A Simulator that takes its keyboard from the Mac raises none, and then no tap is lost.
-        guard poll(within: 5, until: { keyboard.frame.height > 0 }) else { return }
-        app.navigationBars.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        XCTAssertTrue(poll(within: 5, until: { keyboard.isHittable }), "the number pad did not go away")
+    private func tapKeys(_ digits: String, in app: XCUIApplication) {
+        func shown(_ label: String) -> XCUIElement? {
+            let keys = app.keys.matching(NSPredicate(format: "label == %@", label))
+            return keys.allElementsBoundByIndex.first(where: \.isHittable)
+        }
+        guard poll(within: 5, until: { shown("0") != nil }) else {
+            app.typeText(digits)
+            return
+        }
+        for digit in digits {
+            guard let key = shown(String(digit)) else { return XCTFail("no key \(digit) on the screen") }
+            key.tap()
+        }
     }
 
     /// Whether `condition` holds before `seconds` pass, asked about every 0.2 s.
@@ -620,6 +620,20 @@ final class PortForwardingUITests: XCTestCase {
         XCTAssertTrue(showing("Other devices can reach this port in Android from any network this device is on", in: app).exists)
     }
 
+    /// The page's port fields are the add sheet's (`testTheFirstTapAfterTypingAPortReachesTheSwitch`).
+    @MainActor
+    func testTheFirstTapAfterTypingAPortOnThePageReachesTheSwitch() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "a phone's number pad is docked")
+        let app = launchForm(3)
+        let others = app.switches["portForward-other-devices"]
+        reveal(others, in: app)
+        app.textFields["portForward-android-port"].tap()
+        tapKeys("0", in: app)
+        flip(others)
+        expect(others, value: "1")
+        XCTAssertEqual(app.state, .runningForeground)
+    }
+
     @MainActor
     func testOtherDevicesTurnedOffDropsAPendingTurnOn() {
         let app = launchForm(3)
@@ -763,6 +777,21 @@ final class PortForwardingUITests: XCTestCase {
         expect(add, enabled: true)
         type("0", into: app.textFields["portForward-android-port"])
         expect(add, enabled: false)
+    }
+
+    /// An iPad's number pad would float as a popover that the first tap outside only puts away, and UIKit
+    /// ended the app as the next tap brought the floating keyboard back. A port takes the keyboard's number
+    /// keys there, so the first tap after the typing reaches the switch.
+    @MainActor
+    func testTheFirstTapAfterTypingAPortReachesTheSwitch() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "a phone's number pad is docked")
+        let app = launchSheet()
+        app.textFields["portForward-android-port"].tap()
+        tapKeys("8000", in: app)
+        let others = app.switches["portForward-other-devices"]
+        flip(others)
+        expect(others, value: "1")
+        XCTAssertEqual(app.state, .runningForeground)
     }
 
     @MainActor
