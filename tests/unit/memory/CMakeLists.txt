@@ -73,14 +73,23 @@ uml_add_unit_test(NAME memory-shared-backing-view
     COMMAND uml_shared_backing_view_tests
 )
 
-add_executable(uml_word_shared_mutex_tests word_shared_mutex_tests.cpp)
-target_include_directories(
-    uml_word_shared_mutex_tests
-    PRIVATE ${PROJECT_SOURCE_DIR}/darwin/memory/mmu
-)
-uml_add_unit_test(NAME memory-word-shared-mutex
-    COMMAND uml_word_shared_mutex_tests LABELS tsan
-)
+# Each shared mutex's checks, built twice. The second build leaves out the
+# locks' ThreadSanitizer mutex annotations, so that under TSan only a lock's own
+# atomic orderings order what it protects and a missing one is reported.
+foreach(_lock IN ITEMS word slotted)
+    foreach(_variant IN ITEMS "" "-unannotated")
+        string(REPLACE "-" "_" _suffix "${_variant}")
+        set(_target "uml_${_lock}_shared_mutex${_suffix}_tests")
+        add_executable("${_target}" "${_lock}_shared_mutex_tests.cpp")
+        target_include_directories("${_target}" PRIVATE ${PROJECT_SOURCE_DIR}/darwin/memory/mmu)
+        if(_variant)
+            target_compile_definitions("${_target}" PRIVATE UML_WORD_SHARED_MUTEX_TSAN=0)
+        endif()
+        uml_add_unit_test(NAME "memory-${_lock}-shared-mutex${_variant}"
+            COMMAND "${_target}" LABELS tsan
+        )
+    endforeach()
+endforeach()
 
 add_executable(uml_guest_ram_commitment_tests guest_ram_commitment_tests.cpp)
 target_link_libraries(uml_guest_ram_commitment_tests PRIVATE UML::MemorySharedBacking)
