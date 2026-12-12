@@ -136,6 +136,17 @@ public struct GamepadState: Equatable, Hashable, Sendable {
     /// application leaves the front.
     public var released: GamepadState { GamepadState(battery: battery) }
 
+    /// This state with only its presses: the buttons and the direction pad,
+    /// every stick centred, and a trigger's value kept only while its press
+    /// is down (a press and the value that goes with it are one input). What
+    /// a change of the presses is replayed as, so that a value the person
+    /// moved on the way is not carried by it.
+    public var pressesOnly: GamepadState {
+        GamepadState(
+            buttons: buttons, directions: directions, leftTrigger: buttons.contains(.leftTrigger) ? leftTrigger : 0,
+            rightTrigger: buttons.contains(.rightTrigger) ? rightTrigger : 0, battery: battery)
+    }
+
     /// Whether a button, the direction pad or a trigger's press differs. A
     /// change in any of these is sent at once; one in an analog value or the
     /// battery only soon.

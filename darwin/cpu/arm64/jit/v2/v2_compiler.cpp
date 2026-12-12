@@ -3,6 +3,7 @@
 
 #include "cpu/arm64/detail/instruction_primitives.hpp"
 #include "cpu/arm64/detail/memory_copy_set.hpp"
+#include "cpu/arm64/detail/pauth.hpp"
 #include "cpu/arm64/detail/simd_floating_classes.hpp"
 #include "cpu/arm64/detail/sm0_vector_length.hpp"
 #include "cpu/arm64/jit/jit_sme_support.hpp"
@@ -11,6 +12,7 @@
 #include "cpu/arm64/jit/v2/v2_fp.hpp"
 #include "cpu/arm64/jit/v2/v2_memory.hpp"
 #include "cpu/arm64/jit/v2/v2_mops.hpp"
+#include "cpu/arm64/jit/v2/v2_plan.hpp"
 #include "cpu/arm64/jit/v2/v2_probe.hpp"
 #include "cpu/arm64/jit/v2/v2_system.hpp"
 #include "cpu/host_capabilities.hpp"
@@ -26,74 +28,12 @@ namespace {
 namespace detail = ::uml::cpu::arm64::detail;
 using ::uml::cpu::ArmFeature;
 
-/* Whether the host implements `feature`: the words it adds are lowered as the
- * host's own where it does. */
-[[nodiscard]] bool host_has(ArmFeature feature) noexcept
-{
-	return ::uml::cpu::host_capabilities().has(feature);
-}
+using plan::Decoded;
+using plan::Kind;
+using plan::Role;
+using plan::Shape;
 
-/* What register 31 means in a field: the zero register, the stack pointer,
- * or the field is not a register at all (an immediate, a condition). */
-enum class Role : std::uint8_t { none, zero, stack };
-
-struct Shape final {
-	Role rd{Role::none};
-	Role rn{Role::none};
-	Role rm{Role::none};
-	Role ra{Role::none};
-	/* The word reads its destination too (BFM, MOVK). */
-	bool rd_read{};
-};
-
-enum class Kind : std::uint8_t {
-	data_processing,
-	pc_relative,
-	branch,
-	branch_link,
-	branch_conditional,
-	compare_branch,
-	test_branch,
-	branch_register,
-	branch_register_link,
-	memory,
-	sm0_spill,
-	sme_terminal,
-	streaming_data,
-	streaming_movprfx,
-	streaming_memory,
-	streaming_fp_memory,
-	illegal,
-	fp_data,
-	/* A FEAT_CSSC word on a host without the extension (v2_cssc.hpp). */
-	cssc,
-	/* A system word, and one that ends its unit (MSR FPCR, SVC, BRK). */
-	system,
-	system_end,
-	/* A HINT: a word that does nothing the guest can see. */
-	hint,
-	/* A FEAT_MOPS prologue or epilogue: the unit's last word, or the first of
-	 * the three words of a sequence that ends it. */
-	mops_end,
-	/* An exclusive that no run fuses, or a CASP: the unit's last word
-	 * (v2_exclusive.hpp). */
-	exclusive,
-};
-
-struct Decoded final {
-	Kind kind;
-	Shape shape;
-	/* The access, for Kind::memory. */
-	MemoryForm memory{};
-	/* The word, for Kind::fp_data. */
-	FpForm fp{};
-	/* The word, for Kind::system and Kind::system_end. */
-	SystemForm system{};
-	/* The word, for Kind::cssc. */
-	CsscForm cssc{};
-	std::uint32_t equivalent{};
-	const detail::SmeEncoding *sme_row{};
-};
+using ::uml::cpu::HostCapabilities;
 
 [[nodiscard]] constexpr bool wide(std::uint32_t word) noexcept
 {
@@ -105,8 +45,10 @@ struct Decoded final {
 	return Decoded{Kind::data_processing, shape};
 }
 
-/* The decode of one word, or nothing when v2 does not lower it. */
-[[nodiscard]] std::optional<Decoded> decode(std::uint32_t word, std::uint8_t sme_mode = 0) noexcept
+/* The decode of one word, or nothing when v2 does not lower it. `host` is the
+ * host's capabilities, which a compilation takes once. */
+[[nodiscard]] std::optional<Decoded> decode(std::uint32_t word, std::uint8_t sme_mode,
+					    const HostCapabilities &host) noexcept
 {
 	constexpr Role z = Role::zero;
 	constexpr Role s = Role::stack;
@@ -131,12 +73,11 @@ struct Decoded final {
 		return Decoded{Kind::illegal, {}};
 	}
 	if (detail::sme_encoding_space(word)) {
-		const auto &host = ::uml::cpu::host_capabilities();
 		if (!implements_sme(host))
 			return std::nullopt;
 		if (!streaming) {
 			if (const auto equivalent = detail::sm0_vector_length_equivalent(word)) {
-				auto decoded = decode(*equivalent, sme_mode);
+				auto decoded = decode(*equivalent, sme_mode, host);
 				if (decoded)
 					decoded->equivalent = *equivalent;
 				return decoded;
@@ -304,7 +245,7 @@ struct Decoded final {
 	 * has the extension. The X forms are the ones with sf set, and the
 	 * others with it are reserved. */
 	if ((word & 0x7fe0'e000U) == 0x1ac0'4000U) {
-		if (!::uml::cpu::host_capabilities().crc32 ||
+		if (!host.crc32 ||
 		    wide(word) != (((word >> 10) & 3U) == 3U))
 			return std::nullopt;
 		return data_processing({.rd = z, .rn = z, .rm = z});
@@ -314,18 +255,18 @@ struct Decoded final {
 	 * word is the guest's, with the register of RMIF and SETF substituted.
 	 * The virtual CPU requires the corresponding host feature. */
 	if (word == 0xd500'401fU)
-		return host_has(ArmFeature::flag_m) ? data_processing({})
+		return host.has(ArmFeature::flag_m) ? data_processing({})
 						    : std::nullopt;
 	/* The guest is told of FlagM2 only with FlagM (ID_AA64ISAR0.TS is 2
 	 * only where FlagM is), so AXFLAG and XAFLAG need both bits. */
 	if (word == 0xd500'403fU || word == 0xd500'405fU)
-		return host_has(ArmFeature::flag_m) &&
-				       host_has(ArmFeature::flag_m2)
+		return host.has(ArmFeature::flag_m) &&
+				       host.has(ArmFeature::flag_m2)
 			       ? data_processing({})
 			       : std::nullopt;
 	if ((word & 0xffe0'7c10U) == 0xba00'0400U ||
 	    (word & 0xffff'bc1fU) == 0x3a00'080dU)
-		return host_has(ArmFeature::flag_m) ? data_processing({.rn = z})
+		return host.has(ArmFeature::flag_m) ? data_processing({.rn = z})
 						    : std::nullopt;
 	/* FEAT_CSSC: CTZ, CNT and ABS, and SMAX, UMAX, SMIN and UMIN (register and
 	 * immediate forms). The host's own word where the host has the extension,
@@ -334,7 +275,7 @@ struct Decoded final {
 		const bool two_sources = !form->immediate &&
 					 (word & 0x7fe0'f000U) == 0x1ac0'6000U;
 		const Shape shape{.rd = z, .rn = z, .rm = two_sources ? z : Role::none};
-		if (::uml::cpu::host_capabilities().cssc)
+		if (host.cssc)
 			return data_processing(shape);
 		return Decoded{Kind::cssc, shape, {}, {}, {}, *form};
 	}
@@ -359,16 +300,30 @@ struct Decoded final {
 	/* TBZ, TBNZ. */
 	if ((word & 0x7e00'0000U) == 0x3600'0000U)
 		return Decoded{Kind::test_branch, {.rn = z}};
-	/* BR, RET; BLR. The authenticated forms differ in bits 15:10. */
+	/* Disabled-key branches share the plain branch exits. */
+	const auto plain = detail::plain_pauth_branch(word);
+	if (plain != word)
+		return Decoded{
+			.kind = (plain & 0xffff'fc1fU) == 0xd63f'0000U
+				? Kind::branch_register_link : Kind::branch_register,
+			.shape = {.rn = z},
+			.equivalent = plain,
+		};
+	/* BR, RET; BLR. */
 	if ((word & 0xffff'fc1fU) == 0xd61f'0000U ||
 	    (word & 0xffff'fc1fU) == 0xd65f'0000U)
 		return Decoded{Kind::branch_register, {.rn = z}};
 	if ((word & 0xffff'fc1fU) == 0xd63f'0000U)
 		return Decoded{Kind::branch_register_link, {.rn = z}};
+	if (detail::disabled_pauth_data(word))
+		return Decoded{Kind::hint, {}};
+	if (detail::is_pacga(word))
+		return Decoded{Kind::pacga, {.rd = z, .rn = z, .rm = s}};
+	if (detail::is_xpac(word) || word == detail::xpaclri)
+		return Decoded{Kind::xpac, {.rd = z, .rd_read = true}};
 	/* HINT #imm7: NOP, YIELD, WFE, WFI, SEV, SEVL, the pointer-authentication
 	 * and branch-target hints (PACIASP, AUTIASP, BTI) and every other
-	 * immediate. The guest profile has none of the extensions they belong
-	 * to, so each does nothing. */
+	 * immediate. Address keys are disabled and BTI is absent. */
 	/* The extended hint space is also a NOP in the virtual CPU profile. */
 	if ((word & 0xffff'f01fU) == 0xd503'201fU ||
 	    (word & 0xffd8'f000U) == 0xd500'2000U)
@@ -398,7 +353,7 @@ struct Decoded final {
 	if (const auto form = decode_memory(word))
 		return Decoded{Kind::memory, {}, *form};
 	/* Floating-point and Advanced SIMD data processing. */
-	if (const auto form = decode_fp(word, ::uml::cpu::host_capabilities()))
+	if (const auto form = decode_fp(word, host))
 		return Decoded{Kind::fp_data, {}, {}, *form};
 	return std::nullopt;
 }
@@ -410,7 +365,8 @@ struct Decoded final {
 	       kind != Kind::streaming_data && kind != Kind::streaming_movprfx &&
 	       kind != Kind::streaming_memory && kind != Kind::streaming_fp_memory &&
 	       kind != Kind::fp_data &&
-	       kind != Kind::cssc && kind != Kind::system && kind != Kind::hint;
+	       kind != Kind::cssc && kind != Kind::system && kind != Kind::hint &&
+	       kind != Kind::pacga && kind != Kind::xpac;
 }
 
 /* B.cond, CBZ, CBNZ, TBZ and TBNZ: a unit goes on past them. */
@@ -726,6 +682,72 @@ void lower_hint(UnitBuilder &unit, std::uint32_t word) noexcept
 	unit.emit(native ? word : encode::nop);
 }
 
+void lower_pacga(UnitBuilder &unit, std::uint32_t word) noexcept
+{
+	const unsigned rd = word & 31U;
+	if (rd == 31U)
+		return;
+	unsigned rn = (word >> 5) & 31U;
+	unsigned rm = (word >> 16) & 31U;
+	if (is_virtual(rn)) {
+		unit.load_guest(scratch0, rn);
+		rn = scratch0;
+	}
+	if (rm == 31U) {
+		rm = host_guest_sp;
+	} else if (is_virtual(rm)) {
+		unit.load_guest(scratch1, rm);
+		rm = scratch1;
+	}
+	const auto load_key_half = [&](unsigned bytes_before_vectors) {
+		unit.emit(encode::load_sp(scratch2, UML_V2_SLOT_CPU));
+		unit.emit(encode::load_x(scratch2, scratch2,
+					 offsetof(CpuState, deferred_vectors)));
+		/* An engine state without a saved task image uses a zero key. */
+		unit.emit(0xb400'0040U | scratch2); // CBZ +8
+		unit.emit(0xf840'0000U | ((512U - bytes_before_vectors) << 12U) |
+			  (scratch2 << 5U) | scratch2); // LDUR X
+	};
+	load_key_half(UML_ARM64_PACGA_KEY_BEFORE_VECTORS);
+	unit.emit(encode::eor_shifted_right(scratch0, rn, scratch2, 0));
+	load_key_half(UML_ARM64_PACGA_KEY_BEFORE_VECTORS - sizeof(std::uint64_t));
+	unit.emit(encode::eor_shifted_right(scratch1, rm, scratch2, 0));
+	/* Match the data-only gadget: mix the keyed modifier into the keyed
+	 * input, multiply, then fold the high bits back before truncating. */
+	unit.emit(0x93c0'0000U | (scratch1 << 16U) | (17U << 10U) |
+		  (scratch1 << 5U) | scratch1); // ROR #17
+	unit.emit(encode::add_shifted(scratch0, scratch0, scratch1, 0));
+	unit.emit(encode::eor_shifted_right(scratch0, scratch0, scratch0, 29));
+	unit.load_constant(scratch2, UML_ARM64_PACGA_MULTIPLIER);
+	unit.emit(0x9b00'7c00U | (scratch2 << 16U) | (scratch0 << 5U) |
+		  scratch0); // MUL
+	unit.emit(encode::eor_shifted_right(scratch0, scratch0, scratch0, 27));
+	const unsigned destination = guest_in_host(rd) ? rd : scratch0;
+	unit.emit(0x9260'7c00U | (scratch0 << 5U) | destination);
+	if (!guest_in_host(rd))
+		unit.store_guest(destination, rd);
+}
+
+void lower_xpac(UnitBuilder &unit, std::uint32_t word) noexcept
+{
+	const unsigned rd = word == detail::xpaclri ? 30U : word & 31U;
+	if (rd == 31U)
+		return;
+	const unsigned target = guest_in_host(rd) ? rd : scratch0;
+	if (!guest_in_host(rd))
+		unit.load_guest(target, rd);
+	const bool data_tbi = word != detail::xpaclri &&
+		(word & 0x400U) != 0 && unit.tbi();
+	const unsigned top = data_tbi ? 56U : 64U;
+	unit.emit(0x9340'0000U | (detail::pac_range_bit << 16U) |
+		  (detail::pac_range_bit << 10U) | (target << 5U) | scratch1);
+	unit.emit(0xb340'0000U | ((64U - detail::pac_address_bits) << 16U) |
+		  ((top - detail::pac_address_bits - 1U) << 10U) |
+		  (scratch1 << 5U) | target);
+	if (!guest_in_host(rd))
+		unit.store_guest(target, rd);
+}
+
 void lower_pc_relative(UnitBuilder &unit, std::uint32_t word,
 		       std::uint64_t pc) noexcept
 {
@@ -823,9 +845,12 @@ void lower_branch(UnitBuilder &unit, std::uint32_t word, const Decoded &decoded,
 	case Kind::cssc:
 	case Kind::system:
 	case Kind::hint:
+	case Kind::pacga:
+	case Kind::xpac:
 	case Kind::system_end:
 	case Kind::mops_end:
 	case Kind::exclusive:
+	case Kind::unlowered:
 		break;
 	}
 	unit.fail();
@@ -852,11 +877,12 @@ void lower_branch(UnitBuilder &unit, std::uint32_t word, const Decoded &decoded,
 }
 
 /* A conditional branch of a unit: the taken side leaves the unit, or goes
- * back to an instruction of it, and the unit goes on when it is not taken. At
- * the unit's end both sides leave. */
+ * back to the instruction `back` of it (UnitPlan::no_back_edge: it does not),
+ * and the unit goes on when it is not taken. At the unit's end both sides
+ * leave. */
 void lower_conditional(UnitBuilder &unit, std::uint32_t word,
 		       const Decoded &decoded, std::uint32_t index,
-		       bool last) noexcept
+		       std::uint8_t back, bool last) noexcept
 {
 	const std::uint64_t pc = unit.pc() + 4U * std::uint64_t{index};
 	std::uint32_t native;
@@ -882,10 +908,7 @@ void lower_conditional(UnitBuilder &unit, std::uint32_t word,
 			kind = FixupKind::test14;
 		}
 	}
-	/* An unlinked unit has no back-edge: a branch to an instruction of the
-	 * unit leaves for it, as any other taken branch. */
-	if (const auto back = unit.unlinked() ? std::nullopt
-					       : back_target(word, index)) {
+	if (back != UnitPlan::no_back_edge) {
 		/* The branch that takes the other side: B.cond with the opposite
 		 * condition, CBZ and CBNZ, TBZ and TBNZ differ in one bit. */
 		const auto inverse = decoded.kind == Kind::branch_conditional
@@ -893,7 +916,7 @@ void lower_conditional(UnitBuilder &unit, std::uint32_t word,
 					     : (native ^ 0x0100'0000U);
 		if (!last)
 			unit.note_superblock();
-		unit.back_edge(inverse, kind, index, *back);
+		unit.back_edge(inverse, kind, index, back);
 		return;
 	}
 	if (last || always_taken(word)) {
@@ -923,17 +946,6 @@ void lower_conditional(UnitBuilder &unit, std::uint32_t word,
 	}
 }
 
-/* The instructions that a back-edge of the unit branches to, by index. */
-[[nodiscard]] std::uint64_t back_edge_targets(
-	std::span<const std::uint32_t> words) noexcept
-{
-	std::uint64_t targets = 0;
-	for (std::uint32_t index = 0; index < words.size(); ++index)
-		if (const auto target = back_target(words[index], index))
-			targets |= std::uint64_t{1} << *target;
-	return targets;
-}
-
 /* Whether `word` may be one whose lowering holds the guest's vectors or its
  * FP environment (UnitBuilder::note_vectors, note_fp_environment): Advanced
  * SIMD and floating-point data processing, SIMD&FP loads and stores, and the
@@ -948,41 +960,83 @@ void lower_conditional(UnitBuilder &unit, std::uint32_t word,
 	       ((word & 0x4000U) != 0U && detail::sm0_spill_word(word));
 }
 
+/* Records in `plan` what lowering reads of `words`, the words of the unit
+ * besides the decodes: whether one may need the vectors, and the back-edges. */
+void annotate(UnitPlan &plan, std::span<const std::uint32_t> words) noexcept
+{
+	for (std::uint32_t index = 0; index < words.size(); ++index) {
+		if (may_need_fp(words[index]))
+			plan.set_may_need_fp();
+		plan.set_back_edge(index, back_target(words[index], index));
+	}
+}
+
+/* The plan of exactly `words`, each decoded, whatever it is. */
+void plan_words(std::span<const std::uint32_t> words, bool tracked,
+		std::uint8_t sme_mode, UnitPlan &plan) noexcept
+{
+	plan.begin(tracked, sme_mode);
+	if (words.size() > UnitPlan::capacity)
+		return;
+	if (const auto run = decode_exclusive_run(words, tracked);
+	    run && run->length == words.size()) {
+		plan.set_exclusive(*run);
+		annotate(plan, words);
+		return;
+	}
+	const auto &host = ::uml::cpu::host_capabilities();
+	for (const auto word : words) {
+		if (const auto decoded = decode(word, sme_mode, host))
+			plan.push(*decoded);
+		else
+			plan.push_unlowered();
+	}
+	annotate(plan, words);
+}
+
 } // namespace
 
 bool lowers(std::uint32_t word, std::uint8_t sme_mode) noexcept
 {
-	return decode(word, sme_mode).has_value();
+	return decode(word, sme_mode, ::uml::cpu::host_capabilities()).has_value();
 }
 
 bool ends_unit(std::uint32_t word) noexcept
 {
-	const auto decoded = decode(word);
+	const auto decoded = decode(word, 0, ::uml::cpu::host_capabilities());
 	return decoded && is_branch(decoded->kind) &&
 	       (!is_conditional(decoded->kind) || always_taken(word));
 }
 
 bool is_conditional_branch(std::uint32_t word) noexcept
 {
-	const auto decoded = decode(word);
+	const auto decoded = decode(word, 0, ::uml::cpu::host_capabilities());
 	return decoded && is_conditional(decoded->kind);
 }
 
-UnitSpan scan_unit(std::span<const std::uint32_t> words,
-			bool tracked, std::uint8_t sme_mode) noexcept
+UnitSpan scan_unit(std::span<const std::uint32_t> words, bool tracked,
+		   std::uint8_t sme_mode, UnitPlan &plan) noexcept
 {
+	plan.begin(tracked, sme_mode);
 	/* A load-exclusive that begins an exclusive run is the unit of the run. */
-	if (const auto run = decode_exclusive_run(words, tracked))
+	if (const auto run = decode_exclusive_run(words, tracked)) {
+		plan.set_exclusive(*run);
+		annotate(plan, words.first(run->length));
 		return {run->length};
+	}
+	const auto &host = ::uml::cpu::host_capabilities();
 	std::size_t length = 0;
 	std::size_t conditionals = 0;
 	while (length < words.size() && length < maximum_unit_instructions) {
-		const auto decoded = decode(words[length], sme_mode);
+		const auto decoded = decode(words[length], sme_mode, host);
 		if (!decoded) {
 			/* Leave an already lowered prefix intact. A decline at the
 			 * entry PC is a terminal unit of its own in the proven modes. */
-			if (length == 0)
+			if (length == 0) {
+				plan.push_unlowered();
+				annotate(plan, words.first(1));
 				return {1, true};
+			}
 			break;
 		}
 		if (decoded->kind == Kind::mops_end) {
@@ -999,6 +1053,11 @@ UnitSpan scan_unit(std::span<const std::uint32_t> words,
 				    maximum_unit_instructions &&
 			    length != 0)
 				break;
+			/* The sequence's other words are the first word's. */
+			plan.push(*decoded);
+			for (std::size_t member = 1; member < sequence; ++member)
+				plan.push_unlowered();
+			annotate(plan, words.first(length + sequence));
 			return {length + sequence};
 		}
 		/* A load-exclusive that follows other words begins the next unit,
@@ -1007,6 +1066,7 @@ UnitSpan scan_unit(std::span<const std::uint32_t> words,
 		if (decoded->kind == Kind::exclusive && length != 0 &&
 		    begins_exclusive_run(words[length]))
 			break;
+		plan.push(*decoded);
 		++length;
 		if (!is_branch(decoded->kind))
 			continue;
@@ -1015,28 +1075,42 @@ UnitSpan scan_unit(std::span<const std::uint32_t> words,
 		    ++conditionals == maximum_unit_conditionals)
 			break;
 	}
+	annotate(plan, words.first(length));
 	return {length};
 }
 
-void lower_unit(UnitBuilder &unit,
-		std::span<const std::uint32_t> words, std::uint8_t sme_mode) noexcept
+UnitSpan scan_unit(std::span<const std::uint32_t> words, bool tracked,
+		   std::uint8_t sme_mode) noexcept
 {
-	if (words.size() != unit.length()) {
+	UnitPlan plan;
+	return scan_unit(words, tracked, sme_mode, plan);
+}
+
+void lower_unit(UnitBuilder &unit,
+		std::span<const std::uint32_t> words, const UnitPlan &plan) noexcept
+{
+	/* The check is for a caller's mistake and does not read the words: that
+	 * they are the words the plan decoded is the caller's to keep. A refusal
+	 * is a lowering failure, which the executor ends in a fatal event, and
+	 * not a unit to lower again or a word to run alone. */
+	if (words.size() != unit.length() || plan.count() != words.size() ||
+	    plan.tracked() != unit.tracking()) {
 		unit.fail();
 		return;
 	}
 	/* The test of the dispatch's FP setup follows the charge, in a unit
 	 * that may need it. */
-	const bool streaming = (sme_mode & svcr_sm) != 0U;
-	if (streaming || std::any_of(words.begin(), words.end(), may_need_fp))
+	const bool streaming = (plan.sme_mode() & svcr_sm) != 0U;
+	if (streaming || plan.may_need_fp())
 		unit.reserve_entry_test();
-	if (const auto run = decode_exclusive_run(words, unit.tracking());
-	    run && run->length == words.size()) {
+	if (const auto &run = plan.exclusive()) {
 		lower_exclusive_run(unit, words, *run);
 		unit.finish(streaming);
 		return;
 	}
-	const auto targets = unit.unlinked() ? 0 : back_edge_targets(words);
+	/* An unlinked unit has no back-edge: a branch to an instruction of the
+	 * unit leaves for it, as any other taken branch. */
+	const auto targets = unit.unlinked() ? 0 : plan.back_edge_targets();
 	bool ended = false;
 	/* The runs whose span may cross a page end, lowered after the last word. */
 	std::array<RunStraddle, maximum_unit_instructions / 2> straddles;
@@ -1045,8 +1119,8 @@ void lower_unit(UnitBuilder &unit,
 		unit.begin_instruction(index);
 		if ((targets & (std::uint64_t{1} << index)) != 0)
 			unit.forget_sp();
-		const auto decoded = decode(words[index], sme_mode);
-		if (!decoded || ended) {
+		const auto &decoded = plan.decoded(index);
+		if (decoded.kind == Kind::unlowered || ended) {
 			if (!ended && words.size() == 1) {
 				unit.exit(ExitKind::illegal, index);
 				ended = true;
@@ -1056,11 +1130,11 @@ void lower_unit(UnitBuilder &unit,
 			return;
 		}
 		const auto last = index + 1 == words.size();
-		const auto word = decoded->equivalent != 0U
-					  ? decoded->equivalent : words[index];
-		switch (decoded->kind) {
+		const auto word = decoded.equivalent != 0U
+					  ? decoded.equivalent : words[index];
+		switch (decoded.kind) {
 		case Kind::data_processing:
-			lower_data_processing(unit, word, decoded->shape);
+			lower_data_processing(unit, word, decoded.shape);
 			break;
 		case Kind::pc_relative:
 			lower_pc_relative(unit, words[index],
@@ -1071,14 +1145,14 @@ void lower_unit(UnitBuilder &unit,
 			 * serves: a branch target begins a run, never joins one. */
 			std::array<RunMember, maximum_run> run;
 			std::size_t available = 0;
-			run[available++] = {words[index], decoded->memory, index};
+			run[available++] = {words[index], decoded.memory, index};
 			while (available < maximum_run &&
 			       index + available < words.size() &&
 			       (targets & (std::uint64_t{1} << (index + available))) == 0) {
-				const auto next = decode(words[index + available], sme_mode);
-				if (!next || next->kind != Kind::memory)
+				const auto &next = plan.decoded(index + available);
+				if (next.kind != Kind::memory)
 					break;
-				run[available] = {words[index + available], next->memory,
+				run[available] = {words[index + available], next.memory,
 						  static_cast<std::uint32_t>(index + available)};
 				++available;
 			}
@@ -1099,38 +1173,38 @@ void lower_unit(UnitBuilder &unit,
 				index += static_cast<std::uint32_t>(shared);
 				continue;
 			}
-			lower_memory(unit, words[index], decoded->memory, index);
+			lower_memory(unit, words[index], decoded.memory, index);
 			break;
 		}
 		case Kind::sm0_spill:
-			lower_memory(unit, words[index], decoded->memory, index);
+			lower_memory(unit, words[index], decoded.memory, index);
 			break;
 		case Kind::sme_terminal:
-			lower_sme_terminal(unit, word, index, !decoded->memory.load);
+			lower_sme_terminal(unit, word, index, !decoded.memory.load);
 			ended = true;
 			break;
 		case Kind::streaming_movprfx:
 			for (const auto native : jit::streaming_movprfx(
-				     word, decoded->sme_row->form == jit::sme_forms::movprfx_predicated))
+				     word, decoded.sme_row->form == jit::sme_forms::movprfx_predicated))
 				if (native != 0U)
 					unit.emit(native);
 			break;
 		case Kind::streaming_data: {
-			const auto plan = decoded->sme_row
-						  ? jit::plan_sme_row(*decoded->sme_row, word)
-						  : jit::plan_streaming_fp_simd(word);
-			if (!plan) {
+			const auto streaming_plan = decoded.sme_row
+							    ? jit::plan_sme_row(*decoded.sme_row, word)
+							    : jit::plan_streaming_fp_simd(word);
+			if (!streaming_plan) {
 				unit.fail();
 				return;
 			}
-			lower_streaming_data(unit, *plan);
+			lower_streaming_data(unit, *streaming_plan);
 			break;
 		}
 		case Kind::streaming_fp_memory:
-			lower_memory(unit, word, decoded->memory, index);
+			lower_memory(unit, word, decoded.memory, index);
 			break;
 		case Kind::streaming_memory:
-			lower_streaming_memory(unit, word, *decoded->sme_row, index);
+			lower_streaming_memory(unit, word, *decoded.sme_row, index);
 			/* A tracked streaming store leaves through the helper.
 			 * It can be followed in the unit by a branch that skips it. */
 			break;
@@ -1139,16 +1213,16 @@ void lower_unit(UnitBuilder &unit,
 			ended = true;
 			break;
 		case Kind::fp_data:
-			lower_fp(unit, words[index], decoded->fp);
+			lower_fp(unit, words[index], decoded.fp);
 			break;
 		case Kind::cssc:
-			lower_cssc_emulated(unit, words[index], decoded->cssc);
+			lower_cssc_emulated(unit, words[index], decoded.cssc);
 			break;
 		case Kind::system:
-			lower_system(unit, words[index], decoded->system, index, streaming);
+			lower_system(unit, words[index], decoded.system, index, streaming);
 			break;
 		case Kind::system_end:
-			lower_system(unit, words[index], decoded->system, index, streaming);
+			lower_system(unit, words[index], decoded.system, index, streaming);
 			ended = true;
 			break;
 		case Kind::mops_end: {
@@ -1166,6 +1240,12 @@ void lower_unit(UnitBuilder &unit,
 			ended = true;
 			continue;
 		}
+		case Kind::pacga:
+			lower_pacga(unit, word);
+			break;
+		case Kind::xpac:
+			lower_xpac(unit, word);
+			break;
 		case Kind::hint:
 			lower_hint(unit, words[index]);
 			break;
@@ -1175,19 +1255,21 @@ void lower_unit(UnitBuilder &unit,
 			break;
 		case Kind::branch_conditional:
 		case Kind::compare_branch:
-		case Kind::test_branch:
-			lower_conditional(unit, words[index], *decoded, index, last);
+		case Kind::test_branch: {
+			const auto back = unit.unlinked() ? UnitPlan::no_back_edge
+							  : plan.back_edge(index);
+			lower_conditional(unit, words[index], decoded, index, back, last);
 			/* The last conditional of a unit that is no back-edge has
 			 * left on both sides already. */
-			ended = last && (unit.unlinked() ||
-					 !back_target(words[index], index));
+			ended = last && back == UnitPlan::no_back_edge;
 			break;
+		}
 		default:
-			lower_branch(unit, words[index], *decoded, index);
+			lower_branch(unit, word, decoded, index);
 			ended = true;
 			break;
 		}
-		if (writes_sp(word, *decoded))
+		if (writes_sp(word, decoded))
 			unit.forget_sp();
 		++index;
 	}
@@ -1198,6 +1280,14 @@ void lower_unit(UnitBuilder &unit,
 	for (std::size_t straddle = 0; straddle < straddle_count; ++straddle)
 		lower_straddle(unit, straddles[straddle], words);
 	unit.finish(streaming);
+}
+
+void lower_unit(UnitBuilder &unit,
+		std::span<const std::uint32_t> words, std::uint8_t sme_mode) noexcept
+{
+	UnitPlan plan;
+	plan_words(words, unit.tracking(), sme_mode, plan);
+	lower_unit(unit, words, plan);
 }
 
 } // namespace uml::cpu::arm64::jit::v2

@@ -121,8 +121,16 @@ struct ClipboardSwitchTests {
         }
     }
 
-    @Test func everyWordIsOneStringInOnePlace() {
+    @Test func theSwitchHasNoNoteUnderItsTitleInAnyLanguage() throws {
         #expect(ClipboardWords.title == "Clipboard")
-        #expect(ClipboardWords.detail == "Copy and paste text between Android and this device.")
+        // The sentence that stood under the title is in no language's table.
+        let gone = "\u{0}missing"
+        for language in ["en", "es", "ja", "zh-Hans", "zh-Hant"] {
+            let path = try #require(Bundle.main.path(forResource: language, ofType: "lproj"), "\(language)")
+            let bundle = try #require(Bundle(path: path))
+            let value = bundle.localizedString(
+                forKey: "Copy and paste text between Android and this device.", value: gone, table: nil)
+            #expect(value == gone, "\(language): \(value)")
+        }
     }
 }

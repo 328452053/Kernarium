@@ -90,10 +90,10 @@ index 00e324d102706b9409ef4c3e6ba168040476858a..e1c48c5e1157cfe9c06d5de12e11bcbd
  
  DEF_OP(EmbedderRaiseGP) {
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-index 0faca9e35aa00d4d41998cd767cc90518192b452..8b87b509d473a3b56d58ff85c0b730cd09f9233b 100644
+index 21aed0e900a67333bd5045280bb8573c64df5691..303249faab79f30762f0c1870a6c71b7c4b8f642 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-@@ -1582,6 +1582,8 @@ private:
+@@ -1586,6 +1586,8 @@ private:
    void EmbedderCheckMXCSR(Ref MXCSR, Ref Selected = nullptr);
    // Embedded: faults as a read of the byte at Addr, as CLFLUSH, CLFLUSHOPT and CLWB do.
    void EmbedderCacheLineProbe(Ref Addr);

@@ -48,8 +48,7 @@ def loader_frameworks(frameworks: Path) -> list[Path]:
     return sorted(
         entry
         for entry in frameworks.iterdir()
-        if entry.name.startswith(LOADER_PREFIX)
-        and entry.name.endswith(LOADER_SUFFIX)
+        if entry.name.startswith(LOADER_PREFIX) and entry.name.endswith(LOADER_SUFFIX)
     )
 
 
@@ -61,15 +60,9 @@ def declared_executable(framework: Path) -> tuple[Path | None, str]:
         declared = plistlib.loads(info.read_bytes()).get("CFBundleExecutable")
     except (OSError, ValueError, ExpatError, AttributeError):
         return None, f"{framework}: has no readable Info.plist"
-    if (
-        not isinstance(declared, str)
-        or not declared
-        or "/" in declared
-        or declared in (".", "..")
-    ):
+    if not isinstance(declared, str) or not declared or "/" in declared or declared in (".", ".."):
         return None, (
-            f"{framework}: its Info.plist declares no CFBundleExecutable "
-            "the loader can open"
+            f"{framework}: its Info.plist declares no CFBundleExecutable the loader can open"
         )
     return framework / declared, ""
 
@@ -166,7 +159,9 @@ def dylib_problems(path: Path, platform: int) -> list[str]:
                     continue
                 found = _platform(handle.read(size), count)
                 if found != platform:
-                    named = PLATFORM_NAMES.get(found, "no platform" if found is None else f"platform {found}")
+                    named = PLATFORM_NAMES.get(
+                        found, "no platform" if found is None else f"platform {found}"
+                    )
                     problems.append(
                         f"{label}: is built for {named}, not {PLATFORM_NAMES[platform]}"
                     )

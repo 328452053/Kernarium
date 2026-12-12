@@ -31,8 +31,16 @@ UI = "../GuestHost/UI"
 SOURCES = "../GuestHost/Sources"
 # Each project, its manifest, the targets that take the UI folder, and the ones among them that run no runtime.
 XCPROJ = {
-    "Andarium": ("Andarium/Andarium.xcodeproj/project.xcproj", ("Andarium", "AndariumPreview"), ("AndariumPreview",)),
-    "Deckarium": ("Deckarium/Deckarium.xcodeproj/project.xcproj", ("Deckarium", "DeckariumPreview"), ("DeckariumPreview",)),
+    "Andarium": (
+        "Andarium/Andarium.xcodeproj/project.xcproj",
+        ("Andarium", "AndariumPreview"),
+        ("AndariumPreview",),
+    ),
+    "Deckarium": (
+        "Deckarium/Deckarium.xcodeproj/project.xcproj",
+        ("Deckarium", "DeckariumPreview"),
+        ("DeckariumPreview",),
+    ),
 }
 PBXPROJ = ("Kernarium/Kernarium.xcodeproj/project.pbxproj", "Kernarium")
 
@@ -71,10 +79,14 @@ def members(entry: dict[str, Any]) -> set[str]:
     return names
 
 
-def xcproj_problems(project: dict[str, Any], takers: tuple[str, ...], previews: tuple[str, ...]) -> list[str]:
+def xcproj_problems(
+    project: dict[str, Any], takers: tuple[str, ...], previews: tuple[str, ...]
+) -> list[str]:
     problems: list[str] = []
     files = project["files"]
-    folders = [entry for entry in files if entry.get("kind") == "folder" and entry.get("path") == UI]
+    folders = [
+        entry for entry in files if entry.get("kind") == "folder" and entry.get("path") == UI
+    ]
     if len(folders) != 1:
         problems.append(f"the project lists {UI} as a folder {len(folders)} times, not once")
     for target in takers:
@@ -90,10 +102,14 @@ def xcproj_problems(project: dict[str, Any], takers: tuple[str, ...], previews: 
 
 
 def pbxproj_problems(objects: dict[str, Any], target: str) -> list[str]:
-    native = [o for o in objects.values() if o.get("isa") == "PBXNativeTarget" and o.get("name") == target]
+    native = [
+        o for o in objects.values() if o.get("isa") == "PBXNativeTarget" and o.get("name") == target
+    ]
     if len(native) != 1:
         return [f"the project has {len(native)} targets named {target}"]
-    groups = [objects[identifier] for identifier in native[0].get("fileSystemSynchronizedGroups", [])]
+    groups = [
+        objects[identifier] for identifier in native[0].get("fileSystemSynchronizedGroups", [])
+    ]
     folders = [group for group in groups if group.get("path") == UI]
     if len(folders) != 1:
         return [f"{target} takes the folder {UI} {len(folders)} times, not once"]
@@ -109,7 +125,12 @@ def read_xcproj(path: Path) -> dict[str, Any]:
 def read_pbxproj(path: Path) -> dict[str, Any]:
     result = subprocess.run(
         ["plutil", "-convert", "json", "-o", "-", str(path)],
-        check=False, capture_output=True, text=True, timeout=BOUND_SECONDS, stdin=subprocess.DEVNULL)
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=BOUND_SECONDS,
+        stdin=subprocess.DEVNULL,
+    )
     if result.returncode != 0:
         raise AssertionError(f"{path} does not read:\n{result.stderr}")
     return json.loads(result.stdout)["objects"]
@@ -121,7 +142,8 @@ class XcprojCases(unittest.TestCase):
     def setUp(self) -> None:
         self.projects = {
             name: (read_xcproj(ARGS.repository / manifest), takers, previews)
-            for name, (manifest, takers, previews) in XCPROJ.items()}
+            for name, (manifest, takers, previews) in XCPROJ.items()
+        }
 
     def problems(self, name: str, mutate) -> list[str]:
         project, takers, previews = self.projects[name]
@@ -137,45 +159,59 @@ class XcprojCases(unittest.TestCase):
     def test_a_target_that_leaves_the_folder_is_refused(self) -> None:
         for name, (_, takers, _) in XCPROJ.items():
             for target in takers:
+
                 def leave(project: dict[str, Any], target: str = target) -> None:
                     for entry in project["files"]:
                         if entry.get("path") == UI:
                             entry["target-membership"].remove(target)
+
                 with self.subTest(project=name, target=target):
                     self.assertTrue(any(target in p for p in self.problems(name, leave)))
 
     def test_a_folder_that_is_gone_is_refused(self) -> None:
         for name in XCPROJ:
+
             def drop(project: dict[str, Any]) -> None:
                 project["files"] = [e for e in project["files"] if e.get("path") != UI]
+
             with self.subTest(project=name):
                 self.assertNotEqual(self.problems(name, drop), [])
 
     def test_a_folder_taken_as_one_file_is_refused(self) -> None:
         for name in XCPROJ:
+
             def as_file(project: dict[str, Any]) -> None:
                 for entry in project["files"]:
                     if entry.get("path") == UI:
                         entry["kind"] = "file"
+
             with self.subTest(project=name):
                 self.assertNotEqual(self.problems(name, as_file), [])
 
     def test_a_preview_that_picks_a_file_of_the_runtime_sources_is_refused(self) -> None:
         for name, (_, _, previews) in XCPROJ.items():
             for preview in previews:
+
                 def pick(project: dict[str, Any], preview: str = preview) -> None:
-                    project["files"].append({
-                        "path": f"{SOURCES}/Anything.swift", "target-membership": [f"{preview}/compile-sources"]})
+                    project["files"].append(
+                        {
+                            "path": f"{SOURCES}/Anything.swift",
+                            "target-membership": [f"{preview}/compile-sources"],
+                        }
+                    )
+
                 with self.subTest(project=name, target=preview):
                     self.assertTrue(any("Anything.swift" in p for p in self.problems(name, pick)))
 
     def test_a_preview_that_takes_the_runtime_sources_folder_is_refused(self) -> None:
         for name, (_, _, previews) in XCPROJ.items():
             for preview in previews:
+
                 def take(project: dict[str, Any], preview: str = preview) -> None:
                     for entry in project["files"]:
                         if entry.get("path") == SOURCES:
                             entry["target-membership"].append(preview)
+
                 with self.subTest(project=name, target=preview):
                     self.assertTrue(any(SOURCES in p for p in self.problems(name, take)))
 
@@ -187,7 +223,11 @@ class PbxprojCases(unittest.TestCase):
         self.objects = read_pbxproj(ARGS.repository / manifest)
 
     def target_object(self, objects: dict[str, Any]) -> dict[str, Any]:
-        return next(o for o in objects.values() if o.get("isa") == "PBXNativeTarget" and o.get("name") == self.target)
+        return next(
+            o
+            for o in objects.values()
+            if o.get("isa") == "PBXNativeTarget" and o.get("name") == self.target
+        )
 
     def test_the_manifest_judged_unchanged_has_no_problem(self) -> None:
         self.assertEqual(pbxproj_problems(self.objects, self.target), [])
@@ -196,8 +236,10 @@ class PbxprojCases(unittest.TestCase):
         objects = copy.deepcopy(self.objects)
         target = self.target_object(objects)
         target["fileSystemSynchronizedGroups"] = [
-            identifier for identifier in target["fileSystemSynchronizedGroups"]
-            if objects[identifier].get("path") != UI]
+            identifier
+            for identifier in target["fileSystemSynchronizedGroups"]
+            if objects[identifier].get("path") != UI
+        ]
         self.assertNotEqual(pbxproj_problems(objects, self.target), [])
 
     def test_a_folder_that_leaves_files_out_is_refused(self) -> None:
@@ -209,10 +251,14 @@ class PbxprojCases(unittest.TestCase):
 
 
 class TrackedProjects(unittest.TestCase):
-    def test_every_xcproj_target_takes_the_folder_and_no_preview_takes_runtime_sources(self) -> None:
+    def test_every_xcproj_target_takes_the_folder_and_no_preview_takes_runtime_sources(
+        self,
+    ) -> None:
         for name, (manifest, takers, previews) in XCPROJ.items():
             with self.subTest(project=name):
-                self.assertEqual(xcproj_problems(read_xcproj(ARGS.repository / manifest), takers, previews), [])
+                self.assertEqual(
+                    xcproj_problems(read_xcproj(ARGS.repository / manifest), takers, previews), []
+                )
 
     @unittest.skipUnless(shutil.which("plutil"), "needs plutil")
     def test_kernarium_takes_the_folder(self) -> None:
@@ -230,4 +276,8 @@ if __name__ == "__main__":
     parser.add_argument("--repository", type=Path, required=True)
     ARGS, remaining = parser.parse_known_args()
     ARGS.repository = ARGS.repository.resolve()
+    # Deckarium is its own repository, checked out at Deckarium/ when present.
+    for project, (manifest, _, _) in list(XCPROJ.items()):
+        if not (ARGS.repository / manifest).exists():
+            del XCPROJ[project]
     unittest.main(argv=[sys.argv[0], *remaining])

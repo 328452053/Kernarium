@@ -19,8 +19,10 @@ final class DisplayUITests: XCTestCase {
     }
 
     private var hasHousing: Bool {
-        // An iPhone, and the Duo's cover (the sheet of the Duo's inner display is the one without).
-        model.hasPrefix("iPhone")
+        // An iPhone, and the Duo's cover (the sheet of the Duo's inner display is the one without): the Duo is on
+        // its inner display in any pose the harness states but the cover, and a Duo starts on its cover.
+        let pose = ProcessInfo.processInfo.environment["ANDARIUM_FOLD_POSE"] ?? "cover"
+        return model.hasPrefix("iPhone") && (model != "iPhone19,4" || pose == "cover")
     }
 
     /// Home, once it is up: the Display row's Change button is on the screen.
@@ -145,10 +147,20 @@ final class DisplayUITests: XCTestCase {
     private static let refreshNote = "Smoother motion, more battery use."
 
     /// The row is one element that reads its note and then its name; a touch turns the switch only at its end of
-    /// the row.
+    /// the row, where its own switch is. On a short window (a folding iPhone's cover, or the popover on its inner
+    /// display in a book) the row starts below the sheet's fold: the sheet is scrolled by its own frame until the
+    /// switch is in it, and back until its bar with Cancel and Save, which scrolls away on the cover, is there again.
     @MainActor
     private func flip(_ row: XCUIElement) {
-        row.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+        let app = XCUIApplication()
+        let list = app.scrollViews.containing(.switch, identifier: "display-high-refresh-switch").firstMatch
+        let control = row.switches.firstMatch
+        for _ in 0..<3 where control.frame.maxY > list.frame.maxY { list.swipeUp() }
+        // By its middle's coordinate: XCUITest computes no hit point for a control in the popover of a folding
+        // iPhone's inner display in a book, where a touch reaches it.
+        control.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let save = app.buttons["display-save"]
+        for _ in 0..<4 where !save.exists { list.swipeDown() }
     }
 
     /// A screen that shows 120 frames a second is offered the row below the resolution and above the footer,

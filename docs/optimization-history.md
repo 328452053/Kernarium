@@ -297,6 +297,7 @@ work, and several image workloads were dominated by pair-vector transfers.
 | G299 | Predict arm64 guest returns with the host's return-address stack | Rejected. Using host `blr`/`ret` sped random ring-missing returns but regressed predictable call orders and deep call chains once nesting exceeded the host return stack. A host `ret` helps only where the indirect predictor fails and loses badly on deep stacks. |
 | G300 | Reuse a transfer's translation for the next transfer through the same base | Accepted. Six transfer families reuse the prior same-base, same-direction host address in a register while staying in-page, rewriting an entry into a leader only once a follower appears. Rewrite only where a follower exists, judge past layout pads, and verify register-write tables against execution. |
 | G301 | Keep an arm64 block's stream off the start of a cache line | Rejected at pricing. Touching a second cache line for the pre-stream count byte measured within noise when no field itself was split. Price placement changes with offset copies of one loop before designing for them. |
+| G302 | Count each vCPU's guest-entry lifecycle readers on a cache line of its own | Accepted. Every vCPU took the `WordSharedMutex` behind `Context::thread_execution_state()` twice per guest entry, so in a system-call loop the vCPUs queued on that one line: a getppid loop ran several times slower per worker at four and six vCPUs than at one, and a kernel change that shortened the path between entries made it slower still. Per-thread reader slots, with the writer's mark in each slot word so that a reader is one acquire add, cut the loop by two thirds at four vCPUs on both engines. Looking the slot up in a thread-local at every lock and unlock then cost about 1% of the one-vCPU loop; the access now carries its slot and the object's address, and the thread's cache is one guard-free record checked by generation, which makes the one-vCPU loop faster than with the word lock. A change that loses only as vCPUs are added points to a shared line, not to the change, and a lock microbenchmark's small per-pair cost, paid at every guest entry, is a one-vCPU loss rather than layout or noise. |
 
 ## Host instructions per guest instruction
 
@@ -595,6 +596,20 @@ often a fast path is taken before assuming its cost is the thing to reduce.
 | Skip the idle exit's IPI pipe drain when the wait found the pipe empty | Accepted in narrow form. Skipping the drain when the wait reports the pipe unreadable removes an unnecessary `poll()`, while keeping the drain when a pending vector exists avoids leaving a stale byte that immediately wakes the next wait. |
 | Wait for idle with one `kevent()` per virtual CPU | Accepted. Folding the critical one-shot deadline timer into the idle `kevent()` (with CPU0's notification wake moved to a user event) replaced multi-call `pselect()` setup/teardown while preserving non-coalesced wake deadlines. |
 
+Reading the continuous Mach clock was expected to reduce timer-poll cost.
+Rejected after the cheaper read sped up signal and copy workloads while
+slowing a tight syscall loop on the JIT. That loss was G302's shared
+lifecycle lock, which the faster path reached more often. Compare
+whole-workload latency on both engines, including the slowest worker, when
+changing a hot clock read.
+
+Skipping timer-poll clock reads while a deadline was distant was expected
+to speed up syscall-heavy workloads. Rejected after the gate cut clock
+reads and sped up signal delivery and large cross-process reads but missed
+the required improvement on the tight syscall loop. Its multi-vCPU loss
+was also G302's lock. Measure syscall latency on both engines and at
+multiple vCPU counts when reducing work at a checkpoint.
+
 ## Kernel frame pointers
 
 | Attempt | Disposition and lesson |
@@ -648,7 +663,7 @@ on the Mac, and landed only when every probe and workload was neutral or faster.
 
 | Attempt | Disposition and lesson |
 | --- | --- |
-| Implement and advertise FEAT_PAuth with a cheap FEAT_PACIMP algorithm | Rejected; PAuth was removed. Even with PACIxSP+STP and AUTIxSP+RET fused in the gadget engine, a four-round AES-based PACIMP cost 1.39 percent on llc on the iPad, since frame signing runs on every non-leaf call and return. Hint-space forms stay NOPs. |
+| Implement and advertise FEAT_PAuth with a cheap FEAT_PACIMP algorithm | Rejected; the signing path was removed. Even with PACIxSP+STP and AUTIxSP+RET fused in the gadget engine, a four-round AES-based PACIMP cost 1.39 percent on llc on the iPad, since frame signing runs on every non-leaf call and return. |
 
 ## Floating-point control features
 
@@ -697,6 +712,25 @@ per guest byte and buffer restarts both fell.
 | Enter the miss path through a stub that each code buffer shares, and name the faulting instruction from the unit's RIP entries instead of storing its address at every access | Accepted, most of the saving. Only an exit pays to read the entries, so a miss that resumes costs nothing new. A cold path beyond a short address's reach needs a RIP entry of its own, which only a unit over a megabyte exercises. |
 | Share the budget exit of a unit's entry, and load the linker's address from the frame | Accepted. Code that no hot path runs is the cheap place to save. |
 | Judge the saving by compilations as well as bytes | Measured. Buffer restarts fell with the bytes, but compilations per instruction while navigating did not clearly fall, since the largest programs still fill the buffer; a smaller translation is not yet a faster one. |
+
+## x86-64 JIT register cache
+
+Embedded FEXCore stored every cached register at the start of each
+instruction and dropped the cache, so a loop of 256-bit vector instructions
+reloaded the upper halves, which have no host register, from the guest
+context at every instruction. Writing each value through once and keeping
+the values without a host register cached across the boundary was accepted:
+a loop built for 256-bit vectors ran more than twice as fast and code that
+does not use them did not change. An iPhone running the JIT on one vCPU
+agreed: the 256-bit build ran a little over twice as fast, a 128-bit build
+about a fifth faster, and code that does not use them stayed within noise.
+The cache is correct only if every reset and invalidation path clears the
+written-back mark with the value.
+Flushing only the registers that have host registers at an instruction
+boundary, as FEXCore does outside embedding, was rejected: the upper halves
+of vector registers and the MMX registers stayed in the cache and were lost
+when an instruction faulted or exited, as at a floating-point mode change.
+The flush belongs at the start of every instruction.
 
 ## AArch32 gadget engine
 
@@ -851,7 +885,7 @@ not; a timed result is a separate run on a quiet host and on the phone.
 | Lower DC CVAU, DC CVAC and DC CIVAC in v2 as no code | Accepted. The legacy backend and the gadget engine treat the three words as nothing, at an address nothing maps as well, so v2 emits nothing and the word stays in its unit between the words around it. The Android boot hands over dozens of compiles of them before and none after. |
 | Lower the FEAT_MOPS sequences in v2 through the legacy backend's helper: a prologue and an epilogue end their unit in the helper's terminal exit, a prologue with its main stage and epilogue is one call, the main stage is no code | Accepted for the hand-overs it ends, not yet for speed. The workloads that were handed over millions of times hand over a few hundred, and an Android boot's compiles that hand over a prologue or epilogue fall from about 3,500 to none. Not built: an inline arm for the small transfers, as the legacy backend has, because a unit of integers holds no vector registers to copy with; the helper form is what the sequences cost until a timed run on a quiet host says an inline arm earns its code. A sequence is never split by the length of a unit, because only a prologue that sees its two words can be one call; and an epilogue the helper runs alone is not a direct store of its unit, since the helper invalidates the reservation granules it writes itself. |
 | Share the operand guard and writeback for linked FEAT_MOPS triples to keep the resumed path compact | Accepted on the overall single-core and multi-core workload results. Eight declined or page-crossing controls exceeded their per-call guard by a few nanoseconds. The Linux shape run added one compile-triggered recycle. One multi-core Photo Library block fell below its floor, and the other block and pooled score were faster than baseline. Report decline costs and subtest variation alongside overall scores. |
-| Decode each word of a unit once in the v2 compiler (a plan the length scan fills and the lowering reads) and bind a forward branch by the fixup recorded when it was emitted instead of by a scan | Dropped: the compile time per guest instruction fell by too little to carry a plan between the scan and the lowering. The units were identical to the unchanged compiler's on a replay of every window of three real binaries, and the plan and lowering alone took about 30% less, but they are about a third of a unit's compile and the rest is placing it, so the compile time fell by about a tenth. The lever left in a compile is the placing of a unit. |
+| Decode each word of a unit once in the v2 compiler: the length scan leaves a plan on the compile's stack that the lowering reuses, and a forward branch is bound by bisection over the fixups in the order of their words instead of by a scan of the table | Accepted. The units are the unchanged compiler's, word for word, on a replay of windows of real binaries and two kernels, and a row pins a unit lowered from its plan against the unit its words lower to alone. The compile time per guest instruction fell by about 9% on a Linux boot and 12% on an Android boot: the lowering gave all of it, and the scan gave a little back for filling the plan. A boot spends 7% to 11% of its CPU compiling, so an Android boot's CPU time fell by about 1% and the half-second Linux boot's change stays inside its noise. The plan has to be a stack array: a table in the executor's context shrinks the compile arena that the AArch32 backend shares. Placing a unit is about half of a compile now and did not move; it is the lever left. |
 | Save the vector file and switch FPCR and FPSR in the memory refill's bridge only for what the unit has live | Accepted. The bridge saved and reloaded all 32 vector registers and the FP pair on every refill, which for a unit that holds no vectors and no environment (most of them) cost about four times the cycles it does now. The switch follows who owns the host's registers (`gadget_fp_active`), not the dispatch's flag: an ahead-of-time step, a legacy block and a decayed warm counter leave the environment live while the flag is clear, and C++ must not run under it. Gating the switch on the flag and skipping the reload on a terminal exit loses the guest's FPSR, because the materializer samples the hardware register, which then holds the host's; the terminal exit commits the saved FPSR and ends the ownership itself. Rows need the guest's QC set with the host's FPSR zero, and a refill that clobbers the pair and every caller-saved vector. |
 | Hold the guest's FP environment only for the SIMD&FP words that read FPCR or write FPSR | Accepted. Every SIMD&FP word v2 lowered held the environment, so a unit of integer vector arithmetic, moves and permutes installed the guest's FPCR and FPSR at dispatch and switched the pair at each refill; the words that need nothing of them now hold the vectors alone. The classification is an allow-list of word classes that cannot read the FPCR or set a flag: an unnamed family and every saturating word (FPSR.QC is a flag too, and SUQADD and USQADD sit among the free-looking opcodes) are users, and FABS, FNEG and BFCVT stay users because FPCR.AH and FPCR.NEP change what they leave. Proof is a differential against the gadget engine, each word cold and entered from integer code under a nondefault guest FPCR with saturating and flag-raising operands, the FPSR read in a separate dispatch; each mutant that moves a class across fails it. A word of an extension this host lacks is classified by decode on a host profile that has it and is not executed here. |
 | Keep the vectors loaded for sixteen dispatches after a unit that held them, and advertise an installed environment with them | Accepted. A dispatch that began at a unit with no SIMD&FP word cleared the flags, so a chain that went on into a unit needing the vectors left at its entry and the dispatcher entered it again: a sixth to over a third of the dispatches of single-core workloads and a twelfth of an Android boot's. The flags now stay set for sixteen dispatches after a unit that held the vectors, only while the guest's image is loaded (a pooled executor never loads the deferred image of a thread with no SIMD&FP word), and end with the run, the vCPU and the cache. An installed environment is advertised with them, never without the vectors and never in the AArch32 engine's Standard mode, which a unit would take for the guest's FPCR. Guard exits per dispatch fell several-fold and the dispatches by a tenth to a third. What remains is the chain that begins at an integer unit after the window ended: a dispatch that begins at a unit holding the vectors renews the window, and a chain that begins at an integer unit and runs SIMD units does not. |
@@ -1042,3 +1076,24 @@ Shrank AArch32/T32 gadget stream words by about a fifth while keeping Geekbench 
 | --- | --- |
 | Batch arm64 slot releases by shard and use unfair x86-64 link-shard locks to reduce contention during concurrent generation retirement | Accepted. Host tests bound arm64 retirement to one acquisition per occupied shard. Filter stale slots before grouping and rebuild an overflowed list outside shard locks. |
 | Calibrate the activity clock to preserve shared translations across host counter rates | Accepted. An Android boot recorded fewer retired translations and fewer retranslations after retirement. The counter rate varies by chip, and only CNTFRQ_EL0 reports it. |
+
+## x86-64 translated unit reuse
+
+An in-memory store aimed to avoid repeated translation after native cache
+misses. Measured. Reuse reduced repeated translation within the bounded
+geometry. Equal cache charges can still produce different process footprints,
+and comparisons against the shipping Mac geometry expose a separate speed
+trade-off.
+
+A single translated-code tier shared in place by all vCPUs aimed to cut
+duplicate translation further. Measured on a lab branch and closed after
+it lost to the store at equal memory charge. A shared tier pays only with
+full-size private buffers and linked code. The store already removes the
+repeated translation work.
+
+## Guest user-memory synchronization
+
+Cache single-slot direct verdicts by mapping epoch and reuse the native space
+on each thread to avoid shared lock contention. Accepted, with larger copy and
+signal gains on the phone than on the Mac. Cache only locally owned direct
+slots so that one writer guard can invalidate verdicts before slot changes.

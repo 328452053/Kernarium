@@ -4359,6 +4359,7 @@ constexpr std::size_t series_steps = 40;
 /* tools/aot/fixture.py (SVC_STEP_AT, FPCR_AT): `add x0, x0, #1; svc #0; add x0,
  * x0, #2; ret`, and `msr fpcr, x1; fadd d0, d0, d1; ret`. */
 constexpr std::uint64_t svc_at = 0x3400, fpcr_at = 0x3440;
+constexpr std::uint64_t xpaclri_at = 0x3480, xpaclri_done_at = 0x3490;
 /* tools/aot/fixture.py (STEPFAIL_AT): `add x0, x0, #1` and sixty-two
  * structure loads off the stack pointer, which rewritten code leaves to the
  * engine: the block the JIT compiles for the step is as long as a block can
@@ -6052,6 +6053,27 @@ void a_ring_that_wraps_retires_the_live_instances_it_overlaps(
 	}
 	require(darwin_uml_static_vm_execution_context_end(context) == 0);
 	darwin_uml_static_vm_execution_context_destroy(context);
+}
+
+[[gnu::noinline]]
+void xpaclri_strips_in_covered_code(const LibraryImage &image)
+{
+	const auto bias = Fixture::bias;
+	Fixture ref{5631, image}, got{5632, image};
+	auto c = loop_case(29, bias, xpaclri_at, arena_base(bias));
+	c.cpu.registers[30] = 0xa500'0000'0000'1234ULL;
+	c.cpu.registers[15] = bias + xpaclri_done_at;
+	aot::set_enabled(false);
+	const auto want = drive(ref.env, ref.arena, c, max_blocks);
+	aot::reset_stats();
+	aot::set_enabled(true);
+	const auto have = drive(got.env, got.arena, c, aot_max_blocks);
+	aot::set_enabled(false);
+	require(want.finished && have.finished);
+	require(want.cpu.registers[0] == 0x1234);
+	require(want.cpu.registers[30] == 0x1234);
+	require(same(want, have, c));
+	require(aot::stats().enters != 0 && aot::stats().steps == 0);
 }
 
 /* The trap enables a write of the FPCR set are read before the instruction
@@ -8324,6 +8346,7 @@ int main(int argc, char **argv)
 		AOT_ROW(accesses_over_a_boundary_match_the_engine(image));
 		AOT_ROW(a_crossing_on_a_pages_last_word_is_the_engines(image));
 		AOT_ROW(a_system_call_retires_once(image));
+		AOT_ROW(xpaclri_strips_in_covered_code(image));
 		AOT_ROW(sha512_runs_without_steps(image));
 		AOT_ROW(unsized_assembly_preserves_execution(image));
 		AOT_ROW(an_unpaid_run_before_a_stepped_fault_reports_what_was_paid(

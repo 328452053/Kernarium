@@ -24,12 +24,13 @@ struct BackgroundMarker {
     let url: URL
 
     static let defaultURL: URL = {
-        let directory = (try? FileManager.default.url(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask,
-            appropriateFor: nil,
-            create: true
-        )) ?? FileManager.default.temporaryDirectory
+        let directory =
+            (try? FileManager.default.url(
+                for: .applicationSupportDirectory,
+                in: .userDomainMask,
+                appropriateFor: nil,
+                create: true
+            )) ?? FileManager.default.temporaryDirectory
         return directory.appendingPathComponent("background-session.json")
     }()
 
@@ -92,9 +93,10 @@ struct GuestRestart: Equatable {
 /// launches.
 @MainActor
 final class BackgroundSession: ObservableObject {
-    static let shared = BackgroundSession(marker: BackgroundMarker(
-        url: BackgroundMarker.defaultURL
-    ))
+    static let shared = BackgroundSession(
+        marker: BackgroundMarker(
+            url: BackgroundMarker.defaultURL
+        ))
 
     private let marker: BackgroundMarker
     private var inForeground = true
@@ -115,9 +117,8 @@ final class BackgroundSession: ObservableObject {
         }
         if let restart {
             print(
-                "Kernarium: the previous process ended in the background " +
-                    "(entered at \(restart.enteredBackgroundAt)); the guest " +
-                    "started again from boot"
+                "Kernarium: the previous process ended in the background "
+                    + "(entered at \(restart.enteredBackgroundAt)); the guest " + "started again from boot"
             )
         }
     }

@@ -49,7 +49,53 @@ function(_uml_import_fexcore_targets lib include)
         INCLUDES "${include}"
     )
 
-    _uml_import_static_dependency(fexcore "${lib}/libFEXCore.a"
+    set(_fexcore_archive "${lib}/libFEXCore.a")
+    set(_fexcore_support)
+    if(UML_X86_TRANSLATED_CODE_MEASUREMENT)
+        set(_fexcore_archive "${UML_X86_TEST_FEX_ARCHIVE}")
+        set(_fexcore_support uml_x86_translated_code_observer)
+        file(
+            STRINGS "${PROJECT_SOURCE_DIR}/dependencies/patches/fex/series.tsv"
+            _fex_tree_line
+            REGEX "^tree	"
+        )
+        string(REGEX REPLACE "^tree	" "" _fex_tree "${_fex_tree_line}")
+        if(NOT EXISTS "${_fexcore_archive}" OR NOT EXISTS "${_fexcore_archive}.tree")
+            message(
+                FATAL_ERROR
+                "The translated-code observer needs its private FEX archive and tree receipt"
+            )
+        endif()
+        file(READ "${_fexcore_archive}.tree" _fex_variant_tree)
+        string(STRIP "${_fex_variant_tree}" _fex_variant_tree)
+        execute_process(
+            COMMAND nm -g "${_fexcore_archive}"
+            RESULT_VARIABLE _fex_variant_status
+            OUTPUT_VARIABLE _fex_variant_symbols
+        )
+        if(
+            NOT _fex_variant_tree STREQUAL _fex_tree
+            OR NOT _fex_variant_status EQUAL 0
+            OR NOT _fex_variant_symbols MATCHES "FEXTranslatedCodePublication"
+        )
+            message(
+                FATAL_ERROR
+                "The private FEX archive must match the pinned replay and contain the observer"
+            )
+        endif()
+        if(
+            UML_X86_TRANSLATED_CODE_REFERENCE
+            AND NOT _fex_variant_symbols MATCHES "FEXTranslatedCodeReferenceResult"
+        )
+            message(FATAL_ERROR "The private FEX archive lacks the reference compiler")
+        elseif(
+            NOT UML_X86_TRANSLATED_CODE_REFERENCE
+            AND _fex_variant_symbols MATCHES "FEXTranslatedCodeReference"
+        )
+            message(FATAL_ERROR "A measurement archive cannot contain the reference compiler")
+        endif()
+    endif()
+    _uml_import_static_dependency(fexcore "${_fexcore_archive}"
         ALIAS UML::ThirdPartyFEXCore
         INCLUDES "${include}"
         DEFINITIONS
@@ -61,6 +107,7 @@ function(_uml_import_fexcore_targets lib include)
             UML::ThirdPartyFmt
             UML::ThirdPartyXxHash
             UML::ThirdPartyCephes128
+            ${_fexcore_support}
     )
 endfunction()
 

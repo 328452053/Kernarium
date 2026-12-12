@@ -18,6 +18,7 @@ which empties the whole container.
 """
 
 from __future__ import annotations
+
 # Imported support must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -76,8 +77,16 @@ def device_redactor(device: str) -> Redact:
     try:
         details = subprocess.run(
             device_command(
-                "device", "info", "details", "--device", device,
-                "--json-output", "-", "--quiet", "--timeout", "20",
+                "device",
+                "info",
+                "details",
+                "--device",
+                device,
+                "--json-output",
+                "-",
+                "--quiet",
+                "--timeout",
+                "20",
             ),
             check=True,
             capture_output=True,
@@ -91,22 +100,19 @@ def device_redactor(device: str) -> Redact:
             (properties.get("device") or {}).get("name"),
             properties.get("name"),
         )
-        reported_names = {name for name in display_names
-                          if isinstance(name, str) and name.strip()}
+        reported_names = {name for name in display_names if isinstance(name, str) and name.strip()}
         if not reported_names:
             raise ValueError
         names.update(reported_names)
         identifier = result.get("identifier")
         if isinstance(identifier, str):
             names.add(identifier)
-        for hardware in (result.get("hardwareProperties") or {},
-                         properties.get("hardware") or {}):
+        for hardware in (result.get("hardwareProperties") or {}, properties.get("hardware") or {}):
             for key in ("udid", "UDID", "serialNumber", "ecid", "ECID"):
                 value = hardware.get(key)
                 if isinstance(value, str) or type(value) is int:
                     names.add(str(value))
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError,
-            AttributeError, TypeError):
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, AttributeError, TypeError):
         raise DeviceError("cannot resolve the device's display name") from None
     return device_pattern(*names)
 
@@ -115,18 +121,27 @@ def device_pattern(*names: str) -> Redact:
     tokens = {name for name in names if name}
     # A subprocess exception can quote its command's argument list.
     tokens.update(repr(name)[1:-1] for name in tuple(tokens))
-    alternatives = [DEVICE_ID, *(
-        rb"(?<![a-z0-9])" + re.escape(name.encode()) + rb"(?![a-z0-9])"
-        for name in sorted(tokens, key=len, reverse=True)
-    )]
+    alternatives = [
+        DEVICE_ID,
+        *(
+            rb"(?<![a-z0-9])" + re.escape(name.encode()) + rb"(?![a-z0-9])"
+            for name in sorted(tokens, key=len, reverse=True)
+        ),
+    ]
     return re.compile(b"|".join(alternatives), re.IGNORECASE)
 
 
 class DeviceLog:
     """Drain and redact a tool's console. A keep callback locates a validated frame suffix."""
 
-    def __init__(self, output: IO[bytes], redact: Redact, *,
-                 retain: bool = False, keep: Callable[[bytes], int | None] | None = None) -> None:
+    def __init__(
+        self,
+        output: IO[bytes],
+        redact: Redact,
+        *,
+        retain: bool = False,
+        keep: Callable[[bytes], int | None] | None = None,
+    ) -> None:
         self.output = output
         self.redact = redact
         self.keep = keep
@@ -135,15 +150,21 @@ class DeviceLog:
         self.reader: threading.Thread | None = None
         self.error: OSError | None = None
 
-    def start(self, command: list[str], *,
-              env: Mapping[str, str] | None = None) -> subprocess.Popen[bytes]:
+    def start(
+        self, command: list[str], *, env: Mapping[str, str] | None = None
+    ) -> subprocess.Popen[bytes]:
         process = subprocess.Popen(
-            command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            stdin=subprocess.DEVNULL, env=env,
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
+            env=env,
         )
         assert process.stdout is not None
         self.reader = threading.Thread(
-            target=self.copy, args=(process.stdout,), daemon=True,
+            target=self.copy,
+            args=(process.stdout,),
+            daemon=True,
         )
         self.reader.start()
         return process
@@ -185,18 +206,26 @@ class DeviceLog:
             raise self.error
 
 
-def device_documents(
-    device: str, application: Application, timeout: int = 120
-) -> dict[str, int]:
+def device_documents(device: str, application: Application, timeout: int = 120) -> dict[str, int]:
     """The files in the application's Documents directory and their sizes."""
     completed = subprocess.run(
         device_command(
-            "device", "info", "files", "--device", device,
-            "--domain-type", "appDataContainer",
-            "--domain-identifier", application.bundle_id,
-            "--subdirectory", "Documents",
-            "--json-output", "-",
-            "--quiet", "--timeout", str(timeout),
+            "device",
+            "info",
+            "files",
+            "--device",
+            device,
+            "--domain-type",
+            "appDataContainer",
+            "--domain-identifier",
+            application.bundle_id,
+            "--subdirectory",
+            "Documents",
+            "--json-output",
+            "-",
+            "--quiet",
+            "--timeout",
+            str(timeout),
         ),
         check=True,
         capture_output=True,
@@ -237,13 +266,24 @@ def copy_to_device(
         )
     subprocess.run(
         device_command(
-            "device", "copy", "to", "--device", device,
-            "--domain-type", "appDataContainer",
-            "--domain-identifier", application.bundle_id,
-            "--user", "mobile",
-            "--source", str(source),
-            "--destination", f"Documents/{name}",
-            "--quiet", "--timeout", str(timeout),
+            "device",
+            "copy",
+            "to",
+            "--device",
+            device,
+            "--domain-type",
+            "appDataContainer",
+            "--domain-identifier",
+            application.bundle_id,
+            "--user",
+            "mobile",
+            "--source",
+            str(source),
+            "--destination",
+            f"Documents/{name}",
+            "--quiet",
+            "--timeout",
+            str(timeout),
         ),
         check=True,
         stdin=subprocess.DEVNULL,
@@ -259,9 +299,7 @@ def device_lock_state(device: str, timeout: int = 60) -> str:
     """
     try:
         completed = subprocess.run(
-            device_command(
-                "device", "info", "lockState", "--device", device
-            ),
+            device_command("device", "info", "lockState", "--device", device),
             capture_output=True,
             text=True,
             stdin=subprocess.DEVNULL,
@@ -286,8 +324,15 @@ def install_app(device: str, app: pathlib.Path, timeout: int) -> None:
     )
     subprocess.run(
         device_command(
-            "device", "install", "app", "--device", device, str(app),
-            "--quiet", "--timeout", str(timeout),
+            "device",
+            "install",
+            "app",
+            "--device",
+            device,
+            str(app),
+            "--quiet",
+            "--timeout",
+            str(timeout),
         ),
         check=True,
         stdin=subprocess.DEVNULL,
@@ -303,13 +348,9 @@ def device_launch_environment(
     Inherited settings of the application's families are cleared, because one
     would select a different guest.
     """
-    cleared = tuple(
-        f"DEVICECTL_CHILD_{prefix}" for prefix in application.setting_prefixes
-    )
+    cleared = tuple(f"DEVICECTL_CHILD_{prefix}" for prefix in application.setting_prefixes)
     environment = {
-        name: value
-        for name, value in os.environ.items()
-        if not name.startswith(cleared)
+        name: value for name, value in os.environ.items() if not name.startswith(cleared)
     }
     for name, value in settings.items():
         environment[f"DEVICECTL_CHILD_{name}"] = value
@@ -359,8 +400,13 @@ class Console:
         self.log = log
         self._redact = redact if redact is not None else device_redactor(device)
         self._command = device_command(
-            "device", "process", "launch", "--device", device,
-            "--console", "--terminate-existing",
+            "device",
+            "process",
+            "launch",
+            "--device",
+            device,
+            "--console",
+            "--terminate-existing",
             *(["--start-stopped"] if start_stopped else []),
             application.bundle_id,
         )
@@ -472,13 +518,10 @@ def run_device_console(
                 observed = size
                 stall_deadline = now + stall_timeout
             if now >= deadline:
-                raise DeviceError(
-                    f"{label} exceeded {timeout} seconds; see {log}"
-                )
+                raise DeviceError(f"{label} exceeded {timeout} seconds; see {log}")
             if now >= stall_deadline:
                 raise DeviceError(
-                    f"the console of {label} stopped growing for "
-                    f"{stall_timeout} seconds; see {log}"
+                    f"the console of {label} stopped growing for {stall_timeout} seconds; see {log}"
                 )
             if now >= next_update:
                 print(

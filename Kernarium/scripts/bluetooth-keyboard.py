@@ -91,17 +91,38 @@ class Keyboard:
     def __enter__(self):
         payload = "".join(
             repr((SCRIPTS / script).read_text(encoding="utf-8")) + "\n"
-            for script in ("bluetooth_keyboard_trace.py", "bluetooth_keyboard_guard.py",
-                           "bluetooth_keyboard_report.py", "bluetooth_keyboard_peer.py")
+            for script in (
+                "bluetooth_keyboard_trace.py",
+                "bluetooth_keyboard_guard.py",
+                "bluetooth_keyboard_report.py",
+                "bluetooth_keyboard_peer.py",
+            )
         ).encode("utf-8")
         # A missing control socket must not fall back to establishing a login.
         self.process = subprocess.Popen(
-            ["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
-             "-o", "ProxyCommand=/usr/bin/false",
-             "-o", "ClearAllForwardings=yes", "-o", "PermitLocalCommand=no",
-             "-o", "ForwardAgent=no", "-o", "ForwardX11=no", self.host,
-             "python3 -u -B -c " + shlex.quote(BOOTSTRAP)],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            [
+                "ssh",
+                "-T",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=5",
+                "-o",
+                "ProxyCommand=/usr/bin/false",
+                "-o",
+                "ClearAllForwardings=yes",
+                "-o",
+                "PermitLocalCommand=no",
+                "-o",
+                "ForwardAgent=no",
+                "-o",
+                "ForwardX11=no",
+                self.host,
+                "python3 -u -B -c " + shlex.quote(BOOTSTRAP),
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
         )
         self.lines = Lines(self.process.stdout.fileno())
         os.set_blocking(self.process.stdin.fileno(), False)
@@ -120,7 +141,7 @@ class Keyboard:
             remaining = deadline - time.monotonic()
             if remaining <= 0 or not select.select([], [fd], [], remaining)[1]:
                 raise TimeoutError("timed out writing to peer")
-            payload = payload[os.write(fd, payload):]
+            payload = payload[os.write(fd, payload) :]
 
     def response(self, timeout, commands=None):
         line = self.lines.read(time.monotonic() + timeout, commands)
@@ -161,10 +182,17 @@ class PrivateArguments(argparse.ArgumentParser):
 
 
 def main():
-    parser = PrivateArguments(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--host", default=os.environ.get("KERNARIUM_BLUETOOTH_SSH_HOST"),
-                        help="existing SSH host alias (or KERNARIUM_BLUETOOTH_SSH_HOST)")
-    parser.add_argument("--proof", action="store_true", help="perform only the local broadcast proof")
+    parser = PrivateArguments(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument(
+        "--host",
+        default=os.environ.get("KERNARIUM_BLUETOOTH_SSH_HOST"),
+        help="existing SSH host alias (or KERNARIUM_BLUETOOTH_SSH_HOST)",
+    )
+    parser.add_argument(
+        "--proof", action="store_true", help="perform only the local broadcast proof"
+    )
     options = parser.parse_args()
     if not options.host:
         parser.error("name the peer with --host or KERNARIUM_BLUETOOTH_SSH_HOST")

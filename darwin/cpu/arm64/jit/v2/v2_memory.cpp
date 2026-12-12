@@ -3,6 +3,7 @@
 #include "cpu/arm64/jit/v2/v2_probe.hpp"
 
 #include "cpu/arm64/detail/instruction_primitives.hpp"
+#include "cpu/arm64/detail/pauth.hpp"
 #include "cpu/host_capabilities.hpp"
 #include "memory/tlb.hpp"
 
@@ -165,9 +166,14 @@ void emit_writeback(UnitBuilder &unit, unsigned rn,
 	const auto magnitude =
 		static_cast<unsigned>(negative ? -displacement : displacement);
 	const auto step = [&](unsigned destination, unsigned source) {
-		unit.emit(negative
-				  ? encode::sub_immediate(destination, source, magnitude)
-				  : encode::add_immediate(destination, source, magnitude));
+		if (magnitude == 4096U) {
+			/* The most negative LDRAA/LDRAB displacement. */
+			unit.emit(encode::sub_immediate_shifted(destination, source, 1));
+		} else {
+			unit.emit(negative
+					  ? encode::sub_immediate(destination, source, magnitude)
+					  : encode::add_immediate(destination, source, magnitude));
+		}
 	};
 	if (rn == 31U) {
 		step(host_guest_sp, host_guest_sp);
@@ -451,6 +457,15 @@ std::optional<MemoryForm> decode_memory(std::uint32_t word) noexcept
 	form.vector = vector;
 	form.rt = static_cast<std::uint8_t>(word & 31U);
 	form.rn = static_cast<std::uint8_t>((word >> 5) & 31U);
+
+	if (detail::is_pauth_load(word)) {
+		form.mode = (word & 0x800U) != 0 ? Mode::pre_index : Mode::offset;
+		form.load = true;
+		form.bytes = 8;
+		form.displacement = static_cast<std::int32_t>(detail::pauth_load_offset(word));
+		form.access = 0xc040'0000U;
+		return form;
+	}
 
 	/* LDP, STP, LDNP, STNP, LDPSW. */
 	if ((word & 0x3a00'0000U) == 0x2800'0000U) {

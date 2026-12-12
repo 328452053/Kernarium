@@ -59,16 +59,12 @@ const std::vector<ClassWord> &classes()
 		/* Reserved and unpredictable load and store encodings. */
 		{0xa940'0020U, "ldp x0, x0, [x1]", Guest::undefined},
 		{0xe940'0000U, "ldp with opc 3", Guest::undefined},
-		{0xf862'6c20U, "ldraa x0, [x1, #0]!", Guest::undefined},
 		{0xf9c0'0000U, "load/store size 3, opc 3", Guest::undefined},
 		/* Integer words of extensions. */
-		{0xdac1'0020U, "pacia x0, x1", Guest::undefined},
-		{0xdac1'43e0U, "xpaci x0", Guest::undefined},
 		{0xd500'401fU, "cfinv", Guest::by_host},
 		{0xba00'0400U, "rmif x0, #0, #0", Guest::by_host},
 		/* Authenticated branches. */
-		{0xd61f'0800U, "braaz x0", Guest::undefined},
-		{0xd65f'0bffU, "retaa", Guest::undefined},
+		{0xd61f'0800U, "BRAAZ with reserved Rm", Guest::undefined},
 		/* Floating point and Advanced SIMD v2 does not lower. */
 		{0x1ea0'2800U, "fadd with type 2", Guest::undefined},
 		{0x2e21'7800U, "fp8 conversion", Guest::by_host},

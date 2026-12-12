@@ -27,7 +27,14 @@ import sys
 
 # The system's temporary directories as a path names them, with and without
 # the /private prefix of the Data volume.
-TEMPORARY = ("/tmp", "/var/tmp", "/var/folders", "/private/tmp", "/private/var/tmp", "/private/var/folders")
+TEMPORARY = (
+    "/tmp",
+    "/var/tmp",
+    "/var/folders",
+    "/private/tmp",
+    "/private/var/tmp",
+    "/private/var/folders",
+)
 
 
 def temporary_directory(path: str) -> str | None:
@@ -44,7 +51,10 @@ def main(environment: dict[str, str]) -> int:
         return 0
     products = environment.get("TARGET_BUILD_DIR", "")
     if not products:
-        print("error: check-run-location.py: TARGET_BUILD_DIR is not set; run it from an Xcode build phase", file=sys.stderr)
+        print(
+            "error: check-run-location.py: TARGET_BUILD_DIR is not set; run it from an Xcode build phase",
+            file=sys.stderr,
+        )
         return 1
     root = temporary_directory(products)
     if root is None:

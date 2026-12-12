@@ -126,7 +126,15 @@ final class GuestHardwareInput {
     var pointerIsOverDisplay: Bool { capturing ? hoverInside : pointer.inRange }
     private var hoverInside = false
 
-    var hidesSystemPointer: Bool { isActive && routesPointer }
+    /// A released lock lets the system draw the pointer while hover and
+    /// buttons still route through the guest's hardware input.
+    var keepsSystemPointerVisible = false {
+        didSet {
+            if keepsSystemPointerVisible != oldValue { hidesSystemPointerDidChange?() }
+        }
+    }
+
+    var hidesSystemPointer: Bool { isActive && routesPointer && !keepsSystemPointerVisible }
 
     /// The mouse is the guest's for the events UIKit delivers.
     private var routesMouse: Bool { isActive && routesPointer && !capturing }

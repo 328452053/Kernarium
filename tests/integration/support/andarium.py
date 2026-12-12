@@ -20,6 +20,7 @@ runners' ``--haptics``) leaves the person's own Haptics switch in charge.
 """
 
 from __future__ import annotations
+
 # Imported support must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -110,8 +111,7 @@ def require_automation_app(app: pathlib.Path) -> None:
 def application_is_active(transcript: str) -> bool:
     """Whether the console's last word on focus is that it is active (or it
     has said nothing, as a launch that never lost focus does)."""
-    return (transcript.rfind(APPLICATION_INACTIVE_LINE)
-            <= transcript.rfind(APPLICATION_ACTIVE_LINE))
+    return transcript.rfind(APPLICATION_INACTIVE_LINE) <= transcript.rfind(APPLICATION_ACTIVE_LINE)
 
 
 def require_adb_authorization_off(transcript: str) -> None:
@@ -130,8 +130,9 @@ def aot_asked(settings: Mapping[str, str]) -> bool | None:
     return aot_start.asked(settings.get(AOT_SETTING))
 
 
-def aot_record(settings: Mapping[str, str], transcript: str, final: bool = True,
-               booted: str = "") -> dict[str, object]:
+def aot_record(
+    settings: Mapping[str, str], transcript: str, final: bool = True, booted: str = ""
+) -> dict[str, object]:
     """What a run asked of the ahead-of-time component and what the console
     says it got at each start (a restart is another start), so that every
     result records whether it was entered. `final` is for a console that will
@@ -175,12 +176,13 @@ def launches_andarium(bundle_id: str, process_name: str) -> bool:
     """Whether a launch is Andarium's: it names Andarium's identifier, or what
     it launches is Andarium.app, which a copy signed under another identifier
     still is. The case of either name does not matter."""
-    return (bundle_id.casefold() == BUNDLE_ID.casefold()
-            or process_name.casefold() == APPLICATION.process_name.casefold())
+    return (
+        bundle_id.casefold() == BUNDLE_ID.casefold()
+        or process_name.casefold() == APPLICATION.process_name.casefold()
+    )
 
 
-def require_test_instance(
-        settings: Mapping[str, str], option: str) -> None:
+def require_test_instance(settings: Mapping[str, str], option: str) -> None:
     """Refuse a harness launch that names no test guest, ``option`` being how
     the caller's tool states a setting: such a launch opens the device's
     ordinary virtual machine."""
@@ -188,7 +190,8 @@ def require_test_instance(
         raise AndariumError(
             "a harness launch of Andarium uses a test guest, never the "
             f"ordinary virtual machine: give {option} {INSTANCE_SETTING}=NAME "
-            "(1 to 64 letters, digits, - or _)")
+            "(1 to 64 letters, digits, - or _)"
+        )
 
 
 def settings_for(
@@ -220,8 +223,7 @@ def settings_for(
     low, high = MEMORY_MIB_RANGE
     if not low <= memory_mib <= high or memory_mib % MEMORY_MIB_STEP:
         raise AndariumError(
-            f"guest memory is {low} to {high} MiB in "
-            f"{MEMORY_MIB_STEP} MiB steps, not {memory_mib}"
+            f"guest memory is {low} to {high} MiB in {MEMORY_MIB_STEP} MiB steps, not {memory_mib}"
         )
     if cpus < 1:
         raise AndariumError(f"not a vCPU count: {cpus}")
@@ -254,8 +256,7 @@ def settings_for(
         if SETTING_NAME.fullmatch(name) is None:
             raise AndariumError(f"not an application setting: {name!r}")
         if name == HAPTICS_SETTING:
-            raise AndariumError(
-                f"{name} is the runner's haptics option, not a setting")
+            raise AndariumError(f"{name} is the runner's haptics option, not a setting")
         if name in settings:
             raise AndariumError(f"{name} is set by the runner's own options")
         settings[name] = value
@@ -302,8 +303,6 @@ def thermal_record(transcript: str) -> dict[str, object]:
     return {
         "start": row(first.get("start")),
         "finish": row(finishes[-1] if finishes else None),
-        "changes": [
-            row(sample) for sample in samples if sample.phase == "change"
-        ],
+        "changes": [row(sample) for sample in samples if sample.phase == "change"],
         "complete": "start" in first and bool(finishes),
     }

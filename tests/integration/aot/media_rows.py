@@ -26,8 +26,12 @@ class Row(NamedTuple):
 
 ROWS = (
     Row("media_vp9", "vp9.ivf", "c2.android.vp9.decoder", SWCODEC + "libvpx.so"),
-    Row("media_av1", "av1.ivf", "c2.android.av1-dav1d.decoder",
-        SWCODEC + "libcodec2_soft_av1dec_dav1d.so"),
+    Row(
+        "media_av1",
+        "av1.ivf",
+        "c2.android.av1-dav1d.decoder",
+        SWCODEC + "libcodec2_soft_av1dec_dav1d.so",
+    ),
 )
 
 
@@ -42,9 +46,11 @@ class Watch(NamedTuple):
 def load_watches(manifest: pathlib.Path, table: pathlib.Path) -> list[Watch]:
     """Use sized symbol ranges from the exact two codec ELFs under test."""
     paths = {row.library: row.name for row in ROWS}
-    libraries = {entry["path"]: (index, entry["elf_sha256"])
-                 for index, entry in enumerate(json.loads(manifest.read_text())["libraries"])
-                 if entry["path"] in paths}
+    libraries = {
+        entry["path"]: (index, entry["elf_sha256"])
+        for index, entry in enumerate(json.loads(manifest.read_text())["libraries"])
+        if entry["path"] in paths
+    }
     watches = []
     for line in table.read_text().splitlines():
         if not line or line.startswith("#"):
@@ -62,8 +68,10 @@ def load_watches(manifest: pathlib.Path, table: pathlib.Path) -> list[Watch]:
 
 def command(row: Row) -> str:
     mode = "AOT_MEDIA_AV1=1 " if row.name == "media_av1" else ""
-    return (f"cd /data/local/tmp && {mode}AOT_MEDIA_CLIP={row.clip} "
-            f"LD_PRELOAD={PROGRAM} /system/bin/toybox true")
+    return (
+        f"cd /data/local/tmp && {mode}AOT_MEDIA_CLIP={row.clip} "
+        f"LD_PRELOAD={PROGRAM} /system/bin/toybox true"
+    )
 
 
 def verify_output(row: Row, clip: pathlib.Path, output: str, hwcap: int) -> str:
@@ -71,17 +79,23 @@ def verify_output(row: Row, clip: pathlib.Path, output: str, hwcap: int) -> str:
         header = stream.read(32)
     frames = int.from_bytes(header[24:28], "little")
     lines = output.splitlines()
-    if not (1 <= frames <= 120 and len(lines) == frames + 3 and
-            lines[:2] == [f"component {row.component}", f"hwcap2_i8mm={hwcap}"] and
-            lines[-1] == f"frames in={frames} out={frames}" and
-            all(re.fullmatch(rf"frame {index} [0-9a-f]{{16}}", line)
-                for index, line in enumerate(lines[2:-1]))):
+    if not (
+        1 <= frames <= 120
+        and len(lines) == frames + 3
+        and lines[:2] == [f"component {row.component}", f"hwcap2_i8mm={hwcap}"]
+        and lines[-1] == f"frames in={frames} out={frames}"
+        and all(
+            re.fullmatch(rf"frame {index} [0-9a-f]{{16}}", line)
+            for index, line in enumerate(lines[2:-1])
+        )
+    ):
         raise MediaError(f"{row.name}: invalid decode output:\n{output}")
     return hashlib.sha256(output.encode()).hexdigest()
 
 
-def verify_entry(row: Row, watches: list[Watch],
-                 before: dict[str, int], after: dict[str, int]) -> str:
+def verify_entry(
+    row: Row, watches: list[Watch], before: dict[str, int], after: dict[str, int]
+) -> str:
     # libvpx's setup_rtcd_internal uses one arm_cpu_caps I8MM bit for all six
     # selects. dav1d's motion-compensation init uses one masked CPU flag to
     # guard every I8MM store. A call into one counterpart exercises that

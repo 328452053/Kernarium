@@ -37,13 +37,18 @@ def main():
             else:
                 partitions += 1
 
-            pattern = builder.Pattern(row["architecture_mask"],
-                                      row["architecture_value"],
-                                      row["architecture_constraints"])
+            pattern = builder.Pattern(
+                row["architecture_mask"], row["architecture_value"], row["architecture_constraints"]
+            )
             free = ~pattern.mask & 0xFFFF_FFFF
             samples = set()
-            for fill in (0, free, 0xAAAA_AAAA, 0x5555_5555,
-                         *(random_bits.getrandbits(32) for _ in range(64))):
+            for fill in (
+                0,
+                free,
+                0xAAAA_AAAA,
+                0x5555_5555,
+                *(random_bits.getrandbits(32) for _ in range(64)),
+            ):
                 word = pattern.value | (free & fill)
                 if pattern.matches(word):
                     samples.add(word)

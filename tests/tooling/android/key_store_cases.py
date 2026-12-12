@@ -44,8 +44,10 @@ def lay_out(folder: Path, record: Record) -> None:
 
 def snapshot(folder: Path) -> dict[str, bytes]:
     """What `folder` holds, a link as where it leads: a link to nothing reads."""
-    return {entry.name: os.readlink(entry).encode() if entry.is_symlink() else entry.read_bytes()
-            for entry in folder.iterdir()}
+    return {
+        entry.name: os.readlink(entry).encode() if entry.is_symlink() else entry.read_bytes()
+        for entry in folder.iterdir()
+    }
 
 
 def read() -> tuple[list[Name], list[Record]]:
@@ -68,7 +70,9 @@ def read() -> tuple[list[Name], list[Record]]:
             name, tools, launcher, target, *text = rest.split(" ", 4)
             assert tools in ("locked", "free") and launcher in ("tools", "unrecognised"), line
             content = text[0].encode("utf-8") if text else b""
-            records.append(Record(name, tools == "locked", launcher == "tools", content, target, bool(text)))
+            records.append(
+                Record(name, tools == "locked", launcher == "tools", content, target, bool(text))
+            )
         else:
             raise AssertionError(line)
     assert len(names) > 5 and len(records) > 20

@@ -218,7 +218,8 @@ struct SystemSection: View {
                 RowDivider()
                 DisplayRow()
                 RowDivider()
-                StorageRow(guest: guest, stops: model.capacityStopsGiB, resize: { model.sheet = .resize })
+                StorageRow(
+                    guest: guest, atLargestSize: model.guestIsAtLargestStorageSize, resize: { model.resizeStorage() })
                 RowDivider()
                 if let switcher = model.machines {
                     ProfilesRow(switcher: switcher)
@@ -250,6 +251,9 @@ struct SystemRowButton {
     /// What Voice Control answers to, when the name VoiceOver says is not what is drawn; empty: that name.
     var inputLabels: [String] = []
     var isEnabled = true
+    /// Drawn as `isEnabled: false` is, and still tapped and read as an ordinary
+    /// button: the action tells the person why there is nothing more to do.
+    var looksDisabled = false
     let action: () -> Void
 
     static let edit = String(localized: "Edit")
@@ -330,16 +334,46 @@ struct SystemRow<Below: View>: View {
         .modifier(SpokenLine(text: spoken))
     }
 
+    @ViewBuilder
     private var capsule: some View {
-        Button(action: button.action) {
-            SystemCapsule(title: button.title, isEnabled: button.isEnabled)
+        if button.looksDisabled {
+            // Drawn by a disabled button, so that it is the system's own
+            // disabled look, and tapped through a clear one over it, which
+            // is the one VoiceOver reads.
+            Button(action: {}) {
+                SystemCapsule(title: button.title, isEnabled: false)
+            }
+            .buttonStyle(.plain)
+            .disabled(true)
+            .accessibilityHidden(true)
+            .overlay {
+                Button(action: button.action) {
+                    Color.clear.contentShape(.capsule)
+                }
+                .buttonStyle(.plain)
+                .modifier(RowButtonAccessibility(button: button))
+            }
+        } else {
+            Button(action: button.action) {
+                SystemCapsule(title: button.title, isEnabled: button.isEnabled)
+            }
+            .buttonStyle(.plain)
+            .disabled(!button.isEnabled)
+            .modifier(RowButtonAccessibility(button: button))
         }
-        .buttonStyle(.plain)
-        .disabled(!button.isEnabled)
-        .accessibilityIdentifier(button.identifier)
-        .accessibilityLabel(button.accessibilityName ?? button.title)
-        .accessibilityHint(button.accessibilityHint ?? "")
-        .modifier(VoiceControlNames(names: button.inputLabels))
+    }
+}
+
+/// What a row's button says to VoiceOver, to Voice Control and to a UI test.
+private struct RowButtonAccessibility: ViewModifier {
+    let button: SystemRowButton
+
+    func body(content: Content) -> some View {
+        content
+            .accessibilityIdentifier(button.identifier)
+            .accessibilityLabel(button.accessibilityName ?? button.title)
+            .accessibilityHint(button.accessibilityHint ?? "")
+            .modifier(VoiceControlNames(names: button.inputLabels))
     }
 }
 
@@ -602,7 +636,7 @@ struct ClipboardRow: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        OptionRow(title: ClipboardWords.title, symbol: "doc.on.clipboard", detail: ClipboardWords.detail) {
+        OptionRow(title: ClipboardWords.title, symbol: "doc.on.clipboard") {
             Toggle(ClipboardWords.title, isOn: Binding(
                 get: { model.clipboardShownOn },
                 set: { model.setClipboard($0) }

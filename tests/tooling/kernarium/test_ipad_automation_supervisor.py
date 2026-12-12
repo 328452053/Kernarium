@@ -94,16 +94,14 @@ class SupervisorRecordTests(unittest.TestCase):
         self.addCleanup(self.scratch.cleanup)
         self.processes: list[subprocess.Popen] = []
         self.addCleanup(self.reap)
-        self.saved = (automation.host_state, automation.send,
-                      automation.SUPERVISOR_EXIT_WAIT)
+        self.saved = (automation.host_state, automation.send, automation.SUPERVISOR_EXIT_WAIT)
         automation.host_state = lambda options: None
         automation.send = no_host_send
         automation.SUPERVISOR_EXIT_WAIT = 1
         self.addCleanup(self.restore)
 
     def restore(self) -> None:
-        (automation.host_state, automation.send,
-         automation.SUPERVISOR_EXIT_WAIT) = self.saved
+        (automation.host_state, automation.send, automation.SUPERVISOR_EXIT_WAIT) = self.saved
 
     def reap(self) -> None:
         for process in self.processes:
@@ -120,43 +118,56 @@ class SupervisorRecordTests(unittest.TestCase):
         `stop` and `status` never meet a supervisor that young."""
         process = subprocess.Popen(
             [sys.executable, "-c", "import time; time.sleep(60)", *arguments],
-            stdin=subprocess.DEVNULL, start_new_session=True)
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
+        )
         self.processes.append(process)
         expected = ["time.sleep(60)", *arguments]
         deadline = time.monotonic() + 10
         while True:
             shown = subprocess.run(
                 ["ps", "-o", "command=", "-p", str(process.pid)],
-                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL, text=True, timeout=10).stdout
-            if shown.split()[-len(expected):] == expected:
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=10,
+            ).stdout
+            if shown.split()[-len(expected) :] == expected:
                 return process
             if time.monotonic() > deadline:
                 self.fail(f"ps never showed the arguments of {process.pid}: {shown!r}")
             time.sleep(0.01)
 
     def options(self, *command: str):
-        return automation.parse(
-            ["--device", DEVICE, "--state-dir", self.scratch.name, *command])
+        return automation.parse(["--device", DEVICE, "--state-dir", self.scratch.name, *command])
 
     def record(self, pid: int) -> None:
         directory = Path(self.scratch.name) / DEVICE
         directory.mkdir(parents=True, exist_ok=True)
-        (directory / "host.json").write_text(json.dumps({
-            "supervisor": pid, "log": str(directory / "host.log"),
-            "nonce": NONCE, "started": 0, "seconds": 3600}))
+        (directory / "host.json").write_text(
+            json.dumps(
+                {
+                    "supervisor": pid,
+                    "log": str(directory / "host.log"),
+                    "nonce": NONCE,
+                    "started": 0,
+                    "seconds": 3600,
+                }
+            )
+        )
 
     def status(self) -> dict:
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
-            self.assertEqual(automation.command_status(self.options("status")),
-                             automation.EXIT_NO_HOST)
+            self.assertEqual(
+                automation.command_status(self.options("status")), automation.EXIT_NO_HOST
+            )
         return json.loads(output.getvalue())
 
     def stop(self) -> None:
         with contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(
-                automation.command_stop(self.options("stop", "--force")), 0)
+            self.assertEqual(automation.command_stop(self.options("stop", "--force")), 0)
 
     def test_a_reused_pid_leading_another_group_is_left_alone(self) -> None:
         unrelated = self.spawn()
@@ -179,8 +190,7 @@ class SupervisorRecordTests(unittest.TestCase):
         self.stop()
 
     def test_an_exited_supervisor_is_stale(self) -> None:
-        gone = subprocess.Popen([sys.executable, "-c", "pass"],
-                                stdin=subprocess.DEVNULL)
+        gone = subprocess.Popen([sys.executable, "-c", "pass"], stdin=subprocess.DEVNULL)
         gone.wait(timeout=30)
         self.record(gone.pid)
         self.assertFalse(self.status()["supervisor_running"])
@@ -224,15 +234,36 @@ class LostConnectionTests(unittest.TestCase):
         wrapper = ["-c", FAILED_ENABLE_PROBE] if fail_timing else []
         with open(log, "w") as output:
             process = subprocess.Popen(
-                [sys.executable, *wrapper, str(SCRIPT), "--device", self.device.udid,
-                 "--state-dir", str(self.device.state_dir), "_supervise",
-                 "--xctestrun", str(run),
-                 "--result-bundle", str(self.directory / f"host-{nonce}.xcresult"),
-                 "--seconds", "3600", "--nonce", nonce, "--term-wait", "2",
-                 "--device-reports-dir", str(self.device.reports),
-                 "--leave-device-reports", *(["--log", str(log)] if named else [])],
-                env=self.device.environment, stdin=subprocess.DEVNULL,
-                stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
+                [
+                    sys.executable,
+                    *wrapper,
+                    str(SCRIPT),
+                    "--device",
+                    self.device.udid,
+                    "--state-dir",
+                    str(self.device.state_dir),
+                    "_supervise",
+                    "--xctestrun",
+                    str(run),
+                    "--result-bundle",
+                    str(self.directory / f"host-{nonce}.xcresult"),
+                    "--seconds",
+                    "3600",
+                    "--nonce",
+                    nonce,
+                    "--term-wait",
+                    "2",
+                    "--device-reports-dir",
+                    str(self.device.reports),
+                    "--leave-device-reports",
+                    *(["--log", str(log)] if named else []),
+                ],
+                env=self.device.environment,
+                stdin=subprocess.DEVNULL,
+                stdout=output,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
         self.processes.append(process)
         self.device.wait(lambda: self.device.serving(nonce), 30, "the host serves")
         return process, nonce, log
@@ -257,8 +288,10 @@ class LostConnectionTests(unittest.TestCase):
                 kill(pid, pending.pop())
             time.sleep(seconds)
 
-        with mock.patch("automation_fakes.os.kill", side_effect=signal_process), \
-                mock.patch("automation_fakes.time", wraps=time) as clock:
+        with (
+            mock.patch("automation_fakes.os.kill", side_effect=signal_process),
+            mock.patch("automation_fakes.time", wraps=time) as clock,
+        ):
             clock.sleep.side_effect = poll_delay
             self.device.cleanup()
         self.assertFalse(self.device.alive(pid))
@@ -269,8 +302,10 @@ class LostConnectionTests(unittest.TestCase):
         process, _, _ = self.supervise(named=True)
         invoked = self.device.invocations()[0]
         timeout = subprocess.TimeoutExpired(["ps"], 5)
-        with (mock.patch.object(self.device, "live_processes", side_effect=timeout) as census,
-              self.assertRaises(subprocess.TimeoutExpired)):
+        with (
+            mock.patch.object(self.device, "live_processes", side_effect=timeout) as census,
+            self.assertRaises(subprocess.TimeoutExpired),
+        ):
             self.device.cleanup()
         census.assert_called_once()
         self.assertEqual(process.wait(timeout=10), -signal.SIGKILL)
@@ -286,8 +321,9 @@ class LostConnectionTests(unittest.TestCase):
         with mock.patch.dict(os.environ, PATH=f"{outer}{os.pathsep}{os.environ['PATH']}"):
             fixture = FakeDevice()
         self.addCleanup(fixture.cleanup)
-        result = subprocess.run(["devicectl"], env=fixture.environment,
-                                stdin=subprocess.DEVNULL, timeout=10)
+        result = subprocess.run(
+            ["devicectl"], env=fixture.environment, stdin=subprocess.DEVNULL, timeout=10
+        )
         self.assertEqual(result.returncode, 125)
         with self.assertRaisesRegex(AssertionError, "unmocked device tools: devicectl"):
             fixture.cleanup()
@@ -305,10 +341,10 @@ class LostConnectionTests(unittest.TestCase):
         text = log.read_text()
         self.assertEqual(text.count("Running tests..."), 1, text)
         lost = text.index("ipad-automation: the device connection was lost at ")
-        self.assertIn("(CoreDevice error 3): ending xcodebuild before it starts "
-                      "the runner again", text[lost:])
-        self.assertLess(lost, text.index("ipad-automation: xcodebuild exited with "
-                                         "status -15"))
+        self.assertIn(
+            "(CoreDevice error 3): ending xcodebuild before it starts the runner again", text[lost:]
+        )
+        self.assertLess(lost, text.index("ipad-automation: xcodebuild exited with status -15"))
 
     def test_a_diagnostic_that_carries_the_block_leaves_a_healthy_host_alone(self) -> None:
         # Rule: a command's failure text with line breaks puts whole lines in
@@ -318,8 +354,7 @@ class LostConnectionTests(unittest.TestCase):
         # supervisor ends nothing.
         process, nonce, log = self.supervise(named=True)
         self.device.control(nonce, "forged-diagnostic")
-        self.device.wait(lambda: "Code: 3" in log.read_text(), 15,
-                         "the diagnostic is in the log")
+        self.device.wait(lambda: "Code: 3" in log.read_text(), 15, "the diagnostic is in the log")
         time.sleep(1.5)
         self.assertIsNone(process.poll())
         self.assertTrue(self.device.serving(nonce))
@@ -340,8 +375,15 @@ class LostConnectionTests(unittest.TestCase):
         self.assertNotIn("ending xcodebuild", text)
 
     def test_invalid_enable_banner_keeps_xcodebuild_managed_and_records_unknown(self):
-        self.device.scenarios([{"kind": "serve", "enable_duration": 0.01,
-                                "enable_banner": "2030-02-30 13:01:04.325123+0900"}])
+        self.device.scenarios(
+            [
+                {
+                    "kind": "serve",
+                    "enable_duration": 0.01,
+                    "enable_banner": "2030-02-30 13:01:04.325123+0900",
+                }
+            ]
+        )
         process, nonce, log = self.supervise(named=True)
         timing = self.directory / "automation-enable.json"
         self.device.wait(timing.exists, 10, "the invalid timing is recorded")
@@ -354,8 +396,11 @@ class LostConnectionTests(unittest.TestCase):
     def test_enable_probe_exception_cannot_end_supervision(self):
         self.device.scenarios([{"kind": "serve", "enable_duration": 0.01}])
         process, nonce, log = self.supervise(named=True, fail_timing=True)
-        self.device.wait(lambda: "could not record inferred automation enable timing"
-                         in log.read_text(), 10, "supervisor handled the timing exception")
+        self.device.wait(
+            lambda: "could not record inferred automation enable timing" in log.read_text(),
+            10,
+            "supervisor handled the timing exception",
+        )
         self.assertIsNone(process.poll())
         self.device.control(nonce, "die")
         self.assertEqual(process.wait(timeout=30), 1)
@@ -376,13 +421,24 @@ class AbandonedFixtureTests(unittest.TestCase):
         # The owner holds the fixture's pipe and ends when its stdin, which
         # this test holds, closes: killing this test ends it too.
         owner = subprocess.Popen(
-            [sys.executable, "-c", ABANDONING_OWNER, str(Path(__file__).resolve().parent),
-             str(SCRIPT), scratch], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+            [
+                sys.executable,
+                "-c",
+                ABANDONING_OWNER,
+                str(Path(__file__).resolve().parent),
+                str(SCRIPT),
+                scratch,
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
         self.addCleanup(owner.wait)
         self.addCleanup(owner.kill)
         self.addCleanup(owner.stdout.close)
         self.addCleanup(owner.stdin.close)
         import select
+
         ready, _, _ = select.select([owner.stdout], [], [], OWNER_READY_SECONDS)
         root = owner.stdout.readline().strip() if ready else ""
         self.assertTrue(root, f"the owner serves a host and a watch within {OWNER_READY_SECONDS} s")
@@ -399,9 +455,14 @@ class AbandonedFixtureTests(unittest.TestCase):
         self.assertGreaterEqual(len(running), 3, "a supervisor, a host and a watch run")
         os.kill(owner.pid, number)
         owner.wait(timeout=30)
-        fixture.wait(lambda: not any(fixture.alive(pid) for pid in running)
-                     and not fixture.live_processes(set(), {}), 60,
-                     "the fixture's processes end with their owner")
+        fixture.wait(
+            lambda: (
+                not any(fixture.alive(pid) for pid in running)
+                and not fixture.live_processes(set(), {})
+            ),
+            60,
+            "the fixture's processes end with their owner",
+        )
 
 
 class RecordedProcessTests(unittest.TestCase):
@@ -424,8 +485,11 @@ class RecordedProcessTests(unittest.TestCase):
     def lead_a_session(self, *arguments: str) -> subprocess.Popen:
         process = subprocess.Popen(
             [sys.executable, "-c", "import time; time.sleep(600)", *arguments],
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            start_new_session=True)
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
         self.processes.append(process)
         return process
 
@@ -433,10 +497,19 @@ class RecordedProcessTests(unittest.TestCase):
         """A watch of the fixture's: it works in the fixture's state directory.
         Returns once `ps` shows that, which a framework Python's launcher
         delays until it has re-executed the interpreter."""
-        watch = self.lead_a_session("ipad-automation.py", "--device", self.device.udid,
-                                    "--state-dir", str(self.device.state_dir), "watch")
-        self.device.wait(lambda: watch.pid in self.device.live_processes(set(), {}), 10,
-                         "ps shows the watch's arguments")
+        watch = self.lead_a_session(
+            "ipad-automation.py",
+            "--device",
+            self.device.udid,
+            "--state-dir",
+            str(self.device.state_dir),
+            "watch",
+        )
+        self.device.wait(
+            lambda: watch.pid in self.device.live_processes(set(), {}),
+            10,
+            "ps shows the watch's arguments",
+        )
         return watch
 
     def test_a_recorded_pid_that_another_process_holds_now_is_left_alone(self) -> None:
@@ -444,8 +517,11 @@ class RecordedProcessTests(unittest.TestCase):
         # gone: this one leads a session, as a supervisor does, and is not the
         # fixture's.
         other = self.lead_a_session()
-        (self.directory / f"supervisor-{NONCE}.json").write_text(json.dumps(
-            {"pid": other.pid, "pgid": other.pid, "nonce": NONCE, "started": time.time()}))
+        (self.directory / f"supervisor-{NONCE}.json").write_text(
+            json.dumps(
+                {"pid": other.pid, "pgid": other.pid, "nonce": NONCE, "started": time.time()}
+            )
+        )
         failing = subprocess.TimeoutExpired("ps", 5)
         with mock.patch.object(self.device, "live_processes", side_effect=failing):
             self.device.reap()
@@ -454,8 +530,9 @@ class RecordedProcessTests(unittest.TestCase):
 
     def test_a_watch_that_was_detached_is_ended_when_the_census_fails(self) -> None:
         watch = self.watch()
-        (self.directory / "watch.lock").write_text(json.dumps(
-            {"pid": watch.pid, "start": "", "device": self.device.udid}) + "\n")
+        (self.directory / "watch.lock").write_text(
+            json.dumps({"pid": watch.pid, "start": "", "device": self.device.udid}) + "\n"
+        )
         failing = subprocess.TimeoutExpired("ps", 5)
         with mock.patch.object(self.device, "live_processes", side_effect=failing):
             self.device.reap()
@@ -466,11 +543,21 @@ class RecordedProcessTests(unittest.TestCase):
         # interrupt has unwound the test.
         watch = self.watch()
         subprocess.run(
-            [sys.executable, "-S", "-E", "-B", "-c",
-             "import sys; sys.path.insert(0, sys.argv[1]); import automation_fakes; "
-             "automation_fakes.FakeDevice.of(sys.argv[2]).reap()",
-             str(Path(__file__).resolve().parent), str(self.device.root)],
-            env={"PATH": str(self.device.root / "no-such-directory")}, check=True, timeout=30)
+            [
+                sys.executable,
+                "-S",
+                "-E",
+                "-B",
+                "-c",
+                "import sys; sys.path.insert(0, sys.argv[1]); import automation_fakes; "
+                "automation_fakes.FakeDevice.of(sys.argv[2]).reap()",
+                str(Path(__file__).resolve().parent),
+                str(self.device.root),
+            ],
+            env={"PATH": str(self.device.root / "no-such-directory")},
+            check=True,
+            timeout=30,
+        )
         self.assertEqual(watch.wait(timeout=10), -signal.SIGKILL)
 
 

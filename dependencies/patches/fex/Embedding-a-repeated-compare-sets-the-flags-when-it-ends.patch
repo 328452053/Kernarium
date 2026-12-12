@@ -20,7 +20,7 @@ ends.
  3 files changed, 151 insertions(+), 47 deletions(-)
 
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-index 106e6e4f208729417cf04300050da1c614c02e79..cae91f0c2fca5acdcc90f0451ef44ad93916d1e6 100644
+index 20a4d843cc37a9a46949afb33b9dd795bd531c9a..a26d966641be6ecdd71778b2537c658696496c3c 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 @@ -3668,6 +3668,16 @@ IR::OpSize OpDispatchBuilder::GetStringOpSize(X86Tables::DecodedOp Op) const {
@@ -255,10 +255,10 @@ index 106e6e4f208729417cf04300050da1c614c02e79..cae91f0c2fca5acdcc90f0451ef44ad9
      // Calculate flags early. because end of block
      CalculateDeferredFlags();
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-index da75cc79a272ca7ef4cfa05991f1e6bdc95f0f7b..0faca9e35aa00d4d41998cd767cc90518192b452 100644
+index e0aeb91eb1e1a40ea988c41bfad2a59dd2613c8a..21aed0e900a67333bd5045280bb8573c64df5691 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-@@ -1582,6 +1582,11 @@ private:
+@@ -1586,6 +1586,11 @@ private:
    void EmbedderCheckMXCSR(Ref MXCSR, Ref Selected = nullptr);
    // Embedded: faults as a read of the byte at Addr, as CLFLUSH, CLFLUSHOPT and CLWB do.
    void EmbedderCacheLineProbe(Ref Addr);

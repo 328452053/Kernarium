@@ -314,21 +314,12 @@ void updateInputStatusForwarder(const kernarium_runtime_api* runtime)
         wanted ? forwardInputStatus : nullptr, nullptr);
 }
 
-[[noreturn]] void guestTimerMaskFailure() noexcept
-{
-    static constexpr char message[] =
-        "Kernarium: unable to isolate the UML timer signal\n";
-    (void)::write(STDERR_FILENO, message, sizeof(message) - 1U);
-    _exit(127);
-}
-
 void blockGuestTimer() noexcept
 {
     sigset_t blocked;
-    if (sigemptyset(&blocked) != 0 ||
-        sigaddset(&blocked, SIGALRM) != 0 ||
-        ::pthread_sigmask(SIG_BLOCK, &blocked, nullptr) != 0)
-        guestTimerMaskFailure();
+    (void)sigemptyset(&blocked);
+    (void)sigaddset(&blocked, SIGALRM);
+    (void)::pthread_sigmask(SIG_BLOCK, &blocked, nullptr);
 }
 
 /*

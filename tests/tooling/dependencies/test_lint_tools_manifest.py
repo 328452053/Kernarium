@@ -29,6 +29,7 @@ VERIFY_CMAKE = REPO_ROOT / "dependencies/cmake/VerifyLintToolsPrefix.cmake"
 LINT_MANIFEST = REPO_ROOT / "dependencies/lint-tools/archives.tsv"
 LLVM_MANIFEST = REPO_ROOT / "dependencies/llvm/archives.tsv"
 
+
 def sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -45,9 +46,7 @@ def parse_manifest_rows(path: Path) -> list[tuple[str, str, str]]:
     return [(row[0], row[1], row[2]) for row in rows[1:]]
 
 
-def run_command(
-    args: list[str], **kwargs: object
-) -> subprocess.CompletedProcess[str]:
+def run_command(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
     if "input" not in kwargs:
         kwargs["stdin"] = subprocess.DEVNULL
     return subprocess.run(
@@ -116,9 +115,7 @@ class ManifestTests(unittest.TestCase):
                         str(manifest),
                     ]
                 )
-                self.assertNotEqual(
-                    result.returncode, 0, f"{label} unexpectedly passed validation"
-                )
+                self.assertNotEqual(result.returncode, 0, f"{label} unexpectedly passed validation")
 
     def test_verify_empty_cache_fails_offline(self) -> None:
         with tempfile.TemporaryDirectory(prefix="uml-lint-empty-cache.") as tmp:
@@ -180,7 +177,11 @@ def tar_member(archive: tarfile.TarFile, name: str, data: bytes, mode: int = 0o6
 
 class LintFixture:
     def __init__(
-        self, root: Path, stub: Path, *, payloads: dict[str, Path] | None = None,
+        self,
+        root: Path,
+        stub: Path,
+        *,
+        payloads: dict[str, Path] | None = None,
         archive_fault: str = "",
     ) -> None:
         self.root = root
@@ -191,7 +192,9 @@ class LintFixture:
         self.archives.mkdir(parents=True)
         self.deps = root / "dependencies"
         for script in (
-            BUILD_SCRIPT, VERIFY_CMAKE, PREPARE_SCRIPT,
+            BUILD_SCRIPT,
+            VERIFY_CMAKE,
+            PREPARE_SCRIPT,
             BUILD_SCRIPT.with_name("build-common.sh"),
             BUILD_SCRIPT.with_name("series-field.sh"),
             BUILD_SCRIPT.with_name("publish-prefix.py"),
@@ -252,11 +255,12 @@ class LintFixture:
         fake_package = root / "outside"
         fake_package.mkdir()
         (fake_package / "OutsideConfig.cmake").write_text(
-            "message(FATAL_ERROR \"picked ambient package\")\n", encoding="utf-8"
+            'message(FATAL_ERROR "picked ambient package")\n', encoding="utf-8"
         )
         expected_python = subprocess.check_output(
             ["/usr/bin/xcrun", "--sdk", "macosx", "--find", "python3"],
-            timeout=10, text=True,
+            timeout=10,
+            text=True,
         ).strip()
         cmake_lists = f"""
 cmake_minimum_required(VERSION 3.27)
@@ -284,8 +288,10 @@ add_custom_target(clang-format COMMAND "${{CMAKE_COMMAND}}" -E copy
                 output.addfile(directory)
             tar_member(output, f"{LLVM_TOP}/llvm/CMakeLists.txt", cmake_lists.encode())
             tar_member(
-                output, f"{LLVM_TOP}/llvm/stub",
-                self.payloads["clang-format"].read_bytes(), mode=0o755,
+                output,
+                f"{LLVM_TOP}/llvm/stub",
+                self.payloads["clang-format"].read_bytes(),
+                mode=0o755,
             )
         llvm_row, llvm_sha = self.cache_archive("clang-format", llvm)
         self.llvm_manifest.write_text(f"{rows[0]}\n{llvm_row}\n", encoding="utf-8")
@@ -319,8 +325,16 @@ add_custom_target(clang-format COMMAND "${{CMAKE_COMMAND}}" -E copy
 
     def build(self, *extra: str, **kwargs: object) -> subprocess.CompletedProcess[str]:
         return run_command(
-            [str(self.shell), "--prefix", str(self.prefix),
-             "--cache", str(self.cache), "--work-root", str(self.work), *extra],
+            [
+                str(self.shell),
+                "--prefix",
+                str(self.prefix),
+                "--cache",
+                str(self.cache),
+                "--work-root",
+                str(self.work),
+                *extra,
+            ],
             **kwargs,
         )
 
@@ -370,15 +384,27 @@ int main(int argc, char **argv) {{
         )
         cls.stubs = {}
         for name, arch, extra in (
-            ("valid", "arm64", ""), ("substitute", "arm64", ""),
-            ("long", "arm64", "0"), ("x86", "x86_64", ""),
+            ("valid", "arm64", ""),
+            ("substitute", "arm64", ""),
+            ("long", "arm64", "0"),
+            ("x86", "x86_64", ""),
         ):
             stub = root / name
-            flags = "-DEXTRA=\"" + extra + "\""
+            flags = '-DEXTRA="' + extra + '"'
             defines = [flags, "-DSUBSTITUTE"] if name == "substitute" else [flags]
             result = run_command(
-                ["/usr/bin/xcrun", "--sdk", "macosx", "clang++", "-arch", arch,
-                 *defines, str(code), "-o", str(stub)]
+                [
+                    "/usr/bin/xcrun",
+                    "--sdk",
+                    "macosx",
+                    "clang++",
+                    "-arch",
+                    arch,
+                    *defines,
+                    str(code),
+                    "-o",
+                    str(stub),
+                ]
             )
             if result.returncode != 0:
                 raise RuntimeError(result.stderr)
@@ -389,12 +415,19 @@ int main(int argc, char **argv) {{
         self.addCleanup(temp.cleanup)
         return LintFixture(Path(temp.name).resolve(), self.stubs["valid"], **kwargs)
 
-    def verify_both(self, fixture: LintFixture, prefix: Path, error: str = "",
-                    **kwargs: object) -> None:
+    def verify_both(
+        self, fixture: LintFixture, prefix: Path, error: str = "", **kwargs: object
+    ) -> None:
         for command in (
             [str(fixture.shell), "--verify-only", "--prefix", str(prefix)],
-            [self.cmake_bin, f"-DPREFIX={prefix}", f"-DMANIFEST={fixture.lint_manifest}",
-             f"-DLLVM_MANIFEST={fixture.llvm_manifest}", "-P", str(fixture.cmake_script)],
+            [
+                self.cmake_bin,
+                f"-DPREFIX={prefix}",
+                f"-DMANIFEST={fixture.lint_manifest}",
+                f"-DLLVM_MANIFEST={fixture.llvm_manifest}",
+                "-P",
+                str(fixture.cmake_script),
+            ],
         ):
             with self.subTest(entry=command[0], error=error):
                 result = run_command(command, **kwargs)
@@ -419,8 +452,13 @@ class PrefixVerifierTests(LintFixtureTests):
         alternate = fixture.root / "alternate.tsv"
         shutil.copyfile(fixture.lint_manifest, alternate)
         result = run_command(
-            [self.cmake_bin, f"-DPREFIX={prefix}", f"-DMANIFEST={alternate}",
-             "-P", str(fixture.cmake_script)]
+            [
+                self.cmake_bin,
+                f"-DPREFIX={prefix}",
+                f"-DMANIFEST={alternate}",
+                "-P",
+                str(fixture.cmake_script),
+            ]
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("MANIFEST must refer to the tracked manifest", result.stderr)
@@ -438,7 +476,9 @@ class PrefixVerifierTests(LintFixtureTests):
                 receipt.write_text(receipt.read_text().replace(before, after))
                 marker = fixture.root / "executed"
                 self.verify_both(
-                    fixture, prefix, "SHA-256 mismatch against tracked payload pin",
+                    fixture,
+                    prefix,
+                    "SHA-256 mismatch against tracked payload pin",
                     env={**os.environ, "LINT_FIXTURE_MARKER": str(marker)},
                 )
                 self.assertFalse(marker.exists())
@@ -516,9 +556,14 @@ class PrefixVerifierTests(LintFixtureTests):
             )
             planted.chmod(0o755)
         self.verify_both(
-            fixture, prefix, "unexpected prefix member",
-            env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}",
-                 "LINT_FIXTURE_MARKER": str(marker)},
+            fixture,
+            prefix,
+            "unexpected prefix member",
+            env={
+                **os.environ,
+                "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                "LINT_FIXTURE_MARKER": str(marker),
+            },
         )
         self.assertFalse(marker.exists())
 
@@ -572,7 +617,7 @@ class BuilderTests(LintFixtureTests):
         target = shlex.quote(str(fixture.cached["gersemi"]))
         cmake.write_text(
             f'#!/bin/sh\nif [ "$1" = -S ]; then\n'
-            f'    printf changed > {target}.new\n    /bin/mv {target}.new {target}\nfi\n'
+            f"    printf changed > {target}.new\n    /bin/mv {target}.new {target}\nfi\n"
             f'exec {shlex.quote(self.cmake_bin)} "$@"\n'
         )
         cmake.chmod(0o755)
@@ -588,8 +633,12 @@ class BuilderTests(LintFixtureTests):
         result = fixture.build(
             cwd=home,
             input="caller stdin\n",
-            env={**os.environ, "HOME": str(home), "SHELLCHECK_OPTS": "--unknown-test-flag",
-                 "CMAKE_PREFIX_PATH": str(fixture.root / "outside")},
+            env={
+                **os.environ,
+                "HOME": str(home),
+                "SHELLCHECK_OPTS": "--unknown-test-flag",
+                "CMAKE_PREFIX_PATH": str(fixture.root / "outside"),
+            },
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.verify_both(fixture, fixture.prefix)
@@ -642,8 +691,7 @@ class BuilderTests(LintFixtureTests):
         wrappers.mkdir()
         mktemp = wrappers / "mktemp"
         mktemp.write_text(
-            '#!/bin/sh\ncase "$2" in */.lint-tools.*) exit 1;; esac\n'
-            'exec /usr/bin/mktemp "$@"\n'
+            '#!/bin/sh\ncase "$2" in */.lint-tools.*) exit 1;; esac\nexec /usr/bin/mktemp "$@"\n'
         )
         mktemp.chmod(0o755)
         result = fixture.build(env={**os.environ, "PATH": f"{wrappers}:{os.environ['PATH']}"})

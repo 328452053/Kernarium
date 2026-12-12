@@ -81,7 +81,7 @@ FEEDBACK_CATALOG_ = Feedback.xcstrings
 // the FollowX string table and the X logo, and a build that names a handle and
 // lacks the logo fails its first build phase. A fork, or a Debug build, carries none of it. The tests and the
 // screen captures state FOLLOW_X_HANDLE=example_handle on the xcodebuild
-// command line to build the row into a Debug build, with the plain glyph the
+// command line to build the row into a Debug build, with the stand-in cross the
 // tracked catalog draws in place of the logo; adding FOLLOW_X_LOGO_SOURCE=local
 // takes the logo from Local instead, for a capture. AndariumPreview sets the
 // handle empty itself, so it takes the arrangement alone and never the local

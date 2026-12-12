@@ -9,7 +9,7 @@ usage: absent-feature-corpus.py [--features LIST] [--failing TSV]
                                 [--previous TSV] [--features LIST]
                                 DUMP LOG...
 
-The virtual CPU implements none of FEAT_MTE, FEAT_GCS, FEAT_CPA, FEAT_PAuth,
+The virtual CPU implements none of FEAT_MTE, FEAT_GCS, FEAT_CPA,
 and FEAT_EBF16, nor the memory extensions FEAT_LSE128, FEAT_THE
 and FEAT_D128, FEAT_LRCPC3, FEAT_LSCP, FEAT_LS64 with its _V and _ACCDATA
 forms, FEAT_LSFE, FEAT_LSUI, and FEAT_LOR, nor the FP/SIMD extensions FEAT_FP8
@@ -148,7 +148,7 @@ sys.modules[_spec.name] = invalid_encoding
 _spec.loader.exec_module(invalid_encoding)
 
 SITE = "tools/arm64-tests/absent-feature-corpus.py"
-DEFAULT_FEATURES = ("mte", "gcs", "cpa", "pauth", "ebf16", "lse128",
+DEFAULT_FEATURES = ("mte", "gcs", "cpa", "ebf16", "lse128",
                     "the", "lrcpc3", "lscp", "ls64", "lsfe", "lsui", "lor",
                     "fp8", "f16f32dot", "f16mm", "lut", "faminmax", "sm3",
                     "sm4", "fprcvt", "cmpbr", "ssbs", "sme", "xs",
@@ -224,21 +224,6 @@ FEATURES = {
         tokens=("cpa",),
         conditions=("FEAT_CPA",),
         fields=("cpa_enabled", "cpa_multiply_enabled")),
-    # FEAT_PAuth_LR stays as it was: unimplemented, with its non-hint
-    # encodings UNDEFINED and PACM a NOP, so its cases stay valid.
-    "pauth": Feature(
-        tokens=("pauth",),
-        conditions=("FEAT_PAuth",),
-        fields=("pointer_auth_keys", "pointer_authentication_enabled"),
-        validators=("permitted-transformed-branch-failure/v1",
-                    "permitted-transformed-code/v1",
-                    "permitted-transformed-generic/v1",
-                    "transformed-address-fault-state/v1"),
-        stripped_options=("enable_pointer_authentication",),
-        # The hint-space PAC*, AUT*, and XPACLRI forms signed, authenticated,
-        # or stripped in the producer state.
-        encodings=tuple((0xFFFF_FFFF, 0xD503_201F | immediate << 5)
-                        for immediate in (7, 8, 10, 12, 14, *range(24, 32)))),
     # FEAT_EBF16 changes no encoding. Its FPCR.EBF control is RES0, so BFDOT
     # and BFMMLA always take the standard behavior.
     "ebf16": Feature(
@@ -352,9 +337,24 @@ FEATURES = {
 # An export still holds the producer's cases for them, which ran the feature
 # natively under a harness that enabled it. They stay dropped, by the rules of
 # an absent feature (exercised_feature, encoding_feature), and the feature has
-# no arm64-absent record: bc-cond-corpus.py writes FEAT_HBC's cases. They are
+# no arm64-absent record: the BC.cond and PAuth producers write their cases. They are
 # part of every Rewriter and of no --features list.
 RETIRED_FEATURES = {
+    # FEAT_PAuth_LR stays as it was: unimplemented, with its non-hint
+    # encodings UNDEFINED and PACM a NOP, so its cases stay valid.
+    "pauth": Feature(
+        tokens=("pauth",),
+        conditions=("FEAT_PAuth",),
+        fields=("pointer_auth_keys", "pointer_authentication_enabled"),
+        validators=("permitted-transformed-branch-failure/v1",
+                    "permitted-transformed-code/v1",
+                    "permitted-transformed-generic/v1",
+                    "transformed-address-fault-state/v1"),
+        stripped_options=("enable_pointer_authentication",),
+        # The hint-space PAC*, AUT*, and XPACLRI forms signed, authenticated,
+        # or stripped in the producer state.
+        encodings=tuple((0xFFFF_FFFF, 0xD503_201F | immediate << 5)
+                        for immediate in (7, 8, 10, 12, 14, *range(24, 32)))),
     "hbc": Feature(
         tokens=("hbc",),
         conditions=("FEAT_HBC",),
@@ -427,38 +427,6 @@ UNDEFINED = {
         ("SUBPT", 0xDA02_2420), ("SUBPT SP", 0xDA1F_3FFF),
         ("MADDPT", 0x9B62_0C20), ("MADDPT XZR", 0x9B7F_7FFF),
         ("MSUBPT", 0x9B62_8C20), ("MSUBPT XZR", 0x9B7F_FFFF),
-    ),
-    "pauth": (
-        ("PACIA", 0xDAC1_0020), ("PACIA XZR SP", 0xDAC1_03FF),
-        ("PACIB", 0xDAC1_0420), ("PACIB SP", 0xDAC1_07FE),
-        ("PACDA", 0xDAC1_0820), ("PACDA XZR SP", 0xDAC1_0BFF),
-        ("PACDB", 0xDAC1_0C20), ("PACDB SP", 0xDAC1_0FFE),
-        ("AUTIA", 0xDAC1_1020), ("AUTIA XZR SP", 0xDAC1_13FF),
-        ("AUTIB", 0xDAC1_1420), ("AUTIB SP", 0xDAC1_17FE),
-        ("AUTDA", 0xDAC1_1820), ("AUTDA XZR SP", 0xDAC1_1BFF),
-        ("AUTDB", 0xDAC1_1C20), ("AUTDB SP", 0xDAC1_1FFE),
-        ("PACIZA", 0xDAC1_23E0), ("PACIZA XZR", 0xDAC1_23FF),
-        ("PACIZB", 0xDAC1_27E0), ("PACDZA", 0xDAC1_2BE0),
-        ("PACDZB", 0xDAC1_2FE0), ("AUTIZA", 0xDAC1_33E0),
-        ("AUTIZA XZR", 0xDAC1_33FF), ("AUTIZB", 0xDAC1_37E0),
-        ("AUTDZA", 0xDAC1_3BE0), ("AUTDZB", 0xDAC1_3FE0),
-        ("AUTDZB XZR", 0xDAC1_3FFF),
-        ("XPACI", 0xDAC1_43E0), ("XPACI XZR", 0xDAC1_43FF),
-        ("XPACD", 0xDAC1_47E0), ("XPACD XZR", 0xDAC1_47FF),
-        ("PACGA", 0x9AC2_3020), ("PACGA XZR SP", 0x9ADF_33FF),
-        ("BRAA", 0xD71F_0801), ("BRAA SP", 0xD71F_0BDF),
-        ("BRAB", 0xD71F_0C01), ("BLRAA", 0xD73F_0801),
-        ("BLRAA SP", 0xD73F_0BDF), ("BLRAB", 0xD73F_0C01),
-        ("BRAAZ", 0xD61F_081F), ("BRAAZ X30", 0xD61F_0BDF),
-        ("BRABZ", 0xD61F_0C1F), ("BLRAAZ", 0xD63F_081F),
-        ("BLRABZ X30", 0xD63F_0FDF),
-        ("RETAA", 0xD65F_0BFF), ("RETAB", 0xD65F_0FFF),
-        ("ERETAA", 0xD69F_0BFF), ("ERETAB", 0xD69F_0FFF),
-        ("LDRAA", 0xF820_0420), ("LDRAA minimum", 0xF860_0420),
-        ("LDRAA XZR SP maximum", 0xF83F_F7FF),
-        ("LDRAA pre", 0xF820_1C20), ("LDRAA pre SP minimum", 0xF860_0FE0),
-        ("LDRAB", 0xF8A0_0420), ("LDRAB XZR SP maximum", 0xF8BF_F7FF),
-        ("LDRAB pre", 0xF8FF_FC20),
     ),
     "lse128": (
         ("LDCLRP", 0x1921_1040), ("LDCLRPAL SP", 0x19FE_13FD),
@@ -650,15 +618,7 @@ TABLE_OPTIONS = {"sme": ("without_sme",), "sve": (),
                  "sm0_family": ("without_sme",)}
 HINTS = {
     "gcs": (("GCSB DSYNC", 0xD503_227F), ("CHKFEAT X16", 0xD503_251F)),
-    "pauth": (
-        ("XPACLRI", 0xD503_20FF), ("PACIA1716", 0xD503_211F),
-        ("PACIB1716", 0xD503_215F), ("AUTIA1716", 0xD503_219F),
-        ("AUTIB1716", 0xD503_21DF), ("PACIAZ", 0xD503_231F),
-        ("PACIASP", 0xD503_233F), ("PACIBZ", 0xD503_235F),
-        ("PACIBSP", 0xD503_237F), ("AUTIAZ", 0xD503_239F),
-        ("AUTIASP", 0xD503_23BF), ("AUTIBZ", 0xD503_23DF),
-        ("AUTIBSP", 0xD503_23FF),
-    ),
+
 }
 
 

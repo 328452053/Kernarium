@@ -7,7 +7,6 @@ import Foundation
 /// two notices over the session (`ClipboardNotice.swift`).
 enum ClipboardWords {
     static let title = String(localized: "Clipboard")
-    static let detail = String(localized: "Copy and paste text between Android and this device.")
     static let pasteFailed = String(
         localized: "Couldn\u{2019}t paste into Android.",
         comment: "Short notice over Android when a paste from this device could not be made. A one-line sentence.")

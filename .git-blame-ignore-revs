@@ -1,7 +1,13 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
 # Reformat eligible CMake files to 100 columns
-486ac3f02e4167a130bc51a6ac03efa35282525d
+4fc0077fbee097bf84b02afb180e192bfd80541c
 
 # Reformat eligible shell scripts with tabs
-8d7ccef9ef1d6a0565c3fe1ce0e4639d93f1c6c4
+1c4d7670b88239199770cc54a7f285154515c6b5
+
+# Reformat eligible Python files outside tests
+cd07a18bd5c1ba390aa4bd357256ba305b54d0b8
+
+# Reformat eligible Python files under tests
+bc6197e70fd87f5ad5497a8a6af187657bdc3c44

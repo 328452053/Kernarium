@@ -66,3 +66,17 @@ uml_add_unit_test(NAME vhost-user-request-gate-quiet
     TIMEOUT 120
     LABELS vhost-user
 )
+
+add_executable(uml_vhost_user_service_start_tests service_start_tests.cpp)
+target_include_directories(
+    uml_vhost_user_service_start_tests
+    BEFORE
+    PRIVATE ${PROJECT_SOURCE_DIR}/tests/unit/gpu ${PROJECT_SOURCE_DIR}/darwin/device/gpu
+)
+target_link_libraries(uml_vhost_user_service_start_tests PRIVATE uml_vhost_user_wait_test_variant)
+uml_add_unit_test(
+    NAME vhost-user-service-start
+    COMMAND uml_vhost_user_service_start_tests
+    TIMEOUT 20
+    LABELS vhost-user
+)

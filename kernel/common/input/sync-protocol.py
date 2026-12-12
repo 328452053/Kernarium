@@ -6,6 +6,7 @@ Every run, with or without --verify, also checks that no event type of the
 header is one the tree's own input-event-codes.h already defines, so a kernel
 base that grows a colliding type is caught here instead of on the wire.
 """
+
 import sys
 from pathlib import Path
 
@@ -43,8 +44,7 @@ def collisions(ours, theirs):
 def main():
     parser, args = parse_args(__doc__)
     source = Path(__file__).with_name(HEADER)
-    sync_header(parser, args, source, DESTINATION,
-                "Virtio-input registration header copy is stale")
+    sync_header(parser, args, source, DESTINATION, "Virtio-input registration header copy is stale")
     upstream = args.kernel_source / UPSTREAM
     if not upstream.is_file():
         parser.error(f"{upstream} is missing")
@@ -53,7 +53,9 @@ def main():
         parser.error(f"{HEADER} defines no event type")
     problems = collisions(ours, numbers(upstream.read_text(), "EV_"))
     if problems:
-        parser.error("Virtio-input registration codes collide with the kernel:\n  " + "\n  ".join(problems))
+        parser.error(
+            "Virtio-input registration codes collide with the kernel:\n  " + "\n  ".join(problems)
+        )
 
 
 if __name__ == "__main__":

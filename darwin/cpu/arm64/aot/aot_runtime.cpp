@@ -75,7 +75,8 @@ constexpr char legacy_blob_magic[8] = {'U', 'M', 'L', 'A', 'O', 'T', '1', '9'};
  * For the current magic the runtime accepts its version or newer
  * (tools/aot/rewrite.py: BLOB_VERSION). */
 constexpr std::size_t header_version = 8;
-constexpr std::uint32_t blob_version = 4;
+/* Version 4 and legacy version 3 execute XPACLRI as a no-op. */
+constexpr std::uint32_t minimum_blob_version = 4;
 constexpr std::uint32_t legacy_blob_version = 3;
 /* The stored hash of a text page: SHA-256 (tools/aot/rewrite.py:
  * page_hashes). */
@@ -264,7 +265,7 @@ bool host_runs_blob(const std::uint8_t *blob, std::size_t size,
 	const auto version = read_from<std::uint32_t>(blob, header_version);
 	const bool legacy = version == legacy_blob_version &&
 		std::memcmp(blob, legacy_blob_magic, sizeof(legacy_blob_magic)) == 0;
-	const bool current = version >= blob_version &&
+	const bool current = version >= minimum_blob_version &&
 		std::memcmp(blob, blob_magic, sizeof(blob_magic)) == 0 &&
 		host.has(ArmFeature::sha512);
 	return (legacy || current) && blob_layout_is_sound(blob, size);

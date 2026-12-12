@@ -83,10 +83,7 @@ def binaries(root: Path) -> list[Path]:
 
 
 def dsym_of(entry: Path, name: str) -> Path:
-    return (
-        entry / "dSYMs" / f"{name}.framework.dSYM" / "Contents" / "Resources"
-        / "DWARF" / name
-    )
+    return entry / "dSYMs" / f"{name}.framework.dSYM" / "Contents" / "Resources" / "DWARF" / name
 
 
 def runtime_principals(
@@ -109,10 +106,7 @@ def runtime_principals(
         framework = entry / f"{name}.framework"
         principal = framework / name
         if not framework.is_dir():
-            failures.append(
-                f"{entry}: holds no runtime executable "
-                f"{name}.framework/{name}"
-            )
+            failures.append(f"{entry}: holds no runtime executable {name}.framework/{name}")
         else:
             declared, why = runtime.declared_executable(framework)
             if declared is None:
@@ -121,12 +115,12 @@ def runtime_principals(
                 principal = declared
                 if not principal.is_file():
                     failures.append(
-                        f"{entry}: holds no runtime executable "
-                        f"{principal.relative_to(entry)}"
+                        f"{entry}: holds no runtime executable {principal.relative_to(entry)}"
                     )
                 platform = (
                     runtime.PLATFORM_IOS_SIMULATOR
-                    if "simulator" in entry.name else runtime.PLATFORM_IOS
+                    if "simulator" in entry.name
+                    else runtime.PLATFORM_IOS
                 )
                 loadable[principal] = platform
         principals.update((principal, dsym_of(entry, name)))
@@ -142,27 +136,27 @@ def application_principals(
     frameworks = root / "Frameworks"
     runtimes = (
         runtime.loader_frameworks(frameworks)
-        if frameworks.is_dir() and not frameworks.is_symlink() else []
+        if frameworks.is_dir() and not frameworks.is_symlink()
+        else []
     )
     if len(runtimes) != 1 or runtimes[0].is_symlink():
-        return set(), {}, [
-            f"{root}: holds {len(runtimes)} frameworks named "
-            f"{runtime.APPLICATION_RUNTIME}, expected one"
-        ]
+        return (
+            set(),
+            {},
+            [
+                f"{root}: holds {len(runtimes)} frameworks named "
+                f"{runtime.APPLICATION_RUNTIME}, expected one"
+            ],
+        )
     principal, why = runtime.declared_executable(runtimes[0])
     if principal is None:
         return set(), {}, [why]
     if not principal.is_file():
-        return set(), {}, [
-            f"{runtimes[0]}: holds no runtime executable "
-            f"{principal.name}"
-        ]
+        return set(), {}, [f"{runtimes[0]}: holds no runtime executable {principal.name}"]
     return {principal}, {principal: runtime.PLATFORM_IOS}, []
 
 
-def engine_listing(
-    path: Path, nm: list[str]
-) -> tuple[dict[str, tuple[list[str], list[str]]], str]:
+def engine_listing(path: Path, nm: list[str]) -> tuple[dict[str, tuple[list[str], list[str]]], str]:
     """For each architecture of PATH, keyed by the architecture's name (empty
     for a file of one), the engine's symbols in it and the gadget entry points
     it defines in text; and nm's complaint when it failed."""
@@ -195,17 +189,11 @@ def engine_listing(
     # names fewer than the file holds would let one go by unread.
     expected = runtime.architecture_count(path)
     if expected is not None and len(groups) != expected:
-        return {}, (
-            f"nm listed {len(groups)} of the {expected} architectures"
-        )
+        return {}, (f"nm listed {len(groups)} of the {expected} architectures")
     return {
         arch: (
             [row[0] for row in rows if ENGINE.match(row[0])],
-            [
-                row[0]
-                for row in rows
-                if GADGET.match(row[0]) and len(row) > 1 and row[1] in IN_TEXT
-            ],
+            [row[0] for row in rows if GADGET.match(row[0]) and len(row) > 1 and row[1] in IN_TEXT],
         )
         for arch, rows in groups.items()
     }, ""
@@ -273,8 +261,7 @@ def main() -> int:
                 where = f"{path} ({arch})" if arch else f"{path}"
                 if symbols and not required:
                     failures.append(
-                        f"{where}: names {len(symbols)} x86-64 engine "
-                        f"symbol(s), first {symbols[0]}"
+                        f"{where}: names {len(symbols)} x86-64 engine symbol(s), first {symbols[0]}"
                     )
                 elif required and not defined:
                     failures.append(

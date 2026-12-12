@@ -55,63 +55,72 @@ def main() -> int:
         def check(paths: list[Path], header_path: Path = header):
             return subprocess.run(
                 [
-                    sys.executable, "-B", str(options.checker),
-                    "--header", str(header_path), *map(str, paths),
+                    sys.executable,
+                    "-B",
+                    str(options.checker),
+                    "--header",
+                    str(header_path),
+                    *map(str, paths),
                 ],
-                check=False, text=True, capture_output=True,
+                check=False,
+                text=True,
+                capture_output=True,
             )
 
         def expect(label: str, result, ok: bool, text: str = "") -> None:
-            if (result.returncode == 0) != ok or text not in (
-                result.stdout + result.stderr
-            ):
-                failures.append(
-                    f"{label}: rc={result.returncode}\n{result.stdout}"
-                    f"{result.stderr}"
-                )
+            if (result.returncode == 0) != ok or text not in (result.stdout + result.stderr):
+                failures.append(f"{label}: rc={result.returncode}\n{result.stdout}{result.stderr}")
 
         good = framework(root / "good", "KRuntime_6_18_4K")
-        expect("matching runtime", check([good]), True,
-               "1 runtime frameworks compiled for runtime API 49")
+        expect(
+            "matching runtime",
+            check([good]),
+            True,
+            "1 runtime frameworks compiled for runtime API 49",
+        )
         stale = framework(
-            root / "stale", "KRuntime_Android_6_18_4K", stamps=(48,),
+            root / "stale",
+            "KRuntime_Android_6_18_4K",
+            stamps=(48,),
             bundle_version="48",
         )
         # The stale framework in a mixed set is named, and the set refused.
-        expect("stale beside good", check([good, stale]), False,
-               f"{stale}: compiled for runtime API 48, the header says 49")
+        expect(
+            "stale beside good",
+            check([good, stale]),
+            False,
+            f"{stale}: compiled for runtime API 48, the header says 49",
+        )
         unstamped = framework(root / "old", "KRuntime_6_18_4K", stamps=())
-        expect("no stamp", check([unstamped]), False,
-               f"{unstamped}: carries no runtime API stamp")
+        expect("no stamp", check([unstamped]), False, f"{unstamped}: carries no runtime API stamp")
         mixed = framework(root / "mixed", "KRuntime_6_18_4K", stamps=(49, 48))
         expect("two stamps", check([mixed]), False, "compiled for runtime API 48, 49")
-        plist = framework(
-            root / "plist", "KRuntime_6_18_4K", bundle_version="48"
+        plist = framework(root / "plist", "KRuntime_6_18_4K", bundle_version="48")
+        expect(
+            "bundle version", check([plist]), False, "its bundle version is 48, the header says 49"
         )
-        expect("bundle version", check([plist]), False,
-               "its bundle version is 48, the header says 49")
-        no_plist = framework(
-            root / "noplist", "KRuntime_6_18_4K", bundle_version=None
-        )
+        no_plist = framework(root / "noplist", "KRuntime_6_18_4K", bundle_version=None)
         expect("no plist", check([no_plist]), False, "has no Info.plist")
-        no_binary = framework(
-            root / "nobinary", "KRuntime_6_18_4K", binary=False
-        )
-        expect("no binary", check([no_binary]), False,
-               "has no binary named KRuntime_6_18_4K")
-        expect("missing framework", check([root / "absent.framework"]), False,
-               "does not exist")
+        no_binary = framework(root / "nobinary", "KRuntime_6_18_4K", binary=False)
+        expect("no binary", check([no_binary]), False, "has no binary named KRuntime_6_18_4K")
+        expect("missing framework", check([root / "absent.framework"]), False, "does not exist")
         # A packaged framework, after a header that moved on.
         moved = root / "moved.h"
-        moved.write_text(
-            "#define KERNARIUM_RUNTIME_API_VERSION 50U\n", encoding="utf-8"
+        moved.write_text("#define KERNARIUM_RUNTIME_API_VERSION 50U\n", encoding="utf-8")
+        expect(
+            "header moved on",
+            check([good], moved),
+            False,
+            "compiled for runtime API 49, the header says 50",
         )
-        expect("header moved on", check([good], moved), False,
-               "compiled for runtime API 49, the header says 50")
         empty = root / "empty.h"
         empty.write_text("/* no version */\n", encoding="utf-8")
-        expect("header without a version", check([good], empty), False,
-               "no single KERNARIUM_RUNTIME_API_VERSION definition")
+        expect(
+            "header without a version",
+            check([good], empty),
+            False,
+            "no single KERNARIUM_RUNTIME_API_VERSION definition",
+        )
 
     if failures:
         raise SystemExit("\n".join(failures))

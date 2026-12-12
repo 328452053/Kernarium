@@ -66,7 +66,9 @@ is `NO` in `Config/Info.plist`.
   stay fixed.
 - **iPad:** full-screen or windowed, host drives rotation (Android stays at
   rotation 0, display follows the scene, sensor axes follow interface
-  orientation via `MotionMount` / `SessionOrientationPolicy`).
+  orientation via `MotionMount` / `SessionOrientationPolicy`). Home draws one
+  column, or two where its space is wider than tall (`HomeArrangement`); a
+  sheet, an alert or the keyboard over it never changes that.
 - **Folding iPhone:** cover display behaves as an iPhone (with a camera-strip
   side-key column unless Whole screen is active); inner display behaves as an
   iPad, splitting Home/sheets around the hinge when bent and using a laptop
@@ -213,9 +215,10 @@ Compiled in under `FOLLOW_X` in Release and AltStore builds only when ignored
 `Config/Developer.local.xcconfig` sets `DEVELOPER_X_HANDLE` (handle only, never
 a URL) and ignored `Config/Local/x-logo.svg` is present (neither is tracked;
 build and archive gates verify both). Debug tests/captures enable it with
-`FOLLOW_X_HANDLE=example_handle` (using `XLogoGlyph.xcassets`, or
-`FOLLOW_X_LOGO_SOURCE=local`). Passive `openURL` row in Info with no tracking,
-badge or stored state (`Shared/FollowX/`, `FollowX` string table).
+`FOLLOW_X_HANDLE=example_handle` (drawing the stand-in cross of
+`XLogoGlyph.xcassets`, or the maker's logo with `FOLLOW_X_LOGO_SOURCE=local`).
+Passive `openURL` row in Info with no tracking, badge or stored state
+(`Shared/FollowX/`, `FollowX` string table).
 
 ### Update notice
 
@@ -464,7 +467,8 @@ show the end screen and require reopening the app.
   JIT status (absent from the AltStore configuration) prepares executable memory
   when StikDebug attaches (or via
   `stikdebug://enable-jit`, `Jit.swift`, `JitDebugger.swift`; Debug builds
-  require `ANDARIUM_JIT_DEBUGGER=1` and Release builds honor `=0` for Xcode),
+  require `ANDARIUM_JIT_DEBUGGER=1` and Release builds honor `=0` for Xcode;
+  a build whose launch counts no attached debugger offers no "Turn on JIT"),
   falling back to gadgets when unprepared; JIT cold code runs slower on
   startup/app launches than gadgets
   ([cold code](../darwin/cpu/arm64/jit/README.md#cold-code)). A start by a

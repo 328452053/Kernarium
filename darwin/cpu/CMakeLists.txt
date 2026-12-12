@@ -132,6 +132,7 @@ set(UML_AOT_ARTIFACT
     CACHE PATH
     "A release's AOT artifact directory (tools/aot/release_artifact.py); empty takes the accepted artifact installed below .build/android/aot when android/lineage-24/metadata/accepted-aot.env names one"
 )
+option(UML_AOT_TEST_FIXTURES "Build the AOT diagnostic fixtures without a release image" OFF)
 if(NOT UML_AOT_MODE MATCHES "^(AUTO|ON|OFF)$")
     message(FATAL_ERROR "UML_AOT_MODE must be AUTO, ON or OFF")
 endif()
@@ -147,6 +148,21 @@ if(UML_AOT_MODE STREQUAL "OFF")
     endif()
 elseif(UML_AOT_IMAGE AND UML_AOT_ARTIFACT)
     message(FATAL_ERROR "UML_AOT_IMAGE and UML_AOT_ARTIFACT name two blobs; name one")
+elseif(UML_AOT_TEST_FIXTURES)
+    if(
+        UML_AOT_IMAGE
+        OR UML_AOT_ARTIFACT
+        OR NOT UML_AOT_DIAGNOSTICS
+        OR NOT UML_TARGET_MACOS
+        OR NOT UML_BUILD_UNIT_TESTS
+        OR UML_BUILD_KERNEL_RUNNER
+    )
+        message(
+            FATAL_ERROR
+            "UML_AOT_TEST_FIXTURES requires a macOS unit build with AOT diagnostics and no release"
+        )
+    endif()
+    set(UML_AOT_SOURCE fixture)
 elseif(UML_AOT_IMAGE OR UML_AOT_ARTIFACT)
     if(UML_AOT_IMAGE)
         if(NOT UML_TARGET_MACOS)
@@ -672,22 +688,28 @@ set(_uml_cpu_jit_executor_sources
 
 # The executor and its diagnostics variant differ in one definition. A
 # measurement build (UML_JIT_MEASUREMENT) adds the counters to the executor
-# that a product links, never to the diagnostics variant.
-function(_uml_add_jit_executor TARGET DIAGNOSTICS)
+# that a product links, never to the diagnostics variant. A unit tree's
+# measured copy (the optional word MEASURED) has them whatever the build's own
+# option is, and stands on the measured copy of the JIT objects.
+function(_uml_add_jit_executor TARGET DIAGNOSTICS ENABLE_AOT)
     set(_measurement 0)
+    set(_jit uml_arm64_jit)
     set(_sources ${_uml_cpu_jit_executor_sources})
-    if(UML_JIT_MEASUREMENT AND NOT DIAGNOSTICS)
+    if("MEASURED" IN_LIST ARGN)
+        set(_jit uml_arm64_jit_measured)
+    endif()
+    if("MEASURED" IN_LIST ARGN OR (UML_JIT_MEASUREMENT AND NOT DIAGNOSTICS))
         set(_measurement 1)
         list(APPEND _sources arm64/jit/jit_measurement.cpp)
     endif()
     _uml_add_cpu_objects(${TARGET} native ${_sources})
-    target_link_libraries(${TARGET} PUBLIC uml_arm64_jit uml_arm64_execution_helpers)
+    target_link_libraries(${TARGET} PUBLIC ${_jit} uml_arm64_execution_helpers)
     target_compile_definitions(
         ${TARGET}
         PRIVATE
             UML_JIT_RUNTIME_DIAGNOSTICS=${DIAGNOSTICS}
             UML_JIT_MEASUREMENT=${_measurement}
-            UML_AOT=$<BOOL:${UML_AOT}>
+            UML_AOT=$<BOOL:${ENABLE_AOT}>
     )
     # The executor enters rewritten code (cpu/arm64/aot), and a diagnostics
     # build of the component carries the hooks that count it.
@@ -700,14 +722,26 @@ function(_uml_add_jit_executor TARGET DIAGNOSTICS)
     endif()
 endfunction()
 
-_uml_add_jit_executor(uml_arm64_jit_executor 0)
+_uml_add_jit_executor(uml_arm64_jit_executor 0 "${UML_AOT}")
 
 if(UML_BUILD_UNIT_TESTS)
     # Counter-heavy cache/link diagnostics are useful for focused unit tests,
     # but add stores to translation and block-link paths. Recompile only this
     # narrow variant; ordinary products and conformance tests use the exact
     # production executor above with every diagnostic site preprocessed out.
-    _uml_add_jit_executor(uml_arm64_jit_diagnostics_executor 1)
+    _uml_add_jit_executor(uml_arm64_jit_diagnostics_executor 1 "${UML_AOT}")
+
+    # The JIT and its executor with the measurement counters, whatever the
+    # build's own UML_JIT_MEASUREMENT is: the unit test of the executor's
+    # counters composes these in place of the product's objects, which it
+    # leaves as they are (tests/unit/arm64/engine.cmake).
+    _uml_add_cpu_objects(uml_arm64_jit_measured native ${_uml_cpu_jit_sources})
+    target_compile_definitions(uml_arm64_jit_measured PRIVATE UML_JIT_MEASUREMENT=1)
+    target_link_libraries(
+        uml_arm64_jit_measured
+        PRIVATE uml_cpu_executable_memory uml_arm64_aarch32_decoder uml_arm64_aarch32_semantics
+    )
+    _uml_add_jit_executor(uml_arm64_jit_measured_executor 0 "${UML_AOT}" MEASURED)
 endif()
 
 # Some CPU implementation translation units contain inline assembly using the
@@ -723,6 +757,9 @@ if(UML_APPLE_CPU_INLINE_ASM_COMPILE_OPTION)
     )
     if(TARGET uml_arm64_jit_diagnostics_executor)
         list(APPEND _uml_inline_asm_targets uml_arm64_jit_diagnostics_executor)
+    endif()
+    if(TARGET uml_arm64_jit_measured)
+        list(APPEND _uml_inline_asm_targets uml_arm64_jit_measured uml_arm64_jit_measured_executor)
     endif()
     foreach(_uml_inline_asm_target IN LISTS _uml_inline_asm_targets)
         target_compile_options(
@@ -767,7 +804,7 @@ endif()
 
 # The gadget executor with SLOTS cache slots; ARGN adds definitions after the
 # shared ones.
-function(_uml_add_gadget_executor TARGET SLOTS)
+function(_uml_add_gadget_executor TARGET SLOTS ENABLE_AOT)
     _uml_add_cpu_objects(${TARGET} gadget arm64/gadgets/executor.cpp)
     # The program slabs and record tables come from the memory layer's heaps.
     target_link_libraries(${TARGET} PUBLIC uml_arm64_gadgets UML::MemoryHeap)
@@ -784,7 +821,7 @@ function(_uml_add_gadget_executor TARGET SLOTS)
     target_compile_definitions(
         ${TARGET}
         PRIVATE
-            UML_AOT=$<BOOL:${UML_AOT}>
+            UML_AOT=$<BOOL:${ENABLE_AOT}>
             UML_GADGET_CACHE_CENSUS=$<BOOL:${UML_GADGET_CACHE_CENSUS}>
             UML_GADGET_CACHE_SLOTS=${SLOTS}
             UML_GADGET_BLOCK_INSTRUCTIONS=${UML_GADGET_BLOCK_INSTRUCTIONS}
@@ -794,7 +831,7 @@ function(_uml_add_gadget_executor TARGET SLOTS)
 endfunction()
 
 _uml_add_gadget_executor(uml_arm64_gadget_executor
-    ${UML_GADGET_CACHE_SLOT_COUNT}
+    ${UML_GADGET_CACHE_SLOT_COUNT} "${UML_AOT}"
 )
 
 if(UML_BUILD_UNIT_TESTS)
@@ -805,7 +842,7 @@ if(UML_BUILD_UNIT_TESTS)
     # of a shared space's bound link it, in place of the production executor
     # above; the executor's cache geometry is private to its translation
     # unit.
-    _uml_add_gadget_executor(uml_arm64_gadget_sweep_stress_executor 1024
+    _uml_add_gadget_executor(uml_arm64_gadget_sweep_stress_executor 1024 "${UML_AOT}"
         UML_GADGET_SWEEP_STRESS=1
     )
 endif()
@@ -821,6 +858,19 @@ _uml_add_cpu_objects(uml_arm64_jit_engine native
 )
 target_link_libraries(uml_arm64_jit_engine PUBLIC uml_arm64_jit uml_arm64_jit_executor)
 target_compile_definitions(uml_arm64_jit_engine PRIVATE UML_AOT=$<BOOL:${UML_AOT}>)
+
+if(UML_BUILD_UNIT_TESTS AND UML_TARGET_MACOS AND NOT UML_AOT)
+    # The image-free AOT entry test supplies the binder and rewritten code.
+    # Reuse the real executors and adapters, with their AOT paths compiled in.
+    _uml_add_gadget_executor(uml_arm64_gadget_aot_test_executor
+        ${UML_GADGET_CACHE_SLOT_COUNT} ON
+    )
+    _uml_add_jit_executor(uml_arm64_jit_aot_test_executor 0 ON)
+    _uml_add_cpu_objects(uml_arm64_gadget_aot_test_engine gadget arm64/gadgets/engine_adapter.cpp)
+    _uml_add_cpu_objects(uml_arm64_jit_aot_test_engine native arm64/jit/engine_adapter.cpp)
+    target_compile_definitions(uml_arm64_gadget_aot_test_engine PRIVATE UML_AOT=1)
+    target_compile_definitions(uml_arm64_jit_aot_test_engine PRIVATE UML_AOT=1)
+endif()
 
 _uml_add_cpu_objects(uml_cpu_engine_factory mixed engine_factory.cpp)
 target_link_libraries(

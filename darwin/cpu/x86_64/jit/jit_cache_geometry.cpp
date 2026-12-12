@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "jit_cache_geometry.hpp"
+#include "translated_code_store.hpp"
 
 #include "cpu/jit_memory/executable_memory.hpp"
 #include "cpu/x86_64/code_page_registry.hpp"
@@ -152,26 +153,80 @@ JitCacheGeometry derive_jit_cache_geometry(std::size_t total_bytes,
 	return {};
 }
 
+JitCachePlan plan_jit_cache(std::size_t total_bytes, unsigned executors,
+	std::size_t per_executor_bytes, bool use_store, std::size_t observer_bytes_per_executor) noexcept
+{
+	if (!pair_valid(total_bytes, executors, per_executor_bytes))
+		return {};
+	const auto effective = per_executor_bytes > total_bytes / executors ?
+		total_bytes : per_executor_bytes * executors;
+	if (observer_bytes_per_executor > effective / executors)
+		return {};
+	const auto observer = observer_bytes_per_executor * executors;
+	const auto native = effective - observer;
+	const auto stock = derive_jit_cache_geometry(native, executors, per_executor_bytes);
+	const auto reserve = translated_store_bytes + translated_store_carrier_bytes * executors;
+	constexpr std::size_t minimum_store_class = 272U * 1024U * 1024U;
+	if (use_store && effective >= minimum_store_class && native > reserve) {
+		const auto geometry = derive_jit_cache_geometry(native - reserve, executors, per_executor_bytes);
+		// A carrier count can leave too little native code even in a
+		// funded class. Keep at least 70% of its stock executable room.
+		if (geometry.valid() && geometry.executable_bytes() * 10 >= stock.executable_bytes() * 7)
+			return {geometry, reserve, observer};
+	}
+	return {stock, 0, observer};
+}
+
+JitCachePlan process_jit_cache_plan(std::size_t total_bytes, unsigned executors,
+	std::size_t per_executor_bytes) noexcept
+{
+#if UML_X86_TRANSLATED_CODE_MEASUREMENT
+	return plan_jit_cache(total_bytes, executors, per_executor_bytes,
+		UmlX86CodeStoreMeasurementEnabled(), 16U * 1024U);
+#else
+	return plan_jit_cache(total_bytes, executors, per_executor_bytes);
+#endif
+}
+
+JitCacheRegistry::JitCacheRegistry(bool region_route, bool bounded_mac) noexcept
+	: region_route_{region_route}, bounded_mac_{bounded_mac}
+{
+}
+
+JitCacheRegistry::~JitCacheRegistry() = default;
+
+static bool matches_budget(const JitCommittedBudget &budget, std::size_t total_bytes,
+	unsigned executors, std::size_t per_executor_bytes) noexcept
+{
+	return budget.total_bytes == total_bytes && budget.executors == executors &&
+		budget.per_executor_bytes == per_executor_bytes;
+}
+
 bool JitCacheRegistry::publish(std::size_t total_bytes, unsigned executors,
 	std::size_t per_executor_bytes) noexcept
 {
 	if (!pair_valid(total_bytes, executors, per_executor_bytes))
 		return false;
-	if (!region_route_)
-		return true;
-	const auto geometry =
-		derive_jit_cache_geometry(total_bytes, executors, per_executor_bytes);
-	if (!geometry.valid())
-		return false;
+	const auto plan = process_jit_cache_plan(total_bytes, executors, per_executor_bytes);
 	std::lock_guard lock{mutex_};
-	if (published_)
-		return total_bytes_ == total_bytes && executors_ == executors &&
-			per_executor_bytes_ == per_executor_bytes;
-	published_ = true;
-	total_bytes_ = total_bytes;
-	executors_ = executors;
-	per_executor_bytes_ = per_executor_bytes;
-	geometry_ = geometry;
+	if (!region_route_ && !bounded_mac_) {
+		mac_store_funded_ = plan.store_bytes != 0;
+#if UML_X86_TRANSLATED_CODE_MEASUREMENT
+		UmlX86CodeStoreMeasurementPlan({0, total_bytes, executors, per_executor_bytes,
+			{}, plan.store_bytes, plan.observer_bytes});
+#endif
+		return true;
+	}
+	if (region_route_ && !plan.geometry.valid())
+		return false;
+	if (budget_ && !matches_budget(*budget_, total_bytes, executors, per_executor_bytes))
+		return false;
+	if (!budget_)
+		budget_ = {0, total_bytes, executors, per_executor_bytes,
+			plan.geometry, plan.store_bytes, plan.observer_bytes};
+#if UML_X86_TRANSLATED_CODE_MEASUREMENT
+	UmlX86CodeStoreMeasurementPlan(*budget_);
+#endif
 	return true;
 }
 
@@ -180,77 +235,101 @@ bool JitCacheRegistry::publishable(std::size_t total_bytes, unsigned executors,
 {
 	if (!pair_valid(total_bytes, executors, per_executor_bytes))
 		return false;
-	if (!region_route_)
+	if (!region_route_ && !bounded_mac_)
 		return true;
-	if (!derive_jit_cache_geometry(total_bytes, executors, per_executor_bytes)
-			.valid())
-		return false;
+	const auto plan = process_jit_cache_plan(total_bytes, executors, per_executor_bytes);
 	std::lock_guard lock{mutex_};
-	return !published_ ||
-		(total_bytes_ == total_bytes && executors_ == executors &&
-			per_executor_bytes_ == per_executor_bytes);
+	return (!region_route_ || plan.geometry.valid()) &&
+		(!budget_ || matches_budget(*budget_, total_bytes, executors, per_executor_bytes));
 }
 
 bool JitCacheRegistry::commit(std::size_t region_bytes, std::size_t total_bytes,
 	unsigned executors, std::size_t per_executor_bytes) noexcept
 {
-	if (!pair_valid(total_bytes, executors, per_executor_bytes))
-		return false;
 	if (!region_route_)
-		return true;
-	const auto geometry =
-		derive_jit_cache_geometry(total_bytes, executors, per_executor_bytes);
-	if (!geometry.valid() || region_bytes < geometry.executable_bytes())
+		return pair_valid(total_bytes, executors, per_executor_bytes);
+	const auto plan = process_jit_cache_plan(total_bytes, executors, per_executor_bytes);
+	if (!plan.geometry.valid() || region_bytes < plan.geometry.executable_bytes())
 		return false;
 	std::lock_guard lock{mutex_};
-	if (published_ && !(total_bytes_ == total_bytes && executors_ == executors &&
-			per_executor_bytes_ == per_executor_bytes))
+	if (budget_ && !matches_budget(*budget_, total_bytes, executors, per_executor_bytes))
 		return false;
-	published_ = true;
-	total_bytes_ = total_bytes;
-	executors_ = executors;
-	per_executor_bytes_ = per_executor_bytes;
-	geometry_ = geometry;
-	if (!committed_) {
-		committed_ = true;
-		region_bytes_ = region_bytes;
-	}
+	if (budget_ && budget_->region_bytes != 0)
+		return true;
+	budget_ = {region_bytes, total_bytes, executors, per_executor_bytes,
+		plan.geometry, plan.store_bytes, plan.observer_bytes};
 	return true;
 }
 
 std::optional<JitCommittedBudget> JitCacheRegistry::committed() const noexcept
 {
 	std::lock_guard lock{mutex_};
-	if (!committed_)
-		return std::nullopt;
-	return JitCommittedBudget{region_bytes_, total_bytes_, executors_,
-		per_executor_bytes_, geometry_};
+	return budget_ && (!region_route_ || budget_->region_bytes != 0) ? budget_ : std::nullopt;
 }
 
 bool JitCacheRegistry::acquire() noexcept
 {
-	if (!region_route_)
-		return true;
 	std::lock_guard lock{mutex_};
-	if (!committed_ || live_executors_ >= geometry_.executors)
+	if ((region_route_ && (!budget_ || budget_->region_bytes == 0)) ||
+	    (budget_ && live_executors_ >= budget_->executors))
 		return false;
 	++live_executors_;
 	return true;
 }
 
+void JitCacheRegistry::retire_store() noexcept
+{
+#if UML_X86_TRANSLATED_CODE_REFERENCE
+	if (store_)
+		UmlX86CodeStoreReferenceReport();
+#endif
+	store_.reset();
+	store_attempted_ = false;
+	store_retiring_ = false;
+	if (bounded_mac_)
+		budget_.reset();
+}
+
+void JitCacheRegistry::end_run() noexcept
+{
+	std::lock_guard lock{mutex_};
+	if (live_executors_ == 0)
+		retire_store();
+	else
+		store_retiring_ = true;
+}
+
 void JitCacheRegistry::release() noexcept
 {
-	if (!region_route_)
-		return;
 	std::lock_guard lock{mutex_};
 	if (live_executors_ != 0)
 		--live_executors_;
+	if (store_retiring_ && live_executors_ == 0)
+		retire_store();
+}
+
+TranslatedCodeStore *JitCacheRegistry::store() noexcept
+{
+	std::lock_guard lock{mutex_};
+	if (!(budget_ ? budget_->store_bytes != 0 : mac_store_funded_))
+		return nullptr;
+	if (!store_attempted_) {
+		store_attempted_ = true;
+		store_.reset(new (std::nothrow) TranslatedCodeStore{});
+		if (store_ && !store_->available())
+			store_.reset();
+	}
+	return store_.get();
 }
 
 JitCacheRegistry &process_jit_cache_registry() noexcept
 {
 	[[clang::no_destroy]] static JitCacheRegistry value{
-		::uml::cpu::jit_memory::debugger_route()};
+		::uml::cpu::jit_memory::debugger_route()
+#if UML_X86_TRANSLATED_CODE_MEASUREMENT
+		, !::uml::cpu::jit_memory::debugger_route() && UmlX86CodeStoreMeasurementBounded()
+#endif
+	};
 	return value;
 }
 
@@ -270,7 +349,7 @@ bool jit_cache_budget_publishable(std::size_t total_bytes, unsigned executors,
 
 std::optional<JitCacheGeometry> published_jit_cache_geometry() noexcept
 {
-	if (const auto committed = process_jit_cache_registry().committed())
+	if (const auto committed = process_jit_cache_registry().committed(); committed && committed->geometry.valid())
 		return committed->geometry;
 	return std::nullopt;
 }

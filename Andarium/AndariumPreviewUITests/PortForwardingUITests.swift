@@ -344,7 +344,11 @@ final class PortForwardingUITests: XCTestCase {
         let app = launchList()
         let ssh = app.buttons[Self.ssh]
         XCTAssertTrue(ssh.waitForExistence(timeout: 10))
-        ssh.swipeLeft()
+        // A swipe that passes the row's full-swipe point deletes at once without offering Delete; `swipeLeft()`
+        // passes it on a narrow row (a folding iPhone's cover), so the drag here stops short of it.
+        let end = ssh.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
+        end.press(forDuration: 0.1, thenDragTo: end.withOffset(CGVector(dx: -140, dy: 0)), withVelocity: .slow,
+                  thenHoldForDuration: 0.1)
         let delete = app.buttons["Delete"]
         XCTAssertTrue(delete.waitForExistence(timeout: 10))
         delete.tap()

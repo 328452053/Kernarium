@@ -43,8 +43,8 @@ These keep the licence they came with, under their own notices:
 - The Khronos must-pass lists under `tests/integration/gpu/`, which state their
   own licence.
 - Andarium and Deckarium bundle their own generated Acknowledgements. See
-  [Andarium](../Andarium/README.md#acknowledgements) and
-  [Deckarium](../Deckarium/README.md#acknowledgements).
+  [Andarium](../Andarium/README.md#acknowledgements) and the README of the
+  Deckarium repository (checked out at `Deckarium/`).
 
 ## Checking
 

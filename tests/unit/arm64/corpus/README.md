@@ -65,15 +65,16 @@ appends them, so the steps run in this order, followed by one `--repack` and
 
 1. `lse2-alignment-corpus.py`
 2. `absent-feature-corpus.py`
-3. `sme-native-corpus.py`
-4. `floating-trap-native-corpus.py`
-5. `sm0-vl-corpus.py`
-6. `tbi-memory-corpus.py`
-7. `bc-cond-corpus.py`
-8. `retire-16k-corpus.py` (skip when repacking an already-retired dump)
-9. `lowered-words-corpus.py`
-10. `fp-environment-corpus.py`
-11. `invalid-encoding-corpus.py` (always last)
+3. `pauth-disabled-corpus.py`
+4. `sme-native-corpus.py`
+5. `floating-trap-native-corpus.py`
+6. `sm0-vl-corpus.py`
+7. `tbi-memory-corpus.py`
+8. `bc-cond-corpus.py`
+9. `retire-16k-corpus.py` (skip when repacking an already-retired dump)
+10. `lowered-words-corpus.py`
+11. `fp-environment-corpus.py`
+12. `invalid-encoding-corpus.py` (always last)
 
 The other record scripts (`indirect-polymorphic-corpus.py`,
 `control-target-corpus.py`, `ordered-inline-corpus.py`,
@@ -102,7 +103,7 @@ length adds that use the same register as source and destination.
 
 ## Absent-feature cases
 
-The virtual CPU omits `FEAT_PAuth`, `FEAT_MTE`, `FEAT_GCS`, `FEAT_CPA`,
+The virtual CPU omits `FEAT_MTE`, `FEAT_GCS`, `FEAT_CPA`,
 `FEAT_SVE`, and the other extensions listed in
 [`absent-feature-corpus.py`](../../../../tools/arm64-tests/absent-feature-corpus.py):
 non-hint encodings are UNDEFINED, hint-space encodings are NOPs, and `FPCR.EBF`
@@ -115,6 +116,12 @@ family (`sm0-vl-corpus.py`, `darwin/cpu/arm64/detail/sm0_vector_length.hpp`).
 No case pins `FPCR.AH` tininess for `FADD`, `FMUL`, `FDIV`, `FSQRT`, `FMADD`, or
 vector `FMLA`: on a `FEAT_AFP` host both engines run them natively under the
 guest `FPCR`, so a native oracle run on such a host covers them.
+
+## Pointer authentication
+
+Both engines implement FEAT_PAuth with all four address keys disabled.
+`pauth-disabled-corpus.py` checks the plain operations, PAC stripping and
+PACGA with fixed generic keys. ERETAA and ERETAB remain privileged.
 
 ## BC.cond cases
 

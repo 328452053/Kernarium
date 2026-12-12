@@ -73,14 +73,23 @@ uml_add_unit_test(NAME memory-shared-backing-view
     COMMAND uml_shared_backing_view_tests
 )
 
-add_executable(uml_word_shared_mutex_tests word_shared_mutex_tests.cpp)
-target_include_directories(
-    uml_word_shared_mutex_tests
-    PRIVATE ${PROJECT_SOURCE_DIR}/darwin/memory/mmu
-)
-uml_add_unit_test(NAME memory-word-shared-mutex
-    COMMAND uml_word_shared_mutex_tests LABELS tsan
-)
+# Each shared mutex's checks, built twice. The second build leaves out the
+# locks' ThreadSanitizer mutex annotations, so that under TSan only a lock's own
+# atomic orderings order what it protects and a missing one is reported.
+foreach(_lock IN ITEMS word slotted)
+    foreach(_variant IN ITEMS "" "-unannotated")
+        string(REPLACE "-" "_" _suffix "${_variant}")
+        set(_target "uml_${_lock}_shared_mutex${_suffix}_tests")
+        add_executable("${_target}" "${_lock}_shared_mutex_tests.cpp")
+        target_include_directories("${_target}" PRIVATE ${PROJECT_SOURCE_DIR}/darwin/memory/mmu)
+        if(_variant)
+            target_compile_definitions("${_target}" PRIVATE UML_WORD_SHARED_MUTEX_TSAN=0)
+        endif()
+        uml_add_unit_test(NAME "memory-${_lock}-shared-mutex${_variant}"
+            COMMAND "${_target}" LABELS tsan
+        )
+    endforeach()
+endforeach()
 
 add_executable(uml_guest_ram_commitment_tests guest_ram_commitment_tests.cpp)
 target_link_libraries(uml_guest_ram_commitment_tests PRIVATE UML::MemorySharedBacking)
@@ -357,3 +366,42 @@ uml_add_unit_test(NAME memory-native-retire COMMAND uml_native_retire_tests
 # Like the other native-window tests, it maps at fixed window addresses that a
 # concurrent VM-heavy test can occupy.
 set_tests_properties(memory-native-retire PROPERTIES RUN_SERIAL TRUE)
+
+add_executable(
+    uml_native_direct_sync_tests
+    native_direct_sync_tests.cpp
+    $<TARGET_OBJECTS:uml_memory_vm_bridge>
+    $<TARGET_OBJECTS:uml_static_mmu_test_variant>
+    $<TARGET_OBJECTS:uml_native_mmu_test_variant>
+)
+target_link_libraries(uml_native_direct_sync_tests PRIVATE UML::BridgeAbi UML::MemorySharedBacking)
+target_include_directories(
+    uml_native_direct_sync_tests
+    PRIVATE ${PROJECT_SOURCE_DIR}/darwin/memory ${PROJECT_SOURCE_DIR}/darwin/memory/mmu
+)
+foreach(
+    _case
+    IN
+    ITEMS
+        map-direct
+        protect-direct
+        unmap-direct
+        flush-direct
+        map
+        publish-backing
+        protect
+        unmap
+        flush
+        refresh
+        reload-from-backing
+        retire
+        writer-entry
+        wrap
+        ranges
+        thread-cache
+        concurrent
+)
+    set(_test "memory-native-direct-sync-${_case}")
+    uml_add_unit_test(NAME "${_test}" COMMAND uml_native_direct_sync_tests "${_case}" LABELS tsan)
+    set_tests_properties("${_test}" PROPERTIES RUN_SERIAL TRUE)
+endforeach()

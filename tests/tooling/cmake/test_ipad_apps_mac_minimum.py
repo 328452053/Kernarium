@@ -40,9 +40,7 @@ def fail(message: str) -> None:
 
 
 def macos_floor(root: Path) -> str:
-    match = MACOS_FLOOR.search(
-        (root / "cmake/toolchains/Apple.cmake").read_text(encoding="utf-8")
-    )
+    match = MACOS_FLOOR.search((root / "cmake/toolchains/Apple.cmake").read_text(encoding="utf-8"))
     if match is None:
         fail("cmake/toolchains/Apple.cmake names no macOS deployment floor")
     return match.group(1)
@@ -54,13 +52,19 @@ def processed(root: Path, relative: str, preprocess: bool) -> dict:
     path = root / relative
     if not preprocess:
         return plistlib.loads(path.read_bytes())
-    definitions = sorted(
-        set(re.findall(r"^#ifdef (\w+)$", path.read_text(encoding="utf-8"), re.M))
-    )
+    definitions = sorted(set(re.findall(r"^#ifdef (\w+)$", path.read_text(encoding="utf-8"), re.M)))
     result = subprocess.run(
         [
-            "xcrun", "clang", "-E", "-P", "-x", "c", "-traditional", "-undef",
-            *(f"-D{name}" for name in definitions), str(path),
+            "xcrun",
+            "clang",
+            "-E",
+            "-P",
+            "-x",
+            "c",
+            "-traditional",
+            "-undef",
+            *(f"-D{name}" for name in definitions),
+            str(path),
         ],
         check=False,
         stdout=subprocess.PIPE,
@@ -99,6 +103,8 @@ def main() -> int:
             fail(f"the check judges a plist with {label} wrongly")
 
     for name, (relative, preprocess) in APPLICATIONS.items():
+        if not (root / relative).exists():
+            continue  # Deckarium is its own repository, checked out at Deckarium/
         problem = mac_minimum_problem(processed(root, relative, preprocess), floor)
         if problem is not None:
             fail(f"{name}'s {relative} {problem}")

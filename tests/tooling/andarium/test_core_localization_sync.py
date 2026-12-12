@@ -45,22 +45,54 @@ class CoreSyncTests(unittest.TestCase):
     def test_the_catalog_is_in_step_with_the_extracted_strings(self) -> None:
         strings = SCRATCH / "strings"
         build = subprocess.run(
-            ["xcrun", "swift", "build", "--package-path", str(PACKAGE), "--scratch-path", str(SCRATCH),
-             "--target", "AndariumCore", "-Xswiftc", "-emit-localized-strings",
-             "-Xswiftc", "-emit-localized-strings-path", "-Xswiftc", str(strings)],
-            check=False, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=BUILD_SECONDS)
+            [
+                "xcrun",
+                "swift",
+                "build",
+                "--package-path",
+                str(PACKAGE),
+                "--scratch-path",
+                str(SCRATCH),
+                "--target",
+                "AndariumCore",
+                "-Xswiftc",
+                "-emit-localized-strings",
+                "-Xswiftc",
+                "-emit-localized-strings-path",
+                "-Xswiftc",
+                str(strings),
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=BUILD_SECONDS,
+        )
         self.assertEqual(build.returncode, 0, build.stdout[-2000:] + build.stderr[-2000:])
         script = load_script()
-        extracted = script.partition(script.stringsdata_files([SCRATCH]), REPOSITORY)["AndariumCore"]
-        self.assertTrue(extracted, "the build extracted no strings of AndariumCore: the comparison would be empty")
-        problems = [problem for problem in script.sync(REPOSITORY, [SCRATCH], True) if not problem.startswith(OTHER_TABLES)]
+        extracted = script.partition(script.stringsdata_files([SCRATCH]), REPOSITORY)[
+            "AndariumCore"
+        ]
+        self.assertTrue(
+            extracted,
+            "the build extracted no strings of AndariumCore: the comparison would be empty",
+        )
+        problems = [
+            problem
+            for problem in script.sync(REPOSITORY, [SCRATCH], True)
+            if not problem.startswith(OTHER_TABLES)
+        ]
         self.assertEqual(problems, [])
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--scratch", type=pathlib.Path, required=True,
-                        help="the build folder of the package, kept between runs")
+    parser.add_argument(
+        "--scratch",
+        type=pathlib.Path,
+        required=True,
+        help="the build folder of the package, kept between runs",
+    )
     options, remaining = parser.parse_known_args()
     SCRATCH = options.scratch.resolve()
     SCRATCH.mkdir(parents=True, exist_ok=True)

@@ -164,6 +164,32 @@ struct JitDebuggerGateTests {
         #endif
     }
 
+    @Test @MainActor func aBuildWhoseGateCountsNoAttachedDebuggerIsOfferedNoCallToStikDebug() {
+        let link = StikDebugLink(
+            canOpen: { true }, open: { _ in true }, bundleIdentifier: { "com.example.app" }, processIdentifier: { 1 })
+        func offered(_ environment: [String: String], debugBuild: Bool) -> Bool {
+            JitDebugger.offering(link, in: environment, debugBuild: debugBuild) != nil
+        }
+        // Debug without the setting, and Release run under Xcode: not offered.
+        #expect(!offered([:], debugBuild: true))
+        #expect(!offered(["ANDARIUM_JIT_DEBUGGER": "0"], debugBuild: true))
+        #expect(!offered(["ANDARIUM_JIT_DEBUGGER": "0"], debugBuild: false))
+        // Debug with the setting "1", and Release: offered as before.
+        #expect(offered(["ANDARIUM_JIT_DEBUGGER": "1"], debugBuild: true))
+        #expect(offered([:], debugBuild: false))
+        #expect(offered(["ANDARIUM_JIT_DEBUGGER": "1"], debugBuild: false))
+        // The one this build installs reads the launch it was given.
+        #if DEBUG
+        #expect(JitDebugger(environment: [:]).offering(link) == nil)
+        #expect(
+            JitDebugger(environment: ["ANDARIUM_JIT_DEBUGGER": "1"]).offering(link)?.bundleIdentifier()
+                == "com.example.app")
+        #else
+        #expect(JitDebugger(environment: ["ANDARIUM_JIT_DEBUGGER": "0"]).offering(link) == nil)
+        #expect(JitDebugger(environment: [:]).offering(link)?.bundleIdentifier() == "com.example.app")
+        #endif
+    }
+
     @Test func withoutAServingDebuggerNoRequestReachesTheRuntime() async {
         // Neither a request to prepare nor one to detach: the gate says no.
         #if DEBUG
@@ -1673,6 +1699,9 @@ struct StikDebugCallModelTests {
         let driver: StubDriver
         let stik: StikDebugStandIn
         let pacer: WaitPacer
+        /// The sleeps of the watch for a debugger that attaches after a
+        /// timeout, which last until released.
+        let watch: WaitPacer
     }
 
     /// A device model with a guest and nothing attached, Home showing, and
@@ -1700,9 +1729,12 @@ struct StikDebugCallModelTests {
         let pacer = WaitPacer()
         model.jitWaitClock = { pacer.now }
         model.jitWaitSleep = { await pacer.sleep($0) }
+        let watch = WaitPacer()
+        watch.holds = true
+        model.jitCoordinator.watchSleep = { await watch.sleep($0) }
         // What Home's row does when it shows.
         model.refreshJit()
-        return Rig(model: model, driver: driver, stik: stik, pacer: pacer)
+        return Rig(model: model, driver: driver, stik: stik, pacer: pacer, watch: watch)
     }
 
     /// A few turns of the main actor, for what was started and has not run.
@@ -1795,7 +1827,8 @@ struct StikDebugCallModelTests {
         #expect(look.title == "JIT is off")
         #expect(look.step == "StikDebug did not respond. Try again.")
         #expect(r.driver.jitAsked.isEmpty)
-        // The control is offered again, and no timer is left running.
+        // The control is offered again, and the wait's poll is over (what
+        // watches on is the watch for a late attach, which `r.watch` paces).
         #expect(r.model.jitTurnOnOffered)
         let reads = r.driver.attachmentReads
         await settle()
@@ -2231,6 +2264,204 @@ struct StikDebugCallModelTests {
         #expect(r.model.jitStatus.state == .timedOut)
         #expect(r.pacer.waits.count == 1, "slept again after the deadline had passed")
         r.stik.answer(true)
+    }
+
+    /// Andarium visible beside StikDebug and not the active application (Split
+    /// View, Stage Manager, a window, a system alert) for as long as the person
+    /// likes: the wait still ends at its deadline as a timeout, said once, with
+    /// nothing read meanwhile and the Start it held free; the return says nothing
+    /// more.
+    @Test func aWaitThatAndariumStaysAwayFromEndsAtItsDeadlineAsATimeout() async {
+        let r = rig()
+        let deadline = WaitPacer()
+        deadline.holds = true
+        r.model.jitCoordinator.deadlineSleep = { await deadline.sleep($0) }
+        let said = Announcements()
+        r.model.announcer = { text, _, _ in said.texts.append(text) }
+        r.pacer.holds = true
+        r.model.turnOnJit()
+        await until { r.pacer.sleepers == 1 && deadline.sleepers == 1 }
+        // The poll's first sleep moves the shared clock by one interval, and may come
+        // before the deadline's first look: the deadline sleeps what is left.
+        #expect(deadline.waits.count == 1)
+        let limit = Duration.seconds(StikDebugRequest.waitLimit)
+        #expect(deadline.waits.allSatisfy { $0 <= limit && $0 >= limit - StikDebugRequest.pollInterval })
+
+        // The tap's own switch to StikDebug; the poll pauses, and Andarium stays away.
+        r.model.applicationActive = false
+        r.pacer.holds = false
+        r.pacer.release()
+        await settle()
+        #expect(r.model.jitStatus.state == .waiting)
+        #expect(r.model.jitCoordinator.startWaitsForStikDebug)
+        let reads = r.driver.attachmentReads
+        r.pacer.advance(StikDebugRequest.waitLimit)
+        deadline.holds = false
+        deadline.release()
+        await until { r.model.jitStatus.state == .timedOut }
+        #expect(r.model.jitStatus.state == .timedOut)
+        #expect(said.texts == [JitStatusLook.timedOut.spoken])
+        #expect(r.driver.attachmentReads == reads, "the attachment was read while Andarium was away")
+        #expect(r.driver.jitAsked.isEmpty)
+        #expect(!r.model.jitCoordinator.startWaitsForStikDebug, "Start stays held by a wait that is over")
+        #expect(r.model.jitTurnOnOffered)
+
+        r.model.applicationActive = true
+        await settle()
+        #expect(r.model.jitStatus.state == .timedOut)
+        #expect(said.texts.count == 1, "said \(said.texts)")
+    }
+
+    /// Andarium refreshes the attachment as it resigns, before the poll is
+    /// paused, so a debugger that connects between two reads of the poll is seen
+    /// first by that refresh. What it left is no observation of the deadline:
+    /// the wait still ends as a timeout, said once, with nothing read and
+    /// nothing prepared while Andarium is away; the return reads the debugger
+    /// itself and serves it only if it is there.
+    @Test(arguments: [false, true])
+    func aDebuggerSeenAsAndariumResignedIsNoObservationAtTheDeadline(staysAttached: Bool) async {
+        let r = rig()
+        let deadline = WaitPacer()
+        deadline.holds = true
+        r.model.jitCoordinator.deadlineSleep = { await deadline.sleep($0) }
+        let said = Announcements()
+        r.model.announcer = { text, _, _ in said.texts.append(text) }
+        r.driver.holdsJit = true
+        r.pacer.holds = true
+        r.model.turnOnJit()
+        await until { r.pacer.sleepers == 1 && deadline.sleepers == 1 }
+
+        r.driver.debuggerAttached = true
+        r.model.applicationActive = false
+        #expect(r.model.jit.debuggerAttached, "the refresh as Andarium resigned did not see the debugger")
+        r.driver.debuggerAttached = staysAttached
+        r.pacer.holds = false
+        r.pacer.release()
+        await settle()
+        let reads = r.driver.attachmentReads
+        r.pacer.advance(StikDebugRequest.waitLimit)
+        deadline.holds = false
+        deadline.release()
+        await until { r.model.jit.call == .timedOut || r.model.jit.call == .none }
+        #expect(r.model.jit.call == .timedOut, "the wait did not end as a timeout")
+        #expect(said.texts == [JitStatusLook.timedOut.spoken])
+        #expect(r.driver.attachmentReads == reads, "the attachment was read while Andarium was away")
+        #expect(r.driver.jitAsked.isEmpty, "the memory was prepared while Andarium was away")
+        #expect(r.model.jitStatus.state == .timedOut, "the row does not show the timeout")
+        #expect(r.model.jitTurnOnOffered, "the call is not offered again")
+
+        r.model.applicationActive = true
+        await settle()
+        if staysAttached {
+            #expect(r.driver.jitAsked.count == 1)
+            r.driver.releaseJit()
+            await r.model.waitForJit()
+            #expect(r.model.jitStatus.state == .active)
+        } else {
+            #expect(r.driver.jitAsked.isEmpty)
+            #expect(r.model.jitStatus.state == .timedOut)
+            #expect(r.model.jitTurnOnOffered)
+        }
+        #expect(said.texts.count == 1, "said \(said.texts)")
+    }
+
+    /// The person confirms in StikDebug after the wait ended and comes back
+    /// before the attach lands: Andarium is the active application with Home
+    /// showing, and the row that offered the call again notices the debugger
+    /// and prepares the memory, with no other turn of the application.
+    @Test func aDebuggerThatAttachesAfterTheTimeoutWhileHomeStaysActiveIsServed() async {
+        let r = rig()
+        let deadline = WaitPacer()
+        deadline.holds = true
+        r.model.jitCoordinator.deadlineSleep = { await deadline.sleep($0) }
+        let said = Announcements()
+        r.model.announcer = { text, _, _ in said.texts.append(text) }
+        r.driver.holdsJit = true
+        r.pacer.holds = true
+        r.model.turnOnJit()
+        await until { r.pacer.sleepers == 1 && deadline.sleepers == 1 }
+        r.model.applicationActive = false
+        r.pacer.holds = false
+        r.pacer.release()
+        await settle()
+        r.pacer.advance(StikDebugRequest.waitLimit)
+        deadline.holds = false
+        deadline.release()
+        await until { r.model.jit.call == .timedOut }
+        await settle()
+        #expect(r.model.jitStatus.state == .timedOut)
+        #expect(r.watch.waits.isEmpty && r.watch.sleepers == 0, "a watch began while Andarium was away")
+
+        // The return reads the debugger, finds none, and the watch begins.
+        r.model.applicationActive = true
+        await until { r.watch.sleepers == 1 }
+        #expect(r.watch.waits == [StikDebugRequest.pollInterval])
+        #expect(r.model.jitStatus.state == .timedOut)
+        #expect(r.model.jitTurnOnOffered, "the call can be made again")
+        #expect(!r.model.jitCoordinator.startWaitsForStikDebug)
+
+        // The attach lands while Home stays in front.
+        r.driver.debuggerAttached = true
+        r.watch.release()
+        await until { !r.driver.jitAsked.isEmpty }
+        #expect(r.driver.jitAsked.count == 1)
+        #expect(r.model.jitStatus.state == .preparing)
+        r.driver.releaseJit()
+        await r.model.waitForJit()
+        #expect(r.model.jitStatus.state == .active)
+        #expect(r.watch.sleepers == 0 && r.watch.waits.count == 1, "the watch went on after the memory was prepared")
+        #expect(said.texts == [JitStatusLook.timedOut.spoken], "said \(said.texts)")
+    }
+
+    /// Andarium leaving the front stops the watch, and Home going away ends
+    /// it: nothing wakes while it is away or Home is not shown.
+    @Test func theWatchForALateAttachWakesNothingWhileAndariumIsAwayOrHomeIsLeft() async {
+        let r = rig()
+        r.model.turnOnJit()
+        await r.model.waitForStikDebugCall()
+        await until { r.watch.sleepers == 1 }
+        #expect(r.model.jitStatus.state == .timedOut)
+
+        r.model.applicationActive = false
+        await until { r.watch.sleepers == 0 }
+        let reads = r.driver.attachmentReads
+        await settle()
+        #expect(r.watch.sleepers == 0 && r.watch.waits.count == 1, "the watch slept while Andarium was away")
+        #expect(r.driver.attachmentReads == reads)
+
+        r.model.applicationActive = true
+        await until { r.watch.sleepers == 1 }
+        #expect(r.watch.waits.count == 2, "the return did not begin the watch again")
+        r.model.phase = .running(.normal)
+        r.watch.release()
+        await settle()
+        let readsAfterHomeLeft = r.driver.attachmentReads
+        #expect(r.watch.sleepers == 0 && r.watch.waits.count == 2, "the watch slept after Home was left")
+        r.watch.release()
+        await settle()
+        #expect(r.driver.attachmentReads == readsAfterHomeLeft, "the attachment was read after Home was left")
+    }
+
+    /// StikDebug goes away while the timed-out Home is in front, and Andarium
+    /// resigns: the refresh as it resigns clears the timeout before the settle
+    /// looks at the call. The sleep of the watch is cancelled all the same, so
+    /// that none outlives the active state.
+    @Test func theWatchForALateAttachIsCancelledWhenStikDebugGoesAsAndariumResigns() async {
+        let r = rig()
+        r.model.turnOnJit()
+        await r.model.waitForStikDebugCall()
+        await until { r.watch.sleepers == 1 }
+        #expect(r.model.jitStatus.state == .timedOut)
+
+        r.stik.installed = false
+        r.model.applicationActive = false
+        await until { r.watch.sleepers == 0 }
+        #expect(r.watch.sleepers == 0, "the sleep of the watch outlived the active state")
+        #expect(r.model.jit.call == .none, "the refresh did not clear the timeout")
+        let reads = r.driver.attachmentReads
+        await settle()
+        #expect(r.watch.waits.count == 1, "the watch slept again")
+        #expect(r.driver.attachmentReads == reads, "the attachment was read after Andarium resigned")
     }
 
     /// A debugger that vanished while the first poll slept, a second tap, and

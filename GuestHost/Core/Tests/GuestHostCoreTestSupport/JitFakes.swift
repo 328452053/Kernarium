@@ -17,11 +17,16 @@ public final class FakeDriver: JitDriver {
     /// may keep it attached to see what a start asks again.
     public var detaches = true
     public private(set) var asked: [(wanted: Bool, shape: JitShape)] = []
+    /// How often the attachment was read.
+    public private(set) var reads = 0
     private var held: CheckedContinuation<Void, Never>?
 
     public init() {}
 
-    public func jitDebuggerAttached() -> Bool { attached }
+    public func jitDebuggerAttached() -> Bool {
+        reads += 1
+        return attached
+    }
     public func jitMemoryFits(_ shape: JitShape) -> Bool { fits }
 
     public func prepareJit(wanted: Bool, shape: JitShape) async -> JitAnswer {

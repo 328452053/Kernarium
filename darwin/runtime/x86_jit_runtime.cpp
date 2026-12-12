@@ -105,6 +105,11 @@ bool x86_jit_set_cache_budget(std::size_t total_bytes, unsigned executors,
 		total_bytes, executors, per_executor_bytes);
 }
 
+void x86_jit_end_cache_run() noexcept
+{
+	x86_64::jit::process_jit_cache_registry().end_run();
+}
+
 X86JitEngineStatus x86_jit_ensure_engine(X86JitEngine &engine) noexcept
 {
 	if (engine)
@@ -115,12 +120,13 @@ X86JitEngineStatus x86_jit_ensure_engine(X86JitEngine &engine) noexcept
 	 * budget's executors, so a vCPU beyond them has no room. */
 	if (!x86_64::jit::acquire_jit_executor())
 		return X86JitEngineStatus::no_room;
-	/* The sizes of a debugger-prepared region's engines are its budget's
-	 * geometry; the macOS engine keeps FEXCore's own. */
+	/* The prepared region fixes geometry. Native macOS keeps FEX's sizing
+	 * even when the launch funds the separate translated store. */
 	x86_64::jit::FexEngineOptions options;
 	if (const auto geometry = x86_64::jit::published_jit_cache_geometry())
 		options = x86_64::jit::engine_options_for(*geometry);
 	options.generation_live = &x86_generation_live;
+	options.translated_store = x86_64::jit::process_jit_cache_registry().store();
 	engine.reset(new (std::nothrow) x86_64::jit::FexEngine(
 		::uml::platform::apple::probed_host_capabilities(), options));
 	if (!engine) {
@@ -171,6 +177,16 @@ X86RunResult run_x86_jit(x86_64::CpuState &cpu, StaticGuestMemory &memory,
 	const bool ordered = mm_shared;
 	std::size_t retired = 0;
 	for (auto sequences_now = sequences;;) {
+		/* A held frame's JIT stores, including aliases, publish before
+		 * the writer retires the store. Kernel copies notify before
+		 * returning to guest execution. A dispatch entered after an
+		 * ordered write consumes its invalidation here. A store miss
+		 * also proves the destination bytes and stamp in this dispatch.
+		 *
+		 * The interval from the last check to entry is still unlocked,
+		 * as it is between decoding and entering an ordinary FEX block.
+		 * A write racing that dispatch without guest synchronization may
+		 * leave this entry old. Its publication is seen at hand-over. */
 		sync_x86_jit_engine(*engine, execution, generation, cpu.execution_mode,
 			sequences_now, ordered);
 		const auto start = cpu.rip;
