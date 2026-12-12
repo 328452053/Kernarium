@@ -102,17 +102,15 @@ final class PortForwardingUITests: XCTestCase {
     }
 
     /// Types digits into the focused field with the keys on the screen, as a person does, once its keyboard
-    /// has risen. A Simulator that takes its keyboard from the Mac raises none: the digits go in as text.
+    /// has risen. A Simulator that takes its keyboard from the Mac raises none, and with it no number pad to
+    /// put away: the test is skipped rather than passed without testing anything.
     @MainActor
-    private func tapKeys(_ digits: String, in app: XCUIApplication) {
+    private func tapKeys(_ digits: String, in app: XCUIApplication) throws {
         func shown(_ label: String) -> XCUIElement? {
             let keys = app.keys.matching(NSPredicate(format: "label == %@", label))
             return keys.allElementsBoundByIndex.first(where: \.isHittable)
         }
-        guard poll(within: 5, until: { shown("0") != nil }) else {
-            app.typeText(digits)
-            return
-        }
+        guard poll(within: 5, until: { shown("0") != nil }) else { throw XCTSkip("no on-screen keyboard rose") }
         for digit in digits {
             guard let key = shown(String(digit)) else { return XCTFail("no key \(digit) on the screen") }
             key.tap()
@@ -628,9 +626,11 @@ final class PortForwardingUITests: XCTestCase {
         let others = app.switches["portForward-other-devices"]
         reveal(others, in: app)
         app.textFields["portForward-android-port"].tap()
-        tapKeys("0", in: app)
+        try tapKeys("0", in: app)
         flip(others)
         expect(others, value: "1")
+        flip(others)
+        expect(others, value: "0")
         XCTAssertEqual(app.state, .runningForeground)
     }
 
@@ -787,10 +787,12 @@ final class PortForwardingUITests: XCTestCase {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "a phone's number pad is docked")
         let app = launchSheet()
         app.textFields["portForward-android-port"].tap()
-        tapKeys("8000", in: app)
+        try tapKeys("8000", in: app)
         let others = app.switches["portForward-other-devices"]
         flip(others)
         expect(others, value: "1")
+        flip(others)
+        expect(others, value: "0")
         XCTAssertEqual(app.state, .runningForeground)
     }
 

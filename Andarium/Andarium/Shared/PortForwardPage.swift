@@ -140,8 +140,9 @@ private struct PortForwardForm: View {
         .task { model.portForwardingPageAppeared() }
     }
 
-    /// Takes the number pad down before a dialog opens: on an iPad its floating
-    /// form cannot stay up under a dialog from the toolbar (UIKit ends the app).
+    /// Takes the keyboard down before a dialog opens. An iPad's floating number
+    /// pad cannot stay up under a dialog from the toolbar (UIKit ends the app);
+    /// the port fields no longer show it there, and this stays as a guard.
     private func resignKeyboard() {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
