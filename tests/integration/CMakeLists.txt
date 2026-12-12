@@ -6,6 +6,12 @@ endif()
 if(NOT EXISTS "${UML_INTEGRATION_ROOTFS}")
     message(FATAL_ERROR "UML_INTEGRATION_ROOTFS does not exist: ${UML_INTEGRATION_ROOTFS}")
 endif()
+# The rows are written against the pinned image, not a derived one.
+include(UmlIntegrationRootfs)
+uml_check_integration_rootfs(
+    "${UML_INTEGRATION_ROOTFS}"
+    "${PROJECT_SOURCE_DIR}/tools/rootfs/manifest.json"
+)
 
 # Build a freestanding static arm64 guest payload into
 # ${CMAKE_CURRENT_BINARY_DIR}/<NAME>, set OUTPUT_VARIABLE to its path, and

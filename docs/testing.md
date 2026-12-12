@@ -139,7 +139,10 @@ Integration needs four local inputs: the accepted kernel bundle under
 `.build/kernel/artifacts`, the accepted boot base archive under `.build/rootfs`
 ([boot ramdisk](../tools/rootfs/boot-ramdisk/README.md)), the verified
 dependency prefix, and the unified `rootfs.erofs` image. It needs no kernel
-checkout or compiler.
+checkout or compiler. Configuring the tree stops unless `UML_INTEGRATION_ROOTFS`
+has the size `tools/rootfs/manifest.json` pins, so a derived image such as a
+desktop set-up variant cannot run the guest rows;
+`tools/rootfs/verify.py --image` authenticates an image by digest.
 
 ```sh
 cmake --workflow --preset check-integration
