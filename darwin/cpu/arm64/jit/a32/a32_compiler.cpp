@@ -106,25 +106,21 @@ void A32Compiler::decode_block(const Request &request) {
       break;
     if (offset + unit > bytes.size())
       break;
-    Decoded d;
-    d.pc = pc;
-    d.it = it.bits();
+    std::uint32_t word = 0;
     if (thumb_) {
       const auto hw1 = load16(bytes, offset);
       const auto length = aarch32::thumb_length(static_cast<std::uint16_t>(hw1));
       if (offset + length > bytes.size())
         break;
-      const auto word =
-          length == 4U ? (hw1 << 16) | load16(bytes, offset + 2U) : hw1 << 16;
-      d.inst = aarch32::decode_thumb(word, it, profile_);
+      word = length == 4U ? (hw1 << 16) | load16(bytes, offset + 2U)
+                          : hw1 << 16;
     } else {
-      d.inst = aarch32::decode_a32(load32(bytes, offset), profile_);
+      word = load32(bytes, offset);
     }
+    const auto &d = block_.emplace_back(word, pc, it, profile_, thumb_);
     it = d.inst.next_it;
-    const auto length = d.inst.length;
-    block_.push_back(d);
-    offset += length;
-    pc += length;
+    offset += d.inst.length;
+    pc += d.inst.length;
     if (ends_block(d.inst) && !continues_through(d))
       break;
   }

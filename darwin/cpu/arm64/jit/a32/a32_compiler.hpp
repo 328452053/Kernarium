@@ -133,6 +133,14 @@ private:
   using Isa = aarch32::Isa;
 
   struct Decoded final {
+    /* Decodes into the element: an Instruction is large, and a block holds
+     * them all. */
+    Decoded(std::uint32_t word, std::uint32_t address, aarch32::ItState state,
+            const aarch32::Profile &profile, bool thumb) noexcept
+        : inst{thumb ? aarch32::decode_thumb(word, state, profile)
+                     : aarch32::decode_a32(word, profile)},
+          pc{address}, it{state.bits()} {}
+
     Instruction inst;
     /* The instruction's AArch32 address. */
     std::uint32_t pc{};
