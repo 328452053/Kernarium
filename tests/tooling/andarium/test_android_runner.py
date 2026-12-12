@@ -20,7 +20,7 @@ import io
 import json
 import os
 import pathlib
-import plistlib
+import plistlib  # noqa: E402
 import random
 import re
 import socket

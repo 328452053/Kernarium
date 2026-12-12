@@ -27,9 +27,9 @@ __import__("sys").dont_write_bytecode = True
 from collections.abc import Mapping
 from dataclasses import dataclass
 import pathlib
-import plistlib
+import plistlib  # noqa: E402
 import re
-from xml.parsers.expat import ExpatError
+from xml.parsers.expat import ExpatError  # noqa: E402
 
 import aot_start
 import ios_device
