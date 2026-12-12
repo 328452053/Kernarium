@@ -369,7 +369,10 @@ debugger that skips a page fails the preparation. It is the build for a phone
 measurement and holds no test hook. `scripts/check-no-aot-diagnostics.py`
 refuses it in every package that does not name it
 (`package-ios-frameworks.sh --jit-measurement`), the Andarium archive and the
-XCFrameworks included.
+XCFrameworks included. The unit tree tests the counters
+(`arm64-jit-measurement-executor`) on measured copies of the JIT and executor
+objects, `uml_arm64_jit_measured` and `uml_arm64_jit_measured_executor`,
+whatever its own `UML_JIT_MEASUREMENT` is; the product objects are unchanged.
 
 The final measurement reports A64 entries and patch-table insertion refusals
 for each SVCR mode. A refusal is counted even
