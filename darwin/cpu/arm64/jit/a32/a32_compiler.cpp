@@ -406,17 +406,18 @@ void A32Compiler::emit_block() {
       break;
     }
   }
-  /* count_ is the number of instructions the translation holds. */
-  units_consumed_ = 0;
-  for (std::size_t index = 0; index < count_; ++index)
-    units_consumed_ += block_[index].inst.length / (thumb_ ? 2U : 4U);
+  /* count_ is the number of instructions the translation holds: at least one
+   * (a split never comes before the first) and contiguous, so the end of the
+   * last one gives their guest units. The difference is modulo 2^32, as the
+   * PC is. */
+  const auto &last = block_[count_ - 1U];
+  const std::uint32_t end = last.pc + last.inst.length;
+  units_consumed_ = (end - block_.front().pc) / (thumb_ ? 2U : 4U);
   if (!terminated_) {
     /* The fetch window cut the block short. Its successor is as static as a
      * branch target, so the exit asks for a link as a branch's does; an
      * unlinked one returns to the executor after every full window. */
-    const auto &last = block_[count_ - 1U];
-    exit_direct(key_at(last.pc + last.inst.length), last.inst.next_it.bits(),
-                count_);
+    exit_direct(key_at(end), last.inst.next_it.bits(), count_);
   }
 }
 
