@@ -16,6 +16,12 @@
         "symbol": "display"
       },
       {
+        "id": "performance",
+        "title": "Performance",
+        "text": "On an iPhone 15 Pro Max, Android’s Settings app now opens 19% faster than in 1.2, and Chrome 13% faster.",
+        "symbol": "speedometer"
+      },
+      {
         "id": "clipboard",
         "title": "Clipboard",
         "text": "Copy and paste text between Android and this device. It is off until you turn it on in Capabilities on Home.",
@@ -29,6 +35,15 @@
         "place": "sessionSettings"
       },
       {
+        "id": "host-speech",
+        "title": "Text to speech",
+        "text": "Android’s text to speech can now speak with this device’s voices. Choose iOS voices in Android’s text-to-speech settings.",
+        "symbol": "speaker.wave.2.fill",
+        "requirement": {
+          "feature": "hostSpeech"
+        }
+      },
+      {
         "id": "apple-pencil",
         "title": "Apple Pencil",
         "text": "On iPad, Apple Pencil now works in Android as a stylus, with pressure and tilt.",
@@ -36,6 +51,12 @@
         "requirement": {
           "device": "pad"
         }
+      },
+      {
+        "id": "security-patch",
+        "title": "Security patch",
+        "text": "Android’s security patch level is now November 1, 2026, and its kernel is Linux 6.18.60.",
+        "symbol": "checkmark.shield.fill"
       },
       {
         "id": "build-20-fixes",

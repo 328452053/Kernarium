@@ -301,13 +301,17 @@ public enum WhatsNewFeature: String, Hashable, Decodable, Sendable, CaseIterable
     /// The update notice, on Home and in Info: only a build that names an
     /// update source has it.
     case updateNotice
+    /// Text to speech with the device's voices, an engine of the Android
+    /// release (`SystemInfo.supportsHostSpeech`): a release without it has no
+    /// engine to choose, so an entry about it is not shown.
+    case hostSpeech
 
     /// Whether the build decides the feature for good, not the device or the
     /// person's settings: a build without it has no reader for an entry about
     /// it, in Info as well as in the ribbon.
     public var decidedByBuild: Bool {
         switch self {
-        case .jit, .updateNotice: true
+        case .jit, .updateNotice, .hostSpeech: true
         case .addToHomeScreen, .sendFeedback, .screenArea: false
         }
     }

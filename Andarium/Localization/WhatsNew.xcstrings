@@ -378,6 +378,36 @@
         }
       }
     },
+    "Android’s security patch level is now November 1, 2026, and its kernel is Linux 6.18.60." : {
+      "comment" : "The body of the Security patch entry in the release notes of version 1.3. The date is the security patch level of Android, written as a date in the language, and Linux 6.18.60 is the version of its kernel (the Kernel row in System info shows the same). The kernel did not change from version 1.2; do not say it was updated.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El nivel de parche de seguridad de Android es ahora el 1 de noviembre de 2026, y su núcleo es Linux 6.18.60."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidのセキュリティパッチレベルが2026年11月1日になり、カーネルはLinux 6.18.60です。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android的安全补丁级别现在是2026年11月1日，内核为Linux 6.18.60。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android的安全性修補程式等級現在是2026年11月1日，核心為Linux 6.18.60。"
+          }
+        }
+      }
+    },
     "Android’s system libraries now run from code translated ahead of time, so Android runs faster." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -403,6 +433,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android的系統程式庫現在使用預先轉譯的程式碼執行，因此Android執行更快。"
+          }
+        }
+      }
+    },
+    "Android’s text to speech can now speak with this device’s voices. Choose iOS voices in Android’s text-to-speech settings." : {
+      "comment" : "The body of the Text to speech entry in the release notes of version 1.3. \"iOS voices\" is the name of the speech engine as Android shows it in its text-to-speech settings. It is English in every language, so keep it exactly as written, in quotation marks where the language uses them. The person chooses the engine; it is never chosen automatically.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El texto a voz de Android ahora puede hablar con las voces de este dispositivo. Elige iOS voices en los ajustes de texto a voz de Android."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidのテキスト読み上げで、このデバイスの音声を使えるようになりました。Androidのテキスト読み上げの設定で“iOS voices”を選んでください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android的文字转语音现在可以使用此设备的语音朗读。请在Android的文字转语音设置中选择“iOS voices”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android的文字轉語音現在可以使用此裝置的語音朗讀。請在Android的文字轉語音設定中選擇「iOS voices」。"
           }
         }
       }
@@ -1828,6 +1888,36 @@
         }
       }
     },
+    "On an iPhone 15 Pro Max, Android’s Settings app now opens 19% faster than in 1.2, and Chrome 13% faster." : {
+      "comment" : "The body of the Performance entry in the release notes of version 1.3. The numbers are measured: how much faster the Settings app of Android (named Settings, Ajustes, 設定 as Android names it in the language) and the Chrome app open on an iPhone 15 Pro Max than in version 1.2. Keep the device name, Chrome and the numbers as written, and say \"faster than in 1.2\" for both apps.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En un iPhone 15 Pro Max, la app Ajustes de Android ahora se abre un 19 % más rápido que en la 1.2, y Chrome un 13 % más rápido."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iPhone 15 Pro Maxでは、Androidの“設定”アプリが1.2より19%、Chromeが13%速く開くようになりました。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在iPhone 15 Pro Max上，Android的“设置”应用现在打开速度比1.2快19%，Chrome快13%。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在iPhone 15 Pro Max上，Android的「設定」應用程式現在開啟速度比1.2快19%，Chrome快13%。"
+          }
+        }
+      }
+    },
     "On devices that allow it, the virtual machine’s RAM can now go above 4 GiB." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1998,6 +2088,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "在iPhone上，虛擬機器的震動現在會透過Taptic Engine播放。可在「首頁」的「裝置功能」中將其關閉。"
+          }
+        }
+      }
+    },
+    "Performance" : {
+      "comment" : "The title of the entry that gives measured 1.3 speed numbers. A short noun, as the title of a settings group.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rendimiento"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "パフォーマンス"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "性能"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "效能"
           }
         }
       }
@@ -2321,6 +2441,36 @@
         }
       }
     },
+    "Security patch" : {
+      "comment" : "The title of the entry about Android's security patch level and kernel. Use the same term as the Security patch row in System info.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Parche de seguridad"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セキュリティパッチ"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安全补丁"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安全性修補程式"
+          }
+        }
+      }
+    },
     "Send feedback" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2491,6 +2641,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "你撰寫的簡訊現在可以使用更多寄件者名稱"
+          }
+        }
+      }
+    },
+    "Text to speech" : {
+      "comment" : "The title of the entry about Android speaking with the voices of this device. The name of the feature, as Android names text to speech in its settings.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Texto a voz"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "テキスト読み上げ"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文字转语音"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文字轉語音"
           }
         }
       }

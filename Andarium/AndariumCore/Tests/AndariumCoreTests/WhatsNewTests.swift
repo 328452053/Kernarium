@@ -273,11 +273,11 @@ struct WhatsNewRequirementTests {
     }
 
     /// Info's history lists every entry as written but the ones about a feature
-    /// the build lacks: the JIT's and the update notice's. The ones about a
+    /// the build lacks: the JIT's, the update notice's and the speech engine's. The ones about a
     /// feature the device or the settings decide stay, as written.
     @Test func theHistoryLeavesOutTheEntriesAboutAFeatureTheBuildLacks() {
         let built = Set(WhatsNewFeature.allCases.filter(\.decidedByBuild))
-        #expect(built == [.jit, .updateNotice])
+        #expect(built == [.jit, .updateNotice, .hostSpeech])
         for feature in WhatsNewFeature.allCases {
             let requirement = WhatsNewRequirement(feature: feature)
             #expect(requirement.isListed(by: { _ in true }), "\(feature)")
@@ -518,19 +518,26 @@ struct WhatsNewCatalogTests {
         }
     }
 
-    /// Build 20 (version 1.3) names its five features and its fixes, and the JIT's status follows Apple Pencil
+    /// Build 20 (version 1.3) names its eight features and its fixes, and the JIT's status follows Apple Pencil
     /// where the JIT's file is bundled and is not in the file of every build. The 1.1 note about 120 Hz sends
     /// people to Display, where the switch is.
     @Test func versionOnePointThreeNamesItsFeaturesAndPointsHighRefreshAtDisplay() throws {
         let current = try #require(bundledNotes().first { $0.build == 20 })
         #expect(current.version == "1.3 (20)")
         #expect(current.entries.map(\.id) == [
-            "profiles", "display", "clipboard", "port-forwarding", "apple-pencil", "jit-status", "build-20-fixes",
+            "profiles", "display", "performance", "clipboard", "port-forwarding", "host-speech", "apple-pencil",
+            "jit-status", "security-patch", "build-20-fixes",
         ])
         let everyBuild = try WhatsNewCatalog.decode(Data(contentsOf: notesFile()))
         #expect(try #require(everyBuild.first { $0.build == 20 }).entries.map(\.id) == [
-            "profiles", "display", "clipboard", "port-forwarding", "apple-pencil", "build-20-fixes",
+            "profiles", "display", "performance", "clipboard", "port-forwarding", "host-speech", "apple-pencil",
+            "security-patch", "build-20-fixes",
         ])
+        // The speech engine's entry is asked of the Android release, so a release without the engine shows none.
+        let speech = try #require(current.entries.first { $0.id == "host-speech" })
+        #expect(speech.requirement == WhatsNewRequirement(feature: .hostSpeech))
+        #expect(speech.requirement?.isShown(by: { $0 == .hostSpeech }) == true)
+        #expect(speech.requirement?.isShown(by: { _ in false }) == false)
         let highRefresh = try #require(
             bundledNotes().first { $0.build == 16 }?.entries.first { $0.id == "high-refresh" })
         #expect(highRefresh.text?.hasSuffix("turn it on in Display on Home.") == true)
