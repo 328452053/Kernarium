@@ -1,6 +1,36 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Apps open up to 29% faster than in 1.2, and 32-bit apps run up to 99% faster." : {
+      "comment" : "The body of the Performance entry in the release notes of version 1.3, as a build with JIT shows it in place of the other one: how much faster apps open than in version 1.2, at most, and how much faster 32-bit apps run, at most. Keep 1.2 and the numbers as written.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Las apps se abren hasta un 29 % más rápido que en la versión 1.2, y las apps de 32 bits funcionan hasta un 99 % más rápido."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "バージョン1.2と比べて、アプリが最大29%速く開き、32ビットアプリは最大99%速く動作するようになりました。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "应用打开速度比1.2最多快29%，32位应用运行速度最多快99%。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "應用程式開啟速度比1.2最多快29%，32位元應用程式執行速度最多快99%。"
+          }
+        }
+      }
+    },
     "JIT" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -55,6 +85,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "StikDebug連接後，JIT現在會自動開啟。在iPhone和iPad上，請在「首頁」的「效能」中點一下「開啟JIT」。JIT可將CPU效能提升100%以上，同時將主機負載降低約5%。32位元應用程式在使用JIT時會慢得多，如需使用這類應用程式，請不要開啟JIT。"
+          }
+        }
+      }
+    },
+    "Performance" : {
+      "comment" : "The title of the entry that gives measured 1.3 speed numbers. A short noun, as the title of a settings group.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rendimiento"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "パフォーマンス"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "性能"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "效能"
           }
         }
       }

@@ -234,7 +234,10 @@ struct LocalizationTests {
 
     @Test(arguments: LocalizationTests.languages)
     func everyNoteOfTheReleasesIsTranslated(language: String) throws {
-        let releases = WhatsNewCatalog.load()
+        // The notes of this build, which bundles the JIT's, and those of a build without them, whose entries
+        // the JIT's can take the place of.
+        let url = try #require(Bundle.main.url(forResource: "WhatsNew", withExtension: "json"))
+        let releases = try WhatsNewCatalog.load() + WhatsNewCatalog.decode(Data(contentsOf: url))
         let notes = releases.flatMap(\.entries).flatMap { entry in
             [entry.title] + [entry.text].compactMap { $0 } + entry.points
         }

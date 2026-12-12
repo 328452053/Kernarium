@@ -130,6 +130,16 @@ struct WhatsNewTests {
         let jit = try #require(Bundle.main.url(forResource: "WhatsNewJIT", withExtension: "json"))
         let releases = try WhatsNewCatalog.decode(Data(contentsOf: url), additions: [Data(contentsOf: jit)])
         #expect(releases.map(\.build) == [20, 19, 16, 12, 11, 9])
+        // Build 20's performance entry: one in each build, the JIT's in the place of the other where the
+        // build bundles its file.
+        let everyBuild = try WhatsNewCatalog.decode(Data(contentsOf: url))
+        for (notes, text) in [
+            (everyBuild, "Apps open up to 19% faster than in 1.2."),
+            (releases, "Apps open up to 29% faster than in 1.2, and 32-bit apps run up to 99% faster."),
+        ] {
+            let entries = try #require(notes.first { $0.build == 20 }).entries
+            #expect(entries.filter { $0.id == "performance" }.map(\.text) == [text])
+        }
         #expect(releases.map(\.version) == ["1.3 (20)", "1.2 (19)", "1.1 (16)", "1.0 (12)", "1.0 (11)", "1.0 (9)"])
         #expect(WhatsNewCatalog.load() == releases)
         // Build 20 has ten entries: eight features, the JIT's status (an addition, which the AltStore build

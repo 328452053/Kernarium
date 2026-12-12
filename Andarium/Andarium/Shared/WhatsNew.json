@@ -18,7 +18,7 @@
       {
         "id": "performance",
         "title": "Performance",
-        "text": "On an iPhone 15 Pro Max, Android’s Settings app now opens 19% faster than in 1.2, and Chrome 13% faster.",
+        "text": "Apps open up to 19% faster than in 1.2.",
         "symbol": "speedometer"
       },
       {
@@ -37,7 +37,7 @@
       {
         "id": "host-speech",
         "title": "Text to speech",
-        "text": "Android’s text to speech can now speak with this device’s voices. Choose iOS voices in Android’s text-to-speech settings.",
+        "text": "Android can now speak with this device’s voices. Choose iOS voices in Android’s text-to-speech settings.",
         "symbol": "speaker.wave.2.fill",
         "requirement": {
           "feature": "hostSpeech"
@@ -55,7 +55,7 @@
       {
         "id": "security-patch",
         "title": "Security patch",
-        "text": "Android’s security patch level is now November 1, 2026, and its kernel is Linux 6.18.60.",
+        "text": "Android’s security patch level is now November 1, 2026.",
         "symbol": "checkmark.shield.fill"
       },
       {

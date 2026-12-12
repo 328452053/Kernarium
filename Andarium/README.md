@@ -346,7 +346,8 @@ controls are gated on runtime `Capabilities`.
   the JIT, the update notice, and text to speech, which the Android release
   carries as `SystemInfo.supportsHostSpeech`). The notes about the JIT are an
   addition file, `Shared/WhatsNewJIT.json` (`WhatsNewAddition`), with its own
-  table, which the AltStore configuration leaves out.
+  table, which the AltStore configuration leaves out; its entries join a
+  release or take the place of one of its entries.
 
 ## Runtime
 
