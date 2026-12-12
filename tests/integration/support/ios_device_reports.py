@@ -139,7 +139,10 @@ def parse_listing(text: str) -> list[ListedFile]:
     of entries that each name a relative path, say with booleans whether it is
     a directory and whether it is a link and, for a file, give its size.
     Anything else is an error, so that an unknown shape can never read as an
-    empty store."""
+    empty store.
+
+    Every entry stays its own file, in listing order; a path listed more than
+    once is understood only when it names no report (see the comment below)."""
     try:
         document = json.loads(text)
     except ValueError:
@@ -191,8 +194,13 @@ def parse_listing(text: str) -> list[ListedFile]:
         size = metadata.get("size") if isinstance(metadata, dict) else None
         if not isinstance(size, int) or isinstance(size, bool) or size < 0:
             raise not_understood("a file has no size")
-        if path in seen:
-            raise not_understood("a path is listed twice")
+        # Never merge entries that look alike: devicectl can show two real
+        # files under one name, so a merge could count one report where the
+        # store holds two, and a count below the truth could let a run fill the
+        # slots. A repeated path whose name is no report's is kept as it is,
+        # since no count looks at it; a repeated report path is not understood.
+        if path in seen and report_name(pure.name) is not None:
+            raise not_understood("a report's path is listed twice")
         seen.add(path)
         listed.append(ListedFile(path, size))
     return listed
