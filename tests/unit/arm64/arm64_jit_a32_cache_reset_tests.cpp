@@ -114,6 +114,62 @@ void write_chain(Region &region, bool thumb) {
   }
 }
 
+/* The chain with a side exit in each block: a conditional forward branch over
+ * the store, taken for every other count, so a block both leaves through it and
+ * runs past it. The last block faults in its middle. */
+void write_side_exit_chain(Region &region, bool thumb) {
+  for (std::size_t k = 0; k < blocks; ++k) {
+    const std::size_t at = k * stride;
+    const bool last = k + 1 == blocks;
+    const auto slot = static_cast<std::uint32_t>(k % 8U);
+    if (!thumb) {
+      std::vector<std::uint32_t> words;
+      if (last) {
+        words = {0xe285'5001U,               // add r5, r5, #1
+                 0xe582'4000U | slot * 4U,   // str r4, [r2, #..]
+                 0xe593'7000U,               // ldr r7, [r3]
+                 0xe285'5001U, 0xef00'0000U}; // add r5, r5, #1; svc
+      } else {
+        const auto offset =
+            static_cast<std::uint32_t>(
+                (static_cast<std::ptrdiff_t>(stride) - 20 - 8) / 4) &
+            0x00ff'ffffU;
+        words = {0xe591'4000U,             // ldr r4, [r1]
+                 0xe285'5001U,             // add r5, r5, #1
+                 0xe315'0001U,             // tst r5, #1
+                 0x1a00'0000U,             // bne over the store
+                 0xe582'4000U | slot * 4U, // str r4, [r2, #..]
+                 0xea00'0000U | offset};   // b next
+      }
+      for (std::size_t i = 0; i < words.size(); ++i)
+        region.put32(at + 4 * i, words[i]);
+    } else {
+      std::vector<std::uint16_t> halves;
+      if (last) {
+        halves = {0x3501, // adds r5, #1
+                  // str r4, [r2, #..]
+                  static_cast<std::uint16_t>(0x6014U | slot << 6U),
+                  0x681f,         // ldr r7, [r3]
+                  0x3501, 0xdf00}; // adds r5, #1; svc
+      } else {
+        const auto offset =
+            static_cast<std::uint16_t>(
+                (static_cast<std::ptrdiff_t>(stride) - 10 - 4) / 2) &
+            0x7ffU;
+        halves = {0x680c, // ldr r4, [r1]
+                  0x3501, // adds r5, #1
+                  0x07e8, // lsls r0, r5, #31
+                  0xd100, // bne over the store
+                  // str r4, [r2, #..]
+                  static_cast<std::uint16_t>(0x6014U | slot << 6U),
+                  static_cast<std::uint16_t>(0xe000U | offset)};    // b next
+      }
+      for (std::size_t i = 0; i < halves.size(); ++i)
+        region.put16(at + 2 * i, halves[i]);
+    }
+  }
+}
+
 struct Result final {
   EngineEvent event{};
   arm64::CpuState cpu{};
@@ -226,6 +282,41 @@ void cache_clear_moves_the_tails(unsigned long generation) {
   }
 }
 
+/* Side exits are recorded on a translation; a cleared cache drops it, and the
+ * block that is translated again must leave and go on as before. */
+void side_exits_survive_a_cache_clear(unsigned long generation) {
+  unsigned long id = generation;
+  for (const bool thumb : {false, true}) {
+    Region region{id++};
+    std::vector<std::byte> memory(3U * page);
+    for (std::size_t i = 0; i < memory.size(); ++i)
+      memory[i] = std::byte{static_cast<std::uint8_t>(i * 7U + 3U)};
+    region.put(data_page * page, memory);
+    write_side_exit_chain(region, thumb);
+    const auto native = run_chain(region, thumb, false, 4096U);
+    region.put(data_page * page, memory);
+    const auto control = run_chain(region, thumb, true, 0U);
+    if (native.arena_resets == 0)
+      fail(thumb, "side exits: the small arena did not reset");
+    if (native.event != EngineEvent::memory_fault ||
+        control.event != EngineEvent::memory_fault)
+      fail(thumb, "side exits: the chain did not end in the fault");
+    if (native.fault_address != unmapped ||
+        native.fault_address != control.fault_address ||
+        native.fault_access != control.fault_access)
+      fail(thumb, "side exits: the fault differs from the control");
+    if (native.retired != control.retired)
+      fail(thumb, "side exits: the instructions retired differ");
+    if (native.cpu.registers != control.cpu.registers ||
+        native.cpu.pc != control.cpu.pc || native.cpu.nzcv != control.cpu.nzcv)
+      fail(thumb, "side exits: the registers differ from the control");
+    if (native.cpu.registers[5] != blocks)
+      fail(thumb, "side exits: the faulting block did not run to the fault");
+    if (native.data != control.data)
+      fail(thumb, "side exits: the memory differs from the control");
+  }
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -234,6 +325,9 @@ int main(int argc, char **argv) {
   require(jit_available() == 1);
   if (only == nullptr || std::strstr("cache_clear_moves_the_tails", only) != nullptr)
     cache_clear_moves_the_tails(0x1a32'0c01);
+  if (only == nullptr ||
+      std::strstr("side_exits_survive_a_cache_clear", only) != nullptr)
+    side_exits_survive_a_cache_clear(0x1a32'0c11);
   std::puts("arm64-jit-a32-cache-reset: ok");
   return 0;
 }
