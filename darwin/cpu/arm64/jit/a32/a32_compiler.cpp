@@ -274,12 +274,11 @@ bool A32Compiler::loop_candidate(const Request &request) {
   if (single_ || track_direct_stores_ || request.itstate.bits() != 0U ||
       block_.size() < 2U)
     return false;
-  for (const auto &d : block_)
-    if (d.inst.status != Status::ok || is_exclusive_op(op_info(d.inst.form).op))
-      return false;
+  /* Few blocks end in a branch back to their start, so the tail is tested
+   * before the walk of the block. */
   const auto &last = block_.back();
-  if (last.it != 0U || last.inst.next_it.bits() != 0U ||
-      op_info(last.inst.form).op != Op::b ||
+  if (last.inst.status != Status::ok || last.it != 0U ||
+      last.inst.next_it.bits() != 0U || op_info(last.inst.form).op != Op::b ||
       static_cast<std::int32_t>(last.inst.operands.imm32) >= 0)
     return false;
   const auto saved = count_;
@@ -287,8 +286,13 @@ bool A32Compiler::loop_candidate(const Request &request) {
   const std::uint32_t target =
       pc_read() + static_cast<std::uint32_t>(last.inst.operands.imm32);
   count_ = saved;
-  return (thumb_ ? aarch32::t32_key(target & ~1U)
-                 : aarch32::a32_key(target & ~3U)) == request.key;
+  if ((thumb_ ? aarch32::t32_key(target & ~1U)
+              : aarch32::a32_key(target & ~3U)) != request.key)
+    return false;
+  for (const auto &d : block_)
+    if (d.inst.status != Status::ok || is_exclusive_op(op_info(d.inst.form).op))
+      return false;
+  return true;
 }
 
 void A32Compiler::record_loop_plan() {
