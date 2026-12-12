@@ -242,8 +242,15 @@ JitExecutor::Implementation::translate_a32_single(
     ++measurement_.link_table_resets;
 #endif
     ::uml::platform::noteJitLinkRecycle();
-    clear_cache();
-    arena_.reset();
+#if UML_JIT_MEASUREMENT
+    {
+      JitOutsideClear timing{measurement_};
+#endif
+      clear_cache();
+      arena_.reset();
+#if UML_JIT_MEASUREMENT
+    }
+#endif
     block = nullptr;
   }
   if (block == nullptr) {

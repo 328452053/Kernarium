@@ -470,6 +470,90 @@ void warm_unlinked_blocks_recycle_the_cache(Isa isa, unsigned long generation)
 		name(isa));
 }
 
+/* Runs warm passes of `chain`, whose records ran out, until `hits` more
+ * entries have gone into blocks without one: every entry of a warm pass but
+ * the first, which runs the linked blocks. The last pass may end early. */
+void enter_unlinked(JitExecutor &executor, StaticGuestMemory &memory,
+	Chain &chain, std::uint64_t hits)
+{
+	while (hits != 0) {
+		auto cpu = chain.task();
+		const Execution execution{executor, chain, cpu};
+		EngineEvent event{};
+		(void)enter(executor, memory, chain, cpu, event);
+		require(event == EngineEvent::continued,
+			"the first entry of a warm pass ran the whole chain");
+		for (; hits != 0 && event != EngineEvent::system_call; --hits)
+			(void)enter(executor, memory, chain, cpu, event);
+	}
+}
+
+/* The process's totals follow the entries a batch at a time, and a recycle
+ * of the cache, whatever caused it, adds the rest and starts the count
+ * anew. */
+void unlinked_entries_are_published_and_counted_anew(
+	Isa isa, unsigned long generation)
+{
+	constexpr std::size_t capacity = 8;
+	constexpr std::uint64_t batch = 4096;
+	/* One entry past a batch, and a limit a little further off. */
+	constexpr std::uint64_t counted = batch + 1;
+	constexpr std::uint64_t limit = counted + 1000;
+	Chain filler{generation, isa, Flavor::direct, 120};
+	Chain chain{generation + 1, isa, Flavor::direct};
+	auto executor = JitExecutor{JitExecutorOptions{},
+		JitExecutorDiagnosticsOptions{
+			.code_arena_size = 16U * 1024U,
+			.direct_link_capacity = capacity,
+			.a32_unlinked_hit_limit = limit,
+		}};
+	StaticGuestMemory memory;
+	const auto before = uml::platform::jitLinkFigures();
+	const auto published = [&] {
+		return uml::platform::jitLinkFigures().unlinkedHits -
+		       before.unlinkedHits;
+	};
+	const auto recycles = [&] {
+		return executor.cache_validation_diagnostics().link_table_resets;
+	};
+	require_cold(run_pass(executor, memory, chain), chain);
+	enter_unlinked(executor, memory, chain, counted);
+	require(published() == batch,
+		"the totals did not take the first batch of entries alone");
+
+	/* Another address space runs until the arena fills. */
+	auto cpu = filler.task();
+	EngineEvent event{};
+	{
+		const Execution execution{executor, filler, cpu};
+		for (std::size_t entry = 0;
+		     executor.cache_validation_diagnostics().arena_resets == 0;
+		     ++entry) {
+			require(entry < 8U * filler.count(), "the arena never filled");
+			(void)enter(executor, memory, filler, cpu, event);
+			require(event == EngineEvent::continued,
+				"the filler's blocks ended other than by a branch");
+		}
+	}
+	require(published() == counted && recycles() == 0 &&
+			uml::platform::jitLinkFigures().recycles == before.recycles,
+		"the arena's recycle did not add the rest of the entries");
+
+	require_cold(run_pass(executor, memory, chain), chain);
+	enter_unlinked(executor, memory, chain, limit - 1);
+	require(recycles() == 0,
+		"the entries from before the arena filled still counted");
+	enter_unlinked(executor, memory, chain, 1);
+	require(recycles() == 1 && published() == counted + limit &&
+			uml::platform::jitLinkFigures().recycles -
+					before.recycles == 1,
+		"a whole limit after the arena filled did not recycle the cache");
+	require(executor.cache_validation_diagnostics().arena_resets == 1,
+		"the arena filled again");
+	std::printf("unlinked %s entries are published and counted anew\n",
+		name(isa));
+}
+
 /* Entries into blocks that have their records count for nothing, and neither
  * do those of a table that holds no record at all (the linkless tiers). */
 void entries_the_table_cannot_help_recycle_nothing(
@@ -980,6 +1064,8 @@ int main(int argc, char **argv)
 			a_full_link_table_stores_blocks_unlinked(isa, next());
 		if (selected("warm"))
 			warm_unlinked_blocks_recycle_the_cache(isa, next());
+		if (selected("counted"))
+			unlinked_entries_are_published_and_counted_anew(isa, next());
 		if (selected("unhelped"))
 			entries_the_table_cannot_help_recycle_nothing(isa, next());
 		if (selected("indirect"))
