@@ -1115,6 +1115,7 @@ if(TARGET uml_gpu_service)
         INCLUDES
             ${_uml_gpu_device_directory}
             ${PROJECT_SOURCE_DIR}/darwin/device/vhost_user
+            ${PROJECT_SOURCE_DIR}/darwin
             ${CMAKE_CURRENT_SOURCE_DIR}
         UNIT_DIRECTORY
     )
@@ -1131,6 +1132,7 @@ if(TARGET uml_gpu_service)
         INCLUDES
             ${_uml_gpu_device_directory}
             ${PROJECT_SOURCE_DIR}/darwin/device/vhost_user
+            ${PROJECT_SOURCE_DIR}/darwin
             ${CMAKE_CURRENT_SOURCE_DIR}
         UNIT_DIRECTORY
     )
@@ -1145,6 +1147,7 @@ if(TARGET uml_gpu_service)
         INCLUDES
             ${_uml_gpu_device_directory}
             ${PROJECT_SOURCE_DIR}/darwin/device/vhost_user
+            ${PROJECT_SOURCE_DIR}/darwin
             ${CMAKE_CURRENT_SOURCE_DIR}
         UNIT_DIRECTORY
     )
