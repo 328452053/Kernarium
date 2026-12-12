@@ -157,7 +157,7 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
     /// `deliver` hands a key to Android (it must not come back through the gate).
     /// `makeLink` builds the connection, which reports its events to the handler it is given.
     init(
-        capability: Bool, pasteboard: (any ClipboardPasteboard)? = nil,
+        capability: Bool, receivesAndroidCopies: Bool, pasteboard: (any ClipboardPasteboard)? = nil,
         deliver: @escaping (UInt32, Bool) -> Void,
         clock: @escaping () -> Int64 = { Int64(DispatchTime.now().uptimeNanoseconds / 1_000_000) },
         continuousClock: @escaping () -> Int64 = {
@@ -169,7 +169,7 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
     ) {
         bridge = Bridge(
             pasteboard: pasteboard ?? SystemPasteboard(), deliver: deliver, clock: clock, continuousClock: continuousClock)
-        host = ClipboardHost(capability: capability, environment: bridge)
+        host = ClipboardHost(capability: capability, receivesAndroidCopies: receivesAndroidCopies, environment: bridge)
         bridge.sync = self
         bridge.link = makeLink { [weak self] event in
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.linkEvent(event) } }

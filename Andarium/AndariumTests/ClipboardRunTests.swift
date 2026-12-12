@@ -7,8 +7,9 @@ import Testing
 import UIKit
 @testable import Andarium
 
-/// What the real runtime does with the clipboard bridge over a run: it makes the bridge only for a run that has the
-/// capability, gives the session its Paste offer (the keyboard's keys are not in front of the bridge), starts the
+/// What the real runtime does with the clipboard bridge over a run: it makes the bridge for a run of a release that
+/// offers the clipboard, whatever the switch says, takes Android's copies only where the switch or the version says so,
+/// gives the session its Paste offer (the keyboard's keys are not in front of the bridge), starts the
 /// guest's session at the start and at each restart, connects once Android has booted, follows the application's
 /// edges, and takes everything away when the run ends. The guest the run starts is a stand-in that returns when the test lets it.
 @MainActor
@@ -40,8 +41,11 @@ final class ClipboardRunTests {
     }
 
     /// A model on a real runtime whose guest has the switch `stored`, in a release that offers the clipboard if
-    /// `offered`. The sync of a run that has one is the rig's: a fake pasteboard and connection on a virtual clock.
-    private func rig(stored: Bool = true, offered: Bool = true) throws -> Rig {
+    /// `offered`, in a version that offers automatic sync if `syncOffered`. The sync of a run that has one is the
+    /// rig's: a fake pasteboard and connection on a virtual clock.
+    private func rig(
+        stored: Bool = true, offered: Bool = true, syncOffered: Bool = true, withoutSync: Bool = false
+    ) throws -> Rig {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let systemDirectory = try #require(Bundle.main.resourceURL).appendingPathComponent(SystemFolder.name)
         let release = try SystemFolder.release(in: systemDirectory)
@@ -57,6 +61,8 @@ final class ClipboardRunTests {
             capabilities: .device, createRequirementBytes: 1)
         model.launchApplied = true
         model.clipboardOffered = offered
+        model.clipboardSyncOffered = syncOffered
+        model.clipboardCopiesWithoutSync = withoutSync
         let runtime = LiveRuntime(
             model: model, storage: storage, marker: PauseMarker(url: directory.appendingPathComponent("pause.json")))
         runtime.clipboardOffered = offered
@@ -64,7 +70,7 @@ final class ClipboardRunTests {
         model.snapshotDriver = runtime
         runtime.prepareFilesOverride = { _ in }
         let sync = SyncRig()
-        runtime.makeClipboard = { deliver in sync.adopt(forward: deliver) }
+        runtime.makeClipboard = { sync.adopt(receivesAndroidCopies: $0, forward: $1) }
         return Rig(model: model, runtime: runtime, directory: directory, sync: sync)
     }
 
@@ -113,16 +119,69 @@ final class ClipboardRunTests {
         #expect(rig.sync.link.closes >= 1, "the connection ended with the run")
     }
 
-    @Test func aRunWithoutTheSwitchHasNoBridgeNoGateAndNoPasteControl() async throws {
-        let rig = try rig(stored: false)
+    /// Android's copy, then the device's: what each side got. The card and the tap are the same whatever the switch
+    /// says; only Android's copy depends on it.
+    private func exchange(_ rig: Rig) async throws {
+        completeBoot(rig)
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        rig.sync.sync.gateResponderChanged(true)
+        rig.sync.connect()
+        rig.sync.guest.copy("from android")
+        rig.sync.pump()
+        rig.sync.wait(600)
+    }
+
+    private func sendFromTheDevice(_ rig: Rig) throws {
+        rig.sync.pasteboard.copyOnDevice("from the device")
+        rig.sync.sync.checkOffer()
+        #expect(rig.model.clipboardOffer != nil, "the card is offered for the copy made on the device")
+        let paste = try #require(rig.model.clipboardPaste)
+        let tap = try #require(paste.pasteControlActivated())
+        paste.pasteControlLoaded(tapNo: tap, body: ClipboardFrame.Body(plain: "from the device"))
+        rig.sync.pump()
+        #expect(rig.sync.guest.appliedSets == [ClipboardFrame.Body(plain: "from the device")])
+        #expect(rig.sync.pasteboard.contentReads == 0, "the text comes from the Paste control's load, never a read")
+    }
+
+    /// The switch is read only where automatic sync is offered; where it is not, the version's own value decides.
+    @Test(arguments: [false, true], [false, true])
+    func theCardSendsTheDevicesTextWhateverTheSwitchAndAndroidsCopyArrivesOnlyWhereTheRunTakesIt(
+        syncOffered: Bool, on: Bool
+    ) async throws {
+        for withoutSync in [false, true] {
+            let rig = try rig(stored: on, syncOffered: syncOffered, withoutSync: withoutSync)
+            let run = Run()
+            try await begin(rig, run)
+            #expect(rig.runtime.clipboard != nil, "the release offers the clipboard: the run has the bridge")
+            try await exchange(rig)
+            let receives = syncOffered ? on : withoutSync
+            #expect(rig.sync.pasteboard.writes.map(\.body.plain) == (receives ? ["from android"] : []))
+            #expect(rig.sync.pasteboard.clears == 0)
+            try sendFromTheDevice(rig)
+            #expect(rig.sync.pasteboard.writes.map(\.body.plain) == (receives ? ["from android"] : []))
+            await finish(rig, run)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func aSwitchChangedDuringARunChangesNothingUntilTheNextStart(first: Bool) async throws {
+        let rig = try rig(stored: first)
         let run = Run()
         try await begin(rig, run)
-        completeBoot(rig)
-        #expect(rig.runtime.clipboard == nil)
-        #expect(rig.runtime.keyboardMouse.input.gate == nil)
-        #expect(rig.model.clipboardPaste == nil)
-        #expect(rig.sync.link.opens == 0)
+        let sync = try #require(rig.runtime.clipboard)
+        rig.model.setClipboard(!first)
+        #expect(rig.model.guest?.clipboard == !first)
+        #expect(rig.runtime.clipboard === sync)
+        try await exchange(rig)
+        #expect(rig.sync.pasteboard.writes.map(\.body.plain) == (first ? ["from android"] : []))
         await finish(rig, run)
+        try #require(rig.model.phase == .home)
+        let before = rig.sync.pasteboard.writes.count
+        let next = Run()
+        try await begin(rig, next)
+        try await exchange(rig)
+        #expect((rig.sync.pasteboard.writes.count > before) == !first, "the next start reads the new choice")
+        await finish(rig, next)
     }
 
     @Test func aReleaseThatDoesNotOfferTheClipboardGivesTheRunNoneEvenWithTheSwitchStored() async throws {

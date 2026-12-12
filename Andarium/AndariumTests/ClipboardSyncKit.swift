@@ -130,12 +130,14 @@ final class SyncRig {
     }
 
     /// A sync of this rig's parts: the run's own makes it when the runtime starts.
-    func makeSync(capability: Bool = true, forward: ((UInt32, Bool) -> Void)? = nil) -> ClipboardSync {
+    func makeSync(
+        capability: Bool = true, receivesAndroidCopies: Bool = true, forward: ((UInt32, Bool) -> Void)? = nil
+    ) -> ClipboardSync {
         let clock = clock
         let port = port
         let link = link
         let made = ClipboardSync(
-            capability: capability, pasteboard: pasteboard,
+            capability: capability, receivesAndroidCopies: receivesAndroidCopies, pasteboard: pasteboard,
             deliver: { [weak self] usage, pressed in
                 self?.delivered.append(DeliveredKey(usage: usage, pressed: pressed))
                 forward?(usage, pressed)
@@ -155,8 +157,8 @@ final class SyncRig {
     }
 
     /// The sync of a run that the runtime makes through this rig: it replaces the rig's own.
-    func adopt(forward: ((UInt32, Bool) -> Void)?) -> ClipboardSync {
-        sync = makeSync(forward: forward)
+    func adopt(receivesAndroidCopies: Bool, forward: ((UInt32, Bool) -> Void)?) -> ClipboardSync {
+        sync = makeSync(receivesAndroidCopies: receivesAndroidCopies, forward: forward)
         return sync
     }
 

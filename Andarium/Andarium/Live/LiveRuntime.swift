@@ -213,10 +213,12 @@ final class LiveRuntime: RuntimeDriver {
     /// The run's clipboard bridge, the host's half: nil in a run without the capability. It is made at the run's start
     /// and ends with the run.
     private(set) var clipboard: ClipboardSync?
-    /// How a run makes its bridge, given the way to hand a key to Android; a test supplies its own.
-    var makeClipboard: @MainActor (_ deliver: @escaping (UInt32, Bool) -> Void) -> ClipboardSync = {
-        ClipboardSync(capability: true, deliver: $0)
-    }
+    /// How a run makes its bridge, given whether Android's copies reach this device and the way to hand a key to
+    /// Android; a test supplies its own.
+    var makeClipboard:
+        @MainActor (_ receivesAndroidCopies: Bool, _ deliver: @escaping (UInt32, Bool) -> Void) -> ClipboardSync = {
+            ClipboardSync(capability: true, receivesAndroidCopies: $0, deliver: $1)
+        }
     #if ANDARIUM_BLUETOOTH
     /// The run's Bluetooth: what the run asked for, the controller's identity, the session that owns the radio and the
     /// stream to the guest's HAL.
@@ -1082,9 +1084,12 @@ final class LiveRuntime: RuntimeDriver {
         #else
         let bluetoothRequested = false
         #endif
-        // The run's clipboard capability is fixed here, from the stored switch and the release, and every boot of the run carries it.
-        let clipboardRequested = ClipboardStart.capability(switchOn: run.guest.clipboard, releaseOffers: clipboardOffered)
-        beginClipboard(requested: clipboardRequested)
+        // The run's clipboard capability is fixed here, from the release, and every boot of the run carries it. What the
+        // switch decides, whether Android's copies reach this device, is fixed here too.
+        let clipboardRequested = clipboardOffered
+        beginClipboard(
+            requested: clipboardRequested,
+            receivesAndroidCopies: model?.clipboardReceivesAndroidCopies(switchOn: run.guest.clipboard) == true)
         beginSpeech()
         let hostFeatures = Self.hostFeatures(
             hapticsAvailable: hapticsAvailable, followsDeviceOrientation: model?.followsDeviceOrientation == true,
@@ -2220,10 +2225,10 @@ final class LiveRuntime: RuntimeDriver {
     /// The run begins: its bridge exists when the run has the capability, whatever the run's mode, and not otherwise.
     /// The session offers the Paste control for a copy made on this device. The keyboard's keys go to Android as they
     /// are: the bridge's key gate (`GuestKeyGate`) is not installed.
-    private func beginClipboard(requested: Bool) {
+    private func beginClipboard(requested: Bool, receivesAndroidCopies: Bool) {
         endClipboard()
         guard requested else { return }
-        let sync = makeClipboard { [keyboardMouse] usage, pressed in
+        let sync = makeClipboard(receivesAndroidCopies) { [keyboardMouse] usage, pressed in
             // What Android is to see: not through the gate again.
             keyboardMouse.hardwareKey(usage: usage, pressed: pressed)
         }

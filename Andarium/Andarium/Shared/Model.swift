@@ -1150,12 +1150,16 @@ final class AppModel {
     /// feedback says where it stands, only then.
     var bluetoothOffered: Bool { bluetoothLE.isOn && bluetoothReleaseOffers }
     /// The release this copy carries names the clipboard
-    /// (`ReleaseBootOptions.clipboard`): Home offers the Clipboard row only
-    /// then. The device application reads it from the staged release; a
-    /// preview screen sets it.
+    /// (`ReleaseBootOptions.clipboard`): only then has a run the bridge, and
+    /// Home a Clipboard row. The device application reads it from the staged
+    /// release; a preview screen sets it.
     var clipboardOffered = false
+    /// `ClipboardFeature`'s two values, which tests state otherwise.
+    var clipboardSyncOffered = ClipboardFeature.automaticSyncOffered
+    var clipboardCopiesWithoutSync = ClipboardFeature.androidCopiesWithoutSync
     /// The run's clipboard, for the Paste control on the offer's card: set while
-    /// a run has the capability (`ClipboardStart`), and nil otherwise.
+    /// a run has the capability (a release that offers the clipboard), and nil
+    /// otherwise.
     var clipboardPaste: (any ClipboardPasting)?
     /// The alert that asks before a safe start is up (`Model+Root.swift`).
     var rootSafeStartAlertShowing = false
@@ -3112,18 +3116,28 @@ final class AppModel {
         return true
     }
 
+    /// Whether Home has the Clipboard row: a release that offers the clipboard,
+    /// in a version that offers automatic sync.
+    var clipboardRowShown: Bool { clipboardOffered && clipboardSyncOffered }
+
     /// The Clipboard switch as the screens show it: the guest's choice, which
-    /// is off until the person turns it on, and only where the release offers
-    /// it.
-    var clipboardShownOn: Bool { clipboardOffered && guest?.clipboard == true }
+    /// is off until the person turns it on, and only where the row is shown.
+    var clipboardShownOn: Bool { clipboardRowShown && guest?.clipboard == true }
+
+    /// Whether a run with the switch `switchOn` writes Android's copies to this
+    /// device (`ClipboardStart`).
+    func clipboardReceivesAndroidCopies(switchOn: Bool) -> Bool {
+        ClipboardStart.receivesAndroidCopies(
+            switchOn: switchOn, syncOffered: clipboardSyncOffered, withoutSync: clipboardCopiesWithoutSync)
+    }
 
     /// The Clipboard switch. It exists on Home, so it can only change between
     /// runs, and the start reads it (`ClipboardStart`). It asks iOS for nothing:
     /// the pasteboard is read only where the person pastes.
     func setClipboard(_ on: Bool) {
-        // With no release that offers it nothing draws the row, and what the
-        // guest stored stays as it is for the release that offers it.
-        guard clipboardOffered, guest != nil else { return }
+        // Where nothing draws the row, what the guest stored stays as it is for
+        // the version and release that draw it.
+        guard clipboardRowShown, guest != nil else { return }
         guest?.clipboard = on
         persistNow()
     }
