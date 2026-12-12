@@ -53,8 +53,10 @@ using ::uml::memory::Tlb;
 /* The warm entries into blocks that a full direct-link table left without a
  * record at which an AArch32 executor recycles its cache, and the entries it
  * counts before it adds them to the process's totals
- * (platform/jit_link_figures.hpp). */
-inline constexpr std::uint64_t a32_unlinked_hit_limit = std::uint64_t{1} << 20;
+ * (platform/jit_link_figures.hpp). A recycle costs translating the live code
+ * again, some microseconds a block, against some tens of nanoseconds an
+ * entry, so the limit waits for the entries to have cost about as much. */
+inline constexpr std::uint64_t a32_unlinked_hit_limit = std::uint64_t{1} << 22;
 inline constexpr std::uint64_t a32_unlinked_hit_batch = std::uint64_t{1} << 12;
 
 enum class JitCacheValidationResult {
