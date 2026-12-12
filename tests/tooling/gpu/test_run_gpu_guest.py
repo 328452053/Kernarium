@@ -505,9 +505,147 @@ class GpuGuestSafetyTests(unittest.TestCase):
         self.assertNotIn("docker pull", unconditional)
         self.assertIn("docker run --rm hello-world", opt_in)
 
+    def run_command_steps(self, commands: list[str], status: int = 0, *parameters: str) -> str:
+        """What the guest's command steps print, then their status and command.
+
+        The commands see ``parameters`` as $1 and on."""
+        steps = run_gpu_guest.command_steps(commands)
+        return subprocess.run(
+            [
+                "/bin/sh",
+                "-c",
+                f'set -u\nstatus={status}\n{steps}\necho "status=$status command=$command"',
+                "sh",
+                *parameters,
+            ],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=WEDGE_BOUND_SECONDS,
+            check=True,
+        ).stdout
+
     def test_test_script_stops_at_the_first_failed_command(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            later = Path(directory) / "later"
+            output = self.run_command_steps(
+                ["true", "false\necho after-the-failure", 'touch "$1"'], 0, str(later)
+            )
+            self.assertEqual(output, "status=1 command=2\n")
+            self.assertFalse(later.exists())
+
+            # A failed root-overlay check runs no command.
+            output = self.run_command_steps(['touch "$1"'], 1, str(later))
+            self.assertEqual(output, "status=1 command=0\n")
+            self.assertFalse(later.exists())
+
+        self.assertEqual(self.run_command_steps(["true", ":"]), "status=0 command=2\n")
+        # An expansion error ends its command, not the guard.
+        output = self.run_command_steps(["true", 'echo "$no_such_variable"', "true"])
+        self.assertRegex(output, r"\Astatus=[1-9][0-9]* command=2\n\Z")
+
+    def test_test_script_names_the_failed_command(self) -> None:
         script = run_gpu_guest.make_test_script(["false", "true"], auto_poweroff=True)
-        self.assertIn("    (\n        set -e\nfalse\ntrue\n    )", script)
+        self.assertIn(run_gpu_guest.command_steps(["false", "true"]), script)
+        self.assertIn(f'echo "{run_gpu_guest.FAIL_MARKER} status=$status command=$command"', script)
+        subprocess.run(["/bin/sh", "-n"], input=script, text=True, check=True)
+        self.assertRegex(
+            run_gpu_guest.make_test_script(["true"], auto_poweroff=True, docker_hello_world=True),
+            r"command=2\n    \(\n        set -e\ndocker_hello_world_image=",
+        )
+
+    def test_verification_failure_names_the_failed_command(self) -> None:
+        commands = [
+            "true",
+            "systemctl is-enabled --quiet getty@tty0.service",
+            "timeout 30 sh -c 'until true\ndo\n    sleep 1\ndone'",
+        ]
+        console = (
+            "[   12.000000][    T1] systemd[1]: Starting a unit...\r\n"
+            f"{run_gpu_guest.FAIL_MARKER} status=1 command=2\r\n"
+            "UML_GPU_OVERLAY_TEST: requesting normal poweroff\r\n"
+        )
+        self.assertEqual(
+            run_gpu_guest.verification_failure(console, commands),
+            "command 2 of 3 exited with status 1: systemctl is-enabled --quiet getty@tty0.service",
+        )
+        self.assertEqual(
+            run_gpu_guest.verification_failure(
+                f"{run_gpu_guest.FAIL_MARKER} status=124 command=3\n", commands
+            ),
+            "command 3 of 3 exited with status 124: timeout 30 sh -c 'until true do sleep 1 done'",
+        )
+        # The root-overlay checks print their own failures and run no command.
+        console = (
+            "overlay check failed: root filesystem type: ext4 != overlay\r\n"
+            "overlay check failed: lower filesystem is not read-only\r\n"
+            f"{run_gpu_guest.FAIL_MARKER} status=1\r\n"
+        )
+        self.assertEqual(
+            run_gpu_guest.verification_failure(console, commands),
+            "overlay check failed: root filesystem type: ext4 != overlay; "
+            "overlay check failed: lower filesystem is not read-only",
+        )
+        self.assertEqual(
+            run_gpu_guest.verification_failure(f"{run_gpu_guest.FAIL_MARKER} status=1\n", []), ""
+        )
+
+    def test_a_failed_run_names_its_failed_command(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            rootfs = root / "rootfs.erofs"
+            rootfs.touch()
+            payload = root / "hello"
+            payload.write_bytes(b"\x7fELFtest-payload")
+            arguments = [
+                "--emulator",
+                sys.executable,
+                "--rootfs",
+                str(rootfs),
+                "--docker-hello-world-binary",
+                str(payload),
+                "--command",
+                "true",
+                "--command",
+                "systemctl is-enabled --quiet getty@tty0.service",
+            ]
+
+            def guest(verdict: str, saw_fail: bool):
+                def run(command, console_log: Path, *args, **kwargs):
+                    console_log.write_text(f"boot\n{verdict}\n")
+                    return 0, False, saw_fail
+
+                return run
+
+            for index, (verdict, saw_fail, failure) in enumerate(
+                (
+                    (
+                        f"{run_gpu_guest.FAIL_MARKER} status=1 command=2",
+                        True,
+                        ": command 2 of 3 exited with status 1: "
+                        "systemctl is-enabled --quiet getty@tty0.service",
+                    ),
+                    (
+                        f"{run_gpu_guest.FAIL_MARKER} status=1 command=3",
+                        True,
+                        ": command 3 of 3 exited with status 1: the offline Docker hello-world smoke",
+                    ),
+                    ("", False, ": the guest printed no verdict"),
+                )
+            ):
+                with (
+                    self.subTest(verdict=verdict),
+                    mock.patch.object(
+                        run_gpu_guest, "run_guest", side_effect=guest(verdict, saw_fail)
+                    ),
+                    self.assertRaises(RuntimeError) as raised,
+                ):
+                    run_gpu_guest.main(
+                        [*arguments, "--artifact-root", str(root / f"artifacts-{index}")]
+                    )
+                self.assertEqual(
+                    str(raised.exception), f"guest root-overlay verification did not pass{failure}"
+                )
 
     def test_console_short_writes_are_retried(self) -> None:
         class ShortWriter(io.BytesIO):

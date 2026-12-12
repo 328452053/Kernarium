@@ -8,6 +8,22 @@ uml_add_tooling_test(
     TIMEOUT 120
 )
 
+# The integration tree stops at configure unless UML_INTEGRATION_ROOTFS has the
+# size tools/rootfs/manifest.json pins (cmake/UmlIntegrationRootfs.cmake); the
+# rows run the check on sparse images, and a module that stops comparing fails
+# them.
+uml_add_tooling_test(
+    NAME rootfs-integration-identity
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_integration_rootfs_identity.py
+        --cmake ${CMAKE_COMMAND}
+        --module ${PROJECT_SOURCE_DIR}/cmake/UmlIntegrationRootfs.cmake
+        --manifest ${PROJECT_SOURCE_DIR}/tools/rootfs/manifest.json
+        --integration-lists ${PROJECT_SOURCE_DIR}/tests/integration/CMakeLists.txt
+    LABELS rootfs;audit
+    TIMEOUT 120
+)
+
 uml_add_tooling_test(
     NAME rootfs-overlay-launcher-options
     COMMAND ${Python3_EXECUTABLE} -B
