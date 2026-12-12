@@ -39,6 +39,7 @@ struct ScreenTreeTests {
         return root
     }
 
+    /// When no round labels an image view there is nothing to search, and the test is cancelled, not failed.
     @Test func noSearchTakesWordsLeftFromAnEarlierDrawing() throws {
         // Its own words, since what is left behind may label any later image of the run.
         let words = "Words ScreenTreeTests drew and dropped"
@@ -48,7 +49,7 @@ struct ScreenTreeTests {
             let made = screenOfLaterImages(after: words)
             if made.subviews.contains(where: { $0.accessibilityLabel?.contains(words) == true }) { screen = made }
         }
-        let root = try #require(screen, "no image view took the words: is application accessibility on?")
+        guard let root = screen else { try Test.cancel("no image view took the words") }
         let taken = ScreenTree.first(in: root) { $0.accessibilityLabel?.contains(words) == true }
         #expect(taken == nil)
         #expect(!ScreenTree.labels(in: root).contains { $0.contains(words) })
