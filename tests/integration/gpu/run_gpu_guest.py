@@ -53,6 +53,8 @@ DEFAULT_ROOTFS = REPO_ROOT / "rootfs.erofs"
 DEFAULT_ARTIFACT_ROOT = REPO_ROOT / ".build/gpu-test-artifacts"
 PASS_MARKER = "UML_GPU_OVERLAY_TEST: PASS"
 FAIL_MARKER = "UML_GPU_OVERLAY_TEST: FAIL"
+OVERLAY_CHECK_FAILURE = "overlay check failed: "
+DOCKER_HELLO_WORLD_DESCRIPTION = "the offline Docker hello-world smoke"
 DOCKER_HELLO_WORLD_IMAGE = "uml/hello-world:local"
 MAX_DOCKER_HELLO_WORLD_SIZE = 1024 * 1024
 MAX_SERIAL_CLIENT_BACKLOG = 1024 * 1024
@@ -490,6 +492,35 @@ def build_command(
     ]
 
 
+def command_steps(commands: Sequence[str]) -> str:
+    """Shell that runs ``commands`` in order while ``$status`` is 0.
+
+    Each command runs in its own ``set -e`` subshell, so a failure, or an
+    expansion error caused by malformed test input, ends that command alone
+    and the overlay result and orderly-poweroff footer still run. The first
+    one that fails leaves its exit status in ``$status`` and its 1-based
+    number in ``$command``, and no later command runs.
+    """
+    steps = ["command=0"]
+    for number, text in enumerate(commands, 1):
+        steps.append(
+            f"""if [ "$status" -eq 0 ]; then
+    command={number}
+    (
+        set -e
+{text}
+    )
+    status=$?
+fi"""
+        )
+    return "\n".join(steps)
+
+
+def guest_commands(commands: Sequence[str], docker_hello_world: bool = False) -> list[str]:
+    """The commands the guest runs after the root-overlay checks, in order."""
+    return [*commands, *([make_docker_hello_world_smoke()] if docker_hello_world else [])]
+
+
 def make_test_script(
     commands: Sequence[str],
     auto_poweroff: bool,
@@ -499,10 +530,7 @@ def make_test_script(
 ) -> str:
     if lower_filesystem_type not in ROOTFS_TYPES:
         raise SafetyError(f"unsupported root filesystem type: {lower_filesystem_type}")
-    command_parts = list(commands)
-    if docker_hello_world:
-        command_parts.append(make_docker_hello_world_smoke())
-    command_block = "\n".join(command_parts)
+    command_parts = guest_commands(commands, docker_hello_world)
     poweroff_block = (
         """
 echo "UML_GPU_OVERLAY_TEST: requesting normal poweroff"
@@ -559,19 +587,12 @@ if ! : > "$probe"; then
 fi
 rm -f "$probe"
 
-if [ "$status" -eq 0 ]; then
-    # Keep command-level shell failures (including expansion errors caused by
-    # malformed test input) inside a subshell so the overlay-root result and
-    # orderly-poweroff footer always run.
-    (
-        set -e
-{command_block if command_block else "        :"}
-    )
-    status=$?
-fi
+{command_steps(command_parts)}
 
 if [ "$status" -eq 0 ]; then
     echo "{PASS_MARKER}"
+elif [ "$command" -ne 0 ]; then
+    echo "{FAIL_MARKER} status=$status command=$command"
 else
     echo "{FAIL_MARKER} status=$status"
 fi
@@ -745,6 +766,32 @@ def run_guest(
     return return_code, saw_pass, saw_fail
 
 
+def verification_failure(console: str, descriptions: Sequence[str]) -> str:
+    """What the guest's console names as the reason its checks failed.
+
+    ``descriptions`` names each command make_test_script ran, in order. The
+    result names the command that failed with its status, else the
+    root-overlay checks that failed, else is empty.
+    """
+    for line in console.splitlines():
+        # "<FAIL_MARKER> status=<s> command=<n>", from make_test_script.
+        _, marker, verdict = line.partition(FAIL_MARKER)
+        fields = dict(field.split("=", 1) for field in verdict.split() if "=" in field)
+        status, number = fields.get("status", ""), fields.get("command", "")
+        if marker and status.isdecimal() and number.isdecimal():
+            if 1 <= int(number) <= len(descriptions):
+                text = " ".join(descriptions[int(number) - 1].split())
+                return (
+                    f"command {number} of {len(descriptions)} exited with status {status}: {text}"
+                )
+    checks = dict.fromkeys(
+        line.strip()
+        for line in console.splitlines()
+        if line.lstrip().startswith(OVERLAY_CHECK_FAILURE)
+    )
+    return "; ".join(checks)
+
+
 def write_json(path: Path, value: Any) -> None:
     path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
@@ -777,7 +824,10 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
         "--command",
         action="append",
         default=[],
-        help="shell command to run after the root-overlay checks (repeatable)",
+        help=(
+            "shell command to run after the root-overlay checks, in a shell of "
+            "its own; the first that fails ends the checks (repeatable)"
+        ),
     )
     parser.add_argument(
         "--guest-file",
@@ -945,7 +995,20 @@ def main(arguments: Sequence[str] | None = None) -> int:
     # run_guest has already refused a nonzero emulator status; an image's own
     # session prints no test markers.
     if not options.image_init and (not saw_pass or saw_fail):
-        raise RuntimeError("guest root-overlay verification did not pass")
+        failure = (
+            verification_failure(
+                (artifact_directory / "console.log").read_text(errors="replace"),
+                [
+                    *options.command,
+                    *([DOCKER_HELLO_WORLD_DESCRIPTION] if docker_hello_world is not None else []),
+                ],
+            )
+            if saw_fail
+            else "the guest printed no verdict"
+        )
+        raise RuntimeError(
+            "guest root-overlay verification did not pass" + (f": {failure}" if failure else "")
+        )
     return 0
 
 
