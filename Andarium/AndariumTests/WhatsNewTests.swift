@@ -920,7 +920,7 @@ struct WhatsNewTests {
                 == Self.buildSixteenIDs + Self.buildTwelveIDs + Self.buildElevenIDsOnAnIPhone
                     + ["file-browser", "stability-fixes"])
             // Info lists the notes as written.
-            #expect(model.whatsNew.releases.map(\.entries.count) == [7, 6, 9, 2, 9, 3])
+            #expect(model.whatsNew.releases.map(\.entries.count) == [10, 6, 9, 2, 9, 3])
         }
     }
 
