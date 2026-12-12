@@ -1068,7 +1068,7 @@ SHOTS: list[Shot] = [
         "whatsnew-history",
         "What's New",
         "whatsnew-history",
-        "Info's What's New page, newest release first: the seven entries of 1.3 (20) are on top, above 1.2 (19)'s and build 16's notes.",
+        "Info's What's New page, newest release first: the entries of 1.3 (20) are on top, above 1.2 (19)'s and build 16's notes.",
     ),
     # The update notice of a sideloaded build (Preview/UpdatePreview.swift: a made-up version file read by the real rules)
     s(
