@@ -3,7 +3,9 @@
 import AndariumCore
 import AndariumCoreTestSupport
 import Foundation
+import SwiftUI
 import Testing
+import UIKit
 @testable import Andarium
 
 /// The card over the session that offers a copy made on this device (`ClipboardOffer.swift`): it shows, is told to
@@ -23,6 +25,44 @@ struct ClipboardOfferTests {
         pace.attach(to: model)
         model.voiceOverRunning = { voiceOver }
         return (model, pace)
+    }
+
+    /// The Paste control neither moves nor is made again while the offer is up, whatever notices arrive: a tap on a
+    /// control that moves is one iOS asks permission for.
+    @Test(.timeLimit(.minutes(1))) func noticesThatArriveLaterLeaveThePasteControlWhereItIs() async throws {
+        let (model, _) = setup()
+        model.phase = .running(.normal)
+        model.clipboardPaste = StillPaste()
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        // Over the top, as the session stacks it.
+        let controller = UIHostingController(
+            rootView: Color.clear.overlay(alignment: .top) { SessionNoticesOverlay() }
+                .environment(model).dynamicTypeSize(.large).frame(width: 390))
+        lease.window.rootViewController = controller
+        model.offerClipboardPaste()
+        func control() -> ClipboardPasteTarget? {
+            controller.view.layoutIfNeeded()
+            var views: [UIView] = [controller.view]
+            while let view = views.popLast() {
+                if let target = view as? ClipboardPasteTarget { return target }
+                views += view.subviews
+            }
+            return nil
+        }
+        for _ in 0..<200 where control()?.measured.width ?? 0 == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        // The system's size arrives after the control is in the window; the place is the one after it.
+        try await Task.sleep(for: .seconds(1))
+        let first = try #require(control(), "the card has no Paste control")
+        let place = first.convert(first.bounds, to: nil)
+        #expect(place.height > 0 && place.width > 0)
+        model.previewGraphicsNotice()
+        model.previewNetworkNotice(.wifi)
+        model.previewThermalNotice()
+        try await Task.sleep(for: .seconds(1))
+        let later = try #require(control())
+        #expect(later === first, "the control was made again")
+        #expect(later.convert(later.bounds, to: nil) == place)
     }
 
     @Test func theCardShowsIsToldOnceAndStaysForEightSeconds() async {
@@ -89,4 +129,12 @@ struct ClipboardOfferTests {
     @Test func theStayIsEightSeconds() {
         #expect(ClipboardOffer.lingerFor == .seconds(8))
     }
+}
+
+/// The control of a card that is only measured: nothing taps it.
+@MainActor
+private final class StillPaste: ClipboardPasting {
+    func pasteControlActivated() -> Int? { nil }
+    func pasteControlLoading(cancel: @escaping () -> Void) {}
+    func pasteControlLoaded(tapNo: Int, body: ClipboardFrame.Body?) {}
 }

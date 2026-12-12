@@ -9,6 +9,7 @@ import AndariumCore
 final class PreviewClipboardPasting: ClipboardPasting {
     private weak var model: AppModel?
     private var tapNo = 0
+    private var cancelLoad: (() -> Void)?
 
     init(model: AppModel) { self.model = model }
 
@@ -18,7 +19,8 @@ final class PreviewClipboardPasting: ClipboardPasting {
         return tapNo
     }
 
-    func pasteControlLoading(cancel: @escaping () -> Void) {}
+    /// Holding the cancel holds the load, which the card's view does not, as the run's clipboard does.
+    func pasteControlLoading(cancel: @escaping () -> Void) { cancelLoad = cancel }
 
     func pasteControlLoaded(tapNo: Int, body: ClipboardFrame.Body?) {
         if body == nil { model?.clipboardPasteFailed() } else { model?.clipboardPasteSent() }

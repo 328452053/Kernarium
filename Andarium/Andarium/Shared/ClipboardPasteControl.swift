@@ -108,13 +108,19 @@ struct ClipboardPasteControl: UIViewRepresentable {
 /// The control and the object it pastes to: a view that takes plain text and
 /// starts one load for each tap.
 final class ClipboardPasteTarget: UIView {
-    /// What the row gets when the system reports no size for the control, as the Simulator does: enough to touch.
-    static let fallbackSize = CGSize(width: 160, height: 44)
+    /// What the row gets while the system reports no size for the control: room for its words, and no less than the
+    /// control's own height, below which iOS draws it blank and ignores taps.
+    static let fallbackSize = CGSize(width: 160, height: 35)
+    /// How often, and how many times, the control is asked for its size after it is in a window: the system reports
+    /// it a moment later and lays nothing out when it does.
+    static let sizeCheckInterval = DispatchTimeInterval.milliseconds(50)
+    static let sizeChecks = 40
 
     var paste: any ClipboardPasting
     private let control: UIPasteControl
     private let controlSize: () -> CGSize
-    private var measured = CGSize.zero
+    /// The size the layout was last asked for.
+    private(set) var measured = CGSize.zero
     private var load: ClipboardPasteLoad?
 
     /// `controlSize` is how the control's own size is read: the control's, unless a test gives another.
@@ -123,6 +129,9 @@ final class ClipboardPasteTarget: UIView {
         let configuration = UIPasteControl.Configuration()
         configuration.displayMode = .iconAndLabel
         configuration.cornerStyle = .capsule
+        // The app's prominent button on a notice (`View.noticePrimaryButton`).
+        configuration.baseBackgroundColor = NoticeBacking.prominentFill
+        configuration.baseForegroundColor = .white
         let system = UIPasteControl(configuration: configuration)
         control = system
         self.controlSize = controlSize ?? { system.intrinsicContentSize }
@@ -146,7 +155,23 @@ final class ClipboardPasteTarget: UIView {
     /// The control's own size, or the fallback while the system reports none.
     override var intrinsicContentSize: CGSize {
         let size = controlSize()
-        return size.width > 0 && size.height > 0 ? size : Self.fallbackSize
+        return Self.isReported(size) ? size : Self.fallbackSize
+    }
+
+    private static func isReported(_ size: CGSize) -> Bool { size.width > 0 && size.height > 0 }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        awaitSize(checksLeft: Self.sizeChecks)
+    }
+
+    private func awaitSize(checksLeft: Int) {
+        guard window != nil else { return }
+        remeasure()
+        guard checksLeft > 0, !Self.isReported(controlSize()) else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.sizeCheckInterval) { [weak self] in
+            self?.awaitSize(checksLeft: checksLeft - 1)
+        }
     }
 
     override func layoutSubviews() {

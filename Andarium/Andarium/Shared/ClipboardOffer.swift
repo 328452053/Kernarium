@@ -44,43 +44,46 @@ extension AppModel {
     }
 }
 
-/// The card: a caption, the system's Paste control and a close button. It must stay opaque all the way up: iOS
-/// refuses a Paste control that is faded, covered or scaled down (the tap then asks the person for permission), so
-/// nothing here, and nothing in the notice column around it, sets an opacity, a blur or a scale on the card.
+/// The card: a caption and a close button over the system's Paste control. It must stay opaque and still: iOS
+/// refuses a Paste control that is faded, covered, scaled down or moving (the tap then asks the person for
+/// permission), so nothing here, and nothing in the notice column around it, sets an opacity, a blur or a scale on
+/// the card or animates it.
 struct ClipboardOfferBanner: View {
     let paste: any ClipboardPasting
     let close: () -> Void
 
     var body: some View {
-        HStack(alignment: .center, spacing: 12) {
-            Image(systemName: "doc.on.clipboard")
-                .font(.title3)
-                .foregroundStyle(Color.accentColor)
-                .frame(width: 28)
-                .accessibilityHidden(true)
-            Text(ClipboardWords.offerCaption)
-                .noticeTitleText()
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-            ClipboardPasteControl(paste: paste, hint: ClipboardWords.offerHint)
-                .accessibilityIdentifier("clipboard-offer-paste")
-            Button(action: close) {
-                Image(systemName: "xmark")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    // A 44-point target, drawn as the 28-point mark.
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
+        VStack(alignment: .trailing, spacing: 6) {
+            HStack(spacing: 12) {
+                Image(systemName: "doc.on.doc")
+                    .font(.title3)
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 28)
+                    .accessibilityHidden(true)
+                Text(ClipboardWords.offerCaption)
+                    .noticeTitleText()
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Button(action: close) {
+                    Image(systemName: "xmark")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        // A 44-point target, drawn as the 28-point mark.
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(-8)
+                .accessibilityLabel(AndroidAppsWords.dismiss)
+                .accessibilityIdentifier("clipboard-offer-close")
             }
-            .buttonStyle(.plain)
-            .padding(-8)
-            .accessibilityLabel(AndroidAppsWords.dismiss)
-            .accessibilityIdentifier("clipboard-offer-close")
+            ClipboardPasteControl(paste: paste, hint: ClipboardWords.offerHint)
+                .fixedSize()
+                .accessibilityIdentifier("clipboard-offer-paste")
         }
         .padding(.vertical, 10)
-        .padding(.leading, 14)
-        .padding(.trailing, 14)
-        .frame(maxWidth: 480, alignment: .leading)
+        .padding(.horizontal, 14)
+        .frame(maxWidth: 480)
         .noticeBacking()
         .padding(.horizontal, 24)
         .accessibilityElement(children: .contain)

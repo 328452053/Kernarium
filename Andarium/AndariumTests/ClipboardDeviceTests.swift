@@ -252,6 +252,23 @@ struct ClipboardDeviceTests {
         #expect(!target.remeasure())
     }
 
+    /// The system reports the control's size a moment after it is in a window, and lays nothing out when it does:
+    /// the target asks again until it has it, so the row gets the control's own size and not the fallback.
+    @Test(.timeLimit(.minutes(1))) func theRowTakesTheSizeReportedAfterTheControlIsInAWindow() async throws {
+        var size = CGSize.zero
+        let target = ClipboardPasteTarget(paste: SizeProbePaste(), controlSize: { size })
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let root = UIViewController()
+        lease.window.rootViewController = root
+        root.view.addSubview(target)
+        #expect(target.measured == ClipboardPasteTarget.fallbackSize)
+        try await Task.sleep(for: .milliseconds(120))
+        size = CGSize(width: 87, height: 34)
+        for _ in 0..<200 where target.measured != size { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(target.measured == size)
+    }
+
     @Test func providersWithNoTextGiveNothingToPaste() async {
         #expect(await load([]) == .some(nil))
         #expect(await load([provider()]) == .some(nil))
