@@ -276,4 +276,8 @@ if __name__ == "__main__":
     parser.add_argument("--repository", type=Path, required=True)
     ARGS, remaining = parser.parse_known_args()
     ARGS.repository = ARGS.repository.resolve()
+    # Deckarium is its own repository, checked out at Deckarium/ when present.
+    for project, (manifest, _, _) in list(XCPROJ.items()):
+        if not (ARGS.repository / manifest).exists():
+            del XCPROJ[project]
     unittest.main(argv=[sys.argv[0], *remaining])

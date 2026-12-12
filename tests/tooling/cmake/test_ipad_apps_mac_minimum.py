@@ -103,6 +103,8 @@ def main() -> int:
             fail(f"the check judges a plist with {label} wrongly")
 
     for name, (relative, preprocess) in APPLICATIONS.items():
+        if not (root / relative).exists():
+            continue  # Deckarium is its own repository, checked out at Deckarium/
         problem = mac_minimum_problem(processed(root, relative, preprocess), floor)
         if problem is not None:
             fail(f"{name}'s {relative} {problem}")

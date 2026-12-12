@@ -171,10 +171,15 @@ class RunLocationTests(unittest.TestCase):
 class ProjectPhaseTests(unittest.TestCase):
     """Each application's first build phase, run as Xcode would, with the shared script."""
 
-    PROJECTS = (
-        ("Andarium", "Andarium", first_phase_of_andarium),
-        ("Deckarium", "Deckarium", first_phase_of_deckarium),
-        ("Kernarium", "Kernarium", first_phase_of_kernarium),
+    PROJECTS = tuple(
+        entry
+        for entry in (
+            ("Andarium", "Andarium", first_phase_of_andarium),
+            ("Deckarium", "Deckarium", first_phase_of_deckarium),
+            ("Kernarium", "Kernarium", first_phase_of_kernarium),
+        )
+        # Deckarium is its own repository, checked out at Deckarium/
+        if (REPOSITORY / entry[1]).is_dir()
     )
 
     def run_phase(
