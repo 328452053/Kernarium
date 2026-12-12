@@ -4,21 +4,66 @@ import SwiftUI
 import UIKit
 @testable import Andarium
 
-/// What a hosted screen says to accessibility.
+/// What a hosted screen says to accessibility: every search of a hosted screen's tree goes through here, or asks
+/// `isUnreadImage` where it has to walk its own way.
+///
+/// An image view that is no accessibility element says nothing, yet it answers with its image's label. UIKit
+/// remembers the words drawn in a graphics context under the context's address, and an image made from a later
+/// context at that address is labelled with them: a spinner made on the recovery screen has answered "No Google
+/// apps". Every search passes over such a view, and goes on into what it holds.
 @MainActor
 enum ScreenTree {
+    /// Whether `node` is an image view that nothing reads out.
+    static func isUnreadImage(_ node: NSObject) -> Bool {
+        node is UIImageView && !node.isAccessibilityElement
+    }
+
+    private static func children(of node: NSObject) -> [NSObject] {
+        var children = (node.accessibilityElements ?? []).compactMap { $0 as? NSObject }
+        if let view = node as? UIView { children += view.subviews }
+        return children
+    }
+
     /// Every accessibility node under `node`, in tree order.
     static func nodes(in node: NSObject, depth: Int = 0) -> [NSObject] {
         guard depth < 64 else { return [] }
-        var children = (node.accessibilityElements ?? []).compactMap { $0 as? NSObject }
-        if let view = node as? UIView { children += view.subviews }
-        return [node] + children.flatMap { nodes(in: $0, depth: depth + 1) }
+        let below = children(of: node).flatMap { nodes(in: $0, depth: depth + 1) }
+        return isUnreadImage(node) ? below : [node] + below
+    }
+
+    /// `nodes(in:)` with each object once, where it is first met, for a screen where UIKit names a view both as
+    /// an accessibility element and as a subview.
+    static func distinctNodes(in root: NSObject) -> [NSObject] {
+        var seen = Set<ObjectIdentifier>()
+        var found: [NSObject] = []
+        func walk(_ node: NSObject, depth: Int) {
+            guard depth < 64, seen.insert(ObjectIdentifier(node)).inserted else { return }
+            if !isUnreadImage(node) { found.append(node) }
+            for child in children(of: node) { walk(child, depth: depth + 1) }
+        }
+        walk(root, depth: 0)
+        return found
+    }
+
+    /// The first of `nodes(in:)` that `match` accepts, looking no further.
+    static func first(in node: NSObject, depth: Int = 0, where match: (NSObject) -> Bool) -> NSObject? {
+        guard depth < 64 else { return nil }
+        if !isUnreadImage(node), match(node) { return node }
+        for child in children(of: node) {
+            if let found = first(in: child, depth: depth + 1, where: match) { return found }
+        }
+        return nil
     }
 
     static func labels(in node: NSObject) -> [String] { nodes(in: node).compactMap(\.accessibilityLabel) }
 
     static func element(labelled label: String, in node: NSObject) -> NSObject? {
         nodes(in: node).first { $0.accessibilityLabel == label }
+    }
+
+    /// The first button labelled `label`.
+    static func button(labelled label: String, in node: NSObject) -> NSObject? {
+        first(in: node) { $0.accessibilityLabel == label && $0.accessibilityTraits.contains(.button) }
     }
 
     /// A control VoiceOver reaches by `label`. Before iOS 27 a bar hosts its button in a view that has the label
