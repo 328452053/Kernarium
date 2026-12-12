@@ -120,6 +120,10 @@ final class SyncRig {
     private(set) var codecFailures = 0
     private(set) var failures = 0
     private(set) var confirmations = 0
+    /// The offers the sync raised and ended, and whether the person can be shown one.
+    private(set) var offers = 0
+    private(set) var offerEnds = 0
+    var canOffer = true
 
     init(capability: Bool = true, forward: ((UInt32, Bool) -> Void)? = nil) {
         sync = makeSync(capability: capability, forward: forward)
@@ -144,6 +148,9 @@ final class SyncRig {
             })
         made.pasteFailed = { [weak self] in self?.failures += 1 }
         made.pasteConfirmed = { [weak self] in self?.confirmations += 1 }
+        made.pasteOffered = { [weak self] in self?.offers += 1 }
+        made.pasteOfferEnded = { [weak self] in self?.offerEnds += 1 }
+        made.canOffer = { [weak self] in self?.canOffer ?? false }
         return made
     }
 

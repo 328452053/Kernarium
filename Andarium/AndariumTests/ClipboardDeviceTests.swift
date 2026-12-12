@@ -281,6 +281,22 @@ struct ClipboardDeviceTests {
         #expect(rig.pasteboard.contentReads == 0)
     }
 
+    /// The tap takes the card down, and the card's view goes with it before the text has been loaded: the paste
+    /// belongs to the tap, not to the view.
+    @Test func aTapStillSendsItsTextWhenTheViewIsGoneAtOnce() async throws {
+        let rig = SyncRig()
+        rig.bringUp()
+        var target: ClipboardPasteTarget? = ClipboardPasteTarget(paste: rig.sync)
+        target?.tapped([provider(text: "sent as the card went")])
+        target = nil
+        for _ in 0..<200 where rig.guest.appliedSets.isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+            rig.pump()
+        }
+        #expect(rig.guest.appliedSets == [ClipboardFrame.Body(plain: "sent as the card went")])
+        #expect(rig.confirmations == 1)
+    }
+
     @Test func aTapThatTheBridgeRefusesLoadsNothing() async throws {
         let rig = SyncRig()
         rig.boot()

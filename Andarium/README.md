@@ -389,9 +389,16 @@ show the end screen and require reopening the app.
   while the app is in front. A sensitive one is written with iOS's local-only
   and two-minute expiry options: the app requests that handling, and what
   another device of the same account receives is iOS's to decide. The device's
-  pasteboard is read only where the person pastes: Cmd-V on a hardware
-  keyboard or Settings' system Paste control. A paste that cannot be made and a
-  tap of the control that went through each show a short notice. The link's
+  pasteboard is read only where the person pastes: the system Paste control
+  on a card over the session, which offers each new copy made on the device
+  (found from the pasteboard's change count and whether it holds text, never by
+  reading it; a copy made before the run is not offered). The card goes after 8
+  seconds (not while VoiceOver runs), on a tap or a close, when the next copy
+  brings its own, or when the app leaves the front. iOS pastes without a prompt
+  only from an opaque, uncovered control, so nothing over or around the card
+  fades, covers or scales it. A paste that cannot be made and a tap of the
+  control that went through each show a short notice. Command-V is not
+  claimed: keys go to Android as typed. The link's
   deadlines and its retry run only while the guest can be asked, in front or
   kept running behind the screen for media (`PauseController.guestCanBeAsked`,
   followed by `ClipboardSync`). Each resume gives a deadline its whole time

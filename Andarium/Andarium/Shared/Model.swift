@@ -1154,8 +1154,8 @@ final class AppModel {
     /// then. The device application reads it from the staged release; a
     /// preview screen sets it.
     var clipboardOffered = false
-    /// The run's clipboard, for the Paste control in Settings: set while a run
-    /// has the capability (`ClipboardStart`), and nil otherwise.
+    /// The run's clipboard, for the Paste control on the offer's card: set while
+    /// a run has the capability (`ClipboardStart`), and nil otherwise.
     var clipboardPaste: (any ClipboardPasting)?
     /// The alert that asks before a safe start is up (`Model+Root.swift`).
     var rootSafeStartAlertShowing = false
@@ -1338,7 +1338,11 @@ final class AppModel {
     @ObservationIgnored var locationNoticeWake: Task<Void, Never>?
     /// The notice over the session about a paste (`ClipboardNotice.swift`), or nil.
     var clipboardNotice: ClipboardNotice?
-    /// Waits out the time the clipboard notice stays; a test paces it by hand.
+    /// The card over the session that offers a copy made on this device to Android (`ClipboardOffer.swift`), or nil.
+    var clipboardOffer: ClipboardOffer?
+    @ObservationIgnored var clipboardOfferNumber = 0
+    @ObservationIgnored var clipboardOfferExpiry: Task<Void, Never>?
+    /// Waits out the time the clipboard notice and the offer stay; a test paces it by hand.
     @ObservationIgnored var clipboardNoticeSleep: @MainActor (Duration) async -> Void = { duration in
         try? await Task.sleep(for: duration)
     }

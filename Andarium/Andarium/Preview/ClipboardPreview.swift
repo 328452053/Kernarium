@@ -2,11 +2,33 @@
 
 import AndariumCore
 
-/// What Settings' Paste control talks to in the Simulator preview (`-screen settings-clipboard`): the control is the
-/// system's and a tap on it loads nothing here, since no guest runs.
+/// What the Paste card's control talks to in the Simulator preview (`-screen session-clipboard-offer`): no guest
+/// runs, so a tap ends the offer as the run's clipboard does, and the text the control loads is what the person is
+/// told went to Android, which is what the preview UI test looks for.
 @MainActor
 final class PreviewClipboardPasting: ClipboardPasting {
-    func pasteControlActivated() -> Int? { nil }
+    private weak var model: AppModel?
+    private var tapNo = 0
+
+    init(model: AppModel) { self.model = model }
+
+    func pasteControlActivated() -> Int? {
+        model?.endClipboardOffer()
+        tapNo += 1
+        return tapNo
+    }
+
     func pasteControlLoading(cancel: @escaping () -> Void) {}
-    func pasteControlLoaded(tapNo: Int, body: ClipboardFrame.Body?) {}
+
+    func pasteControlLoaded(tapNo: Int, body: ClipboardFrame.Body?) {
+        if body == nil { model?.clipboardPasteFailed() } else { model?.clipboardPasteSent() }
+    }
+}
+
+extension AppModel {
+    /// The card of a copy made on this device, up and not timed: a screen of the preview holds still.
+    func previewClipboardOffer() {
+        clipboardOfferNumber += 1
+        clipboardOffer = ClipboardOffer(id: clipboardOfferNumber)
+    }
 }

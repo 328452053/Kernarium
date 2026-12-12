@@ -90,11 +90,13 @@ final class ClipboardPasteLoad {
 }
 
 /// The system's Paste control, which reads the pasteboard on the person's tap
-/// without a prompt, wired to the run's clipboard. Its label is the system's.
+/// without a prompt, wired to the run's clipboard. Its label is the system's;
+/// `hint` is the one thing said beside it to VoiceOver.
 struct ClipboardPasteControl: UIViewRepresentable {
     let paste: any ClipboardPasting
+    var hint: String?
 
-    func makeUIView(context: Context) -> ClipboardPasteTarget { ClipboardPasteTarget(paste: paste) }
+    func makeUIView(context: Context) -> ClipboardPasteTarget { ClipboardPasteTarget(paste: paste, hint: hint) }
 
     func updateUIView(_ view: ClipboardPasteTarget, context: Context) { view.paste = paste }
 
@@ -116,7 +118,7 @@ final class ClipboardPasteTarget: UIView {
     private var load: ClipboardPasteLoad?
 
     /// `controlSize` is how the control's own size is read: the control's, unless a test gives another.
-    init(paste: any ClipboardPasting, controlSize: (() -> CGSize)? = nil) {
+    init(paste: any ClipboardPasting, hint: String? = nil, controlSize: (() -> CGSize)? = nil) {
         self.paste = paste
         let configuration = UIPasteControl.Configuration()
         configuration.displayMode = .iconAndLabel
@@ -127,6 +129,7 @@ final class ClipboardPasteTarget: UIView {
         super.init(frame: .zero)
         pasteConfiguration = UIPasteConfiguration(acceptableTypeIdentifiers: [UTType.plainText.identifier])
         control.target = self
+        control.accessibilityHint = hint
         control.translatesAutoresizingMaskIntoConstraints = false
         addSubview(control)
         NSLayoutConstraint.activate([
@@ -164,12 +167,15 @@ final class ClipboardPasteTarget: UIView {
     override func paste(itemProviders: [NSItemProvider]) { tapped(itemProviders) }
 
     func tapped(_ providers: [NSItemProvider]) {
+        let paste = paste
         guard let tapNo = paste.pasteControlActivated() else { return }
         let load = ClipboardPasteLoad()
         self.load = load
-        paste.pasteControlLoading(cancel: { [weak load] in load?.cancel() })
-        load.start(providers: providers) { [weak self] body in
-            guard let self else { return }
+        // The tap ends the Paste card, which takes this view with it, so the load belongs to the tap and not to the
+        // view: the run's clipboard holds it (and can cancel it) until it ends, and the answer goes to the
+        // clipboard this tap was made on.
+        paste.pasteControlLoading(cancel: { load.cancel() })
+        load.start(providers: providers) { body in
             paste.pasteControlLoaded(tapNo: tapNo, body: body)
         }
     }

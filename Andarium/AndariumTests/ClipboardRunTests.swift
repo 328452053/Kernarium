@@ -8,9 +8,9 @@ import UIKit
 @testable import Andarium
 
 /// What the real runtime does with the clipboard bridge over a run: it makes the bridge only for a run that has the
-/// capability, puts it in front of the keyboard and gives Settings its Paste control, starts the guest's session at
-/// the start and at each restart, connects once Android has booted, follows the application's edges, and takes
-/// everything away when the run ends. The guest the run starts is a stand-in that returns when the test lets it.
+/// capability, gives the session its Paste offer (the keyboard's keys are not in front of the bridge), starts the
+/// guest's session at the start and at each restart, connects once Android has booted, follows the application's
+/// edges, and takes everything away when the run ends. The guest the run starts is a stand-in that returns when the test lets it.
 @MainActor
 @Suite(.serialized)
 final class ClipboardRunTests {
@@ -98,13 +98,13 @@ final class ClipboardRunTests {
 
     // MARK: The capability
 
-    @Test func aRunWithTheCapabilityHasABridgeInFrontOfTheKeysAndAPasteControl() async throws {
+    @Test func aRunWithTheCapabilityHasABridgeAndAPasteControlAndNoGateInFrontOfTheKeys() async throws {
         let rig = try rig()
         let run = Run()
         try await begin(rig, run)
         let sync = try #require(rig.runtime.clipboard)
         #expect(sync === rig.sync.sync)
-        #expect(rig.runtime.keyboardMouse.input.gate === sync)
+        #expect(rig.runtime.keyboardMouse.input.gate == nil, "Command-V is not claimed")
         #expect(rig.model.clipboardPaste === sync)
         await finish(rig, run)
         #expect(rig.runtime.clipboard == nil)
@@ -135,27 +135,29 @@ final class ClipboardRunTests {
         await finish(rig, run)
     }
 
-    @Test func theBridgesKeysReachAndroidThroughTheKeyboardAndNotThroughTheGateAgain() async throws {
+    @Test func theKeysReachAndroidThroughTheKeyboardAndNeverThroughTheBridge() async throws {
         let rig = try rig()
         let run = Run()
         try await begin(rig, run)
         let input = rig.runtime.keyboardMouse.input
         input.isActive = true
-        // The bridge is not claiming: the keys are typed as they were, once each.
+        // The keys are typed as they were: the bridge sees none of them and reads nothing.
         input.keyDown(usage: SyncRig.a, alphaShift: false)
         input.keyUp(usage: SyncRig.a)
-        #expect(rig.sync.delivered == [
-            DeliveredKey(usage: SyncRig.a, pressed: true), DeliveredKey(usage: SyncRig.a, pressed: false),
-        ])
+        input.keyDown(usage: SyncRig.command, alphaShift: false)
+        input.keyDown(usage: SyncRig.v, alphaShift: false)
+        input.keyUp(usage: SyncRig.v)
+        input.keyUp(usage: SyncRig.command)
+        #expect(rig.sync.delivered.isEmpty)
+        #expect(rig.sync.pasteboard.contentReads == 0)
         await finish(rig, run)
     }
 
     // MARK: Resignation
 
     /// The notification path of the application's resignation, with the keyboard in front and a write due: the
-    /// rotation and keyboard updates of the notification let go of the keys through the gate, which runs the machine's
-    /// due work, so the clipboard has to be settled before them. Nothing is written once the application is inactive,
-    /// and the staged copy is written once, on the return.
+    /// clipboard is settled by the notification itself. Nothing is written once the application is inactive, and the
+    /// staged copy is written once, on the return.
     @Test func theResignationNotificationSettlesTheClipboardBeforeTheKeyboardLetsGo() async throws {
         let rig = try rig()
         let run = Run()

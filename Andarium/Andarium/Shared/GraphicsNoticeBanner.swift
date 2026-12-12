@@ -46,8 +46,9 @@ struct GraphicsNoticeBanner: View {
 /// keeping to the safe area, the lowered frame rate, the camera (paused for
 /// other apps sharing the screen, or off when the guest opens it) and the
 /// location (Android asked for it while Location is off, and the confirmation
-/// after Turn On) and the clipboard (a paste that could not be made, or the
-/// Paste control's text sent), one below the other in that order, below the statistics
+/// after Turn On) and the clipboard (a paste that could not be made, the
+/// Paste control's text sent, and the card that offers a copy made on this
+/// device), one below the other in that order, below the statistics
 /// capsule when that is up. The stack is one column at the
 /// top, each banner as wide as its words, clear of the side keys and the
 /// capsule.
@@ -69,6 +70,7 @@ struct SessionNoticesOverlay: View {
         let showing = denial != nil || model.graphicsNotice.isShowing || model.edgesNoticeShowing
             || model.thermalNotice.isShowing || model.cameraNoticeShowing || opening != nil || failure != nil
             || model.locationBanner != nil || model.locationConfirmationShowing || model.clipboardNotice != nil
+            || model.clipboardOffer != nil
         NoticeColumn {
             column(denial: denial, opening: opening, failure: failure)
         }
@@ -81,6 +83,7 @@ struct SessionNoticesOverlay: View {
         .animation(.easeInOut(duration: 0.2), value: model.locationBanner)
         .animation(.easeInOut(duration: 0.2), value: model.locationConfirmationShowing)
         .animation(.easeInOut(duration: 0.2), value: model.clipboardNotice)
+        .animation(.easeInOut(duration: 0.2), value: model.clipboardOffer)
         .animation(.easeInOut(duration: 0.2), value: opening)
         .animation(.easeInOut(duration: 0.2), value: failure)
         // The thermal notice's words ask before the frame rate limit goes. The
@@ -161,6 +164,12 @@ struct SessionNoticesOverlay: View {
             if let kind = model.clipboardNotice {
                 ClipboardNoticeBanner(kind: kind)
                     .transition(.move(edge: .top).combined(with: .opacity))
+            }
+            // No opacity in this card's transition, and a fresh control for every offer (`ClipboardOffer.swift`).
+            if let offer = model.clipboardOffer, let paste = model.clipboardPaste {
+                ClipboardOfferBanner(paste: paste, close: { model.endClipboardOffer() })
+                    .id(offer.id)
+                    .transition(.move(edge: .top))
             }
         }
     }

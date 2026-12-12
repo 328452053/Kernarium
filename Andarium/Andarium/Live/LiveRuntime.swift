@@ -2217,8 +2217,9 @@ final class LiveRuntime: RuntimeDriver {
 
     // MARK: Clipboard
 
-    /// The run begins: its bridge exists when the run has the capability, whatever the run's mode, and not otherwise. The
-    /// keyboard's keys go through it from now on, and Settings offers the Paste control.
+    /// The run begins: its bridge exists when the run has the capability, whatever the run's mode, and not otherwise.
+    /// The session offers the Paste control for a copy made on this device. The keyboard's keys go to Android as they
+    /// are: the bridge's key gate (`GuestKeyGate`) is not installed.
     private func beginClipboard(requested: Bool) {
         endClipboard()
         guard requested else { return }
@@ -2227,30 +2228,29 @@ final class LiveRuntime: RuntimeDriver {
             keyboardMouse.hardwareKey(usage: usage, pressed: pressed)
         }
         clipboard = sync
-        keyboardMouse.input.gate = sync
         model?.clipboardPaste = sync
-        // A paste that fails, and a tap of the control that went through, are said over the session.
+        // A paste that fails, and a tap of the control that went through, are said over the session; a copy on this
+        // device is offered on a card (not while Settings covers it), which the end of its time or the bridge ends.
         sync.pasteFailed = { [weak model] in model?.clipboardPasteFailed() }
         sync.pasteConfirmed = { [weak model] in model?.clipboardPasteSent() }
+        if let model { sync.offer(on: model) }
         // H0a, before Android boots.
         sync.guestWillStart()
         sync.setGuestPaused(!pause.guestCanBeAsked)
         // The run starts with the application in front and the display holding the keys, which no edge will say again.
         if active { sync.didBecomeActive() }
-        sync.gateResponderChanged(view?.isFirstResponder == true)
     }
 
-    /// The run is over: the guest has stopped, the keys go straight to the guest again, and the connection and the
-    /// Paste control are gone.
+    /// The run is over: the guest has stopped, and the connection and the Paste control are gone.
     private func endClipboard() {
         guard let sync = clipboard else { return }
         // The end of a run says nothing of a paste it took away.
         sync.pasteFailed = nil
         sync.pasteConfirmed = nil
+        sync.stopOffering()
         model?.endClipboardNotice()
-        // H5, and the keys the bridge held are let go before the gate leaves.
+        // H5.
         sync.guestDidStop()
-        keyboardMouse.input.gate = nil
         model?.clipboardPaste = nil
         sync.stop()
         clipboard = nil

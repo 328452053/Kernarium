@@ -205,6 +205,10 @@ public final class ClipboardHost {
     var ownWriteCount: Int?
     var lastWriteSensitive = false
     var lastWriteTime: Int64?
+    /// The count when the run's clipboard started (H0a): the copy of a run that began with it is not offered.
+    var offerBaseline: Int?
+    /// The count of the copy last offered to the Paste control: a copy is offered once.
+    var lastOffered: Int?
 
     // Reports.
     var held: Report?
@@ -443,8 +447,11 @@ public final class ClipboardHost {
     /// a restart inside the run.
     public func guestWillStart() {
         turn {
+            guard capability else { return }
+            // The first start of the run: the offer's baseline, once for the run.
+            if offerBaseline == nil, !Self.offersACopyFromBeforeTheRun { offerBaseline = count() }
             // S = On and baseCount is not a count.
-            guard capability, baseCount.count == nil else { return }
+            guard baseCount.count == nil else { return }
             baseCount = .count(count())
             trace("H0a", Int64(count()))
         }
