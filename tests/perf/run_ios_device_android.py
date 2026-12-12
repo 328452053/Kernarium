@@ -4,8 +4,9 @@
 
 Android guests on a device run through Andarium; Kernarium keeps Linux
 (``run_ios_device_workload.py``). The runner installs an automation build of
-Andarium, launches the guest (the system the application carries) with
-``ANDARIUM_START`` and a loopback forward,
+Andarium (with ``--authorized-adb``, any development-signed build whose guest
+already trusts the adb server's key), launches the guest (the system the
+application carries) with ``ANDARIUM_START`` and a loopback forward,
 reaches the guest's adbd over USB with ``iproxy`` and the shared adb server
 (the guest is always named with ``-s``; the runner ends with ``adb disconnect``
 and never stops a server),
@@ -86,7 +87,22 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--device", required=True, help="the device's UDID (devicectl and iproxy both take it)"
     )
-    parser.add_argument("--app", type=Path, help="the automation .app bundle to install first")
+    parser.add_argument(
+        "--app",
+        type=Path,
+        help="the automation .app bundle to install first (with --authorized-adb, "
+        "any development-signed Andarium, a release runtime included)",
+    )
+    parser.add_argument(
+        "--authorized-adb",
+        action="store_true",
+        help="the test guest's data already trusts the shared adb server's key (its "
+        '"Allow USB debugging" prompt was answered once with "Always allow"): '
+        "the launch keeps ADB authorization on, the installed build may carry "
+        "the release runtime, and the run does not wait for the automation "
+        "runtime's authorization line. An adb that is not authorized ends the "
+        "boot wait with the state it saw",
+    )
     parser.add_argument(
         "--start", choices=andarium.START_MODES, default="normal", help="ANDARIUM_START"
     )
@@ -791,6 +807,7 @@ def run_settings(options: argparse.Namespace, host_port: int) -> dict[str, str]:
         disk_size_gib=options.disk_size_gib,
         haptics=options.haptics,
         jit_debugger=options.jit_debugger == "stand-in",
+        adb_authorized=options.authorized_adb,
         extra=parse_settings(options.setting),
     )
     andarium.require_test_instance(settings, "--setting")
@@ -839,7 +856,8 @@ class Run:
         self.redact = ios_device.device_redactor(options.device)
         if options.app is not None:
             app = options.app.resolve()
-            andarium.require_automation_app(app)
+            if not options.authorized_adb:
+                andarium.require_automation_app(app)
             ios_device.install_app(options.device, app, options.install_timeout)
         self.check_unlocked()
         adb = Adb(self.adb_program, self.host_port)
@@ -970,7 +988,10 @@ class Run:
         options = self.options
         ready = False
         try:
-            wait_for_adb_authorization_off(console, options.launch_timeout, options.poll_interval)
+            if not options.authorized_adb:
+                wait_for_adb_authorization_off(
+                    console, options.launch_timeout, options.poll_interval
+                )
             wait_for_boot(
                 adb,
                 console,
@@ -1052,6 +1073,8 @@ def main(argv: list[str] | None = None) -> int:
         },
         # Whether the phone's own haptics were left on for the run.
         "haptics": options.haptics,
+        # Whether the run relied on an adb key the guest already trusts.
+        "authorized_adb": options.authorized_adb,
         "runtime_result": None,
         "workload": None,
     }

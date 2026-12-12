@@ -51,6 +51,15 @@ class SettingsTests(unittest.TestCase):
             },
         )
 
+    def test_an_authorized_adb_launch_states_no_authorization_setting(self) -> None:
+        # A release runtime, which a published package carries, is started
+        # without the setting; everything else is the default launch.
+        self.assertNotIn("KERNARIUM_ANDROID_ADB_AUTH", settings(adb_authorized=True))
+        self.assertEqual(
+            {n: v for n, v in settings().items() if n != "KERNARIUM_ANDROID_ADB_AUTH"},
+            settings(adb_authorized=True),
+        )
+
     def test_a_run_that_tests_haptics_states_no_haptics_setting(self) -> None:
         # The application's own switch then decides, as for a person's launch.
         self.assertNotIn("ANDARIUM_HAPTICS", settings(haptics=True))

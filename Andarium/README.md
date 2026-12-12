@@ -647,7 +647,10 @@ runner and the JIT debugger refuse an Andarium launch that names none
 (`ANDARIUM_GUEST_INSTANCE`), and so does the UI automation script's `launch`
 unless it says `--ordinary-vm`. The device
 [Android runner](../tests/perf/run_ios_device_android.py) pairs with the
-[JIT debugger](../tests/integration/support/ios_jit_debugger.py).
+[JIT debugger](../tests/integration/support/ios_jit_debugger.py). With
+`--authorized-adb` it also drives a release-runtime build, whose test guest
+trusts the shared adb server's key once the "Allow USB debugging" prompt was
+answered there with "Always allow".
 
 On Apple silicon Macs, launch via `xcodebuild test -scheme Andarium -destination
 'platform=macOS,variant=Designed for iPad'

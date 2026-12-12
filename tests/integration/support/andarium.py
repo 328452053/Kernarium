@@ -205,6 +205,7 @@ def settings_for(
     disk_size_gib: int | None = None,
     haptics: bool = False,
     jit_debugger: bool = False,
+    adb_authorized: bool = False,
     extra: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
     """The application settings for one run, without the child prefix.
@@ -215,6 +216,10 @@ def settings_for(
 
     The runtime's authorization setting is off because nobody is at the
     screen to answer the prompt; ``host_forward`` keeps that on loopback.
+    ``adb_authorized`` says the guest's data already trusts the adb server's
+    key (the prompt was answered once with "Always allow"): the launch then
+    states no authorization setting, which is how a release runtime, the only
+    one a published package carries, is started.
     An automated run keeps the phone silent: the guest's haptics are off for
     it (``HAPTICS_SETTING``) unless ``haptics`` says the run tests them.
     """
@@ -233,8 +238,9 @@ def settings_for(
         "KERNARIUM_GUEST_MEMORY_MIB": str(memory_mib),
         "KERNARIUM_EXECUTION_ENGINE": engine,
         "KERNARIUM_HOST_FORWARD": host_forward(host_port),
-        "KERNARIUM_ANDROID_ADB_AUTH": "0",
     }
+    if not adb_authorized:
+        settings["KERNARIUM_ANDROID_ADB_AUTH"] = "0"
     if engine == "jit":
         # A device's engine is Andarium's JIT setting: the JIT where a debugger
         # prepared its memory and the gadgets otherwise, so the runtime's own

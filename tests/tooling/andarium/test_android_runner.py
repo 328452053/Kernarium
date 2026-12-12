@@ -1184,6 +1184,37 @@ class AndroidRunnerTests(unittest.TestCase):
             [["disconnect", f"127.0.0.1:{outcome.host_port}"]],
         )
 
+    def test_an_authorized_adb_run_drives_a_release_runtime(self) -> None:
+        # The guest's data already trusts the adb server's key: the build may
+        # be a release runtime, the launch states no authorization setting and
+        # the run does not wait for the automation runtime's line.
+        outcome = self.run_android(
+            "--authorized-adb",
+            "--app",
+            str(self.scratch.app(automation=False)),
+            "--script",
+            str(self.scratch.script),
+            environment={"FAKE_AUTH": "missing"},
+        )
+        self.assertEqual(outcome.status, 0, outcome.err)
+        self.assertIs(outcome.summary["authorized_adb"], True)
+        self.assertEqual(len(outcome.devicectl("device", "install", "app")), 1)
+        (launch,) = outcome.tool("launch")
+        environment = launch["environment"]
+        self.assertNotIn("KERNARIUM_ANDROID_ADB_AUTH", environment)
+        self.assertEqual(
+            environment["KERNARIUM_HOST_FORWARD"], f"tcp:127.0.0.1:{outcome.host_port}-5555"
+        )
+        self.assertEqual(environment["ANDARIUM_GUEST_INSTANCE"], "runner-test")
+        self.assertEqual(outcome.summary["runtime_result"], 0)
+
+    def test_the_authorization_setting_stays_off_without_the_option(self) -> None:
+        outcome = self.run_android("--app", str(self.scratch.app(automation=True)))
+        self.assertEqual(outcome.status, 0, outcome.err)
+        self.assertIs(outcome.summary["authorized_adb"], False)
+        (launch,) = outcome.tool("launch")
+        self.assertEqual(launch["environment"]["KERNARIUM_ANDROID_ADB_AUTH"], "0")
+
     def test_a_locked_device_is_not_touched(self) -> None:
         outcome = self.run_android(
             "--app", str(self.scratch.app(automation=True)), environment={"FAKE_LOCKED": "1"}
