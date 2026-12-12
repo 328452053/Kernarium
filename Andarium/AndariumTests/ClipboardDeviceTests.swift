@@ -63,7 +63,8 @@ struct ClipboardDeviceTests {
         defer { UIPasteboard.remove(withName: pasteboard.name) }
         let device = SystemPasteboard(pasteboard)
         device.write(
-            ClipboardFrame.Body(plain: "secret"), options: ClipboardWriteOptions(localOnly: true, expiresAfterMilliseconds: 400))
+            ClipboardFrame.Body(plain: "secret"),
+            options: ClipboardWriteOptions(localOnly: true, expiresAfterMilliseconds: 400))
         #expect(device.readText()?.plain == "secret")
         var gone = false
         for _ in 0..<100 where !gone {
@@ -196,7 +197,9 @@ struct ClipboardDeviceTests {
     /// One item is pasted, the first with text: the card is offered when any item has text, so an item before it
     /// that has none must not end the tap in a failure.
     @Test func theFirstProviderWithTextIsReadAndNoOther() async {
-        #expect(await load([provider(text: "first"), provider(text: "second")]) == .some(ClipboardFrame.Body(plain: "first")))
+        #expect(
+            await load([provider(text: "first"), provider(text: "second")])
+                == .some(ClipboardFrame.Body(plain: "first")))
         #expect(
             await load([provider(), provider(text: "second"), provider(text: "third")])
                 == .some(ClipboardFrame.Body(plain: "second")))
@@ -263,7 +266,9 @@ struct ClipboardDeviceTests {
     /// control is hidden (so never tappable at another place) until it is laid out at that size.
     @Test(.timeLimit(.minutes(1))) func theRowTakesTheSizeReportedAfterTheControlIsInAWindow() async throws {
         var size = CGSize.zero
-        let target = ClipboardPasteTarget(paste: SizeProbePaste(), controlSize: { size })
+        var ended = 0
+        let target = ClipboardPasteTarget(
+            paste: SizeProbePaste(), controlSize: { size }, unavailable: { ended += 1 })
         let control = try #require(target.subviews.compactMap { $0 as? UIPasteControl }.first)
         let lease = try await HostWindow.take()
         defer { lease.give() }
@@ -280,11 +285,31 @@ struct ClipboardDeviceTests {
         target.frame = CGRect(origin: .zero, size: size)
         for _ in 0..<200 where control.isHidden { try await Task.sleep(for: .milliseconds(10)) }
         #expect(!control.isHidden)
+        #expect(ended == 0)
     }
 
-    /// A size that never comes leaves the control shown where it is, at the fallback.
-    @Test(.timeLimit(.minutes(1))) func aControlWithNoSizeIsShownAfterTheLastCheck() async throws {
-        let target = ClipboardPasteTarget(paste: SizeProbePaste(), controlSize: { .zero })
+    /// iOS draws a control it reports no size for blank and dead: it is not shown, and the offer is told once.
+    @Test(.timeLimit(.minutes(1))) func aControlWithNoSizeStaysHiddenAndIsToldAsUnavailable() async throws {
+        var ended = 0
+        let target = ClipboardPasteTarget(
+            paste: SizeProbePaste(), controlSize: { .zero }, unavailable: { ended += 1 })
+        let control = try #require(target.subviews.compactMap { $0 as? UIPasteControl }.first)
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let root = UIViewController()
+        lease.window.rootViewController = root
+        root.view.addSubview(target)
+        for _ in 0..<600 where ended == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(ended == 1)
+        #expect(control.isHidden)
+    }
+
+    /// A size the system reports but the layout never takes still leaves the control shown where it is.
+    @Test(.timeLimit(.minutes(1))) func aControlNeverLaidOutAtItsSizeIsShownAfterTheLastCheck() async throws {
+        var ended = 0
+        let target = ClipboardPasteTarget(
+            paste: SizeProbePaste(), controlSize: { CGSize(width: 87, height: 34) }, unavailable: { ended += 1 })
         let control = try #require(target.subviews.compactMap { $0 as? UIPasteControl }.first)
         let lease = try await HostWindow.take()
         defer { lease.give() }
@@ -294,7 +319,7 @@ struct ClipboardDeviceTests {
         #expect(control.isHidden)
         for _ in 0..<600 where control.isHidden { try await Task.sleep(for: .milliseconds(10)) }
         #expect(!control.isHidden)
-        #expect(target.measured == ClipboardPasteTarget.fallbackSize)
+        #expect(ended == 0)
     }
 
     @Test func providersWithNoTextGiveNothingToPaste() async {

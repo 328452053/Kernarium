@@ -31,7 +31,8 @@ final class SystemPasteboard: ClipboardPasteboard {
     var numberOfItems: Int { pasteboard.numberOfItems }
     var hasStrings: Bool { pasteboard.hasStrings }
 
-    /// Item zero only: the first item is the copy, and another item's text was never meant for Android.
+    /// Item zero only, for the key gate's paste; the Paste control takes the first item that has text
+    /// (`ClipboardPasteLoad`).
     func readText() -> ClipboardFrame.Body? {
         let zero = IndexSet(integer: 0)
         return Self.body(
@@ -168,7 +169,8 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
         }
     ) {
         bridge = Bridge(
-            pasteboard: pasteboard ?? SystemPasteboard(), deliver: deliver, clock: clock, continuousClock: continuousClock)
+            pasteboard: pasteboard ?? SystemPasteboard(), deliver: deliver, clock: clock,
+            continuousClock: continuousClock)
         host = ClipboardHost(capability: capability, receivesAndroidCopies: receivesAndroidCopies, environment: bridge)
         bridge.sync = self
         bridge.link = makeLink { [weak self] event in
@@ -306,7 +308,9 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
         return run { host.pasteControlActivated() }
     }
     func pasteControlLoading(cancel: @escaping () -> Void) { cancelLoad = cancel }
-    func pasteControlLoaded(tapNo: Int, body: ClipboardFrame.Body?) { run { host.pasteControlLoaded(tapNo: tapNo, body: body) } }
+    func pasteControlLoaded(tapNo: Int, body: ClipboardFrame.Body?) {
+        run { host.pasteControlLoaded(tapNo: tapNo, body: body) }
+    }
 
     // MARK: Time
 
@@ -356,7 +360,8 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
         private let continuousClock: () -> Int64
 
         init(
-            pasteboard: any ClipboardPasteboard, deliver: @escaping (UInt32, Bool) -> Void, clock: @escaping () -> Int64,
+            pasteboard: any ClipboardPasteboard, deliver: @escaping (UInt32, Bool) -> Void,
+            clock: @escaping () -> Int64,
             continuousClock: @escaping () -> Int64
         ) {
             self.pasteboard = pasteboard

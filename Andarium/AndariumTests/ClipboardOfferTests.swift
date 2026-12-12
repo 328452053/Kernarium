@@ -244,6 +244,46 @@ struct ClipboardOfferTests {
         #expect(model.clipboardOffer == nil, "the model's run end clears it too")
     }
 
+    /// Open side keys can draw over the Paste control, and iOS asks permission for a tap on a covered one.
+    @Test func anOfferClosesTheSideKeys() {
+        let (model, _) = setup()
+        model.session.sideKeysOpen = true
+        model.offerClipboardPaste()
+        #expect(!model.session.sideKeysOpen)
+    }
+
+    /// A card with no button is a dead one: the control that iOS draws nothing for takes its card with it, and the
+    /// next copy's card starts over.
+    @Test(.timeLimit(.minutes(1))) func aCardWhoseControlIsUnavailableGoes() async throws {
+        let (model, _) = setup()
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let controller = host(model, in: lease)
+        let first = try await settledControl(controller)
+        first.unavailable()
+        #expect(model.clipboardOffer == nil)
+        model.offerClipboardPaste()
+        let second = try await settledControl(controller)
+        #expect(second !== first, "a fresh control")
+        #expect(model.clipboardOffer != nil)
+    }
+
+    /// The card with the system's own control keeps its button once every size check has run: the offer ends only
+    /// for a control the system reports no size for.
+    @Test(.timeLimit(.minutes(1))) func aCardWithTheSystemsControlOutlastsTheSizeChecks() async throws {
+        let (model, _) = setup()
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let controller = host(model, in: lease)
+        let target = try await settledControl(controller)
+        // The checks take two seconds, one of which the settling already waited.
+        try await Task.sleep(for: .seconds(2))
+        #expect(model.clipboardOffer != nil)
+        #expect(control(controller) === target)
+        let system = try #require(target.subviews.first as? UIPasteControl)
+        #expect(!system.isHidden)
+    }
+
     /// The card's stay is one constant, as the owner's choice of it is pending: eight seconds.
     @Test func theStayIsEightSeconds() {
         #expect(ClipboardOffer.lingerFor == .seconds(8))

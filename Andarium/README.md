@@ -399,7 +399,8 @@ show the end screen and require reopening the app.
   Control runs), on a tap or a close, when the next copy brings its own, or
   when the app leaves the front. iOS pastes without a prompt only from an
   opaque, uncovered control, so nothing over or around the card fades, covers
-  or scales it. A paste that cannot be made and a tap of the control that went
+  or scales it, and an offer closes open side keys. A card for whose control
+  iOS reports no size goes, as iOS draws that control blank. A paste that cannot be made and a tap of the control that went
   through each show a short notice. Command-V is not claimed: keys go to
   Android as typed.
   The link's deadlines and its retry run only while the guest can be asked, in

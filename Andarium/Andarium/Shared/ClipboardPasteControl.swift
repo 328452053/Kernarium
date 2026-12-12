@@ -4,6 +4,7 @@ import AndariumCore
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
+import os
 
 /// What the Paste control needs of the run's clipboard (`ClipboardSync`).
 @MainActor
@@ -95,8 +96,12 @@ final class ClipboardPasteLoad {
 struct ClipboardPasteControl: UIViewRepresentable {
     let paste: any ClipboardPasting
     var hint: String?
+    /// iOS reported no size for the control, so it would draw no button: what holds it takes it away.
+    var unavailable: () -> Void = {}
 
-    func makeUIView(context: Context) -> ClipboardPasteTarget { ClipboardPasteTarget(paste: paste, hint: hint) }
+    func makeUIView(context: Context) -> ClipboardPasteTarget {
+        ClipboardPasteTarget(paste: paste, hint: hint, unavailable: unavailable)
+    }
 
     func updateUIView(_ view: ClipboardPasteTarget, context: Context) { view.paste = paste }
 
@@ -113,11 +118,15 @@ final class ClipboardPasteTarget: UIView {
     static let fallbackSize = CGSize(width: 100, height: 35)
     /// How often, and how many times, the control is asked for its size after it is in a window: the system reports
     /// it a moment later and lays nothing out when it does. The control stays hidden until it is laid out at that
-    /// size, so it is never tappable anywhere else; after the last check it shows where it is.
+    /// size, so it is never tappable anywhere else; after the last check it shows where it is. A control the system
+    /// still reports no size for stays hidden and is `unavailable`: iOS has then drawn it blank and dead.
     static let sizeCheckInterval = DispatchTimeInterval.milliseconds(50)
     static let sizeChecks = 40
 
+    private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Andarium", category: "clipboard")
+
     var paste: any ClipboardPasting
+    let unavailable: () -> Void
     private let control: UIPasteControl
     private let controlSize: () -> CGSize
     /// The size the layout was last asked for.
@@ -125,8 +134,12 @@ final class ClipboardPasteTarget: UIView {
     private var load: ClipboardPasteLoad?
 
     /// `controlSize` is how the control's own size is read: the control's, unless a test gives another.
-    init(paste: any ClipboardPasting, hint: String? = nil, controlSize: (() -> CGSize)? = nil) {
+    init(
+        paste: any ClipboardPasting, hint: String? = nil, controlSize: (() -> CGSize)? = nil,
+        unavailable: @escaping () -> Void = {}
+    ) {
         self.paste = paste
+        self.unavailable = unavailable
         let configuration = UIPasteControl.Configuration()
         // As near the notices' bordered Dismiss as the system draws this control: their words on their fill, in
         // the same capsule. It is taller than theirs: below 34 points iOS draws it blank and ignores taps.
@@ -175,8 +188,18 @@ final class ClipboardPasteTarget: UIView {
         let size = controlSize()
         let placed = Self.isReported(size) && abs(bounds.width - size.width) < 1 && abs(bounds.height - size.height) < 1
         guard !placed, checksLeft > 0 else {
-            control.isHidden = false
+            if Self.isReported(size) {
+                control.isHidden = false
+            } else {
+                Self.logger.error("iOS reported no size for the Paste control; the offer ends")
+                unavailable()
+            }
             return
+        }
+        // After minutes suspended, iOS can leave a new control blank until its target is set again.
+        if !Self.isReported(size), checksLeft.isMultiple(of: 10) {
+            control.target = nil
+            control.target = self
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.sizeCheckInterval) { [weak self] in
             self?.awaitSize(checksLeft: checksLeft - 1)
