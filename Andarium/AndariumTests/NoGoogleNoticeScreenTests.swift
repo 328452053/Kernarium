@@ -62,27 +62,19 @@ struct NoGoogleNoticeScreenTests {
 
     // MARK: Finding what is on screen
 
-    private func node(in root: NSObject, depth: Int = 0, where match: (NSObject) -> Bool) -> NSObject? {
-        if match(root) { return root }
-        guard depth < 64 else { return nil }
-        var children = (root.accessibilityElements ?? []).compactMap { $0 as? NSObject }
-        if let view = root as? UIView { children += view.subviews }
-        for child in children {
-            if let found = node(in: child, depth: depth + 1, where: match) { return found }
-        }
-        return nil
-    }
-
+    /// The first node whose label starts with `prefix`.
     private func labelled(_ prefix: String, in root: NSObject) -> NSObject? {
-        node(in: root) { $0.accessibilityLabel?.hasPrefix(prefix) == true }
+        ScreenTree.first(in: root) { $0.accessibilityLabel?.hasPrefix(prefix) == true }
     }
 
     private func button(_ prefix: String, in root: NSObject) -> NSObject? {
-        node(in: root) { $0.accessibilityLabel?.hasPrefix(prefix) == true && $0.accessibilityTraits.contains(.button) }
+        ScreenTree.first(in: root) {
+            $0.accessibilityLabel?.hasPrefix(prefix) == true && $0.accessibilityTraits.contains(.button)
+        }
     }
 
     private func button(exactly label: String, in root: NSObject) -> NSObject? {
-        node(in: root) { $0.accessibilityLabel == label && $0.accessibilityTraits.contains(.button) }
+        ScreenTree.button(labelled: label, in: root)
     }
 
     private func eventually(_ condition: () -> Bool, seconds: Double = 8) async -> Bool {
