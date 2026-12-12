@@ -117,12 +117,16 @@ void A32Compiler::decode_block(const Request &request) {
     } else {
       word = load32(bytes, offset);
     }
-    const auto &d = block_.emplace_back(word, pc, it, profile_, thumb_);
+    auto &d = block_.emplace_back(word, pc, it, profile_, thumb_);
     it = d.inst.next_it;
     offset += d.inst.length;
     pc += d.inst.length;
-    if (ends_block(d.inst) && !continues_through(d))
-      break;
+    /* Only an instruction that ends a block can be continued through. */
+    if (ends_block(d.inst)) {
+      if (!continues_through(d))
+        break;
+      d.side_exit = true;
+    }
   }
 }
 
@@ -444,7 +448,7 @@ A32Compiler::Flow A32Compiler::emit_instruction() {
     }
   }
   const unsigned condition = inst.cond;
-  if (count_ + 1U < block_.size() && continues_through(d))
+  if (count_ + 1U < block_.size() && d.side_exit)
     return emit_side_exit_branch();
   if (inst.status == Status::nop || condition >= 14U)
     return emit_operation();

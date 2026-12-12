@@ -146,6 +146,9 @@ private:
     std::uint32_t pc{};
     /* ITSTATE before it. */
     std::uint8_t it{};
+    /* continues_through() held when the block was decoded, so when the block
+     * goes on past it, it leaves by a side exit when taken. */
+    bool side_exit{};
   };
 
   enum class Flow : std::uint8_t {
