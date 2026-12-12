@@ -304,19 +304,19 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Androidのテキスト読み上げで、このデバイスの音声を使えるようになりました。Androidのテキスト読み上げの設定で“iOS voices”を選んでください。"
+            "value" : "Androidの読み上げに、このデバイスの音声を使えるようになりました。Androidのテキスト読み上げの設定で“iOS voices”を選んでください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android的文字转语音现在可以使用此设备的语音朗读。请在Android的文字转语音设置中选择“iOS voices”。"
+            "value" : "Android现在可以使用此设备的语音朗读。请在Android的文字转语音设置中选择“iOS voices”。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android的文字轉語音現在可以使用此裝置的語音朗讀。請在Android的文字轉語音設定中選擇「iOS voices」。"
+            "value" : "Android現在可以使用此裝置的語音朗讀。請在Android的文字轉語音設定中選擇「iOS voices」。"
           }
         }
       }
@@ -496,32 +496,32 @@
         }
       }
     },
-    "Apps open up to 19% faster than in 1.2." : {
+    "Apps open up to 24% faster than in 1.2." : {
       "comment" : "The body of the Performance entry in the release notes of version 1.3, as a build without JIT shows it: how much faster apps open than in version 1.2, at most. Keep 1.2 and the number as written.",
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Las apps se abren hasta un 19 % más rápido que en la versión 1.2."
+            "value" : "Las apps se abren hasta un 24 % más rápido que en la versión 1.2."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "バージョン1.2と比べて、アプリが最大19%速く開くようになりました。"
+            "value" : "バージョン1.2と比べて、アプリが最大24%速く開くようになりました。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "应用打开速度比1.2最多快19%。"
+            "value" : "应用打开速度比1.2最多快24%。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "應用程式開啟速度比1.2最多快19%。"
+            "value" : "應用程式開啟速度比1.2最多快24%。"
           }
         }
       }
