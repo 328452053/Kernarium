@@ -310,7 +310,7 @@ SHOTS: list[Shot] = [
         "home-jit-off",
         "Home",
         "home-jit-off",
-        "Home scrolled to Performance on a screen that shows 60 frames a second: JIT alone, off because no debugger prepared it, with the note under it that JIT is experimental: faster at heavy work, but apps may start more slowly, and 32-bit apps run much slower with it.",
+        "Home scrolled to Performance on a screen that shows 60 frames a second: JIT alone, off because no debugger prepared it, with the note under it that JIT is experimental: faster at heavy work, but apps may start more slowly.",
         dark=True,
     ),
     s(
