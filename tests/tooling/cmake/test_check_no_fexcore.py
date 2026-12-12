@@ -355,6 +355,8 @@ def phase_failures(repository: Path) -> list[str]:
     the Deckarium runtime alone."""
     failures = []
     for name, expected in APPLICATION_PHASES.items():
+        if not (repository / name).exists():
+            continue  # Deckarium is its own repository, checked out at Deckarium/
         text = (repository / name).read_text(encoding="utf-8")
         calls = [match.group(1).strip() for match in PHASE_CALL.finditer(text)]
         if calls != [expected]:

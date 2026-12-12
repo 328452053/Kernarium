@@ -1176,6 +1176,10 @@ class Overlay(unittest.TestCase):
         timeout = int(unit.split("TimeoutStopSec=")[1].split()[0])
         self.assertGreater(timeout, 25 + 30 * 0.5 + 10)
 
+    @unittest.skipUnless(
+        (ROOT / "Deckarium/DeckariumTests/RunSteamSmokeTests.swift").exists(),
+        "Deckarium is its own repository, checked out at Deckarium/",
+    )
     def test_the_login_scope_that_holds_the_session_stops_after_the_request_and_soon_after(
         self,
     ) -> None:

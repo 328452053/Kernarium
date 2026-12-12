@@ -378,14 +378,16 @@ reporting with no `avc` denial.
 
 ### Deckarium
 
-`deckarium-core` checks the JIT card and gamepad layout in the Swift package.
+The Deckarium repository, checked out at the ignored `Deckarium/`, registers its
+tests here when it is present. `deckarium-core` checks the JIT card and gamepad
+layout in the Swift package.
 `deckarium-localization` checks the String Catalog's Japanese and Chinese text
 and the project's language list.
 `kernarium-image-boot` and `image-data-disk` check the runtime's image boot
 request and its data disk. `rootfs-steam-data-disk-golden` checks the disk
 fixtures against the image producer.
 
-[Deckarium](../Deckarium/README.md#targets) owns the hosted application tests
+Deckarium (`Deckarium/README.md#targets`) owns the hosted application tests
 and the runtime-free Preview UI tests. Run each scheme's test action on a
 Simulator dedicated to the run. The hosted scheme needs the packaged x86-64
 runtime and graphics frameworks, and the Simulator's accessibility enabled as

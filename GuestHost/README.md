@@ -1,8 +1,8 @@
 # GuestHost
 
 GuestHost is the iOS source shared by [Kernarium](../Kernarium/README.md),
-[Andarium](../Andarium/README.md) and [Deckarium](../Deckarium/README.md):
-hosting a guest on a Kernarium runtime framework, presenting its display,
+[Andarium](../Andarium/README.md) and Deckarium (its own repository, checked
+out at the ignored `Deckarium/`): hosting a guest on a Kernarium runtime framework, presenting its display,
 routing input, managing shader caches, the JIT's executable-memory request, and
 handling shared lifecycle and storage rules.
 
