@@ -2757,6 +2757,10 @@ void VhostUserServer::serveConnection(int connection, const std::atomic_bool& st
     // Teardown can still wait on the backend channel; the socket is gone.
     frontendDescriptor_ = -1;
     deferredFrontendMessages_.clear();
+    /* The in-process service holds a second descriptor of this socket, for
+     * stop(), so closing this one alone would leave the front-end sending to a
+     * socket nobody reads until a send blocks its CPU for good. */
+    (void)::shutdown(ownedConnection.get(), SHUT_RDWR);
     ownedConnection.reset();
     resetConnection();
 }

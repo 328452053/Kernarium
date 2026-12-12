@@ -23,10 +23,13 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
 #include <vector>
+
+#include <sys/socket.h>
 
 namespace {
 
@@ -130,6 +133,9 @@ public:
         std::array<char, 16> bytes{};
         while (::read(wake_.readEnd.get(), bytes.data(), bytes.size()) > 0) {
         }
+        const std::lock_guard lock{mutex_};
+        if (failed_)
+            throw std::runtime_error{"the test fails the connection"};
     }
 
     /* The calls below are the device's own thread's: here, the test's. */
@@ -154,6 +160,15 @@ public:
         const std::lock_guard lock{mutex_};
         notReady_ = true;
         answerAtOnce_ = true;
+    }
+    /* Makes the loop's next drain of the event source throw, as a host error
+     * on the serving thread does. */
+    void failConnection() {
+        {
+            const std::lock_guard lock{mutex_};
+            failed_ = true;
+        }
+        wake();
     }
     /* Ends the retries, and signals the loop: a device thread's event. */
     void becomeReady() {
@@ -226,6 +241,7 @@ private:
     bool partial_{};
     bool partDelivered_{};
     bool partialClaim_{};
+    bool failed_{};
     std::deque<Held> held_;
     std::deque<VhostUserQueueCompletion> finished_;
 };
@@ -267,6 +283,9 @@ public:
     }
     [[nodiscard]] int callRead() const {
         return call_.readEnd.get();
+    }
+    [[nodiscard]] int frontend() const {
+        return socket_.get();
     }
     [[nodiscard]] const SplitRing& ring() const {
         return ring_;
@@ -344,6 +363,19 @@ void stopWakesABlockedTransport() {
         fastest = std::min(fastest, session.stopService());
     }
     require(fastest < 100ms, "no stop of an idle transport returned within 100 ms");
+}
+
+/* A connection the server gives up on is closed to the front end. The service
+ * holds a second descriptor of the socket for stop(), and a socket left open
+ * behind it would take the guest's kicks until one blocked its CPU. */
+void failedConnectionIsClosedToTheFrontEnd() {
+    Session session;
+    session.roundTrip();
+    session.device().failConnection();
+    pollfd ended{.fd = session.frontend(), .events = POLLIN};
+    require(::poll(&ended, 1, 5000) == 1, "the front end heard nothing of the failed connection");
+    char byte{};
+    require(::recv(session.frontend(), &byte, 1, 0) == 0, "the failed connection is still open");
 }
 
 /* A request finished by the device's thread is written to the ring and the
@@ -467,6 +499,7 @@ int main(int argc, char** argv) {
     const std::vector<Case> cases{
         {"idle", idleTransportMakesNoPasses},
         {"stop", stopWakesABlockedTransport},
+        {"failed-connection", failedConnectionIsClosedToTheFrontEnd},
         {"completion", completionFromAnotherThreadReachesTheGuest},
         {"retried-buffer", retriedBufferIsOfferedAgainWhenTheDeviceSignals},
         {"config-change", configChangeFromAnotherThreadReachesTheGuest},
