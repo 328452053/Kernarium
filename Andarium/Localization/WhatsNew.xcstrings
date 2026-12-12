@@ -2477,7 +2477,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Envía con un toque al portapapeles de Android el texto que copies en este dispositivo."
+            "value" : "Envía el texto que copies en este dispositivo al portapapeles de Android con un toque."
           }
         },
         "ja" : {
