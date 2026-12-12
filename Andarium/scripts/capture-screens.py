@@ -1062,7 +1062,7 @@ SHOTS: list[Shot] = [
         "whatsnew-unsupported-open",
         "The notes of the update from build 12 on a 60 Hz screen with iOS 26, with the entries of builds 20 and 19 left out of the picture so that build 16's show: the Add to Home Screen entry, which that device does not show, is left out; the 120 Hz entry stays.",
         "-whatsNewFrom",
-        "13",
+        "16",
     ),
     s(
         "whatsnew-history",

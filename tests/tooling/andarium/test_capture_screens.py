@@ -16,6 +16,7 @@ __import__("sys").dont_write_bytecode = True
 import contextlib
 import importlib.util
 import io
+import json
 import os
 import pathlib
 import select
@@ -226,6 +227,23 @@ class CaptureLanguageTests(unittest.TestCase):
             self.assertEqual(self.script.main(["--list"]), 0)
         for shot in ("snapshots", "snapshots-detail", "whatsnew-open", "whatsnew-open-unsupported"):
             self.assertIn(f"{shot}\t", listing.getvalue())
+
+
+class WhatsNewShotTests(unittest.TestCase):
+    """The shot that leaves out the newest releases counts their entries as the notes have them now."""
+
+    def test_the_unsupported_shot_starts_at_build_16(self):
+        shot = next(shot for shot in load_script().SHOTS if shot.id == "whatsnew-open-unsupported")
+        notes = REPOSITORY / "Andarium/Andarium/Shared"
+        releases = json.loads((notes / "WhatsNew.json").read_text(encoding="utf-8"))
+        # The Preview bundles the JIT's file too. An addition that replaces an entry adds none.
+        additions = json.loads((notes / "WhatsNewJIT.json").read_text(encoding="utf-8"))
+        newer = sum(
+            len(release["entries"])
+            for release in releases + [a for a in additions if "replaces" not in a]
+            if release["build"] > 16
+        )
+        self.assertEqual(shot.args, ("-whatsNewFrom", str(newer)))
 
 
 class FeedbackShotTests(unittest.TestCase):
