@@ -58,6 +58,35 @@
           }
         }
       }
+    },
+    "Stats now shows whether Android runs on JIT. If you turned JIT on but it is not ready, Andarium asks before it starts without JIT." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Estadísticas ahora indica si Android se ejecuta con JIT. Si has activado JIT pero aún no está listo, Andarium pregunta antes de iniciar sin JIT."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“統計情報”に、AndroidがJITで動作しているかどうかが表示されます。JITをオンにしても準備ができていないときは、JITなしで起動する前に確認します。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“统计信息”现在会显示Android是否在使用JIT。如果你开启了JIT但它尚未就绪，Andarium会在不使用JIT启动前先询问。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「統計資料」現在會顯示Android是否使用JIT。如果你開啟了JIT但它尚未就緒，Andarium會在不使用JIT啟動前先詢問。"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

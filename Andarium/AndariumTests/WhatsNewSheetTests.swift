@@ -110,10 +110,13 @@ struct WhatsNewSheetTests {
             return try #require(found, "the page is up: is application accessibility on in this Simulator?")
         }
         let full = try await drawn(lacking: [])
-        #expect(full.contains("jit") && full.contains("update-notice"), "\(full)")
+        #expect(full.contains("jit") && full.contains("jit-status") && full.contains("update-notice"), "\(full)")
         let without = try await drawn(lacking: [.jit, .updateNotice])
-        #expect(!without.contains("jit") && !without.contains("update-notice"), "\(without)")
-        #expect(without == full.filter { $0 != "jit" && $0 != "update-notice" }, "\(without)")
+        #expect(
+            !without.contains("jit") && !without.contains("jit-status") && !without.contains("update-notice"),
+            "\(without)")
+        #expect(
+            without == full.filter { $0 != "jit" && $0 != "jit-status" && $0 != "update-notice" }, "\(without)")
         for id in ["send-feedback", "keep-media-playing", "add-to-home-screen", "build-16-fixes"] {
             #expect(without.contains(id), Comment(rawValue: id))
         }

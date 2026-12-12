@@ -518,6 +518,24 @@ struct WhatsNewCatalogTests {
         }
     }
 
+    /// Build 20 (version 1.3) names its five features and its fixes, and the JIT's status follows Apple Pencil
+    /// where the JIT's file is bundled and is not in the file of every build. The 1.1 note about 120 Hz sends
+    /// people to Display, where the switch is.
+    @Test func versionOnePointThreeNamesItsFeaturesAndPointsHighRefreshAtDisplay() throws {
+        let current = try #require(bundledNotes().first { $0.build == 20 })
+        #expect(current.version == "1.3 (20)")
+        #expect(current.entries.map(\.id) == [
+            "profiles", "display", "clipboard", "port-forwarding", "apple-pencil", "jit-status", "build-20-fixes",
+        ])
+        let everyBuild = try WhatsNewCatalog.decode(Data(contentsOf: notesFile()))
+        #expect(try #require(everyBuild.first { $0.build == 20 }).entries.map(\.id) == [
+            "profiles", "display", "clipboard", "port-forwarding", "apple-pencil", "build-20-fixes",
+        ])
+        let highRefresh = try #require(
+            bundledNotes().first { $0.build == 16 }?.entries.first { $0.id == "high-refresh" })
+        #expect(highRefresh.text?.hasSuffix("turn it on in Display on Home.") == true)
+    }
+
     /// Build 19 (version 1.2) is shipped without Bluetooth LE, so nothing in the notes shipped through that build
     /// names it. A later build that offers it says so in its own notes, which this row leaves alone.
     @Test func versionOnePointTwoDoesNotNameBluetoothLE() throws {
