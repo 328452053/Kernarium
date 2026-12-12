@@ -390,7 +390,7 @@ and the project's language list.
 request and its data disk. `rootfs-steam-data-disk-golden` checks the disk
 fixtures against the image producer.
 
-Deckarium (`Deckarium/README.md#targets`) owns the hosted application tests
+Deckarium (`Deckarium/docs/README.md#targets`) owns the hosted application tests
 and the runtime-free Preview UI tests. Run each scheme's test action on a
 Simulator dedicated to the run. The hosted scheme needs the packaged x86-64
 runtime and graphics frameworks, and the Simulator's accessibility enabled as
