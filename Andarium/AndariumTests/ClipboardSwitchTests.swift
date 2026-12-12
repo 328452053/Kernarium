@@ -148,10 +148,10 @@ struct ClipboardSwitchTests {
         for choice in [false, true] {
             for withoutSync in [false, true] {
                 #expect(
-                    ClipboardStart.receivesAndroidCopies(switchOn: choice, syncOffered: true, withoutSync: withoutSync)
+                    ClipboardFeature.receivesAndroidCopies(switchOn: choice, syncOffered: true, withoutSync: withoutSync)
                         == choice)
                 #expect(
-                    ClipboardStart.receivesAndroidCopies(switchOn: choice, syncOffered: false, withoutSync: withoutSync)
+                    ClipboardFeature.receivesAndroidCopies(switchOn: choice, syncOffered: false, withoutSync: withoutSync)
                         == withoutSync)
             }
         }

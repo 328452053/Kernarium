@@ -3125,14 +3125,14 @@ final class AppModel {
     var clipboardShownOn: Bool { clipboardRowShown && guest?.clipboard == true }
 
     /// Whether a run with the switch `switchOn` writes Android's copies to this
-    /// device (`ClipboardStart`).
+    /// device (`ClipboardFeature`).
     func clipboardReceivesAndroidCopies(switchOn: Bool) -> Bool {
-        ClipboardStart.receivesAndroidCopies(
+        ClipboardFeature.receivesAndroidCopies(
             switchOn: switchOn, syncOffered: clipboardSyncOffered, withoutSync: clipboardCopiesWithoutSync)
     }
 
     /// The Clipboard switch. It exists on Home, so it can only change between
-    /// runs, and the start reads it (`ClipboardStart`). It asks iOS for nothing:
+    /// runs, and the start reads it (`LiveRuntime`). It asks iOS for nothing:
     /// the pasteboard is read only where the person pastes.
     func setClipboard(_ on: Bool) {
         // Where nothing draws the row, what the guest stored stays as it is for

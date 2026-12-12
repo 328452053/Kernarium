@@ -1262,9 +1262,9 @@ final class LiveRuntime: RuntimeDriver {
     /// device orientation to follow, where the guest follows it, a magnetic
     /// field, on a device that can give one, a 120 Hz display, where the
     /// person asked for it and the screen can show it, Bluetooth, where the
-    /// run asked for it (`BluetoothStart`), and the clipboard, where the run
-    /// copies text (`ClipboardStart`): a run states it once, and every boot of
-    /// the run carries it alike.
+    /// run asked for it (`BluetoothStart`), and the clipboard, where the
+    /// release offers it: a run states it once, and every boot of the run
+    /// carries it alike.
     nonisolated static func hostFeatures(
         hapticsAvailable: Bool, followsDeviceOrientation: Bool = false, compassAvailable: Bool = false,
         highRefresh: Bool = false, bluetooth: Bool = false, clipboard: Bool = false
