@@ -1017,7 +1017,10 @@ def check_whats_new_places(root: pathlib.Path, problems: Problems) -> None:
         for field in ("after", "replaces"):
             named = addition.get(field)
             if named is not None and named not in held:
-                problems.add(NOTE_FILES["WhatsNewJIT"], f"`{field}` names {named!r}, no entry of build {build}")
+                problems.add(
+                    NOTE_FILES["WhatsNewJIT"],
+                    f"`{field}` names {named!r}, no entry of build {build}",
+                )
         held.discard(addition.get("replaces"))
         held.update(entry.get("id") for entry in addition.get("entries", []))
 
