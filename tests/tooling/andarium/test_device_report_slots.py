@@ -285,7 +285,6 @@ class ListingTests(unittest.TestCase):
             "an absolute path": listing_text([entry("/etc/x")]),
             "a path that climbs": listing_text([entry("../x")]),
             "a path with dots": listing_text([entry("a/./x")]),
-            "a path listed twice": listing_text([good, good]),
             "a symbolic link": listing_text(
                 [{**good, "resources": {"isDirectory": False, "isSymbolicLink": True}}]
             ),
@@ -300,6 +299,71 @@ class ListingTests(unittest.TestCase):
                 ) as caught:
                     reports.parse_listing(text)
                 self.assertNotIn("Orchid", str(caught.exception))
+
+
+class RepeatedPathTests(unittest.TestCase):
+    """devicectl can show two real files under one name, so a repeated path is
+    never merged: every entry is a file of its own."""
+
+    SPIN = "06:08.spindump.txt"
+
+    def test_a_repeated_path_that_names_no_report_keeps_both_entries(self) -> None:
+        for name, sizes in (
+            ("differing sizes", (1572197, 2148375)),
+            ("identical entries", (7, 7)),
+        ):
+            with self.subTest(name):
+                listed = reports.parse_listing(
+                    listing_text(
+                        [
+                            entry("Orchid-2026-01-01-000000.ips", 5),
+                            entry(self.SPIN, sizes[0]),
+                            entry(self.SPIN, sizes[1]),
+                            entry("Retired", directory=True),
+                            entry(f"Retired/{self.SPIN}", 3),
+                        ]
+                    )
+                )
+                self.assertEqual(
+                    listed,
+                    [
+                        reports.ListedFile("Orchid-2026-01-01-000000.ips", 5),
+                        reports.ListedFile(self.SPIN, sizes[0]),
+                        reports.ListedFile(self.SPIN, sizes[1]),
+                        reports.ListedFile(f"Retired/{self.SPIN}", 3),
+                    ],
+                )
+
+    def test_a_repeated_path_that_names_a_report_is_not_understood(self) -> None:
+        for path in (
+            "Orchid-2026-01-01-000000.ips",
+            "Retired/Quartz-2026-01-02-000000.1.crash",
+            "JetsamEvent-2026-01-03-000000.ips.synced",
+        ):
+            for sizes in ((7, 7), (7, 9)):
+                with self.subTest(path=path, sizes=sizes):
+                    with self.assertRaisesRegex(
+                        ios_device.DeviceError, "report listing is not understood"
+                    ) as caught:
+                        reports.parse_listing(
+                            listing_text([entry(path, sizes[0]), entry(path, sizes[1])])
+                        )
+                    self.assertNotIn("Orchid", str(caught.exception))
+                    self.assertNotIn("Quartz", str(caught.exception))
+
+    def test_a_repeated_path_is_still_refused_when_a_later_entry_is_odd(self) -> None:
+        # The tolerance is for the repeated name only: every other check holds.
+        spin = entry(self.SPIN, 1)
+        for name, odd in (
+            ("a link", {**spin, "resources": {"isDirectory": False, "isSymbolicLink": True}}),
+            ("no size", {"relativePath": self.SPIN, "resources": spin["resources"]}),
+            ("a nested listing", {**spin, "children": [spin]}),
+        ):
+            with self.subTest(name):
+                with self.assertRaisesRegex(
+                    ios_device.DeviceError, "report listing is not understood"
+                ):
+                    reports.parse_listing(listing_text([spin, odd]))
 
 
 class CountingTests(unittest.TestCase):
@@ -692,6 +756,40 @@ class CountOnlyTests(Scratch):
         self.assertIn("--leave-device-reports", str(caught.exception))
         self.assertEqual(store.calls, ["listing"])
 
+    def test_a_repeated_path_that_names_no_report_changes_no_count(self) -> None:
+        repeated = [
+            entry(RepeatedPathTests.SPIN, 1572197),
+            entry(RepeatedPathTests.SPIN, 2148375),
+        ]
+        for jetsam in (20, 21):
+            counted = []
+            for index, extra in enumerate(([], repeated)):
+                with self.subTest(jetsam=jetsam, repeated=bool(extra)):
+                    root = self.root / f"{jetsam}-{index}"
+                    root.mkdir()
+                    tools = FakeTools(root, [])
+                    names = invent("JetsamEvent", jetsam) + invent("Andarium", 5)
+                    listing = [entry(name, len(name)) for name in names] + extra
+                    (tools.state / "listing.json").write_text(listing_text(listing))
+                    with tools.environment():
+                        try:
+                            slots = reports.ensure_report_slots(
+                                reports.DeviceStore(DEVICE),
+                                PROCESSES,
+                                root / "moved",
+                                emit=self.lines.append,
+                            )
+                        except reports.ReportsShort as error:
+                            slots = error.slots
+                    # Both entries are files of the store; neither is a report.
+                    self.assertEqual(slots.held, len(listing))
+                    self.assertEqual(slots.before["JetsamEvent"], jetsam)
+                    self.assertEqual(slots.before["Andarium"], 5)
+                    self.assertEqual(slots.short, ["JetsamEvent"] if jetsam == 21 else [])
+                    self.assertEqual(tools.steps(), ["devicectl device info files"])
+                    counted.append(slots.before)
+            self.assertEqual(counted[0], counted[1])
+
     def test_the_real_tools_are_never_asked_to_copy_or_remove(self) -> None:
         tools = FakeTools(self.root, invent("JetsamEvent", 25))
         with tools.environment(), self.assertRaises(reports.ReportsShort):
@@ -1009,6 +1107,20 @@ class DeviceStoreTests(Scratch):
         with self.assertRaisesRegex(ios_device.DeviceError, "share a path"):
             self.move(tools)
         self.assertNotIn("devicectl device copy from", tools.steps())
+
+    def test_a_move_on_a_listing_with_a_repeated_path_is_refused_before_any_copy(self) -> None:
+        # Two entries under one name cannot be copied and checked one by one.
+        tools = FakeTools(self.root, [])
+        names = invent("JetsamEvent", 25)
+        listing = [entry(name, len(name)) for name in names] + [
+            entry(RepeatedPathTests.SPIN, 1572197),
+            entry(RepeatedPathTests.SPIN, 2148375),
+        ]
+        (tools.state / "listing.json").write_text(listing_text(listing))
+        with self.assertRaisesRegex(ios_device.DeviceError, "share a path"):
+            self.move(tools)
+        self.assertNotIn("devicectl device copy from", tools.steps())
+        self.assertNotIn("idevicecrashreport", tools.steps())
 
     def test_a_missing_mover_is_fatal_only_when_a_kind_is_short(self) -> None:
         for held, short in ((20, False), (21, True)):
