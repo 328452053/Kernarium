@@ -175,6 +175,36 @@
         }
       }
     },
+    "After you copy text on this device, tap Paste on the card over Android to send it to Android." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cuando copies texto en este dispositivo, toca Pegar en la tarjeta que aparece sobre Android para enviarlo a Android."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このデバイスでテキストをコピーしたあと、Android上のカードの“ペースト”をタップすると、Androidに送れます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在此设备上拷贝文本后，轻点Android上方卡片上的“粘贴”，即可将其发送到Android。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在此裝置上拷貝文字後，點一下Android上方卡片上的「貼上」，即可傳送到Android。"
+          }
+        }
+      },
+      "comment" : "The body of the Clipboard entry in the release notes of version 1.3. After the person copies text on this device, a card with the system's Paste button comes up over Android, and tapping it sends the text to Android. Paste is that button's name as iOS writes it in the language."
+    },
     "Andarium is now also in Spanish" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -638,35 +668,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "剪貼板"
-          }
-        }
-      }
-    },
-    "Copy and paste text between Android and this device. It is off until you turn it on in Capabilities on Home." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Copia y pega texto entre Android y este dispositivo. Esta función está desactivada hasta que la actives en Inicio › Funciones."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Androidとこのデバイスの間でテキストをコピー＆ペーストできます。初期状態ではオフで、“ホーム”の“デバイス機能”でオンにできます。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在Android与此设备之间拷贝和粘贴文本。默认关闭，可在“主页”的“设备功能”中打开。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在Android與此裝置之間拷貝和貼上文字。預設為關閉，可在「首頁」的「裝置功能」中開啟。"
           }
         }
       }

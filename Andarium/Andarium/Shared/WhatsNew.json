@@ -24,7 +24,7 @@
       {
         "id": "clipboard",
         "title": "Clipboard",
-        "text": "Copy and paste text between Android and this device. It is off until you turn it on in Capabilities on Home.",
+        "text": "After you copy text on this device, tap Paste on the card over Android to send it to Android.",
         "symbol": "doc.on.clipboard.fill"
       },
       {
