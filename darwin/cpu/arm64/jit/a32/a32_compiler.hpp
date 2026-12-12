@@ -361,6 +361,10 @@ private:
    * check does (JitCompiler::emit_code_change_check). */
   void emit_code_change_check();
 
+  /* Hides JitCompilerFamilies::emit(), which reaches the emitter through two
+   * calls that cannot be inlined across translation units. */
+  void emit(std::uint32_t word) { emitter_.append_word(word); }
+
   // Registers and constants (a32_compiler_alu.cpp).
   [[nodiscard]] const Decoded &cur() const noexcept { return block_[count_]; }
   [[nodiscard]] std::uint32_t pc_read() const noexcept;
