@@ -24,7 +24,7 @@
       {
         "id": "clipboard",
         "title": "Clipboard",
-        "text": "Paste text you copy on this device into Android with one tap.",
+        "text": "Send text you copy on this device to Android’s clipboard with one tap.",
         "symbol": "doc.on.clipboard.fill"
       },
       {
