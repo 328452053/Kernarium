@@ -473,7 +473,7 @@ index 86940e750941fc51d83d699e4ebeac326a1b3934..ec8bbfc1b605775be531740230534366
  static struct virtio_driver virtio_gpu_driver = {
  	.feature_table = features,
 diff --git a/drivers/gpu/drm/virtio/virtgpu_drv.h b/drivers/gpu/drm/virtio/virtgpu_drv.h
-index fa952233ec58f08bde3bcef5b545e977053245e0..00c9e8a41073a634cc168ec45403b9b27366f353 100644
+index c8191ee07bd3272eb838d86896ea32236eaaf5e3..f3dae308c70abf4c64c98cdd485cf67aa9cc391d 100644
 --- a/drivers/gpu/drm/virtio/virtgpu_drv.h
 +++ b/drivers/gpu/drm/virtio/virtgpu_drv.h
 @@ -27,6 +27,7 @@
@@ -827,10 +827,10 @@ index 6a11b4bd33a730311364e3ec107dfc480028fa80..5bcad0cf96dff641b0553eb3ffe3cf8c
 +
  #endif /* VIRTGPU_UML_H */
 diff --git a/drivers/gpu/drm/virtio/virtgpu_vq.c b/drivers/gpu/drm/virtio/virtgpu_vq.c
-index dfac45eb46c37caa9e389da922020bec1f8a3d37..bd98ea7454f129f896258549cba90ba677759831 100644
+index f48f88a1cd8b747693c4f89d0f32c20eb2fa3075..8b302e21ce09be2bde7702497e2463cc5b4e33ad 100644
 --- a/drivers/gpu/drm/virtio/virtgpu_vq.c
 +++ b/drivers/gpu/drm/virtio/virtgpu_vq.c
-@@ -1087,6 +1087,25 @@ int virtio_gpu_cmd_uml_get_memory(struct virtio_gpu_device *vgdev, u32 flags,
+@@ -1111,6 +1111,25 @@ int virtio_gpu_cmd_uml_get_memory(struct virtio_gpu_device *vgdev, u32 flags,
  	return virtio_gpu_queue_ctrl_buffer(vgdev, vbuf);
  }
  

@@ -36,19 +36,29 @@ fail. No lock is held in the wait: the queued command released the
 object's reservation. A wakeup that arrives while the task is frozen is
 kept until the thaw, so the timeout path is unchanged.
 
+A creation also fails when the device is going away, with -ENODEV and no
+handle. A backend that is lost answers nothing more, so releasing the
+queues ends the wait rather than the 15 s timeout, and nothing further is
+sent for the object. The create commands now report a submission that
+never reached the ring, for a device that is gone or whose queues were
+released: the command has freed its buffer, and its object array, which
+no completion or reclaim will see, is released by the submission. A
+command that did reach the ring keeps its array until its response or
+the ring's reclaim.
+
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- drivers/gpu/drm/virtio/virtgpu_drv.h       | 43 +++++++++++-
+ drivers/gpu/drm/virtio/virtgpu_drv.h       | 57 +++++++++++--
  drivers/gpu/drm/virtio/virtgpu_host_blob.c |  2 +-
  drivers/gpu/drm/virtio/virtgpu_ioctl.c     |  2 +-
- drivers/gpu/drm/virtio/virtgpu_object.c    | 81 ++++++++++++++++++++--
- drivers/gpu/drm/virtio/virtgpu_prime.c     |  2 +-
- drivers/gpu/drm/virtio/virtgpu_vq.c        | 43 ++++++++++--
- drivers/gpu/drm/virtio/virtgpu_vram.c      | 41 ++++++++++-
- 7 files changed, 194 insertions(+), 20 deletions(-)
+ drivers/gpu/drm/virtio/virtgpu_object.c    | 97 +++++++++++++++++++--
+ drivers/gpu/drm/virtio/virtgpu_prime.c     | 10 ++-
+ drivers/gpu/drm/virtio/virtgpu_vq.c        | 99 +++++++++++++++++-----
+ drivers/gpu/drm/virtio/virtgpu_vram.c      | 42 ++++++++-
+ 7 files changed, 263 insertions(+), 46 deletions(-)
 
 diff --git a/drivers/gpu/drm/virtio/virtgpu_drv.h b/drivers/gpu/drm/virtio/virtgpu_drv.h
-index 6e0248eb416becc61c14436b544240dab1d139bc..6dd67238c2e25bbc8473e10d5c630cb891f3fb4a 100644
+index 6e0248eb416becc61c14436b544240dab1d139bc..c4efea5f748efea555d943603b41f22cc300f8bc 100644
 --- a/drivers/gpu/drm/virtio/virtgpu_drv.h
 +++ b/drivers/gpu/drm/virtio/virtgpu_drv.h
 @@ -56,6 +56,32 @@
@@ -100,7 +110,39 @@ index 6e0248eb416becc61c14436b544240dab1d139bc..6dd67238c2e25bbc8473e10d5c630cb8
  	/*
  	 * Level 0 of a classic 3D resource that a dma-buf can map: a single
  	 * 2D image whose guest pages hold a copy of the host's storage.
-@@ -471,7 +506,8 @@ virtio_gpu_cmd_resource_create_blob(struct virtio_gpu_device *vgdev,
+@@ -363,11 +398,11 @@ void virtio_gpu_array_put_free_work(struct work_struct *work);
+ int virtio_gpu_alloc_vbufs(struct virtio_gpu_device *vgdev);
+ void virtio_gpu_free_vbufs(struct virtio_gpu_device *vgdev);
+ void virtio_gpu_reclaim_vbufs(struct virtio_gpu_device *vgdev);
+-void virtio_gpu_cmd_create_resource(struct virtio_gpu_device *vgdev,
+-				    struct virtio_gpu_object *bo,
+-				    struct virtio_gpu_object_params *params,
+-				    struct virtio_gpu_object_array *objs,
+-				    struct virtio_gpu_fence *fence);
++int virtio_gpu_cmd_create_resource(struct virtio_gpu_device *vgdev,
++				   struct virtio_gpu_object *bo,
++				   struct virtio_gpu_object_params *params,
++				   struct virtio_gpu_object_array *objs,
++				   struct virtio_gpu_fence *fence);
+ void virtio_gpu_cmd_unref_resource(struct virtio_gpu_device *vgdev,
+ 				   struct virtio_gpu_object *bo);
+ int virtio_gpu_panic_cmd_transfer_to_host_2d(struct virtio_gpu_device *vgdev,
+@@ -443,7 +478,7 @@ void virtio_gpu_cmd_transfer_to_host_3d(struct virtio_gpu_device *vgdev,
+ 					struct drm_virtgpu_3d_box *box,
+ 					struct virtio_gpu_object_array *objs,
+ 					struct virtio_gpu_fence *fence);
+-void
++int
+ virtio_gpu_cmd_resource_create_3d(struct virtio_gpu_device *vgdev,
+ 				  struct virtio_gpu_object *bo,
+ 				  struct virtio_gpu_object_params *params,
+@@ -466,12 +501,13 @@ int virtio_gpu_cmd_map(struct virtio_gpu_device *vgdev,
+ void virtio_gpu_cmd_unmap(struct virtio_gpu_device *vgdev,
+ 			  struct virtio_gpu_object *bo);
+ 
+-void
++int
+ virtio_gpu_cmd_resource_create_blob(struct virtio_gpu_device *vgdev,
  				    struct virtio_gpu_object *bo,
  				    struct virtio_gpu_object_params *params,
  				    struct virtio_gpu_mem_entry *ents,
@@ -156,10 +198,10 @@ index d619ee042590d48b26f0c82ab2a258b98c3dde23..c2ad81b4543ebc18ab060aa4c27138cc
  		return -EINVAL;
  
 diff --git a/drivers/gpu/drm/virtio/virtgpu_object.c b/drivers/gpu/drm/virtio/virtgpu_object.c
-index d228b5be375a3f30bdb4caaa8478222828746264..c9f424e0b4b47b752cec7d91be67a2402475aa26 100644
+index d228b5be375a3f30bdb4caaa8478222828746264..e96a06241f0886dc33a28132763607e9ad2c8959 100644
 --- a/drivers/gpu/drm/virtio/virtgpu_object.c
 +++ b/drivers/gpu/drm/virtio/virtgpu_object.c
-@@ -200,6 +200,34 @@ static int virtio_gpu_object_shmem_init(struct virtio_gpu_device *vgdev,
+@@ -200,6 +200,42 @@ static int virtio_gpu_object_shmem_init(struct virtio_gpu_device *vgdev,
  	return 0;
  }
  
@@ -167,20 +209,28 @@ index d228b5be375a3f30bdb4caaa8478222828746264..c9f424e0b4b47b752cec7d91be67a240
 + * Wait for the host's answer to a creation that kept its object alive through
 + * the command's object array, and report a refusal: the host creates resources
 + * in order, so an object it refused never exists there. Returns 0 when the
-+ * host made the resource or did not answer in time. The caller holds no lock,
-+ * so the freezer may freeze the wait: a fenced creation queued its command and
-+ * released the object's reservation, and a blob's command never locked it.
++ * host made the resource or did not answer in time, and -ENODEV when the
++ * queues are released, as for a device whose backend is lost: no answer is
++ * coming, and the caller sends nothing more for the object. The caller holds
++ * no lock, so the freezer may freeze the wait: a fenced creation queued its
++ * command and released the object's reservation, and a blob's command never
++ * locked it.
 + */
 +int virtio_gpu_object_wait_created(struct virtio_gpu_device *vgdev,
 +				   struct virtio_gpu_object *bo)
 +{
++	long left;
 +	u32 resp;
 +
 +	/* Nothing has kicked the queue yet. */
 +	virtio_gpu_notify(vgdev);
-+	if (!virtio_gpu_wait_host_timeout(vgdev->ctrlq.ack_queue,
-+					  smp_load_acquire(&bo->create_answered),
-+					  15 * HZ)) {
++	left = virtio_gpu_wait_host_timeout(vgdev->ctrlq.ack_queue,
++					    smp_load_acquire(&bo->create_answered) ||
++						    READ_ONCE(vgdev->vqs_released),
++					    15 * HZ);
++	if (READ_ONCE(vgdev->vqs_released))
++		return -ENODEV;
++	if (!left) {
 +		DRM_ERROR_RATELIMITED("resource %u: no answer to its creation\n",
 +				      bo->hw_res_handle);
 +		return 0;
@@ -194,10 +244,16 @@ index d228b5be375a3f30bdb4caaa8478222828746264..c9f424e0b4b47b752cec7d91be67a240
  int virtio_gpu_object_create(struct virtio_gpu_device *vgdev,
  			     struct virtio_gpu_object_params *params,
  			     struct virtio_gpu_object **bo_ptr,
-@@ -246,21 +274,60 @@ int virtio_gpu_object_create(struct virtio_gpu_device *vgdev,
+@@ -246,21 +282,66 @@ int virtio_gpu_object_create(struct virtio_gpu_device *vgdev,
  		if (params->blob_mem == VIRTGPU_BLOB_MEM_GUEST)
  			bo->guest_blob = true;
  
+-		virtio_gpu_cmd_resource_create_blob(vgdev, bo, params,
+-						    ents, nents);
+-	} else if (params->virgl) {
+-		virtio_gpu_cmd_resource_create_3d(vgdev, bo, params,
+-						  objs, fence);
+-		virtio_gpu_object_attach(vgdev, bo, ents, nents);
 +		/*
 +		 * A blob takes no fence: its command holds the object through an
 +		 * array of its own until the answer is processed, so a refusal
@@ -209,13 +265,10 @@ index d228b5be375a3f30bdb4caaa8478222828746264..c9f424e0b4b47b752cec7d91be67a240
 +			goto err_free_entry;
 +		virtio_gpu_array_add_obj(objs, &bo->base.base);
 +
- 		virtio_gpu_cmd_resource_create_blob(vgdev, bo, params,
--						    ents, nents);
--	} else if (params->virgl) {
--		virtio_gpu_cmd_resource_create_3d(vgdev, bo, params,
--						  objs, fence);
--		virtio_gpu_object_attach(vgdev, bo, ents, nents);
-+						    ents, nents, objs);
++		ret = virtio_gpu_cmd_resource_create_blob(vgdev, bo, params,
++							  ents, nents, objs);
++		if (ret)
++			goto err_refused_blob;
 +		ret = virtio_gpu_object_wait_created(vgdev, bo);
 +		if (ret)
 +			goto err_refused_blob;
@@ -223,11 +276,14 @@ index d228b5be375a3f30bdb4caaa8478222828746264..c9f424e0b4b47b752cec7d91be67a240
 -		virtio_gpu_cmd_create_resource(vgdev, bo, params,
 -					       objs, fence);
 +		if (params->virgl)
-+			virtio_gpu_cmd_resource_create_3d(vgdev, bo, params,
-+							  objs, fence);
++			ret = virtio_gpu_cmd_resource_create_3d(vgdev, bo,
++								params, objs,
++								fence);
 +		else
-+			virtio_gpu_cmd_create_resource(vgdev, bo, params,
-+						       objs, fence);
++			ret = virtio_gpu_cmd_create_resource(vgdev, bo, params,
++							     objs, fence);
++		if (ret)
++			goto err_refused;
 +		/*
 +		 * Wait before the attach-backing, so a refused resource gets no
 +		 * command the host would answer with an error.
@@ -249,10 +305,11 @@ index d228b5be375a3f30bdb4caaa8478222828746264..c9f424e0b4b47b752cec7d91be67a240
 +	ents = NULL;
 +err_refused:
 +	/*
-+	 * The host never made the resource, so release the object without a
-+	 * RESOURCE_UNREF and without an attach-backing it would answer with an
-+	 * error. The command's array still holds a reference until its
-+	 * response is processed.
++	 * The host never made the resource, or never will, so release the
++	 * object without a RESOURCE_UNREF and without an attach-backing it
++	 * would answer with an error. The array of a command that reached the
++	 * ring still holds a reference until its response is processed or the
++	 * ring is reclaimed; one that did not released it.
 +	 */
 +	bo->created = false;
 +	kvfree(ents);
@@ -263,20 +320,35 @@ index d228b5be375a3f30bdb4caaa8478222828746264..c9f424e0b4b47b752cec7d91be67a240
  	virtio_gpu_array_put_free(objs);
  err_free_entry:
 diff --git a/drivers/gpu/drm/virtio/virtgpu_prime.c b/drivers/gpu/drm/virtio/virtgpu_prime.c
-index 7f69e658d652af78f38d0f53ec1b2fe0f8a47d95..0620d70b58f0a4feba93a0c9b6f632e858a67a5c 100644
+index 7f69e658d652af78f38d0f53ec1b2fe0f8a47d95..e52733c4b2540cb82c5ecff2d85bb366e03a5aea 100644
 --- a/drivers/gpu/drm/virtio/virtgpu_prime.c
 +++ b/drivers/gpu/drm/virtio/virtgpu_prime.c
-@@ -386,7 +386,7 @@ static int virtgpu_dma_buf_init_obj(struct drm_device *dev,
+@@ -385,8 +385,10 @@ static int virtgpu_dma_buf_init_obj(struct drm_device *dev,
+ 	params.blob_flags = VIRTGPU_BLOB_FLAG_USE_SHAREABLE;
  	params.size = attach->dmabuf->size;
  
- 	virtio_gpu_cmd_resource_create_blob(vgdev, bo, &params,
+-	virtio_gpu_cmd_resource_create_blob(vgdev, bo, &params,
 -					    ents, nents);
-+					    ents, nents, NULL);
++	ret = virtio_gpu_cmd_resource_create_blob(vgdev, bo, &params,
++						  ents, nents, NULL);
++	if (ret)
++		goto err_create;
  	bo->guest_blob = true;
  
  	dma_buf_unpin(attach);
+@@ -394,6 +396,10 @@ static int virtgpu_dma_buf_init_obj(struct drm_device *dev,
+ 
+ 	return 0;
+ 
++err_create:
++	/* The refused command freed the entries with its buffer. */
++	dma_buf_unmap_attachment(attach, bo->sgt, DMA_BIDIRECTIONAL);
++	bo->sgt = NULL;
+ err_import:
+ 	dma_buf_unpin(attach);
+ err_pin:
 diff --git a/drivers/gpu/drm/virtio/virtgpu_vq.c b/drivers/gpu/drm/virtio/virtgpu_vq.c
-index f7e7d212fc67c21e17ed06c8286c5903310c0ae8..0b2de12acbcd3ba7bd84331c64ea831d9fe3a69b 100644
+index f7e7d212fc67c21e17ed06c8286c5903310c0ae8..545d354e7d3d901a2798a8a4518be2a6d25d247a 100644
 --- a/drivers/gpu/drm/virtio/virtgpu_vq.c
 +++ b/drivers/gpu/drm/virtio/virtgpu_vq.c
 @@ -214,7 +214,13 @@ void virtio_gpu_reclaim_vbufs(struct virtio_gpu_device *vgdev)
@@ -294,10 +366,48 @@ index f7e7d212fc67c21e17ed06c8286c5903310c0ae8..0b2de12acbcd3ba7bd84331c64ea831d
  			virtio_gpu_cleanup_object(vbuf->resp_cb_data);
  		free_vbuf(vgdev, vbuf);
  	}
-@@ -651,6 +657,22 @@ static void virtio_gpu_queue_cursor(struct virtio_gpu_device *vgdev,
+@@ -529,6 +535,7 @@ static int virtio_gpu_queue_fenced_ctrl_buffer(struct virtio_gpu_device *vgdev,
+ 			if (!sgt) {
+ 				if (fence && vbuf->objs)
+ 					virtio_gpu_array_unlock_resv(vbuf->objs);
++				free_vbuf(vgdev, vbuf);
+ 				return -ENOMEM;
+ 			}
+ 
+@@ -650,19 +657,62 @@ static void virtio_gpu_queue_cursor(struct virtio_gpu_device *vgdev,
+  * just use dma_alloced pages for the queue objects?
   */
  
++/*
++ * Queue a creation. A command that never reached the ring, because the device
++ * is gone or going, has lost its buffer and, with it, what the buffer owned;
++ * its object array, which no completion or reclaim will ever see, is released
++ * here.
++ */
++static int virtio_gpu_queue_create(struct virtio_gpu_device *vgdev,
++				   struct virtio_gpu_object *bo,
++				   struct virtio_gpu_vbuffer *vbuf,
++				   struct virtio_gpu_object_array *objs,
++				   struct virtio_gpu_fence *fence)
++{
++	int ret;
++
++	ret = virtio_gpu_queue_fenced_ctrl_buffer(vgdev, vbuf, fence);
++	if (ret) {
++		if (objs)
++			virtio_gpu_array_put_free(objs);
++		return ret;
++	}
++	bo->created = true;
++	return 0;
++}
++
  /* create a basic resource */
+-void virtio_gpu_cmd_create_resource(struct virtio_gpu_device *vgdev,
+-				    struct virtio_gpu_object *bo,
+-				    struct virtio_gpu_object_params *params,
+-				    struct virtio_gpu_object_array *objs,
+-				    struct virtio_gpu_fence *fence)
 +/*
 + * A fenced creation keeps its object referenced through the command's object
 + * array until after this callback has run, so the object outlives it.
@@ -314,10 +424,12 @@ index f7e7d212fc67c21e17ed06c8286c5903310c0ae8..0b2de12acbcd3ba7bd84331c64ea831d
 +	smp_store_release(&bo->create_answered, true);
 +}
 +
- void virtio_gpu_cmd_create_resource(struct virtio_gpu_device *vgdev,
- 				    struct virtio_gpu_object *bo,
- 				    struct virtio_gpu_object_params *params,
-@@ -660,9 +682,12 @@ void virtio_gpu_cmd_create_resource(struct virtio_gpu_device *vgdev,
++int virtio_gpu_cmd_create_resource(struct virtio_gpu_device *vgdev,
++				   struct virtio_gpu_object *bo,
++				   struct virtio_gpu_object_params *params,
++				   struct virtio_gpu_object_array *objs,
++				   struct virtio_gpu_fence *fence)
+ {
  	struct virtio_gpu_resource_create_2d *cmd_p;
  	struct virtio_gpu_vbuffer *vbuf;
  
@@ -331,7 +443,26 @@ index f7e7d212fc67c21e17ed06c8286c5903310c0ae8..0b2de12acbcd3ba7bd84331c64ea831d
  
  	cmd_p->hdr.type = cpu_to_le32(VIRTIO_GPU_CMD_RESOURCE_CREATE_2D);
  	cmd_p->resource_id = cpu_to_le32(bo->hw_res_handle);
-@@ -1216,9 +1241,12 @@ virtio_gpu_cmd_resource_create_3d(struct virtio_gpu_device *vgdev,
+@@ -670,8 +720,7 @@ void virtio_gpu_cmd_create_resource(struct virtio_gpu_device *vgdev,
+ 	cmd_p->width = cpu_to_le32(params->width);
+ 	cmd_p->height = cpu_to_le32(params->height);
+ 
+-	virtio_gpu_queue_fenced_ctrl_buffer(vgdev, vbuf, fence);
+-	bo->created = true;
++	return virtio_gpu_queue_create(vgdev, bo, vbuf, objs, fence);
+ }
+ 
+ static void virtio_gpu_cmd_unref_cb(struct virtio_gpu_device *vgdev,
+@@ -1206,7 +1255,7 @@ void virtio_gpu_cmd_context_detach_resource(struct virtio_gpu_device *vgdev,
+ 	virtio_gpu_queue_ctrl_buffer(vgdev, vbuf);
+ }
+ 
+-void
++int
+ virtio_gpu_cmd_resource_create_3d(struct virtio_gpu_device *vgdev,
+ 				  struct virtio_gpu_object *bo,
+ 				  struct virtio_gpu_object_params *params,
+@@ -1216,9 +1265,12 @@ virtio_gpu_cmd_resource_create_3d(struct virtio_gpu_device *vgdev,
  	struct virtio_gpu_resource_create_3d *cmd_p;
  	struct virtio_gpu_vbuffer *vbuf;
  
@@ -345,7 +476,34 @@ index f7e7d212fc67c21e17ed06c8286c5903310c0ae8..0b2de12acbcd3ba7bd84331c64ea831d
  
  	cmd_p->hdr.type = cpu_to_le32(VIRTIO_GPU_CMD_RESOURCE_CREATE_3D);
  	cmd_p->resource_id = cpu_to_le32(bo->hw_res_handle);
-@@ -1509,13 +1537,18 @@ virtio_gpu_cmd_resource_create_blob(struct virtio_gpu_device *vgdev,
+@@ -1234,9 +1286,7 @@ virtio_gpu_cmd_resource_create_3d(struct virtio_gpu_device *vgdev,
+ 	cmd_p->nr_samples = cpu_to_le32(params->nr_samples);
+ 	cmd_p->flags = cpu_to_le32(params->flags);
+ 
+-	virtio_gpu_queue_fenced_ctrl_buffer(vgdev, vbuf, fence);
+-
+-	bo->created = true;
++	return virtio_gpu_queue_create(vgdev, bo, vbuf, objs, fence);
+ }
+ 
+ void virtio_gpu_cmd_transfer_to_host_3d(struct virtio_gpu_device *vgdev,
+@@ -1485,8 +1535,7 @@ int virtio_gpu_cmd_map(struct virtio_gpu_device *vgdev,
+ 	cmd_p->offset = cpu_to_le64(offset);
+ 	vbuf->objs = objs;
+ 
+-	virtio_gpu_queue_ctrl_buffer(vgdev, vbuf);
+-	return 0;
++	return virtio_gpu_queue_ctrl_buffer(vgdev, vbuf);
+ }
+ 
+ void virtio_gpu_cmd_unmap(struct virtio_gpu_device *vgdev,
+@@ -1504,18 +1553,24 @@ void virtio_gpu_cmd_unmap(struct virtio_gpu_device *vgdev,
+ 	virtio_gpu_queue_ctrl_buffer(vgdev, vbuf);
+ }
+ 
+-void
++int
+ virtio_gpu_cmd_resource_create_blob(struct virtio_gpu_device *vgdev,
  				    struct virtio_gpu_object *bo,
  				    struct virtio_gpu_object_params *params,
  				    struct virtio_gpu_mem_entry *ents,
@@ -355,6 +513,7 @@ index f7e7d212fc67c21e17ed06c8286c5903310c0ae8..0b2de12acbcd3ba7bd84331c64ea831d
  {
  	struct virtio_gpu_resource_create_blob *cmd_p;
  	struct virtio_gpu_vbuffer *vbuf;
++	int ret;
  
 -	cmd_p = virtio_gpu_alloc_cmd(vgdev, &vbuf, sizeof(*cmd_p));
 +	cmd_p = virtio_gpu_alloc_cmd_cb(vgdev, &vbuf, sizeof(*cmd_p),
@@ -366,8 +525,24 @@ index f7e7d212fc67c21e17ed06c8286c5903310c0ae8..0b2de12acbcd3ba7bd84331c64ea831d
  
  	cmd_p->hdr.type = cpu_to_le32(VIRTIO_GPU_CMD_RESOURCE_CREATE_BLOB);
  	cmd_p->hdr.ctx_id = cpu_to_le32(params->ctx_id);
+@@ -1529,11 +1584,13 @@ virtio_gpu_cmd_resource_create_blob(struct virtio_gpu_device *vgdev,
+ 	vbuf->data_buf = ents;
+ 	vbuf->data_size = sizeof(*ents) * nents;
+ 
+-	virtio_gpu_queue_ctrl_buffer(vgdev, vbuf);
+-	bo->created = true;
++	ret = virtio_gpu_queue_create(vgdev, bo, vbuf, objs, NULL);
++	if (ret)
++		return ret;
+ 
+ 	if (nents)
+ 		bo->attached = true;
++	return 0;
+ }
+ 
+ void virtio_gpu_cmd_set_scanout_blob(struct virtio_gpu_device *vgdev,
 diff --git a/drivers/gpu/drm/virtio/virtgpu_vram.c b/drivers/gpu/drm/virtio/virtgpu_vram.c
-index e8a9d6d62e4c245897b72ce1fc3b251db2b1cc19..061d418562e3d0b83b28283db7a0e25f233a85cd 100644
+index e8a9d6d62e4c245897b72ce1fc3b251db2b1cc19..1c5e420eb2876881e3a467497315a4c4eacf4cc7 100644
 --- a/drivers/gpu/drm/virtio/virtgpu_vram.c
 +++ b/drivers/gpu/drm/virtio/virtgpu_vram.c
 @@ -25,6 +25,8 @@ static void virtio_gpu_vram_free(struct drm_gem_object *obj)
@@ -413,28 +588,28 @@ index e8a9d6d62e4c245897b72ce1fc3b251db2b1cc19..061d418562e3d0b83b28283db7a0e25f
  	/* Create fake offset */
  	ret = drm_gem_create_mmap_offset(obj);
  	if (ret)
-@@ -222,12 +239,29 @@ int virtio_gpu_vram_create(struct virtio_gpu_device *vgdev,
+@@ -222,12 +239,28 @@ int virtio_gpu_vram_create(struct virtio_gpu_device *vgdev,
  	if (ret)
  		goto err_release_obj;
  
+-	virtio_gpu_cmd_resource_create_blob(vgdev, &vram->base, params, NULL,
+-					    0);
 +	/* The command holds the object until its answer is processed. */
 +	if (objs)
 +		virtio_gpu_array_add_obj(objs, obj);
- 	virtio_gpu_cmd_resource_create_blob(vgdev, &vram->base, params, NULL,
--					    0);
-+					    0, objs);
-+	if (wait_created) {
++	ret = virtio_gpu_cmd_resource_create_blob(vgdev, &vram->base, params,
++						  NULL, 0, objs);
++	if (!ret && wait_created)
 +		ret = virtio_gpu_object_wait_created(vgdev, &vram->base);
-+		if (ret) {
-+			/*
-+			 * The host never made the resource: free the object
-+			 * without a RESOURCE_UNREF, once the command lets go
-+			 * of it.
-+			 */
-+			vram->base.created = false;
-+			drm_gem_object_put(obj);
-+			return ret;
-+		}
++	if (ret) {
++		/*
++		 * The host never made the resource, or never will: free the
++		 * object without a RESOURCE_UNREF, once a command that reached
++		 * the ring lets go of it.
++		 */
++		vram->base.created = false;
++		drm_gem_object_put(obj);
++		return ret;
 +	}
  	if (params->blob_flags & VIRTGPU_BLOB_FLAG_USE_MAPPABLE) {
  		ret = virtio_gpu_vram_map(&vram->base);
@@ -445,7 +620,7 @@ index e8a9d6d62e4c245897b72ce1fc3b251db2b1cc19..061d418562e3d0b83b28283db7a0e25f
  			return ret;
  		}
  	}
-@@ -236,6 +270,7 @@ int virtio_gpu_vram_create(struct virtio_gpu_device *vgdev,
+@@ -236,6 +269,7 @@ int virtio_gpu_vram_create(struct virtio_gpu_device *vgdev,
  	return 0;
  
  err_release_obj:
