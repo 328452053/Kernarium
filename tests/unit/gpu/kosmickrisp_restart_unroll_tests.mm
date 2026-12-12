@@ -45,8 +45,8 @@
  *    earlier pass, and when the heap the unrolls share overflows;
  *  - an occlusion query spanning the pass counts the same samples;
  *  - a command buffer submitted again replays with the index data it finds;
- *  - Metal refusing a command buffer or an encoder fails the recording, and
- *    the next one succeeds.
+ *  - Metal refusing a command buffer or an encoder fails the recording, the
+ *    encoder that resumes a split pass included, and the next one succeeds.
  *
  * It counts Metal calls by replacing selectors of the command buffer class and
  * of the device, so the counts depend on what the driver records, not on how
@@ -83,6 +83,9 @@ std::atomic<uint64_t> largest_heap{0};
  * have been made (negative: never). */
 std::atomic<bool> refuse_compute{false};
 std::atomic<int> buffers_before_refusal{-1};
+/* Refuse the first render encoder asked for once this many more command
+ * buffers have been begun (negative: never). */
+std::atomic<int> begins_before_render_refusal{-1};
 
 std::mutex allocator_mutex;
 NSMutableSet* recording_allocators = nil;
@@ -99,6 +102,8 @@ IMP new_heap_implementation = nullptr;
  * unchanged. */
 void counted_begin(id receiver, SEL command, void* allocator) {
     command_buffers.fetch_add(1, std::memory_order_relaxed);
+    if (const int left = begins_before_render_refusal.load(); left > 0)
+        begins_before_render_refusal.store(left - 1);
     {
         std::lock_guard lock(allocator_mutex);
         [recording_allocators addObject:(__bridge id)allocator];
@@ -108,6 +113,10 @@ void counted_begin(id receiver, SEL command, void* allocator) {
 
 void* counted_render(id receiver, SEL command, void* descriptor) {
     render_encoders.fetch_add(1, std::memory_order_relaxed);
+    if (begins_before_render_refusal.load() == 0) {
+        begins_before_render_refusal.store(-1);
+        return nullptr;
+    }
     return reinterpret_cast<void* (*)(id, SEL, void*)>(render_implementation)(
         receiver, command, descriptor);
 }
@@ -793,7 +802,8 @@ VkResult Fixture::record(const Scene& scene, bool restart, VkCommandBuffer comma
         rendering.layerCount = 1;
         rendering.colorAttachmentCount = 1;
         rendering.pColorAttachments = &attachment;
-        if (p != 0)
+        /* Behind the draws of the pass before, or of a shader's copy. */
+        if (p != 0 || scene.shader_write)
             barrier(VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                 VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
                 VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
@@ -1041,13 +1051,29 @@ Scene several_passes() {
 }
 
 /* Long passes, each after a transfer that rewrites what it draws from: more
- * of them than the driver splits a command buffer for. */
+ * of them than the driver splits a command buffer for. Every other pass draws
+ * half its triangles, in indices of the same length, so that one drawn from
+ * what the pass before left there shows. */
 Scene written_passes(uint32_t passes, uint32_t draws) {
     Scene scene;
     scene.upload = true;
     scene.passes.push_back(pass_of(draws, 0, true));
-    for (uint32_t p = 1; p < passes; ++p)
-        scene.passes.push_back(pass_of(draws, p * 100));
+    for (uint32_t p = 1; p < passes; ++p) {
+        Pass pass = pass_of(draws, p * 100);
+        for (Draw& draw : pass.draws)
+            draw.half = p % 2 != 0;
+        scene.passes.push_back(std::move(pass));
+    }
+    return scene;
+}
+
+/* A long pass with, after its first draws, indirect ones between the direct:
+ * each of those unrolls in order, in compute that keeps the draw after it from
+ * running ahead of the command buffer. */
+Scene compute_between(uint32_t first, uint32_t pairs) {
+    Scene scene = single_pass(first + 2 * pairs, true);
+    for (uint32_t pair = 0; pair < pairs; ++pair)
+        scene.passes[0].draws[first + 2 * pair].indirect = true;
     return scene;
 }
 
@@ -1203,6 +1229,12 @@ int main(int argc, char** argv) {
         expect(result.cost.command_buffers == 17,
             "split-bound: a recording did not stop splitting at its limit");
     }
+    /* A split is repaid by the draws before it: a pass that has to split
+     * again records as many once more first. */
+    if (selected("compute-between")) {
+        const auto result = compare(fixture, "compute-between", compute_between(30, 12));
+        bounded("compute-between", result, 4, 45, 45);
+    }
     /* What a shader of an earlier pass wrote is read, not what was there
      * before it ran. */
     if (selected("shader-write")) {
@@ -1254,12 +1286,20 @@ int main(int argc, char** argv) {
         const auto reference = fixture.render(scene, false);
         /* Each refusal fails the recording, which is never submitted: the
          * command buffer a pass is split into (the second of the recording,
-         * after its first), and, at its end, the command buffer and the
-         * compute encoder of the pass's unrolls. */
+         * after its first), the render encoder that resumes the pass there,
+         * and, at the recording's end, the command buffer and the compute
+         * encoder of the pass's unrolls. */
         buffers_before_refusal = 1;
         const auto no_split = fixture.render(written, true);
         buffers_before_refusal = -1;
         expect(no_split.record != VK_SUCCESS, "refusal: a refused split went unseen");
+        /* The pass resumes on the split's command buffer, the second the
+         * recording begins. */
+        begins_before_render_refusal = 2;
+        const auto no_render = fixture.render(written, true);
+        expect(begins_before_render_refusal.exchange(-1) == -1,
+            "refusal: no render encoder followed the split");
+        expect(no_render.record != VK_SUCCESS, "refusal: a refused render encoder went unseen");
         fixture.before_end = [] { buffers_before_refusal = 0; };
         const auto no_buffer = fixture.render(scene, true);
         buffers_before_refusal = -1;
