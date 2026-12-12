@@ -1398,6 +1398,8 @@ final class AppModel {
     var adbWatchInterval = Duration.seconds(2)
     /// Whether VoiceOver is running; a test answers for it.
     @ObservationIgnored var voiceOverRunning: @MainActor () -> Bool = { UIAccessibility.isVoiceOverRunning }
+    /// Whether Switch Control is running; a test answers for it.
+    @ObservationIgnored var switchControlRunning: @MainActor () -> Bool = { UIAccessibility.isSwitchControlRunning }
     /// What VoiceOver is told of its own accord; a test collects it.
     @ObservationIgnored var announcer: @MainActor (_ text: String, _ queued: Bool, _ highPriority: Bool) -> Void = {
         VoiceOver.announce($0, queued: $1, priority: $2 ? .high : nil)

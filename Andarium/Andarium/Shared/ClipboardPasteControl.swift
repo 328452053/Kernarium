@@ -18,8 +18,8 @@ protocol ClipboardPasting: AnyObject {
 }
 
 /// The load of one tap of the Paste control: the plain text of the first
-/// provider (item zero), and its HTML where it has that too; a copy whose first
-/// item has no text has nothing to paste, whatever its other items hold. This is the one
+/// provider that has text, and its HTML where it has that too; a copy with no
+/// text in any item has nothing to paste. This is the one
 /// place the device's pasteboard content is read for the control, and iOS
 /// shows no prompt for it because the person tapped the system's control.
 /// `done` is called once, on the main actor, unless the load was cancelled,
@@ -34,7 +34,7 @@ final class ClipboardPasteLoad {
     private var finished = false
 
     func start(providers: [NSItemProvider], done: @escaping @MainActor (ClipboardFrame.Body?) -> Void) {
-        guard let provider = providers.first, provider.canLoadObject(ofClass: NSString.self) else {
+        guard let provider = providers.first(where: { $0.canLoadObject(ofClass: NSString.self) }) else {
             finish(nil, done)
             return
         }
@@ -110,7 +110,7 @@ struct ClipboardPasteControl: UIViewRepresentable {
 final class ClipboardPasteTarget: UIView {
     /// What the row gets while the system reports no size for the control: room for its words, and no less than the
     /// control's own height, below which iOS draws it blank and ignores taps.
-    static let fallbackSize = CGSize(width: 160, height: 35)
+    static let fallbackSize = CGSize(width: 100, height: 35)
     /// How often, and how many times, the control is asked for its size after it is in a window: the system reports
     /// it a moment later and lays nothing out when it does. The control stays hidden until it is laid out at that
     /// size, so it is never tappable anywhere else; after the last check it shows where it is.
@@ -128,11 +128,12 @@ final class ClipboardPasteTarget: UIView {
     init(paste: any ClipboardPasting, hint: String? = nil, controlSize: (() -> CGSize)? = nil) {
         self.paste = paste
         let configuration = UIPasteControl.Configuration()
-        configuration.displayMode = .iconAndLabel
+        // As near the notices' bordered Dismiss as the system draws this control: their words on their fill, in
+        // the same capsule. It is taller than theirs: below 34 points iOS draws it blank and ignores taps.
+        configuration.displayMode = .labelOnly
         configuration.cornerStyle = .capsule
-        // The app's prominent button on a notice (`View.noticePrimaryButton`).
-        configuration.baseBackgroundColor = NoticeBacking.prominentFill
-        configuration.baseForegroundColor = .white
+        configuration.baseBackgroundColor = NoticeBacking.borderedFill
+        configuration.baseForegroundColor = NoticeBacking.buttonWords
         let system = UIPasteControl(configuration: configuration)
         control = system
         self.controlSize = controlSize ?? { system.intrinsicContentSize }

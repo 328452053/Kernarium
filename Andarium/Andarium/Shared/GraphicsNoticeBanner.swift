@@ -56,7 +56,9 @@ struct GraphicsNoticeBanner: View {
 /// banners reaches the guest. When the notices are together taller than the
 /// room (a short window), it scrolls instead, wider than the banners and
 /// taller than the room only by the room their shadow needs, so every Dismiss
-/// can be reached and the side keys stay tappable.
+/// can be reached and the side keys stay tappable. The Paste card stands above
+/// the column and never scrolls: iOS refuses a Paste control that is partly
+/// clipped.
 struct SessionNoticesOverlay: View {
     @Environment(AppModel.self) private var model
     @Environment(\.heatQuestionPatience) private var patience
@@ -70,8 +72,21 @@ struct SessionNoticesOverlay: View {
             || model.thermalNotice.isShowing || model.cameraNoticeShowing || opening != nil || failure != nil
             || model.locationBanner != nil || model.locationConfirmationShowing || model.clipboardNotice != nil
             || model.clipboardOffer != nil
-        NoticeColumn {
-            column(denial: denial, opening: opening, failure: failure)
+        VStack(spacing: StatsPlacement.noticeGap) {
+            // The Paste card neither moves nor fades while it can be tapped: iOS asks the person for permission
+            // when a tap lands on a control that does. So it is above the column, where no later notice pushes it
+            // and no scroll view clips it, it comes and goes with no transition, and it draws over a notice that
+            // slides in or out below it. Each offer draws a fresh control (`ClipboardOffer.swift`).
+            if let offer = model.clipboardOffer, let paste = model.clipboardPaste {
+                ClipboardOfferBanner(paste: paste, close: { model.endClipboardOffer() })
+                    .id(offer.id)
+                    .transaction { $0.animation = nil }
+                    .transition(.identity)
+                    .zIndex(1)
+            }
+            NoticeColumn {
+                column(denial: denial, opening: opening, failure: failure)
+            }
         }
         .padding(.top, showing ? StatsPlacement.noticeTop(statsShowing: model.session.showStats, lift: model.hudLift) : 0)
         .animation(.easeInOut(duration: 0.2), value: denial)
@@ -112,15 +127,6 @@ struct SessionNoticesOverlay: View {
 
     private func column(denial: NetworkDenial?, opening: AppOpenRequest?, failure: AppOpenBanner?) -> some View {
         VStack(spacing: StatsPlacement.noticeGap) {
-            // The Paste card neither moves nor fades while it can be tapped: iOS asks the person for permission
-            // when a tap lands on a control that does. So it is first, where no later notice pushes it, and it comes
-            // and goes with no transition. Each offer draws a fresh control (`ClipboardOffer.swift`).
-            if let offer = model.clipboardOffer, let paste = model.clipboardPaste {
-                ClipboardOfferBanner(paste: paste, close: { model.endClipboardOffer() })
-                    .id(offer.id)
-                    .transaction { $0.animation = nil }
-                    .transition(.identity)
-            }
             if let opening {
                 AppOpenPill(request: opening)
                     .transition(.move(edge: .top).combined(with: .opacity))

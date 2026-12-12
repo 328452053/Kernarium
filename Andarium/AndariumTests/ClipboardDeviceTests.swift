@@ -193,10 +193,16 @@ struct ClipboardDeviceTests {
         #expect(body == .some(ClipboardFrame.Body(plain: "plain text", html: "<p>plain text</p>")))
     }
 
-    @Test func onlyTheFirstProviderIsRead() async {
+    /// One item is pasted, the first with text: the card is offered when any item has text, so an item before it
+    /// that has none must not end the tap in a failure.
+    @Test func theFirstProviderWithTextIsReadAndNoOther() async {
         #expect(await load([provider(text: "first"), provider(text: "second")]) == .some(ClipboardFrame.Body(plain: "first")))
-        // Another item's text was never meant for Android.
-        #expect(await load([provider(), provider(text: "second"), provider(text: "third")]) == .some(nil))
+        #expect(
+            await load([provider(), provider(text: "second"), provider(text: "third")])
+                == .some(ClipboardFrame.Body(plain: "second")))
+        #expect(
+            await load([provider(html: "<p>only markup</p>"), provider(text: "second")])
+                == .some(ClipboardFrame.Body(plain: "second")), "the markup of another item is not the text's")
     }
 
     @Test func markupOfAnItemWithNoTextIsDropped() async {

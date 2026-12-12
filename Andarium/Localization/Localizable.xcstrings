@@ -5999,25 +5999,25 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Copiado en este dispositivo"
+            "value" : "Texto copiado"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このデバイスでコピーしました"
+            "value" : "このデバイスでコピー"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已在此设备上拷贝"
+            "value" : "此设备已拷贝"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已在此裝置上拷貝"
+            "value" : "此裝置已拷貝"
           }
         }
       }
@@ -17668,7 +17668,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已在此裝置上拷貝文字。「貼上」按鈕在螢幕頂部。"
+            "value" : "已在此裝置上拷貝文字。「貼上」按鈕在螢幕頂端。"
           }
         }
       }

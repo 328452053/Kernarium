@@ -338,8 +338,10 @@ struct AppEntry {
         model.bluetoothLE = bluetoothLE
         model.bluetoothReleaseOffers = BluetoothFeature.offered(byRelease: screen != "home-bluetooth-not-offered")
         model.bluetoothAccess = .notDetermined
-        // The mock release names the clipboard only on the screens of its row.
+        // The mock release names the clipboard only on the screens of its row, which show it as a release that
+        // offers sync would.
         model.clipboardOffered = ["home-clipboard", "home-clipboard-on"].contains(screen)
+        if model.clipboardOffered { model.clipboardSyncOffered = true }
         if screen == "session-clipboard-offer" { model.clipboardPaste = PreviewClipboardPasting(model: model) }
         if voiceOver {
             model.voiceOverRunning = { true }

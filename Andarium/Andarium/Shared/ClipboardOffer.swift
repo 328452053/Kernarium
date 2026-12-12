@@ -7,7 +7,7 @@ import SwiftUI
 /// The card over the session that offers to send a copy made on this device to Android: it holds the system's Paste
 /// control, whose tap reads the pasteboard with no prompt. The run's clipboard says when there is something to
 /// offer (`ClipboardSync.checkOffer`), from the pasteboard's change count and whether it holds text, never its
-/// text. The card goes by itself after `lingerFor` (never while VoiceOver runs), with its close button, on a tap, on
+/// text. The card goes by itself after `lingerFor` (never while VoiceOver or Switch Control runs), with its close button, on a tap, on
 /// the next copy (which brings a card of its own), and with the run or the application leaving the front.
 struct ClipboardOffer: Equatable, Identifiable {
     /// The offer's number. Each offer draws a fresh control: iOS refuses a control that was made before the
@@ -26,8 +26,9 @@ extension AppModel {
         announce(ClipboardWords.offerAnnouncement)
         clipboardOfferExpiry?.cancel()
         clipboardOfferExpiry = nil
-        // A person who has VoiceOver on is not hurried: the card stays until a tap, a close or the next copy.
-        guard !voiceOverRunning() else { return }
+        // A person on VoiceOver or Switch Control is not hurried: the card stays until a tap, a close or the next
+        // copy.
+        guard !voiceOverRunning(), !switchControlRunning() else { return }
         clipboardOfferExpiry = Task { [weak self] in
             await self?.clipboardNoticeSleep(ClipboardOffer.lingerFor)
             guard !Task.isCancelled else { return }
@@ -44,47 +45,43 @@ extension AppModel {
     }
 }
 
-/// The card: a caption and a close button over the system's Paste control. It must stay opaque and still: iOS
-/// refuses a Paste control that is faded, covered, scaled down or moving (the tap then asks the person for
-/// permission), so nothing here, and nothing in the notice column around it, sets an opacity, a blur or a scale on
-/// the card or animates it.
+/// The card: one row like the notice banners, with an icon, the caption, the system's Paste control and a close
+/// button. It must stay opaque and still: iOS refuses a Paste control that is faded, covered, scaled down or moving
+/// (the tap then asks the person for permission), so nothing here, and nothing in the notices around it, sets an
+/// opacity, a blur or a scale on the card or animates it.
 struct ClipboardOfferBanner: View {
     let paste: any ClipboardPasting
     let close: () -> Void
 
     var body: some View {
-        VStack(alignment: .trailing, spacing: 6) {
-            HStack(spacing: 12) {
-                Image(systemName: "doc.on.doc")
-                    .font(.title3)
-                    .foregroundStyle(Color.accentColor)
-                    .frame(width: 28)
-                    .accessibilityHidden(true)
-                Text(ClipboardWords.offerCaption)
-                    .noticeTitleText()
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-                Button(action: close) {
-                    Image(systemName: "xmark")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        // A 44-point target, drawn as the 28-point mark.
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .padding(-8)
-                .accessibilityLabel(AndroidAppsWords.dismiss)
-                .accessibilityIdentifier("clipboard-offer-close")
-            }
+        HStack(alignment: .center, spacing: 12) {
+            Image(systemName: "doc.on.doc")
+                .font(.title3)
+                .foregroundStyle(Color.accentColor)
+                .accessibilityHidden(true)
+            Text(ClipboardWords.offerCaption)
+                .noticeTitleText()
+                .fixedSize(horizontal: false, vertical: true)
             ClipboardPasteControl(paste: paste, hint: ClipboardWords.offerHint)
                 .fixedSize()
                 .accessibilityIdentifier("clipboard-offer-paste")
+            Button(action: close) {
+                Image(systemName: "xmark")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    // A 44-point target, drawn as the 28-point mark.
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(-8)
+            .accessibilityLabel(AndroidAppsWords.dismiss)
+            .accessibilityIdentifier("clipboard-offer-close")
         }
         .padding(.vertical, 10)
         .padding(.horizontal, 14)
-        .frame(maxWidth: 480)
         .noticeBacking()
+        .frame(maxWidth: 480)
         .padding(.horizontal, 24)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("clipboard-offer")
