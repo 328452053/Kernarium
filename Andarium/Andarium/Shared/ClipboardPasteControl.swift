@@ -112,7 +112,8 @@ final class ClipboardPasteTarget: UIView {
     /// control's own height, below which iOS draws it blank and ignores taps.
     static let fallbackSize = CGSize(width: 160, height: 35)
     /// How often, and how many times, the control is asked for its size after it is in a window: the system reports
-    /// it a moment later and lays nothing out when it does.
+    /// it a moment later and lays nothing out when it does. The control stays hidden until it is laid out at that
+    /// size, so it is never tappable anywhere else; after the last check it shows where it is.
     static let sizeCheckInterval = DispatchTimeInterval.milliseconds(50)
     static let sizeChecks = 40
 
@@ -162,13 +163,20 @@ final class ClipboardPasteTarget: UIView {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        guard window != nil else { return }
+        control.isHidden = true
         awaitSize(checksLeft: Self.sizeChecks)
     }
 
     private func awaitSize(checksLeft: Int) {
         guard window != nil else { return }
         remeasure()
-        guard checksLeft > 0, !Self.isReported(controlSize()) else { return }
+        let size = controlSize()
+        let placed = Self.isReported(size) && abs(bounds.width - size.width) < 1 && abs(bounds.height - size.height) < 1
+        guard !placed, checksLeft > 0 else {
+            control.isHidden = false
+            return
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.sizeCheckInterval) { [weak self] in
             self?.awaitSize(checksLeft: checksLeft - 1)
         }

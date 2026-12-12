@@ -253,20 +253,42 @@ struct ClipboardDeviceTests {
     }
 
     /// The system reports the control's size a moment after it is in a window, and lays nothing out when it does:
-    /// the target asks again until it has it, so the row gets the control's own size and not the fallback.
+    /// the target asks again until it has it, so the row gets the control's own size and not the fallback, and the
+    /// control is hidden (so never tappable at another place) until it is laid out at that size.
     @Test(.timeLimit(.minutes(1))) func theRowTakesTheSizeReportedAfterTheControlIsInAWindow() async throws {
         var size = CGSize.zero
         let target = ClipboardPasteTarget(paste: SizeProbePaste(), controlSize: { size })
+        let control = try #require(target.subviews.compactMap { $0 as? UIPasteControl }.first)
         let lease = try await HostWindow.take()
         defer { lease.give() }
         let root = UIViewController()
         lease.window.rootViewController = root
         root.view.addSubview(target)
         #expect(target.measured == ClipboardPasteTarget.fallbackSize)
+        #expect(control.isHidden)
         try await Task.sleep(for: .milliseconds(120))
         size = CGSize(width: 87, height: 34)
         for _ in 0..<200 where target.measured != size { try await Task.sleep(for: .milliseconds(10)) }
         #expect(target.measured == size)
+        #expect(control.isHidden, "not yet laid out at the size")
+        target.frame = CGRect(origin: .zero, size: size)
+        for _ in 0..<200 where control.isHidden { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(!control.isHidden)
+    }
+
+    /// A size that never comes leaves the control shown where it is, at the fallback.
+    @Test(.timeLimit(.minutes(1))) func aControlWithNoSizeIsShownAfterTheLastCheck() async throws {
+        let target = ClipboardPasteTarget(paste: SizeProbePaste(), controlSize: { .zero })
+        let control = try #require(target.subviews.compactMap { $0 as? UIPasteControl }.first)
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let root = UIViewController()
+        lease.window.rootViewController = root
+        root.view.addSubview(target)
+        #expect(control.isHidden)
+        for _ in 0..<600 where control.isHidden { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(!control.isHidden)
+        #expect(target.measured == ClipboardPasteTarget.fallbackSize)
     }
 
     @Test func providersWithNoTextGiveNothingToPaste() async {
