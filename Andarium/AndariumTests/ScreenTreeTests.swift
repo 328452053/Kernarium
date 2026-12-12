@@ -49,7 +49,8 @@ struct ScreenTreeTests {
             if made.subviews.contains(where: { $0.accessibilityLabel?.contains(words) == true }) { screen = made }
         }
         let root = try #require(screen, "no image view took the words: is application accessibility on?")
-        #expect(ScreenTree.first(in: root) { $0.accessibilityLabel?.contains(words) == true } == nil)
+        let taken = ScreenTree.first(in: root) { $0.accessibilityLabel?.contains(words) == true }
+        #expect(taken == nil)
         #expect(!ScreenTree.labels(in: root).contains { $0.contains(words) })
         #expect(!ScreenTree.distinctNodes(in: root).contains { $0.accessibilityLabel?.contains(words) == true })
     }
@@ -59,7 +60,8 @@ struct ScreenTreeTests {
         #expect(image.accessibilityLabel == Self.words, "the view does not answer the words, and this proves nothing")
         #expect(!ScreenTree.nodes(in: root).contains(image))
         #expect(!ScreenTree.distinctNodes(in: root).contains(image))
-        #expect(ScreenTree.first(in: root) { $0.accessibilityLabel == Self.words } == nil)
+        let found = ScreenTree.first(in: root) { $0.accessibilityLabel == Self.words }
+        #expect(found == nil)
         #expect(ScreenTree.element(labelled: Self.words, in: root) == nil)
         #expect(ScreenTree.button(labelled: Self.words, in: root) == nil)
         #expect(ScreenTree.control(labelled: Self.words, in: root) == nil)
