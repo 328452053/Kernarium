@@ -43,12 +43,12 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  drivers/gpu/drm/virtio/virtgpu_ioctl.c     |  2 +-
  drivers/gpu/drm/virtio/virtgpu_object.c    | 81 ++++++++++++++++++++--
  drivers/gpu/drm/virtio/virtgpu_prime.c     |  2 +-
- drivers/gpu/drm/virtio/virtgpu_vq.c        | 35 ++++++++--
+ drivers/gpu/drm/virtio/virtgpu_vq.c        | 43 ++++++++++--
  drivers/gpu/drm/virtio/virtgpu_vram.c      | 41 ++++++++++-
- 7 files changed, 187 insertions(+), 19 deletions(-)
+ 7 files changed, 194 insertions(+), 20 deletions(-)
 
 diff --git a/drivers/gpu/drm/virtio/virtgpu_drv.h b/drivers/gpu/drm/virtio/virtgpu_drv.h
-index 123d40174886823dd0994e892be6f3d71c4f1c13..81cfae58b4f7b7dfc1031457e645f58c68112761 100644
+index 6e0248eb416becc61c14436b544240dab1d139bc..6dd67238c2e25bbc8473e10d5c630cb891f3fb4a 100644
 --- a/drivers/gpu/drm/virtio/virtgpu_drv.h
 +++ b/drivers/gpu/drm/virtio/virtgpu_drv.h
 @@ -56,6 +56,32 @@
@@ -100,7 +100,7 @@ index 123d40174886823dd0994e892be6f3d71c4f1c13..81cfae58b4f7b7dfc1031457e645f58c
  	/*
  	 * Level 0 of a classic 3D resource that a dma-buf can map: a single
  	 * 2D image whose guest pages hold a copy of the host's storage.
-@@ -469,7 +504,8 @@ virtio_gpu_cmd_resource_create_blob(struct virtio_gpu_device *vgdev,
+@@ -471,7 +506,8 @@ virtio_gpu_cmd_resource_create_blob(struct virtio_gpu_device *vgdev,
  				    struct virtio_gpu_object *bo,
  				    struct virtio_gpu_object_params *params,
  				    struct virtio_gpu_mem_entry *ents,
@@ -110,7 +110,7 @@ index 123d40174886823dd0994e892be6f3d71c4f1c13..81cfae58b4f7b7dfc1031457e645f58c
  void
  virtio_gpu_cmd_set_scanout_blob(struct virtio_gpu_device *vgdev,
  				uint32_t scanout_id,
-@@ -506,6 +542,8 @@ int virtio_gpu_object_create(struct virtio_gpu_device *vgdev,
+@@ -508,6 +544,8 @@ int virtio_gpu_object_create(struct virtio_gpu_device *vgdev,
  			     struct virtio_gpu_object_params *params,
  			     struct virtio_gpu_object **bo_ptr,
  			     struct virtio_gpu_fence *fence);
@@ -119,7 +119,7 @@ index 123d40174886823dd0994e892be6f3d71c4f1c13..81cfae58b4f7b7dfc1031457e645f58c
  
  bool virtio_gpu_is_shmem(struct virtio_gpu_object *bo);
  
-@@ -537,7 +575,8 @@ void virtio_gpu_host_blob_unregister(struct virtio_gpu_device *vgdev);
+@@ -539,7 +577,8 @@ void virtio_gpu_host_blob_unregister(struct virtio_gpu_device *vgdev);
  bool virtio_gpu_is_vram(struct virtio_gpu_object *bo);
  int virtio_gpu_vram_create(struct virtio_gpu_device *vgdev,
  			   struct virtio_gpu_object_params *params,
@@ -276,10 +276,25 @@ index 7f69e658d652af78f38d0f53ec1b2fe0f8a47d95..0620d70b58f0a4feba93a0c9b6f632e8
  
  	dma_buf_unpin(attach);
 diff --git a/drivers/gpu/drm/virtio/virtgpu_vq.c b/drivers/gpu/drm/virtio/virtgpu_vq.c
-index 592ad4f9b100d9e90a15cd27b18ff3551b93721d..9cbb91f9f7f9ff15e5f6f5014611e8d6dab02e31 100644
+index f7e7d212fc67c21e17ed06c8286c5903310c0ae8..0b2de12acbcd3ba7bd84331c64ea831d9fe3a69b 100644
 --- a/drivers/gpu/drm/virtio/virtgpu_vq.c
 +++ b/drivers/gpu/drm/virtio/virtgpu_vq.c
-@@ -617,6 +617,22 @@ static void virtio_gpu_queue_cursor(struct virtio_gpu_device *vgdev,
+@@ -214,7 +214,13 @@ void virtio_gpu_reclaim_vbufs(struct virtio_gpu_device *vgdev)
+ 	while ((vbuf = virtqueue_detach_unused_buf(vgdev->ctrlq.vq))) {
+ 		if (vbuf->objs)
+ 			virtio_gpu_array_put_free(vbuf->objs);
+-		if (vbuf->resp_cb_data)
++		/*
++		 * Only an unreference owns its object: a creation also names
++		 * one, which its caller and the array above still hold.
++		 */
++		if (vbuf->resp_cb_data &&
++		    ((struct virtio_gpu_ctrl_hdr *)vbuf->buf)->type ==
++			    cpu_to_le32(VIRTIO_GPU_CMD_RESOURCE_UNREF))
+ 			virtio_gpu_cleanup_object(vbuf->resp_cb_data);
+ 		free_vbuf(vgdev, vbuf);
+ 	}
+@@ -651,6 +657,22 @@ static void virtio_gpu_queue_cursor(struct virtio_gpu_device *vgdev,
   */
  
  /* create a basic resource */
@@ -302,7 +317,7 @@ index 592ad4f9b100d9e90a15cd27b18ff3551b93721d..9cbb91f9f7f9ff15e5f6f5014611e8d6
  void virtio_gpu_cmd_create_resource(struct virtio_gpu_device *vgdev,
  				    struct virtio_gpu_object *bo,
  				    struct virtio_gpu_object_params *params,
-@@ -626,9 +642,12 @@ void virtio_gpu_cmd_create_resource(struct virtio_gpu_device *vgdev,
+@@ -660,9 +682,12 @@ void virtio_gpu_cmd_create_resource(struct virtio_gpu_device *vgdev,
  	struct virtio_gpu_resource_create_2d *cmd_p;
  	struct virtio_gpu_vbuffer *vbuf;
  
@@ -316,7 +331,7 @@ index 592ad4f9b100d9e90a15cd27b18ff3551b93721d..9cbb91f9f7f9ff15e5f6f5014611e8d6
  
  	cmd_p->hdr.type = cpu_to_le32(VIRTIO_GPU_CMD_RESOURCE_CREATE_2D);
  	cmd_p->resource_id = cpu_to_le32(bo->hw_res_handle);
-@@ -1182,9 +1201,12 @@ virtio_gpu_cmd_resource_create_3d(struct virtio_gpu_device *vgdev,
+@@ -1216,9 +1241,12 @@ virtio_gpu_cmd_resource_create_3d(struct virtio_gpu_device *vgdev,
  	struct virtio_gpu_resource_create_3d *cmd_p;
  	struct virtio_gpu_vbuffer *vbuf;
  
@@ -330,7 +345,7 @@ index 592ad4f9b100d9e90a15cd27b18ff3551b93721d..9cbb91f9f7f9ff15e5f6f5014611e8d6
  
  	cmd_p->hdr.type = cpu_to_le32(VIRTIO_GPU_CMD_RESOURCE_CREATE_3D);
  	cmd_p->resource_id = cpu_to_le32(bo->hw_res_handle);
-@@ -1475,13 +1497,18 @@ virtio_gpu_cmd_resource_create_blob(struct virtio_gpu_device *vgdev,
+@@ -1509,13 +1537,18 @@ virtio_gpu_cmd_resource_create_blob(struct virtio_gpu_device *vgdev,
  				    struct virtio_gpu_object *bo,
  				    struct virtio_gpu_object_params *params,
  				    struct virtio_gpu_mem_entry *ents,
