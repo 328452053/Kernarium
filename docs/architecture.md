@@ -27,7 +27,8 @@ An emulator archive is self-contained: CMake merges object libraries rather
 than linking static archives, and `scripts/build-xcframework.sh` rejects
 undefined first-party symbols or exported `uml_emulator_` symbols outside
 `darwin/api/include/uml`. Assembly-visible CPU and TLB layout lives in
-`darwin/cpu/arm64/layout/assembly_offsets.h`; test-only hooks stay in
+`darwin/cpu/arm64/layout/`: `assembly_offsets.h`, and `tlb_victim.h` for the
+offsets that are no input of the AOT artifact. Test-only hooks stay in
 test/support targets.
 
 ## Runtime ownership

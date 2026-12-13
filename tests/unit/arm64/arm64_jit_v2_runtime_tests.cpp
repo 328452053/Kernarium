@@ -27,6 +27,7 @@
 #include <execinfo.h>
 #include <limits>
 #include <memory>
+#include <new>
 #include <pthread.h>
 #include <set>
 #include <thread>
@@ -1648,6 +1649,18 @@ void a_site_table_refuses_what_would_pass_its_capacity()
 	require(v2::site_capacity(1024) == v2::UnitBuilder::maximum_sites);
 }
 
+/* The thunk reads a site's helper and flags as one halfword, which is zero
+ * for a plain read whatever the memory the record was made in held. */
+void a_plain_sites_kind_has_no_padding()
+{
+	alignas(v2::MemSite) std::array<std::byte, sizeof(v2::MemSite)> storage;
+	storage.fill(std::byte{0xff});
+	const auto *site = ::new (storage.data()) v2::MemSite;
+	std::uint16_t kind = 0xffff;
+	std::memcpy(&kind, storage.data() + UML_V2_SITE_KIND, sizeof(kind));
+	require(site->helper == v2::Helper::memory && kind == 0);
+}
+
 /* A hit never calls the refill; a miss calls it once and the unit goes on at
  * its label with the host's address. */
 void a_hit_skips_the_refill_and_a_miss_calls_it_once()
@@ -2717,6 +2730,7 @@ int main(int argc, char **argv)
 	ROW(install_numbers_the_stubs_from_the_base_it_is_given);
 	ROW(a_stub_that_no_record_numbers_takes_the_fatal_exit);
 	ROW(a_site_table_refuses_what_would_pass_its_capacity);
+	ROW(a_plain_sites_kind_has_no_padding);
 	ROW(a_hit_skips_the_refill_and_a_miss_calls_it_once);
 	ROW(the_terminal_exit_reports_the_instruction_and_its_count);
 	ROW(a_terminal_refill_keeps_the_guests_fpsr_for_the_materializer);
