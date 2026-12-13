@@ -42,6 +42,9 @@ SINGLE_TESTS = 1500
 # tradefed's own include filters).
 MODULE_FILTERS = ("CtsDeqpTestCases", "MctsMediaV2TestCases")
 ROUNDS = 2
+# The status of a job that its place could not take: it ran nothing, and says why
+# in its "error" (a device that was locked, too warm or in use).
+NOT_RUN = "not-run"
 
 
 def invocation_minutes(job: Job) -> int:
@@ -227,6 +230,8 @@ class Finished:
         # module row -> ids of its main and continuation jobs with no result
         self.open: dict[str, list[str]] = {}
         self.errors: dict[str, list[str]] = {}
+        # module row -> why a job of it was NOT RUN (the place could not take it)
+        self.refused: dict[str, list[str]] = {}
         self.job_of: dict[str, Job] = {}
         for job in jobs:
             if job["kind"] not in ("main", "continuation"):
@@ -238,6 +243,9 @@ class Finished:
                 self.unions.setdefault(key, {})
                 if record is None:
                     self.open.setdefault(key, []).append(job["id"])
+                    continue
+                if record["status"] == NOT_RUN:
+                    self.refused.setdefault(key, []).append(record.get("error", NOT_RUN))
                     continue
                 if record["status"] != "ok":
                     self.errors.setdefault(key, []).append(f"{job['id']}: {record['status']}")

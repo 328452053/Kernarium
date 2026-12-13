@@ -67,6 +67,8 @@ class Row:
         self.module = module
         self.unions: dict[str, cts_results.Union] = {}
         self.errors: list[str] = []
+        # Why the jobs of the row that its place could not take were NOT RUN.
+        self.refused: list[str] = []
         self.open = 0
         self.seen = False
 
@@ -76,6 +78,7 @@ class Row:
             return
         self.seen = True
         self.errors += finished.errors.get(key, [])
+        self.refused += finished.refused.get(key, [])
         self.open += len(finished.open.get(key, []))
         for name, union in finished.unions[key].items():
             self.unions.setdefault(name, cts_results.Union()).merge(union)
@@ -86,6 +89,7 @@ class Row:
             self.seen
             and not self.open
             and not self.errors
+            and not self.refused
             and bool(self.unions)
             and all(union.complete for union in self.unions.values())
         )
@@ -105,7 +109,7 @@ class Row:
             "not_run": self.count(cts_results.NOT_RUN),
             "total": sum(union.total for union in self.unions.values()),
             "complete": self.complete,
-            "errors": self.errors,
+            "errors": [*self.errors, *(f"NOT RUN: {reason}" for reason in self.refused)],
             "unfinished": [
                 f"{name}: {union.reason}"
                 for name, union in self.unions.items()
@@ -185,10 +189,17 @@ def evaluate(
         for name in states
     }
     not_run = [
-        {"key": row.module.key, "where": row.module.where}
+        {
+            "key": row.module.key,
+            "where": row.module.where,
+            **({"reason": row.refused[0]} if row.refused else {}),
+        }
         for row in rows
         if not any(union.tests for union in row.unions.values())
-        and not any(PLATFORMS[row.module.where] == platform for platform, _, _ in folders)
+        and (
+            row.refused
+            or not any(PLATFORMS[row.module.where] == platform for platform, _, _ in folders)
+        )
     ]
     absent = {item["key"] for item in not_run}
     incomplete = [
@@ -202,8 +213,10 @@ def evaluate(
     if incomplete:
         reasons.append(f"{len(incomplete)} module row(s) not finished")
     if not_run:
-        places = ", ".join(sorted({item["where"] for item in not_run}))
-        reasons.append(f"{len(not_run)} module row(s) NOT RUN: no results from {places}")
+        places = ", ".join(sorted({item["where"] for item in not_run if "reason" not in item}))
+        refused = sorted({item["reason"] for item in not_run if "reason" in item})
+        why = [f"no results from {places}"] if places else []
+        reasons.append(f"{len(not_run)} module row(s) NOT RUN: {'; '.join([*why, *refused])}")
     if by_state["pending"]:
         reasons.append(f"{len(by_state['pending'])} failure(s) not settled by running alone")
     if due:
@@ -266,7 +279,8 @@ def render(result: Mapping[str, Any]) -> str:
     if result["not_run"]:
         lines += ["## Modules NOT RUN", ""]
         lines += [
-            f"- `{item['key']}` belongs on {item['where']}: no results from there"
+            f"- `{item['key']}` belongs on {item['where']}: "
+            + (item["reason"] if "reason" in item else "no results from there")
             for item in result["not_run"]
         ]
         lines.append("")

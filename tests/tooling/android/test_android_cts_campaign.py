@@ -2,11 +2,13 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """The Android CTS campaign without a guest: its tracked lists, the planner and
 shards, tradefed's arguments, the resume of a campaign folder, the followup
-jobs, the verdict and the aapt stand-in."""
+jobs, the verdict, the device worker against a stand-in device, lease and
+thermal command, and the aapt stand-in."""
 
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import gc
 import io
 import os
@@ -35,6 +37,7 @@ sys.path.insert(0, str(ANDROID / "cts"))
 sys.path.insert(0, str(ANDROID))
 
 import aapt_badging  # noqa: E402
+import cts_device  # noqa: E402
 import cts_guest  # noqa: E402
 import cts_list  # noqa: E402
 import cts_plan  # noqa: E402
@@ -42,6 +45,9 @@ import cts_results  # noqa: E402
 import cts_tradefed  # noqa: E402
 import cts_verdict  # noqa: E402
 import run_android_cts_campaign as runner  # noqa: E402
+
+# cts_device puts the device harness on the path.
+import andarium  # noqa: E402
 
 ARM64, ARM32 = "arm64-v8a", "armeabi-v7a"
 
@@ -938,9 +944,9 @@ class Quick(threading.Event):
         return super().wait(min(timeout or 0.02, 0.02))
 
 
-class Host(unittest.TestCase):
-    """The worker and its guest against a stand-in guest wrapper, adb and
-    tradefed, whose behaviour files in the state directory choose."""
+class StandIns(unittest.TestCase):
+    """A stand-in guest wrapper, adb and tradefed, whose behaviour files in the
+    state directory choose."""
 
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -970,6 +976,7 @@ exit 0""",
         self.script(
             "cts/tools/cts-tradefed",
             f"""[ -f {state}/during ] && cat {state}/during >> {state}/dropbox
+[ -f {state}/hook ] && . {state}/hook
 [ -f {state}/says ] && cat {state}/says
 mkdir -p results
 if [ -f {state}/report.xml ]; then
@@ -1038,6 +1045,10 @@ exit 0""",
     def run(self, result=None):
         with contextlib.redirect_stdout(io.StringIO()):
             return super().run(result)
+
+
+class Host(StandIns):
+    """The worker and its guest on a Mac."""
 
     def worker(self, modules=None):
         modules = modules or (module("M"),)
@@ -1178,6 +1189,650 @@ exit 0""",
         cts_tradefed.kill_tree(process)
         self.assertIsNotNone(process.poll())
         self.assertEqual([b for b in bounds if b is None], [])
+
+
+class StandInConsole:
+    """What ios_device.Console is to the worker: the file the application's
+    console writes, to which the stand-in device and the stand-in tradefed add
+    lines."""
+
+    def __init__(self, device, settings, log):
+        self.device, self.settings, self.log = device, settings, log
+        self.pinned, self.returned = "", False
+
+    def __enter__(self):
+        state = self.device.state
+        for name in ("app-gone", "poweroff"):
+            (state / name).unlink(missing_ok=True)
+        self.device.launches.append(self.settings)
+        self.device.live = {100, 200 + len(self.device.launches)}
+        self.log.write_text(self.device.opening(self.settings))
+        (state / "console-path").write_text(str(self.log))
+        return self
+
+    def __exit__(self, *_exception):
+        self.device.live = {100}
+
+    def running(self):
+        if self.device.flag("poweroff") and not self.returned:
+            self.returned = True
+            with self.log.open("a") as log:
+                log.write("Andarium: runtime returned 0\n")
+        return not self.returned and not self.device.flag("app-gone")
+
+    def mark(self):
+        self.pinned = self.log.read_text()
+
+    def booted(self):
+        return self.pinned
+
+
+class StandInTunnel:
+    def __init__(self, device, port):
+        self.device, self.port = device, port
+
+    def __enter__(self):
+        self.device.tunnels.append(self.port)
+        return self
+
+    def __exit__(self, *_exception):
+        self.device.tunnels.remove(self.port)
+
+
+class StandInDevice(cts_device.DeviceControl):
+    """The test device, as the worker meets it: its lease and thermal command
+    are the real classes' against stand-in scripts, and the files in the state
+    directory choose how it answers the rest."""
+
+    def __init__(self, spec, note, state):
+        super().__init__(spec, note)
+        self.state = state
+        self.calls, self.launches, self.seeded, self.terminated = [], [], [], []
+        self.tunnels = []
+        self.guests = {}
+        self.live = {100}
+
+    def flag(self, name):
+        return (self.state / name).exists()
+
+    def lock_state(self):
+        path = self.state / "lock"
+        return path.read_text().strip() if path.exists() else "unlocked"
+
+    def report_slots(self):
+        self.calls.append("report_slots")
+        if self.flag("reports-short"):
+            raise cts_device.DeviceUnavailable("the device's report store is short", fatal=True)
+
+    def install(self):
+        self.calls.append("install")
+
+    def seed(self, instance, record):
+        self.calls.append(f"seed {instance}")
+        self.seeded.append(record)
+        self.guests[instance] = record
+
+    def instances(self):
+        return set(self.guests)
+
+    def opening(self, settings):
+        """The console of a launch: the lines the worker waits for."""
+        camera = self.guests[settings[andarium.INSTANCE_SETTING]]["camera"]
+        mode = "live" if camera and not self.flag("camera-denied") else "blocked"
+        lines = [
+            "Andarium thermal state: phase=start state=nominal uptime=1.0",
+            "Kernarium: ADB authorization is off for this launch",
+            "Andarium: application active",
+            f"Kernarium: cameras: layout bf, small tier, {mode}, device turned 0 degrees",
+        ]
+        if settings[andarium.AOT_SETTING] == "1":
+            lines.insert(2, "Darwin AOT: entered release r (blob 1 bytes, 1 libraries)")
+        if self.flag("alert"):
+            lines.append("Andarium: application inactive")
+        return "\n".join(lines) + "\n"
+
+    def console(self, settings, log):
+        return StandInConsole(self, settings, log)
+
+    def tunnel(self, port, log):
+        return StandInTunnel(self, port)
+
+    def pids(self):
+        return set(self.live)
+
+    def terminate(self, pid):
+        self.terminated.append(pid)
+        self.live.discard(pid)
+
+    def erase(self, instance, log):
+        self.calls.append(f"erase {instance}")
+        if self.flag("erase-fails"):
+            return False
+        self.guests.pop(instance, None)
+        return True
+
+
+def camera_module(name="Cam", *flags):
+    return module(name, group=name, where="device:camera", flags=flags or ("camera",))
+
+
+class Device(StandIns):
+    """The device worker with a stand-in device, lease and thermal command, and
+    the stand-in adb and tradefed: what the campaign finds of each job, and
+    that the lease is given back and the test guests are erased on every path."""
+
+    def setUp(self):
+        super().setUp()
+        state = self.state
+        self.script(
+            "lease",
+            f"""echo "$*" >> {state}/lease.calls
+case "$1" in
+  acquire) [ -f {state}/lease-refused ] && exit 75 ;;
+  renew) [ -f {state}/renew-fails ] && exit 1 ;;
+esac
+exit 0""",
+        )
+        self.script(
+            "thermal",
+            f"""[ -f {state}/thermal-state ] && {{ echo "thermal=$(cat {state}/thermal-state)"; exit 0; }}
+n=$(cat {state}/fair-reads 2>/dev/null || echo 0)
+if [ "$n" -gt 0 ]; then echo $((n-1)) > {state}/fair-reads; echo thermal=fair
+else echo thermal=nominal; fi""",
+        )
+        self.script(
+            "adb",
+            f"""echo "$*" >> {state}/adb.calls
+[ "$1" = -s ] && shift 2
+case "$1" in
+  connect) echo "connected to $2"; exit 0 ;;
+  get-state) [ -f {state}/no-boot ] && {{ echo offline; exit 1; }}; echo device; exit 0 ;;
+esac
+case "$1 $2" in
+  "shell getprop sys.boot_completed") [ -f {state}/no-boot ] && exit 1; echo 1 ;;
+  "shell getprop init.svc.kernarium_reclaim_boot_apps") echo stopped ;;
+  "shell settings get global device_provisioned") echo 1 ;;
+  "shell settings get secure user_setup_complete") echo 1 ;;
+  "shell cmd package resolve-activity"*) printf 'priority=0\\ncom.android.launcher3/.Launcher\\n' ;;
+  "shell echo alive") [ -f {state}/silent ] || echo alive ;;
+  "shell reboot") [ -f {state}/ignore-end ] || touch {state}/poweroff ;;
+  "shell dumpsys dropbox --print") cat {state}/dropbox 2>/dev/null ;;
+  "logcat -b") case "$*" in *-d) cat {state}/crash 2>/dev/null ;; *) : > {state}/crash ;; esac ;;
+esac
+exit 0""",
+        )
+        self.write("report.xml", xml_report(xml_module("Cam", [("c#a", "pass")])))
+        self.patch(cts_tradefed, "END_SECONDS", 0.2)
+        self.patch(cts_guest, "POWER_OFF_SECONDS", 0.3)
+        with socket.create_server(("127.0.0.1", 0)) as probe:
+            port = probe.getsockname()[1]
+        self.spec = cts_device.DeviceSpec(
+            device="device",
+            app=state / "Andarium.app",
+            adb=str(state / "adb"),
+            iproxy="iproxy",
+            release_id="r",
+            label="t",
+            cpus=2,
+            memory_mib=1024,
+            port_base=port,
+            lease=(str(state / "lease"),),
+            lease_wait_seconds=1,
+            thermal=(str(state / "thermal"),),
+            lock_wait_seconds=0.05,
+            cooldown_seconds=5,
+            boot_gap_seconds=0,
+            quiet_seconds=0,
+            launch_seconds=2,
+            boot_seconds=0.3,
+            settle_seconds=0.1,
+            active_seconds=0.2,
+            heartbeat_seconds=3600,
+            poll_seconds=0.02,
+            lock_poll_seconds=0.01,
+            cool_poll_seconds=0.02,
+        )
+        self.device = StandInDevice(self.spec, lambda text: None, state)
+
+    def configure(self, **changes):
+        """The device with other waits than these tests' short ones."""
+        self.spec = dataclasses.replace(self.spec, **changes)
+        self.device = StandInDevice(self.spec, lambda text: None, self.state)
+
+    def worker(self, *modules):
+        modules = modules or (camera_module(),)
+        identity = {key: "x" for key in runner.SAME_RUN}
+        identity.update(platform="ios-device", aot=True, modules=[m.key for m in modules])
+        identity.update(set="release", restricted=False, suite="S")
+        campaign = runner.Campaign(self.state / "campaign", identity, modules, {})
+        campaign.stop = Quick()
+        options = types.SimpleNamespace(
+            cts=self.state / "cts", media=None, java_home=self.state, session_minutes=60
+        )
+        worker = runner.DeviceWorker(
+            campaign, self.spec, options, (self.state / "shim", self.state / "suite"), self.device
+        )
+        self.addCleanup(worker.stop_guest)
+        return worker
+
+    def run_campaign(self, *modules):
+        worker = self.worker(*modules)
+        worker.run()
+        return worker.campaign
+
+    @staticmethod
+    def final(campaign, index=0):
+        return campaign.results[campaign.jobs[index]["id"]]["final"]
+
+    def lease_calls(self):
+        calls = (self.state / "lease.calls").read_text().split("\n")
+        return [line.split()[0] for line in calls if line and not line.startswith("renew")]
+
+    def assert_given_back(self):
+        """The lease is released last, no test guest is left on the device or in
+        the campaign's list, and the application is not running."""
+        calls = self.lease_calls()
+        self.assertEqual((calls[0], calls[-1]), ("acquire", "release"))
+        self.assertEqual(self.device.guests, {})
+        self.assertEqual(cts_device.recorded(self.state / "campaign/device-guests.json"), [])
+        self.assertEqual((self.device.live, self.device.tunnels), ({100}, []))
+
+    def test_a_clean_row_passes_on_a_test_guest_that_is_erased(self):
+        campaign = self.run_campaign()
+        final = self.final(campaign)
+        self.assertEqual((final["status"], final["sigill"]), ("ok", []))
+        self.assertEqual(campaign.evaluate()["verdict"], "PASS")
+        self.assertEqual(self.device.calls[:2], ["report_slots", "install"])
+        # The launch names a test guest of its own, never the ordinary one, and
+        # the guest's camera switch is the row's.
+        (launch,) = self.device.launches
+        self.assertTrue(launch[andarium.INSTANCE_SETTING].startswith(cts_device.INSTANCE_PREFIX))
+        self.assertEqual(
+            (launch[andarium.AOT_SETTING], launch[andarium.HAPTICS_SETTING]),
+            ("1", andarium.HAPTICS_OFF),
+        )
+        self.assertEqual([record["camera"] for record in self.device.seeded], [True])
+        self.assertEqual(self.device.calls.count(f"erase {launch[andarium.INSTANCE_SETTING]}"), 1)
+        self.assert_given_back()
+
+    def test_a_row_without_the_camera_gets_a_guest_with_it_switched_off(self):
+        rows = (camera_module("Cam"), camera_module("Off", "camera-blocked"))
+        for name in ("Cam", "Off"):
+            self.write(f"{name}.xml", xml_report(xml_module(name, [("c#a", "pass")])))
+        self.write(
+            "hook",
+            f'case "$*" in *Cam*) r=Cam;; *) r=Off;; esac; cp {self.state}/$r.xml {self.state}/report.xml\n',
+        )
+        campaign = self.run_campaign(*rows)
+        self.assertEqual([self.final(campaign, n)["status"] for n in (0, 1)], ["ok", "ok"])
+        # The second row is another camera mode: another guest, which says
+        # "blocked", as the row needs.
+        self.assertEqual([record["camera"] for record in self.device.seeded], [True, False])
+        self.assertEqual(len(self.device.launches), 2)
+        self.assert_given_back()
+
+    def test_a_lease_that_is_refused_leaves_the_row_not_run_and_the_device_alone(self):
+        self.write("lease-refused")
+        campaign = self.run_campaign()
+        final = self.final(campaign)
+        self.assertEqual((final["status"], final["modules"]), ("not-run", []))
+        self.assertIn("lease was not obtained", final["error"])
+        result = campaign.evaluate()
+        self.assertEqual(result["verdict"], "INCOMPLETE")
+        self.assertEqual(result["by_place"]["device:camera"], "NOT RUN")
+        self.assertIn("lease was not obtained", result["not_run"][0]["reason"])
+        # Nothing was done to the device, and the lease was never held.
+        self.assertEqual((self.device.calls, self.device.launches), ([], []))
+        self.assertEqual(self.lease_calls(), ["acquire"])
+
+    def test_a_locked_device_is_waited_for_and_then_not_run(self):
+        self.write("lock", "locked")
+        campaign = self.run_campaign()
+        self.assertIn("locked", self.final(campaign)["error"])
+        self.assertEqual(campaign.evaluate()["verdict"], "INCOMPLETE")
+        self.assertEqual((self.device.calls, self.device.launches), ([], []))
+        self.assertEqual(self.lease_calls(), ["acquire", "release"])
+
+    def test_a_short_report_store_stops_the_worker_before_the_install(self):
+        self.write("reports-short")
+        campaign = self.run_campaign(camera_module(), camera_module("Other"))
+        for index in (0, 1):
+            self.assertIn("report store is short", self.final(campaign, index)["error"])
+        self.assertEqual(self.device.calls, ["report_slots"])
+        self.assertEqual(self.lease_calls(), ["acquire", "release"])
+
+    def test_a_guest_that_does_not_boot_is_a_failed_start_and_is_erased(self):
+        self.write("no-boot")
+        campaign = self.run_campaign()
+        self.assertEqual(self.final(campaign)["status"], "boot-failed")
+        self.assertEqual(campaign.evaluate()["verdict"], "INCOMPLETE")
+        # Each attempt had a guest of its own and erased it.
+        self.assertEqual(len(self.device.seeded), runner.ATTEMPTS)
+        self.assert_given_back()
+
+    def test_a_device_above_nominal_is_waited_for_and_then_no_guest_starts(self):
+        self.configure(cooldown_seconds=0.2)
+        self.write("thermal-state", "fair")
+        campaign = self.run_campaign()
+        self.assertEqual(self.final(campaign)["status"], "not-run")
+        self.assertIn("thermal state fair", self.final(campaign)["error"])
+        self.assertIn("no guest was started", self.final(campaign)["error"])
+        self.assertEqual((self.device.launches, self.device.seeded), ([], []))
+        self.assertEqual(campaign.evaluate()["verdict"], "INCOMPLETE")
+        self.assert_given_back()
+
+    def test_a_thermal_state_that_cannot_be_read_is_not_nominal(self):
+        self.write("thermal-state", "warm")
+        self.assertEqual(self.device.thermal(), "unknown")
+        self.write("thermal-state", "serious")
+        self.assertEqual(self.device.thermal(), "serious")
+        self.assertIsNone(
+            StandInDevice(
+                dataclasses.replace(self.spec, thermal=()), lambda text: None, self.state
+            ).thermal()
+        )
+
+    def test_a_device_that_cools_before_the_bound_runs_the_row(self):
+        self.write("fair-reads", "3")
+        campaign = self.run_campaign()
+        self.assertEqual(self.final(campaign)["status"], "ok")
+        self.assertEqual(campaign.evaluate()["verdict"], "PASS")
+        self.assert_given_back()
+
+    def thermal_stop(self, reads):
+        """A row whose guest the device's heat ends: the console says the
+        device went to fair, and tradefed is cut off with the guest."""
+        self.write(
+            "report.xml", xml_report(xml_module("Cam", [("c#a", "pass")], done=False, total=2))
+        )
+        self.write("second.xml", xml_report(xml_module("Cam", [("c#a", "pass"), ("c#b", "pass")])))
+        self.write(
+            "hook",
+            f"""if [ -f {self.state}/tripped ]; then
+  rm -f {self.state}/hang; cp {self.state}/second.xml {self.state}/report.xml
+else
+  touch {self.state}/tripped {self.state}/hang
+  echo "Andarium thermal state: phase=change state=fair uptime=100.0" >> "$(cat {self.state}/console-path)"
+  echo {reads} > {self.state}/fair-reads
+fi""",
+        )
+
+    def test_a_guest_the_heat_ended_continues_after_the_device_cooled(self):
+        self.thermal_stop(2)
+        campaign = self.run_campaign()
+        first, second = (self.final(campaign, n) for n in (0, 1))
+        # The first job ended unfinished, not lost; the continuation had a
+        # guest of its own once the device was nominal again.
+        self.assertEqual((first["status"], first["modules"][0]["done"]), ("ok", False))
+        self.assertEqual(second["status"], "ok")
+        self.assertEqual(campaign.evaluate()["verdict"], "PASS")
+        self.assertEqual(len(self.device.launches), 2)
+        self.assert_given_back()
+
+    def test_a_device_that_stays_warm_leaves_the_rest_of_the_row_not_run(self):
+        self.configure(cooldown_seconds=0.3)
+        self.thermal_stop(10**6)
+        campaign = self.run_campaign()
+        first, second = (self.final(campaign, n) for n in (0, 1))
+        self.assertEqual((first["status"], first["modules"][0]["done"]), ("ok", False))
+        self.assertEqual(second["status"], "not-run")
+        self.assertIn("thermal state fair", second["error"])
+        result = campaign.evaluate()
+        self.assertEqual(result["verdict"], "INCOMPLETE")
+        # The row ran in part: it is not finished, and says why.
+        self.assertEqual(result["incomplete"], ["Cam/arm64-v8a"])
+        (error,) = result["modules"][0]["errors"]
+        self.assertRegex(error, "^NOT RUN: .*thermal state fair")
+        self.assertIn("NOT RUN: ", cts_verdict.render({**result, "inputs": {}}))
+        # Only the first guest was started, and it was ended and erased.
+        self.assertEqual(len(self.device.launches), 1)
+        self.assert_given_back()
+
+    def test_a_guest_the_device_lost_mid_row_fails_the_row_and_is_erased(self):
+        self.write("hook", f"touch {self.state}/hang {self.state}/app-gone\n")
+        campaign = self.run_campaign()
+        self.assertEqual(self.final(campaign)["status"], "guest-lost")
+        self.assertEqual(campaign.evaluate()["verdict"], "INCOMPLETE")
+        self.assertEqual(len(self.device.launches), runner.ATTEMPTS)
+        self.assert_given_back()
+
+    def test_a_guest_whose_adb_stopped_answering_is_lost(self):
+        self.configure(heartbeat_seconds=0, heartbeats=2)
+        # The guest answers while it boots, and is silent when the job starts.
+        self.write("hook", f"touch {self.state}/hang {self.state}/silent\n")
+        campaign = self.run_campaign()
+        self.assertEqual(self.final(campaign)["status"], "guest-lost")
+        self.assert_given_back()
+
+    def test_an_illegal_instruction_stops_the_campaign_and_the_guest_is_still_erased(self):
+        self.write("during", "Fatal signal 4 (SIGILL), code 1 (ILL_ILLOPC)\n")
+        campaign = self.run_campaign(camera_module(), camera_module("Other"))
+        self.assertTrue(self.final(campaign)["sigill"])
+        self.assertEqual(campaign.evaluate()["verdict"], "FAIL")
+        self.assertTrue(campaign.stop.is_set())
+        self.assertTrue(list(self.state.rglob("dropbox.txt")))
+        # The second row never started.
+        self.assertEqual(len(self.device.launches), 1)
+        self.assert_given_back()
+
+    def test_a_system_alert_is_not_answered_and_the_row_is_not_run(self):
+        self.write("alert")
+        campaign = self.run_campaign(camera_module(), camera_module("Other"))
+        for index in (0, 1):
+            self.assertIn("system alert", self.final(campaign, index)["error"])
+        # The worker went no further than the first guest.
+        self.assertEqual(len(self.device.launches), 1)
+        self.assert_given_back()
+
+    def test_a_camera_that_is_not_shared_is_not_run_and_never_run_blocked(self):
+        self.write("camera-denied")
+        campaign = self.run_campaign()
+        self.assertIn("cameras are blocked, not live", self.final(campaign)["error"])
+        self.assertEqual(campaign.evaluate()["verdict"], "INCOMPLETE")
+        self.assert_given_back()
+
+    def test_an_application_that_ignores_its_power_off_is_ended_by_its_process(self):
+        self.write("ignore-end")
+        worker = self.worker()
+        guest = worker.new_guest(self.state / "session", worker.campaign.jobs[0])
+        guest.start(Quick())
+        launched = guest.pid
+        guest.stop()
+        self.assertEqual(self.device.terminated, [launched])
+        self.assertEqual(self.device.guests, {})
+        self.assertEqual(self.device.live, {100})
+
+    def test_an_erase_that_failed_is_tried_again_by_the_next_worker(self):
+        self.write("erase-fails")
+        worker = self.worker()
+        worker.run()
+        (name,) = self.device.guests
+        self.assertEqual(cts_device.recorded(worker.guests_file), [name])
+        self.assertEqual(self.lease_calls()[-1], "release")
+        # The same folder's next worker finds the name and erases the guest
+        # before it does anything else.
+        (self.state / "erase-fails").unlink()
+        self.device.calls.clear()
+        cts_device.open_device(
+            self.device,
+            self.spec,
+            Quick(),
+            worker.guests_file,
+            worker.campaign.directory,
+            lambda text: None,
+        )
+        self.assertEqual(self.device.calls, ["report_slots", "install", f"erase {name}"])
+        self.assertEqual(self.device.guests, {})
+        self.assertEqual(cts_device.recorded(worker.guests_file), [])
+        cts_device.close_device(self.device)
+
+    def test_a_lost_lease_means_nothing_more_is_done_to_the_device(self):
+        worker = self.worker()
+        guest = worker.new_guest(self.state / "session", worker.campaign.jobs[0])
+        guest.start(Quick())
+        self.device.calls.clear()
+        self.device.lease.lost.set()
+        guest.stop()
+        # The guest's end touched no device: it left the test guest (named in
+        # the folder's list) and the application for the lease's owner.
+        self.assertEqual(self.device.calls, [])
+        self.assertEqual(self.device.terminated, [])
+        self.assertEqual(len(cts_device.recorded(worker.guests_file)), 1)
+        with self.assertRaises(cts_device.DeviceUnavailable):
+            worker.new_guest(self.state / "again", worker.campaign.jobs[0]).start(Quick())
+        self.device.lease.lost.clear()
+        self.device.live = {100}
+        self.device.guests.clear()
+
+    def test_a_lease_that_cannot_be_renewed_is_lost(self):
+        self.write("renew-fails")
+        lease = cts_device.Lease(
+            [str(self.state / "lease")], "t", 1, lambda text: None, renew_seconds=0.05
+        )
+        lease.acquire(Quick())
+        self.assertTrue(lease.lost.wait(5))
+        lease.release()
+        self.assertEqual(self.lease_calls(), ["acquire", "release"])
+
+
+class DeviceRun(unittest.TestCase):
+    """What a device campaign is, apart from its worker: its options, the
+    application it installs, its folder and its place in the release verdict."""
+
+    modules = (module("M"), camera_module())
+
+    def run(self, result=None):
+        with contextlib.redirect_stdout(io.StringIO()):
+            return super().run(result)
+
+    def test_the_options_of_a_device_run_name_its_device_and_application(self):
+        base = ["--place", "device:camera", "--output", "x"]
+        full = [*base, "--device", "d", "--device-app", "A.app"]
+        options = runner.parse_arguments(full)
+        self.assertEqual(runner.place_of(options), "device:camera")
+        self.assertEqual((options.device, options.device_cpus), ("d", 6))
+        with unittest.mock.patch.dict(os.environ, {"UML_ANDROID_CTS_DEVICE": "from-env"}):
+            from_env = runner.parse_arguments([*base, "--device-app", "A.app"])
+            self.assertEqual(from_env.device, "from-env")
+        with contextlib.redirect_stderr(io.StringIO()):
+            for bad in (base, [*full, "--guests", "2"], [*full, "--device-memory-mib", "512"]):
+                with self.assertRaises(SystemExit):
+                    runner.parse_arguments(bad)
+        # A plan and a merge need neither; a report needs the application (the
+        # folder's identity holds its digest) and no device.
+        runner.parse_arguments(["--place", "device:camera", "--dry-run"])
+        runner.parse_arguments([*base, "--merge", "a", "b"])
+        runner.parse_arguments([*base, "--report", "--device-app", "A.app"])
+
+    def test_the_plan_of_a_device_run_is_the_devices_jobs(self):
+        suite = cts_list.load_modules()
+        options = runner.parse_arguments(["--dry-run", "--place", "device:camera"])
+        text = runner.describe_plan(options, suite, "R")
+        self.assertIn("on 1 guest(s)", text)
+        chosen = runner.chosen_modules(options, suite)
+        self.assertTrue(chosen)
+        self.assertEqual({m.where for m in chosen}, {"device:camera"})
+
+    def application(self, directory, manifest="m", release="m"):
+        app = pathlib.Path(directory) / "Andarium.app"
+        (app / "andarium-system").mkdir(parents=True)
+        (app / "Andarium").write_text("binary")
+        (app / "andarium-system/release-manifest.json").write_text(manifest)
+        (pathlib.Path(directory) / "release-manifest.json").write_text(release)
+        return app
+
+    def test_the_application_must_embed_the_release_of_the_campaign(self):
+        with tempfile.TemporaryDirectory() as directory:
+            digest = runner.digest_file
+            app = self.application(directory)
+            manifest = digest(pathlib.Path(directory) / "release-manifest.json")
+            self.assertEqual(runner.check_device_app(app, manifest), app / "Andarium")
+            for bad in (digest(app / "Andarium"), "0" * 64):
+                with self.assertRaises(runner.CampaignError):
+                    runner.check_device_app(app, bad)
+            with self.assertRaises(runner.CampaignError):
+                runner.check_device_app(pathlib.Path(directory) / "none.app", manifest)
+
+    def test_a_device_folder_has_the_devices_platform_and_application(self):
+        suite = cts_list.load_modules()
+        with tempfile.TemporaryDirectory() as directory:
+            app = self.application(directory)
+            release = pathlib.Path(directory)
+            options = runner.parse_arguments(
+                [
+                    "--place",
+                    "device:camera",
+                    "--output",
+                    "x",
+                    "--device",
+                    "d",
+                    "--device-app",
+                    str(app),
+                ]
+            )
+            options.emulator = None
+            with unittest.mock.patch.object(
+                runner.android_instance,
+                "read_release",
+                return_value=types.SimpleNamespace(release_id="R"),
+            ):
+                found = runner.identity_of(options, suite, self.modules, release)
+            self.assertEqual(found["platform"], "ios-device")
+            self.assertEqual(found["emulator_sha256"], runner.digest_file(app / "Andarium"))
+            self.assertEqual((found["cpus"], found["memory"]), (6, "1536M"))
+            self.assertEqual(
+                found["release_manifest_sha256"],
+                runner.digest_file(release / "release-manifest.json"),
+            )
+
+    def identity(self, platform):
+        base = {key: "x" for key in runner.SAME_RUN}
+        base.update(platform=platform, aot=True, set="release", restricted=False, suite="S")
+        return {**base, "modules": [m.key for m in self.modules]}
+
+    def test_a_device_campaign_claims_the_devices_jobs_and_a_refusal_is_final(self):
+        with tempfile.TemporaryDirectory() as directory:
+            campaign = runner.Campaign(
+                pathlib.Path(directory), self.identity("ios-device"), self.modules, {}
+            )
+            self.assertEqual(campaign.place, "device:camera")
+            job = campaign.claim()
+            self.assertEqual(job["where"], "device:camera")
+            campaign.finish(
+                job, {"status": "not-run", "modules": [], "sigill": [], "error": "device locked"}
+            )
+            # One refusal ends the job: it is not tried again.
+            self.assertEqual(campaign.results[job["id"]]["final"]["error"], "device locked")
+            self.assertIsNone(campaign.claim())
+            self.assertEqual(campaign.evaluate()["verdict"], "INCOMPLETE")
+
+    def test_the_two_places_folders_give_the_release_verdict_together(self):
+        mac, device = self.modules
+        jobs, records = settle(self.modules, {"M": {"c#a": {}}})
+        camera = next(j for j in jobs if j["where"] == "device:camera")
+        refused = {
+            camera["id"]: {
+                "status": "not-run",
+                "modules": [],
+                "sigill": [],
+                "error": "device locked",
+            }
+        }
+        done = {camera["id"]: ok(report("Cam", {"c#a": "P"}))}
+        merged = lambda folder: cts_verdict.evaluate(  # noqa: E731
+            self.modules, [("macos", jobs, records), ("ios-device", jobs, folder)], {}
+        )
+        result = merged(refused)
+        self.assertEqual(result["verdict"], "INCOMPLETE")
+        self.assertEqual(result["by_place"], {"mac": "PASS", "device:camera": "NOT RUN"})
+        self.assertEqual(
+            result["not_run"],
+            [{"key": "Cam/arm64-v8a", "where": "device:camera", "reason": "device locked"}],
+        )
+        self.assertIn("NOT RUN: device locked", " ".join(result["reasons"]))
+        text = cts_verdict.render({**result, "inputs": {}})
+        self.assertIn("`Cam/arm64-v8a` belongs on device:camera: device locked", text)
+        self.assertEqual(merged(done)["verdict"], "PASS")
 
 
 def binary_manifest():
