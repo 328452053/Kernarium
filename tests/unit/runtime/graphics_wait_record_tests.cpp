@@ -767,13 +767,16 @@ void a_busy_queue_does_not_carry_an_earlier_stalls_fences()
 	(void)scene.look();
 	require(scene.after(3 * second));
 	scene.figures.noteRetirement(GraphicsRetirement::relaxed);
-	scene.post();
 	scene.answer();
+	scene.post();
 	require(scene.after(millisecond));
-	/* Always a request in the ring, and always answered in turn. */
+	/* A request is in the ring at every look, and each is answered. */
 	for (int round = 0; round < 20; ++round) {
-		scene.post();
+		if (round == 10)
+			scene.figures.noteRetirement(
+				GraphicsRetirement::forced);
 		scene.answer();
+		scene.post();
 		(void)scene.after(250 * millisecond);
 	}
 	require(scene.after(3 * second));
@@ -781,8 +784,10 @@ void a_busy_queue_does_not_carry_an_earlier_stalls_fences()
 		scene.log.record(scene.log.record_count() - 1);
 	require(second_stall.stall == 2 &&
 		second_stall.retired[static_cast<std::size_t>(
-			GraphicsRetirement::relaxed)] == 0,
-		"an earlier stall's fence was counted again");
+			GraphicsRetirement::relaxed)] == 0 &&
+		second_stall.retired[static_cast<std::size_t>(
+			GraphicsRetirement::forced)] == 0,
+		"a fence retired before the stall was counted in it");
 }
 
 void the_slot_matches_the_golden_file(const char *path)
