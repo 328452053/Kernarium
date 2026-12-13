@@ -2132,8 +2132,12 @@ int main(int argc, char** argv) {
              std::pair{"rewrite-adjacency-last", shapes_of(adjacent, 30, true)},
              std::pair{"rewrite-mixed", shapes_of(mixed, 60)},
              std::pair{"rewrite-mixed-last", shapes_of(mixed, 60, true)},
+             /* The first fan finds no index buffer ever bound. The bytes bound
+              * after it leave a restart index of 255, which the long fans'
+              * vertex numbers pass. */
              std::pair{"no-index-restart",
-                 shapes_of({with_restart(fan(I::none)), with_restart(strip(I::none)),
+                 shapes_of({with_restart(fan(I::none)), strip(I::u8),
+                               longer(with_restart(fan(I::none)), 60), with_restart(strip(I::none)),
                                with_restart(list(I::none))},
                      30, true)}}) {
         if (!selected(name))
@@ -2164,14 +2168,28 @@ int main(int argc, char** argv) {
             shapes_of({fan(I::u16), from_buffer(fan(I::u16, 1500)), fan(I::none),
                           from_buffer(fan(I::none))},
                 48));
-    if (selected("no-index-restart-indirect"))
-        compare_shapes(fixture, "no-index-restart-indirect",
+    if (selected("no-index-restart-indirect")) {
+        const auto result = compare_shapes(fixture, "no-index-restart-indirect",
             shapes_of({from_buffer(with_restart(fan(I::none)))}, 8));
-    /* A short pass after a write of the indices keeps its compute in order. */
-    if (selected("rewrite-upload")) {
-        Shapes scene = shapes_of({fan(I::u16), fan(I::u32), strip(I::u16), fan(I::u8)}, 40);
+        expect(result.cost.command_buffers == 1,
+            "no-index-restart-indirect: an indirect draw's unroll ran ahead of the pass");
+    }
+    /* A short pass after a write of the indices keeps its compute in order; a
+     * longer one splits once, after the 24 unrolls that repay it. */
+    const std::vector<Shape> written{fan(I::u16), fan(I::u32), strip(I::u16), fan(I::u8)};
+    for (const auto& [name, draws] :
+        {std::pair{"rewrite-upload", 20u}, std::pair{"rewrite-upload-split", 40u}}) {
+        if (!selected(name))
+            continue;
+        Shapes scene = shapes_of(written, draws);
         scene.upload = true;
-        compare_shapes(fixture, "rewrite-upload", scene);
+        const auto result = compare_shapes(fixture, name, scene);
+        const bool split = draws > 24;
+        expect(result.cost.command_buffers == (split ? 3u : 1u) &&
+                (!split || result.cost.render_encoders == 26),
+            std::string(name) + ": " + std::to_string(result.cost.command_buffers) +
+                " command buffers and " + std::to_string(result.cost.render_encoders) +
+                " render encoders");
     }
     if (selected("rewrite-heap")) {
         const auto result =
@@ -2179,6 +2197,8 @@ int main(int argc, char** argv) {
         expect(result.cost.largest_heap <= (1ull << 20),
             "rewrite-heap: a heap of " + std::to_string(result.cost.largest_heap) +
                 " bytes was made for draws that fit the first");
+        expect(result.cost.command_buffers > 1 && result.cost.render_encoders < 96,
+            "rewrite-heap: the pass did not split when the heap filled");
     }
     /* What a predicate or a query computes, the unrolls must not run ahead
      * of. */
