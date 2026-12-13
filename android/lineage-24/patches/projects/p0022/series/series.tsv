@@ -3,3 +3,4 @@
 # export again; never edit this directory by hand.
 patch	input-keep-virtual-keyboards-orientation-unaware.patch
 patch	input-light-LED_MISC-while-pointer-capture-is-on.patch
+patch	vulkan-do-not-call-a-missing-query-while-listing-surface-formats.patch
