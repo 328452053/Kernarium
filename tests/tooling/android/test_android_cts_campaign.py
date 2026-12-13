@@ -555,12 +555,24 @@ class Resume(unittest.TestCase):
         text = runner.describe_plan(options, suite, "R")
         self.assertIn("main-001-CtsDeqpTestCases", text)
         self.assertIn("reported NOT RUN", text)
+        # A share is taken of the modules asked for.
+        names = ["CtsJniTestCases", "CtsNdkBinderTestCases"]
+        asked = [word for name in names for word in ("--module", name)]
+        shares = [
+            runner.chosen_modules(
+                runner.parse_arguments(["--dry-run", "--shard", f"{n}/2", *asked]), suite
+            )
+            for n in (1, 2)
+        ]
+        self.assertCountEqual({m.name for share in shares for m in share}, names)
+        self.assertEqual(
+            sum(map(len, shares)), len(cts_list.select(suite.modules, "release", names))
+        )
         mac = runner.parse_arguments(["--dry-run", "--place", "mac"])
         self.assertTrue(all(m.where == "mac" for m in runner.chosen_modules(mac, suite)))
         with contextlib.redirect_stderr(io.StringIO()):
             for bad in (
                 ["--shard", "3/2", "--output", "x"],
-                ["--shard", "1/2", "--module", "M", "--output", "x"],
                 [],
             ):
                 with self.assertRaises(SystemExit):

@@ -446,7 +446,9 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
         "--place", choices=cts_list.PLACES, help="only the modules of one place (not qualifying)"
     )
     parser.add_argument(
-        "--shard", type=shard_option, help="K/N: the K-th of N balanced shares of the modules"
+        "--shard",
+        type=shard_option,
+        help="K/N: the K-th of N balanced shares of the chosen modules",
     )
     parser.add_argument("--guests", type=int, default=1, help="guests at once on this host")
     parser.add_argument("--cpus", type=int, default=10, help="vCPUs of each guest")
@@ -488,8 +490,6 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
         parser.error("--output is required")
     if not 1 <= options.guests <= MAXIMUM_GUESTS or options.cpus < 1:
         parser.error(f"--guests is 1..{MAXIMUM_GUESTS} and --cpus is positive")
-    if options.shard and options.module:
-        parser.error("--shard and --module exclude each other")
     return options
 
 
