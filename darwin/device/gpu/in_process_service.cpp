@@ -85,8 +85,10 @@ public:
      * background hold set for the next one. */
     ~Implementation()
     {
-        if (backgroundHeld_.exchange(false))
+        if (backgroundHeld_.exchange(false)) {
             VirglRenderer::setBackgroundHeld(false);
+            uml::platform::graphicsWaitFigures().noteHold(false);
+        }
     }
 
     Implementation(const Implementation&) = delete;
@@ -96,7 +98,6 @@ public:
     {
         const bool quiet = requestGate_->hold(budget);
         setBackgroundHeld(true);
-        uml::platform::graphicsWaitFigures().noteHold(true);
         /* A hold placed after the guest said it is ending finds a guest that
          * can no longer stop for want of its GPU: it discards as well. Either
          * this sees the guest's end, or the guest's end sees this hold. */
@@ -112,7 +113,6 @@ public:
     {
         const auto result = requestGate_->holdWhenQuiet(quiet, deadline, drain);
         setBackgroundHeld(true);
-        uml::platform::graphicsWaitFigures().noteHold(true);
         /* As for holdRequests(): a hold that lands after the guest said it
          * is ending discards too. */
         if (guestEnded_.load())
@@ -122,7 +122,6 @@ public:
 
     void releaseRequests() noexcept
     {
-        uml::platform::graphicsWaitFigures().noteHold(false);
         setBackgroundHeld(false);
         requestGate_->release();
     }
@@ -317,6 +316,7 @@ private:
     {
         backgroundHeld_.store(held);
         VirglRenderer::setBackgroundHeld(held);
+        uml::platform::graphicsWaitFigures().noteHold(held);
     }
 
     /* The guest said it is ending. Runs on the guest kernel's thread, which
