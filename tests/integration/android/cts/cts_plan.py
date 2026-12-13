@@ -3,9 +3,12 @@
 
 A job is one tradefed invocation. It is a plain dictionary, as the campaign
 stores it: "main" jobs come from the module list, a "continuation" runs the
-classes a main job did not get to, a "solo" runs one failed test alone (or, for
-a module with many failures, those tests alone together), twice, and a
-"diagnose" runs a confirmed failure once without the ahead-of-time component.
+tests a job did not get to (or, where tradefed did not report a module finished
+although every test has a result, what the job ran, once more), a "solo" runs
+one failed test of a module row alone (or, for a row with many failures, those
+tests alone together), twice, and a "diagnose" runs a confirmed failure once
+without the ahead-of-time component. Failures belong to module rows: two rows
+of one module are two configurations, each judged by its own results.
 """
 
 from __future__ import annotations
@@ -161,11 +164,38 @@ def unrun_filters(module: Mapping[str, Any], remaining: Sequence[str], deqp: boo
     return sorted(whole) + sorted(single)
 
 
+def follow_job(job: Job, name: str, units: list[dict[str, Any]], minutes: float) -> Job:
+    """A continuation of `job`, on a guest of its own."""
+    return make_job(
+        f"continuation-{name}",
+        "continuation",
+        units,
+        job["abi"],
+        minutes,
+        where=job["where"],
+        camera=job["camera"],
+        own_guest=True,
+        aot=job["aot"],
+        depth=job["depth"] + 1,
+        parent=job["id"],
+    )
+
+
 def continuation(job: Job, module: Mapping[str, Any]) -> Job | None:
-    remaining = cts_results.not_run(module)
     target = unit_of(job, module["module"])
-    if module["done"] or not remaining or target is None or job["depth"] >= CONTINUATIONS:
+    if module["done"] or target is None or job["depth"] >= CONTINUATIONS:
         return None
+    remaining = cts_results.not_run(module)
+    if not remaining:
+        # Every test it announced has a result, so there is none to name: a run
+        # that ends clean is what is missing, and one more run is asked for it.
+        if job.get("again"):
+            return None
+        return {
+            **follow_job(job, digest(job["id"], target["key"], "again"), [target], job["minutes"]),
+            "again": True,
+            "remaining": module["total"] + 1,
+        }
     # A continuation that ran nothing it was asked for would only repeat itself.
     if job["kind"] == "continuation" and len(remaining) >= job["remaining"]:
         return None
@@ -175,26 +205,15 @@ def continuation(job: Job, module: Mapping[str, Any]) -> Job | None:
         return None
     deqp = base_name(module["module"]) == "CtsDeqpTestCases"
     minutes = max(10, math.ceil(job["minutes"] * len(left) / max(module["total"], 1)))
+    units = [
+        {
+            **target,
+            "filters": [*unrun_filters(module, left, deqp), *excluded],
+            "module_name": module["module"],
+        }
+    ]
     return {
-        **make_job(
-            f"continuation-{digest(job['id'], module['module'])}",
-            "continuation",
-            [
-                {
-                    **target,
-                    "filters": [*unrun_filters(module, left, deqp), *excluded],
-                    "module_name": module["module"],
-                }
-            ],
-            job["abi"],
-            minutes,
-            where=job["where"],
-            camera=job["camera"],
-            own_guest=True,
-            aot=job["aot"],
-            depth=job["depth"] + 1,
-            parent=job["id"],
-        ),
+        **follow_job(job, digest(job["id"], module["module"]), units, minutes),
         "remaining": len(left),
     }
 
@@ -230,7 +249,7 @@ class Finished:
                     ):
                         continue
                     union = self.unions[key].setdefault(module["module"], cts_results.Union())
-                    union.add(module, job["kind"] == "main")
+                    union.add(module, job["kind"] == "main" or bool(job.get("again")))
 
     def settled(self, key: str, jobs: Sequence[Job], records: Records) -> bool:
         """Whether every main and continuation job of a row has a result and no
@@ -263,37 +282,48 @@ def candidates(
     finished: Finished, known: cts_list.KnownFailures
 ) -> list[tuple[str, str, str, str]]:
     """(module row, ABI, tradefed module name, test) of every failure the known
-    list does not excuse, each test once."""
-    found: dict[tuple[str, str, str], str] = {}
-    for key, modules in finished.unions.items():
-        job = finished.job_of[key]
-        for module, union in modules.items():
-            for test in union.failed:
-                if (job["abi"], module, test) not in known:
-                    found.setdefault((job["abi"], module, test), key)
-    return sorted((key, abi, module, test) for (abi, module, test), key in found.items())
+    list does not excuse."""
+    return sorted(
+        (key, finished.job_of[key]["abi"], module, test)
+        for key, modules in finished.unions.items()
+        for module, union in modules.items()
+        for test in union.failed
+        if (finished.job_of[key]["abi"], module, test) not in known
+    )
 
 
-def rounds(jobs: Sequence[Job]) -> dict[tuple[int, str, str, str], Job]:
-    """(round, ABI, module, test) -> the solo job that runs it."""
+def row_of(job: Job) -> str:
+    """The module row a solo or diagnose job runs for."""
+    return job["units"][0]["key"]
+
+
+def rounds(jobs: Sequence[Job]) -> dict[tuple[int, str, str, str, str], Job]:
+    """(round, module row, ABI, module, test) -> the solo job that runs it."""
     return {
-        (job["round"], abi, module, test): job
+        (job["round"], row_of(job), abi, module, test): job
         for job in jobs
         if job["kind"] == "solo"
         for abi, module, test in job["tests"]
     }
 
 
-def outcome(record: Mapping[str, Any] | None, abi: str, module: str, test: str) -> str | None:
-    """ "fail" or "pass" as a solo job ran a test, None when it has no verdict on it."""
+def recorded(record: Mapping[str, Any] | None, abi: str, module: str, test: str) -> str | None:
+    """The outcome a job has for a test, None when it did not run it."""
     if record is None or record["status"] != "ok":
         return None
     for found in record["modules"]:
         if found["module"] == module and found["abi"] == abi:
             result = found["tests"].get(test, cts_results.NOT_RUN)
             if result != cts_results.NOT_RUN:
-                return "fail" if result == cts_results.FAIL else "pass"
+                return result
     return None
+
+
+def outcome(record: Mapping[str, Any] | None, abi: str, module: str, test: str) -> str | None:
+    """ "fail" or "pass" as a solo job ran a test, None when it has no verdict on
+    it: a test that was ignored or whose assumption did not hold is neither."""
+    result = recorded(record, abi, module, test)
+    return {cts_results.PASS: "pass", cts_results.FAIL: "fail", None: None}.get(result)
 
 
 def covered(job: Job, modules: Sequence[Mapping[str, Any]]) -> bool:
@@ -302,7 +332,7 @@ def covered(job: Job, modules: Sequence[Mapping[str, Any]]) -> bool:
     if "tests" in job:
         record = {"status": "ok", "modules": modules}
         return all(
-            outcome(record, abi, module, test) is not None for abi, module, test in job["tests"]
+            recorded(record, abi, module, test) is not None for abi, module, test in job["tests"]
         )
     reported = {(base_name(m["module"]), m["abi"]) for m in modules}
     return all((unit["module"], job["abi"]) in reported for unit in job["units"])
@@ -313,11 +343,11 @@ def alone_jobs(
     wanted: Iterable[tuple[str, str, str, str]],
     kind: str,
     number: int,
-    aot: bool,
     totals: Mapping[str, int],
 ) -> list[Job]:
     """Solo (or diagnose) jobs for the tests wanted, one test each unless the
-    module row has many failures."""
+    module row has many failures. A solo job runs as the row's jobs do; a
+    diagnose job runs without the ahead-of-time component."""
     by_row: dict[tuple[str, str], list[tuple[str, str, str]]] = {}
     for key, abi, module, test in wanted:
         by_row.setdefault((key, abi), []).append((abi, module, test))
@@ -332,7 +362,7 @@ def alone_jobs(
             label = f"{kind}{number if kind == 'solo' else ''}"
             jobs.append(
                 make_job(
-                    f"{label}-{digest(group)}",
+                    f"{label}-{digest(key, group)}",
                     kind,
                     [entry],
                     abi,
@@ -340,7 +370,7 @@ def alone_jobs(
                     where=source["where"],
                     camera=source["camera"],
                     own_guest=True,
-                    aot=aot,
+                    aot=source["aot"] if kind == "solo" else False,
                     tests=[list(item) for item in group],
                     round=number,
                 )
@@ -374,21 +404,21 @@ def followups(jobs: Sequence[Job], records: Records, known: cts_list.KnownFailur
     for number in range(1, ROUNDS + 1):
         wanted = []
         for item in failures:
-            key, abi, module, test = item
-            if (number, abi, module, test) in queued:
+            _, abi, module, test = item
+            if (number, *item) in queued:
                 continue
             if number > 1:
-                previous = queued.get((number - 1, abi, module, test))
+                previous = queued.get((number - 1, *item))
                 if (
                     previous is None
                     or outcome(records.get(previous["id"]), abi, module, test) != "fail"
                 ):
                     continue
             wanted.append(item)
-        new += alone_jobs(finished, wanted, "solo", number, True, totals) if wanted else []
+        new += alone_jobs(finished, wanted, "solo", number, totals) if wanted else []
     # A confirmed failure of an ahead-of-time campaign runs once without it.
     diagnosed = {
-        (abi, module, test)
+        (row_of(job), abi, module, test)
         for job in everything
         if job["kind"] == "diagnose"
         for abi, module, test in job["tests"]
@@ -396,16 +426,16 @@ def followups(jobs: Sequence[Job], records: Records, known: cts_list.KnownFailur
     wanted = []
     for item in failures:
         _, abi, module, test = item
-        last = queued.get((ROUNDS, abi, module, test))
+        last = queued.get((ROUNDS, *item))
         if (
             last is not None
             and last["aot"]
-            and (abi, module, test) not in diagnosed
+            and item not in diagnosed
             and outcome(records.get(last["id"]), abi, module, test) == "fail"
         ):
             wanted.append(item)
     if wanted:
-        new += alone_jobs(finished, wanted, "diagnose", 0, False, totals)
+        new += alone_jobs(finished, wanted, "diagnose", 0, totals)
     return [job for job in new if job["id"] not in {item["id"] for item in jobs}]
 
 

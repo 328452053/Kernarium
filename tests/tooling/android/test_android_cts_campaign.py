@@ -7,16 +7,23 @@ jobs, the verdict and the aapt stand-in."""
 from __future__ import annotations
 
 import contextlib
+import gc
 import io
 import os
 import pathlib
 import socket
 import struct
+import subprocess
 import sys
 import tempfile
+import threading
+import time
+import types
 import unittest
 import unittest.mock
+import warnings
 import zipfile
+from xml.sax.saxutils import escape, quoteattr
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 if "--source-root" in sys.argv:
@@ -71,6 +78,55 @@ def report(name, tests, abi=ARM64, done=True, total=None, messages=None):
 
 def ok(*modules, sigill=()):
     return {"status": "ok", "modules": list(modules), "sigill": list(sigill)}
+
+
+def xml_module(name, tests, done=True, total=None, reason=None, abi=ARM64):
+    """One <Module> as tradefed writes it, and whether it says done. A test is
+    (class#method, result) with, for a failure, its message and stack trace."""
+    cases = {}
+    for test, result, *failure in tests:
+        case, _, method = test.partition("#")
+        inside = ""
+        if failure:
+            message, trace = (failure * 2)[:2]
+            inside = f"<Failure message={quoteattr(message)}><StackTrace>{escape(trace)}</StackTrace></Failure>"
+        cases.setdefault(case, []).append(
+            f'<Test result="{result}" name="{method}">{inside}</Test>'
+        )
+    body = "".join(
+        f'<TestCase name="{case}">{"".join(found)}</TestCase>' for case, found in cases.items()
+    )
+    why = "" if reason is None else f"<Reason message={quoteattr(reason)}/>"
+    count = len(tests) if total is None else total
+    return (
+        f'<Module name="{name}" abi="{abi}" runtime="1" done="{str(done).lower()}" '
+        f'total_tests="{count}">{why}{body}</Module>',
+        done,
+    )
+
+
+def xml_report(*modules, total=None):
+    done = sum(finished for _, finished in modules)
+    summary = (
+        f'<Summary pass="0" failed="0" modules_done="{done}" '
+        f'modules_total="{len(modules) if total is None else total}"/>'
+    )
+    body = "".join(text for text, _ in modules)
+    return f'<?xml version="1.0"?><Result>{summary}{body}</Result>'
+
+
+def parsed(xml):
+    with tempfile.TemporaryDirectory() as directory:
+        path = pathlib.Path(directory) / "test_result.xml"
+        path.write_text(xml)
+        return cts_results.parse_report(path)
+
+
+# What tradefed says of the test that ended the instrumentation's process.
+ENDED = (
+    "Test failed to run to completion. Reason: 'Instrumentation run failed due to "
+    "'Process crashed.''. Check device logcat for details"
+)
 
 
 def verdict(modules, jobs, records, known=None, platform="macos"):
@@ -352,10 +408,227 @@ class Results(unittest.TestCase):
             self.assertTrue(cts_results.illegal_instructions(line), line)
         for line in ("adb: error: closed", "signal 41 (x)", "Fatal signal 11 (SIGSEGV)"):
             self.assertFalse(cts_results.illegal_instructions(line), line)
+        for line in ("died of sigill", "ILLEGAL INSTRUCTION", "code ill_illopc"):
+            self.assertTrue(cts_results.illegal_instructions(line), line)
+        # A test's name is no signature.
+        for line in ("c.SigIllHandlerTest#testSigIll passed", "testsigillreturns"):
+            self.assertFalse(cts_results.illegal_instructions(line), line)
+
+    def test_a_failure_is_searched_past_what_the_report_shows(self):
+        filler = "frame " * 200
+        for failure in (
+            (filler + "Illegal instruction",),
+            ("shell command failed", filler + "Illegal instruction"),
+        ):
+            found = parsed(xml_report(xml_module("M", [("c#a", "fail", *failure)])))[0]
+            self.assertTrue(found["sigill"], failure[0][:20])
+        crashed = xml_module("M", [], done=False, reason="Fatal signal 4 (SIGILL)")
+        self.assertTrue(parsed(xml_report(crashed))[0]["sigill"])
+
+    def test_a_report_is_closed_after_it_is_read(self):
+        with warnings.catch_warnings(record=True) as raised:
+            warnings.simplefilter("always")
+            parsed(xml_report(xml_module("M", [("c#a", "pass")])))
+            gc.collect()
+        self.assertEqual([str(w.message) for w in raised], [])
+
+
+class Unfinished(unittest.TestCase):
+    modules = (module("M"),)
+
+    def main(self, xml):
+        jobs = cts_plan.plan_main(self.modules, True)
+        records = {jobs[0]["id"]: ok(*parsed(xml))}
+        return jobs, records, cts_plan.followups(jobs, records, {})
+
+    def test_a_module_not_reported_done_does_not_pass_on_its_results_alone(self):
+        crashed = "Instrumentation run failed due to 'Process crashed.'"
+        tests = [("c#a", "pass"), ("c#b", "pass")]
+        xml = xml_report(xml_module("M", tests, done=False, reason=crashed))
+        jobs, records, follow = self.main(xml)
+        self.assertEqual(verdict(self.modules, jobs, records)["verdict"], "INCOMPLETE")
+        # What the job ran runs once more.
+        self.assertEqual([j["kind"] for j in follow], ["continuation"])
+        jobs += follow
+        records[follow[0]["id"]] = ok(*parsed(xml))
+        self.assertEqual(cts_plan.followups(jobs, records, {}), [])
+        result = verdict(self.modules, jobs, records)
+        self.assertEqual(result["verdict"], "INCOMPLETE")
+        self.assertIn("Process crashed", cts_verdict.render({**result, "inputs": {}}))
+        records[follow[0]["id"]] = ok(*parsed(xml_report(xml_module("M", tests))))
+        self.assertEqual(verdict(self.modules, jobs, records)["verdict"], "PASS")
+
+    def test_a_summary_that_counts_a_module_the_report_lacks_finishes_none(self):
+        one = xml_module("M", [("c#a", "pass")])
+        self.assertTrue(parsed(xml_report(one))[0]["done"])
+        self.assertFalse(parsed(xml_report(one, total=2))[0]["done"])
+
+    def test_the_test_that_ended_the_process_is_not_run_again(self):
+        for tests, left in (
+            (
+                [
+                    ("c#t1", "pass"),
+                    ("c#t2", "fail", ENDED),
+                    ("c#t3", "SKIPPED"),
+                    ("c#t4", "SKIPPED"),
+                ],
+                ["c#t3", "c#t4"],
+            ),
+            ([("c#t1", "fail", ENDED), ("c#t2", "SKIPPED"), ("c#t3", "SKIPPED")], ["c#t2", "c#t3"]),
+        ):
+            jobs, records, follow = self.main(xml_report(xml_module("M", tests, done=False)))
+            self.assertEqual([j["units"][0]["filters"] for j in follow], [left])
+            # With the rest run, only the crasher runs alone.
+            jobs += follow
+            rest = xml_module("M", [(name, "pass") for name in left])
+            records[follow[0]["id"]] = ok(*parsed(xml_report(rest)))
+            alone = cts_plan.followups(jobs, records, {})
+            crasher = next(name for name, result, *_ in tests if result == "fail")
+            self.assertEqual([j["tests"] for j in alone], [[[ARM64, "M", crasher]]])
+
+
+class Alone(unittest.TestCase):
+    modules = (module("M"),)
+
+    def test_a_test_skipped_when_run_alone_is_not_cleared(self):
+        for result in ("ASSUMPTION_FAILURE", "IGNORED"):
+            jobs = cts_plan.plan_main(self.modules, True)
+            failed = xml_module("M", [("c#a", "fail", "wrong")])
+            records = {jobs[0]["id"]: ok(*parsed(xml_report(failed)))}
+            jobs += cts_plan.followups(jobs, records, {})
+            skipped = parsed(xml_report(xml_module("M", [("c#a", result)])))
+            records[jobs[1]["id"]] = ok(*skipped)
+            # The job did run what it was asked for.
+            self.assertTrue(cts_plan.covered(jobs[1], skipped))
+            self.assertEqual(cts_plan.followups(jobs, records, {}), [])
+            found = verdict(self.modules, jobs, records)
+            self.assertEqual(found["verdict"], "INCOMPLETE", result)
+            self.assertEqual(found["flaky"], [])
+            self.assertEqual([i["test"] for i in found["pending"]], ["c#a"])
+
+
+class Rows(unittest.TestCase):
+    """Two rows of one module, each a configuration of its own."""
+
+    two = (
+        module("M", variant="wifi", filters=("a",)),
+        module("M", variant="whole", filters=("b",)),
+    )
+
+    def run_all(self, modules, outcome):
+        """Runs every job; `outcome(job)` is the tests it reports."""
+        jobs, records = cts_plan.plan_main(modules, True), {}
+        while waiting := [j for j in jobs if j["id"] not in records]:
+            for job in waiting:
+                records[job["id"]] = ok(report("M", outcome(job)))
+            jobs += cts_plan.followups(jobs, records, {})
+        return jobs, records
+
+    def test_each_row_reruns_and_is_judged_by_itself(self):
+        def outcome(job):
+            alone = job["kind"] != "main"
+            return {"c#t": "P" if alone and job["units"][0]["key"].endswith("wifi") else "F"}
+
+        jobs, records = self.run_all(self.two, outcome)
+        result = verdict(self.two, jobs, records)
+        self.assertEqual(result["verdict"], "FAIL")
+        self.assertEqual(len(result["confirmed"]), 1)
+        self.assertEqual(len(result["flaky"]), 1)
+
+    def test_a_known_failure_that_one_row_holds_was_seen(self):
+        known = {(ARM64, "M", "c#only"): "why"}
+
+        def outcome(job):
+            wifi = job["units"][0]["key"].endswith("wifi")
+            return {"c#x": "P"} if wifi else {"c#only": "F"}
+
+        jobs, records = self.run_all(self.two, outcome)
+        result = verdict(self.two, jobs, records, known)
+        self.assertEqual(result["known_not_seen"], [])
+        self.assertEqual([i["test"] for i in result["known_still_failing"]], ["c#only"])
+        gone = {(ARM64, "M", "c#gone"): "why"}
+        self.assertEqual(
+            [i["test"] for i in verdict(self.two, jobs, records, gone)["known_not_seen"]],
+            ["c#gone"],
+        )
+
+    def test_a_failure_or_an_illegal_instruction_marks_its_own_place(self):
+        modules = (
+            module("M", variant="whole"),
+            module("M", variant="camera", where="device:camera", flags=("camera",)),
+        )
+        jobs, records = self.run_all(
+            modules, lambda job: {"c#t": "F" if job["where"] == "mac" else "P"}
+        )
+        folders = [("macos", jobs, records), ("ios-device", jobs, records)]
+        found = cts_verdict.evaluate(modules, folders, {})
+        self.assertEqual(found["by_place"], {"mac": "FAIL", "device:camera": "PASS"})
+        jobs, records = self.run_all(modules, lambda job: {"c#t": "P"})
+        records[jobs[0]["id"]]["sigill"] = ["signal 4 (SIGILL)"]
+        folders = [("macos", jobs, records), ("ios-device", jobs, records)]
+        found = cts_verdict.evaluate(modules, folders, {})
+        self.assertEqual(found["by_place"], {"mac": "FAIL", "device:camera": "PASS"})
+
+    def test_a_row_with_a_job_that_ended_in_an_error_is_incomplete(self):
+        modules = (module("M"),)
+        good = settle(modules, {"M": {"c#a": {}}})
+        lost = {good[0][0]["id"]: {"status": "guest-lost", "modules": [], "sigill": []}}
+        found = cts_verdict.evaluate(modules, [("macos", good[0], lost), ("macos", *good)], {})
+        self.assertEqual(found["verdict"], "INCOMPLETE")
+
+    def test_a_row_two_folders_ran_is_refused(self):
+        modules = (module("M"), module("Cam", where="device:camera", flags=("camera",)))
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+
+            def folder(name, platform, rows):
+                jobs, records = settle(modules, {"M": {"c#a": {}}})
+                identity = {key: "x" for key in runner.SAME_VERDICT}
+                identity.update(
+                    platform=platform,
+                    aot=True,
+                    modules=rows,
+                    suite="S",
+                    emulator_sha256="e",
+                    cpus=1,
+                    memory="1G",
+                )
+                runner.write_json(
+                    root / name / "campaign.json", {"identity": identity, "jobs": jobs}
+                )
+                for job_id, record in records.items():
+                    runner.write_json(
+                        root / name / "results" / f"{job_id}.json",
+                        {"attempts": [record], "final": record},
+                    )
+                return root / name
+
+            def merge(*folders):
+                options = types.SimpleNamespace(
+                    merge=list(folders),
+                    set="release",
+                    module=[],
+                    place=None,
+                    output=root / "merged",
+                )
+                with contextlib.redirect_stdout(io.StringIO()):
+                    return runner.merge(options, types.SimpleNamespace(modules=modules), {})
+
+            both = [m.key for m in modules]
+            first, second = folder("a", "macos", both), folder("b", "macos", both)
+            with self.assertRaises(runner.CampaignError):
+                merge(first, second)
+            # The device rows a Mac's folder names are not ones it ran.
+            device = folder("c", "ios-device", [modules[1].key])
+            merge(first, device)
 
 
 class Followups(unittest.TestCase):
     modules = (module("M"),)
+
+    def test_a_campaign_without_the_component_reruns_without_it(self):
+        jobs, _ = settle(self.modules, {"M": {"c#a": {"main": "F"}}}, aot=False)
+        self.assertEqual([(j["kind"], j["aot"]) for j in jobs[1:]], [("solo", False)] * 2)
 
     def test_a_failure_runs_alone_twice_and_then_without_the_component(self):
         jobs, records = settle(self.modules, {"M": {"c#a": {"main": "F"}, "c#b": {"main": "P"}}})
@@ -596,6 +869,15 @@ class Resume(unittest.TestCase):
             campaign.retry_errors()
             self.assertIn(job["id"], campaign.records)
 
+    def test_a_folder_that_holds_an_illegal_instruction_runs_nothing_more(self):
+        with tempfile.TemporaryDirectory() as directory:
+            first = self.campaign(directory)
+            job = first.claim()
+            first.finish(job, self.attempt(sigill=["SIGILL"]))
+            again = self.campaign(directory)
+            self.assertTrue(again.stop.is_set())
+            self.assertIsNone(again.claim())
+
     def test_device_jobs_are_never_claimed(self):
         with tempfile.TemporaryDirectory() as directory:
             modules = (module("Cam", where="device:camera", flags=("camera",)),)
@@ -647,6 +929,250 @@ class Resume(unittest.TestCase):
             ):
                 with self.assertRaises(SystemExit):
                     runner.parse_arguments(bad)
+
+
+class Quick(threading.Event):
+    """A stop event whose waits are short, so that no test waits out a poll."""
+
+    def wait(self, timeout=None):
+        return super().wait(min(timeout or 0.02, 0.02))
+
+
+class Host(unittest.TestCase):
+    """The worker and its guest against a stand-in guest wrapper, adb and
+    tradefed, whose behaviour files in the state directory choose."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.state = pathlib.Path(directory.name).resolve()
+        self.addCleanup(self.end_guest)
+        state = self.state
+        self.script(
+            "wrapper",
+            f"""echo $$ > {state}/guest.pid
+[ -f {state}/ignore-end ] && trap '' TERM
+echo "cts-session: adb-port 1 vnc-port 2"
+cat {state}/boot.log
+exec sleep 60""",
+        )
+        self.script(
+            "adb",
+            f"""echo "$*" >> {state}/adb.calls
+[ "$1" = -s ] && shift 2
+case "$1 $2" in
+  "shell reboot") [ -f {state}/ignore-end ] || kill "$(cat {state}/guest.pid)" ;;
+  "shell dumpsys dropbox --print") cat {state}/dropbox 2>/dev/null ;;
+  "logcat -b") case "$*" in *-d) cat {state}/crash 2>/dev/null ;; *) : > {state}/crash ;; esac ;;
+esac
+exit 0""",
+        )
+        self.script(
+            "cts/tools/cts-tradefed",
+            f"""[ -f {state}/during ] && cat {state}/during >> {state}/dropbox
+[ -f {state}/says ] && cat {state}/says
+mkdir -p results
+if [ -f {state}/report.xml ]; then
+  cp {state}/report.xml results/test_result.xml
+  echo "Viewable report: $PWD/results/test_result.html"
+fi
+[ -f {state}/hang ] && sleep 30
+if [ -f {state}/status ]; then exit "$(cat {state}/status)"; fi
+exit 0""",
+        )
+        self.write("boot.log", "Guest provisioned.\n")
+        self.write("report.xml", xml_report(xml_module("M", [("c#a", "pass")])))
+        self.patch(cts_guest, "memory_pressure", lambda: 1)
+        original = cts_guest.Guest.wait_end
+        self.waits = []
+
+        def wait_end(guest, seconds):
+            self.waits.append(seconds)
+            return original(guest, min(seconds, 0.3))
+
+        self.patch(cts_guest.Guest, "wait_end", wait_end)
+        self.spec = cts_guest.GuestSpec(
+            release=state,
+            release_id="r",
+            emulator=state / "emulator",
+            adb=str(state / "adb"),
+            cpus=1,
+            memory="1G",
+            wrapper=(str(state / "wrapper"),),
+            label="t",
+            port_offset=0,
+            fallback_port=1,
+            port_stride=2,
+            slot_wait_seconds=20,
+        )
+
+    def patch(self, target, name, value):
+        patcher = unittest.mock.patch.object(target, name, value)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def script(self, name, text):
+        path = self.state / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"#!/bin/sh\n{text}\n")
+        path.chmod(0o755)
+
+    def write(self, name, text=""):
+        (self.state / name).write_text(text)
+
+    def guest_pid(self):
+        return int((self.state / "guest.pid").read_text())
+
+    def guest_runs(self):
+        try:
+            found = os.waitpid(self.guest_pid(), os.WNOHANG)
+        except (ChildProcessError, FileNotFoundError, ValueError):
+            return False
+        return found == (0, 0)
+
+    def end_guest(self):
+        with contextlib.suppress(FileNotFoundError, ProcessLookupError, ValueError):
+            if self.guest_runs():
+                os.kill(self.guest_pid(), 9)
+
+    def run(self, result=None):
+        with contextlib.redirect_stdout(io.StringIO()):
+            return super().run(result)
+
+    def worker(self, modules=None):
+        modules = modules or (module("M"),)
+        identity = {key: "x" for key in runner.SAME_RUN}
+        identity.update(platform="macos", aot=False, modules=[m.key for m in modules])
+        identity.update(set="release", restricted=False, suite="S")
+        campaign = runner.Campaign(self.state / "campaign", identity, modules, {})
+        campaign.stop = Quick()
+        options = types.SimpleNamespace(
+            cts=self.state / "cts", media=None, java_home=self.state, session_minutes=60
+        )
+        tools = (self.state / "shim", self.state / "suite")
+        worker = runner.Worker(campaign, 1, self.spec, options, tools)
+        self.addCleanup(worker.stop_guest)
+        return worker
+
+    def attempt(self):
+        worker = self.worker()
+        return worker.attempt(worker.campaign.claim())
+
+    def test_a_clean_job_passes(self):
+        found = self.attempt()
+        self.assertEqual((found["status"], found["sigill"]), ("ok", []))
+        self.assertTrue(found["modules"][0]["done"])
+
+    def test_a_tradefed_that_ends_with_an_error_finishes_nothing(self):
+        self.write("status", "1")
+        found = self.attempt()
+        self.assertEqual(found["status"], "ok")
+        self.assertFalse(found["modules"][0]["done"])
+
+    def test_a_crash_is_read_before_the_guest_is_powered_off(self):
+        self.write("hang")
+        self.write("during", "Fatal signal 4 (SIGILL)\n")
+        self.patch(cts_plan, "invocation_minutes", lambda job: 0)
+        self.patch(cts_tradefed, "OVERRUN_SECONDS", 1)
+        self.patch(cts_tradefed, "END_SECONDS", 0.2)
+        found = self.attempt()
+        self.assertEqual(found["status"], "timeout")
+        self.assertTrue(found["sigill"])
+
+    def test_a_crash_the_log_buffer_lost_is_read_from_the_dropbox(self):
+        self.write("during", "signal 4 (SIGILL), code 1 (ILL_ILLOPC)\n")
+        self.assertTrue(self.attempt()["sigill"])
+
+    def test_a_guest_that_did_not_come_up_is_searched(self):
+        self.write("boot.log", "Fatal signal 4 (SIGILL)\nboot_android.py: gave up\n")
+        found = self.attempt()
+        self.assertEqual(found["status"], "boot-failed")
+        self.assertTrue(found["sigill"])
+
+    def test_a_crash_of_the_boot_fails_before_the_job_runs(self):
+        self.write("dropbox", "Fatal signal 4 (SIGILL)\n")
+        found = self.attempt()
+        self.assertEqual((found["status"], found["modules"]), ("sigill", []))
+        self.assertTrue(found["sigill"])
+
+    def test_the_tradefed_log_is_searched(self):
+        self.write("says", "native test: Illegal instruction\n")
+        self.assertTrue(self.attempt()["sigill"])
+
+    def test_a_worker_with_nothing_to_do_gives_its_guest_back(self):
+        worker = self.worker((module("M"), module("N", group="other")))
+        campaign = worker.campaign
+        # Another guest is running the other job.
+        campaign.running.add(campaign.jobs[1]["id"])
+        worker.start()
+        try:
+            deadline = time.monotonic() + 10
+            first = campaign.result_path(campaign.jobs[0]["id"])
+            while time.monotonic() < deadline and not first.is_file():
+                time.sleep(0.02)
+            self.assertTrue(first.is_file())
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline and worker.guest is not None:
+                time.sleep(0.02)
+            self.assertIsNone(worker.guest)
+            self.assertTrue(worker.is_alive())
+        finally:
+            campaign.stop.set()
+            worker.join(20)
+
+    def test_a_start_that_fails_in_any_way_leaves_no_guest(self):
+        def fail(*_args, **_options):
+            raise OSError("no adb")
+
+        self.patch(cts_guest.Guest, "shell", fail)
+        guest = cts_guest.Guest(self.spec, self.state / "session", False, lambda text: None)
+        with self.assertRaises(OSError):
+            guest.start(Quick())
+        self.assertFalse(self.guest_runs())
+
+    def started(self, stop=None):
+        guest = cts_guest.Guest(self.spec, self.state / "session", False, lambda text: None)
+        guest.start(stop or Quick())
+        self.addCleanup(guest.stop)
+        return guest
+
+    def test_a_guest_that_ignores_its_end_is_killed_and_disconnected(self):
+        self.write("ignore-end")
+        guest = self.started()
+        guest.stop()
+        self.assertFalse(self.guest_runs())
+        self.assertIn("disconnect 127.0.0.1:1", (self.state / "adb.calls").read_text())
+
+    def test_a_campaign_told_to_stop_ends_its_guest_at_once(self):
+        self.write("ignore-end")
+        stop = Quick()
+        guest = self.started(stop)
+        stop.set()
+        self.waits.clear()
+        self.write("adb.calls")
+        guest.stop()
+        self.assertLessEqual(sum(self.waits), 30)
+        self.assertNotIn("logcat -b crash -c", (self.state / "adb.calls").read_text())
+
+    def test_a_process_tree_is_killed_and_waited_for_with_a_bound(self):
+        process = subprocess.Popen(["sleep", "60"], start_new_session=True)
+        self.addCleanup(process.kill)
+        bounds = []
+        waited = process.wait
+
+        def wait(timeout=None):
+            bounds.append(timeout)
+            return waited(timeout or 5)
+
+        process.wait = wait
+
+        def no_listing(pid):
+            raise subprocess.TimeoutExpired("ps", 30)
+
+        self.patch(cts_tradefed, "descendants", no_listing)
+        cts_tradefed.kill_tree(process)
+        self.assertIsNotNone(process.poll())
+        self.assertEqual([b for b in bounds if b is None], [])
 
 
 def binary_manifest():

@@ -12,6 +12,7 @@ its arguments, says which, and becomes boot_android.py.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import os
 import re
@@ -29,6 +30,7 @@ REPOSITORY = HERE.parents[3]
 sys.path.insert(0, str(REPOSITORY / "tests/integration/support"))
 import android_test_launcher  # noqa: E402
 import aot_start  # noqa: E402
+import cts_results  # noqa: E402
 import cts_tradefed  # noqa: E402
 import slot_ports  # noqa: E402
 
@@ -41,6 +43,14 @@ REFUSED = re.compile(
 )
 ADB_TIMEOUT, BOOT_TIMEOUT = 1800, 1500
 PRESSURE_WAIT_SECONDS = 30 * 60
+# How long a guest may take to answer for its crash records, to power off and,
+# asked a second time, to end. A campaign told to stop gives each only
+# HURRY_SECONDS (twice to end): what ends it may kill the runner a minute later,
+# and the guest, in a session of its own, would be left running.
+RECORDS_SECONDS = 120
+POWER_OFF_SECONDS = 150
+TERMINATE_SECONDS = 90
+HURRY_SECONDS = 8
 # What keeps a guest awake, unlocked, silent and on an unrestricted network for
 # the hours a campaign runs.
 SETTINGS = (
@@ -136,20 +146,38 @@ class Guest:
         self.process: subprocess.Popen[bytes] | None = None
         self.serial = ""
         self.started = 0.0
+        # Every illegal-instruction line this guest has shown, and how much of
+        # its console has been searched.
+        self.sigill: list[str] = []
+        self.console_read = 0
+        self.stopping: threading.Event | None = None
 
-    def log_text(self, offset: int = 0) -> str:
+    def scan(self, text: str) -> None:
+        self.sigill += [
+            line for line in cts_results.illegal_instructions(text) if line not in self.sigill
+        ]
+
+    def scan_console(self) -> str:
+        """What the console has said since the last call, searched and returned."""
+        data = self.log_bytes(self.console_read)
+        self.console_read += len(data)
+        text = data.decode("utf-8", "replace")
+        self.scan(text)
+        return text
+
+    def hurried(self) -> bool:
+        return self.stopping is not None and self.stopping.is_set()
+
+    def log_bytes(self, offset: int = 0) -> bytes:
         try:
             with open(self.log_path, "rb") as log:
                 log.seek(offset)
-                return log.read().decode("utf-8", "replace")
+                return log.read()
         except FileNotFoundError:
-            return ""
+            return b""
 
-    def log_size(self) -> int:
-        try:
-            return self.log_path.stat().st_size
-        except FileNotFoundError:
-            return 0
+    def log_text(self) -> str:
+        return self.log_bytes().decode("utf-8", "replace")
 
     def wait_for_host(self, stop: threading.Event) -> None:
         """No guest starts under memory pressure, nor, with a load bound, while
@@ -167,6 +195,7 @@ class Guest:
                 raise GuestError(f"no guest started: {reason}")
 
     def start(self, stop: threading.Event) -> None:
+        self.stopping = stop
         self.wait_for_host(stop)
         self.directory.mkdir(parents=True, exist_ok=True)
         wrapper = [*self.spec.wrapper, self.spec.label] if self.spec.wrapper else []
@@ -192,9 +221,17 @@ class Guest:
             )
         try:
             self.wait_ready(stop)
-        except GuestError:
-            self.stop()
+        except BaseException:
+            self.abandon()
             raise
+
+    def abandon(self) -> None:
+        """Ends a guest that did not become usable, searching what it left."""
+        if self.serial and self.alive():
+            with contextlib.suppress(OSError):
+                self.collect_crashes(self.directory / "crash.txt")
+        self.stop()
+        self.scan_console()
 
     def wait_ready(self, stop: threading.Event) -> None:
         # The wrapper may queue for capacity before the command runs.
@@ -221,6 +258,9 @@ class Guest:
             if stop.wait(5):
                 raise GuestError("interrupted")
         self.check_aot(text)
+        # The boot's own records, before the settings clear the log buffers.
+        self.scan_console()
+        self.collect_crashes(self.directory / "crash.txt")
         code, output = self.shell("; ".join(SETTINGS), timeout=120)
         if code != 0:
             raise GuestError(f"cannot set up the guest: {output.strip()[-300:]}")
@@ -262,14 +302,25 @@ class Guest:
     def alive(self) -> bool:
         return self.process is not None and self.process.poll() is None
 
-    def collect_crashes(self, destination: Path) -> str:
-        """The guest's crash buffer since the last call, saved and returned."""
-        code, output = self.adb("logcat", "-b", "crash", "-d", timeout=120)
-        if code != 0:
-            return ""
-        destination.write_text(output)
-        self.adb("logcat", "-b", "crash", "-c")
-        return output
+    def collect_crashes(self, destination: Path) -> None:
+        """Searches the guest's crash log since the last call and its dropbox, and
+        appends both to `destination`. The dropbox keeps a native crash's
+        tombstone across a restart of the guest, which no log buffer does, and
+        the adb shell of a user build may read it."""
+        timeout = HURRY_SECONDS if self.hurried() else RECORDS_SECONDS
+        found = []
+        code, output = self.adb("logcat", "-b", "crash", "-d", timeout=timeout)
+        if code == 0:
+            found.append(output)
+            if not self.hurried():
+                self.adb("logcat", "-b", "crash", "-c", timeout=timeout)
+        code, output = self.shell("dumpsys dropbox --print", timeout=timeout)
+        if code == 0:
+            found.append(output)
+        text = "".join(found)
+        with open(destination, "a") as file:
+            file.write(text)
+        self.scan(text)
 
     def wait_end(self, seconds: float) -> bool:
         assert self.process is not None
@@ -285,18 +336,22 @@ class Guest:
         if self.process is None:
             return
         if self.alive():
+            hurried = self.hurried()
             if self.serial:
-                self.adb("shell", "reboot", "-p", timeout=30)
-                self.wait_end(150)
+                self.adb("shell", "reboot", "-p", timeout=HURRY_SECONDS if hurried else 30)
+                self.wait_end(HURRY_SECONDS if hurried else POWER_OFF_SECONDS)
             if self.alive():
                 # boot_android.py stops its guest when it is asked to end.
                 try:
                     os.killpg(self.process.pid, signal.SIGTERM)
                 except ProcessLookupError:
                     pass
-                if not self.wait_end(90):
+                if not self.wait_end(2 * HURRY_SECONDS if hurried else TERMINATE_SECONDS):
                     self.note(f"{self.spec.label}: the guest did not stop; killing its processes")
                     cts_tradefed.kill_tree(self.process)
+                    if self.serial:
+                        with contextlib.suppress(OSError, subprocess.SubprocessError):
+                            boot_android.disconnect_adb(Path(self.spec.adb), self.serial)
         self.process = None
         shutil.rmtree(self.instance, ignore_errors=True)
 

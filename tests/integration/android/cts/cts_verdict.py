@@ -4,10 +4,10 @@ campaign folders (shards), and its report.
 
 A campaign fails on any guest illegal instruction, and on any failure that the
 known-failure list does not excuse and that fails again when the test is run
-alone, twice. It is incomplete while a module row has not finished, a failure
-has not been run alone, or a follow-up job is due; only a campaign that is
-neither passes. A known failure that passes is reported so that its entry can
-be removed.
+alone, twice. It is incomplete while a module row has not finished or has a job
+that ended in an error, a failure has not passed or failed alone, or a
+follow-up job is due; only a campaign that is neither passes. A known failure
+that passes is reported so that its entry can be removed.
 """
 
 from __future__ import annotations
@@ -25,28 +25,36 @@ PASS, FAIL, INCOMPLETE, NOT_RUN = "PASS", "FAIL", "INCOMPLETE", "NOT RUN"
 PLATFORMS = {"mac": "macos", "device:camera": "ios-device"}
 
 
+# Why a run alone settled nothing, by the outcome it recorded.
+SKIPPED_ALONE = {cts_results.ASSUMPTION: "assumption failure", cts_results.IGNORED: "ignored"}
+
+
 def solo_state(
-    queued: Mapping[tuple[int, str, str, str], Any],
+    queued: Mapping[tuple[int, str, str, str, str], Any],
     records: cts_plan.Records,
-    key: tuple[str, str, str],
-) -> str:
-    """ "flaky", "confirmed" or "pending" for one unexcused failure in one folder."""
+    failure: tuple[str, str, str, str],
+) -> tuple[str, str]:
+    """ "flaky", "confirmed" or "pending" for one unexcused failure of a module
+    row in one folder, and what a run alone said instead of pass or fail."""
+    test = failure[1:]
     for number in range(1, cts_plan.ROUNDS + 1):
-        job = queued.get((number, *key))
-        found = None if job is None else cts_plan.outcome(records.get(job["id"]), *key)
+        job = queued.get((number, *failure))
+        record = None if job is None else records.get(job["id"])
+        found = cts_plan.outcome(record, *test)
         if found == "pass":
-            return "flaky"
+            return "flaky", ""
         if found is None:
-            return "pending"
-    return "confirmed"
+            return "pending", SKIPPED_ALONE.get(cts_plan.recorded(record, *test), "")
+    return "confirmed", ""
 
 
 def without_aot(
-    jobs: Sequence[cts_plan.Job], records: cts_plan.Records, key: tuple[str, str, str]
+    jobs: Sequence[cts_plan.Job], records: cts_plan.Records, failure: tuple[str, str, str, str]
 ) -> str:
+    row, *test = failure
     for job in jobs:
-        if job["kind"] == "diagnose" and list(key) in job["tests"]:
-            found = cts_plan.outcome(records.get(job["id"]), *key)
+        if job["kind"] == "diagnose" and cts_plan.row_of(job) == row and test in job["tests"]:
+            found = cts_plan.outcome(records.get(job["id"]), *test)
             if found is not None:
                 return found
     return "not run"
@@ -70,21 +78,14 @@ class Row:
         self.errors += finished.errors.get(key, [])
         self.open += len(finished.open.get(key, []))
         for name, union in finished.unions[key].items():
-            merged = self.unions.setdefault(name, cts_results.Union())
-            merged.total = max(merged.total, union.total)
-            for test, value in union.tests.items():
-                if (
-                    cts_results.RANK[value]
-                    >= cts_results.RANK[merged.tests.get(test, cts_results.NOT_RUN)]
-                ):
-                    merged.tests[test] = value
-            merged.failed.update(union.failed)
+            self.unions.setdefault(name, cts_results.Union()).merge(union)
 
     @property
     def complete(self) -> bool:
         return (
             self.seen
             and not self.open
+            and not self.errors
             and bool(self.unions)
             and all(union.complete for union in self.unions.values())
         )
@@ -105,6 +106,11 @@ class Row:
             "total": sum(union.total for union in self.unions.values()),
             "complete": self.complete,
             "errors": self.errors,
+            "unfinished": [
+                f"{name}: {union.reason}"
+                for name, union in self.unions.items()
+                if not union.finished
+            ],
         }
 
 
@@ -116,8 +122,10 @@ def evaluate(
     modules: Sequence[cts_list.Module], folders: Sequence[Folder], known: cts_list.KnownFailures
 ) -> dict[str, Any]:
     rows = [Row(module) for module in modules]
-    failures: dict[tuple[str, str, str], dict[str, Any]] = {}
+    # (module row, ABI, tradefed module name, test) -> its entry
+    failures: dict[tuple[str, str, str, str], dict[str, Any]] = {}
     sigill: list[str] = []
+    sigill_places: set[str] = set()
     due = 0
     states = {"confirmed": 2, "pending": 1, "flaky": 0}
     for platform, jobs, records in folders:
@@ -126,42 +134,51 @@ def evaluate(
             if PLATFORMS[row.module.where] == platform:
                 row.add(finished)
         queued = cts_plan.rounds(jobs)
-        for key, abi, module, test in cts_plan.candidates(finished, known):
-            state = solo_state(queued, records, (abi, module, test))
-            entry = failures.get((abi, module, test))
+        for failure in cts_plan.candidates(finished, known):
+            key, abi, module, test = failure
+            state, alone = solo_state(queued, records, failure)
+            entry = failures.get(failure)
             if entry is None or states[state] > states[entry["state"]]:
-                failures[(abi, module, test)] = {
+                failures[failure] = {
+                    "row": key,
                     "abi": abi,
                     "module": module,
                     "test": test,
                     "message": finished.unions[key][module].failed[test],
                     "state": state,
-                    "without_aot": without_aot(jobs, records, (abi, module, test)),
+                    "alone": alone,
+                    "without_aot": without_aot(jobs, records, failure),
                 }
         due += len(cts_plan.followups(jobs, records, known))
         for job in jobs:
             record = records.get(job["id"])
-            if record:
-                sigill += [f"{job['id']}: {line}" for line in record.get("sigill", [])]
+            if record and record.get("sigill"):
+                sigill += [f"{job['id']}: {line}" for line in record["sigill"]]
+                sigill_places.add(job["where"])
 
     expected, fixed, flaky_known, unseen = [], [], [], []
     for (abi, module, test), reason in sorted(known.items()):
-        for row in rows:
-            union = row.unions.get(module)
-            if union is None or row.module.abi != abi:
-                continue
-            entry = {"abi": abi, "module": module, "test": test, "reason": reason}
-            value = union.tests.get(test)
-            failed = test in union.failed
-            if value is None:
-                if row.complete:
-                    unseen.append(entry)
-            elif failed and value == cts_results.PASS:
-                flaky_known.append(entry)
-            elif failed:
-                expected.append(entry)
-            elif value == cts_results.PASS:
-                fixed.append(entry)
+        entry = {"abi": abi, "module": module, "test": test, "reason": reason}
+        # Every row of the module: two rows are two shares or configurations of
+        # it, and a test one of them holds was seen.
+        same = [
+            row
+            for row in rows
+            if row.module.abi == abi and row.module.name == cts_plan.base_name(module)
+        ]
+        unions = [row.unions[module] for row in same if module in row.unions]
+        seen = [union for union in unions if test in union.tests]
+        failed = any(test in union.failed for union in seen)
+        passed = any(union.tests[test] == cts_results.PASS for union in seen)
+        if not seen:
+            if unions and all(row.complete for row in same):
+                unseen.append(entry)
+        elif failed and passed:
+            flaky_known.append(entry)
+        elif failed:
+            expected.append(entry)
+        elif passed:
+            fixed.append(entry)
 
     by_state = {
         name: [item for _, item in sorted(failures.items()) if item["state"] == name]
@@ -188,7 +205,7 @@ def evaluate(
         places = ", ".join(sorted({item["where"] for item in not_run}))
         reasons.append(f"{len(not_run)} module row(s) NOT RUN: no results from {places}")
     if by_state["pending"]:
-        reasons.append(f"{len(by_state['pending'])} failure(s) not yet run alone twice")
+        reasons.append(f"{len(by_state['pending'])} failure(s) not settled by running alone")
     if due:
         reasons.append(f"{due} follow-up job(s) due")
     if sigill or by_state["confirmed"]:
@@ -200,15 +217,12 @@ def evaluate(
     by_place = {}
     for place in sorted({row.module.where for row in rows}):
         keys = {row.module.key for row in rows if row.module.where == place}
-        names = {
-            (row.module.abi, name) for row in rows if row.module.key in keys for name in row.unions
-        }
-        if any((item["abi"], item["module"]) in names for item in by_state["confirmed"]):
+        if place in sigill_places or any(item["row"] in keys for item in by_state["confirmed"]):
             by_place[place] = FAIL
         elif keys <= absent:
             by_place[place] = NOT_RUN
         elif keys & (absent | set(incomplete)) or any(
-            (item["abi"], item["module"]) in names for item in by_state["pending"]
+            item["row"] in keys for item in by_state["pending"]
         ):
             by_place[place] = INCOMPLETE
         else:
@@ -232,7 +246,13 @@ def evaluate(
 
 
 def test_line(item: Mapping[str, str]) -> str:
-    return f"- `{item['module']}` ({item['abi']}) `{item['test']}`"
+    line = f"- `{item['module']}` ({item['abi']}) `{item['test']}`"
+    variant = item.get("row", "").split("/")[2:]
+    if variant:
+        line += f" [{variant[0]}]"
+    if item.get("alone"):
+        line += f" (alone: {item['alone']})"
+    return line
 
 
 def render(result: Mapping[str, Any]) -> str:
@@ -261,7 +281,7 @@ def render(result: Mapping[str, Any]) -> str:
             ]
         lines.append("")
     for title, key in (
-        ("Not yet run alone twice", "pending"),
+        ("Not settled by running alone", "pending"),
         ("Passed when run alone (not a failure of the campaign)", "flaky"),
         ("Known failures that now pass: remove their entries", "known_now_passing"),
         ("Known failures that failed and passed", "known_flaky"),
@@ -281,5 +301,5 @@ def render(result: Mapping[str, Any]) -> str:
             f"| {row['key']} | {row['pass']} | {row['fail']} | {row['assumption']} | {row['ignored']} "
             f"| {row['not_run']} | {row['total']} | {'yes' if row['complete'] else 'NO'} |"
         )
-        lines += [f"| | {error} | | | | | | |" for error in row["errors"]]
+        lines += [f"| | {note} | | | | | | |" for note in (*row["errors"], *row["unfinished"])]
     return "\n".join(lines) + "\n"

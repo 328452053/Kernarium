@@ -40,10 +40,11 @@ import os
 import pathlib
 import shlex
 import signal
+import subprocess
 import sys
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -169,6 +170,9 @@ class Campaign:
             self.jobs = cts_plan.plan_main(modules, identity["aot"])
             directory.mkdir(parents=True, exist_ok=True)
             self.save_jobs()
+        if any(e["final"] and e["final"]["sigill"] for e in self.results.values()):
+            self.note("this folder holds a guest illegal instruction; no job runs")
+            self.stop.set()
         self.queue_followups()
 
     def result_path(self, identifier: str) -> pathlib.Path:
@@ -199,11 +203,15 @@ class Campaign:
     def attempts(self, identifier: str) -> int:
         return len(self.results.get(identifier, {}).get("attempts", ()))
 
-    def claim(self) -> cts_plan.Job | None:
+    def claim(self, release: Callable[[], None] = lambda: None) -> cts_plan.Job | None:
         """The next job for a guest of this runner, waiting while a running job
-        may still add one; None when there is nothing left to do."""
-        with self.lock:
-            while not self.stop.is_set():
+        may still add one; None when there is nothing left to do. `release` gives
+        the caller's guest back before the first wait."""
+        released = False
+        while True:
+            with self.lock:
+                if self.stop.is_set():
+                    return None
                 for job in self.jobs:
                     final = self.results.get(job["id"], {}).get("final")
                     if job["where"] == PLACE and job["id"] not in self.running and not final:
@@ -211,8 +219,23 @@ class Campaign:
                         return job
                 if not self.running:
                     return None
-                self.lock.wait(10)
-            return None
+                if released:
+                    self.lock.wait(10)
+                    continue
+            # Outside the lock: ending a guest takes a while.
+            release()
+            released = True
+
+    def add_sigill(self, identifier: str, lines: Sequence[str]) -> None:
+        """Lines a guest showed after its last job's result was stored."""
+        with self.lock:
+            entry = self.results.setdefault(identifier, {"attempts": [], "final": None})
+            final = entry["final"] or {"status": "sigill", "modules": [], "sigill": []}
+            entry["final"] = {**final, "sigill": list(dict.fromkeys([*final["sigill"], *lines]))}
+            write_json(self.result_path(identifier), entry)
+            self.note(f"{identifier}: GUEST ILLEGAL INSTRUCTION; the campaign stops")
+            self.stop.set()
+            self.write_report()
 
     def finish(self, job: cts_plan.Job, attempt: dict[str, Any]) -> None:
         with self.lock:
@@ -301,6 +324,9 @@ class Worker(threading.Thread):
         super().__init__(name=f"w{number}")
         self.campaign, self.spec, self.options = campaign, spec, options
         self.guest: cts_guest.Guest | None = None
+        # The guest being started, and the job the current guest ran last.
+        self.starting: cts_guest.Guest | None = None
+        self.last_job = ""
         self.used = 0
         self.sessions = 0
         self.environment = cts_tradefed.environment(
@@ -308,9 +334,15 @@ class Worker(threading.Thread):
         )
 
     def stop_guest(self) -> None:
-        if self.guest is not None:
-            self.guest.stop()
-            self.guest = None
+        guest = self.guest
+        if guest is None:
+            return
+        guest.stop()
+        self.guest = None
+        seen = len(guest.sigill)
+        guest.scan_console()
+        if guest.sigill[seen:] and self.last_job:
+            self.campaign.add_sigill(self.last_job, guest.sigill[seen:])
 
     def guest_for(self, job: cts_plan.Job) -> cts_guest.Guest:
         guest = self.guest
@@ -329,14 +361,16 @@ class Worker(threading.Thread):
             self.sessions += 1
             guest = cts_guest.Guest(self.spec, directory, job["aot"], self.campaign.note)
             self.campaign.note(f"{self.name}: starting a guest ({directory.name})")
+            self.starting = guest
             guest.start(self.campaign.stop)
             self.guest, self.used = guest, 0
         return self.guest
 
     def attempt(self, job: cts_plan.Job) -> dict[str, Any]:
+        self.starting = None
         try:
             guest = self.guest_for(job)
-        except cts_guest.GuestError as error:
+        except (cts_guest.GuestError, OSError, subprocess.SubprocessError) as error:
             status = "interrupted" if self.campaign.stop.is_set() else "boot-failed"
             self.campaign.note(f"{self.name}: {status}: {error}")
             if status == "boot-failed":
@@ -346,16 +380,33 @@ class Worker(threading.Thread):
                         f"{BOOT_FAILURES} guests in a row did not come up; the campaign stops"
                     )
                     self.campaign.stop.set()
-            return {"status": status, "modules": [], "sigill": [], "error": str(error)}
+            sigill = self.starting.sigill[:50] if self.starting else []
+            return {"status": status, "modules": [], "sigill": sigill, "error": str(error)}
         self.campaign.boot_failures = 0
         self.used += 1
         number = self.campaign.attempts(job["id"]) + 1
         directory = self.campaign.directory / "runs" / job["id"] / f"attempt-{number}"
         directory.mkdir(parents=True, exist_ok=True)
-        offset = guest.log_size()
+        self.last_job = job["id"]
+        crashes = directory / "crash.txt"
+        # What the guest did while it booted, or since its last job.
+        guest.scan_console()
+        guest.collect_crashes(crashes)
+        if guest.sigill:
+            return {
+                "status": "sigill",
+                "modules": [],
+                "sigill": guest.sigill[:50],
+                "guest": guest.directory.name,
+            }
         guest.shell("logcat -b all -c")
         started = time.monotonic()
         self.campaign.note(f"{self.name}: {job['id']} attempt {number}")
+
+        def power_off() -> None:
+            guest.collect_crashes(crashes)
+            guest.stop()
+
         try:
             status = cts_tradefed.run(
                 job,
@@ -365,7 +416,7 @@ class Worker(threading.Thread):
                 media=self.options.media,
                 env=self.environment,
                 guest_alive=guest.alive,
-                power_off=guest.stop,
+                power_off=power_off,
                 stop=self.campaign.stop,
                 note=self.campaign.note,
             )
@@ -373,16 +424,20 @@ class Worker(threading.Thread):
         except (OSError, ValueError, SyntaxError) as error:
             status, modules = "runner-error", []
             self.campaign.note(f"{self.name}: {job['id']}: {error}")
-        crashes = guest.collect_crashes(directory / "crash.txt") if guest.alive() else ""
-        console = guest.log_text(offset)
-        (directory / "console.log").write_text(console)
-        sigill = cts_results.illegal_instructions(crashes) + cts_results.illegal_instructions(
-            console
-        )
+        if guest.alive():
+            guest.collect_crashes(crashes)
+        (directory / "console.log").write_text(guest.scan_console())
+        sigill = list(guest.sigill)
+        log = directory / "tradefed.log"
+        if log.is_file():
+            sigill += cts_results.illegal_instructions(log.read_text(errors="replace"))
         for module in modules:
-            for test, message in module["messages"].items():
-                if cts_results.illegal_instructions(message):
-                    sigill.append(f"{module['module']} {test}: {message[:200]}")
+            sigill += [f"{module['module']} {line}" for line in module["sigill"]]
+        if status == cts_tradefed.UNCLEAN:
+            for module in modules:
+                module["done"] = False
+                module["reason"] = module["reason"] or "tradefed ended with an error"
+            status = "ok"
         if status == "ok" and not cts_plan.covered(job, modules):
             status = "no-result"
         self.campaign.note(
@@ -398,7 +453,7 @@ class Worker(threading.Thread):
 
     def run(self) -> None:
         try:
-            while (job := self.campaign.claim()) is not None:
+            while (job := self.campaign.claim(self.stop_guest)) is not None:
                 attempt = {"status": "runner-error", "modules": [], "sigill": []}
                 try:
                     attempt = self.attempt(job)
@@ -573,6 +628,8 @@ def describe_plan(options: argparse.Namespace, suite: cts_list.Suite, release: s
 
 def merge(options: argparse.Namespace, suite: cts_list.Suite, known: cts_list.KnownFailures) -> int:
     identities, folders = [], []
+    platforms = {module.key: cts_verdict.PLATFORMS[module.where] for module in suite.modules}
+    ran: dict[str, str] = {}
     for directory in options.merge:
         state = json.loads((directory / "campaign.json").read_text())
         identity = state["identity"]
@@ -585,6 +642,13 @@ def merge(options: argparse.Namespace, suite: cts_list.Suite, known: cts_list.Kn
             path = directory / "results" / f"{job['id']}.json"
             if path.is_file() and (final := json.loads(path.read_text())["final"]):
                 records[job["id"]] = final
+        # A row counts once: two folders' halves of it must not make one whole.
+        for key in identity["modules"]:
+            if platforms.get(key) != identity["platform"]:
+                continue
+            if key in ran:
+                raise CampaignError(f"{ran[key]} and {directory.name} both ran {key}")
+            ran[key] = directory.name
         identities.append(identity)
         folders.append((identity["platform"], state["jobs"], records))
     # A verdict over folders covers the whole set, so a missing share shows.

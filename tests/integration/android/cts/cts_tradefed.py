@@ -34,6 +34,11 @@ NETWORK_CHECKER = "com.android.compatibility.common.tradefed.targetprep.NetworkC
 STALL_SECONDS = 40 * 60
 OVERRUN_SECONDS = 45 * 60
 END_SECONDS = 20 * 60
+# How long a killed process may take to be reaped.
+REAP_SECONDS = 30
+# A tradefed that ended by itself but reported an error: what it wrote stands,
+# and none of its modules counts as finished.
+UNCLEAN = "unclean"
 REPORT = re.compile(r"Viewable report: (\S+)/test_result\.html")
 
 
@@ -195,14 +200,23 @@ def descendants(pid: int) -> list[int]:
 
 
 def kill_tree(process: subprocess.Popen[bytes]) -> None:
-    """SIGKILL a process this runner started, and everything it started."""
-    pids = [*descendants(process.pid), process.pid]
-    for pid in pids:
+    """SIGKILL a process this runner started in a session of its own, and
+    everything it started."""
+    try:
+        below = descendants(process.pid)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        below = []
+    signals = [(os.kill, pid) for pid in below]
+    signals += [(os.killpg, process.pid), (os.kill, process.pid)]
+    for send, target in signals:
         try:
-            os.kill(pid, signal.SIGKILL)
-        except ProcessLookupError:
+            send(target, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
             pass
-    process.wait()
+    try:
+        process.wait(timeout=REAP_SECONDS)
+    except subprocess.TimeoutExpired:
+        pass
 
 
 def reports(log: str) -> list[Path]:
@@ -239,7 +253,8 @@ def run(
     poll: float = 5.0,
 ) -> str:
     """Runs a job's tradefed and returns how it ended: "ok" (it ended by itself),
-    "guest-lost", "timeout" or "interrupted". Its log is `attempt`/tradefed.log."""
+    UNCLEAN (by itself, with an error), "guest-lost", "timeout" or "interrupted".
+    Its log is `attempt`/tradefed.log."""
     log_path = attempt / "tradefed.log"
     deadline = time.monotonic() + 60 * cts_plan.invocation_minutes(job) + OVERRUN_SECONDS
     ending = None
@@ -280,4 +295,7 @@ def run(
         finally:
             if process.poll() is None:
                 kill_tree(process)
+    if ending is None and process.returncode != 0:
+        note(f"{job['id']}: tradefed exited {process.returncode}")
+        return UNCLEAN
     return ending or "ok"
