@@ -53,7 +53,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  src/kosmickrisp/vulkan/kk_cmd_pool.c          |  27 -
  src/kosmickrisp/vulkan/kk_cmd_pool.h          |   4 -
  src/kosmickrisp/vulkan/kk_device.c            |  96 +++-
- src/kosmickrisp/vulkan/kk_device.h            |  35 ++
+ src/kosmickrisp/vulkan/kk_device.h            |  37 ++
  src/kosmickrisp/vulkan/kk_query_pool.c        |   2 +
  src/kosmickrisp/vulkan/kk_queue.c             | 435 ++++++++++++---
  src/kosmickrisp/vulkan/kk_queue.h             |  38 +-
@@ -64,7 +64,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  .../vulkan/tests/test_command_resubmit.m      | 222 ++++++++
  .../vulkan/tests/test_commit_accounting.m     | 513 ++++++++++++++++++
  .../vulkan/tests/test_empty_recording.c       | 109 ++++
- 23 files changed, 2693 insertions(+), 153 deletions(-)
+ 23 files changed, 2695 insertions(+), 153 deletions(-)
  create mode 100644 src/kosmickrisp/vulkan/tests/kk_test_feedback.h
  create mode 100644 src/kosmickrisp/vulkan/tests/test_command_allocator_budget.m
  create mode 100644 src/kosmickrisp/vulkan/tests/test_command_completion.m
@@ -855,21 +855,23 @@ index a43195c9334059d425e66f23bc8580e10eb63468..b11b4cd8c9e173ef5c43dbeb5ed5b60a
     /* Release the residency set last once all BOs are released. */
     assert(list_is_empty(&dev->address_space.allocations));
 diff --git a/src/kosmickrisp/vulkan/kk_device.h b/src/kosmickrisp/vulkan/kk_device.h
-index a0fccd7d55a8b7cadacdddd3190a2dd43940c43d..0334850a41df390084aa4ef87a02dad611a8c098 100644
+index a0fccd7d55a8b7cadacdddd3190a2dd43940c43d..f97b22e9ee57185f7ff57e9379294c2a6c001a3e 100644
 --- a/src/kosmickrisp/vulkan/kk_device.h
 +++ b/src/kosmickrisp/vulkan/kk_device.h
-@@ -87,6 +87,38 @@ struct kk_precompiled_cache {
+@@ -87,6 +87,40 @@ struct kk_precompiled_cache {
     uint32_t offline_count;
  };
  
 +/* Command allocators recycled between recordings. A Metal command allocator
 + * keeps the storage of its largest recording when it is reset, so the cache
 + * keeps neither an allocator past RECYCLE_MAX_B nor more than RETAIN_MAX_B in
-+ * all: a process stays charged only for what its recent recordings need. The
-+ * cache is reference counted because a completion Metal reports after the
-+ * device is destroyed still gives its allocator back. */
++ * all: a process stays charged only for what its recent recordings need. A
++ * recording past RECYCLE_MAX_B grows a new allocator every time, so the limit
++ * is above the 17 MiB that ten thousand indexed draws with primitive restart
++ * record. The cache is reference counted because a completion Metal reports
++ * after the device is destroyed still gives its allocator back. */
 +#define KK_COMMAND_ALLOCATOR_CACHE_MAX 24
-+#define KK_COMMAND_ALLOCATOR_RECYCLE_MAX_B (16ull << 20)
++#define KK_COMMAND_ALLOCATOR_RECYCLE_MAX_B (32ull << 20)
 +#define KK_COMMAND_ALLOCATOR_RETAIN_MAX_B (64ull << 20)
 +
 +struct kk_command_allocator_cache {
@@ -897,7 +899,7 @@ index a0fccd7d55a8b7cadacdddd3190a2dd43940c43d..0334850a41df390084aa4ef87a02dad6
  struct kk_device {
     struct vk_device vk;
  
-@@ -115,6 +147,9 @@ struct kk_device {
+@@ -115,6 +149,9 @@ struct kk_device {
     struct hash_table *linked_graphics_pipelines;
     simple_mtx_t linked_graphics_pipelines_lock;
  
