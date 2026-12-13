@@ -1,0 +1,39 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The only failures that do not fail a CTS campaign (tests/integration/android/cts/).
+# Adding an entry is the owner's decision; no tool adds one. An entry whose test passes is
+# reported for removal. Columns, tab separated: abi  module  test (class#name)  reason
+# (unclassified: no cause has been established).
+arm64-v8a	CtsDeqpTestCases	dEQP-VK.api.external.memory.android_hardware_buffer.suballocated.device_only#import_twice	vkAllocateMemory of the imported Android hardware buffer returns VK_ERROR_INVALID_EXTERNAL_HANDLE
+arm64-v8a	CtsDeqpTestCases	dEQP-VK.api.external.memory.android_hardware_buffer.suballocated.device_only#import_multiple_times	vkAllocateMemory of the imported Android hardware buffer returns VK_ERROR_INVALID_EXTERNAL_HANDLE
+arm64-v8a	CtsDeqpTestCases	dEQP-VK.api.external.memory.android_hardware_buffer.suballocated.host_visible#import_twice	vkAllocateMemory of the imported Android hardware buffer returns VK_ERROR_INVALID_EXTERNAL_HANDLE
+arm64-v8a	CtsDeqpTestCases	dEQP-VK.api.external.memory.android_hardware_buffer.suballocated.host_visible#import_multiple_times	vkAllocateMemory of the imported Android hardware buffer returns VK_ERROR_INVALID_EXTERNAL_HANDLE
+arm64-v8a	CtsDeqpTestCases	dEQP-VK.api.external.memory.android_hardware_buffer.suballocated.buffer#bind_export_import_bind	vkAllocateMemory of the imported Android hardware buffer returns VK_ERROR_INVALID_EXTERNAL_HANDLE
+arm64-v8a	CtsDeqpTestCases	dEQP-VK.api.external.memory.android_hardware_buffer.suballocated.buffer#export_bind_import_bind	vkAllocateMemory of the imported Android hardware buffer returns VK_ERROR_INVALID_EXTERNAL_HANDLE
+arm64-v8a	CtsDeqpTestCases	dEQP-VK.api.external.memory.android_hardware_buffer.suballocated.buffer#export_import_bind_bind	vkAllocateMemory of the imported Android hardware buffer returns VK_ERROR_INVALID_EXTERNAL_HANDLE
+arm64-v8a	CtsDeqpTestCases	dEQP-VK.api.external.memory.android_hardware_buffer.dedicated.device_only#import_twice	vkAllocateMemory of the imported Android hardware buffer returns VK_ERROR_INVALID_EXTERNAL_HANDLE
+arm64-v8a	CtsDeqpTestCases	dEQP-VK.api.external.memory.android_hardware_buffer.dedicated.device_only#import_multiple_times	vkAllocateMemory of the imported Android hardware buffer returns VK_ERROR_INVALID_EXTERNAL_HANDLE
+arm64-v8a	CtsDeqpTestCases	dEQP-VK.api.external.memory.android_hardware_buffer.dedicated.host_visible#import_twice	vkAllocateMemory of the imported Android hardware buffer returns VK_ERROR_INVALID_EXTERNAL_HANDLE
+arm64-v8a	CtsDeqpTestCases	dEQP-VK.api.external.memory.android_hardware_buffer.dedicated.host_visible#import_multiple_times	vkAllocateMemory of the imported Android hardware buffer returns VK_ERROR_INVALID_EXTERNAL_HANDLE
+arm64-v8a	CtsDeqpTestCases	dEQP-VK.api.external.memory.android_hardware_buffer.dedicated.buffer#bind_export_import_bind	vkAllocateMemory of the imported Android hardware buffer returns VK_ERROR_INVALID_EXTERNAL_HANDLE
+arm64-v8a	CtsDeqpTestCases	dEQP-VK.api.external.memory.android_hardware_buffer.dedicated.buffer#export_bind_import_bind	vkAllocateMemory of the imported Android hardware buffer returns VK_ERROR_INVALID_EXTERNAL_HANDLE
+arm64-v8a	CtsDeqpTestCases	dEQP-VK.api.external.memory.android_hardware_buffer.dedicated.buffer#export_import_bind_bind	vkAllocateMemory of the imported Android hardware buffer returns VK_ERROR_INVALID_EXTERNAL_HANDLE
+arm64-v8a	CtsOsTestCases[run-on-work-profile]	android.os.storage.cts.StorageManagerCrossProfileUSBTest#testGetStorageVolumeUSBWorkProfile	the main user's USB storage volume is not present in the work profile's storage
+arm64-v8a	CtsBionicTestCases	pwd#getpwent_iterate	unclassified
+arm64-v8a	CtsBionicTestCases	grp#getgrent_iterate	unclassified
+arm64-v8a	CtsBionicTestCases	android_mallopt#set_allocation_limit_realloc_increase	unclassified
+arm64-v8a	CtsUiRenderingTestCases	android.uirendering.cts.testclasses.AnimatedImageDrawableTest#testSetBoundsCrop	unclassified
+arm64-v8a	CtsUsesNativeLibraryTest	android.appmanifest.cts.UsesNativeLibraryTestCase#testOldAppOptionallyDependsOnPrivateLib	the module's host test cannot execute its own aapt2 on a macOS test host
+arm64-v8a	CtsUsesNativeLibraryTest	android.appmanifest.cts.UsesNativeLibraryTestCase#testNewAppOptionallyDependsOnPrivateLib	the module's host test cannot execute its own aapt2 on a macOS test host
+arm64-v8a	CtsUsesNativeLibraryTest	android.appmanifest.cts.UsesNativeLibraryTestCase#testNewAppDependsOnNonExistingLib_withCompatDisabled_installSucceed	the module's host test cannot execute its own aapt2 on a macOS test host
+arm64-v8a	CtsUsesNativeLibraryTest	android.appmanifest.cts.UsesNativeLibraryTestCase#testNewAppDependsOnNonExistingLib	the module's host test cannot execute its own aapt2 on a macOS test host
+arm64-v8a	CtsUsesNativeLibraryTest	android.appmanifest.cts.UsesNativeLibraryTestCase#testNewAppDependsOnSomePublicLibraries	the module's host test cannot execute its own aapt2 on a macOS test host
+arm64-v8a	CtsUsesNativeLibraryTest	android.appmanifest.cts.UsesNativeLibraryTestCase#testOldAppDependsOnAllPublicLibraries	the module's host test cannot execute its own aapt2 on a macOS test host
+arm64-v8a	CtsUsesNativeLibraryTest	android.appmanifest.cts.UsesNativeLibraryTestCase#testOldAppOptionallyDependsOnNonExistingLib	the module's host test cannot execute its own aapt2 on a macOS test host
+arm64-v8a	CtsUsesNativeLibraryTest	android.appmanifest.cts.UsesNativeLibraryTestCase#testNewAppOptionallyDependsOnNonExistingLib	the module's host test cannot execute its own aapt2 on a macOS test host
+arm64-v8a	CtsUsesNativeLibraryTest	android.appmanifest.cts.UsesNativeLibraryTestCase#testNewAppOptionallyDependsOnSomePublicLibraries	the module's host test cannot execute its own aapt2 on a macOS test host
+arm64-v8a	CtsUsesNativeLibraryTest	android.appmanifest.cts.UsesNativeLibraryTestCase#testOldAppDependsOnPrivateLib	the module's host test cannot execute its own aapt2 on a macOS test host
+arm64-v8a	CtsUsesNativeLibraryTest	android.appmanifest.cts.UsesNativeLibraryTestCase#testNewAppDependsOnPrivateLib	the module's host test cannot execute its own aapt2 on a macOS test host
+arm64-v8a	CtsUsesNativeLibraryTest	android.appmanifest.cts.UsesNativeLibraryTestCase#testNewAppDependsOnAllPublicLibraries	the module's host test cannot execute its own aapt2 on a macOS test host
+arm64-v8a	CtsUsesNativeLibraryTest	android.appmanifest.cts.UsesNativeLibraryTestCase#testOldAppDependsOnNonExistingLib	the module's host test cannot execute its own aapt2 on a macOS test host
+arm64-v8a	CtsUsesNativeLibraryTest	android.appmanifest.cts.UsesNativeLibraryTestCase#testNewAppDependsOnNonExistingLib_withCompatEnabled_installFail	the module's host test cannot execute its own aapt2 on a macOS test host
+arm64-v8a	CtsUsesNativeLibraryTest	android.appmanifest.cts.UsesNativeLibraryTestCase#testOldAppDependsOnSomePublicLibraries	the module's host test cannot execute its own aapt2 on a macOS test host

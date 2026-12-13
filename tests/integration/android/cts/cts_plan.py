@@ -1,0 +1,378 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""The jobs of an Android CTS campaign and what one job's results add to them.
+
+A job is one tradefed invocation. It is a plain dictionary, as the campaign
+stores it: "main" jobs come from the module list, a "continuation" runs the
+classes a main job did not get to, a "solo" runs one failed test alone (or, for
+a module with many failures, those tests alone together), twice, and a
+"diagnose" runs a confirmed failure once without the ahead-of-time component.
+"""
+
+from __future__ import annotations
+
+__import__("sys").dont_write_bytecode = True
+
+import hashlib
+import math
+from collections.abc import Iterable, Mapping, Sequence
+from typing import Any
+
+import cts_list
+import cts_results
+
+Job = dict[str, Any]
+# Results of the jobs that have one: job id to the record of its final attempt.
+Records = Mapping[str, Mapping[str, Any]]
+
+# A module at most this many minutes long, with no filter and no special need,
+# shares a tradefed invocation with its neighbours of the same group and ABI.
+SMALL_MINUTES = 4
+BATCH_MODULES = 8
+BATCH_MINUTES = 30
+# Above this many failures of a module, each rerun takes several of them.
+ALONE_LIMIT = 20
+ALONE_GROUP = 100
+# A module that does not finish is continued at most this often.
+CONTINUATIONS = 4
+# Modules whose test filters tradefed passes to the module (the others take
+# tradefed's own include filters).
+MODULE_FILTERS = ("CtsDeqpTestCases", "MctsMediaV2TestCases")
+ROUNDS = 2
+
+
+def invocation_minutes(job: Job) -> int:
+    return min(720, max(30, math.ceil(3 * job["minutes"])))
+
+
+def base_name(module: str) -> str:
+    """CtsOsTestCases[run-on-work-profile] is a parameter of CtsOsTestCases."""
+    return module.partition("[")[0]
+
+
+def digest(*parts: object) -> str:
+    return hashlib.sha256(repr(parts).encode()).hexdigest()[:12]
+
+
+def unit(module: cts_list.Module) -> dict[str, Any]:
+    return {
+        "key": module.key,
+        "module": module.name,
+        "filters": list(module.filters),
+        "no_server_config": "no-server-config" in module.flags,
+        "media": module.media,
+    }
+
+
+def make_job(
+    identifier: str,
+    kind: str,
+    units: list[dict[str, Any]],
+    abi: str,
+    minutes: float,
+    *,
+    where: str,
+    camera: str,
+    own_guest: bool,
+    aot: bool,
+    **extra: Any,
+) -> Job:
+    return {
+        "id": identifier,
+        "kind": kind,
+        "units": units,
+        "abi": abi,
+        "minutes": minutes,
+        "where": where,
+        "camera": camera,
+        "own_guest": own_guest,
+        "aot": aot,
+        **extra,
+    }
+
+
+def small(module: cts_list.Module) -> bool:
+    return (
+        module.minutes <= SMALL_MINUTES
+        and not module.filters
+        and set(module.flags) <= {"no-server-config"}
+    )
+
+
+def plan_main(modules: Sequence[cts_list.Module], aot: bool) -> list[Job]:
+    """One job per module in list order, the small ones batched."""
+    jobs: list[Job] = []
+    batches: dict[tuple[str, str, str], Job] = {}
+    for module in modules:
+        shared = (module.group, module.abi, module.where)
+        batch = batches.get(shared) if small(module) else None
+        if (
+            batch is not None
+            and len(batch["units"]) < BATCH_MODULES
+            and batch["minutes"] + module.minutes <= BATCH_MINUTES
+        ):
+            batch["units"].append(unit(module))
+            batch["minutes"] += module.minutes
+            continue
+        job = make_job(
+            f"main-{len(jobs) + 1:03d}-{module.name}",
+            "main",
+            [unit(module)],
+            module.abi,
+            module.minutes,
+            where=module.where,
+            camera=module.camera,
+            own_guest=module.own_guest,
+            aot=aot,
+            depth=0,
+        )
+        jobs.append(job)
+        if small(module):
+            batches[shared] = job
+    return jobs
+
+
+def unit_of(job: Job, module: str) -> dict[str, Any] | None:
+    return next((u for u in job["units"] if u["module"] == base_name(module)), None)
+
+
+def continuation(job: Job, module: Mapping[str, Any]) -> Job | None:
+    remaining = cts_results.not_run(module)
+    target = unit_of(job, module["module"])
+    if module["done"] or not remaining or target is None or job["depth"] >= CONTINUATIONS:
+        return None
+    classes = sorted({name.partition("#")[0] for name in remaining})
+    if base_name(module["module"]) == "CtsDeqpTestCases":
+        filters = [f"{name}.*" for name in classes]
+    else:
+        filters = classes
+    minutes = max(10, math.ceil(job["minutes"] * len(remaining) / max(module["total"], 1)))
+    return make_job(
+        f"continuation-{digest(job['id'], module['module'])}",
+        "continuation",
+        [{**target, "filters": filters, "module_name": module["module"]}],
+        job["abi"],
+        minutes,
+        where=job["where"],
+        camera=job["camera"],
+        own_guest=True,
+        aot=job["aot"],
+        depth=job["depth"] + 1,
+        parent=job["id"],
+    )
+
+
+class Finished:
+    """What the jobs of a campaign have shown so far, per module row."""
+
+    def __init__(self, jobs: Sequence[Job], records: Records) -> None:
+        # module row -> tradefed module name -> what its jobs show
+        self.unions: dict[str, dict[str, cts_results.Union]] = {}
+        # module row -> ids of its main and continuation jobs with no result
+        self.open: dict[str, list[str]] = {}
+        self.errors: dict[str, list[str]] = {}
+        self.job_of: dict[str, Job] = {}
+        for job in jobs:
+            if job["kind"] not in ("main", "continuation"):
+                continue
+            record = records.get(job["id"])
+            for entry in job["units"]:
+                key = entry["key"]
+                self.job_of.setdefault(key, job)
+                self.unions.setdefault(key, {})
+                if record is None:
+                    self.open.setdefault(key, []).append(job["id"])
+                    continue
+                if record["status"] != "ok":
+                    self.errors.setdefault(key, []).append(f"{job['id']}: {record['status']}")
+                    continue
+                for module in record["modules"]:
+                    if base_name(module["module"]) != entry["module"] or module["abi"] != job["abi"]:
+                        continue
+                    union = self.unions[key].setdefault(module["module"], cts_results.Union())
+                    union.add(module, job["kind"] == "main")
+
+    def settled(self, key: str, jobs: Sequence[Job], records: Records) -> bool:
+        """Whether every main and continuation job of a row has a result and no
+        further continuation is due."""
+        if key in self.open:
+            return False
+        ids = {job["id"] for job in jobs}
+        for job in jobs:
+            if job["kind"] not in ("main", "continuation"):
+                continue
+            record = records.get(job["id"])
+            if record is None or record["status"] != "ok" or unit_of_key(job, key) is None:
+                continue
+            for module in record["modules"]:
+                follow = continuation(job, module)
+                if (
+                    follow is not None
+                    and follow["units"][0]["key"] == key
+                    and follow["id"] not in ids
+                ):
+                    return False
+        return True
+
+
+def unit_of_key(job: Job, key: str) -> dict[str, Any] | None:
+    return next((u for u in job["units"] if u["key"] == key), None)
+
+
+def candidates(finished: Finished, known: cts_list.KnownFailures) -> list[tuple[str, str, str, str]]:
+    """(module row, ABI, tradefed module name, test) of every failure the known
+    list does not excuse, each test once."""
+    found: dict[tuple[str, str, str], str] = {}
+    for key, modules in finished.unions.items():
+        job = finished.job_of[key]
+        for module, union in modules.items():
+            for test in union.failed:
+                if (job["abi"], module, test) not in known:
+                    found.setdefault((job["abi"], module, test), key)
+    return sorted((key, abi, module, test) for (abi, module, test), key in found.items())
+
+
+def rounds(jobs: Sequence[Job]) -> dict[tuple[int, str, str, str], Job]:
+    """(round, ABI, module, test) -> the solo job that runs it."""
+    return {
+        (job["round"], abi, module, test): job
+        for job in jobs
+        if job["kind"] == "solo"
+        for abi, module, test in job["tests"]
+    }
+
+
+def outcome(
+    record: Mapping[str, Any] | None, abi: str, module: str, test: str
+) -> str | None:
+    """"fail" or "pass" as a solo job ran a test, None when it has no verdict on it."""
+    if record is None or record["status"] != "ok":
+        return None
+    for found in record["modules"]:
+        if found["module"] == module and found["abi"] == abi:
+            result = found["tests"].get(test, cts_results.NOT_RUN)
+            if result != cts_results.NOT_RUN:
+                return "fail" if result == cts_results.FAIL else "pass"
+    return None
+
+
+def covered(job: Job, modules: Sequence[Mapping[str, Any]]) -> bool:
+    """Whether a job's report holds what the job was run for: every module of a
+    main or continuation job, every test of a solo or diagnose job."""
+    if "tests" in job:
+        record = {"status": "ok", "modules": modules}
+        return all(outcome(record, abi, module, test) is not None for abi, module, test in job["tests"])
+    reported = {(base_name(m["module"]), m["abi"]) for m in modules}
+    return all((unit["module"], job["abi"]) in reported for unit in job["units"])
+
+
+def alone_jobs(
+    finished: Finished,
+    wanted: Iterable[tuple[str, str, str, str]],
+    kind: str,
+    number: int,
+    aot: bool,
+    totals: Mapping[str, int],
+) -> list[Job]:
+    """Solo (or diagnose) jobs for the tests wanted, one test each unless the
+    module row has many failures."""
+    by_row: dict[tuple[str, str], list[tuple[str, str, str]]] = {}
+    for key, abi, module, test in wanted:
+        by_row.setdefault((key, abi), []).append((abi, module, test))
+    jobs = []
+    for (key, abi), tests in sorted(by_row.items()):
+        source = finished.job_of[key]
+        size = ALONE_GROUP if totals[key] > ALONE_LIMIT else 1
+        for start in range(0, len(tests), size):
+            group = sorted(tests)[start : start + size]
+            entry = dict(unit_of_key(source, key) or {})
+            entry["filters"] = []
+            label = f"{kind}{number if kind == 'solo' else ''}"
+            jobs.append(
+                make_job(
+                    f"{label}-{digest(group)}",
+                    kind,
+                    [entry],
+                    abi,
+                    max(10, len(group)),
+                    where=source["where"],
+                    camera=source["camera"],
+                    own_guest=True,
+                    aot=aot,
+                    tests=[list(item) for item in group],
+                    round=number,
+                )
+            )
+    return jobs
+
+
+def followups(jobs: Sequence[Job], records: Records, known: cts_list.KnownFailures) -> list[Job]:
+    """The jobs the results ask for and `jobs` does not hold yet. Calling it
+    again with the same results adds nothing, so a campaign that stops between
+    saving a result and queueing its follow-ups resumes them."""
+    have = {job["id"] for job in jobs}
+    new: list[Job] = []
+    for job in jobs:
+        record = records.get(job["id"])
+        if job["kind"] not in ("main", "continuation") or not record or record["status"] != "ok":
+            continue
+        for module in record["modules"]:
+            follow = continuation(job, module)
+            if follow is not None and follow["id"] not in have:
+                have.add(follow["id"])
+                new.append(follow)
+    everything = [*jobs, *new]
+    finished = Finished(everything, records)
+    ready = {key for key in finished.unions if finished.settled(key, everything, records)}
+    failures = [item for item in candidates(finished, known) if item[0] in ready]
+    totals: dict[str, int] = {}
+    for key, *_ in failures:
+        totals[key] = totals.get(key, 0) + 1
+    queued = rounds(everything)
+    for number in range(1, ROUNDS + 1):
+        wanted = []
+        for item in failures:
+            key, abi, module, test = item
+            if (number, abi, module, test) in queued:
+                continue
+            if number > 1:
+                previous = queued.get((number - 1, abi, module, test))
+                if previous is None or outcome(records.get(previous["id"]), abi, module, test) != "fail":
+                    continue
+            wanted.append(item)
+        new += alone_jobs(finished, wanted, "solo", number, True, totals) if wanted else []
+    # A confirmed failure of an ahead-of-time campaign runs once without it.
+    diagnosed = {
+        (abi, module, test)
+        for job in everything
+        if job["kind"] == "diagnose"
+        for abi, module, test in job["tests"]
+    }
+    wanted = []
+    for item in failures:
+        _, abi, module, test = item
+        last = queued.get((ROUNDS, abi, module, test))
+        if (
+            last is not None
+            and last["aot"]
+            and (abi, module, test) not in diagnosed
+            and outcome(records.get(last["id"]), abi, module, test) == "fail"
+        ):
+            wanted.append(item)
+    if wanted:
+        new += alone_jobs(finished, wanted, "diagnose", 0, False, totals)
+    return [job for job in new if job["id"] not in {item["id"] for item in jobs}]
+
+
+def shard(modules: Sequence[cts_list.Module], index: int, count: int) -> tuple[cts_list.Module, ...]:
+    """The rows of shard `index` (from 1) of `count`, balanced by their minutes:
+    each row, the longest first, goes to the lightest shard."""
+    if not 1 <= index <= count:
+        raise ValueError(f"shard {index}/{count} does not exist")
+    loads = [0] * count
+    mine: set[str] = set()
+    for module in sorted(modules, key=lambda m: (-m.minutes, m.key)):
+        lightest = loads.index(min(loads))
+        loads[lightest] += module.minutes
+        if lightest == index - 1:
+            mine.add(module.key)
+    return tuple(module for module in modules if module.key in mine)
