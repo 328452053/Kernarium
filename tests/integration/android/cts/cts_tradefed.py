@@ -10,8 +10,6 @@ the shared adb server. Its `aapt` and `aapt2` are aapt_badging.py.
 
 from __future__ import annotations
 
-__import__("sys").dont_write_bytecode = True
-
 import os
 import re
 import shlex
@@ -55,7 +53,7 @@ def install_tools(directory: Path, adb: str, cts: Path) -> tuple[Path, Path]:
         'for a in "$@"; do case "$a" in kill-server) echo "kill-server refused" >&2; exit 1;; esac; done\n'
         f'exec {shlex.quote(adb)} "$@"\n',
     )
-    stand_in = f'#!/bin/bash\nexec {shlex.quote(sys.executable)} -I {shlex.quote(str(HERE / "aapt_badging.py"))} "$@"\n'
+    stand_in = f'#!/bin/bash\nexec {shlex.quote(sys.executable)} -I -B {shlex.quote(str(HERE / "aapt_badging.py"))} "$@"\n'
     for name in ("aapt", "aapt2"):
         script(shim / name, stand_in)
     suite = directory / "cts-root" / "android-cts"
@@ -69,7 +67,9 @@ def install_tools(directory: Path, adb: str, cts: Path) -> tuple[Path, Path]:
     return shim, directory / "cts-root"
 
 
-def environment(directory: Path, worker: str, shim: Path, suite_root: Path, java_home: Path) -> dict[str, str]:
+def environment(
+    directory: Path, worker: str, shim: Path, suite_root: Path, java_home: Path
+) -> dict[str, str]:
     home = directory / "tradefed" / worker / "home"
     temporary = directory / "tradefed" / worker / "tmp"
     home.mkdir(parents=True, exist_ok=True)
@@ -95,7 +95,11 @@ def selection(job: cts_plan.Job) -> list[str]:
         name = unit["module"]
         own_filters = name in cts_plan.MODULE_FILTERS
         if "tests" in job:
-            tests = [(module, test) for _, module, test in job["tests"] if cts_plan.base_name(module) == name]
+            tests = [
+                (module, test)
+                for _, module, test in job["tests"]
+                if cts_plan.base_name(module) == name
+            ]
             if name == "CtsDeqpTestCases":
                 plain.append(name)
                 for _, test in tests:
@@ -132,7 +136,10 @@ def arguments(job: cts_plan.Job, serial: str, media: Path | None) -> list[str]:
         if unit["media"]:
             if media is None:
                 raise ValueError(f"{unit['module']} needs local media: give --media")
-            options += ["--module-arg", f"{unit['module']}:local-media-path:{media / unit['media']}"]
+            options += [
+                "--module-arg",
+                f"{unit['module']}:local-media-path:{media / unit['media']}",
+            ]
     return options + [
         "-s",
         serial,
@@ -151,12 +158,20 @@ def arguments(job: cts_plan.Job, serial: str, media: Path | None) -> list[str]:
 
 
 def command(cts: Path, job: cts_plan.Job, serial: str, media: Path | None) -> list[str]:
-    return [str(cts / "tools" / "cts-tradefed"), "run", "commandAndExit", "cts", *arguments(job, serial, media)]
+    return [
+        str(cts / "tools" / "cts-tradefed"),
+        "run",
+        "commandAndExit",
+        "cts",
+        *arguments(job, serial, media),
+    ]
 
 
 def descendants(pid: int) -> list[int]:
     """The processes below `pid`, from one `ps` listing."""
-    listing = subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True, text=True, timeout=30).stdout
+    listing = subprocess.run(
+        ["ps", "-axo", "pid=,ppid="], capture_output=True, text=True, timeout=30
+    ).stdout
     children: dict[int, list[int]] = {}
     for line in listing.splitlines():
         child, parent = (int(field) for field in line.split())
@@ -225,7 +240,12 @@ def run(
         argv = command(cts, job, serial, media)
         note(f"{job['id']}: {shlex.join(argv)}")
         process = subprocess.Popen(
-            argv, cwd=attempt, env=dict(env), stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+            argv,
+            cwd=attempt,
+            env=dict(env),
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=subprocess.STDOUT,
             start_new_session=True,
         )
         try:

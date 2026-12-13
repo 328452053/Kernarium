@@ -12,8 +12,6 @@ its arguments, says which, and becomes boot_android.py.
 
 from __future__ import annotations
 
-__import__("sys").dont_write_bytecode = True
-
 import dataclasses
 import os
 import re
@@ -36,7 +34,9 @@ import slot_ports  # noqa: E402
 BOOT = REPOSITORY / "tools/boot_android.py"
 PORTS = re.compile(r"^cts-session: adb-port ([0-9]+) vnc-port ([0-9]+)$", re.MULTILINE)
 PROVISIONED = re.compile(r"^Guest (?:provisioned|was already provisioned)\.$", re.MULTILINE)
-REFUSED = re.compile(r"^(?:boot_android\.py: .+|Android did not reach sys\.boot_completed\.)$", re.MULTILINE)
+REFUSED = re.compile(
+    r"^(?:boot_android\.py: .+|Android did not reach sys\.boot_completed\.)$", re.MULTILINE
+)
 ADB_TIMEOUT, BOOT_TIMEOUT = 1800, 1500
 PRESSURE_WAIT_SECONDS = 30 * 60
 # What keeps a guest awake, unlocked, silent and on an unrestricted network for
@@ -71,6 +71,7 @@ class GuestSpec:
     memory: str
     wrapper: tuple[str, ...]
     label: str
+    port_offset: int
     fallback_port: int
     slot_wait_seconds: float
     max_load: float | None = None
@@ -78,23 +79,44 @@ class GuestSpec:
 
 def boot_arguments(spec: GuestSpec, instance: Path) -> list[str]:
     return [
-        "--release", str(spec.release),
-        "--instance", str(instance),
-        "--reset", "--provision",
-        "--emulator", str(spec.emulator),
-        "--adb", spec.adb,
-        "--display", "vnc", "--width", "720", "--height", "1280",
-        "--cpus", str(spec.cpus), "--memory", spec.memory,
-        "--engine", "gadgets",
-        "--audio-output", "null",
-        "--adb-timeout", str(ADB_TIMEOUT), "--boot-timeout", str(BOOT_TIMEOUT),
+        "--release",
+        str(spec.release),
+        "--instance",
+        str(instance),
+        "--reset",
+        "--provision",
+        "--emulator",
+        str(spec.emulator),
+        "--adb",
+        spec.adb,
+        "--display",
+        "vnc",
+        "--width",
+        "720",
+        "--height",
+        "1280",
+        "--cpus",
+        str(spec.cpus),
+        "--memory",
+        spec.memory,
+        "--engine",
+        "gadgets",
+        "--audio-output",
+        "null",
+        "--adb-timeout",
+        str(ADB_TIMEOUT),
+        "--boot-timeout",
+        str(BOOT_TIMEOUT),
     ]
 
 
 def memory_pressure() -> int:
     """macOS's memory pressure level: 1 normal, 2 warning, 4 critical."""
     result = subprocess.run(
-        ["sysctl", "-n", "kern.memorystatus_vm_pressure_level"], capture_output=True, text=True, timeout=30
+        ["sysctl", "-n", "kern.memorystatus_vm_pressure_level"],
+        capture_output=True,
+        text=True,
+        timeout=30,
     )
     return int(result.stdout.strip() or 1) if result.returncode == 0 else 1
 
@@ -102,7 +124,9 @@ def memory_pressure() -> int:
 class Guest:
     """One boot of a fresh instance below `directory`, and its end."""
 
-    def __init__(self, spec: GuestSpec, directory: Path, aot: bool, note: Callable[[str], None]) -> None:
+    def __init__(
+        self, spec: GuestSpec, directory: Path, aot: bool, note: Callable[[str], None]
+    ) -> None:
         self.spec, self.directory, self.aot, self.note = spec, directory, aot, note
         self.log_path = directory / "guest.log"
         self.instance = directory / "instance"
@@ -145,15 +169,22 @@ class Guest:
         wrapper = [*self.spec.wrapper, self.spec.label] if self.spec.wrapper else []
         command = [
             *wrapper,
-            sys.executable, "-B", str(Path(__file__).resolve()),
-            str(self.spec.fallback_port), str(self.spec.fallback_port + 1),
+            sys.executable,
+            "-B",
+            str(Path(__file__).resolve()),
+            str(self.spec.port_offset),
+            str(self.spec.fallback_port),
             *boot_arguments(self.spec, self.instance),
         ]
         environment = {**os.environ, "DARWIN_UML_AOT": "1" if self.aot else "0"}
         with open(self.log_path, "wb") as log:
             self.process = subprocess.Popen(
-                command, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                env=environment, start_new_session=True,
+                command,
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                env=environment,
+                start_new_session=True,
             )
         try:
             self.wait_ready(stop)
@@ -180,7 +211,9 @@ class Guest:
             if not self.alive():
                 raise GuestError(f"the guest process ended: {text.strip().splitlines()[-1:]}")
             if time.monotonic() > deadline:
-                raise GuestError("the guest did not come up in time" if booting else "no guest capacity in time")
+                raise GuestError(
+                    "the guest did not come up in time" if booting else "no guest capacity in time"
+                )
             if stop.wait(5):
                 raise GuestError("interrupted")
         self.check_aot(text)
@@ -195,7 +228,9 @@ class Guest:
         record = aot_start.record(True if self.aot else False, text, final=False)
         if not self.aot:
             if record["entered"]:
-                raise GuestError("the guest entered the ahead-of-time component it was told to leave out")
+                raise GuestError(
+                    "the guest entered the ahead-of-time component it was told to leave out"
+                )
             return
         problem = aot_start.problem(record, "DARWIN_UML_AOT=1")
         if problem:
@@ -209,7 +244,9 @@ class Guest:
         try:
             result = subprocess.run(
                 [self.spec.adb, "-s", self.serial, *words],
-                stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=timeout,
             )
         except subprocess.TimeoutExpired:
             return 124, "adb timed out"
@@ -260,16 +297,29 @@ class Guest:
         shutil.rmtree(self.instance, ignore_errors=True)
 
 
+def session_ports(offset: int, fallback_adb: int) -> tuple[int, int]:
+    """The adb and VNC ports of a guest: at the offset of the slot the process
+    holds, or the fixed fallback pair outside one."""
+    return slot_ports.slot_port(offset, fallback_adb), slot_ports.slot_port(
+        offset + 1, fallback_adb + 1
+    )
+
+
 def session(arguments: list[str]) -> None:
-    """The process a guest wrapper runs: ADB-PORT VNC-PORT boot_android options."""
-    adb_port = slot_ports.slot_port(slot_ports.ADB_OFFSET, int(arguments[0]))
-    vnc_port = slot_ports.slot_port(1, int(arguments[1]))
+    """The process a guest wrapper runs: PORT-OFFSET FALLBACK-ADB-PORT boot_android options."""
+    adb_port, vnc_port = session_ports(int(arguments[0]), int(arguments[1]))
     print(f"cts-session: adb-port {adb_port} vnc-port {vnc_port}", flush=True)
     os.execv(
         sys.executable,
         [
-            sys.executable, "-B", str(BOOT), *arguments[2:],
-            "--adb-port", str(adb_port), "--vnc-port", str(vnc_port),
+            sys.executable,
+            "-B",
+            str(BOOT),
+            *arguments[2:],
+            "--adb-port",
+            str(adb_port),
+            "--vnc-port",
+            str(vnc_port),
         ],
     )
 

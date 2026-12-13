@@ -12,8 +12,6 @@ be removed.
 
 from __future__ import annotations
 
-__import__("sys").dont_write_bytecode = True
-
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -27,8 +25,12 @@ PASS, FAIL, INCOMPLETE, NOT_RUN = "PASS", "FAIL", "INCOMPLETE", "NOT RUN"
 PLATFORMS = {"mac": "macos", "device:camera": "ios-device"}
 
 
-def solo_state(queued: Mapping[tuple[int, str, str, str], Any], records: cts_plan.Records, key: tuple[str, str, str]) -> str:
-    """"flaky", "confirmed" or "pending" for one unexcused failure in one folder."""
+def solo_state(
+    queued: Mapping[tuple[int, str, str, str], Any],
+    records: cts_plan.Records,
+    key: tuple[str, str, str],
+) -> str:
+    """ "flaky", "confirmed" or "pending" for one unexcused failure in one folder."""
     for number in range(1, cts_plan.ROUNDS + 1):
         job = queued.get((number, *key))
         found = None if job is None else cts_plan.outcome(records.get(job["id"]), *key)
@@ -39,7 +41,9 @@ def solo_state(queued: Mapping[tuple[int, str, str, str], Any], records: cts_pla
     return "confirmed"
 
 
-def without_aot(jobs: Sequence[cts_plan.Job], records: cts_plan.Records, key: tuple[str, str, str]) -> str:
+def without_aot(
+    jobs: Sequence[cts_plan.Job], records: cts_plan.Records, key: tuple[str, str, str]
+) -> str:
     for job in jobs:
         if job["kind"] == "diagnose" and list(key) in job["tests"]:
             found = cts_plan.outcome(records.get(job["id"]), *key)
@@ -69,7 +73,10 @@ class Row:
             merged = self.unions.setdefault(name, cts_results.Union())
             merged.total = max(merged.total, union.total)
             for test, value in union.tests.items():
-                if cts_results.RANK[value] >= cts_results.RANK[merged.tests.get(test, cts_results.NOT_RUN)]:
+                if (
+                    cts_results.RANK[value]
+                    >= cts_results.RANK[merged.tests.get(test, cts_results.NOT_RUN)]
+                ):
                     merged.tests[test] = value
             merged.failed.update(union.failed)
 
@@ -167,7 +174,9 @@ def evaluate(
         and not any(PLATFORMS[row.module.where] == platform for platform, _, _ in folders)
     ]
     absent = {item["key"] for item in not_run}
-    incomplete = [row.module.key for row in rows if not row.complete and row.module.key not in absent]
+    incomplete = [
+        row.module.key for row in rows if not row.complete and row.module.key not in absent
+    ]
     reasons = []
     if sigill:
         reasons.append(f"{len(sigill)} guest illegal-instruction line(s)")
@@ -191,7 +200,9 @@ def evaluate(
     by_place = {}
     for place in sorted({row.module.where for row in rows}):
         keys = {row.module.key for row in rows if row.module.where == place}
-        names = {(row.module.abi, name) for row in rows if row.module.key in keys for name in row.unions}
+        names = {
+            (row.module.abi, name) for row in rows if row.module.key in keys for name in row.unions
+        }
         if any((item["abi"], item["module"]) in names for item in by_state["confirmed"]):
             by_place[place] = FAIL
         elif keys <= absent:
@@ -234,7 +245,10 @@ def render(result: Mapping[str, Any]) -> str:
         lines += ["Why: " + "; ".join(result["reasons"]) + ".", ""]
     if result["not_run"]:
         lines += ["## Modules NOT RUN", ""]
-        lines += [f"- `{item['key']}` belongs on {item['where']}: no results from there" for item in result["not_run"]]
+        lines += [
+            f"- `{item['key']}` belongs on {item['where']}: no results from there"
+            for item in result["not_run"]
+        ]
         lines.append("")
     if result["sigill"]:
         lines += ["## Guest illegal instructions", ""] + [f"- {s}" for s in result["sigill"]] + [""]

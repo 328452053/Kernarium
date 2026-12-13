@@ -10,8 +10,6 @@ a module with many failures, those tests alone together), twice, and a
 
 from __future__ import annotations
 
-__import__("sys").dont_write_bytecode = True
-
 import hashlib
 import math
 from collections.abc import Iterable, Mapping, Sequence
@@ -186,7 +184,10 @@ class Finished:
                     self.errors.setdefault(key, []).append(f"{job['id']}: {record['status']}")
                     continue
                 for module in record["modules"]:
-                    if base_name(module["module"]) != entry["module"] or module["abi"] != job["abi"]:
+                    if (
+                        base_name(module["module"]) != entry["module"]
+                        or module["abi"] != job["abi"]
+                    ):
                         continue
                     union = self.unions[key].setdefault(module["module"], cts_results.Union())
                     union.add(module, job["kind"] == "main")
@@ -218,7 +219,9 @@ def unit_of_key(job: Job, key: str) -> dict[str, Any] | None:
     return next((u for u in job["units"] if u["key"] == key), None)
 
 
-def candidates(finished: Finished, known: cts_list.KnownFailures) -> list[tuple[str, str, str, str]]:
+def candidates(
+    finished: Finished, known: cts_list.KnownFailures
+) -> list[tuple[str, str, str, str]]:
     """(module row, ABI, tradefed module name, test) of every failure the known
     list does not excuse, each test once."""
     found: dict[tuple[str, str, str], str] = {}
@@ -241,10 +244,8 @@ def rounds(jobs: Sequence[Job]) -> dict[tuple[int, str, str, str], Job]:
     }
 
 
-def outcome(
-    record: Mapping[str, Any] | None, abi: str, module: str, test: str
-) -> str | None:
-    """"fail" or "pass" as a solo job ran a test, None when it has no verdict on it."""
+def outcome(record: Mapping[str, Any] | None, abi: str, module: str, test: str) -> str | None:
+    """ "fail" or "pass" as a solo job ran a test, None when it has no verdict on it."""
     if record is None or record["status"] != "ok":
         return None
     for found in record["modules"]:
@@ -260,7 +261,9 @@ def covered(job: Job, modules: Sequence[Mapping[str, Any]]) -> bool:
     main or continuation job, every test of a solo or diagnose job."""
     if "tests" in job:
         record = {"status": "ok", "modules": modules}
-        return all(outcome(record, abi, module, test) is not None for abi, module, test in job["tests"])
+        return all(
+            outcome(record, abi, module, test) is not None for abi, module, test in job["tests"]
+        )
     reported = {(base_name(m["module"]), m["abi"]) for m in modules}
     return all((unit["module"], job["abi"]) in reported for unit in job["units"])
 
@@ -336,7 +339,10 @@ def followups(jobs: Sequence[Job], records: Records, known: cts_list.KnownFailur
                 continue
             if number > 1:
                 previous = queued.get((number - 1, abi, module, test))
-                if previous is None or outcome(records.get(previous["id"]), abi, module, test) != "fail":
+                if (
+                    previous is None
+                    or outcome(records.get(previous["id"]), abi, module, test) != "fail"
+                ):
                     continue
             wanted.append(item)
         new += alone_jobs(finished, wanted, "solo", number, True, totals) if wanted else []
@@ -363,7 +369,9 @@ def followups(jobs: Sequence[Job], records: Records, known: cts_list.KnownFailur
     return [job for job in new if job["id"] not in {item["id"] for item in jobs}]
 
 
-def shard(modules: Sequence[cts_list.Module], index: int, count: int) -> tuple[cts_list.Module, ...]:
+def shard(
+    modules: Sequence[cts_list.Module], index: int, count: int
+) -> tuple[cts_list.Module, ...]:
     """The rows of shard `index` (from 1) of `count`, balanced by their minutes:
     each row, the longest first, goes to the lightest shard."""
     if not 1 <= index <= count:

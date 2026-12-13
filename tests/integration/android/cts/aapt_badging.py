@@ -9,8 +9,6 @@ package name. Not a general aapt."""
 
 from __future__ import annotations
 
-__import__("sys").dont_write_bytecode = True
-
 import struct
 import sys
 import zipfile
@@ -68,7 +66,9 @@ def parse_manifest(data: bytes) -> list[Element]:
             attributes = {}
             base = offset + 16 + start
             for index in range(count):
-                _, key, raw, _, _, value_type, value = struct.unpack_from("<IIIHBBI", data, base + 20 * index)
+                _, key, raw, _, _, value_type, value = struct.unpack_from(
+                    "<IIIHBBI", data, base + 20 * index
+                )
                 if raw != NO_STRING:
                     text = strings[raw]
                 elif value_type == BOOLEAN:
@@ -125,7 +125,13 @@ def badging(apk: str) -> str:
     if activity:
         lines.append(f"launchable-activity: name='{activity.get('name', '')}'  label='' icon=''")
     with zipfile.ZipFile(apk) as archive:
-        abis = sorted({n.split("/")[1] for n in archive.namelist() if n.startswith("lib/") and n.count("/") >= 2})
+        abis = sorted(
+            {
+                n.split("/")[1]
+                for n in archive.namelist()
+                if n.startswith("lib/") and n.count("/") >= 2
+            }
+        )
     if abis:
         lines.append("native-code: " + " ".join(f"'{abi}'" for abi in abis))
     return "\n".join(lines)
@@ -143,7 +149,11 @@ def application_tree(apk: str) -> str:
 
 
 def main(arguments: Sequence[str]) -> int:
-    if len(arguments) >= 3 and arguments[:1] == ["dump"] and arguments[1] in ("badging", "packagename"):
+    if (
+        len(arguments) >= 3
+        and arguments[:1] == ["dump"]
+        and arguments[1] in ("badging", "packagename")
+    ):
         text = badging(arguments[2])
         print(text.split("'")[1] if arguments[1] == "packagename" else text)
         return 0
@@ -152,11 +162,16 @@ def main(arguments: Sequence[str]) -> int:
         if apk is not None:
             print(application_tree(apk))
             return 0
-    if len(arguments) >= 2 and arguments[0] == "dump" and arguments[1] in (
-        "permissions",
-        "strings",
-        "resources",
-        "configurations",
+    if (
+        len(arguments) >= 2
+        and arguments[0] == "dump"
+        and arguments[1]
+        in (
+            "permissions",
+            "strings",
+            "resources",
+            "configurations",
+        )
     ):
         return 0
     if arguments[:1] in (["version"], ["v"]):

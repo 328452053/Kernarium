@@ -4,8 +4,6 @@ guest illegal-instruction signatures, and what the jobs together show."""
 
 from __future__ import annotations
 
-__import__("sys").dont_write_bytecode = True
-
 import re
 import xml.etree.ElementTree
 from collections.abc import Mapping

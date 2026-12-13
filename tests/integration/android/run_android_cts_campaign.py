@@ -33,9 +33,6 @@ usage: run_android_cts_campaign.py --output DIR --cts DIR [--release DIR] [--gue
 
 from __future__ import annotations
 
-# Standalone runners must not leave source-adjacent bytecode caches.
-__import__("sys").dont_write_bytecode = True
-
 import argparse
 import hashlib
 import json
@@ -51,8 +48,11 @@ from typing import Any
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPOSITORY = HERE.parents[2]
+# Standalone runners must not leave source-adjacent bytecode caches.
+sys.dont_write_bytecode = True
 sys.path.insert(0, str(HERE / "cts"))
 sys.path.insert(0, str(REPOSITORY / "tools"))
+sys.path.insert(0, str(REPOSITORY / "tests/integration/support"))
 import android_instance  # noqa: E402
 import boot_android  # noqa: E402
 import cts_guest  # noqa: E402
@@ -61,6 +61,7 @@ import cts_plan  # noqa: E402
 import cts_results  # noqa: E402
 import cts_tradefed  # noqa: E402
 import cts_verdict  # noqa: E402
+import slot_ports  # noqa: E402
 
 SCHEMA = 1
 PLATFORM = "macos"
@@ -72,10 +73,23 @@ ATTEMPTS = 2
 BOOT_FAILURES = 3
 # Guest start and end around a job, for the dry run's estimate.
 BOOT_MINUTES = 6
+# Two ports a guest, below the slot ports that private adb servers use.
+MAXIMUM_GUESTS = slot_ports.PRIVATE_SERVER_FLOOR // 2
 # The settings that must not change between the runs of one folder, and those
 # that must not differ between the folders of one verdict.
-SAME_RUN = ("platform", "release_id", "release_manifest_sha256", "emulator_sha256", "cts_build",
-            "cts_tradefed_sha256", "aot", "cpus", "memory", "set", "modules")
+SAME_RUN = (
+    "platform",
+    "release_id",
+    "release_manifest_sha256",
+    "emulator_sha256",
+    "cts_build",
+    "cts_tradefed_sha256",
+    "aot",
+    "cpus",
+    "memory",
+    "set",
+    "modules",
+)
 SAME_VERDICT = ("release_id", "release_manifest_sha256", "cts_build", "cts_tradefed_sha256", "aot")
 EXIT = {cts_verdict.PASS: 0, cts_verdict.FAIL: 1, cts_verdict.INCOMPLETE: 3}
 
@@ -123,7 +137,12 @@ class Campaign:
         modules: Sequence[cts_list.Module],
         known: cts_list.KnownFailures,
     ) -> None:
-        self.directory, self.identity, self.modules, self.known = directory, identity, modules, known
+        self.directory, self.identity, self.modules, self.known = (
+            directory,
+            identity,
+            modules,
+            known,
+        )
         self.lock = threading.Condition()
         self.running: set[str] = set()
         self.stop = threading.Event()
@@ -132,7 +151,11 @@ class Campaign:
         stored = directory / "campaign.json"
         if stored.is_file():
             state = json.loads(stored.read_text())
-            differs = [k for k in SAME_RUN if state.get("schema") != SCHEMA or state["identity"].get(k) != identity[k]]
+            differs = [
+                k
+                for k in SAME_RUN
+                if state.get("schema") != SCHEMA or state["identity"].get(k) != identity[k]
+            ]
             if differs:
                 raise CampaignError(
                     f"this folder holds a campaign with another {', '.join(differs)}; give a new --output"
@@ -152,7 +175,10 @@ class Campaign:
         return self.directory / "results" / f"{identifier}.json"
 
     def save_jobs(self) -> None:
-        write_json(self.directory / "campaign.json", {"schema": SCHEMA, "identity": self.identity, "jobs": self.jobs})
+        write_json(
+            self.directory / "campaign.json",
+            {"schema": SCHEMA, "identity": self.identity, "jobs": self.jobs},
+        )
 
     @property
     def records(self) -> dict[str, Any]:
@@ -195,7 +221,11 @@ class Campaign:
             if attempt["status"] != "interrupted" or attempt["sigill"]:
                 entry = self.results.setdefault(job["id"], {"attempts": [], "final": None})
                 entry["attempts"].append(attempt)
-                if attempt["status"] == "ok" or attempt["sigill"] or len(entry["attempts"]) >= ATTEMPTS:
+                if (
+                    attempt["status"] == "ok"
+                    or attempt["sigill"]
+                    or len(entry["attempts"]) >= ATTEMPTS
+                ):
                     seen = [line for item in entry["attempts"] for line in item["sigill"]]
                     entry["final"] = {**attempt, "sigill": list(dict.fromkeys(seen))}
                 write_json(self.result_path(job["id"]), entry)
@@ -214,7 +244,9 @@ class Campaign:
             log.write(line + "\n")
 
     def evaluate(self) -> dict[str, Any]:
-        return cts_verdict.evaluate(self.modules, [(self.identity["platform"], self.jobs, self.records)], self.known)
+        return cts_verdict.evaluate(
+            self.modules, [(self.identity["platform"], self.jobs, self.records)], self.known
+        )
 
     def write_report(self) -> dict[str, Any]:
         result = self.evaluate()
@@ -227,9 +259,12 @@ def inputs_of(identities: Sequence[dict[str, Any]]) -> dict[str, str]:
         "release": f"{first['release_id']} (manifest {first['release_manifest_sha256'][:12]})",
         "suite": f"{first['suite']}, build {first['cts_build']}",
         "ahead-of-time component": "on" if first["aot"] else "OFF (not as a product runs it)",
-        "modules": f"{first['set']} set" + (", restricted (--module, --place or --shard)" if first["restricted"] else ""),
+        "modules": f"{first['set']} set"
+        + (", restricted (--module, --place or --shard)" if first["restricted"] else ""),
         "launchers": ", ".join(sorted({i["emulator_sha256"][:12] for i in identities})),
-        "guests": ", ".join(sorted({f"{i['platform']} {i['cpus']} vCPUs {i['memory']}" for i in identities})),
+        "guests": ", ".join(
+            sorted({f"{i['platform']} {i['cpus']} vCPUs {i['memory']}" for i in identities})
+        ),
     }
 
 
@@ -255,8 +290,14 @@ def write_verdict(
 class Worker(threading.Thread):
     """One guest at a time, running the campaign's jobs."""
 
-    def __init__(self, campaign: Campaign, number: int, spec: cts_guest.GuestSpec, options: argparse.Namespace,
-                 tools: tuple[pathlib.Path, pathlib.Path]) -> None:
+    def __init__(
+        self,
+        campaign: Campaign,
+        number: int,
+        spec: cts_guest.GuestSpec,
+        options: argparse.Namespace,
+        tools: tuple[pathlib.Path, pathlib.Path],
+    ) -> None:
         super().__init__(name=f"w{number}")
         self.campaign, self.spec, self.options = campaign, spec, options
         self.guest: cts_guest.Guest | None = None
@@ -282,7 +323,9 @@ class Worker(threading.Thread):
         ):
             self.stop_guest()
         if self.guest is None:
-            directory = self.campaign.directory / "sessions" / f"{self.name}-{os.getpid()}-{self.sessions}"
+            directory = (
+                self.campaign.directory / "sessions" / f"{self.name}-{os.getpid()}-{self.sessions}"
+            )
             self.sessions += 1
             guest = cts_guest.Guest(self.spec, directory, job["aot"], self.campaign.note)
             self.campaign.note(f"{self.name}: starting a guest ({directory.name})")
@@ -299,7 +342,9 @@ class Worker(threading.Thread):
             if status == "boot-failed":
                 self.campaign.boot_failures += 1
                 if self.campaign.boot_failures >= BOOT_FAILURES:
-                    self.campaign.note(f"{BOOT_FAILURES} guests in a row did not come up; the campaign stops")
+                    self.campaign.note(
+                        f"{BOOT_FAILURES} guests in a row did not come up; the campaign stops"
+                    )
                     self.campaign.stop.set()
             return {"status": status, "modules": [], "sigill": [], "error": str(error)}
         self.campaign.boot_failures = 0
@@ -313,9 +358,16 @@ class Worker(threading.Thread):
         self.campaign.note(f"{self.name}: {job['id']} attempt {number}")
         try:
             status = cts_tradefed.run(
-                job, directory, cts=self.options.cts, serial=guest.serial, media=self.options.media,
-                env=self.environment, guest_alive=guest.alive, power_off=guest.stop,
-                stop=self.campaign.stop, note=self.campaign.note,
+                job,
+                directory,
+                cts=self.options.cts,
+                serial=guest.serial,
+                media=self.options.media,
+                env=self.environment,
+                guest_alive=guest.alive,
+                power_off=guest.stop,
+                stop=self.campaign.stop,
+                note=self.campaign.note,
             )
             modules = cts_tradefed.collect(directory / "tradefed.log", directory)
         except (OSError, ValueError, SyntaxError) as error:
@@ -324,17 +376,24 @@ class Worker(threading.Thread):
         crashes = guest.collect_crashes(directory / "crash.txt") if guest.alive() else ""
         console = guest.log_text(offset)
         (directory / "console.log").write_text(console)
-        sigill = cts_results.illegal_instructions(crashes) + cts_results.illegal_instructions(console)
+        sigill = cts_results.illegal_instructions(crashes) + cts_results.illegal_instructions(
+            console
+        )
         for module in modules:
             for test, message in module["messages"].items():
                 if cts_results.illegal_instructions(message):
                     sigill.append(f"{module['module']} {test}: {message[:200]}")
         if status == "ok" and not cts_plan.covered(job, modules):
             status = "no-result"
-        self.campaign.note(f"{self.name}: {job['id']}: {status}, {int(time.monotonic() - started)} s")
+        self.campaign.note(
+            f"{self.name}: {job['id']}: {status}, {int(time.monotonic() - started)} s"
+        )
         return {
-            "status": status, "modules": modules, "sigill": sigill[:50],
-            "seconds": int(time.monotonic() - started), "guest": guest.directory.name,
+            "status": status,
+            "modules": modules,
+            "sigill": sigill[:50],
+            "seconds": int(time.monotonic() - started),
+            "guest": guest.directory.name,
         }
 
     def run(self) -> None:
@@ -360,45 +419,83 @@ def shard_option(value: str) -> tuple[int, int]:
 
 def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespace:
     env = os.environ
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     parser.add_argument("--output", type=pathlib.Path, help="the campaign folder")
-    parser.add_argument("--release", type=pathlib.Path, help="installed Android release (default: accepted)")
+    parser.add_argument(
+        "--release", type=pathlib.Path, help="installed Android release (default: accepted)"
+    )
     parser.add_argument("--emulator", type=pathlib.Path, default=boot_android.DEFAULT_EMULATOR)
     parser.add_argument("--adb", default="adb")
     parser.add_argument("--java-home", type=pathlib.Path, default=env.get("JAVA_HOME") or None)
-    parser.add_argument("--cts", type=pathlib.Path, default=env.get("UML_ANDROID_CTS_DIRECTORY") or None,
-                        help="the Android CTS package (the directory that holds tools and testcases)")
-    parser.add_argument("--media", type=pathlib.Path, default=env.get("UML_ANDROID_CTS_MEDIA") or None)
+    parser.add_argument(
+        "--cts",
+        type=pathlib.Path,
+        default=env.get("UML_ANDROID_CTS_DIRECTORY") or None,
+        help="the Android CTS package (the directory that holds tools and testcases)",
+    )
+    parser.add_argument(
+        "--media", type=pathlib.Path, default=env.get("UML_ANDROID_CTS_MEDIA") or None
+    )
     parser.add_argument("--set", choices=(*cts_list.SETS, "all"), default="release")
-    parser.add_argument("--module", action="append", default=[], help="only this module (repeatable)")
-    parser.add_argument("--place", choices=cts_list.PLACES, help="only the modules of one place (not qualifying)")
-    parser.add_argument("--shard", type=shard_option, help="K/N: the K-th of N balanced shares of the modules")
+    parser.add_argument(
+        "--module", action="append", default=[], help="only this module (repeatable)"
+    )
+    parser.add_argument(
+        "--place", choices=cts_list.PLACES, help="only the modules of one place (not qualifying)"
+    )
+    parser.add_argument(
+        "--shard", type=shard_option, help="K/N: the K-th of N balanced shares of the modules"
+    )
     parser.add_argument("--guests", type=int, default=1, help="guests at once on this host")
     parser.add_argument("--cpus", type=int, default=10, help="vCPUs of each guest")
     parser.add_argument("--memory", default="8G", help="memory of each guest")
     parser.add_argument("--guest-wrapper", default=env.get("UML_ANDROID_CTS_GUEST_WRAPPER", ""))
-    parser.add_argument("--label", default="android-cts", help="the guests' labels are this and a number")
-    parser.add_argument("--slot-wait-minutes", type=int, default=720, help="how long a wrapper may queue")
-    parser.add_argument("--max-load", type=float, help="start no guest while the 5-minute load is above this")
-    parser.add_argument("--session-minutes", type=int, default=180,
-                        help="restart a guest after this long, so a wrapper's capacity is given back")
-    parser.add_argument("--port-base", type=int, default=16700, help="adb and VNC ports without a slot")
-    parser.add_argument("--without-aot", action="store_true", help="no ahead-of-time component (not qualifying)")
-    parser.add_argument("--retry-errors", action="store_true", help="run again the jobs that ended in an error")
+    parser.add_argument(
+        "--label", default="android-cts", help="the guests' labels are this and a number"
+    )
+    parser.add_argument(
+        "--slot-wait-minutes", type=int, default=720, help="how long a wrapper may queue"
+    )
+    parser.add_argument(
+        "--max-load", type=float, help="start no guest while the 5-minute load is above this"
+    )
+    parser.add_argument(
+        "--session-minutes",
+        type=int,
+        default=180,
+        help="restart a guest after this long, so a wrapper's capacity is given back",
+    )
+    parser.add_argument(
+        "--port-base", type=int, default=16700, help="adb and VNC ports without a slot"
+    )
+    parser.add_argument(
+        "--without-aot", action="store_true", help="no ahead-of-time component (not qualifying)"
+    )
+    parser.add_argument(
+        "--retry-errors", action="store_true", help="run again the jobs that ended in an error"
+    )
     parser.add_argument("--dry-run", action="store_true", help="print the plan and change nothing")
-    parser.add_argument("--report", action="store_true", help="write the report of --output and run nothing")
-    parser.add_argument("--merge", type=pathlib.Path, nargs="+", help="the one verdict of these campaign folders")
+    parser.add_argument(
+        "--report", action="store_true", help="write the report of --output and run nothing"
+    )
+    parser.add_argument(
+        "--merge", type=pathlib.Path, nargs="+", help="the one verdict of these campaign folders"
+    )
     options = parser.parse_args(arguments)
     if not options.dry_run and options.output is None:
         parser.error("--output is required")
-    if options.guests < 1 or options.cpus < 1:
-        parser.error("--guests and --cpus must be positive")
+    if not 1 <= options.guests <= MAXIMUM_GUESTS or options.cpus < 1:
+        parser.error(f"--guests is 1..{MAXIMUM_GUESTS} and --cpus is positive")
     if options.shard and options.module:
         parser.error("--shard and --module exclude each other")
     return options
 
 
-def chosen_modules(options: argparse.Namespace, suite: cts_list.Suite) -> tuple[cts_list.Module, ...]:
+def chosen_modules(
+    options: argparse.Namespace, suite: cts_list.Suite
+) -> tuple[cts_list.Module, ...]:
     modules = cts_list.select(suite.modules, options.set, options.module)
     if options.place:
         modules = tuple(m for m in modules if m.where == options.place)
@@ -407,8 +504,12 @@ def chosen_modules(options: argparse.Namespace, suite: cts_list.Suite) -> tuple[
     return modules
 
 
-def identity_of(options: argparse.Namespace, suite: cts_list.Suite, modules: Sequence[cts_list.Module],
-                release: pathlib.Path) -> dict[str, Any]:
+def identity_of(
+    options: argparse.Namespace,
+    suite: cts_list.Suite,
+    modules: Sequence[cts_list.Module],
+    release: pathlib.Path,
+) -> dict[str, Any]:
     emulator = boot_android.resolve_executable(options.emulator)
     return {
         "platform": PLATFORM,
@@ -430,9 +531,12 @@ def identity_of(options: argparse.Namespace, suite: cts_list.Suite, modules: Seq
 def describe_plan(options: argparse.Namespace, suite: cts_list.Suite, release: str) -> str:
     modules = chosen_modules(options, suite)
     jobs = cts_plan.plan_main(modules, not options.without_aot)
-    lines = [f"release {release}", f"suite {suite.name}, build {suite.build}",
-             f"{len(modules)} module rows in {len(jobs)} jobs, ahead-of-time component "
-             f"{'off' if options.without_aot else 'on'}"]
+    lines = [
+        f"release {release}",
+        f"suite {suite.name}, build {suite.build}",
+        f"{len(modules)} module rows in {len(jobs)} jobs, ahead-of-time component "
+        f"{'off' if options.without_aot else 'on'}",
+    ]
     for job in jobs:
         names = ", ".join(unit["key"] for unit in job["units"])
         own = " own-guest" if job["own_guest"] else ""
@@ -472,7 +576,11 @@ def merge(options: argparse.Namespace, suite: cts_list.Suite, known: cts_list.Kn
     modules = cts_list.select(suite.modules, options.set, options.module)
     if options.place:
         modules = tuple(m for m in modules if m.where == options.place)
-    first = {**identities[0], "set": options.set, "restricted": bool(options.module or options.place)}
+    first = {
+        **identities[0],
+        "set": options.set,
+        "restricted": bool(options.module or options.place),
+    }
     result = write_verdict(
         options.output, cts_verdict.evaluate(modules, folders, known), [first, *identities[1:]]
     )
@@ -480,7 +588,9 @@ def merge(options: argparse.Namespace, suite: cts_list.Suite, known: cts_list.Kn
     return EXIT[result["verdict"]]
 
 
-def run_campaign(options: argparse.Namespace, suite: cts_list.Suite, known: cts_list.KnownFailures) -> int:
+def run_campaign(
+    options: argparse.Namespace, suite: cts_list.Suite, known: cts_list.KnownFailures
+) -> int:
     release = boot_android.release_path(options.release)
     modules = chosen_modules(options, suite)
     identity = identity_of(options, suite, modules, release)
@@ -492,14 +602,23 @@ def run_campaign(options: argparse.Namespace, suite: cts_list.Suite, known: cts_
     if options.retry_errors:
         campaign.retry_errors()
     if options.cts is None or options.java_home is None:
-        raise CampaignError("--cts and --java-home (or UML_ANDROID_CTS_DIRECTORY and JAVA_HOME) are required")
+        raise CampaignError(
+            "--cts and --java-home (or UML_ANDROID_CTS_DIRECTORY and JAVA_HOME) are required"
+        )
     options.cts = options.cts.resolve()
     options.media = options.media.resolve() if options.media else None
     check_suite(options.cts, suite)
     if not (options.java_home / "bin/java").is_file():
-        raise CampaignError(f"no java below --java-home")
-    missing = sorted({m.media for m in modules if m.media and m.where == PLACE
-                      and (options.media is None or not (options.media / m.media).is_dir())})
+        raise CampaignError("no java below --java-home")
+    missing = sorted(
+        {
+            m.media
+            for m in modules
+            if m.media
+            and m.where == PLACE
+            and (options.media is None or not (options.media / m.media).is_dir())
+        }
+    )
     if missing:
         raise CampaignError(f"missing local media below --media: {', '.join(missing)}")
     adb = str(boot_android.resolve_executable(options.adb, sdk_fallback=True))
@@ -512,13 +631,24 @@ def run_campaign(options: argparse.Namespace, suite: cts_list.Suite, known: cts_
     signal.signal(signal.SIGINT, interrupt)
     signal.signal(signal.SIGTERM, interrupt)
     signal.signal(signal.SIGHUP, interrupt)
+    wrapper = tuple(shlex.split(options.guest_wrapper))
     workers = []
     for number in range(1, options.guests + 1):
+        # A wrapper gives each guest a slot of its own; without one the guests
+        # share the runner's slot, a pair of ports each.
         spec = cts_guest.GuestSpec(
-            release=release, release_id=identity["release_id"], emulator=emulator, adb=adb,
-            cpus=options.cpus, memory=options.memory, wrapper=tuple(shlex.split(options.guest_wrapper)),
-            label=f"{options.label}-{number}", fallback_port=options.port_base + 2 * (number - 1),
-            slot_wait_seconds=60 * options.slot_wait_minutes, max_load=options.max_load,
+            release=release,
+            release_id=identity["release_id"],
+            emulator=emulator,
+            adb=adb,
+            cpus=options.cpus,
+            memory=options.memory,
+            wrapper=wrapper,
+            label=f"{options.label}-{number}",
+            port_offset=0 if wrapper else 2 * (number - 1),
+            fallback_port=options.port_base + 2 * (number - 1),
+            slot_wait_seconds=60 * options.slot_wait_minutes,
+            max_load=options.max_load,
         )
         workers.append(Worker(campaign, number, spec, options, tools))
     for worker in workers:
@@ -548,7 +678,12 @@ def main(arguments: Sequence[str] | None = None) -> int:
         if options.merge:
             return merge(options, suite, known)
         return run_campaign(options, suite, known)
-    except (CampaignError, cts_list.ListError, boot_android.LauncherError, android_instance.InstanceError) as error:
+    except (
+        CampaignError,
+        cts_list.ListError,
+        boot_android.LauncherError,
+        android_instance.InstanceError,
+    ) as error:
         print(f"run_android_cts_campaign.py: {error}", file=sys.stderr)
         return 2
 

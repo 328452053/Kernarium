@@ -6,8 +6,6 @@ jobs, the verdict and the aapt stand-in."""
 
 from __future__ import annotations
 
-__import__("sys").dont_write_bytecode = True
-
 import contextlib
 import io
 import pathlib
@@ -37,8 +35,20 @@ import run_android_cts_campaign as runner  # noqa: E402
 ARM64, ARM32 = "arm64-v8a", "armeabi-v7a"
 
 
-def module(name, abi=ARM64, variant="-", group="native", minutes=1, where="mac", flags=(), filters=(), group_set="release"):
-    return cts_list.Module(name, abi, variant, group_set, group, minutes, where, tuple(flags), tuple(filters))
+def module(
+    name,
+    abi=ARM64,
+    variant="-",
+    group="native",
+    minutes=1,
+    where="mac",
+    flags=(),
+    filters=(),
+    group_set="release",
+):
+    return cts_list.Module(
+        name, abi, variant, group_set, group, minutes, where, tuple(flags), tuple(filters)
+    )
 
 
 def report(name, tests, abi=ARM64, done=True, total=None, messages=None):
@@ -50,7 +60,8 @@ def report(name, tests, abi=ARM64, done=True, total=None, messages=None):
         "total": len(tests) if total is None else total,
         "runtime_ms": 1,
         "tests": dict(tests),
-        "messages": messages or {test: "failed" for test, outcome in tests.items() if outcome == "F"},
+        "messages": messages
+        or {test: "failed" for test, outcome in tests.items() if outcome == "F"},
     }
 
 
@@ -117,8 +128,15 @@ class TrackedLists(unittest.TestCase):
             path = pathlib.Path(directory) / "modules.tsv"
             path.write_text(header + "\t".join(good) + "\n")
             self.assertEqual(len(cts_list.load_modules(path).modules), 1)
-            for column, value in ((1, "x86"), (3, "all"), (5, "0"), (6, "device:radio"), (7, "camera,camera-blocked"),
-                                  (7, "typo"), (8, "a;;b")):
+            for column, value in (
+                (1, "x86"),
+                (3, "all"),
+                (5, "0"),
+                (6, "device:radio"),
+                (7, "camera,camera-blocked"),
+                (7, "typo"),
+                (8, "a;;b"),
+            ):
                 bad = list(good)
                 bad[column] = value
                 path.write_text(header + "\t".join(bad) + "\n")
@@ -128,8 +146,12 @@ class TrackedLists(unittest.TestCase):
             with self.assertRaises(cts_list.ListError):
                 cts_list.load_modules(path)
             known = pathlib.Path(directory) / "known.tsv"
-            for line in ("a\tM\tc#t\tr", f"{ARM64}\tM\tno-hash\tr", f"{ARM64}\tM\tc#t\t",
-                         f"{ARM64}\tM\tc#t\tr\n{ARM64}\tM\tc#t\tr"):
+            for line in (
+                "a\tM\tc#t\tr",
+                f"{ARM64}\tM\tno-hash\tr",
+                f"{ARM64}\tM\tc#t\t",
+                f"{ARM64}\tM\tc#t\tr\n{ARM64}\tM\tc#t\tr",
+            ):
                 known.write_text(line + "\n")
                 with self.assertRaises(cts_list.ListError, msg=line):
                     cts_list.load_known(known)
@@ -149,13 +171,17 @@ class Planner(unittest.TestCase):
             members = [rows[unit["key"]] for unit in job["units"]]
             self.assertEqual({(m.abi, m.where, m.group) for m in members}.__len__(), 1, job["id"])
             if len(members) > 1:
-                self.assertFalse(any(m.filters or m.own_guest or m.camera != "none" for m in members))
+                self.assertFalse(
+                    any(m.filters or m.own_guest or m.camera != "none" for m in members)
+                )
         self.assertEqual(jobs[0]["units"][0]["module"], "CtsDeqpTestCases")
 
     def test_shards_partition_the_set_and_are_balanced(self):
         for count in (2, 3):
             shares = [cts_plan.shard(self.release, n, count) for n in range(1, count + 1)]
-            self.assertCountEqual([m.key for share in shares for m in share], [m.key for m in self.release])
+            self.assertCountEqual(
+                [m.key for share in shares for m in share], [m.key for m in self.release]
+            )
             loads = [sum(m.minutes for m in share) for share in shares]
             self.assertLessEqual(max(loads) - min(loads), max(m.minutes for m in self.release))
             for share in shares:
@@ -177,16 +203,25 @@ class Tradefed(unittest.TestCase):
         deqp = module("CtsDeqpTestCases", filters=("dEQP-VK.a.*", "dEQP-VK.b.*"))
         self.assertEqual(
             cts_tradefed.selection(self.job([deqp])),
-            ["--module", "CtsDeqpTestCases",
-             "--module-arg", "CtsDeqpTestCases:include-filter:dEQP-VK.a.*",
-             "--module-arg", "CtsDeqpTestCases:include-filter:dEQP-VK.b.*"],
+            [
+                "--module",
+                "CtsDeqpTestCases",
+                "--module-arg",
+                "CtsDeqpTestCases:include-filter:dEQP-VK.a.*",
+                "--module-arg",
+                "CtsDeqpTestCases:include-filter:dEQP-VK.b.*",
+            ],
         )
         plain = module("CtsNetTestCases", filters=("x.Y",))
-        self.assertEqual(cts_tradefed.selection(self.job([plain])), ["--include-filter", "CtsNetTestCases x.Y"])
+        self.assertEqual(
+            cts_tradefed.selection(self.job([plain])), ["--include-filter", "CtsNetTestCases x.Y"]
+        )
 
     def test_a_rerun_names_the_tradefed_module_and_the_test(self):
         solo = self.job([module("CtsOsTestCases")], tests=[[ARM64, "CtsOsTestCases[p]", "c.C#t"]])
-        self.assertEqual(cts_tradefed.selection(solo), ["--include-filter", "CtsOsTestCases[p] c.C#t"])
+        self.assertEqual(
+            cts_tradefed.selection(solo), ["--include-filter", "CtsOsTestCases[p] c.C#t"]
+        )
         deqp = self.job(
             [module("CtsDeqpTestCases", filters=("dEQP-VK.a.*",))],
             tests=[[ARM64, "CtsDeqpTestCases", "dEQP-VK.a.b#c"]],
@@ -208,9 +243,13 @@ class Tradefed(unittest.TestCase):
             self.assertEqual(suite, root / "cts-root")
             import subprocess
 
-            refused = subprocess.run([shim / "adb", "kill-server"], capture_output=True, text=True, timeout=30)
+            refused = subprocess.run(
+                [shim / "adb", "kill-server"], capture_output=True, text=True, timeout=30
+            )
             self.assertEqual(refused.returncode, 1)
-            passed = subprocess.run([shim / "adb", "devices"], capture_output=True, text=True, timeout=30)
+            passed = subprocess.run(
+                [shim / "adb", "devices"], capture_output=True, text=True, timeout=30
+            )
             self.assertEqual(passed.stdout.strip(), "devices")
 
 
@@ -226,13 +265,19 @@ class Results(unittest.TestCase):
             path = pathlib.Path(directory) / "test_result.xml"
             path.write_text(xml)
             found = cts_results.parse_report(path)
-        self.assertEqual(found[0]["tests"], {"c.C#a": "P", "c.C#b": "F", "c.C#d": "N", "c.C#e": "A"})
+        self.assertEqual(
+            found[0]["tests"], {"c.C#a": "P", "c.C#b": "F", "c.C#d": "N", "c.C#e": "A"}
+        )
         self.assertEqual(found[0]["messages"], {"c.C#b": "line one two"})
         self.assertFalse(found[0]["done"])
         self.assertEqual(cts_results.not_run(found[0]), ["c.C#d"])
 
     def test_illegal_instruction_signatures(self):
-        for line in ("Fatal signal 4 (SIGILL), code 1", "traps: undefined instruction", "signal 4 (ILL_ILLOPC)"):
+        for line in (
+            "Fatal signal 4 (SIGILL), code 1",
+            "traps: undefined instruction",
+            "signal 4 (ILL_ILLOPC)",
+        ):
             self.assertTrue(cts_results.illegal_instructions(line), line)
         for line in ("adb: error: closed", "signal 41 (x)", "Fatal signal 11 (SIGSEGV)"):
             self.assertFalse(cts_results.illegal_instructions(line), line)
@@ -243,13 +288,17 @@ class Followups(unittest.TestCase):
 
     def test_a_failure_runs_alone_twice_and_then_without_the_component(self):
         jobs, records = settle(self.modules, {"M": {"c#a": {"main": "F"}, "c#b": {"main": "P"}}})
-        self.assertEqual([(j["kind"], j["round"] if j["kind"] == "solo" else None, j["aot"]) for j in jobs[1:]],
-                         [("solo", 1, True), ("solo", 2, True), ("diagnose", None, False)])
+        self.assertEqual(
+            [(j["kind"], j["round"] if j["kind"] == "solo" else None, j["aot"]) for j in jobs[1:]],
+            [("solo", 1, True), ("solo", 2, True), ("diagnose", None, False)],
+        )
         self.assertEqual(cts_plan.followups(jobs, records, {}), [])
         result = verdict(self.modules, jobs, records)
         self.assertEqual(result["verdict"], "FAIL")
-        self.assertEqual([(i["test"], i["state"], i["without_aot"]) for i in result["confirmed"]],
-                         [("c#a", "confirmed", "fail")])
+        self.assertEqual(
+            [(i["test"], i["state"], i["without_aot"]) for i in result["confirmed"]],
+            [("c#a", "confirmed", "fail")],
+        )
 
     def test_a_test_that_passes_alone_is_not_a_failure(self):
         for stage in ("solo1", "solo2"):
@@ -284,7 +333,11 @@ class Followups(unittest.TestCase):
         self.assertEqual(verdict(self.modules, jobs, records)["verdict"], "INCOMPLETE")
 
     def test_many_failures_run_alone_in_groups(self):
-        outcomes = {"M": {f"c#t{n:03d}": {"main": "F", "solo1": "P"} for n in range(cts_plan.ALONE_GROUP + 5)}}
+        outcomes = {
+            "M": {
+                f"c#t{n:03d}": {"main": "F", "solo1": "P"} for n in range(cts_plan.ALONE_GROUP + 5)
+            }
+        }
         jobs, _ = settle(self.modules, outcomes)
         sizes = sorted(len(j["tests"]) for j in jobs if j["kind"] == "solo")
         self.assertEqual(sizes, [5, cts_plan.ALONE_GROUP])
@@ -362,13 +415,23 @@ class Resume(unittest.TestCase):
 
     def identity(self, **changes):
         base = {key: "x" for key in runner.SAME_RUN}
-        base.update(platform="macos", aot=True, set="release", restricted=False, suite="S",
-                    modules=[m.key for m in self.modules])
+        base.update(
+            platform="macos",
+            aot=True,
+            set="release",
+            restricted=False,
+            suite="S",
+            modules=[m.key for m in self.modules],
+        )
         base.update(changes)
         return base
 
     def attempt(self, name="M", status="ok", tests=None, sigill=()):
-        return {"status": status, "modules": [report(name, tests or {"c#a": "P"})], "sigill": list(sigill)}
+        return {
+            "status": status,
+            "modules": [report(name, tests or {"c#a": "P"})],
+            "sigill": list(sigill),
+        }
 
     def campaign(self, directory, **changes):
         return runner.Campaign(pathlib.Path(directory), self.identity(**changes), self.modules, {})
@@ -421,7 +484,9 @@ class Resume(unittest.TestCase):
     def test_device_jobs_are_never_claimed(self):
         with tempfile.TemporaryDirectory() as directory:
             modules = (module("Cam", where="device:camera", flags=("camera",)),)
-            campaign = runner.Campaign(pathlib.Path(directory), self.identity(modules=["x"]), modules, {})
+            campaign = runner.Campaign(
+                pathlib.Path(directory), self.identity(modules=["x"]), modules, {}
+            )
             self.assertIsNone(campaign.claim())
 
     def test_the_dry_run_and_options(self):
@@ -433,15 +498,29 @@ class Resume(unittest.TestCase):
         mac = runner.parse_arguments(["--dry-run", "--place", "mac"])
         self.assertTrue(all(m.where == "mac" for m in runner.chosen_modules(mac, suite)))
         with contextlib.redirect_stderr(io.StringIO()):
-            for bad in (["--shard", "3/2", "--output", "x"], ["--shard", "1/2", "--module", "M", "--output", "x"], []):
+            for bad in (
+                ["--shard", "3/2", "--output", "x"],
+                ["--shard", "1/2", "--module", "M", "--output", "x"],
+                [],
+            ):
                 with self.assertRaises(SystemExit):
                     runner.parse_arguments(bad)
 
 
 def binary_manifest():
     """A binary AndroidManifest.xml with a UTF-16 string pool."""
-    strings = ["manifest", "package", "org.example.test", "application", "debuggable",
-               "requestLegacyExternalStorage", "uses-permission", "name", "a.permission", "label"]
+    strings = [
+        "manifest",
+        "package",
+        "org.example.test",
+        "application",
+        "debuggable",
+        "requestLegacyExternalStorage",
+        "uses-permission",
+        "name",
+        "a.permission",
+        "label",
+    ]
     pool, offsets = b"", []
     for text in strings:
         offsets.append(len(pool))
@@ -453,7 +532,9 @@ def binary_manifest():
     none = 0xFFFFFFFF
 
     def element(name, attributes):
-        body = struct.pack("<IIIIHHHHHH", 1, none, none, strings.index(name), 20, 20, len(attributes), 0, 0, 0)
+        body = struct.pack(
+            "<IIIIHHHHHH", 1, none, none, strings.index(name), 20, 20, len(attributes), 0, 0, 0
+        )
         for key, value_type, value in attributes:
             raw = strings.index(value) if value_type == 3 else none
             data = strings.index(value) if value_type == 3 else value
@@ -462,8 +543,14 @@ def binary_manifest():
 
     chunks += element("manifest", [("package", 3, "org.example.test")])
     chunks += element("uses-permission", [("name", 3, "a.permission")])
-    chunks += element("application", [("debuggable", 0x12, 0xFFFFFFFF), ("requestLegacyExternalStorage", 0x12, 0),
-                                      ("label", 0x01, 0x7F010000)])
+    chunks += element(
+        "application",
+        [
+            ("debuggable", 0x12, 0xFFFFFFFF),
+            ("requestLegacyExternalStorage", 0x12, 0),
+            ("label", 0x01, 0x7F010000),
+        ],
+    )
     return struct.pack("<HHI", 3, 8, 8 + len(chunks)) + chunks
 
 
