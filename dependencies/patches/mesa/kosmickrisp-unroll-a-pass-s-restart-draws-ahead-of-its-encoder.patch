@@ -34,7 +34,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  6 files changed, 452 insertions(+), 85 deletions(-)
 
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
-index 091d0357d53845c8bd7178f6971ff54a6e19b9a3..56cf14285465f4b5ad2ea4740eac499127fbb6d6 100644
+index f54689ce41c20054c2d5b3e8759127477eca41e8..8be788f87ea0995ffd3a97ec0f30820d088658aa 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 @@ -94,18 +94,129 @@ kk_cmd_release_resources(struct kk_device *dev, struct kk_cmd_buffer *cmd)
@@ -348,7 +348,7 @@ index 091d0357d53845c8bd7178f6971ff54a6e19b9a3..56cf14285465f4b5ad2ea4740eac4991
        if (!publish) {
           vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
        } else {
-@@ -806,12 +947,38 @@ kk_cmd_resolve_address(struct kk_cmd_buffer *cmd, VkDeviceAddressRangeKHR range,
+@@ -814,12 +955,38 @@ kk_cmd_resolve_address(struct kk_cmd_buffer *cmd, VkDeviceAddressRangeKHR range,
     return false;
  }
  
@@ -387,7 +387,7 @@ index 091d0357d53845c8bd7178f6971ff54a6e19b9a3..56cf14285465f4b5ad2ea4740eac4991
     /* TODO_KOSMICKRISP Lighten barriers according to the actual requested
      * barrier. To take advantage of this we need to remove the chaining of
      * encoders. */
-@@ -1157,6 +1324,32 @@ kk_dispatch_precomp(struct kk_cmd_buffer *cmd, struct kk_grid grid,
+@@ -1165,6 +1332,32 @@ kk_dispatch_precomp(struct kk_cmd_buffer *cmd, struct kk_grid grid,
     struct kk_device *dev = kk_cmd_buffer_device(cmd);
     struct kk_precompiled_shader *prog = &dev->precompiled_cache.shaders[idx];
  
@@ -420,7 +420,7 @@ index 091d0357d53845c8bd7178f6971ff54a6e19b9a3..56cf14285465f4b5ad2ea4740eac4991
     mtl_compute_encoder *encoder = cs_get_compute(cmd);
     if (!encoder)
        return;
-@@ -1170,12 +1363,6 @@ kk_dispatch_precomp(struct kk_cmd_buffer *cmd, struct kk_grid grid,
+@@ -1178,12 +1371,6 @@ kk_dispatch_precomp(struct kk_cmd_buffer *cmd, struct kk_grid grid,
     mtl_set_address(cmd->argument_table, data_gpu.gpu, 0u);
     mtl_compute_set_pipeline_state(encoder, prog->pipeline);
  

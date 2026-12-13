@@ -169,7 +169,7 @@ index b16501d89a4447da46c9765cd87e54e8add420a8..bc56afd6293d53a6e3add7fea93f1906
  libkk_increment_ia(global uint32_t *ia_vertices,
                     global uint32_t *ia_primitives,
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
-index 306f05bfb78b1ff6868bea787ca6550aef246207..091d0357d53845c8bd7178f6971ff54a6e19b9a3 100644
+index b04be78d3290b40ea83708f175f97c540ab6fcd7..f54689ce41c20054c2d5b3e8759127477eca41e8 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 @@ -90,6 +90,8 @@ kk_cmd_release_resources(struct kk_device *dev, struct kk_cmd_buffer *cmd)
