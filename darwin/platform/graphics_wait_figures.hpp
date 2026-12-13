@@ -153,6 +153,9 @@ struct GraphicsWaitSnapshot final {
     std::uint32_t rendererErrors {};
     std::uint32_t lastRendererError {};
     std::uint64_t longCalls {};
+    /* The call or the fences were being written for as long as the reader
+     * looked: neither is to be used. */
+    bool torn {};
 };
 
 class GraphicsWaitFigures final {
@@ -322,12 +325,16 @@ public:
         std::uint32_t context, std::uint32_t ring, std::uint32_t command,
         std::uint32_t polls) noexcept
     {
+        const auto sequence = fenceSequence_.load(std::memory_order_relaxed);
+        fenceSequence_.store(sequence + 1U, std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_release);
         fencePending_.store(pending, std::memory_order_relaxed);
         fenceSince_.store(sinceNs, std::memory_order_relaxed);
         fenceContext_.store(context, std::memory_order_relaxed);
         fenceRing_.store(ring, std::memory_order_relaxed);
         fenceCommand_.store(command, std::memory_order_relaxed);
         fencePolls_.store(polls, std::memory_order_relaxed);
+        fenceSequence_.store(sequence + 2U, std::memory_order_release);
     }
 
     void noteRetirement(
@@ -381,13 +388,22 @@ public:
     [[nodiscard]] GraphicsWaitSnapshot snapshot() const noexcept
     {
         GraphicsWaitSnapshot result;
-        result.call = readCall();
-        result.fences.pending = fencePending_.load(std::memory_order_relaxed);
-        result.fences.sinceNs = fenceSince_.load(std::memory_order_relaxed);
-        result.fences.context = fenceContext_.load(std::memory_order_relaxed);
-        result.fences.ring = fenceRing_.load(std::memory_order_relaxed);
-        result.fences.command = fenceCommand_.load(std::memory_order_relaxed);
-        result.fences.polls = fencePolls_.load(std::memory_order_relaxed);
+        const bool call = readWhole(callSequence_,
+            [&] { result.call = callCells_.load(); });
+        const bool fences = readWhole(fenceSequence_, [&] {
+            result.fences.pending =
+                fencePending_.load(std::memory_order_relaxed);
+            result.fences.sinceNs =
+                fenceSince_.load(std::memory_order_relaxed);
+            result.fences.context =
+                fenceContext_.load(std::memory_order_relaxed);
+            result.fences.ring = fenceRing_.load(std::memory_order_relaxed);
+            result.fences.command =
+                fenceCommand_.load(std::memory_order_relaxed);
+            result.fences.polls =
+                fencePolls_.load(std::memory_order_relaxed);
+        });
+        result.torn = !call || !fences;
         for (std::size_t index = 0; index < graphicsRetirementReasons; ++index) {
             result.fences.retirements[index] =
                 retirements_[index].load(std::memory_order_relaxed);
@@ -544,19 +560,23 @@ private:
         callSequence_.store(sequence + 2U, std::memory_order_release);
     }
 
-    [[nodiscard]] GraphicsCall readCall() const noexcept
+    /* Runs `read` until it saw what one write of `sequence`'s cells left;
+     * false where a writer was in the way every time. The writer is between
+     * its two stores for a few instructions, unless it was preempted. */
+    template <typename Read>
+    [[nodiscard]] static bool readWhole(
+        const std::atomic<std::uint64_t>& sequence, Read&& read) noexcept
     {
-        /* The writer is between the two stores for a few instructions. */
         for (unsigned attempt = 0; attempt < 64U; ++attempt) {
-            const auto before = callSequence_.load(std::memory_order_acquire);
+            const auto before = sequence.load(std::memory_order_acquire);
             if ((before & 1U) != 0)
                 continue;
-            const auto call = callCells_.load();
+            read();
             std::atomic_thread_fence(std::memory_order_acquire);
-            if (callSequence_.load(std::memory_order_relaxed) == before)
-                return call;
+            if (sequence.load(std::memory_order_relaxed) == before)
+                return true;
         }
-        return callCells_.load();
+        return false;
     }
 
     void keepLongCall(
@@ -615,6 +635,7 @@ private:
     std::atomic<bool> served_ {false};
     std::atomic<int> kickDescriptor_ {-1};
 
+    std::atomic<std::uint64_t> fenceSequence_ {0};
     std::atomic<std::uint32_t> fencePending_ {0};
     std::atomic<std::uint64_t> fenceSince_ {0};
     std::atomic<std::uint32_t> fenceContext_ {0};

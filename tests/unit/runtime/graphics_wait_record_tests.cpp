@@ -11,6 +11,7 @@
 #include "require.hpp"
 
 #include <array>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -18,6 +19,7 @@
 #include <iterator>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <sys/event.h>
 #include <unistd.h>
 
@@ -694,6 +696,46 @@ std::string golden_text()
 	return scene.text();
 }
 
+/* A reader that looks while the service thread writes gets a whole call and
+ * whole fences, or is told that it got neither. */
+void a_look_never_mixes_two_writes()
+{
+	GraphicsWaitFigures figures;
+	std::atomic<bool> stop{false};
+	std::thread writer{[&] {
+		for (std::uint32_t value = 1; !stop.load(std::memory_order_relaxed);
+		     ++value) {
+			figures.noteFences(value, value, value, value, value, value);
+			figures.beginCall(GraphicsActivity::command, value, value,
+				value, value);
+			figures.endCall();
+			figures.noteFences(0, 0, 0, 0, 0, 0);
+		}
+	}};
+	bool whole = true;
+	std::uint64_t looks = 0;
+	const std::uint64_t until = figures.now() + 300 * millisecond;
+	while (figures.now() < until) {
+		const auto seen = figures.snapshot();
+		if (seen.torn)
+			continue;
+		++looks;
+		const std::uint32_t held = seen.fences.pending;
+		whole = whole && seen.fences.sinceNs == held &&
+			seen.fences.context == held && seen.fences.ring == held &&
+			seen.fences.command == held && seen.fences.polls == held;
+		const bool idle = seen.call.activity == GraphicsActivity::idle;
+		whole = whole && idle == (seen.call.startNs == 0) &&
+			seen.call.command == seen.call.context &&
+			seen.call.sizeA == seen.call.command &&
+			seen.call.sizeB == seen.call.command;
+	}
+	stop = true;
+	writer.join();
+	require(whole, "a look mixed two writes");
+	require(looks > 1000, "hardly a look was whole");
+}
+
 void the_slot_matches_the_golden_file(const char *path)
 {
 	const std::string text = golden_text();
@@ -766,6 +808,7 @@ int main(int argc, char **argv)
 		a_deep_stack_keeps_what_is_not_the_systems();
 	the_slot_holds_whole_entries_and_no_more();
 		the_figures_wake_a_parked_watch();
+		a_look_never_mixes_two_writes();
 		require(argc == 2, "the golden slot file is not given");
 		the_slot_matches_the_golden_file(argv[1]);
 	} catch (const std::exception &error) {

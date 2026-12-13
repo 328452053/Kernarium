@@ -454,6 +454,11 @@ bool Log::look(std::uint64_t now_ns, const GraphicsWaitFigures &figures,
 	if (closed_)
 		return false;
 	const GraphicsWaitSnapshot seen = figures.snapshot();
+	/* The writer is busy: the next look reads what it wrote. */
+	if (seen.torn) {
+		quiet_ = false;
+		return false;
+	}
 	const auto ring = figures.readRing();
 	bool changed = collect_long_calls(now_ns, seen, figures, probe);
 
@@ -506,8 +511,11 @@ bool Log::close(std::uint64_t now_ns, const GraphicsWaitFigures &figures,
 	bool changed = look(now_ns, figures, probe);
 	closed_ = true;
 	if (open_) {
-		add(Freeze::open, now_ns, since(now_ns, onset_ns_),
-			figures.snapshot(), figures, probe);
+		GraphicsWaitSnapshot seen = figures.snapshot();
+		for (int again = 0; seen.torn && again < 3; ++again)
+			seen = figures.snapshot();
+		add(Freeze::open, now_ns, since(now_ns, onset_ns_), seen,
+			figures, probe);
 		open_ = false;
 		changed = true;
 	}
