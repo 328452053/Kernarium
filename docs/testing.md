@@ -544,7 +544,9 @@ test device. A release is qualified with every row of the list except the
   Andarium build, under the device lease and at thermal state nominal; a Mac
   folder and a device folder merge into the release verdict. A row the device
   cannot take (lease, locked, too warm, a system alert, a camera that is not
-  shared) is reported NOT RUN with the reason, and the release is INCOMPLETE.
+  shared, a report store without free slots) is reported NOT RUN with the
+  reason, and the release is INCOMPLETE. The device report options and the
+  report-slot exit status are those of the other device runners.
 - A failure that `cts/known-failures.tsv` does not excuse runs alone twice; if it
   fails both times, the campaign fails. A guest `SIGILL` fails it at once.
 - Only the tracked list excuses a failure, and no tool writes it: adding an entry

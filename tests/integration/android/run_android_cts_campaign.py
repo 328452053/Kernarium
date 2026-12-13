@@ -520,6 +520,8 @@ class DeviceWorker(Worker):
     ) -> None:
         super().__init__(campaign, 1, spec, options, tools)  # type: ignore[arg-type]
         self.control, self.unavailable = control, ""
+        # The status the device tools share for the reason the device refused.
+        self.status: int | None = None
         self.guests_file = campaign.directory / "device-guests.json"
 
     def fits(self, guest: cts_guest.Guest, job: cts_plan.Job) -> bool:
@@ -545,7 +547,7 @@ class DeviceWorker(Worker):
     def refused(self, error: Exception) -> dict[str, Any] | None:
         if not isinstance(error, cts_device.DeviceUnavailable):
             return None
-        self.unavailable = error.reason
+        self.unavailable, self.status = error.reason, error.status or self.status
         self.campaign.note(f"{self.name}: NOT RUN: {error.reason}")
         return self.not_run(error.reason)
 
@@ -571,7 +573,7 @@ class DeviceWorker(Worker):
                     self.campaign.note,
                 )
             except cts_device.DeviceUnavailable as error:
-                self.unavailable = error.reason
+                self.unavailable, self.status = error.reason, error.status or self.status
                 self.campaign.note(f"{self.name}: NOT RUN: {error.reason}")
             while (job := self.campaign.claim(self.stop_guest)) is not None:
                 attempt = {"status": "runner-error", "modules": [], "sigill": []}
@@ -609,8 +611,11 @@ def place_of(options: argparse.Namespace) -> str:
 
 def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespace:
     env = os.environ
+    # No abbreviated options: --m would select --move-device-reports.
     parser = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        allow_abbrev=False,
     )
     parser.add_argument("--output", type=pathlib.Path, help="the campaign folder")
     parser.add_argument(
@@ -716,6 +721,7 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
         default=15,
         help="how long a device above thermal nominal is waited for before a guest",
     )
+    cts_device.add_report_options(parser)
     options = parser.parse_args(arguments)
     if not options.dry_run and options.output is None:
         parser.error("--output is required")
@@ -901,10 +907,21 @@ def device_worker(
         thermal=tuple(shlex.split(options.device_thermal)),
         lock_wait_seconds=60 * options.device_lock_minutes,
         cooldown_seconds=60 * options.device_cooldown_minutes,
+        reports=options,
     )
     return DeviceWorker(
         campaign, spec, options, tools, cts_device.DeviceControl(spec, campaign.note)
     )
+
+
+def end_status(result: dict[str, Any], workers: Sequence[Worker]) -> int:
+    """The exit status of a campaign: its verdict's, except that rows the device
+    refused for a reason the device tools give a status of their own (a short
+    report store) end the campaign with that status."""
+    refused = [w.status for w in workers if isinstance(w, DeviceWorker) and w.status]
+    if refused and result["verdict"] != cts_verdict.PASS:
+        return refused[0]
+    return EXIT[result["verdict"]]
 
 
 def run_campaign(
@@ -981,7 +998,7 @@ def run_campaign(
         time.sleep(1)
     result = campaign.write_report()
     campaign.note(f"{result['verdict']}: {'; '.join(result['reasons']) or 'no failure'}")
-    return EXIT[result["verdict"]]
+    return end_status(result, workers)
 
 
 def main(arguments: Sequence[str] | None = None) -> int:

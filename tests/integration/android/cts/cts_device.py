@@ -17,6 +17,7 @@ which the tests replace with a stand-in device.
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import dataclasses
 import json
@@ -69,11 +70,13 @@ INSTANCE_PREFIX = "ctscts"
 class DeviceUnavailable(cts_guest.GuestError):
     """The device cannot take a job now: the job is NOT RUN, with this reason.
     A `fatal` reason is one a person must act on (an alert, a report store that
-    is short, a camera that is not shared); the worker runs nothing more."""
+    is short, a camera that is not shared); the worker runs nothing more. The
+    `status` is the exit status the device tools share for that reason, which
+    the campaign ends with when it left rows NOT RUN for it."""
 
-    def __init__(self, reason: str, *, fatal: bool = False) -> None:
+    def __init__(self, reason: str, *, fatal: bool = False, status: int | None = None) -> None:
         super().__init__(reason)
-        self.reason, self.fatal = reason, fatal
+        self.reason, self.fatal, self.status = reason, fatal, status
 
 
 @dataclasses.dataclass(frozen=True)
@@ -108,6 +111,14 @@ class DeviceSpec:
     poll_seconds: float = 2.0
     lock_poll_seconds: float = 60
     cool_poll_seconds: float = 30
+    # The campaign's options, which carry the device-report ones; a spec with
+    # none counts the report slots and moves no report.
+    reports: Any = None
+
+
+def add_report_options(parser: argparse.ArgumentParser) -> None:
+    """The options every device runner takes for the device's report slots."""
+    ios_device_reports.add_arguments(parser)
 
 
 def guest_record(camera: bool, cpus: int, memory_mib: int) -> dict[str, Any]:
@@ -171,17 +182,20 @@ class Lease:
     def acquire(self, stop: threading.Event) -> None:
         if not self.command:
             return
-        argv = [
-            *self.command,
-            "acquire",
-            self.label,
-            str(self.SECONDS),
-            str(int(self.wait_seconds)),
-        ]
         # What the command says goes to a file, which is read when it fails.
         with tempfile.TemporaryFile("w+") as output:
             process = subprocess.Popen(
-                argv, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, text=True
+                [
+                    *self.command,
+                    "acquire",
+                    self.label,
+                    str(self.SECONDS),
+                    str(int(self.wait_seconds)),
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=output,
+                stderr=subprocess.STDOUT,
+                text=True,
             )
             deadline = time.monotonic() + self.wait_seconds + 120
             try:
@@ -306,23 +320,26 @@ class DeviceControl:
         it prints none; None when the campaign has no such command."""
         if not self.spec.thermal:
             return None
-        found = THERMAL_TOKEN.search(run(self.spec.thermal, 120).stdout)
+        found = THERMAL_TOKEN.search(run([*self.spec.thermal], 120).stdout)
         return found.group(1) if found else "unknown"
 
     def report_slots(self) -> None:
         """Counts the device's diagnostic reports against the slots a run needs
         and moves none: a store that is short is a person's to deal with."""
+        chosen = self.spec.reports
         options = types.SimpleNamespace(
             device=self.spec.device,
-            device_reports_dir=None,
-            leave_device_reports=False,
-            move_device_reports=False,
+            device_reports_dir=getattr(chosen, "device_reports_dir", None),
+            leave_device_reports=getattr(chosen, "leave_device_reports", False),
+            move_device_reports=getattr(chosen, "move_device_reports", False),
         )
         try:
             ios_device_reports.preflight(options, [andarium.APPLICATION], emit=self.note)
         except ios_device_reports.ReportsShort as error:
             raise DeviceUnavailable(
-                f"the device's report store is short: {error}", fatal=True
+                ios_device_reports.refusal_line(error),
+                fatal=True,
+                status=ios_device_reports.EXIT_REPORTS_SHORT,
             ) from None
         except (ios_device.DeviceError, OSError, subprocess.SubprocessError) as error:
             raise DeviceUnavailable(f"the device's reports could not be counted: {error}") from None
@@ -335,7 +352,7 @@ class DeviceControl:
         except (ios_device.DeviceError, OSError, subprocess.SubprocessError) as error:
             raise DeviceUnavailable(f"the application was not installed: {error}") from None
 
-    def copy_to(self, local: Path, remote: str) -> None:
+    def copy_to_device(self, local: Path, remote: str) -> None:
         result = run(
             ios_device.device_command(
                 "device", "copy", "to", "--device", self.spec.device,
@@ -389,7 +406,7 @@ class DeviceControl:
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "settings.json"
             source.write_text(json.dumps(record, indent=1) + "\n")
-            self.copy_to(source, f"{TEST_GUESTS}/{instance}/settings.json")
+            self.copy_to_device(source, f"{TEST_GUESTS}/{instance}/settings.json")
 
     def settings(self, aot: bool, instance: str, port: int) -> dict[str, str]:
         settings = andarium.settings_for(
@@ -408,7 +425,7 @@ class DeviceControl:
         andarium.require_test_instance(settings, "the worker")
         return settings
 
-    def console(self, settings: dict[str, str], log: Path) -> Any:
+    def run_device_console(self, settings: dict[str, str], log: Path) -> Any:
         return ios_device.Console(
             self.spec.device, andarium.APPLICATION, settings, log, redact=self.redact
         )
@@ -441,7 +458,7 @@ class DeviceControl:
             andarium.HAPTICS_SETTING: andarium.HAPTICS_OFF,
         }
         before = self.pids()
-        with self.console(settings, log) as console:
+        with self.run_device_console(settings, log) as console:
             pid = None
             deadline = time.monotonic() + 120
             while time.monotonic() < deadline and console.running():
@@ -605,7 +622,7 @@ class DeviceGuest(cts_guest.Guest):
         settings = control.settings(self.aot, self.name, port)
         self.launched = control.pids()
         control.last_boot = time.monotonic()
-        self.console = control.console(settings, self.log_path)
+        self.console = control.run_device_console(settings, self.log_path)
         self.console.__enter__()
         self.tunnel = control.tunnel(port, self.directory / "iproxy.log")
         self.tunnel.__enter__()

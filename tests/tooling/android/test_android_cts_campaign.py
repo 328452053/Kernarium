@@ -45,6 +45,7 @@ import cts_plan  # noqa: E402
 import cts_results  # noqa: E402
 import cts_tradefed  # noqa: E402
 import cts_verdict  # noqa: E402
+import ios_device_reports  # noqa: E402
 import run_android_cts_campaign as runner  # noqa: E402
 
 # cts_device puts the device harness on the path.
@@ -1347,7 +1348,11 @@ class StandInDevice(cts_device.DeviceControl):
     def report_slots(self):
         self.calls.append("report_slots")
         if self.flag("reports-short"):
-            raise cts_device.DeviceUnavailable("the device's report store is short", fatal=True)
+            raise cts_device.DeviceUnavailable(
+                ios_device_reports.refusal_line("the device's report store is short"),
+                fatal=True,
+                status=ios_device_reports.EXIT_REPORTS_SHORT,
+            )
 
     def install(self):
         self.calls.append("install")
@@ -1376,7 +1381,7 @@ class StandInDevice(cts_device.DeviceControl):
             lines.append("Andarium: application inactive")
         return "\n".join(lines) + "\n"
 
-    def console(self, settings, log):
+    def run_device_console(self, settings, log):
         return StandInConsole(self, settings, log)
 
     def tunnel(self, port, log):
@@ -1503,6 +1508,7 @@ exit 0""",
     def run_campaign(self, *modules):
         worker = self.worker(*modules)
         worker.run()
+        self.workers = [worker]
         return worker.campaign
 
     @staticmethod
@@ -1585,6 +1591,63 @@ exit 0""",
             self.assertIn("report store is short", self.final(campaign, index)["error"])
         self.assertEqual(self.device.calls, ["report_slots"])
         self.assertEqual(self.lease_calls(), ["acquire", "release"])
+        # The run ends with the status the device tools share for it.
+        result = campaign.evaluate()
+        self.assertEqual(result["verdict"], "INCOMPLETE")
+        self.assertEqual(
+            runner.end_status(result, self.workers), ios_device_reports.EXIT_REPORTS_SHORT
+        )
+        self.assertIn(
+            f"exit status {ios_device_reports.EXIT_REPORTS_SHORT}", " ".join(result["reasons"])
+        )
+
+    def test_the_report_slots_are_counted_with_the_options_of_the_run(self):
+        """The real count (not the stand-in's) is given the run's report
+        options; without any, it moves no report."""
+        calls = []
+
+        def count(options, applications, **_):
+            calls.append(options)
+
+        def refuse(options, applications, **_):
+            raise ios_device_reports.ReportsShort(
+                "the device's report store is short of 5 free slots",
+                ios_device_reports.ReportSlots({}, {}),
+            )
+
+        for chosen, expected in (
+            (None, (None, False, False)),
+            (
+                types.SimpleNamespace(
+                    device_reports_dir=pathlib.Path("d"),
+                    leave_device_reports=False,
+                    move_device_reports=True,
+                ),
+                (pathlib.Path("d"), False, True),
+            ),
+        ):
+            self.configure(reports=chosen)
+            control = cts_device.DeviceControl(self.spec, lambda text: None)
+            with unittest.mock.patch.object(cts_device.ios_device_reports, "preflight", count):
+                control.report_slots()
+            options = calls[-1]
+            self.assertEqual(
+                (
+                    options.device_reports_dir,
+                    options.leave_device_reports,
+                    options.move_device_reports,
+                ),
+                expected,
+            )
+        self.assertEqual(calls[-1].device, "device")
+        control = cts_device.DeviceControl(self.spec, lambda text: None)
+        with unittest.mock.patch.object(cts_device.ios_device_reports, "preflight", refuse):
+            with self.assertRaises(cts_device.DeviceUnavailable) as raised:
+                control.report_slots()
+        self.assertEqual(
+            (raised.exception.fatal, raised.exception.status),
+            (True, ios_device_reports.EXIT_REPORTS_SHORT),
+        )
 
     def test_a_guest_that_does_not_boot_is_a_failed_start_and_is_erased(self):
         self.write("no-boot")

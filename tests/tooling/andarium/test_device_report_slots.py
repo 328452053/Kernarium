@@ -1617,6 +1617,7 @@ RUNNERS = {
     "tests/perf/run_ios_device_discard_bench.py": ("main",),
     "tests/integration/gpu/run_ios_device_vk_cts.py": ("main",),
     "tests/integration/support/ios_jit_debugger.py": ("main",),
+    "tests/integration/android/cts/cts_device.py": ("open_device", "start"),
     "Kernarium/scripts/audio-interrupter.py": ("do_install", "do_launch"),
     "Kernarium/scripts/ipad-automation.py": ("command_start", "command_supervise", "run_op"),
 }
