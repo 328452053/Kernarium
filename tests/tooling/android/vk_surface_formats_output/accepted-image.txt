@@ -1,0 +1,12 @@
+FAIL api10: the process died on signal 11
+FAIL api10-no-app-info: the process died on signal 11
+FAIL api10-properties2: the process died on signal 11
+FAIL api10-formats2: the process died on signal 11
+FAIL api10-colorspace: the process died on signal 11
+FAIL api10-surfaceless: the process died on signal 11
+  5 formats: 37/0 43/0 4/0 97/0 64/0
+PASS api11
+PASS buffer-offered
+FAIL same-formats: a 1.0 case gave no list
+FAIL: 9 checks, 7 failed
+kernarium-exit=1
