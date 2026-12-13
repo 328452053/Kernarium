@@ -613,6 +613,8 @@ void VhostUserServer::resetQueues() noexcept {
         figures_->setKickDescriptor(-1);
     for (auto& queue : queues_)
         queue = Queue{};
+    if (figures_ != nullptr)
+        figures_->noteInterruptDropped();
     publishKickSource();
 }
 
@@ -1324,6 +1326,8 @@ void VhostUserServer::flushNotification(std::uint32_t index) {
 void VhostUserServer::dropNotification(std::uint32_t index) noexcept {
     queues_[index].notificationPending = false;
     queues_[index].notificationWritten = 0;
+    if (figures_ != nullptr && index == 0)
+        figures_->noteInterruptDropped();
 }
 
 void VhostUserServer::publishHeldCompletions(std::uint32_t index) {

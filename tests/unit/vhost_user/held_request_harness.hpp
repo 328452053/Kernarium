@@ -79,6 +79,8 @@ public:
         bool answersKicksFirst {};
         bool sharedMemory {};
         bool completesAtOnce {};
+        /* An interrupt the guest does not take is kept, as the GPU's. */
+        bool keepsNotifications {};
         /* The figures the transport keeps of the request queue. */
         uml::platform::GraphicsWaitFigures* figures {};
     };
@@ -122,6 +124,10 @@ public:
     [[nodiscard]] bool answersKicksBeforeRunning() const noexcept override
     {
         return options_.answersKicksFirst;
+    }
+    [[nodiscard]] bool keepsBlockedNotificationsPending() const noexcept override
+    {
+        return options_.keepsNotifications;
     }
     [[nodiscard]] std::optional<uml::virtio::VhostUserSharedMemoryRegion>
         sharedMemoryRegion() const noexcept override
@@ -498,6 +504,22 @@ public:
         std::memcpy(
             &event, ring_.memory().data() + eventBufferOffset + slot * bufferStride, sizeof(event));
         return event;
+    }
+
+    /* The guest reads none of its interrupts until the pipe takes no more. */
+    void fillCallPipe() const
+    {
+        require(::fcntl(call_.writeEnd.get(), F_SETFL, O_NONBLOCK) == 0);
+        const std::array<std::uint8_t, 8> bytes {};
+        while (::write(call_.writeEnd.get(), bytes.data(), bytes.size()) > 0) {}
+        require(errno == EAGAIN || errno == EWOULDBLOCK);
+    }
+    void drainCallPipe() const
+    {
+        std::array<std::uint8_t, 512> bytes {};
+        pollfd call {.fd = call_.readEnd.get(), .events = POLLIN};
+        while (::poll(&call, 1, 100) == 1 &&
+               ::read(call_.readEnd.get(), bytes.data(), bytes.size()) > 0) {}
     }
 
     /* Whether the guest has been called since it last was. */

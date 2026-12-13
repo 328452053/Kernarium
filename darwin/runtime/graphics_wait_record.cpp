@@ -244,6 +244,12 @@ void record_entry(FixedText &text, const Record &record,
 	count(text, figures.queue.blocked).text("; a kick or message from the guest unread now: ")
 		.text(record.kick_pending ? "yes" : "no").text("\n");
 
+	if (figures.interruptBlockedNs != 0) {
+		text.text(" an interrupt has waited for the guest to take it for ");
+		seconds(text, since(record.at_ns, figures.interruptBlockedNs))
+			.text("\n");
+	}
+
 	const GraphicsCall &call = figures.call;
 	text.text(" service thread: ");
 	call_subject(text, call);
@@ -472,12 +478,15 @@ bool Log::look(std::uint64_t now_ns, const GraphicsWaitFigures &figures,
 		used_at_ = ring->used;
 	const bool fenced = !seen.held && seen.fences.pending != 0 &&
 		seen.fences.sinceNs != 0;
-	const std::uint64_t waited = std::max(
+	/* An answer the guest was not told of keeps it waiting too. */
+	const bool untold = !seen.held && seen.interruptBlockedNs != 0;
+	const std::uint64_t waited = std::max({
 		queue_since_ != 0 ? since(now_ns, queue_since_) : 0,
-		fenced ? since(now_ns, seen.fences.sinceNs) : 0);
+		fenced ? since(now_ns, seen.fences.sinceNs) : 0,
+		untold ? since(now_ns, seen.interruptBlockedNs) : 0});
 
 	if (!open_) {
-		if (queue_since_ == 0 && !fenced)
+		if (queue_since_ == 0 && !fenced && !untold)
 			idle_retired_ = seen.fences.retirements;
 		if (waited >= first_record_ns) {
 			open_ = true;
@@ -499,7 +508,7 @@ bool Log::look(std::uint64_t now_ns, const GraphicsWaitFigures &figures,
 	}
 
 	const int kick = figures.kickDescriptor();
-	quiet_ = !open_ && queue_since_ == 0 && !fenced &&
+	quiet_ = !open_ && queue_since_ == 0 && !fenced && !untold &&
 		seen.call.activity == GraphicsActivity::idle &&
 		(seen.held || kick < 0 || !probe.kick_pending(kick));
 	return changed;

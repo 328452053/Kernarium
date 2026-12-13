@@ -148,6 +148,9 @@ struct GraphicsWaitSnapshot final {
     std::uint32_t holds {};
     /* When the gate last closed or opened; 0 before it first did. */
     std::uint64_t holdChangedNs {};
+    /* Since when a completion's interrupt has been kept because the guest had
+     * not taken what it was sent; 0 when none is. */
+    std::uint64_t interruptBlockedNs {};
     std::uint32_t errorReplies {};
     std::uint32_t lastErrorReply {};
     std::uint32_t rendererErrors {};
@@ -266,14 +269,26 @@ public:
         switch (signal) {
         case GraphicsSignal::written:
             bump(written_);
+            noteInterruptDropped();
             break;
         case GraphicsSignal::suppressed:
             bump(suppressed_);
             break;
         case GraphicsSignal::blocked:
             bump(blocked_);
+            if (interruptBlocked_.load(std::memory_order_relaxed) == 0) {
+                interruptBlocked_.store(clock_(), std::memory_order_relaxed);
+                /* Nothing else need happen while the guest waits. */
+                noteActivity();
+            }
             break;
         }
+    }
+
+    /* No interrupt is kept any more: the ring or its descriptor went. */
+    void noteInterruptDropped() noexcept
+    {
+        interruptBlocked_.store(0, std::memory_order_relaxed);
     }
 
     /* The descriptor the watch may poll to see a kick the service thread has
@@ -430,6 +445,8 @@ public:
         result.held = held_.load(std::memory_order_relaxed);
         result.holds = holds_.load(std::memory_order_relaxed);
         result.holdChangedNs = holdChanged_.load(std::memory_order_relaxed);
+        result.interruptBlockedNs =
+            interruptBlocked_.load(std::memory_order_relaxed);
         result.errorReplies = errorReplies_.load(std::memory_order_relaxed);
         result.lastErrorReply = lastErrorReply_.load(std::memory_order_relaxed);
         result.rendererErrors = rendererErrors_.load(std::memory_order_relaxed);
@@ -652,6 +669,7 @@ private:
     std::atomic<bool> held_ {false};
     std::atomic<std::uint32_t> holds_ {0};
     std::atomic<std::uint64_t> holdChanged_ {0};
+    std::atomic<std::uint64_t> interruptBlocked_ {0};
     std::atomic<std::uint32_t> errorReplies_ {0};
     std::atomic<std::uint32_t> lastErrorReply_ {0};
     std::atomic<std::uint32_t> rendererErrors_ {0};

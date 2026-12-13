@@ -736,6 +736,28 @@ void a_look_never_mixes_two_writes()
 	require(looks > 1000, "hardly a look was whole");
 }
 
+/* The answers are in the ring and no fence is held, and the guest still
+ * waits: it was not told. */
+void an_interrupt_the_guest_did_not_take_is_a_wait()
+{
+	Scene scene;
+	scene.post();
+	(void)scene.look();
+	++scene.used;
+	scene.figures.noteCompleted(scene.used);
+	scene.figures.noteSignal(GraphicsSignal::blocked);
+	(void)scene.look();
+	require(!scene.log.quiet(), "the watch would sleep through it");
+	require(scene.after(3 * second));
+	require(scene.log.record_count() == 1 &&
+		scene.log.record(0).waited_ns == 3 * second);
+	require(scene.text().find(" an interrupt has waited for the guest to "
+				  "take it for 3.000 s\n") != std::string::npos);
+	scene.figures.noteSignal(GraphicsSignal::written);
+	require(scene.after(millisecond));
+	require(scene.log.record(1).kind == Freeze::recovered);
+}
+
 void the_slot_matches_the_golden_file(const char *path)
 {
 	const std::string text = golden_text();
@@ -809,6 +831,7 @@ int main(int argc, char **argv)
 	the_slot_holds_whole_entries_and_no_more();
 		the_figures_wake_a_parked_watch();
 		a_look_never_mixes_two_writes();
+		an_interrupt_the_guest_did_not_take_is_a_wait();
 		require(argc == 2, "the golden slot file is not given");
 		the_slot_matches_the_golden_file(argv[1]);
 	} catch (const std::exception &error) {

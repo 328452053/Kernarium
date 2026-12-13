@@ -720,6 +720,42 @@ void theWaitFiguresSeeAnInBandKickNobodyRead()
             "the figures kept a socket of a connection that ended");
 }
 
+/* A guest that does not take its interrupts has its answers in the ring and
+ * does not know it: the figures say since when. */
+void theWaitFiguresSeeAnInterruptTheGuestDidNotTake()
+{
+    uml::platform::GraphicsWaitFigures figures;
+    auto device = std::make_unique<HoldingDevice>(HoldingDevice::Options {
+        .keepsRequests = true, .keepsNotifications = true, .figures = &figures});
+    auto* recorder = device.get();
+    VhostUserServer server {std::move(device)};
+    SplitRing ring;
+    TestQueue requests {ring, requestQueue, requestLayout};
+
+    withServerConnection(server, [&](int socket) {
+        negotiateProtocolFeatures(socket, negotiated);
+        configureMemory(socket, ring.descriptor());
+        requests.start(socket, true, true);
+        requests.postRequest(1);
+        requests.writeKickPipe();
+        awaitCondition([&] { return recorder->runs(requestQueue) == 1; });
+        requests.fillCallPipe();
+        const auto parked = figures.activityCount();
+        recorder->finish(1);
+        awaitCondition([&] {
+            return figures.snapshot().interruptBlockedNs != 0;
+        });
+        require(requests.usedIndex() == 1 &&
+                    figures.snapshot().queue.blocked != 0 &&
+                    figures.activityCount() != parked,
+                "a kept interrupt did not wake the watch");
+        requests.drainCallPipe();
+        awaitCondition([&] {
+            return figures.snapshot().interruptBlockedNs == 0;
+        });
+    });
+}
+
 } // namespace
 
 /* With a case's name as its argument, runs that case alone. */
@@ -759,6 +795,7 @@ int main(int argc, char** argv)
     cases.push_back({"failed-unmap-drops-ranges", failedUnmapDropsEveryRangeOfTheBackend});
     cases.push_back({"wait-figures", theWaitFiguresFollowTheRequestQueue});
     cases.push_back({"wait-figures-in-band", theWaitFiguresSeeAnInBandKickNobodyRead});
+    cases.push_back({"wait-figures-kept-interrupt", theWaitFiguresSeeAnInterruptTheGuestDidNotTake});
     try {
         for (const auto& test : cases) {
             if (argc > 1 && std::string {argv[1]} != test.name)
