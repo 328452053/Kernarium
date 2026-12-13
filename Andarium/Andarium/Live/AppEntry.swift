@@ -616,7 +616,7 @@ struct AppEntry {
 
     /// The release of the kernel inside the runtime framework this build
     /// embeds, read once: nil where it cannot be read.
-    static let packagedKernel = PackagedKernel.release(inFrameworks: Bundle.main.privateFrameworksURL)
+    nonisolated static let packagedKernel = PackagedKernel.release(inFrameworks: Bundle.main.privateFrameworksURL)
 
     private static func appVersion(_ bundle: Bundle) -> String {
         let short = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
