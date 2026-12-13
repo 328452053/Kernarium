@@ -214,6 +214,9 @@ struct Scene {
     bool upload = false;
     /* The same with a render pass whose fragment shader copies them. */
     bool shader_write = false;
+    /* The barrier behind the shader's copy names the index buffer's addresses
+     * (VK_KHR_device_address_commands). */
+    bool range_barrier = false;
     VkAccessFlags2 upload_access = VK_ACCESS_2_INDEX_READ_BIT;
     bool occlusion_query = false;
     /* A pass's draws as one multi-draw. */
@@ -404,15 +407,24 @@ Fixture::Fixture() {
     vulkan13.pNext = &restart;
     vulkan13.dynamicRendering = VK_TRUE;
     vulkan13.synchronization2 = VK_TRUE;
+    auto vulkan12 = structure<VkPhysicalDeviceVulkan12Features>(
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES);
+    vulkan12.bufferDeviceAddress = VK_TRUE;
+    auto address_commands = structure<VkPhysicalDeviceDeviceAddressCommandsFeaturesKHR>(
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEVICE_ADDRESS_COMMANDS_FEATURES_KHR);
+    address_commands.pNext = &vulkan12;
+    address_commands.deviceAddressCommands = VK_TRUE;
     auto multi = structure<VkPhysicalDeviceMultiDrawFeaturesEXT>(
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTI_DRAW_FEATURES_EXT);
     multi.multiDraw = VK_TRUE;
+    multi.pNext = &address_commands;
     restart.pNext = &multi;
     VkPhysicalDeviceFeatures features{};
     features.occlusionQueryPrecise = VK_TRUE;
     features.fragmentStoresAndAtomics = VK_TRUE;
-    const std::array<const char*, 2> extensions{
-        VK_EXT_PRIMITIVE_TOPOLOGY_LIST_RESTART_EXTENSION_NAME, VK_EXT_MULTI_DRAW_EXTENSION_NAME};
+    const std::array<const char*, 3> extensions{
+        VK_EXT_PRIMITIVE_TOPOLOGY_LIST_RESTART_EXTENSION_NAME, VK_EXT_MULTI_DRAW_EXTENSION_NAME,
+        VK_KHR_DEVICE_ADDRESS_COMMANDS_EXTENSION_NAME};
     auto device_info = structure<VkDeviceCreateInfo>(VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO);
     device_info.pNext = &vulkan13;
     device_info.queueCreateInfoCount = 1;
@@ -598,6 +610,10 @@ Buffer Fixture::make_buffer(VkDeviceSize size, VkBufferUsageFlags usage, bool de
     auto allocation = structure<VkMemoryAllocateInfo>(VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO);
     allocation.allocationSize = requirements.size;
     allocation.memoryTypeIndex = *type;
+    auto flags = structure<VkMemoryAllocateFlagsInfo>(VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO);
+    flags.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
+    if (usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT)
+        allocation.pNext = &flags;
     check(DEVICE_CALL(vkAllocateMemory)(device_, &allocation, nullptr, &result.memory), "memory");
     check(DEVICE_CALL(vkBindBufferMemory)(device_, result.buffer, result.memory, 0), "bind");
     if (!device_local)
@@ -638,7 +654,7 @@ Fixture::Recorded Fixture::prepare(const Scene& scene, bool restart) {
     data.vertices = make_buffer(vertex_bytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, false);
     data.indices = make_buffer(staged(scene) ? largest_pass : index_bytes,
         VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
-            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
         staged(scene));
     if (staged(scene))
         data.staging = make_buffer(index_bytes,
@@ -744,6 +760,29 @@ VkResult Fixture::record(const Scene& scene, bool restart, VkCommandBuffer comma
         info.pMemoryBarriers = &memory;
         DEVICE_CALL(vkCmdPipelineBarrier2)(command, &info);
     };
+    /* The same barrier over the index buffer's addresses alone. */
+    const auto range_barrier = [&](VkPipelineStageFlags2 from, VkAccessFlags2 from_access,
+                                   VkPipelineStageFlags2 to, VkAccessFlags2 to_access) {
+        auto address =
+            structure<VkBufferDeviceAddressInfo>(VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO);
+        address.buffer = data.indices.buffer;
+        auto range = structure<VkMemoryRangeBarrierKHR>(VK_STRUCTURE_TYPE_MEMORY_RANGE_BARRIER_KHR);
+        range.srcStageMask = from;
+        range.srcAccessMask = from_access;
+        range.dstStageMask = to;
+        range.dstAccessMask = to_access;
+        range.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        range.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        range.addressRange = {
+            DEVICE_CALL(vkGetBufferDeviceAddress)(device_, &address), data.indices.size};
+        auto ranges = structure<VkMemoryRangeBarriersInfoKHR>(
+            VK_STRUCTURE_TYPE_MEMORY_RANGE_BARRIERS_INFO_KHR);
+        ranges.memoryRangeBarrierCount = 1;
+        ranges.pMemoryRangeBarriers = &range;
+        auto info = structure<VkDependencyInfo>(VK_STRUCTURE_TYPE_DEPENDENCY_INFO);
+        info.pNext = &ranges;
+        DEVICE_CALL(vkCmdPipelineBarrier2)(command, &info);
+    };
     const auto transition = [&](VkImageLayout from, VkImageLayout to) {
         auto image = structure<VkImageMemoryBarrier2>(VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2);
         image.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
@@ -788,7 +827,11 @@ VkResult Fixture::record(const Scene& scene, bool restart, VkCommandBuffer comma
                 copy_by_shader(command, data, uint32_t(done / 4), uint32_t(bytes / 4));
             }
             done += bytes;
-            barrier(writer, write, VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT, scene.upload_access);
+            if (scene.range_barrier)
+                range_barrier(
+                    writer, write, VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT, scene.upload_access);
+            else
+                barrier(writer, write, VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT, scene.upload_access);
         }
         auto attachment =
             structure<VkRenderingAttachmentInfo>(VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO);
@@ -1241,6 +1284,13 @@ int main(int argc, char** argv) {
         Scene scene = single_pass(200, true);
         scene.shader_write = true;
         compare(fixture, "shader-write", scene);
+    }
+    /* So is it behind a barrier of the buffer's addresses. */
+    if (selected("range-barrier")) {
+        Scene scene = single_pass(200, true);
+        scene.shader_write = true;
+        scene.range_barrier = true;
+        compare(fixture, "range-barrier", scene);
     }
     /* The unrolls ahead of a pass share the heap while they fit it: it does
      * not grow to hold a whole pass. */
