@@ -399,7 +399,14 @@ class Testcases(unittest.TestCase):
     """The campaign's testcases as the package's script and tradefed read them."""
 
     JARS = ("A/A.jar", "B/x/y/helper.jar", "B/B.jar", "top.jar")
-    OTHERS = ("A/A.config", "A/arm64/A.apk", "B/x/data", "C/arm64/C.apk", "C/C.config", "cts.dynamic")
+    OTHERS = (
+        "A/A.config",
+        "A/arm64/A.apk",
+        "B/x/data",
+        "C/arm64/C.apk",
+        "C/C.config",
+        "cts.dynamic",
+    )
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
