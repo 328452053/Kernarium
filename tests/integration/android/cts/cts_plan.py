@@ -58,6 +58,7 @@ def unit(module: cts_list.Module) -> dict[str, Any]:
         "filters": list(module.filters),
         "no_server_config": "no-server-config" in module.flags,
         "media": module.media,
+        "reboot": "reboot" in module.flags,
     }
 
 
@@ -138,7 +139,12 @@ def continuation(job: Job, module: Mapping[str, Any]) -> Job | None:
     target = unit_of(job, module["module"])
     if module["done"] or not remaining or target is None or job["depth"] >= CONTINUATIONS:
         return None
-    classes = sorted({name.partition("#")[0] for name in remaining})
+    excluded = [item for item in target["filters"] if item.startswith("!")]
+    classes = sorted(
+        {name.partition("#")[0] for name in remaining} - {item[1:] for item in excluded}
+    )
+    if not classes:
+        return None
     if base_name(module["module"]) == "CtsDeqpTestCases":
         filters = [f"{name}.*" for name in classes]
     else:
@@ -147,7 +153,7 @@ def continuation(job: Job, module: Mapping[str, Any]) -> Job | None:
     return make_job(
         f"continuation-{digest(job['id'], module['module'])}",
         "continuation",
-        [{**target, "filters": filters, "module_name": module["module"]}],
+        [{**target, "filters": [*filters, *excluded], "module_name": module["module"]}],
         job["abi"],
         minutes,
         where=job["where"],

@@ -12,8 +12,11 @@ DIRECTORY = Path(__file__).resolve().parent
 MODULES = DIRECTORY / "modules.tsv"
 KNOWN_FAILURES = DIRECTORY / "known-failures.tsv"
 ABIS = ("arm64-v8a", "armeabi-v7a")
-SETS = ("release", "extended")
-PLAIN_FLAGS = ("own-guest", "camera", "camera-blocked", "no-server-config")
+# A release is qualified with the rows of the first two; "unverified" rows have
+# never run to a verdict, are opt-in and gate nothing.
+SETS = ("core", "extended", "unverified")
+RELEASE_SETS = ("core", "extended")
+PLAIN_FLAGS = ("own-guest", "camera", "camera-blocked", "no-server-config", "reboot")
 # Where a module runs: on a guest on a Mac, or on a test device for the hardware named.
 PLACES = ("mac", "device:camera")
 NAME = re.compile(r"[A-Za-z0-9_.-]+\Z")
@@ -144,8 +147,12 @@ def load_modules(path: Path = MODULES) -> Suite:
 def select(
     modules: Sequence[Module], group_set: str, names: Sequence[str] = ()
 ) -> tuple[Module, ...]:
-    """The rows of one set ("all" for both), restricted to the module names given."""
-    chosen = [m for m in modules if group_set == "all" or m.set == group_set]
+    """The rows of one set ("release" for the sets a release is qualified with,
+    "all" for every row), restricted to the module names given."""
+    wanted = (
+        RELEASE_SETS if group_set == "release" else SETS if group_set == "all" else (group_set,)
+    )
+    chosen = [m for m in modules if m.set in wanted]
     if names:
         unknown = sorted(set(names) - {m.name for m in chosen})
         if unknown:

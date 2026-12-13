@@ -90,9 +90,14 @@ def selection(job: cts_plan.Job) -> list[str]:
     """The options that choose what a job runs."""
     plain: list[str] = []
     filtered: list[str] = []
+    excluded: list[str] = []
     module_arguments: list[str] = []
     for unit in job["units"]:
         name = unit["module"]
+        # An item with a leading ! is left out of the module.
+        includes = [item for item in unit["filters"] if not item.startswith("!")]
+        if "tests" not in job:
+            excluded += [f"{name} {item[1:]}" for item in unit["filters"] if item.startswith("!")]
         own_filters = name in cts_plan.MODULE_FILTERS
         if "tests" in job:
             tests = [
@@ -110,19 +115,21 @@ def selection(job: cts_plan.Job) -> list[str]:
             # A continuation: the classes left of one module tradefed reported.
             if name == "CtsDeqpTestCases":
                 plain.append(name)
-                module_arguments += [f"{name}:include-filter:{item}" for item in unit["filters"]]
+                module_arguments += [f"{name}:include-filter:{item}" for item in includes]
             else:
-                filtered += [f"{unit['module_name']} {item}" for item in unit["filters"]]
-        elif unit["filters"] and not own_filters:
-            filtered += [f"{name} {item}" for item in unit["filters"]]
+                filtered += [f"{unit['module_name']} {item}" for item in includes]
+        elif includes and not own_filters:
+            filtered += [f"{name} {item}" for item in includes]
         else:
             plain.append(name)
-            module_arguments += [f"{name}:include-filter:{item}" for item in unit["filters"]]
+            module_arguments += [f"{name}:include-filter:{item}" for item in includes]
     if len(plain) == 1 and not filtered:
         options = ["--module", plain[0]]
     else:
         # tradefed keeps only the last of repeated --module options.
         options = [word for item in [*plain, *filtered] for word in ("--include-filter", item)]
+    for item in excluded:
+        options += ["--exclude-filter", item]
     for argument in dict.fromkeys(module_arguments):
         options += ["--module-arg", argument]
     return options
@@ -140,12 +147,14 @@ def arguments(job: cts_plan.Job, serial: str, media: Path | None) -> list[str]:
                 "--module-arg",
                 f"{unit['module']}:local-media-path:{media / unit['media']}",
             ]
+    # A module whose tests restart the guest keeps tradefed's own reboot.
+    reboot = [] if any(unit["reboot"] for unit in job["units"]) else ["--disable-reboot"]
     return options + [
         "-s",
         serial,
         "--skip-preconditions",
         "--skip-device-info",
-        "--disable-reboot",
+        *reboot,
         "--exclude-module-parameters",
         "INSTANT_APP",
         "--invocation-timeout",

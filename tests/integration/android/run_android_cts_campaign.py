@@ -438,7 +438,7 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
     parser.add_argument(
         "--media", type=pathlib.Path, default=env.get("UML_ANDROID_CTS_MEDIA") or None
     )
-    parser.add_argument("--set", choices=(*cts_list.SETS, "all"), default="release")
+    parser.add_argument("--set", choices=("release", *cts_list.SETS, "all"), default="release")
     parser.add_argument(
         "--module", action="append", default=[], help="only this module (repeatable)"
     )
@@ -528,6 +528,16 @@ def identity_of(
     }
 
 
+def wall_minutes(jobs: Sequence[cts_plan.Job], guests: int) -> float:
+    """The wall time of the planned jobs on `guests` guests, each taking the next
+    job in list order as it falls free; reruns are not in it."""
+    free = [0.0] * guests
+    for job in jobs:
+        first = free.index(min(free))
+        free[first] += job["minutes"] + BOOT_MINUTES * job["own_guest"]
+    return max(free) + BOOT_MINUTES
+
+
 def describe_plan(options: argparse.Namespace, suite: cts_list.Suite, release: str) -> str:
     modules = chosen_modules(options, suite)
     jobs = cts_plan.plan_main(modules, not options.without_aot)
@@ -547,9 +557,7 @@ def describe_plan(options: argparse.Namespace, suite: cts_list.Suite, release: s
         lines.append(f"{place}: {len(here)} jobs, {total} measured guest minutes")
     mine = [job for job in jobs if job["where"] == PLACE]
     if mine:
-        total = sum(job["minutes"] + BOOT_MINUTES * job["own_guest"] for job in mine)
-        longest = max(job["minutes"] for job in mine)
-        wall = max(longest, total / options.guests) + BOOT_MINUTES
+        wall = wall_minutes(mine, options.guests)
         lines.append(f"on {options.guests} guest(s): about {wall / 60:.1f} h before reruns")
     if len(mine) != len(jobs):
         lines.append("device modules are not run by this runner: they are reported NOT RUN")

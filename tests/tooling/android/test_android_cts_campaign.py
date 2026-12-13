@@ -44,7 +44,7 @@ def module(
     where="mac",
     flags=(),
     filters=(),
-    group_set="release",
+    group_set="core",
 ):
     return cts_list.Module(
         name, abi, variant, group_set, group, minutes, where, tuple(flags), tuple(filters)
@@ -112,6 +112,21 @@ class TrackedLists(unittest.TestCase):
         keys = {(m.abi, m.name) for m in suite.modules}
         self.assertTrue({(ARM32, "CtsBionicTestCases"), (ARM64, "CtsBionicTestCases")} <= keys)
 
+    def test_a_release_runs_core_then_extended_and_unverified_gates_nothing(self):
+        suite = cts_list.load_modules()
+        release = cts_list.select(suite.modules, "release")
+        order = [m.set for m in release]
+        self.assertEqual(order, sorted(order, key=cts_list.RELEASE_SETS.index))
+        self.assertEqual(set(order), set(cts_list.RELEASE_SETS))
+        unverified = cts_list.select(suite.modules, "unverified")
+        self.assertTrue(unverified)
+        self.assertCountEqual(
+            [m.key for m in cts_list.select(suite.modules, "all")],
+            [m.key for m in (*release, *unverified)],
+        )
+        # A module whose tests restart the guest is never batched with another.
+        self.assertTrue(all(m.own_guest for m in suite.modules if "reboot" in m.flags))
+
     def test_every_known_failure_names_a_listed_module_and_a_reason(self):
         suite = cts_list.load_modules()
         listed = {(m.abi, m.name) for m in suite.modules}
@@ -123,7 +138,7 @@ class TrackedLists(unittest.TestCase):
 
     def test_malformed_rows_are_refused(self):
         header = "# suite: S\n# build: 1\n# tradefed-sha256: " + "0" * 64 + "\n"
-        good = ["M", ARM64, "-", "release", "g", "1", "mac", "-", "-"]
+        good = ["M", ARM64, "-", "core", "g", "1", "mac", "-", "-"]
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory) / "modules.tsv"
             path.write_text(header + "\t".join(good) + "\n")
@@ -190,6 +205,16 @@ class Planner(unittest.TestCase):
             cts_plan.shard(self.release, 3, 2)
 
 
+class Estimate(unittest.TestCase):
+    def test_guests_take_jobs_in_list_order(self):
+        jobs = [{"minutes": m, "own_guest": False} for m in (10, 10, 50)]
+        boot = runner.BOOT_MINUTES
+        self.assertEqual(runner.wall_minutes(jobs, 1), 70 + boot)
+        # The long job starts only when a guest is free: 10 + 50.
+        self.assertEqual(runner.wall_minutes(jobs, 2), 60 + boot)
+        self.assertEqual(runner.wall_minutes(jobs[::-1], 2), 50 + boot)
+
+
 class Tradefed(unittest.TestCase):
     def job(self, modules, **changes):
         return {**cts_plan.plan_main(modules, True)[0], **changes}
@@ -227,6 +252,31 @@ class Tradefed(unittest.TestCase):
             tests=[[ARM64, "CtsDeqpTestCases", "dEQP-VK.a.b#c"]],
         )
         self.assertIn("CtsDeqpTestCases:include-filter:dEQP-VK.a.b.c", cts_tradefed.selection(deqp))
+
+    def test_a_leading_exclamation_mark_excludes_an_item(self):
+        rest = module("CtsSecurityHostTestCases", filters=("!a.B", "!a.C"))
+        self.assertEqual(
+            cts_tradefed.selection(self.job([rest])),
+            [
+                "--module",
+                "CtsSecurityHostTestCases",
+                "--exclude-filter",
+                "CtsSecurityHostTestCases a.B",
+                "--exclude-filter",
+                "CtsSecurityHostTestCases a.C",
+            ],
+        )
+        # A rerun names its tests, so there is nothing to leave out.
+        solo = self.job([rest], tests=[[ARM64, "CtsSecurityHostTestCases", "c.C#t"]])
+        self.assertNotIn("--exclude-filter", cts_tradefed.selection(solo))
+
+    def test_only_a_module_that_restarts_the_guest_may_reboot_it(self):
+        still = cts_tradefed.arguments(self.job([module("A")]), "127.0.0.1:1", None)
+        self.assertIn("--disable-reboot", still)
+        restarting = self.job([module("B", flags=("own-guest", "reboot"))])
+        self.assertNotIn(
+            "--disable-reboot", cts_tradefed.arguments(restarting, "127.0.0.1:1", None)
+        )
 
     def test_media_and_server_configuration(self):
         media = self.job([module("M", flags=("media=Name-1", "no-server-config"))])
@@ -321,6 +371,16 @@ class Followups(unittest.TestCase):
         records[follow[0]["id"]] = ok(report("M", {"d#b": "P"}))
         more = cts_plan.followups(jobs, records, {})
         self.assertEqual([(j["kind"], j["tests"]) for j in more], [("solo", [[ARM64, "M", "c#a"]])])
+
+    def test_a_continuation_keeps_the_exclusions(self):
+        modules = (module("M", filters=("!x.Y",)),)
+        jobs = cts_plan.plan_main(modules, True)
+        partial = report("M", {"c#a": "P", "d#b": "N", "x.Y#c": "N"}, done=False)
+        follow = cts_plan.followups(jobs, {jobs[0]["id"]: ok(partial)}, {})
+        self.assertEqual(follow[0]["units"][0]["filters"], ["d", "!x.Y"])
+        # With only excluded items left there is nothing to continue.
+        left = report("M", {"c#a": "P", "x.Y#c": "N"}, done=False)
+        self.assertEqual(cts_plan.followups(jobs, {jobs[0]["id"]: ok(left)}, {}), [])
 
     def test_continuations_end(self):
         jobs = cts_plan.plan_main(self.modules, True)
