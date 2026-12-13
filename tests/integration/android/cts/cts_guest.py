@@ -27,7 +27,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPOSITORY = HERE.parents[3]
 sys.path.insert(0, str(REPOSITORY / "tests/integration/support"))
+sys.path.insert(0, str(REPOSITORY / "tools"))
 import aot_start  # noqa: E402
+import boot_android  # noqa: E402
 import cts_tradefed  # noqa: E402
 import slot_ports  # noqa: E402
 
@@ -73,6 +75,7 @@ class GuestSpec:
     label: str
     port_offset: int
     fallback_port: int
+    port_stride: int
     slot_wait_seconds: float
     max_load: float | None = None
 
@@ -174,6 +177,7 @@ class Guest:
             str(Path(__file__).resolve()),
             str(self.spec.port_offset),
             str(self.spec.fallback_port),
+            str(self.spec.port_stride),
             *boot_arguments(self.spec, self.instance),
         ]
         environment = {**os.environ, "DARWIN_UML_AOT": "1" if self.aot else "0"}
@@ -297,17 +301,28 @@ class Guest:
         shutil.rmtree(self.instance, ignore_errors=True)
 
 
-def session_ports(offset: int, fallback_adb: int) -> tuple[int, int]:
-    """The adb and VNC ports of a guest: at the offset of the slot the process
-    holds, or the fixed fallback pair outside one."""
-    return slot_ports.slot_port(offset, fallback_adb), slot_ports.slot_port(
-        offset + 1, fallback_adb + 1
-    )
+def session_ports(offset: int, fallback_adb: int, stride: int) -> tuple[int, int]:
+    """The adb and VNC ports of a guest: the pair at its offset in the slot the
+    process holds (above the fixed fallback outside one), or, while another
+    process listens there, the pair a multiple of `stride` higher."""
+    for shift in range(0, slot_ports.PRIVATE_SERVER_FLOOR - 1 - offset, stride):
+        adb, vnc = (
+            slot_ports.slot_port(offset + shift + index, fallback_adb + shift + index)
+            for index in (0, 1)
+        )
+        try:
+            boot_android.ensure_loopback_port_available(adb)
+            boot_android.ensure_loopback_port_available(vnc)
+        except boot_android.LauncherError:
+            continue
+        return adb, vnc
+    raise SystemExit("cts-session: no free pair of ports for the guest")
 
 
 def session(arguments: list[str]) -> None:
-    """The process a guest wrapper runs: PORT-OFFSET FALLBACK-ADB-PORT boot_android options."""
-    adb_port, vnc_port = session_ports(int(arguments[0]), int(arguments[1]))
+    """The process a guest wrapper runs: PORT-OFFSET FALLBACK-ADB-PORT STRIDE, then
+    boot_android options."""
+    adb_port, vnc_port = session_ports(*(int(word) for word in arguments[:3]))
     print(f"cts-session: adb-port {adb_port} vnc-port {vnc_port}", flush=True)
     os.execv(
         sys.executable,
@@ -315,7 +330,7 @@ def session(arguments: list[str]) -> None:
             sys.executable,
             "-B",
             str(BOOT),
-            *arguments[2:],
+            *arguments[3:],
             "--adb-port",
             str(adb_port),
             "--vnc-port",

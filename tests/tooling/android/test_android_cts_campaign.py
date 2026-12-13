@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
 import pathlib
+import socket
 import struct
 import sys
 import tempfile
@@ -26,6 +28,7 @@ sys.path.insert(0, str(ANDROID / "cts"))
 sys.path.insert(0, str(ANDROID))
 
 import aapt_badging  # noqa: E402
+import cts_guest  # noqa: E402
 import cts_list  # noqa: E402
 import cts_plan  # noqa: E402
 import cts_results  # noqa: E402
@@ -214,6 +217,23 @@ class Estimate(unittest.TestCase):
         # The long job starts only when a guest is free: 10 + 50.
         self.assertEqual(runner.wall_minutes(jobs, 2), 60 + boot)
         self.assertEqual(runner.wall_minutes(jobs[::-1], 2), 50 + boot)
+
+
+class Ports(unittest.TestCase):
+    def test_a_guest_passes_over_a_pair_another_process_holds(self):
+        with unittest.mock.patch.dict(os.environ):
+            os.environ.pop("GUEST_SLOT_PORT_BASE", None)
+            while True:
+                taken = socket.create_server(("127.0.0.1", 0))
+                port = taken.getsockname()[1]
+                if port < 65000:
+                    break
+                taken.close()
+            with taken:
+                adb, vnc = cts_guest.session_ports(0, port, 4)
+        self.assertEqual(vnc, adb + 1)
+        self.assertGreater(adb, port)
+        self.assertEqual((adb - port) % 4, 0)
 
 
 class Tradefed(unittest.TestCase):

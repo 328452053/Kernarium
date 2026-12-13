@@ -650,7 +650,8 @@ def run_campaign(
     workers = []
     for number in range(1, options.guests + 1):
         # A wrapper gives each guest a slot of its own; without one the guests
-        # share the runner's slot, a pair of ports each.
+        # share the runner's slot, a pair of ports each. A guest whose pair is
+        # taken moves on by the stride, past the pairs of the others.
         spec = cts_guest.GuestSpec(
             release=release,
             release_id=identity["release_id"],
@@ -662,6 +663,7 @@ def run_campaign(
             label=f"{options.label}-{number}",
             port_offset=0 if wrapper else 2 * (number - 1),
             fallback_port=options.port_base + 2 * (number - 1),
+            port_stride=2 if wrapper else 2 * options.guests,
             slot_wait_seconds=60 * options.slot_wait_minutes,
             max_load=options.max_load,
         )
