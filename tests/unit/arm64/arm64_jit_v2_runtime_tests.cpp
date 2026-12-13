@@ -1583,7 +1583,9 @@ void install_numbers_the_stubs_from_the_base_it_is_given()
 /* A stub whose number no record has takes the fatal exit: it never resumes at
  * another unit's label, whether the table holds fewer records than the number
  * (a unit numbered from a table that was not the one it was registered in) or
- * the stub was never numbered. */
+ * the stub was never numbered.  The displaced read is no way around it: the
+ * stubs run with one that covers their address, beside a record that the
+ * cleared table left past its end. */
 void a_stub_that_no_record_numbers_takes_the_fatal_exit()
 {
 	Fixture fixture;
@@ -1614,9 +1616,18 @@ void a_stub_that_no_record_numbers_takes_the_fatal_exit()
 	const auto raw = v2::install(fixture.arena, unnumbered.words(), unnumbered.fixups());
 	require(raw.status == v2::InstallStatus::installed);
 	require(stub_number(unnumbered, 0) == v2::unnumbered_site);
-	for (const void *code : {past_code, raw.code}) {
+	/* The second site's record stays in memory, past the table's end. */
+	fixture.context.sites.clear();
+	record_sites(fixture.context, first, first_code);
+	require(fixture.context.sites.find(1) == nullptr);
+	static constexpr std::array<std::byte, 4096> displaced{};
+	constexpr std::uint64_t address = 0x6000'0000'1000ULL;
+	fixture.tlb->victim_page = address >> DARWIN_UML_GUEST_PAGE_SHIFT;
+	fixture.tlb->victim_delta =
+		reinterpret_cast<std::uintptr_t>(displaced.data()) - address;
+	for (const void *code : {second_code, past_code, raw.code}) {
 		CpuState cpu = distinct_state();
-		cpu.registers[1] = 0x6000'0000'1000ULL;
+		cpu.registers[1] = address;
 		cpu.pc = unit_pc;
 		const auto outcome = fixture.run(code, cpu);
 		require(outcome.event == Event::fatal);
