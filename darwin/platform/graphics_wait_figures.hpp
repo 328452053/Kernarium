@@ -128,7 +128,6 @@ struct GraphicsQueue final {
     std::uint64_t blocked {};
     std::uint16_t dispatched {};
     std::uint16_t used {};
-    bool served {};
 };
 
 struct GraphicsReclaim final {
@@ -248,7 +247,6 @@ public:
     {
         noteServiceThread();
         bump(kicks_);
-        served_.store(true, std::memory_order_relaxed);
         noteActivity();
     }
 
@@ -289,6 +287,15 @@ public:
     void noteInterruptDropped() noexcept
     {
         interruptBlocked_.store(0, std::memory_order_relaxed);
+    }
+
+    /* The connection ended: its socket, its kept interrupt and the thread
+     * that served it, whose port another thread may be given. */
+    void noteConnectionEnded() noexcept
+    {
+        serviceThread_.store(0, std::memory_order_relaxed);
+        noteInterruptDropped();
+        setKickDescriptor(-1);
     }
 
     /* The descriptor the watch may poll to see a kick the service thread has
@@ -434,7 +441,6 @@ public:
         result.queue.blocked = blocked_.load(std::memory_order_relaxed);
         result.queue.dispatched = dispatched_.load(std::memory_order_relaxed);
         result.queue.used = used_.load(std::memory_order_relaxed);
-        result.queue.served = served_.load(std::memory_order_relaxed);
         result.reclaim.count = reclaimCount_.load(std::memory_order_relaxed);
         result.reclaim.totalNs = reclaimTotalNs_.load(std::memory_order_relaxed);
         result.reclaim.lastNs = reclaimLastNs_.load(std::memory_order_relaxed);
@@ -653,7 +659,6 @@ private:
     std::atomic<std::uint64_t> blocked_ {0};
     std::atomic<std::uint16_t> dispatched_ {0};
     std::atomic<std::uint16_t> used_ {0};
-    std::atomic<bool> served_ {false};
     std::atomic<int> kickDescriptor_ {-1};
 
     std::atomic<std::uint64_t> fenceSequence_ {0};

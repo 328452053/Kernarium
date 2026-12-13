@@ -715,9 +715,16 @@ void theWaitFiguresSeeAnInBandKickNobodyRead()
         require(!unread() && figures.snapshot().queue.kicks == 2);
         recorder->finish(1);
         requests.awaitCall();
+
+        /* A ring the driver disabled before its features request is one the
+         * guest frees: the watch reads it no more. */
+        require(figures.readRing().has_value());
+        requests.enable(socket, false);
+        (void)getFeatures(socket);
+        require(!figures.readRing(), "a ring the guest frees is still read");
     });
-    require(figures.kickDescriptor() == -1,
-            "the figures kept a socket of a connection that ended");
+    require(figures.kickDescriptor() == -1 && figures.serviceThread() == 0,
+            "the figures kept a socket or a thread of a connection that ended");
 }
 
 /* A guest that does not take its interrupts has its answers in the ring and

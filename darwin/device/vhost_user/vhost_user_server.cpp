@@ -597,6 +597,8 @@ void VhostUserServer::retireDisabledRings() noexcept {
         if (!queues_[index].enabled) {
             queues_[index].started = false;
             dropNotification(index);
+            if (index == 0)
+                withdrawRing();
         }
     }
 }
@@ -2379,6 +2381,7 @@ void VhostUserServer::handleMessage(int socket, VhostUserMessage& message) {
          * object that may refer to guest memory before disabling the rings.
          */
         resetDeviceState();
+        withdrawRing();
         for (std::uint32_t index = 0; index < queues_.size(); ++index) {
             queues_[index].started = false;
             queues_[index].enabled = false;
@@ -2838,7 +2841,7 @@ void VhostUserServer::serveConnection(int connection, const std::atomic_bool& st
     frontendDescriptor_ = -1;
     /* The socket closes below: the watch lets go of it first. */
     if (figures_ != nullptr)
-        figures_->setKickDescriptor(-1);
+        figures_->noteConnectionEnded();
     deferredFrontendMessages_.clear();
     /* The in-process service holds a second descriptor of this socket, for
      * stop(), so closing this one alone would leave the front-end sending to a
