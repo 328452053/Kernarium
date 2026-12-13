@@ -30,8 +30,11 @@ BATCH_MINUTES = 30
 # Above this many failures of a module, each rerun takes several of them.
 ALONE_LIMIT = 20
 ALONE_GROUP = 100
-# A module that does not finish is continued at most this often.
-CONTINUATIONS = 4
+# A module that does not finish is continued, while each continuation runs
+# something new, at most this often.
+CONTINUATIONS = 20
+# A continuation names at most this many tests one by one; past it, their classes.
+SINGLE_TESTS = 1500
 # Modules whose test filters tradefed passes to the module (the others take
 # tradefed's own include filters).
 MODULE_FILTERS = ("CtsDeqpTestCases", "MctsMediaV2TestCases")
@@ -134,35 +137,66 @@ def unit_of(job: Job, module: str) -> dict[str, Any] | None:
     return next((u for u in job["units"] if u["module"] == base_name(module)), None)
 
 
+def unrun_filters(module: Mapping[str, Any], remaining: Sequence[str], deqp: bool) -> list[str]:
+    """The filters that run what a module has not run. A class none of whose
+    tests ran is named whole; of the others the tests are named one by one, so
+    a test that ends its process is not run again ahead of the rest."""
+    left = set(remaining)
+    classes: dict[str, list[str]] = {}
+    for name in module["tests"]:
+        classes.setdefault(name.partition("#")[0], []).append(name)
+    whole: list[str] = []
+    single: list[str] = []
+    for cls, names in classes.items():
+        missing = [name for name in names if name in left]
+        if len(missing) == len(names):
+            whole.append(cls)
+        else:
+            single += missing
+    if len(single) > SINGLE_TESTS:
+        whole = [cls for cls, names in classes.items() if left.intersection(names)]
+        single = []
+    if deqp:
+        return sorted(f"{cls}.*" for cls in whole) + sorted(t.replace("#", ".") for t in single)
+    return sorted(whole) + sorted(single)
+
+
 def continuation(job: Job, module: Mapping[str, Any]) -> Job | None:
     remaining = cts_results.not_run(module)
     target = unit_of(job, module["module"])
     if module["done"] or not remaining or target is None or job["depth"] >= CONTINUATIONS:
         return None
-    excluded = [item for item in target["filters"] if item.startswith("!")]
-    classes = sorted(
-        {name.partition("#")[0] for name in remaining} - {item[1:] for item in excluded}
-    )
-    if not classes:
+    # A continuation that ran nothing it was asked for would only repeat itself.
+    if job["kind"] == "continuation" and len(remaining) >= job["remaining"]:
         return None
-    if base_name(module["module"]) == "CtsDeqpTestCases":
-        filters = [f"{name}.*" for name in classes]
-    else:
-        filters = classes
-    minutes = max(10, math.ceil(job["minutes"] * len(remaining) / max(module["total"], 1)))
-    return make_job(
-        f"continuation-{digest(job['id'], module['module'])}",
-        "continuation",
-        [{**target, "filters": [*filters, *excluded], "module_name": module["module"]}],
-        job["abi"],
-        minutes,
-        where=job["where"],
-        camera=job["camera"],
-        own_guest=True,
-        aot=job["aot"],
-        depth=job["depth"] + 1,
-        parent=job["id"],
-    )
+    excluded = [item for item in target["filters"] if item.startswith("!")]
+    left = [name for name in remaining if f"!{name.partition('#')[0]}" not in excluded]
+    if not left:
+        return None
+    deqp = base_name(module["module"]) == "CtsDeqpTestCases"
+    minutes = max(10, math.ceil(job["minutes"] * len(left) / max(module["total"], 1)))
+    return {
+        **make_job(
+            f"continuation-{digest(job['id'], module['module'])}",
+            "continuation",
+            [
+                {
+                    **target,
+                    "filters": [*unrun_filters(module, left, deqp), *excluded],
+                    "module_name": module["module"],
+                }
+            ],
+            job["abi"],
+            minutes,
+            where=job["where"],
+            camera=job["camera"],
+            own_guest=True,
+            aot=job["aot"],
+            depth=job["depth"] + 1,
+            parent=job["id"],
+        ),
+        "remaining": len(left),
+    }
 
 
 class Finished:

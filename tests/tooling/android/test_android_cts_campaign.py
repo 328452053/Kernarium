@@ -13,6 +13,7 @@ import struct
 import sys
 import tempfile
 import unittest
+import unittest.mock
 import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
@@ -382,15 +383,49 @@ class Followups(unittest.TestCase):
         left = report("M", {"c#a": "P", "x.Y#c": "N"}, done=False)
         self.assertEqual(cts_plan.followups(jobs, {jobs[0]["id"]: ok(left)}, {}), [])
 
-    def test_continuations_end(self):
+    def test_a_continuation_names_the_tests_left_of_a_class_that_ran_in_part(self):
+        jobs = cts_plan.plan_main(self.modules, True)
+        first = {"c#a": "P", "c#b": "F", "c#c": "N", "c#d": "N", "e#f": "N"}
+        records = {jobs[0]["id"]: ok(report("M", first, done=False))}
+        follow = cts_plan.followups(jobs, records, {})
+        # The test that ran last is not run again ahead of the others.
+        self.assertCountEqual(follow[0]["units"][0]["filters"], ["e", "c#c", "c#d"])
+        jobs += follow
+        records[follow[0]["id"]] = ok(report("M", {"c#c": "F", "c#d": "N", "e#f": "P"}, done=False))
+        again = cts_plan.followups(jobs, records, {})
+        self.assertEqual([j["units"][0]["filters"] for j in again], [["c#d"]])
+
+    def test_a_continuation_that_ran_nothing_new_is_the_last(self):
         jobs = cts_plan.plan_main(self.modules, True)
         records = {}
-        for _ in range(20):
+        for _ in range(cts_plan.CONTINUATIONS + 2):
             for job in jobs:
                 records.setdefault(job["id"], ok(report("M", {"c#a": "N"}, done=False)))
             jobs += cts_plan.followups(jobs, records, {})
-        self.assertEqual(len(jobs), 1 + cts_plan.CONTINUATIONS)
+        self.assertEqual(len(jobs), 2)
         self.assertEqual(verdict(self.modules, jobs, records)["verdict"], "INCOMPLETE")
+
+    def test_continuations_that_progress_end_at_the_limit(self):
+        jobs = cts_plan.plan_main(self.modules, True)
+        records = {}
+        count = 2 * cts_plan.CONTINUATIONS
+        for _ in range(count):
+            for job in jobs:
+                ran = len(records)
+                records.setdefault(
+                    job["id"],
+                    ok(report("M", {f"c#{n:02d}": "N" for n in range(ran + 1, count)}, done=False)),
+                )
+            jobs += cts_plan.followups(jobs, records, {})
+        self.assertEqual(len(jobs), 1 + cts_plan.CONTINUATIONS)
+
+    def test_many_tests_left_are_named_by_their_classes(self):
+        found = report("M", {"c#a": "P", "c#b": "N", "c#c": "N"}, done=False)
+        self.assertEqual(cts_plan.unrun_filters(found, ["c#b", "c#c"], False), ["c#b", "c#c"])
+        self.assertEqual(cts_plan.unrun_filters(found, ["c#b", "c#c"], True), ["c.b", "c.c"])
+        with unittest.mock.patch.object(cts_plan, "SINGLE_TESTS", 1):
+            self.assertEqual(cts_plan.unrun_filters(found, ["c#b", "c#c"], False), ["c"])
+            self.assertEqual(cts_plan.unrun_filters(found, ["c#b", "c#c"], True), ["c.*"])
 
     def test_many_failures_run_alone_in_groups(self):
         outcomes = {
