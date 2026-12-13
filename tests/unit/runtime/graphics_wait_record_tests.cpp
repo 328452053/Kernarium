@@ -280,6 +280,11 @@ void a_closed_gate_ends_a_stall_and_starts_none()
 		scene.log.record(1).figures.holds == 1);
 	require(!scene.after(60 * second), "a held device stalled");
 	require(scene.log.quiet());
+	/* Nor does a fence the device still holds. */
+	hold_fence(scene);
+	require(!scene.after(60 * second), "a held device's fence stalled");
+	require(scene.log.quiet() && scene.log.stalls() == 1);
+	release_fence(scene, GraphicsRetirement::gateClosed);
 	/* The wait begins again where the gate opens. */
 	scene.figures.noteHold(false);
 	require(!scene.look());
@@ -353,6 +358,15 @@ void a_long_call_is_kept_and_sampled_once()
 	};
 	call(graphicsLongCallNs - 1);
 	require(!scene.look() && scene.log.long_calls() == 0);
+	{
+		Scene exact;
+		exact.figures.beginCall(GraphicsActivity::command, 0x207, 3);
+		fake_now += graphicsLongCallNs;
+		exact.figures.endCall();
+		require(exact.look() && exact.log.long_calls() == 1,
+			"a call of exactly the threshold was not kept");
+	}
+	fake_now += second;
 
 	scene.figures.beginCall(GraphicsActivity::command, 0x207, 3);
 	scene.figures.beginPhase(GraphicsPhase::fenceCreate);
@@ -458,13 +472,20 @@ void the_slot_holds_whole_entries_and_no_more()
 	require(slot.find("\nstall 1, 3 s snapshot:") != std::string::npos &&
 			slot.find("\nstall 6, recovered:") != std::string::npos,
 		"the first stall or the newest record is missing");
-	/* Every slow call keeps its two lines, with or without a stack. */
-	std::size_t slow = 0;
-	for (std::size_t at = slot.find("\nslow call: "); at != std::string::npos;
-	     at = slot.find("\nslow call: ", at + 1))
-		++slow;
-	require(slow == scene.log.long_count() && slow != 0,
-		"a slow call's lines were left out");
+	/* Every slow call keeps its two lines, with or without a stack, in a
+	 * slot the records alone would fill too. */
+	for (const std::size_t size : {slot_bytes, slot_bytes / 2}) {
+		std::string text(size, '\0');
+		text.resize(scene.log.format(text.data(), text.size(),
+			1'700'000'000, 1'700'000'100));
+		std::size_t slow = 0;
+		for (std::size_t at = text.find("\nslow call: ");
+		     at != std::string::npos;
+		     at = text.find("\nslow call: ", at + 1))
+			++slow;
+		require(slow == scene.log.long_count() && slow != 0,
+			"a slow call's lines were left out");
+	}
 }
 
 /* The same text whatever the machine: Andarium's parser reads the golden

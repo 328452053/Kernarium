@@ -112,10 +112,12 @@ void the_watch_records_a_stall_sleeps_and_wakes()
 			[&] { return written.holds("\nstall 1, recovered:"); }),
 			"no record of its end");
 
-		/* Asleep, the watch sees no time pass, and no write. */
+		/* Asleep, the watch sees no queue and no time pass: an awake one
+		 * would see the request, then its age. */
 		std::this_thread::sleep_for(past_parking);
 		const unsigned count = written.count();
 		available = 2;
+		std::this_thread::sleep_for(600ms);
 		fake_now += 10 * second;
 		std::this_thread::sleep_for(700ms);
 		require(written.count() == count, "a sleeping watch wrote");
