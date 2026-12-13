@@ -15,9 +15,11 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <deque>
 #include <fcntl.h>
 #include <functional>
@@ -371,11 +373,22 @@ void stopWakesABlockedTransport() {
 void failedConnectionIsClosedToTheFrontEnd() {
     Session session;
     session.roundTrip();
+    require(::fcntl(session.frontend(), F_SETFL, O_NONBLOCK) == 0);
     session.device().failConnection();
     pollfd ended{.fd = session.frontend(), .events = POLLIN};
     require(::poll(&ended, 1, 5000) == 1, "the front end heard nothing of the failed connection");
     char byte{};
     require(::recv(session.frontend(), &byte, 1, 0) == 0, "the failed connection is still open");
+    /* End of file shows only that the server sends no more. The front end's
+     * writes must go on completing too, well past the 8 KiB an unread socket
+     * holds: this host discards them. */
+    constexpr std::array<std::uint8_t, 1024> unread{};
+    for (int written = 0; written < 64; ++written) {
+        const auto sent = ::write(session.frontend(), unread.data(), unread.size());
+        require(sent == static_cast<ssize_t>(unread.size()),
+            "a write to the failed connection did not complete after " + std::to_string(written) +
+                " KiB: " + (sent < 0 ? std::strerror(errno) : "short write"));
+    }
 }
 
 /* A request finished by the device's thread is written to the ring and the
