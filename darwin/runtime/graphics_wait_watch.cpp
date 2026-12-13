@@ -3,6 +3,7 @@
 
 #include "platform/host_state_figures.hpp"
 #include "session_record.hpp"
+#include "thread_fence.hpp"
 
 #include <array>
 #include <atomic>
@@ -58,8 +59,12 @@ constexpr uintptr_t wake_event = 2;
 	std::array<std::uint64_t, graphics_wait::stack_walk_limit> &addresses)
 	noexcept
 {
-	if (thread_suspend(thread) != KERN_SUCCESS)
+	thread_fence_sampling.store(pthread_mach_thread_np(pthread_self()),
+		std::memory_order_seq_cst);
+	if (thread_suspend(thread) != KERN_SUCCESS) {
+		thread_fence_sampling.store(MACH_PORT_NULL, std::memory_order_seq_cst);
 		return 0;
+	}
 	std::size_t count = 0;
 #if defined(__arm64__)
 	arm_thread_state64_t state{};
@@ -94,6 +99,7 @@ constexpr uintptr_t wake_event = 2;
 	}
 #endif
 	(void)thread_resume(thread);
+	thread_fence_sampling.store(MACH_PORT_NULL, std::memory_order_seq_cst);
 	return count;
 }
 
