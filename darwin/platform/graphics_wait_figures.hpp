@@ -520,6 +520,12 @@ public:
         return serviceThread_.load(std::memory_order_relaxed);
     }
 
+    /* Whether the watch sleeps until the next activity. */
+    [[nodiscard]] bool parked() const noexcept
+    {
+        return parked_.load(std::memory_order_seq_cst);
+    }
+
     /* A count that grows with every kick, call and hold, for the watch to
      * see whether anything happened since it last looked. */
     [[nodiscard]] std::uint64_t activityCount() const noexcept

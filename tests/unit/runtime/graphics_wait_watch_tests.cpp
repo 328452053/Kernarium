@@ -56,9 +56,19 @@ class Written final {
 public:
 	void take(std::string_view slot)
 	{
-		const std::lock_guard lock{mutex_};
-		last_ = slot;
-		++count_;
+		bool slow = false;
+		{
+			const std::lock_guard lock{mutex_};
+			last_ = slot;
+			++count_;
+			slow = !slowed_ && slot.find("\nstall 1, recovered:") !=
+				std::string_view::npos;
+			slowed_ = slowed_ || slow;
+		}
+		/* A writer that is slow once: the watch neither looks nor
+		 * sleeps for longer than some of its periods. */
+		if (slow)
+			std::this_thread::sleep_for(1200ms);
 	}
 	[[nodiscard]] unsigned count()
 	{
@@ -80,6 +90,7 @@ private:
 	std::mutex mutex_;
 	std::string last_;
 	unsigned count_{};
+	bool slowed_{};
 };
 
 [[nodiscard]] bool within(std::chrono::milliseconds bound, auto &&done)
@@ -102,13 +113,15 @@ private:
 	});
 }
 
-/* The watch sleeps: no look for more than three of its periods. */
-[[nodiscard]] bool asleep()
+/* The watch sleeps: it parked and stayed so. One that parks over activity it
+ * had not seen is awake again at once. */
+[[nodiscard]] bool asleep(const GraphicsWaitFigures &figures)
 {
-	return within(20s, [] {
-		const auto from = clock_reads.load(std::memory_order_acquire);
-		std::this_thread::sleep_for(900ms);
-		return clock_reads.load(std::memory_order_acquire) == from;
+	return within(20s, [&figures] {
+		if (!figures.parked())
+			return false;
+		std::this_thread::sleep_for(50ms);
+		return figures.parked();
 	});
 }
 
@@ -140,7 +153,7 @@ void the_watch_records_a_stall_sleeps_and_wakes()
 
 		/* Asleep, the watch sees no queue and no time pass: an awake one
 		 * would see the request, then its age. */
-		require(asleep(), "an idle watch does not sleep");
+		require(asleep(figures), "an idle watch does not sleep");
 		const unsigned count = written.count();
 		const auto reads = clock_reads.load();
 		set_ring(available, 2);
@@ -165,7 +178,7 @@ void the_watch_records_a_stall_sleeps_and_wakes()
 		int ends[2] = {-1, -1};
 		require(pipe(ends) == 0);
 		figures.setKickDescriptor(ends[0]);
-		require(asleep(), "an idle watch does not sleep");
+		require(asleep(figures), "an idle watch does not sleep");
 		set_ring(available, 3);
 		require(write(ends[1], "k", 1) == 1);
 		require(looked(), "an unread kick did not wake the watch");
