@@ -609,6 +609,73 @@ void endOfTheConnectionResetsAKeepingDevice(bool sharedMemory)
         });
 }
 
+/* The transport tells the device's wait figures of queue 0 alone: its ring
+ * indices while it has them, each kick, how far it took from the ring, each
+ * answer and interrupt, and a wait for the front end's answer to a map. */
+void theWaitFiguresFollowTheRequestQueue()
+{
+    uml::platform::GraphicsWaitFigures figures;
+    auto device = std::make_unique<HoldingDevice>(HoldingDevice::Options {
+        .keepsRequests = true, .sharedMemory = true, .figures = &figures});
+    auto* recorder = device.get();
+    VhostUserServer server {std::move(device)};
+    server.setSharedMemoryRegions(
+        std::make_shared<uml::virtio::SharedMemoryRegions>());
+    SplitRing ring;
+    TestQueue requests {ring, requestQueue, requestLayout};
+    TestQueue events {ring, eventQueue, eventLayout};
+    /* They outlive the connection, whose end unmaps what was mapped. */
+    std::optional<SocketPair> front;
+    std::optional<BackendAnswerer> backend;
+
+    withServerConnection(server, [&](int socket) {
+        front = openBackendChannel(socket, negotiatedSharedMemory);
+        backend.emplace(front->descriptors[0].get());
+        configureMemory(socket, ring.descriptor());
+        events.start(socket, true, true);
+        events.postEventBuffer();
+        events.writeKickPipe();
+        awaitCondition([&] { return recorder->runs(eventQueue) == 1; });
+        (void)readConfig(socket, 0, 1);
+        require(!figures.readRing() && figures.kickDescriptor() == -1 &&
+                figures.snapshot().queue.kicks == 0,
+                "the event queue was followed");
+        requests.start(socket, true, true);
+        require(figures.kickDescriptor() >= 0);
+
+        /* The request maps a range, and the front end keeps its answer. */
+        backend->hold(true);
+        requests.postRequest(1);
+        requests.writeKickPipe();
+        awaitCondition([&] {
+            return figures.snapshot().call.activity ==
+                uml::platform::GraphicsActivity::mapping;
+        });
+        backend->hold(false);
+        awaitCondition([&] {
+            return figures.snapshot().call.activity ==
+                uml::platform::GraphicsActivity::idle;
+        });
+        (void)readConfig(socket, 0, 1);
+        const auto posted = figures.readRing();
+        require(posted && posted->available == 1 && posted->used == 0);
+        auto queue = figures.snapshot().queue;
+        require(queue.kicks == 1 && queue.dispatched == 1 &&
+            queue.completions == 0 && queue.written == 0);
+        require(figures.serviceThread() != 0);
+
+        recorder->finish(1);
+        requests.awaitCall();
+        (void)readConfig(socket, 0, 1);
+        queue = figures.snapshot().queue;
+        require(queue.completions == 1 && queue.used == 1 &&
+            queue.written == 1 && queue.suppressed == 0);
+        require(figures.readRing()->used == 1);
+    });
+    require(!figures.readRing() && figures.kickDescriptor() == -1,
+            "the figures kept a ring of a connection that ended");
+}
+
 } // namespace
 
 /* With a case's name as its argument, runs that case alone. */
@@ -646,6 +713,7 @@ int main(int argc, char** argv)
     cases.push_back({"features-in-a-map-wait", getFeaturesInsideAMapWaitIsAnsweredAfterIt});
     cases.push_back({"features-behind-queued-disables", getFeaturesFollowsDisablesQueuedInAMapWait});
     cases.push_back({"failed-unmap-drops-ranges", failedUnmapDropsEveryRangeOfTheBackend});
+    cases.push_back({"wait-figures", theWaitFiguresFollowTheRequestQueue});
     try {
         for (const auto& test : cases) {
             if (argc > 1 && std::string {argv[1]} != test.name)

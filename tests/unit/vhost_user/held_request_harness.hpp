@@ -8,6 +8,7 @@
 // held. The front end is the GPU tests', so their support header and protocol
 // header are on the path.
 #include "gpu_test_support.hpp"
+#include "platform/graphics_wait_figures.hpp"
 #include "shared_memory_regions.hpp"
 #include "vhost_user_device.hpp"
 
@@ -77,6 +78,8 @@ public:
         bool answersKicksFirst {};
         bool sharedMemory {};
         bool completesAtOnce {};
+        /* The figures the transport keeps of the request queue. */
+        uml::platform::GraphicsWaitFigures* figures {};
     };
 
     explicit HoldingDevice(Options options) : options_(options)
@@ -89,6 +92,11 @@ public:
     static constexpr std::uint64_t regionSize = 4 * rangeLength;
 
     [[nodiscard]] const char* name() const noexcept override { return "holding"; }
+    [[nodiscard]] uml::platform::GraphicsWaitFigures*
+        waitFigures() noexcept override
+    {
+        return options_.figures;
+    }
     [[nodiscard]] std::uint64_t features() const noexcept override { return 0; }
     [[nodiscard]] std::size_t queueCount() const noexcept override { return 2; }
     [[nodiscard]] std::vector<std::uint8_t> configuration() const override

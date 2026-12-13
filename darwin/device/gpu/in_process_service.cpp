@@ -6,6 +6,7 @@
 #include "guest_end.hpp"
 #include "held_waiters.hpp"
 #include "platform/descriptor.hpp"
+#include "platform/graphics_wait_figures.hpp"
 #include "request_gate.hpp"
 #include "unique_descriptor.hpp"
 #include "vhost_user_server.hpp"
@@ -95,6 +96,7 @@ public:
     {
         const bool quiet = requestGate_->hold(budget);
         setBackgroundHeld(true);
+        uml::platform::graphicsWaitFigures().noteHold(true);
         /* A hold placed after the guest said it is ending finds a guest that
          * can no longer stop for want of its GPU: it discards as well. Either
          * this sees the guest's end, or the guest's end sees this hold. */
@@ -110,6 +112,7 @@ public:
     {
         const auto result = requestGate_->holdWhenQuiet(quiet, deadline, drain);
         setBackgroundHeld(true);
+        uml::platform::graphicsWaitFigures().noteHold(true);
         /* As for holdRequests(): a hold that lands after the guest said it
          * is ending discards too. */
         if (guestEnded_.load())
@@ -119,6 +122,7 @@ public:
 
     void releaseRequests() noexcept
     {
+        uml::platform::graphicsWaitFigures().noteHold(false);
         setBackgroundHeld(false);
         requestGate_->release();
     }

@@ -1,0 +1,581 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * The graphics wait record (runtime/graphics_wait_record) and the figures it
+ * reads (platform/graphics_wait_figures.hpp), with a clock of the test's own:
+ * when a record is written and when nothing is, what a stall freezes at each
+ * point, how each way a fence leaves is told apart, what is kept and what is
+ * forgotten, and the slot's text against the golden file
+ * (tests/unit/andarium/fixtures/graphics-slot-golden.txt).
+ */
+#include "graphics_wait_record.hpp"
+#include "require.hpp"
+
+#include <array>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <string_view>
+#include <sys/event.h>
+#include <unistd.h>
+
+namespace {
+
+using namespace uml::runtime::graphics_wait;
+using uml::platform::GraphicsActivity;
+using uml::platform::graphicsLongCallNs;
+using uml::platform::GraphicsPhase;
+using uml::platform::GraphicsRetirement;
+using uml::platform::GraphicsSignal;
+using uml::platform::GraphicsWaitFigures;
+using uml::testing::require;
+
+constexpr std::uint64_t millisecond = 1'000'000;
+constexpr std::uint64_t second = 1'000 * millisecond;
+constexpr std::uint64_t session_start = 100 * second;
+
+std::uint64_t fake_now = session_start;
+
+std::uint64_t fake_clock() noexcept
+{
+	return fake_now;
+}
+
+class FakeProbe final : public Probe {
+public:
+	bool kick{};
+	int pressure{};
+	unsigned samples{};
+	Stack stack{};
+
+	bool kick_pending(int) noexcept override
+	{
+		return kick;
+	}
+	int memory_pressure() noexcept override
+	{
+		return pressure;
+	}
+	Stack sample(std::uint32_t) noexcept override
+	{
+		++samples;
+		return stack;
+	}
+};
+
+[[nodiscard]] Stack two_frames() noexcept
+{
+	Stack stack{};
+	stack.taken = true;
+	stack.waiting = true;
+	stack.count = 2;
+	stack.frames[0] = {"libsystem_kernel.dylib", 0x1a2b};
+	stack.frames[1] = {"Metal", 0xfeed};
+	return stack;
+}
+
+/* The control queue and the device as the watch sees them. */
+struct Scene final {
+	std::uint16_t available{};
+	std::uint16_t used{};
+	GraphicsWaitFigures figures{&fake_clock};
+	FakeProbe probe;
+	Log log{session_start};
+
+	Scene()
+	{
+		fake_now = session_start;
+		figures.publishRing(&available, &used);
+		probe.stack = two_frames();
+	}
+
+	void post() noexcept
+	{
+		++available;
+		figures.noteKick();
+	}
+	void answer() noexcept
+	{
+		++used;
+		figures.noteCompleted(used);
+		figures.noteSignal(GraphicsSignal::written);
+	}
+	[[nodiscard]] bool look() noexcept
+	{
+		return log.look(fake_now, figures, probe);
+	}
+	/* Whether a look after `ns` changed the record. */
+	[[nodiscard]] bool after(std::uint64_t ns) noexcept
+	{
+		fake_now += ns;
+		return look();
+	}
+	[[nodiscard]] std::string text() const
+	{
+		std::string slot(slot_bytes, '\0');
+		slot.resize(log.format(
+			slot.data(), slot.size(), 1'700'000'000, 1'700'000'100));
+		return slot;
+	}
+};
+
+void hold_fence(Scene &scene, std::uint32_t polls = 0) noexcept
+{
+	scene.figures.noteFences(1, fake_now, 3, 0, 0x207, polls);
+}
+
+void release_fence(Scene &scene, GraphicsRetirement reason) noexcept
+{
+	scene.figures.noteRetirement(reason);
+	scene.figures.noteFences(0, 0, 0, 0, 0, 0);
+}
+
+void an_ordinary_frame_writes_nothing()
+{
+	Scene scene;
+	for (int frame = 0; frame < 1000; ++frame) {
+		scene.post();
+		{
+			const uml::platform::ScopedGraphicsCall call(scene.figures,
+				GraphicsActivity::command, 0x207, 3);
+			fake_now += 5 * millisecond;
+		}
+		require(!scene.look(), "a frame wrote the record");
+		hold_fence(scene);
+		require(!scene.after(10 * millisecond));
+		release_fence(scene, GraphicsRetirement::signalled);
+		scene.answer();
+		require(!scene.after(1 * millisecond));
+		require(scene.log.quiet(), "an idle device is not quiet");
+	}
+	require(scene.log.record_count() == 0 && scene.log.long_calls() == 0 &&
+		scene.log.stalls() == 0 && scene.probe.samples == 0);
+	require(scene.text() ==
+			"graphics waits of this session, which began at "
+			"1700000000 (unix seconds), last written at 1700000100\n"
+			"Times below are seconds since the guest started (host "
+			"uptime, which stops while the device sleeps).\n"
+			"stalls: 0, service calls of 1 s or longer: 0\n",
+		scene.text());
+}
+
+void a_stalled_queue_is_frozen_at_three_and_fifteen_seconds_and_its_end()
+{
+	Scene scene;
+	scene.probe.pressure = 2;
+	scene.post();
+	require(!scene.look() && !scene.log.quiet());
+	require(!scene.after(first_record_ns - 1), "a record before 3 s");
+	require(scene.after(1), "no record at 3 s");
+	require(scene.log.record_count() == 1);
+	const Record &first = scene.log.record(0);
+	require(first.kind == Freeze::first && first.stall == 1 &&
+		first.waited_ns == 3 * second && first.ring_known &&
+		first.available == 1 && first.used == 0 && !first.kick_pending &&
+		first.pressure == 2 && first.stack.taken);
+	require(first.figures.queue.kicks == 1 &&
+		first.figures.queue.completions == 0);
+	require(!scene.after(second_record_ns - first_record_ns - 1));
+	require(scene.after(1), "no record at 15 s");
+	require(scene.log.record(1).kind == Freeze::second &&
+		scene.log.record(1).waited_ns == 15 * second &&
+		scene.log.record(1).stack.taken);
+	require(!scene.after(5 * second), "a stall was frozen again");
+	scene.answer();
+	require(scene.after(millisecond), "no record at its end");
+	const Record &end = scene.log.record(2);
+	require(end.kind == Freeze::recovered &&
+		end.waited_ns == 20 * second + millisecond && !end.stack.taken &&
+		end.figures.queue.written == 1);
+	require(!scene.after(second) && scene.log.quiet());
+}
+
+void a_queue_that_moves_records_nothing()
+{
+	Scene scene;
+	for (int request = 0; request < 10; ++request)
+		scene.post();
+	(void)scene.look();
+	for (int request = 0; request < 10; ++request) {
+		require(!scene.after(2 * second), "a moving queue was stalled");
+		scene.answer();
+		require(!scene.look());
+	}
+}
+
+void a_ring_the_transport_never_publishes_is_no_wait()
+{
+	Scene scene;
+	scene.post();
+	scene.figures.withdrawRing();
+	require(!scene.look() && !scene.after(30 * second));
+}
+
+void each_way_a_fence_leaves_is_counted()
+{
+	struct Case final {
+		GraphicsRetirement reason;
+		std::size_t index;
+	};
+	for (const Case &with : {Case{GraphicsRetirement::signalled, 0},
+		     Case{GraphicsRetirement::relaxed, 1},
+		     Case{GraphicsRetirement::forced, 2},
+		     Case{GraphicsRetirement::contextGone, 3},
+		     Case{GraphicsRetirement::gateClosed, 4}}) {
+		Scene scene;
+		/* A fence that left before the wait is not counted with it. */
+		release_fence(scene, with.reason);
+		(void)scene.look();
+		hold_fence(scene, 7);
+		require(!scene.after(first_record_ns - 1));
+		require(scene.after(1), "no record for a held fence");
+		const Record &first = scene.log.record(0);
+		require(first.figures.fences.pending == 1 &&
+			first.figures.fences.context == 3 &&
+			first.figures.fences.command == 0x207 &&
+			first.figures.fences.polls == 7);
+		release_fence(scene, with.reason);
+		require(scene.after(millisecond));
+		const Record &end = scene.log.record(1);
+		require(end.kind == Freeze::recovered);
+		for (std::size_t index = 0; index < end.retired.size(); ++index)
+			require(end.retired[index] ==
+					(index == with.index ? 1U : 0U),
+				"a retirement counted as another");
+	}
+}
+
+/* At 15 s the fence stops holding later requests back and stays held; at 30 s
+ * it is answered without the renderer. */
+void a_fence_relaxed_then_forced_keeps_one_stall()
+{
+	Scene scene;
+	hold_fence(scene);
+	(void)scene.look();
+	require(scene.after(3 * second));
+	scene.figures.noteRetirement(GraphicsRetirement::relaxed);
+	require(scene.after(12 * second));
+	require(scene.log.record(1).retired[1] == 1);
+	require(!scene.after(14 * second), "a held fence's stall ended");
+	release_fence(scene, GraphicsRetirement::forced);
+	require(scene.after(second));
+	require(scene.log.record(2).retired[1] == 1 &&
+		scene.log.record(2).retired[2] == 1 &&
+		scene.log.record(2).waited_ns == 30 * second &&
+		scene.log.stalls() == 1);
+}
+
+void a_closed_gate_ends_a_stall_and_starts_none()
+{
+	Scene scene;
+	scene.post();
+	(void)scene.look();
+	require(scene.after(3 * second));
+	scene.figures.noteHold(true);
+	require(scene.after(second));
+	require(scene.log.record(1).kind == Freeze::held &&
+		scene.log.record(1).figures.held &&
+		scene.log.record(1).figures.holds == 1);
+	require(!scene.after(60 * second), "a held device stalled");
+	require(scene.log.quiet());
+	/* The wait begins again where the gate opens. */
+	scene.figures.noteHold(false);
+	require(!scene.look());
+	require(!scene.after(first_record_ns - 1));
+	require(scene.after(1) && scene.log.stalls() == 2);
+}
+
+void a_stall_open_at_the_end_is_recorded_open()
+{
+	Scene scene;
+	scene.post();
+	(void)scene.look();
+	require(scene.after(4 * second));
+	fake_now += second;
+	require(scene.log.close(fake_now, scene.figures, scene.probe));
+	require(scene.log.record(1).kind == Freeze::open &&
+		scene.log.record(1).waited_ns == 5 * second);
+	require(!scene.log.close(fake_now, scene.figures, scene.probe),
+		"a stall was closed twice");
+}
+
+void a_kick_nobody_reads_keeps_the_watch_looking()
+{
+	Scene scene;
+	scene.figures.setKickDescriptor(5);
+	scene.probe.kick = true;
+	require(!scene.look());
+	require(!scene.log.quiet(), "an unread kick is quiet");
+	scene.probe.kick = false;
+	(void)scene.look();
+	require(scene.log.quiet());
+}
+
+void the_service_call_is_named_with_its_time()
+{
+	Scene scene;
+	scene.post();
+	(void)scene.look();
+	scene.figures.beginCall(
+		GraphicsActivity::command, 0x207, 3, 640, 480);
+	fake_now += second;
+	scene.figures.beginPhase(GraphicsPhase::fenceCreate);
+	fake_now += second;
+	scene.figures.endPhase();
+	scene.figures.beginPhase(GraphicsPhase::fenceWait);
+	require(scene.after(second));
+	const Record &first = scene.log.record(0);
+	require(first.figures.call.activity == GraphicsActivity::command &&
+		first.figures.call.phase == GraphicsPhase::fenceWait &&
+		first.figures.call.command == 0x207 &&
+		first.figures.call.context == 3 &&
+		first.figures.call.sizeA == 640 &&
+		first.figures.call.sizeB == 480 &&
+		first.figures.call.fenceNs == second);
+	require(scene.text().find(" service thread: command SUBMIT_3D (0x207)"
+				  " of context 3, for 3.000 s, now waiting for"
+				  " a fence, 1.000 s of it in fence steps "
+				  "already finished\n") != std::string::npos,
+		scene.text());
+}
+
+void a_long_call_is_kept_and_sampled_once()
+{
+	Scene scene;
+	const auto call = [&scene](std::uint64_t length) {
+		scene.figures.beginCall(GraphicsActivity::command, 0x207, 3);
+		scene.figures.beginPhase(GraphicsPhase::fenceCreate);
+		fake_now += length;
+		scene.figures.endPhase();
+		scene.figures.endCall();
+	};
+	call(graphicsLongCallNs - 1);
+	require(!scene.look() && scene.log.long_calls() == 0);
+
+	scene.figures.beginCall(GraphicsActivity::command, 0x207, 3);
+	scene.figures.beginPhase(GraphicsPhase::fenceCreate);
+	require(!scene.after(graphicsLongCallNs - 1));
+	require(scene.probe.samples == 0, "a short call was sampled");
+	require(!scene.after(1) && scene.probe.samples == 1);
+	require(!scene.after(second) && scene.probe.samples == 1,
+		"a call was sampled twice");
+	scene.figures.endPhase();
+	scene.figures.beginReclaim();
+	fake_now += millisecond;
+	scene.figures.endReclaim();
+	scene.figures.endCall();
+	require(scene.look(), "a long call did not change the record");
+	require(scene.log.long_calls() == 1);
+	const LongCall &kept = scene.log.long_call(0);
+	require(kept.call.durationNs == 2 * second + millisecond &&
+		kept.call.call.fenceNs == 2 * second &&
+		kept.call.call.reclaimNs == millisecond && kept.stack.taken);
+
+	/* One that ended between two looks is kept without a stack. */
+	call(2 * second);
+	require(scene.look() && scene.log.long_count() == 2 &&
+		!scene.log.long_call(1).stack.taken);
+
+	for (unsigned extra = 0; extra < 2 * uml::platform::graphicsLongCalls;
+	     ++extra)
+		call((3 + extra) * second);
+	require(scene.look());
+	require(scene.log.long_count() == uml::platform::graphicsLongCalls);
+	require(scene.log.long_calls() ==
+		2 + uml::platform::graphicsLongCalls);
+	require(scene.log.long_call(0).call.durationNs ==
+			(3 + uml::platform::graphicsLongCalls) * second,
+		"the oldest kept call is not the oldest the figures kept");
+}
+
+void only_the_first_stall_and_the_newest_records_are_kept()
+{
+	Scene scene;
+	for (int stall = 0; stall < 20; ++stall) {
+		scene.post();
+		(void)scene.look();
+		require(scene.after(3 * second));
+		require(scene.after(12 * second));
+		scene.answer();
+		require(scene.after(millisecond));
+	}
+	require(scene.log.stalls() == 20);
+	require(scene.log.record_count() == first_stall_records + later_records);
+	require(scene.log.record(0).stall == 1 &&
+		scene.log.record(1).stall == 1 &&
+		scene.log.record(2).stall == 1 &&
+		scene.log.record(2).kind == Freeze::recovered);
+	require(scene.log.record(3).stall == 20 &&
+		scene.log.record(3).kind == Freeze::first &&
+		scene.log.record(5).stall == 20 &&
+		scene.log.record(5).kind == Freeze::recovered);
+}
+
+void the_slot_holds_whole_entries_and_no_more()
+{
+	Scene scene;
+	scene.probe.stack = two_frames();
+	scene.probe.stack.count = stack_frame_limit;
+	for (std::size_t index = 0; index < stack_frame_limit; ++index)
+		scene.probe.stack.frames[index] = {
+			.image = "a-framework-with-a-rather-long-name.dylib",
+			.offset = 0xffffffffffffULL,
+			.symbol = "a_function_whose_name_is_longer_than_the_line_"
+				  "takes_and_is_cut_short_there_rather_than_"
+				  "wrapping_the_line",
+			.symbol_offset = 0xfffffULL};
+	for (int stall = 0; stall < 6; ++stall) {
+		scene.post();
+		(void)scene.look();
+		scene.figures.beginCall(GraphicsActivity::command, 0x207, 3);
+		require(scene.after(3 * second));
+		scene.figures.endCall();
+		scene.figures.beginCall(GraphicsActivity::command, 0x105, 3);
+		fake_now += 2 * second;
+		scene.figures.endCall();
+		(void)scene.look();
+		require(scene.after(12 * second));
+		scene.answer();
+		require(scene.after(millisecond));
+	}
+	for (const std::size_t size :
+	     {slot_bytes, std::size_t{2048}, std::size_t{64}, std::size_t{2}}) {
+		std::string slot(size, 'x');
+		const std::size_t used = scene.log.format(slot.data(), size,
+			1'700'000'000, 1'700'000'100);
+		require(used < size && slot[used] == '\0',
+			"the slot overran its size");
+		const std::string_view text{slot.data(), used};
+		/* Below 256 bytes the two first lines themselves do not fit. */
+		require(text.empty() || text.back() == '\n' || size < 256,
+			"an entry was cut");
+	}
+	std::string slot(slot_bytes, '\0');
+	slot.resize(scene.log.format(
+		slot.data(), slot.size(), 1'700'000'000, 1'700'000'100));
+	require(slot.find("\nstall 1, 3 s snapshot:") != std::string::npos &&
+			slot.find("\nstall 6, recovered:") != std::string::npos,
+		"the first stall or the newest record is missing");
+	/* Every slow call keeps its two lines, with or without a stack. */
+	std::size_t slow = 0;
+	for (std::size_t at = slot.find("\nslow call: "); at != std::string::npos;
+	     at = slot.find("\nslow call: ", at + 1))
+		++slow;
+	require(slow == scene.log.long_count() && slow != 0,
+		"a slow call's lines were left out");
+}
+
+/* The same text whatever the machine: Andarium's parser reads the golden
+ * file. */
+std::string golden_text()
+{
+	Scene scene;
+	scene.probe.pressure = 2;
+	scene.figures.noteHold(true);
+	scene.figures.noteHold(false);
+	scene.figures.beginCall(GraphicsActivity::command, 0x207, 3);
+	scene.figures.beginPhase(GraphicsPhase::fenceCreate);
+	require(!scene.after(1500 * millisecond));
+	scene.figures.endPhase();
+	scene.figures.endCall();
+	require(scene.look());
+	scene.post();
+	scene.figures.noteDispatched(1);
+	scene.figures.beginCall(
+		GraphicsActivity::command, 0x105, 3, 0x1000, 0);
+	require(!scene.look());
+	require(scene.after(3 * second));
+	scene.figures.endCall();
+	scene.figures.beginReclaim();
+	fake_now += 20 * millisecond;
+	scene.figures.endReclaim();
+	scene.figures.noteErrorReply(0x1205);
+	hold_fence(scene, 40);
+	require(scene.after(13 * second));
+	release_fence(scene, GraphicsRetirement::signalled);
+	scene.answer();
+	require(scene.after(500 * millisecond));
+	return scene.text();
+}
+
+void the_slot_matches_the_golden_file(const char *path)
+{
+	const std::string text = golden_text();
+	std::ifstream file{path};
+	require(file.is_open(), "the golden file opens");
+	const std::string golden{std::istreambuf_iterator<char>{file},
+		std::istreambuf_iterator<char>{}};
+	if (golden != text) {
+		std::fputs(text.c_str(), stdout);
+		require(false, "the slot differs from the golden file");
+	}
+}
+
+/* A watch that parks is woken by the next activity, and one that would park
+ * after activity it has not seen stays awake. */
+void the_figures_wake_a_parked_watch()
+{
+	GraphicsWaitFigures figures{&fake_clock};
+	const int queue = kqueue();
+	require(queue >= 0);
+	struct kevent event {};
+	EV_SET(&event, 9, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0, nullptr);
+	require(kevent(queue, &event, 1, nullptr, 0, nullptr) == 0);
+	const auto woken = [queue] {
+		struct kevent out {};
+		const timespec wait{0, 50'000'000};
+		return kevent(queue, nullptr, 0, &out, 1, &wait) == 1;
+	};
+
+	require(figures.park(queue, 9, figures.activityCount()));
+	require(!woken());
+	figures.noteKick();
+	require(woken(), "a kick did not wake the watch");
+	figures.noteKick();
+	require(!woken(), "a watch that is awake was woken");
+
+	const std::uint64_t seen = figures.activityCount();
+	figures.beginCall(GraphicsActivity::command);
+	require(!figures.park(queue, 9, seen),
+		"a watch parked over activity it had not seen");
+	figures.endCall();
+	require(figures.park(queue, 9, figures.activityCount()));
+	figures.noteHold(true);
+	require(woken(), "the gate did not wake the watch");
+	require(figures.park(queue, 9, figures.activityCount()));
+	figures.beginCall(GraphicsActivity::hold);
+	require(woken(), "a call did not wake the watch");
+	(void)close(queue);
+}
+
+} // namespace
+
+int main(int argc, char **argv)
+{
+	try {
+		an_ordinary_frame_writes_nothing();
+		a_stalled_queue_is_frozen_at_three_and_fifteen_seconds_and_its_end();
+		a_queue_that_moves_records_nothing();
+		a_ring_the_transport_never_publishes_is_no_wait();
+		each_way_a_fence_leaves_is_counted();
+		a_fence_relaxed_then_forced_keeps_one_stall();
+		a_closed_gate_ends_a_stall_and_starts_none();
+		a_stall_open_at_the_end_is_recorded_open();
+		a_kick_nobody_reads_keeps_the_watch_looking();
+		the_service_call_is_named_with_its_time();
+		a_long_call_is_kept_and_sampled_once();
+		only_the_first_stall_and_the_newest_records_are_kept();
+		the_slot_holds_whole_entries_and_no_more();
+		the_figures_wake_a_parked_watch();
+		require(argc == 2, "the golden slot file is not given");
+		the_slot_matches_the_golden_file(argv[1]);
+	} catch (const std::exception &error) {
+		std::fprintf(stderr, "graphics wait record test failed: %s\n",
+			error.what());
+		return EXIT_FAILURE;
+	}
+	std::puts("graphics wait record tests passed");
+	return EXIT_SUCCESS;
+}
