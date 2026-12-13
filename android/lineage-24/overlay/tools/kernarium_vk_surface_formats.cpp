@@ -43,6 +43,11 @@
  * loader asks about. Only then does the loader ask the driver about an image of that format, so without it the cases
  * prove nothing.
  *
+ * The loader also answers vkGetInstanceProcAddr with functions of its own for the seven physical device queries that
+ * Vulkan 1.1 took from VK_KHR_get_physical_device_properties2. A function it gives out must be callable: it may give
+ * out none to a 1.0 instance without the extension ("api10-queries"), and it must give out all seven to the instances
+ * that have them ("api10-properties2" and "api11", which call them before they list the formats).
+ *
  * A last check, "same-formats", holds the four 1.0 cases that ask for the plain colour space to the list the 1.1
  * instance is given: the instance version must not change what a surface offers. A 1.0 instance without
  * VK_KHR_get_physical_device_properties2 has no query that says whether the driver renders into a 24-bit format, so
@@ -55,6 +60,7 @@
  * Usage: kernarium_vk_surface_formats
  */
 
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -84,18 +90,23 @@ struct Case {
     bool formats2;          // ask through vkGetPhysicalDeviceSurfaceFormats2KHR
     bool surfaceless;       // ask with no surface (VK_GOOGLE_surfaceless_query)
     bool plain;             // "same-formats" compares its list
-    bool queries;           // the instance has a query of an image format's properties
+    bool queries;           // the instance has the seven queries of VK_KHR_get_physical_device_properties2
+    bool queriesOnly;       // ask for those queries and for nothing else
 };
 
 constexpr Case kCases[] = {
-    {"api10", VK_API_VERSION_1_0, nullptr, false, false, true, false},
-    {"api10-no-app-info", 0, nullptr, false, false, true, false},
+    {"api10", VK_API_VERSION_1_0, nullptr, false, false, true, false, false},
+    {"api10-no-app-info", 0, nullptr, false, false, true, false, false},
     {"api10-properties2", VK_API_VERSION_1_0, VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME, false, false,
-     true, true},
-    {"api10-formats2", VK_API_VERSION_1_0, VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME, true, false, true, false},
-    {"api10-colorspace", VK_API_VERSION_1_0, VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME, false, false, false, false},
-    {"api10-surfaceless", VK_API_VERSION_1_0, VK_GOOGLE_SURFACELESS_QUERY_EXTENSION_NAME, false, true, false, false},
-    {"api11", VK_API_VERSION_1_1, nullptr, false, false, false, true},
+     true, true, false},
+    {"api10-formats2", VK_API_VERSION_1_0, VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME, true, false, true, false,
+     false},
+    {"api10-colorspace", VK_API_VERSION_1_0, VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME, false, false, false, false,
+     false},
+    {"api10-surfaceless", VK_API_VERSION_1_0, VK_GOOGLE_SURFACELESS_QUERY_EXTENSION_NAME, false, true, false, false,
+     false},
+    {"api10-queries", VK_API_VERSION_1_0, nullptr, false, false, false, false, true},
+    {"api11", VK_API_VERSION_1_1, nullptr, false, false, false, true, false},
 };
 constexpr uint32_t kCaseCount = sizeof(kCases) / sizeof(kCases[0]);
 constexpr uint32_t kControl = kCaseCount - 1;
@@ -244,6 +255,83 @@ VkDevice create_device(VkPhysicalDevice physical, VkSurfaceKHR surface) {
     return device;
 }
 
+// The loader's function for `name`, or null where the instance is given none and need not be.
+template <typename Query>
+Query instance_query(VkInstance instance, const char* name, bool required, uint32_t* offered) {
+    const auto query = reinterpret_cast<Query>(vkGetInstanceProcAddr(instance, name));
+    if (query != nullptr) {
+        // Before the call, so that a case that dies in it says which it was.
+        printf("  calling %s\n", name);
+        ++*offered;
+    } else if (required) {
+        give_up(name, 0);
+    }
+    return query;
+}
+
+// Calls every one of the seven queries the instance is given. `required`: it must be given all of them.
+void ask_queries(VkInstance instance, VkPhysicalDevice physical, bool required) {
+    uint32_t offered = 0;
+    if (auto query = instance_query<PFN_vkGetPhysicalDeviceFeatures2>(instance, "vkGetPhysicalDeviceFeatures2",
+                                                                      required, &offered)) {
+        VkPhysicalDeviceFeatures2 features = {};
+        features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+        query(physical, &features);
+    }
+    if (auto query = instance_query<PFN_vkGetPhysicalDeviceProperties2>(instance, "vkGetPhysicalDeviceProperties2",
+                                                                        required, &offered)) {
+        VkPhysicalDeviceProperties2 properties = {};
+        properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+        query(physical, &properties);
+    }
+    if (auto query = instance_query<PFN_vkGetPhysicalDeviceFormatProperties2>(
+                instance, "vkGetPhysicalDeviceFormatProperties2", required, &offered)) {
+        VkFormatProperties2 properties = {};
+        properties.sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2;
+        query(physical, VK_FORMAT_R8G8B8A8_UNORM, &properties);
+    }
+    if (auto query = instance_query<PFN_vkGetPhysicalDeviceImageFormatProperties2>(
+                instance, "vkGetPhysicalDeviceImageFormatProperties2", required, &offered)) {
+        VkPhysicalDeviceImageFormatInfo2 info = {};
+        info.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2;
+        info.format = VK_FORMAT_R8G8B8A8_UNORM;
+        info.type = VK_IMAGE_TYPE_2D;
+        info.tiling = VK_IMAGE_TILING_OPTIMAL;
+        info.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+        VkImageFormatProperties2 properties = {};
+        properties.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2;
+        expect(query(physical, &info, &properties), "vkGetPhysicalDeviceImageFormatProperties2");
+    }
+    if (auto query = instance_query<PFN_vkGetPhysicalDeviceQueueFamilyProperties2>(
+                instance, "vkGetPhysicalDeviceQueueFamilyProperties2", required, &offered)) {
+        VkQueueFamilyProperties2 families[8] = {};
+        for (VkQueueFamilyProperties2& family : families) {
+            family.sType = VK_STRUCTURE_TYPE_QUEUE_FAMILY_PROPERTIES_2;
+        }
+        uint32_t count = 8;
+        query(physical, &count, families);
+    }
+    if (auto query = instance_query<PFN_vkGetPhysicalDeviceMemoryProperties2>(
+                instance, "vkGetPhysicalDeviceMemoryProperties2", required, &offered)) {
+        VkPhysicalDeviceMemoryProperties2 properties = {};
+        properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
+        query(physical, &properties);
+    }
+    if (auto query = instance_query<PFN_vkGetPhysicalDeviceSparseImageFormatProperties2>(
+                instance, "vkGetPhysicalDeviceSparseImageFormatProperties2", required, &offered)) {
+        VkPhysicalDeviceSparseImageFormatInfo2 info = {};
+        info.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SPARSE_IMAGE_FORMAT_INFO_2;
+        info.format = VK_FORMAT_R8G8B8A8_UNORM;
+        info.type = VK_IMAGE_TYPE_2D;
+        info.samples = VK_SAMPLE_COUNT_1_BIT;
+        info.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+        info.tiling = VK_IMAGE_TILING_OPTIMAL;
+        uint32_t count = 0;
+        query(physical, &info, &count, nullptr);
+    }
+    printf("  %u of the seven queries offered\n", offered);
+}
+
 // A swapchain of every listed pair; each is destroyed before the next one, as the window takes one at a time.
 void create_swapchains(VkPhysicalDevice physical, VkSurfaceKHR surface, const Answer& answer) {
     const VkDevice device = create_device(physical, surface);
@@ -288,6 +376,12 @@ void create_swapchains(VkPhysicalDevice physical, VkSurfaceKHR surface, const An
     const VkResult enumerated = vkEnumeratePhysicalDevices(instance, &devices, &physical);
     if ((enumerated != VK_SUCCESS && enumerated != VK_INCOMPLETE) || devices == 0) {
         give_up("vkEnumeratePhysicalDevices", static_cast<int>(enumerated));
+    }
+    if (one.queries || one.queriesOnly) {
+        ask_queries(instance, physical, one.queries);
+    }
+    if (one.queriesOnly) {
+        _exit(0);
     }
     const VkSurfaceKHR surface = one.surfaceless ? VK_NULL_HANDLE : create_surface(instance);
 
@@ -368,15 +462,27 @@ int main() {
         }
         close(ends[1]);
         // The answer is smaller than a pipe's buffer, so the case never waits for this read.
-        answered[i] = child > 0 && read(ends[0], &answers[i], sizeof(Answer)) == static_cast<ssize_t>(sizeof(Answer));
+        ssize_t got = -1;
+        if (child > 0) {
+            do {
+                got = read(ends[0], &answers[i], sizeof(Answer));
+            } while (got < 0 && errno == EINTR);
+        }
+        answered[i] = got == static_cast<ssize_t>(sizeof(Answer));
         close(ends[0]);
         int status = 0;
+        pid_t waited = -1;
+        if (child > 0) {
+            do {
+                waited = waitpid(child, &status, 0);
+            } while (waited < 0 && errno == EINTR);
+        }
         char why[64] = {};
-        if (child <= 0 || waitpid(child, &status, 0) != child) {
+        if (child <= 0 || waited != child) {
             snprintf(why, sizeof(why), "the case's process could not be run");
         } else if (WIFSIGNALED(status)) {
             snprintf(why, sizeof(why), "the process died on signal %d", WTERMSIG(status));
-        } else if (WEXITSTATUS(status) != 0) {
+        } else if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
             snprintf(why, sizeof(why), "a step failed");
         }
         verdict(why[0] == '\0', kCases[i].name, why);

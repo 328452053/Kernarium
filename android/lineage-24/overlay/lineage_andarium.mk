@@ -690,8 +690,9 @@ PRODUCT_ARTIFACT_PATH_REQUIREMENT_ALLOWED_LIST += system/bin/kernarium_ahb_rgb88
 
 # A Vulkan surface-format check: instances of Vulkan 1.0 and 1.1, with the
 # extensions applications enable, list the formats of a window surface and
-# create a swapchain of each, so a loader that asks the driver through an entry
-# point an instance does not have ends the case that asked and fails the run.
+# create a swapchain of each, and they call every properties2 query they are
+# given, so a loader that calls an entry point an instance does not have ends the
+# case that reached it and fails the run.
 PRODUCT_PACKAGES += kernarium_vk_surface_formats
 PRODUCT_ARTIFACT_PATH_REQUIREMENT_ALLOWED_LIST += system/bin/kernarium_vk_surface_formats
 

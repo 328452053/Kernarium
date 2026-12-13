@@ -9,7 +9,9 @@ surface's formats itself and asks the driver about some of them through entry
 points that a Vulkan 1.0 instance does not have; a loader that calls one ends
 the application. Each of the tool's cases lists the formats in a process of its
 own, with a 1.0 or a 1.1 instance and the extensions applications enable, and
-creates a swapchain of every pair listed.
+creates a swapchain of every pair listed. The loader also gives out functions of
+its own for the queries Vulkan 1.1 took from
+VK_KHR_get_physical_device_properties2; the tool calls every one it is given.
 
 The runner reads the tool's lines as run_android_rgb888_buffers.py does,
 requires every check of the tool, and boots its guest the same way.
@@ -39,6 +41,7 @@ CASES = (
     "api10-formats2",
     "api10-colorspace",
     "api10-surfaceless",
+    "api10-queries",
     "api11",
 )
 GLOBAL_CHECKS = ("buffer-offered", "same-formats")

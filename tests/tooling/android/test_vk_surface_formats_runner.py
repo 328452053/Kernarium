@@ -9,8 +9,9 @@ with the exit marker the runner's shell wrapper appends:
 
 - accepted-image.txt: a release whose loader calls a missing entry point, so
   every Vulkan 1.0 case dies;
-- guarded-loader.txt: the same release with a loader that does not ask the
-  driver about the format in question;
+- guarded-loader.txt: the same release with a loader that neither asks the
+  driver about the format in question nor gives a 1.0 instance a query it has no
+  entry for (the lines of api10-queries are written from the tool's source);
 - no-24-bit-buffer.txt: a release whose allocator offers no 24-bit buffer, so
   that the loader never asks and the cases prove nothing.
 
@@ -42,7 +43,8 @@ sys.modules[SPEC.name] = runner
 SPEC.loader.exec_module(runner)
 lines = runner.tool_lines
 
-# The cases that ask with a Vulkan 1.0 instance.
+# The cases that die in a loader that calls a missing entry point: every one with
+# a Vulkan 1.0 instance, which is every case but the 1.1 control.
 OLD_CASES = runner.CASES[:-1]
 
 
@@ -91,7 +93,9 @@ class FixtureTests(unittest.TestCase):
     def test_an_allocator_that_offers_no_24_bit_buffer_is_not_a_proof(self) -> None:
         found = problems(fixture("no-24-bit-buffer.txt"))
         self.assertEqual(
-            [problem.split(" ", 1)[0] for problem in found], ["the", "buffer-offered"], found
+            [problem.split(" ", 1)[0] for problem in found],
+            ["the", "api10-queries", "buffer-offered"],
+            found,
         )
 
     def test_every_check_is_required(self) -> None:
@@ -118,6 +122,23 @@ class CheckTests(unittest.TestCase):
     def test_the_check_fails_on_the_accepted_release(self) -> None:
         with self.assertRaisesRegex(runner.Failure, "api10 FAIL: the process died on signal 11"):
             self.run_check(Guest(fixture("accepted-image.txt")))
+
+    def test_one_case_that_dies_fails_the_check(self) -> None:
+        total = len(runner.required_checks())
+        for name in runner.CASES:
+            with self.subTest(check=name):
+                died = (
+                    fixture("guarded-loader.txt")
+                    .replace(f"PASS {name}\n", f"FAIL {name}: the process died on signal 11\n", 1)
+                    .replace(
+                        f"PASS: {total} checks, 0 failed", f"FAIL: {total} checks, 1 failed", 1
+                    )
+                    .replace("kernarium-exit=0", "kernarium-exit=1")
+                )
+                with self.assertRaisesRegex(
+                    runner.Failure, f"{name} FAIL: the process died on signal 11"
+                ):
+                    self.run_check(Guest(died))
 
 
 if __name__ == "__main__":

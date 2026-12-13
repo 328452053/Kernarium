@@ -2,6 +2,14 @@
 PASS api10
   5 formats: 37/0 43/0 4/0 97/0 64/0
 PASS api10-no-app-info
+  calling vkGetPhysicalDeviceFeatures2
+  calling vkGetPhysicalDeviceProperties2
+  calling vkGetPhysicalDeviceFormatProperties2
+  calling vkGetPhysicalDeviceImageFormatProperties2
+  calling vkGetPhysicalDeviceQueueFamilyProperties2
+  calling vkGetPhysicalDeviceMemoryProperties2
+  calling vkGetPhysicalDeviceSparseImageFormatProperties2
+  7 of the seven queries offered
   5 formats: 37/0 43/0 4/0 97/0 64/0
 PASS api10-properties2
   5 formats: 37/0 43/0 4/0 97/0 64/0
@@ -10,9 +18,19 @@ PASS api10-formats2
 PASS api10-colorspace
   5 formats: 37/0 43/0 4/0 97/0 64/0
 PASS api10-surfaceless
+  0 of the seven queries offered
+PASS api10-queries
+  calling vkGetPhysicalDeviceFeatures2
+  calling vkGetPhysicalDeviceProperties2
+  calling vkGetPhysicalDeviceFormatProperties2
+  calling vkGetPhysicalDeviceImageFormatProperties2
+  calling vkGetPhysicalDeviceQueueFamilyProperties2
+  calling vkGetPhysicalDeviceMemoryProperties2
+  calling vkGetPhysicalDeviceSparseImageFormatProperties2
+  7 of the seven queries offered
   5 formats: 37/0 43/0 4/0 97/0 64/0
 PASS api11
 PASS buffer-offered
 PASS same-formats
-PASS: 9 checks, 0 failed
+PASS: 10 checks, 0 failed
 kernarium-exit=0

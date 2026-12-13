@@ -2,6 +2,14 @@
 PASS api10
   3 formats: 37/0 43/0 4/0
 PASS api10-no-app-info
+  calling vkGetPhysicalDeviceFeatures2
+  calling vkGetPhysicalDeviceProperties2
+  calling vkGetPhysicalDeviceFormatProperties2
+  calling vkGetPhysicalDeviceImageFormatProperties2
+  calling vkGetPhysicalDeviceQueueFamilyProperties2
+  calling vkGetPhysicalDeviceMemoryProperties2
+  calling vkGetPhysicalDeviceSparseImageFormatProperties2
+  7 of the seven queries offered
   3 formats: 37/0 43/0 4/0
 PASS api10-properties2
   3 formats: 37/0 43/0 4/0
@@ -10,9 +18,19 @@ PASS api10-formats2
 PASS api10-colorspace
   3 formats: 37/0 43/0 4/0
 PASS api10-surfaceless
+  calling vkGetPhysicalDeviceFeatures2
+FAIL api10-queries: the process died on signal 11
+  calling vkGetPhysicalDeviceFeatures2
+  calling vkGetPhysicalDeviceProperties2
+  calling vkGetPhysicalDeviceFormatProperties2
+  calling vkGetPhysicalDeviceImageFormatProperties2
+  calling vkGetPhysicalDeviceQueueFamilyProperties2
+  calling vkGetPhysicalDeviceMemoryProperties2
+  calling vkGetPhysicalDeviceSparseImageFormatProperties2
+  7 of the seven queries offered
   3 formats: 37/0 43/0 4/0
 PASS api11
 FAIL buffer-offered: no GPU-only R8G8B8_UNORM buffer is offered, so the loader asks the driver about no 24-bit image
 PASS same-formats
-FAIL: 9 checks, 1 failed
+FAIL: 10 checks, 2 failed
 kernarium-exit=1
