@@ -700,6 +700,7 @@ void theWaitFiguresSeeAnInBandKickNobodyRead()
         requests.start(socket, true, false);
         require(figures.kickDescriptor() >= 0,
                 "in-band kicks left the watch nothing to poll");
+        require(figures.activityCount() != 0, "a parked watch would not hear of it");
         require(!unread());
 
         recorder->stallRuns = true;
