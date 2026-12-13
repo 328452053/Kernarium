@@ -220,7 +220,8 @@ struct SessionRecordBoundsTests {
 
     /// The most a bug report gains from Andarium, which every part above bounds.
     @Test func theWholeOfWhatABugReportGainsIsBounded() {
-        let records = 2 * SessionRecord.maximumBytes
+        // The raw records: the previous session's, an earlier run's and the current one's.
+        let records = 3 * SessionRecord.maximumBytes
         let stalls = 2 * StallRecord.maximumReportBytes + 4096
         let graphics = 2 * GraphicsWaitRecord.maximumBytes + 4096
         let metrics = 30 * BugReportAttachments.maximumMetricKitBytes

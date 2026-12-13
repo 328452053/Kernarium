@@ -43,7 +43,7 @@ struct GraphicsWaitRecordTests {
         #expect(session.running && session.end == "running" && session.processID == 77)
         #expect(session.message == nil && session.stalls == nil && session.network == nil)
         // A slot as long as the runtime's, with no padding left, is read too.
-        let line = "stall 1, 3 s snapshot: at 1.000 s, the guest had waited 3.000 s\n"
+        let line = "stall 1, 3 s snapshot: 2023-11-14T22:13:20Z, at 1.000 s, the guest had waited 3.000 s\n"
         var full = slot
         while full.utf8.count + line.utf8.count <= GraphicsWaitRecord.maximumBytes { full += line }
         full += String(repeating: " ", count: GraphicsWaitRecord.maximumBytes - 1 - full.utf8.count) + "\n"
@@ -82,6 +82,9 @@ struct GraphicsWaitRecordTests {
         let words = String(decoding: try #require(entries.last).data, as: UTF8.self)
         #expect(words.contains("== The current session (process 77) =="))
         #expect(words.contains("== The previous session ==") && words.contains("There is no record."))
+        // Every event carries the wall clock's time.
+        #expect(words.contains("\nstall 1, 3 s snapshot: 2023-11-14T22:13:24Z, at 4.500 s"))
+        #expect(words.contains("\nslow call: ended 2023-11-14T22:13:21Z; began at 0.000 s"))
         // The runtime's own text, whole.
         #expect(words.contains(try Self.golden().trimmingCharacters(in: .newlines)))
         #expect(entries[1].data.count <= 2 * GraphicsWaitRecord.maximumBytes + 4096)
@@ -89,8 +92,8 @@ struct GraphicsWaitRecordTests {
         #expect(String(decoding: entries[0].data, as: UTF8.self).contains("stall 1, 15 s snapshot:"))
 
         // A session in which nothing waited says so.
-        let quiet = "graphics waits of this session, which began at 1794114300 (unix seconds), last written at 1794114300\n"
-            + "Times below are seconds since the guest started (host uptime, which stops while the device sleeps).\n"
+        let quiet = "graphics waits of this session, which began at 2026-11-08T06:25:00Z, last written at 2026-11-08T06:25:00Z\n"
+            + "Seconds below are counted from the guest's start and, like the durations, leave out time the device slept.\n"
             + "stalls: 0, service calls of 1 s or longer: 0\n"
         try Self.record(graphics: quiet).write(to: current, atomically: true, encoding: .utf8)
         let nothing = BugReportAttachments.entries(from: directory, containers: [])

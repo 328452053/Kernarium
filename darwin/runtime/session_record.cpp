@@ -707,10 +707,10 @@ void write_blank_graphics_slot(int descriptor) noexcept
 	const std::int64_t at = now();
 	/* The first line and the counts of runtime/graphics_wait_record.cpp,
 	 * with nothing recorded. */
-	text.text("graphics waits of this session, which began at ").number(at)
-		.text(" (unix seconds), last written at ").number(at)
-		.text("\nTimes below are seconds since the guest started (host "
-		      "uptime, which stops while the device sleeps).\n"
+	text.text("graphics waits of this session, which began at ").utc(at)
+		.text(", last written at ").utc(at)
+		.text("\nSeconds below are counted from the guest's start and, like "
+		      "the durations, leave out time the device slept.\n"
 		      "stalls: 0, service calls of 1 s or longer: 0\n");
 	const std::size_t used = text.size();
 	std::memset(slot + used, ' ', sizeof(slot) - 1 - used);

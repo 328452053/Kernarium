@@ -323,8 +323,10 @@ public enum BugReportAttachments {
             "control queue one at a time. A stall is 3 s with a request the service has not finished, or with a",
             "completion (a fence) it has not delivered. It is written down at 3 s, at 15 s and when it ends: what",
             "the service's thread was doing and for how long, the queue, the fences and the host's state. A slow",
-            "call is one service call of 1 s or longer. A stack names the service thread's functions, innermost",
-            "first; a shader or pipeline compile shows there as calls into Apple's Metal compiler.",
+            "call is one service call of 1 s or longer. The counts say how many there were; the first stall, the",
+            "newest later ones and the newest slow calls are written out. A stack names the service thread's",
+            "functions, innermost first, as they were at one moment of the call: a shader or pipeline compile can",
+            "show there as calls into Apple's Metal compiler, and can also be missed.",
             "Numbers, fixed words and library and function names only: nothing names a file, an app or a person.",
             "andarium/session-previous.txt, andarium/session-earlier-run.txt and andarium/session-current.txt hold the raw records.",
         ]

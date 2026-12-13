@@ -48,6 +48,8 @@ public:
 	bool kick{};
 	int pressure{};
 	unsigned samples{};
+	/* How long the system has slept: the wall clock's lead on the figures'. */
+	std::int64_t slept_ms{};
 	Stack stack{};
 
 	bool kick_pending(int) noexcept override
@@ -57,6 +59,13 @@ public:
 	int memory_pressure() noexcept override
 	{
 		return pressure;
+	}
+	std::int64_t wall_ms() noexcept override
+	{
+		return 1'700'000'000'000 +
+			static_cast<std::int64_t>(
+				(fake_now - session_start) / millisecond) +
+			slept_ms;
 	}
 	Stack sample(std::uint32_t) noexcept override
 	{
@@ -82,7 +91,7 @@ struct Scene final {
 	std::uint16_t used{};
 	GraphicsWaitFigures figures{&fake_clock};
 	FakeProbe probe;
-	Log log{session_start};
+	Log log{session_start, figures.snapshot()};
 
 	Scene()
 	{
@@ -154,9 +163,9 @@ void an_ordinary_frame_writes_nothing()
 		scene.log.stalls() == 0 && scene.probe.samples == 0);
 	require(scene.text() ==
 			"graphics waits of this session, which began at "
-			"1700000000 (unix seconds), last written at 1700000100\n"
-			"Times below are seconds since the guest started (host "
-			"uptime, which stops while the device sleeps).\n"
+			"2023-11-14T22:13:20Z, last written at 2023-11-14T22:15:00Z\n"
+			"Seconds below are counted from the guest's start and, like "
+			"the durations, leave out time the device slept.\n"
 			"stalls: 0, service calls of 1 s or longer: 0\n",
 		scene.text());
 }
@@ -488,6 +497,86 @@ void the_slot_holds_whole_entries_and_no_more()
 	}
 }
 
+/* The figures count since the app started; a guest that restarts in it has
+ * a record of its own. */
+void a_restarted_guest_begins_a_record_of_its_own()
+{
+	Scene scene;
+	scene.figures.noteHold(true);
+	scene.figures.noteHold(false);
+	scene.figures.noteErrorReply(0x1205);
+	scene.figures.noteRendererError(7);
+	scene.figures.beginReclaim();
+	fake_now += 20 * millisecond;
+	scene.figures.endReclaim();
+	scene.post();
+	{
+		const uml::platform::ScopedGraphicsCall call(scene.figures,
+			GraphicsActivity::command, 0x207, 3);
+		fake_now += 1500 * millisecond;
+	}
+	scene.answer();
+	scene.figures.noteRetirement(GraphicsRetirement::signalled);
+	require(scene.look() && scene.log.long_calls() == 1);
+
+	Log restarted{fake_now, scene.figures.snapshot()};
+	require(!restarted.look(fake_now, scene.figures, scene.probe) &&
+			restarted.long_calls() == 0,
+		"an earlier session's slow call was listed again");
+	scene.post();
+	require(!restarted.look(fake_now, scene.figures, scene.probe));
+	fake_now += first_record_ns;
+	require(restarted.look(fake_now, scene.figures, scene.probe));
+	const Record &record = restarted.record(0);
+	const auto &figures = record.figures;
+	require(figures.queue.kicks == 1 && figures.queue.completions == 0 &&
+		figures.queue.written == 0 && figures.holds == 0 &&
+		figures.errorReplies == 0 && figures.lastErrorReply == 0 &&
+		figures.rendererErrors == 0 && figures.lastRendererError == 0 &&
+		figures.reclaim.count == 0 && figures.reclaim.lastNs == 0);
+	for (const std::uint64_t retired : record.retired)
+		require(retired == 0);
+
+	/* A call the earlier session began and this one saw end. */
+	scene.figures.beginCall(GraphicsActivity::command, 0x207, 3);
+	fake_now += 100 * millisecond;
+	Log during{fake_now, scene.figures.snapshot()};
+	fake_now += 2 * second;
+	scene.figures.endCall();
+	require(during.look(fake_now, scene.figures, scene.probe) &&
+		during.long_calls() == 1);
+	std::string slot(slot_bytes, '\0');
+	slot.resize(during.format(slot.data(), slot.size(), 0, 0));
+	require(slot.find("; began before the guest started, took 2.100 s") !=
+			std::string::npos,
+		slot);
+}
+
+void an_entry_has_the_wall_time_it_happened_at()
+{
+	Scene scene;
+	scene.post();
+	(void)scene.look();
+	/* Ten minutes asleep, which the figures' clock does not count. */
+	scene.probe.slept_ms = 600'000;
+	require(scene.after(first_record_ns));
+	require(scene.log.record(0).utc_ms == 1'700'000'603'000);
+	{
+		const uml::platform::ScopedGraphicsCall call(scene.figures,
+			GraphicsActivity::command, 0x207, 3);
+		fake_now += 2 * second;
+	}
+	/* The watch sees the call a while after it ended. */
+	require(scene.after(250 * millisecond));
+	require(scene.log.long_call(0).ended_utc_ms == 1'700'000'605'000);
+	const std::string text = scene.text();
+	require(text.find("\nstall 1, 3 s snapshot: 2023-11-14T22:23:23Z, at "
+			  "3.000 s, ") != std::string::npos &&
+			text.find("\nslow call: ended 2023-11-14T22:23:25Z; began "
+				  "at 3.000 s, took 2.000 s: ") != std::string::npos,
+		text);
+}
+
 /* The same text whatever the machine: Andarium's parser reads the golden
  * file. */
 std::string golden_text()
@@ -587,6 +676,8 @@ int main(int argc, char **argv)
 		a_kick_nobody_reads_keeps_the_watch_looking();
 		the_service_call_is_named_with_its_time();
 		a_long_call_is_kept_and_sampled_once();
+		a_restarted_guest_begins_a_record_of_its_own();
+		an_entry_has_the_wall_time_it_happened_at();
 		only_the_first_stall_and_the_newest_records_are_kept();
 		the_slot_holds_whole_entries_and_no_more();
 		the_figures_wake_a_parked_watch();

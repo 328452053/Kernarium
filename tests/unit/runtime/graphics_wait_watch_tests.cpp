@@ -35,10 +35,19 @@ using uml::testing::require;
 constexpr std::uint64_t second = 1'000'000'000ULL;
 
 std::atomic<std::uint64_t> fake_now{100 * second};
+/* The watch reads the clock once as each look begins. */
+std::atomic<std::uint64_t> clock_reads{};
 
 std::uint64_t fake_clock() noexcept
 {
+	clock_reads.fetch_add(1, std::memory_order_acq_rel);
 	return fake_now.load(std::memory_order_relaxed);
+}
+
+/* The test's writes of the ring positions the watch reads. */
+void set_ring(std::uint16_t &position, std::uint16_t value) noexcept
+{
+	__atomic_store_n(&position, value, __ATOMIC_RELEASE);
 }
 
 /* The slots the watch wrote, newest last. */
@@ -83,8 +92,24 @@ private:
 	return done();
 }
 
-/* Longer than the watch needs to find eight quiet looks and sleep. */
-constexpr auto past_parking = 2600ms;
+/* A look that began after this call has ended. */
+[[nodiscard]] bool looked()
+{
+	const auto from = clock_reads.load(std::memory_order_acquire);
+	return within(10s, [from] {
+		return clock_reads.load(std::memory_order_acquire) >= from + 2;
+	});
+}
+
+/* The watch sleeps: no look for more than three of its periods. */
+[[nodiscard]] bool asleep()
+{
+	return within(20s, [] {
+		const auto from = clock_reads.load(std::memory_order_acquire);
+		std::this_thread::sleep_for(900ms);
+		return clock_reads.load(std::memory_order_acquire) == from;
+	});
+}
 
 void the_watch_records_a_stall_sleeps_and_wakes()
 {
@@ -98,7 +123,7 @@ void the_watch_records_a_stall_sleeps_and_wakes()
 		const GraphicsWaitWatch watch{figures,
 			[&written](std::string_view slot) { written.take(slot); }};
 		/* Let it see the queue hold the request, then age it. */
-		std::this_thread::sleep_for(600ms);
+		require(looked(), "the watch does not look");
 		require(written.count() == 0, "a record before its time");
 		fake_now += 4 * second;
 		require(within(3s,
@@ -106,7 +131,7 @@ void the_watch_records_a_stall_sleeps_and_wakes()
 			"no record of a stall");
 		require(written.size() ==
 			uml::runtime::session_graphics_slot_bytes);
-		used = 1;
+		set_ring(used, 1);
 		figures.noteCompleted(1);
 		require(within(3s,
 			[&] { return written.holds("\nstall 1, recovered:"); }),
@@ -114,21 +139,22 @@ void the_watch_records_a_stall_sleeps_and_wakes()
 
 		/* Asleep, the watch sees no queue and no time pass: an awake one
 		 * would see the request, then its age. */
-		std::this_thread::sleep_for(past_parking);
+		require(asleep(), "an idle watch does not sleep");
 		const unsigned count = written.count();
-		available = 2;
-		std::this_thread::sleep_for(600ms);
+		const auto reads = clock_reads.load();
+		set_ring(available, 2);
 		fake_now += 10 * second;
 		std::this_thread::sleep_for(700ms);
-		require(written.count() == count, "a sleeping watch wrote");
+		require(written.count() == count && clock_reads.load() == reads,
+			"a sleeping watch looked");
 		/* The kick wakes it: the queue has held the request since. */
 		figures.noteKick();
-		std::this_thread::sleep_for(700ms);
+		require(looked(), "a kick did not wake the watch");
 		fake_now += 4 * second;
 		require(within(3s,
 			[&] { return written.holds("\nstall 2, 3 s "); }),
 			"a kick did not wake the watch");
-		used = 2;
+		set_ring(used, 2);
 		figures.noteCompleted(2);
 		require(within(3s,
 			[&] { return written.holds("\nstall 2, recovered:"); }));
@@ -138,10 +164,10 @@ void the_watch_records_a_stall_sleeps_and_wakes()
 		int ends[2] = {-1, -1};
 		require(pipe(ends) == 0);
 		figures.setKickDescriptor(ends[0]);
-		std::this_thread::sleep_for(past_parking);
-		available = 3;
+		require(asleep(), "an idle watch does not sleep");
+		set_ring(available, 3);
 		require(write(ends[1], "k", 1) == 1);
-		std::this_thread::sleep_for(700ms);
+		require(looked(), "an unread kick did not wake the watch");
 		fake_now += 4 * second;
 		require(within(3s,
 			[&] { return written.holds("\nstall 3, 3 s "); }),
@@ -281,7 +307,7 @@ void the_session_record_gets_the_graphics_slot()
 			record());
 		held.release();
 		service.join();
-		used = 1;
+		set_ring(used, 1);
 		figures.noteCompleted(1);
 		require(within(3s, [&] {
 			return record().find("\nstall 1, recovered:") !=

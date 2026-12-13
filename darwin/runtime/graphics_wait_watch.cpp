@@ -134,6 +134,12 @@ public:
 		return ::uml::platform::publishedMemoryPressure();
 	}
 
+	std::int64_t wall_ms() noexcept override
+	{
+		return static_cast<std::int64_t>(
+			clock_gettime_nsec_np(CLOCK_REALTIME) / 1'000'000);
+	}
+
 	graphics_wait::Stack sample(std::uint32_t thread) noexcept override
 	{
 		graphics_wait::Stack stack{};
@@ -172,7 +178,8 @@ struct GraphicsWaitWatch::State final {
 	State(GraphicsWaitFigures &figures_, Writer writer_,
 		graphics_wait::Probe &probe_)
 		: figures{figures_}, writer{std::move(writer_)}, probe{probe_},
-		  log{figures_.now()}, base_unix{wall_seconds()}
+		  log{figures_.now(), figures_.snapshot()},
+		  base_unix{wall_seconds()}
 	{
 	}
 

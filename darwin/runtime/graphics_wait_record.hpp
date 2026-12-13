@@ -66,6 +66,9 @@ public:
 	[[nodiscard]] virtual bool kick_pending(int descriptor) noexcept = 0;
 	/* The host's memory pressure level, as published. */
 	[[nodiscard]] virtual int memory_pressure() noexcept = 0;
+	/* The wall clock, in milliseconds since 1970 UTC: the figures' clock
+	 * stops while the system sleeps. */
+	[[nodiscard]] virtual std::int64_t wall_ms() noexcept = 0;
 	/* The stack of the thread whose Mach port this is. */
 	[[nodiscard]] virtual Stack sample(std::uint32_t thread) noexcept = 0;
 
@@ -90,6 +93,8 @@ struct Record final {
 	Freeze kind{};
 	std::uint64_t stall{};
 	std::uint64_t at_ns{};
+	/* The wall clock at `at_ns`. */
+	std::int64_t utc_ms{};
 	std::uint64_t waited_ns{};
 	bool ring_known{};
 	std::uint16_t available{};
@@ -105,14 +110,25 @@ struct Record final {
 
 struct LongCall final {
 	::uml::platform::GraphicsLongCall call{};
+	/* The wall clock when it ended. */
+	std::int64_t ended_utc_ms{};
 	Stack stack{};
 };
 
 class Log final {
 public:
 	/* `start_ns`, on the figures' clock, is the session's start: the times
-	 * of the record are seconds from it. */
-	explicit Log(std::uint64_t start_ns) noexcept : start_ns_{start_ns} {}
+	 * of the record are seconds from it. `at_start` is what the figures held
+	 * then. They count since the app started, and a guest that restarts in
+	 * it begins a session of its own, which counts from there and does not
+	 * list the earlier one's slow calls. */
+	Log(std::uint64_t start_ns,
+		const ::uml::platform::GraphicsWaitSnapshot &at_start) noexcept
+		: start_ns_{start_ns}, at_start_{at_start},
+		  idle_retired_{at_start.fences.retirements},
+		  long_seen_{at_start.longCalls}
+	{
+	}
 
 	/* One look. Returns whether the record changed. */
 	[[nodiscard]] bool look(std::uint64_t now_ns,
@@ -158,12 +174,16 @@ private:
 		const ::uml::platform::GraphicsWaitSnapshot &seen,
 		const ::uml::platform::GraphicsWaitFigures &figures,
 		Probe &probe) noexcept;
+	/* `seen` with its counts taken from the session's start. */
+	[[nodiscard]] ::uml::platform::GraphicsWaitSnapshot of_session(
+		const ::uml::platform::GraphicsWaitSnapshot &seen) const noexcept;
 	void add(Freeze kind, std::uint64_t now_ns, std::uint64_t waited_ns,
 		const ::uml::platform::GraphicsWaitSnapshot &seen,
 		const ::uml::platform::GraphicsWaitFigures &figures,
 		Probe &probe) noexcept;
 
 	std::uint64_t start_ns_;
+	::uml::platform::GraphicsWaitSnapshot at_start_;
 
 	/* Since when the queue has not moved while it held a request; 0 while it
 	 * holds none. */

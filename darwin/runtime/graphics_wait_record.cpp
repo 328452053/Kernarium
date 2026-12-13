@@ -150,10 +150,11 @@ void call_subject(FixedText &text, const GraphicsCall &call) noexcept
 		text.text(", ");
 		count(text, call.sizeA).text(" bytes");
 	} else if (call.command == 0x0101 || call.command == 0x0204) {
-		text.text(", size ");
-		count(text, call.sizeA & 0xffffffffU).text("x");
+		text.text(", width ");
+		count(text, call.sizeA & 0xffffffffU).text(" height ");
 		count(text, call.sizeA >> 32U).text(" depth ");
-		count(text, call.sizeB & 0xffffffffU).text(" format ");
+		count(text, call.sizeB & 0xffffffffU)
+			.text(" (pixels; a buffer's width is bytes), format ");
 		count(text, call.sizeB >> 32U);
 	}
 }
@@ -188,7 +189,9 @@ void record_entry(FixedText &text, const Record &record,
 	text.text("\nstall ");
 	count(text, record.stall).text(", ")
 		.text(kind_names[static_cast<std::size_t>(record.kind)])
-		.text(": at ");
+		.text(": ")
+		.utc(record.utc_ms / 1000)
+		.text(", at ");
 	seconds(text, since(record.at_ns, start_ns))
 		.text(", the guest had waited ");
 	seconds(text, record.waited_ns).text("\n");
@@ -197,9 +200,14 @@ void record_entry(FixedText &text, const Record &record,
 	if (record.ring_known) {
 		text.text("guest posted ");
 		count(text, record.available).text(", device returned ");
-		count(text, record.used).text(", device took up to ");
-		count(text, figures.queue.dispatched)
-			.text(" (ring positions, they wrap at 65536)");
+		count(text, record.used);
+		/* Before the session's first kick the position is an earlier
+		 * one's. */
+		if (figures.queue.kicks != 0) {
+			text.text(", device took up to ");
+			count(text, figures.queue.dispatched);
+		}
+		text.text(" (ring positions, they wrap at 65536)");
 	} else {
 		text.text("ring not set up");
 	}
@@ -255,14 +263,15 @@ void record_entry(FixedText &text, const Record &record,
 		.text("; app pausing graphics: ")
 		.text(figures.held ? "yes" : "no").text(" (changed ");
 	count(text, figures.holds).text(" times");
-	if (figures.holdChangedNs != 0) {
+	if (figures.holds != 0 && figures.holdChangedNs != 0) {
 		text.text(", last ");
 		seconds(text, since(record.at_ns, figures.holdChangedNs))
 			.text(" before this");
 	}
 	text.text(")\n GPU memory reclaims: ");
 	count(text, figures.reclaim.count).text(", last took ");
-	seconds(text, figures.reclaim.lastNs).text(", longest ");
+	seconds(text, figures.reclaim.lastNs)
+		.text(", longest since the app started ");
 	seconds(text, figures.reclaim.maximumNs);
 	if (figures.reclaim.activeSinceNs != 0) {
 		text.text(", one running for ");
@@ -282,8 +291,13 @@ void long_entry(FixedText &text, const LongCall &kept,
 	std::uint64_t start_ns, bool with_stack) noexcept
 {
 	const GraphicsCall &call = kept.call.call;
-	text.text("\nslow call: began at ");
-	seconds(text, since(call.startNs, start_ns)).text(", took ");
+	text.text("\nslow call: ended ").utc(kept.ended_utc_ms / 1000);
+	if (call.startNs < start_ns) {
+		text.text("; began before the guest started, took ");
+	} else {
+		text.text("; began at ");
+		seconds(text, since(call.startNs, start_ns)).text(", took ");
+	}
 	seconds(text, kept.call.durationNs).text(": ");
 	call_subject(text, call);
 	text.text("\n of that, creating and waiting for fences ");
@@ -316,13 +330,41 @@ bool Log::collect_long_calls(std::uint64_t now_ns,
 		if (!found)
 			continue;
 		LongCall &kept = long_[long_total_ % long_.size()];
+		const std::uint64_t ended =
+			found->call.startNs + found->durationNs;
 		kept = LongCall{.call = *found,
+			.ended_utc_ms = probe.wall_ms() -
+				static_cast<std::int64_t>(
+					since(now_ns, ended) / 1'000'000),
 			.stack = found->call.startNs == sampled_start_ ? sampled_ :
 								 Stack{}};
 		++long_total_;
 		changed = true;
 	}
 	return changed;
+}
+
+GraphicsWaitSnapshot Log::of_session(
+	const GraphicsWaitSnapshot &seen) const noexcept
+{
+	GraphicsWaitSnapshot made = seen;
+	made.queue.kicks -= at_start_.queue.kicks;
+	made.queue.completions -= at_start_.queue.completions;
+	made.queue.written -= at_start_.queue.written;
+	made.queue.suppressed -= at_start_.queue.suppressed;
+	made.queue.blocked -= at_start_.queue.blocked;
+	made.holds -= at_start_.holds;
+	made.reclaim.count -= at_start_.reclaim.count;
+	made.reclaim.totalNs -= at_start_.reclaim.totalNs;
+	if (made.reclaim.count == 0)
+		made.reclaim.lastNs = 0;
+	made.errorReplies -= at_start_.errorReplies;
+	if (made.errorReplies == 0)
+		made.lastErrorReply = 0;
+	made.rendererErrors -= at_start_.rendererErrors;
+	if (made.rendererErrors == 0)
+		made.lastRendererError = 0;
+	return made;
 }
 
 void Log::add(Freeze kind, std::uint64_t now_ns, std::uint64_t waited_ns,
@@ -335,12 +377,13 @@ void Log::add(Freeze kind, std::uint64_t now_ns, std::uint64_t waited_ns,
 	made.kind = kind;
 	made.stall = stalls_;
 	made.at_ns = now_ns;
+	made.utc_ms = probe.wall_ms();
 	made.waited_ns = waited_ns;
 	made.ring_known = ring.has_value();
 	made.available = ring ? ring->available : 0;
 	made.used = ring ? ring->used : 0;
 	made.kick_pending = kick >= 0 && probe.kick_pending(kick);
-	made.figures = seen;
+	made.figures = of_session(seen);
 	for (std::size_t index = 0; index < made.retired.size(); ++index)
 		made.retired[index] =
 			seen.fences.retirements[index] - idle_retired_[index];
@@ -460,10 +503,11 @@ std::size_t Log::format(char *slot, std::size_t size, std::int64_t base_unix,
 	const std::size_t capacity = size - 1;
 	FixedText text{slot, capacity};
 	text.text("graphics waits of this session, which began at ")
-		.number(base_unix)
-		.text(" (unix seconds), last written at ").number(now_unix)
-		.text("\nTimes below are seconds since the guest started (host "
-		      "uptime, which stops while the device sleeps).\nstalls: ");
+		.utc(base_unix)
+		.text(", last written at ")
+		.utc(now_unix)
+		.text("\nSeconds below are counted from the guest's start and, like "
+		      "the durations, leave out time the device slept.\nstalls: ");
 	count(text, stalls_).text(", service calls of 1 s or longer: ");
 	count(text, long_total_).text("\n");
 
