@@ -568,11 +568,26 @@ class Resume(unittest.TestCase):
         self.assertEqual(
             sum(map(len, shares)), len(cts_list.select(suite.modules, "release", names))
         )
+
+        # A host with more guests takes several shares; they partition the set.
+        def share(value):
+            options = runner.parse_arguments(["--dry-run", "--shard", value])
+            return [m.key for m in runner.chosen_modules(options, suite)]
+
+        every = [m.key for m in cts_list.select(suite.modules, "release")]
+        self.assertCountEqual(share("1,3/5") + share("2,4,5/5"), every)
+        self.assertEqual(
+            share("3,1,1/5"), [k for k in every if k in {*share("1/5"), *share("3/5")}]
+        )
         mac = runner.parse_arguments(["--dry-run", "--place", "mac"])
         self.assertTrue(all(m.where == "mac" for m in runner.chosen_modules(mac, suite)))
         with contextlib.redirect_stderr(io.StringIO()):
             for bad in (
                 ["--shard", "3/2", "--output", "x"],
+                ["--shard", "0,1/2", "--output", "x"],
+                ["--shard", "1,3/2", "--output", "x"],
+                ["--shard", "1,/2", "--output", "x"],
+                ["--shard", "1", "--output", "x"],
                 [],
             ):
                 with self.assertRaises(SystemExit):

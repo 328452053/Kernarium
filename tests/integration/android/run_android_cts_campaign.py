@@ -14,9 +14,9 @@ any guest illegal instruction stops the campaign (cts/cts_verdict.py).
 --output is the campaign folder. It holds every job and result: the same
 command resumes a campaign that stopped, and refuses one whose release,
 launcher, suite or settings differ. --place restricts it to the modules of one
-place. --shard K/N runs one of N balanced shares,
-each in its own folder on any host, and --merge DIR... gives the one verdict of
-several folders. The exit status is 0 for PASS, 1 for FAIL, 3 for INCOMPLETE
+place. --shard K/N runs one of N balanced shares (K,K.../N several, for a host
+with more guests), each in its own folder on any host, and --merge DIR... gives
+the one verdict of several folders. The exit status is 0 for PASS, 1 for FAIL, 3 for INCOMPLETE
 and 2 for a usage error.
 
 It needs the macos-android17 launcher built with the release's ahead-of-time
@@ -410,11 +410,16 @@ class Worker(threading.Thread):
             self.stop_guest()
 
 
-def shard_option(value: str) -> tuple[int, int]:
-    index, _, count = value.partition("/")
-    if not (index.isdigit() and count.isdigit() and 1 <= int(index) <= int(count)):
-        raise argparse.ArgumentTypeError("a shard is K/N with 1 <= K <= N")
-    return int(index), int(count)
+def shard_option(value: str) -> tuple[tuple[int, ...], int]:
+    """K/N, or K,K.../N for several shares at once."""
+    shares, slash, count = value.partition("/")
+    indices = shares.split(",")
+    if not slash or not all(word.isdigit() for word in (count, *indices)):
+        raise argparse.ArgumentTypeError("a shard is K[,K...]/N")
+    chosen = tuple(sorted({int(word) for word in indices}))
+    if not 1 <= chosen[0] <= chosen[-1] <= int(count):
+        raise argparse.ArgumentTypeError("a shard is K[,K...]/N with 1 <= K <= N")
+    return chosen, int(count)
 
 
 def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespace:
@@ -448,7 +453,7 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
     parser.add_argument(
         "--shard",
         type=shard_option,
-        help="K/N: the K-th of N balanced shares of the chosen modules",
+        help="K/N: the K-th of N balanced shares of the chosen modules; K,K.../N for several",
     )
     parser.add_argument("--guests", type=int, default=1, help="guests at once on this host")
     parser.add_argument("--cpus", type=int, default=10, help="vCPUs of each guest")
@@ -500,7 +505,9 @@ def chosen_modules(
     if options.place:
         modules = tuple(m for m in modules if m.where == options.place)
     if options.shard:
-        modules = cts_plan.shard(modules, *options.shard)
+        indices, count = options.shard
+        mine = {m.key for k in indices for m in cts_plan.shard(modules, k, count)}
+        modules = tuple(m for m in modules if m.key in mine)
     return modules
 
 
