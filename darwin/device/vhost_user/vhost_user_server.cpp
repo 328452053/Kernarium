@@ -616,7 +616,7 @@ void VhostUserServer::resetQueues() noexcept {
     for (auto& queue : queues_)
         queue = Queue{};
     if (figures_ != nullptr)
-        figures_->noteInterruptDropped();
+        figures_->noteQueuesReset();
     publishKickSource();
 }
 
@@ -2426,6 +2426,8 @@ void VhostUserServer::handleMessage(int socket, VhostUserMessage& message) {
             state.value > std::numeric_limits<std::uint16_t>::max())
             throw std::runtime_error("invalid SET_VRING_BASE");
         queues_[state.index].lastAvailable = static_cast<std::uint16_t>(state.value);
+        if (figures_ != nullptr && state.index == 0)
+            figures_->noteDispatched(queues_[0].lastAvailable);
         break;
     }
     case protocol::VhostRequest::getVringBase: {

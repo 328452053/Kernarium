@@ -39,10 +39,20 @@ constexpr std::uint64_t second = 1'000 * millisecond;
 constexpr std::uint64_t session_start = 100 * second;
 
 std::uint64_t fake_now = session_start;
+/* How long the system has slept: the wall clock's lead on the figures'. */
+std::int64_t fake_slept_ms = 0;
 
 std::uint64_t fake_clock() noexcept
 {
 	return fake_now;
+}
+
+std::int64_t fake_wall_ms() noexcept
+{
+	return 1'700'000'000'000 +
+		static_cast<std::int64_t>(
+			(fake_now - session_start) / millisecond) +
+		fake_slept_ms;
 }
 
 class FakeProbe final : public Probe {
@@ -50,8 +60,6 @@ public:
 	bool kick{};
 	int pressure{};
 	unsigned samples{};
-	/* How long the system has slept: the wall clock's lead on the figures'. */
-	std::int64_t slept_ms{};
 	Stack stack{};
 
 	bool kick_pending(int) noexcept override
@@ -64,10 +72,7 @@ public:
 	}
 	std::int64_t wall_ms() noexcept override
 	{
-		return 1'700'000'000'000 +
-			static_cast<std::int64_t>(
-				(fake_now - session_start) / millisecond) +
-			slept_ms;
+		return fake_wall_ms();
 	}
 	Stack sample(std::uint32_t) noexcept override
 	{
@@ -95,13 +100,14 @@ public:
 struct Scene final {
 	std::uint16_t available{};
 	std::uint16_t used{};
-	GraphicsWaitFigures figures{&fake_clock};
+	GraphicsWaitFigures figures{&fake_clock, &fake_wall_ms};
 	FakeProbe probe;
 	Log log{session_start, figures.snapshot()};
 
 	Scene()
 	{
 		fake_now = session_start;
+		fake_slept_ms = 0;
 		figures.publishRing(&available, &used);
 		probe.stack = two_frames();
 	}
@@ -644,7 +650,7 @@ void an_entry_has_the_wall_time_it_happened_at()
 	scene.post();
 	(void)scene.look();
 	/* Ten minutes asleep, which the figures' clock does not count. */
-	scene.probe.slept_ms = 600'000;
+	fake_slept_ms = 600'000;
 	require(scene.after(first_record_ns));
 	require(scene.log.record(0).utc_ms == 1'700'000'603'000);
 	{
@@ -652,7 +658,9 @@ void an_entry_has_the_wall_time_it_happened_at()
 			GraphicsActivity::command, 0x207, 3);
 		fake_now += 2 * second;
 	}
-	/* The watch sees the call a while after it ended. */
+	/* The watch sees the call a while after it ended, and the device has
+	 * slept again in between. */
+	fake_slept_ms += 600'000;
 	require(scene.after(250 * millisecond));
 	require(scene.log.long_call(0).ended_utc_ms == 1'700'000'605'000);
 	const std::string text = scene.text();
@@ -717,7 +725,7 @@ void a_look_never_mixes_two_writes()
 	const std::uint64_t until = figures.now() + 300 * millisecond;
 	while (figures.now() < until) {
 		const auto seen = figures.snapshot();
-		if (seen.torn)
+		if (seen.torn())
 			continue;
 		++looks;
 		const std::uint32_t held = seen.fences.pending;
@@ -734,6 +742,106 @@ void a_look_never_mixes_two_writes()
 	writer.join();
 	require(whole, "a look mixed two writes");
 	require(looks > 1000, "hardly a look was whole");
+}
+
+/* A guest that restarts is served by a new connection. A first kick that
+ * stalls before the transport takes it from the ring says nothing of how far
+ * the last connection's ring was taken. */
+void a_new_connection_does_not_give_the_last_ones_position()
+{
+	Scene scene;
+	scene.post();
+	scene.figures.noteDispatched(40000);
+	scene.answer();
+	scene.figures.noteConnectionEnded();
+	Log restarted{fake_now, scene.figures.snapshot()};
+	const auto text = [&restarted] {
+		std::string slot(slot_bytes, '\0');
+		slot.resize(restarted.format(slot.data(), slot.size(), 0, 0));
+		return slot;
+	};
+	scene.post();
+	require(!restarted.look(fake_now, scene.figures, scene.probe));
+	fake_now += first_record_ns;
+	require(restarted.look(fake_now, scene.figures, scene.probe));
+	require(text().find(" control queue: guest posted 2, device returned 1"
+			    " (ring positions, they wrap at 65536)\n") !=
+				std::string::npos &&
+			text().find("device took up to") == std::string::npos,
+		text());
+	/* Said again, the position is given, 0 as any other. */
+	scene.figures.noteDispatched(0);
+	fake_now += second_record_ns - first_record_ns;
+	require(restarted.look(fake_now, scene.figures, scene.probe));
+	require(text().find(" device returned 1, device took up to 0 (ring "
+			    "positions") != std::string::npos,
+		text());
+}
+
+/* The session ends while the service thread is in the middle of writing what
+ * it does: the record says that it could not read it, and gives no half of it
+ * and no idleness. */
+void a_record_closed_over_a_write_says_so()
+{
+	GraphicsWaitFigures figures;
+	std::uint16_t available = 1;
+	std::uint16_t used = 0;
+	figures.publishRing(&available, &used);
+	FakeProbe probe;
+	std::atomic<bool> stop{false};
+	std::thread writer{[&] {
+		for (std::uint32_t value = 1; !stop.load(std::memory_order_relaxed);
+		     ++value) {
+			figures.noteFences(value, value, value, value, value, value);
+			figures.beginCall(GraphicsActivity::command, value, value,
+				value, value);
+			figures.endCall();
+			figures.noteFences(0, 0, 0, 0, 0, 0);
+		}
+	}};
+	bool whole = true;
+	bool call_unread = false;
+	bool fences_unread = false;
+	const std::uint64_t until = figures.now() + 20 * second;
+	while (!(call_unread && fences_unread) && figures.now() < until) {
+		Log log{session_start, figures.snapshot()};
+		/* Enough looks that the queue's own wait holds the stall open,
+		 * whatever fences the writer showed. */
+		std::uint64_t now = session_start;
+		for (int look = 0; look < 20; ++look, now += second)
+			(void)log.look(now, figures, probe);
+		if (!log.close(now, figures, probe) ||
+		    log.record(log.record_count() - 1).kind != Freeze::open)
+			continue;
+		const auto &seen = log.record(log.record_count() - 1).figures;
+		if (!seen.callTorn)
+			whole = whole && seen.call.command == seen.call.context;
+		if (!seen.fencesTorn)
+			whole = whole &&
+				seen.fences.pending == seen.fences.context;
+		std::string slot(slot_bytes, '\0');
+		slot.resize(log.format(slot.data(), slot.size(), 0, 0));
+		const auto open = slot.find("still waiting when the session ended");
+		require(open != std::string::npos, slot);
+		const std::string entry = slot.substr(open);
+		const bool call_line = entry.find("\n service thread: not read, it "
+						  "kept changing\n") !=
+			std::string::npos;
+		const bool fences_line = entry.find("\n fences the device holds: "
+						    "not read, they kept "
+						    "changing\n") !=
+			std::string::npos;
+		require(call_line == seen.callTorn &&
+				fences_line == seen.fencesTorn,
+			entry);
+		call_unread = call_unread || call_line;
+		fences_unread = fences_unread || fences_line;
+	}
+	stop = true;
+	writer.join();
+	require(whole, "a record mixed two writes");
+	require(call_unread && fences_unread,
+		"no record closed over a write said so");
 }
 
 /* The answers are in the ring and no fence is held, and the guest still
@@ -857,6 +965,8 @@ int main(int argc, char **argv)
 		the_service_call_is_named_with_its_time();
 		a_long_call_is_kept_and_sampled_once();
 		a_restarted_guest_begins_a_record_of_its_own();
+		a_new_connection_does_not_give_the_last_ones_position();
+		a_record_closed_over_a_write_says_so();
 		an_entry_has_the_wall_time_it_happened_at();
 		only_the_first_stall_and_the_newest_records_are_kept();
 		a_deep_stack_keeps_what_is_not_the_systems();

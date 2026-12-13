@@ -672,9 +672,19 @@ void theWaitFiguresFollowTheRequestQueue()
         require(queue.completions == 1 && queue.used == 1 &&
             queue.written == 1 && queue.suppressed == 0);
         require(figures.readRing()->used == 1);
+
+        /* Where the front end has the ring resume is how far it is taken. */
+        const protocol::VringState base {.index = requestQueue, .value = 5};
+        sendRequestAndReadAcknowledgement(
+            socket, protocol::VhostRequest::setVringBase, bytesOf(base));
+        queue = figures.snapshot().queue;
+        require(queue.dispatchedKnown && queue.dispatched == 5,
+                "a moved ring kept its old position");
     });
     require(!figures.readRing() && figures.kickDescriptor() == -1,
             "the figures kept a ring of a connection that ended");
+    require(!figures.snapshot().queue.dispatchedKnown,
+            "the figures kept the position of a connection that ended");
 }
 
 /* A guest that kicks in-band, as Linux on a Darwin host does, gives the

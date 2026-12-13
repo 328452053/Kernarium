@@ -34,6 +34,14 @@ inline std::uint64_t graphicsWaitClockNs() noexcept
     return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 }
 
+/* The wall clock, in milliseconds since 1970 UTC: it goes on while the system
+ * sleeps. */
+inline std::int64_t graphicsWaitWallMs() noexcept
+{
+    return static_cast<std::int64_t>(
+        clock_gettime_nsec_np(CLOCK_REALTIME) / 1'000'000);
+}
+
 /* What the service thread is inside. */
 enum class GraphicsActivity : std::uint8_t {
     idle,
@@ -101,10 +109,11 @@ struct GraphicsCall final {
 };
 
 /* A finished call that took long: `call` as it ended, with `call.startNs` its
- * start. */
+ * start, and the wall clock at its end. */
 struct GraphicsLongCall final {
     GraphicsCall call;
     std::uint64_t durationNs {};
+    std::int64_t endedWallMs {};
 };
 
 struct GraphicsFences final {
@@ -126,7 +135,10 @@ struct GraphicsQueue final {
     std::uint64_t written {};
     std::uint64_t suppressed {};
     std::uint64_t blocked {};
+    /* The index of the next request the transport takes, known once it has
+     * said since its queues were last reset. */
     std::uint16_t dispatched {};
+    bool dispatchedKnown {};
     std::uint16_t used {};
 };
 
@@ -155,17 +167,25 @@ struct GraphicsWaitSnapshot final {
     std::uint32_t rendererErrors {};
     std::uint32_t lastRendererError {};
     std::uint64_t longCalls {};
-    /* The call or the fences were being written for as long as the reader
-     * looked: neither is to be used. */
-    bool torn {};
+    /* The call, or the fences, were being written for as long as the reader
+     * looked: what it holds of that part is not to be used. */
+    bool callTorn {};
+    bool fencesTorn {};
+
+    [[nodiscard]] bool torn() const noexcept { return callTorn || fencesTorn; }
 };
 
 class GraphicsWaitFigures final {
 public:
     using Clock = std::uint64_t (*)() noexcept;
+    using WallClock = std::int64_t (*)() noexcept;
 
     GraphicsWaitFigures() noexcept = default;
-    explicit GraphicsWaitFigures(Clock clock) noexcept : clock_(clock) {}
+    explicit GraphicsWaitFigures(
+        Clock clock, WallClock wallClock = &graphicsWaitWallMs) noexcept
+        : clock_(clock), wallClock_(wallClock)
+    {
+    }
 
     GraphicsWaitFigures(const GraphicsWaitFigures&) = delete;
     GraphicsWaitFigures& operator=(const GraphicsWaitFigures&) = delete;
@@ -253,7 +273,16 @@ public:
     /* The index of the next request the transport will take from the ring. */
     void noteDispatched(std::uint16_t dispatched) noexcept
     {
-        dispatched_.store(dispatched, std::memory_order_relaxed);
+        dispatched_.store(
+            dispatchedKnownBit | dispatched, std::memory_order_relaxed);
+    }
+
+    /* The transport's queues began again: how far it had taken and the
+     * interrupt it kept went with them. */
+    void noteQueuesReset() noexcept
+    {
+        dispatched_.store(0, std::memory_order_relaxed);
+        noteInterruptDropped();
     }
 
     void noteCompleted(std::uint16_t used) noexcept
@@ -289,12 +318,12 @@ public:
         interruptBlocked_.store(0, std::memory_order_relaxed);
     }
 
-    /* The connection ended: its socket, its kept interrupt and the thread
-     * that served it, whose port another thread may be given. */
+    /* The connection ended: its socket, its queues and the thread that served
+     * it, whose port another thread may be given. */
     void noteConnectionEnded() noexcept
     {
         serviceThread_.store(0, std::memory_order_relaxed);
-        noteInterruptDropped();
+        noteQueuesReset();
         setKickDescriptor(-1);
     }
 
@@ -429,7 +458,8 @@ public:
             result.fences.polls =
                 fencePolls_.load(std::memory_order_relaxed);
         });
-        result.torn = !call || !fences;
+        result.callTorn = !call;
+        result.fencesTorn = !fences;
         for (std::size_t index = 0; index < graphicsRetirementReasons; ++index) {
             result.fences.retirements[index] =
                 retirements_[index].load(std::memory_order_relaxed);
@@ -439,7 +469,9 @@ public:
         result.queue.written = written_.load(std::memory_order_relaxed);
         result.queue.suppressed = suppressed_.load(std::memory_order_relaxed);
         result.queue.blocked = blocked_.load(std::memory_order_relaxed);
-        result.queue.dispatched = dispatched_.load(std::memory_order_relaxed);
+        const auto dispatched = dispatched_.load(std::memory_order_relaxed);
+        result.queue.dispatched = static_cast<std::uint16_t>(dispatched);
+        result.queue.dispatchedKnown = (dispatched & dispatchedKnownBit) != 0;
         result.queue.used = used_.load(std::memory_order_relaxed);
         result.reclaim.count = reclaimCount_.load(std::memory_order_relaxed);
         result.reclaim.totalNs = reclaimTotalNs_.load(std::memory_order_relaxed);
@@ -474,6 +506,7 @@ public:
         GraphicsLongCall result;
         result.call = entry.call.load();
         result.durationNs = entry.duration.load(std::memory_order_relaxed);
+        result.endedWallMs = entry.endedWallMs.load(std::memory_order_relaxed);
         std::atomic_thread_fence(std::memory_order_acquire);
         if (entry.sequence.load(std::memory_order_relaxed) != before)
             return std::nullopt;
@@ -562,7 +595,11 @@ private:
         std::atomic<std::uint64_t> sequence {0};
         CallCells call;
         std::atomic<std::uint64_t> duration {0};
+        std::atomic<std::int64_t> endedWallMs {0};
     };
+
+    /* Above the 16 bits of a ring position. */
+    static constexpr std::uint32_t dispatchedKnownBit = 1U << 16U;
 
     static void bump(std::atomic<std::uint64_t>& counter,
         std::uint64_t by = 1) noexcept
@@ -615,6 +652,8 @@ private:
         std::atomic_thread_fence(std::memory_order_release);
         entry.call.store(call);
         entry.duration.store(duration, std::memory_order_relaxed);
+        /* Now: the watch may read it only after the system has slept. */
+        entry.endedWallMs.store(wallClock_(), std::memory_order_relaxed);
         entry.sequence.store(2U * (number + 1U), std::memory_order_release);
         longTotal_.store(number + 1U, std::memory_order_release);
     }
@@ -643,6 +682,7 @@ private:
     }
 
     Clock clock_ {&graphicsWaitClockNs};
+    WallClock wallClock_ {&graphicsWaitWallMs};
 
     std::atomic<std::uint64_t> callSequence_ {0};
     CallCells callCells_;
@@ -657,7 +697,7 @@ private:
     std::atomic<std::uint64_t> written_ {0};
     std::atomic<std::uint64_t> suppressed_ {0};
     std::atomic<std::uint64_t> blocked_ {0};
-    std::atomic<std::uint16_t> dispatched_ {0};
+    std::atomic<std::uint32_t> dispatched_ {0};
     std::atomic<std::uint16_t> used_ {0};
     std::atomic<int> kickDescriptor_ {-1};
 

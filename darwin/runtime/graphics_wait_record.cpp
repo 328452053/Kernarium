@@ -227,9 +227,10 @@ void record_entry(FixedText &text, const Record &record,
 		text.text("guest posted ");
 		count(text, record.available).text(", device returned ");
 		count(text, record.used);
-		/* Before the session's first kick the position is an earlier
-		 * one's. */
-		if (figures.queue.kicks != 0) {
+		/* A position the transport has not said since its queues were
+		 * reset, or since before the session's first kick, is an
+		 * earlier one's. */
+		if (figures.queue.kicks != 0 && figures.queue.dispatchedKnown) {
 			text.text(", device took up to ");
 			count(text, figures.queue.dispatched);
 		}
@@ -252,10 +253,16 @@ void record_entry(FixedText &text, const Record &record,
 			.text("\n");
 	}
 
+	/* What could not be read whole is not given in halves, nor as idle or
+	 * none. */
 	const GraphicsCall &call = figures.call;
 	text.text(" service thread: ");
-	call_subject(text, call);
-	if (call.activity != GraphicsActivity::idle) {
+	if (figures.callTorn) {
+		text.text("not read, it kept changing");
+	} else {
+		call_subject(text, call);
+	}
+	if (!figures.callTorn && call.activity != GraphicsActivity::idle) {
 		text.text(", for ");
 		seconds(text, since(record.at_ns, call.startNs));
 		if (call.phase != GraphicsPhase::none)
@@ -270,8 +277,12 @@ void record_entry(FixedText &text, const Record &record,
 	text.text("\n");
 
 	text.text(" fences the device holds: ");
-	count(text, figures.fences.pending);
-	if (figures.fences.pending != 0) {
+	if (figures.fencesTorn) {
+		text.text("not read, they kept changing");
+	} else {
+		count(text, figures.fences.pending);
+	}
+	if (!figures.fencesTorn && figures.fences.pending != 0) {
 		text.text(", the oldest held for ");
 		seconds(text, since(record.at_ns, figures.fences.sinceNs))
 			.text(" (context ");
@@ -386,12 +397,8 @@ bool Log::collect_long_calls(std::uint64_t now_ns,
 		if (!found)
 			continue;
 		LongCall &kept = long_[long_total_ % long_.size()];
-		const std::uint64_t ended =
-			found->call.startNs + found->durationNs;
 		kept = LongCall{.call = *found,
-			.ended_utc_ms = probe.wall_ms() -
-				static_cast<std::int64_t>(
-					since(now_ns, ended) / 1'000'000),
+			.ended_utc_ms = found->endedWallMs,
 			.stack = found->call.startNs == sampled_start_ ? sampled_ :
 								 Stack{}};
 		++long_total_;
@@ -463,7 +470,7 @@ bool Log::look(std::uint64_t now_ns, const GraphicsWaitFigures &figures,
 		return false;
 	const GraphicsWaitSnapshot seen = figures.snapshot();
 	/* The writer is busy: the next look reads what it wrote. */
-	if (seen.torn) {
+	if (seen.torn()) {
 		quiet_ = false;
 		return false;
 	}
@@ -525,7 +532,7 @@ bool Log::close(std::uint64_t now_ns, const GraphicsWaitFigures &figures,
 	closed_ = true;
 	if (open_) {
 		GraphicsWaitSnapshot seen = figures.snapshot();
-		for (int again = 0; seen.torn && again < 3; ++again)
+		for (int again = 0; seen.torn() && again < 3; ++again)
 			seen = figures.snapshot();
 		add(Freeze::open, now_ns, since(now_ns, onset_ns_), seen,
 			figures, probe);

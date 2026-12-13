@@ -150,8 +150,7 @@ public:
 
 	std::int64_t wall_ms() noexcept override
 	{
-		return static_cast<std::int64_t>(
-			clock_gettime_nsec_np(CLOCK_REALTIME) / 1'000'000);
+		return ::uml::platform::graphicsWaitWallMs();
 	}
 
 	graphics_wait::Stack sample(std::uint32_t thread) noexcept override
