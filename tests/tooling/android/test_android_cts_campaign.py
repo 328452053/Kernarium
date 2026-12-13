@@ -1059,9 +1059,12 @@ exit 0""",
         return worker.attempt(worker.campaign.claim())
 
     def test_a_clean_job_passes(self):
+        self.write("dropbox", "SYSTEM_BOOT (text, 319 bytes)\n")
         found = self.attempt()
         self.assertEqual((found["status"], found["sigill"]), ("ok", []))
         self.assertTrue(found["modules"][0]["done"])
+        # The dropbox only grows: it is kept only when it shows something.
+        self.assertEqual(list(self.state.rglob("dropbox.txt")), [])
 
     def test_a_tradefed_that_ends_with_an_error_finishes_nothing(self):
         self.write("status", "1")
@@ -1082,6 +1085,8 @@ exit 0""",
     def test_a_crash_the_log_buffer_lost_is_read_from_the_dropbox(self):
         self.write("during", "signal 4 (SIGILL), code 1 (ILL_ILLOPC)\n")
         self.assertTrue(self.attempt()["sigill"])
+        kept = [path.read_text() for path in self.state.rglob("dropbox.txt")]
+        self.assertIn("ILL_ILLOPC", "".join(kept))
 
     def test_a_guest_that_did_not_come_up_is_searched(self):
         self.write("boot.log", "Fatal signal 4 (SIGILL)\nboot_android.py: gave up\n")

@@ -303,24 +303,23 @@ class Guest:
         return self.process is not None and self.process.poll() is None
 
     def collect_crashes(self, destination: Path) -> None:
-        """Searches the guest's crash log since the last call and its dropbox, and
-        appends both to `destination`. The dropbox keeps a native crash's
+        """Appends the guest's crash log since the last call to `destination`,
+        and searches it and the dropbox. The dropbox keeps a native crash's
         tombstone across a restart of the guest, which no log buffer does, and
-        the adb shell of a user build may read it."""
+        the adb shell of a user build may read it. It only grows, so it is saved,
+        beside `destination`, only when it holds an illegal instruction."""
         timeout = HURRY_SECONDS if self.hurried() else RECORDS_SECONDS
-        found = []
         code, output = self.adb("logcat", "-b", "crash", "-d", timeout=timeout)
         if code == 0:
-            found.append(output)
+            with open(destination, "a") as file:
+                file.write(output)
+            self.scan(output)
             if not self.hurried():
                 self.adb("logcat", "-b", "crash", "-c", timeout=timeout)
         code, output = self.shell("dumpsys dropbox --print", timeout=timeout)
-        if code == 0:
-            found.append(output)
-        text = "".join(found)
-        with open(destination, "a") as file:
-            file.write(text)
-        self.scan(text)
+        if code == 0 and cts_results.illegal_instructions(output):
+            destination.with_name("dropbox.txt").write_text(output)
+            self.scan(output)
 
     def wait_end(self, seconds: float) -> bool:
         assert self.process is not None
