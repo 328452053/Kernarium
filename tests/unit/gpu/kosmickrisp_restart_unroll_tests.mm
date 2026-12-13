@@ -775,6 +775,8 @@ VkResult Fixture::record(const Scene& scene, bool restart, VkCommandBuffer comma
         range.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         range.addressRange = {
             DEVICE_CALL(vkGetBufferDeviceAddress)(device_, &address), data.indices.size};
+        range.addressFlags = VK_ADDRESS_COMMAND_STORAGE_BUFFER_USAGE_BIT_KHR |
+            VK_ADDRESS_COMMAND_FULLY_BOUND_BIT_KHR;
         auto ranges = structure<VkMemoryRangeBarriersInfoKHR>(
             VK_STRUCTURE_TYPE_MEMORY_RANGE_BARRIERS_INFO_KHR);
         ranges.memoryRangeBarrierCount = 1;
