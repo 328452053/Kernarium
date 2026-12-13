@@ -9,6 +9,7 @@
 #include "cpu/arm64/jit/jit_compile_arena.hpp"
 #include "cpu/arm64/jit/jit_linking.hpp"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdio>
@@ -304,7 +305,8 @@ void block_shapes() {
                                                0xf240, 0x0300, 0xdf00};
   require_shape(shape(t32_key(0x1000), mixed), 5, 7, false,
                 "a T32 block of both widths");
-  require_shape(shape(t32_key(0xffff'fffaU), mixed), 5, 7, false,
+  // The ADD.W starts two bytes before the wrap; its second halfword is at zero.
+  require_shape(shape(t32_key(0xffff'fffcU), mixed), 5, 7, false,
                 "a T32 block whose PC wraps inside an instruction");
   require_shape(shape(t32_key(0x1000), mixed, 4), 1, 1, false,
                 "the fetch window ends inside a T32 instruction");
@@ -314,6 +316,16 @@ void block_shapes() {
   require_shape(shape(t32_key(0x1000), it_block), 5, 5, false, "an IT block");
   require_shape(shape(t32_key(0x1000), it_block, 4), 2, 2, false,
                 "the fetch window ends inside an IT block");
+  // 59 ADDS, then ITTTE with its four moves, then SVC: the IT block opened by
+  // the sixtieth instruction carries the block past the T32 limit, and it ends
+  // with that block, not before.
+  std::array<std::uint16_t, 65> past_limit{};
+  past_limit.fill(0x3001);
+  const std::array<std::uint16_t, 6> tail{0xbf03, 0x2001, 0x2102,
+                                          0x2203, 0x2304, 0xdf00};
+  std::copy(tail.begin(), tail.end(), past_limit.begin() + 59);
+  require_shape(shape(t32_key(0x1000), past_limit), 64, 64, false,
+                "an IT block that runs past the T32 limit");
   // ADD; ADD; LDREX r2, [r1]; ADD; STREX r3, r2, [r1]; SVC: the exclusive
   // opens a block of its own, so the block before it consumes two.
   constexpr std::array<std::uint32_t, 6> split{

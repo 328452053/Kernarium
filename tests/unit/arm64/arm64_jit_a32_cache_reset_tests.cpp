@@ -15,6 +15,7 @@
 #include "cpu/arm64/jit/jit_executor.hpp"
 #include "memory/static_guest_memory.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -170,6 +171,12 @@ void write_side_exit_chain(Region &region, bool thumb) {
   }
 }
 
+/* One dispatch: the guest address it began at and what it retired. */
+struct Dispatch final {
+  std::uint32_t from{};
+  std::size_t executed{};
+};
+
 struct Result final {
   EngineEvent event{};
   arm64::CpuState cpu{};
@@ -180,6 +187,7 @@ struct Result final {
   std::vector<std::byte> data;
   std::uint64_t arena_resets{};
   unsigned multiword_dispatches_after_reset{};
+  std::vector<Dispatch> after_reset;
 };
 
 [[nodiscard]] Result run_chain(Region &region, bool thumb, bool single_step,
@@ -204,11 +212,15 @@ struct Result final {
   for (unsigned dispatch = 0;
        dispatch < 100000U && result.event == EngineEvent::continued; ++dispatch) {
     std::size_t executed = 0;
+    const std::uint32_t from = key::key_pc(cpu.pc);
     result.event = executor.run_a32_block(cpu, memory, region.generation(), executed);
     result.retired += executed;
     result.arena_resets = executor.cache_validation_diagnostics().arena_resets;
-    if (result.arena_resets != 0 && executed > 1)
-      ++result.multiword_dispatches_after_reset;
+    if (result.arena_resets != 0) {
+      result.after_reset.push_back({from, executed});
+      if (executed > 1)
+        ++result.multiword_dispatches_after_reset;
+    }
   }
   result.cpu = cpu;
   result.fault_address = executor.fault_address();
@@ -314,6 +326,19 @@ void side_exits_survive_a_cache_clear(unsigned long generation) {
       fail(thumb, "side exits: the faulting block did not run to the fault");
     if (native.data != control.data)
       fail(thumb, "side exits: the memory differs from the control");
+    /* A side exit that was forgotten leaves two ordinary exits with the same
+     * effects, so a dispatch after a reset has to show the one translation:
+     * in an odd block, where the BNE is not taken, from the BNE or before (the
+     * crossing load may return ahead of the rest) through the branch after the
+     * store, instructions 0 to 5. */
+    const std::uint32_t unit = thumb ? 2U : 4U;
+    if (std::ranges::none_of(native.after_reset, [&](const Dispatch &d) {
+          const std::size_t at = d.from - base;
+          const std::size_t block = at / stride, first = at % stride / unit;
+          return block % 2U == 1U && block + 1U < blocks && first <= 3U &&
+                 d.executed == 6U - first;
+        }))
+      fail(thumb, "side exits: no dispatch after a reset ran on past the BNE");
   }
 }
 
