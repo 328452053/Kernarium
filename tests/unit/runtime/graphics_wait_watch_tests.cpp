@@ -7,6 +7,7 @@
  */
 #include "graphics_wait_watch.hpp"
 #include "require.hpp"
+#include "scratch_directory.hpp"
 #include "session_record.hpp"
 
 #include <atomic>
@@ -276,8 +277,9 @@ void the_session_record_gets_the_graphics_slot()
 	require(uml::runtime::start_graphics_wait_watch() == nullptr,
 		"a watch with no session");
 	uml::runtime::reset_session_record();
-	char path[] = "/tmp/uml-graphics-watch-XXXXXX";
-	const int made = mkstemp(path);
+	std::string path =
+		uml::testing::scratch_template("uml-graphics-watch-XXXXXX");
+	const int made = mkstemp(path.data());
 	require(made >= 0);
 	(void)close(made);
 	const std::vector<std::string> arguments;
@@ -295,6 +297,18 @@ void the_session_record_gets_the_graphics_slot()
 		held.wait();
 		figures.endCall();
 	}};
+	/* A failed check leaves the scope with the thread still in its call. */
+	const struct Joined final {
+		Held &held;
+		std::thread &thread;
+		~Joined()
+		{
+			if (thread.joinable()) {
+				held.release();
+				thread.join();
+			}
+		}
+	} joined{held, service};
 	const auto record = [&path] {
 		std::ifstream file{path};
 		const std::string text{std::istreambuf_iterator<char>{file},
@@ -332,7 +346,7 @@ void the_session_record_gets_the_graphics_slot()
 		slot);
 	figures.withdrawRing();
 	uml::runtime::reset_session_record();
-	(void)unlink(path);
+	(void)unlink(path.c_str());
 }
 
 } // namespace
