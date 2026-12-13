@@ -27,12 +27,12 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPOSITORY = HERE.parents[3]
 sys.path.insert(0, str(REPOSITORY / "tests/integration/support"))
-sys.path.insert(0, str(REPOSITORY / "tools"))
+import android_test_launcher  # noqa: E402
 import aot_start  # noqa: E402
-import boot_android  # noqa: E402
 import cts_tradefed  # noqa: E402
 import slot_ports  # noqa: E402
 
+boot_android = android_test_launcher.boot_android
 BOOT = REPOSITORY / "tools/boot_android.py"
 PORTS = re.compile(r"^cts-session: adb-port ([0-9]+) vnc-port ([0-9]+)$", re.MULTILINE)
 PROVISIONED = re.compile(r"^Guest (?:provisioned|was already provisioned)\.$", re.MULTILINE)

@@ -51,10 +51,8 @@ REPOSITORY = HERE.parents[2]
 # Standalone runners must not leave source-adjacent bytecode caches.
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(HERE / "cts"))
-sys.path.insert(0, str(REPOSITORY / "tools"))
 sys.path.insert(0, str(REPOSITORY / "tests/integration/support"))
-import android_instance  # noqa: E402
-import boot_android  # noqa: E402
+import android_test_launcher  # noqa: E402
 import cts_guest  # noqa: E402
 import cts_list  # noqa: E402
 import cts_plan  # noqa: E402
@@ -63,6 +61,8 @@ import cts_tradefed  # noqa: E402
 import cts_verdict  # noqa: E402
 import slot_ports  # noqa: E402
 
+boot_android = android_test_launcher.boot_android
+android_instance = boot_android.android_instance
 SCHEMA = 1
 PLATFORM = "macos"
 # The place whose jobs this runner's guests carry.
