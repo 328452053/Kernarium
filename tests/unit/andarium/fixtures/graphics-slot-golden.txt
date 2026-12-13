@@ -24,9 +24,7 @@ stall 1, 15 s snapshot: 2023-11-14T22:13:37Z, at 17.520 s, the guest had waited 
  host: memory pressure critical; app pausing graphics: no (changed 2 times, last 17.520 s before this)
  GPU memory reclaims: 1, last took 0.020 s, longest since the app started 0.020 s
  errors: 1 error replies to the guest (last invalid parameter), 0 renderer errors (last code 0)
- where the service thread was (waiting), innermost first:
-  libsystem_kernel.dylib [image+0x1a2b]
-  Metal [image+0xfeed]
+ where the service thread was (waiting): in the same frames as last listed above
 
 stall 1, recovered: 2023-11-14T22:13:38Z, at 18.020 s, the guest had waited 16.520 s
  control queue: guest posted 1, device returned 1, device took up to 1 (ring positions, they wrap at 65536)
@@ -40,12 +38,8 @@ stall 1, recovered: 2023-11-14T22:13:38Z, at 18.020 s, the guest had waited 16.5
 
 slow call: ended 2023-11-14T22:13:24Z; began at 1.500 s, took 3.000 s: command TRANSFER_TO_HOST_2D (0x105) of context 3
  of that, creating and waiting for fences 0.000 s, reclaiming GPU memory 0.000 s
- where the service thread was (waiting), innermost first:
-  libsystem_kernel.dylib [image+0x1a2b]
-  Metal [image+0xfeed]
+ where the service thread was (waiting): in the same frames as last listed above
 
 slow call: ended 2023-11-14T22:13:21Z; began at 0.000 s, took 1.500 s: command SUBMIT_3D (0x207) of context 3
  of that, creating and waiting for fences 1.500 s, reclaiming GPU memory 0.000 s
- where the service thread was (waiting), innermost first:
-  libsystem_kernel.dylib [image+0x1a2b]
-  Metal [image+0xfeed]
+ where the service thread was (waiting): in the same frames as last listed above

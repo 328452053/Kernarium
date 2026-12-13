@@ -14,6 +14,8 @@
 #include <poll.h>
 #include <pthread.h>
 #include <pthread/qos.h>
+#include <span>
+#include <string_view>
 #include <sys/event.h>
 #include <thread>
 #include <unistd.h>
@@ -53,7 +55,7 @@ constexpr uintptr_t wake_event = 2;
  * stopped at, its link register and then each saved one. No lock is taken and
  * nothing allocated while the thread is held. */
 [[nodiscard]] std::size_t frames_of(thread_act_t thread,
-	std::array<std::uint64_t, graphics_wait::stack_frame_limit> &addresses)
+	std::array<std::uint64_t, graphics_wait::stack_walk_limit> &addresses)
 	noexcept
 {
 	if (thread_suspend(thread) != KERN_SUCCESS)
@@ -104,12 +106,18 @@ constexpr std::uint64_t symbol_reach = 0x10000;
 	Dl_info found{};
 	if (dladdr(reinterpret_cast<const void *>(address), &found) == 0 ||
 	    found.dli_fname == nullptr || found.dli_fbase == nullptr)
-		return {.image = "?", .offset = address};
+		/* The address itself would say where the process was loaded. */
+		return {.image = "?", .system = true};
+	const std::string_view path{found.dli_fname};
 	const char *name = std::strrchr(found.dli_fname, '/');
 	graphics_wait::Frame frame{
 		.image = name != nullptr ? name + 1 : found.dli_fname,
 		.offset = address -
-			reinterpret_cast<std::uint64_t>(found.dli_fbase)};
+			reinterpret_cast<std::uint64_t>(found.dli_fbase),
+		.system = path.starts_with("/usr/lib/") ||
+			path.starts_with("/System/") ||
+			/* A Simulator keeps its system under its runtime. */
+			path.find("/RuntimeRoot/") != std::string_view::npos};
 	const auto symbol_start =
 		reinterpret_cast<std::uint64_t>(found.dli_saddr);
 	if (found.dli_sname != nullptr && symbol_start != 0 &&
@@ -151,7 +159,7 @@ public:
 			    reinterpret_cast<thread_info_t>(&basic), &words) !=
 			    KERN_SUCCESS)
 			return stack;
-		std::array<std::uint64_t, graphics_wait::stack_frame_limit>
+		std::array<std::uint64_t, graphics_wait::stack_walk_limit>
 			addresses{};
 		const std::size_t count = frames_of(target, addresses);
 		if (count == 0)
@@ -160,9 +168,11 @@ public:
 		stack.waiting = basic.run_state != TH_STATE_RUNNING;
 		/* dladdr takes the loader's lock, so only after the thread runs
 		 * again. */
+		std::array<graphics_wait::Frame, graphics_wait::stack_walk_limit>
+			walked{};
 		for (std::size_t index = 0; index < count; ++index)
-			stack.frames[index] = describe(addresses[index]);
-		stack.count = count;
+			walked[index] = describe(addresses[index]);
+		graphics_wait::keep_frames(stack, std::span{walked}.first(count));
 		return stack;
 	}
 };

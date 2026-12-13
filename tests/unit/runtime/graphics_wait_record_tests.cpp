@@ -70,8 +70,12 @@ public:
 	Stack sample(std::uint32_t) noexcept override
 	{
 		++samples;
+		if (varied)
+			stack.frames[0].offset = static_cast<std::uint64_t>(samples);
 		return stack;
 	}
+	/* Every sample finds other frames than the one before it. */
+	bool varied{};
 };
 
 [[nodiscard]] Stack two_frames() noexcept
@@ -436,11 +440,82 @@ void only_the_first_stall_and_the_newest_records_are_kept()
 		scene.log.record(5).kind == Freeze::recovered);
 }
 
+/* A compile is deep in the system's libraries before the frame that asked for
+ * it: that frame and its callers are kept whatever is above them. */
+void a_deep_stack_keeps_what_is_not_the_systems()
+{
+	std::array<Frame, stack_walk_limit> walked{};
+	const auto walk = [&](std::size_t system_frames) {
+		for (std::size_t index = 0; index < walked.size(); ++index)
+			walked[index] = {
+				.image = index < system_frames ? "Metal" :
+								 "KosmicKrisp",
+				.offset = 0x1000 + index,
+				.system = index < system_frames};
+	};
+	Stack stack{};
+	walk(31);
+	keep_frames(stack, walked);
+	require(stack.count == stack_frame_limit &&
+		stack.gap_at == stack_head_frames &&
+		stack.omitted == 31 - stack_head_frames);
+	require(stack.frames[0].offset == 0x1000 &&
+		stack.frames[stack_head_frames - 1].offset ==
+			0x1000 + stack_head_frames - 1 &&
+		stack.frames[stack_head_frames].offset == 0x1000 + 31 &&
+		stack.frames[stack_frame_limit - 1].offset ==
+			0x1000 + 31 + stack_frame_limit - stack_head_frames -
+				1,
+		"not the first frames of ours");
+	/* With few system frames nothing is left out. */
+	walk(stack_head_frames);
+	keep_frames(stack, walked);
+	require(stack.count == stack_frame_limit && stack.omitted == 0 &&
+		stack.frames[stack_frame_limit - 1].offset ==
+			0x1000 + stack_frame_limit - 1);
+	/* Nor where everything fits, or nothing is ours. */
+	walk(10);
+	keep_frames(stack, std::span{walked}.first(12));
+	require(stack.count == 12 && stack.omitted == 0 &&
+		stack.frames[11].offset == 0x1000 + 11);
+	walk(walked.size());
+	keep_frames(stack, walked);
+	require(stack.count == stack_frame_limit && stack.omitted == 0 &&
+		stack.frames[stack_frame_limit - 1].offset ==
+			0x1000 + stack_frame_limit - 1);
+
+	/* The record says what it left out, and lists a stack once. */
+	Scene scene;
+	walk(31);
+	keep_frames(scene.probe.stack, walked);
+	scene.post();
+	(void)scene.look();
+	scene.figures.beginCall(GraphicsActivity::command, 0x207, 3);
+	require(scene.after(3 * second));
+	require(scene.after(12 * second));
+	std::string slot(slot_bytes, '\0');
+	slot.resize(scene.log.format(
+		slot.data(), slot.size(), 1'700'000'000, 1'700'000'100));
+	const std::size_t listed = slot.find("KosmicKrisp [image+0x101f]\n");
+	require(slot.find("  ... 25 frames of system libraries not listed ...\n"
+			  "  KosmicKrisp [image+0x101f]\n") !=
+			std::string::npos,
+		"the record does not say what it left out");
+	require(slot.find("KosmicKrisp [image+0x101f]\n", listed + 1) ==
+			std::string::npos &&
+			slot.find("(waiting): in the same frames as last listed "
+				  "above\n") != std::string::npos,
+		"a stack is listed twice");
+}
+
 void the_slot_holds_whole_entries_and_no_more()
 {
 	Scene scene;
 	scene.probe.stack = two_frames();
 	scene.probe.stack.count = stack_frame_limit;
+	scene.probe.stack.gap_at = stack_head_frames;
+	scene.probe.stack.omitted = 40;
+	scene.probe.varied = true;
 	for (std::size_t index = 0; index < stack_frame_limit; ++index)
 		scene.probe.stack.frames[index] = {
 			.image = "a-framework-with-a-rather-long-name.dylib",
@@ -481,6 +556,15 @@ void the_slot_holds_whole_entries_and_no_more()
 	require(slot.find("\nstall 1, 3 s snapshot:") != std::string::npos &&
 			slot.find("\nstall 6, recovered:") != std::string::npos,
 		"the first stall or the newest record is missing");
+	/* The longest entry there is holds its whole stack. */
+	const std::size_t first = slot.find("\nstall 1, 3 s snapshot:");
+	const std::string_view entry{std::string_view{slot}.substr(
+		first, slot.find("\nstall ", first + 1) - first)};
+	std::size_t lines = 0;
+	for (std::size_t at = entry.find(" [image+0x"); at != entry.npos;
+	     at = entry.find(" [image+0x", at + 1))
+		++lines;
+	require(lines == stack_frame_limit, "a stack was cut");
 	/* Every slow call keeps its two lines, with or without a stack, in a
 	 * slot the records alone would fill too. */
 	for (const std::size_t size : {slot_bytes, slot_bytes / 2}) {
@@ -679,7 +763,8 @@ int main(int argc, char **argv)
 		a_restarted_guest_begins_a_record_of_its_own();
 		an_entry_has_the_wall_time_it_happened_at();
 		only_the_first_stall_and_the_newest_records_are_kept();
-		the_slot_holds_whole_entries_and_no_more();
+		a_deep_stack_keeps_what_is_not_the_systems();
+	the_slot_holds_whole_entries_and_no_more();
 		the_figures_wake_a_parked_watch();
 		require(argc == 2, "the golden slot file is not given");
 		the_slot_matches_the_golden_file(argv[1]);

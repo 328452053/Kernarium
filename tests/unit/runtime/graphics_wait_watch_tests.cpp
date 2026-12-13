@@ -246,10 +246,15 @@ void the_host_probe_takes_a_stack_and_leaves_the_thread_running()
 		require(stack.frames[index].image != nullptr &&
 			std::strchr(stack.frames[index].image, '/') == nullptr,
 			"a frame names a path");
-		own = own || std::strstr(stack.frames[index].image,
+		const bool ours = std::strstr(stack.frames[index].image,
 				      "graphics_wait_watch_tests") != nullptr;
-		system = system || std::strstr(stack.frames[index].image,
-					   "libsystem") != nullptr;
+		const bool systems = std::strstr(stack.frames[index].image,
+					 "libsystem") != nullptr;
+		require(!(ours && stack.frames[index].system) &&
+				(!systems || stack.frames[index].system),
+			"a frame is not told apart from the system's");
+		own = own || ours;
+		system = system || systems;
 	}
 	require(own && system, "the stack misses the thread's own frames");
 

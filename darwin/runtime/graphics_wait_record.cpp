@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <span>
 #include <string_view>
 
 namespace uml::runtime::graphics_wait {
@@ -20,7 +21,7 @@ using ::uml::platform::GraphicsWaitFigures;
 using ::uml::platform::GraphicsWaitSnapshot;
 
 /* The longest entry the record writes. */
-constexpr std::size_t entry_bytes = 3600;
+constexpr std::size_t entry_bytes = 5120;
 /* The most a function name takes in a line. */
 constexpr std::size_t symbol_chars = 72;
 
@@ -159,15 +160,38 @@ void call_subject(FixedText &text, const GraphicsCall &call) noexcept
 	}
 }
 
-void stack_lines(FixedText &text, const Stack &stack) noexcept
+[[nodiscard]] bool same_frames(const Stack &one, const Stack &other) noexcept
+{
+	if (one.count != other.count || one.gap_at != other.gap_at ||
+	    one.omitted != other.omitted)
+		return false;
+	for (std::size_t index = 0; index < one.count; ++index)
+		if (one.frames[index].image != other.frames[index].image ||
+		    one.frames[index].offset != other.frames[index].offset)
+			return false;
+	return true;
+}
+
+/* `listed` is the last stack the slot holds in full, or null. */
+void stack_lines(FixedText &text, const Stack &stack,
+	const Stack *listed) noexcept
 {
 	if (!stack.taken)
 		return;
 	text.text(" where the service thread was (")
-		.text(stack.waiting ? "waiting" : "running")
-		.text("), innermost first:\n");
+		.text(stack.waiting ? "waiting" : "running");
+	if (listed != nullptr && same_frames(stack, *listed)) {
+		text.text("): in the same frames as last listed above\n");
+		return;
+	}
+	text.text("), innermost first:\n");
 	for (std::size_t index = 0; index < stack.count; ++index) {
 		const Frame &frame = stack.frames[index];
+		if (stack.omitted != 0 && index == stack.gap_at) {
+			text.text("  ... ");
+			count(text, stack.omitted)
+				.text(" frames of system libraries not listed ...\n");
+		}
 		text.text("  ").printable(
 			frame.image != nullptr ? std::string_view{frame.image} :
 			std::string_view{"?"}, false);
@@ -183,7 +207,7 @@ void stack_lines(FixedText &text, const Stack &stack) noexcept
 }
 
 void record_entry(FixedText &text, const Record &record,
-	std::uint64_t start_ns) noexcept
+	std::uint64_t start_ns, const Stack *listed) noexcept
 {
 	const GraphicsWaitSnapshot &figures = record.figures;
 	text.text("\nstall ");
@@ -283,12 +307,13 @@ void record_entry(FixedText &text, const Record &record,
 		.text(error_reply_name(figures.lastErrorReply)).text("), ");
 	count(text, figures.rendererErrors).text(" renderer errors (last code ");
 	count(text, figures.lastRendererError).text(")\n");
-	stack_lines(text, record.stack);
+	stack_lines(text, record.stack, listed);
 }
 
 /* A slow call is its two lines, and its stack where the slot has room. */
 void long_entry(FixedText &text, const LongCall &kept,
-	std::uint64_t start_ns, bool with_stack) noexcept
+	std::uint64_t start_ns, bool with_stack,
+	const Stack *listed = nullptr) noexcept
 {
 	const GraphicsCall &call = kept.call.call;
 	text.text("\nslow call: ended ").utc(kept.ended_utc_ms / 1000);
@@ -304,10 +329,33 @@ void long_entry(FixedText &text, const LongCall &kept,
 	seconds(text, call.fenceNs).text(", reclaiming GPU memory ");
 	seconds(text, call.reclaimNs).text("\n");
 	if (with_stack)
-		stack_lines(text, kept.stack);
+		stack_lines(text, kept.stack, listed);
 }
 
 } // namespace
+
+void keep_frames(Stack &stack, std::span<const Frame> walked) noexcept
+{
+	std::size_t own = 0;
+	while (own < walked.size() && walked[own].system)
+		++own;
+	/* Nothing to leave out, or nothing further to reach. */
+	const bool deep = walked.size() > stack.frames.size() &&
+		own > stack_head_frames && own < walked.size();
+	const std::size_t head = deep ? stack_head_frames :
+		std::min(walked.size(), stack.frames.size());
+	std::copy_n(walked.begin(), head, stack.frames.begin());
+	stack.count = head;
+	stack.gap_at = 0;
+	stack.omitted = 0;
+	if (!deep)
+		return;
+	stack.gap_at = head;
+	stack.omitted = own - head;
+	for (std::size_t index = own;
+	     index < walked.size() && stack.count < stack.frames.size(); ++index)
+		stack.frames[stack.count++] = walked[index];
+}
 
 bool Log::collect_long_calls(std::uint64_t now_ns,
 	const GraphicsWaitSnapshot &seen, const GraphicsWaitFigures &figures,
@@ -529,24 +577,28 @@ std::size_t Log::format(char *slot, std::size_t size, std::int64_t base_unix,
 	};
 	/* The first stall's records in order, then the later ones and the slow
 	 * calls newest first: what a full slot leaves out is the oldest. */
-	for (std::size_t index = 0; index < first_count_; ++index) {
+	const Stack *listed = nullptr;
+	const auto append_record = [&](const Record &kept) {
 		FixedText made{entry, sizeof(entry)};
-		record_entry(made, first_[index], start_ns_);
-		append(made);
-	}
-	for (std::size_t index = record_count(); index > first_count_; --index) {
-		FixedText made{entry, sizeof(entry)};
-		record_entry(made, record(index - 1), start_ns_);
-		append(made);
-	}
+		record_entry(made, kept, start_ns_, listed);
+		if (append(made) && kept.stack.taken)
+			listed = &kept.stack;
+	};
+	for (std::size_t index = 0; index < first_count_; ++index)
+		append_record(first_[index]);
+	for (std::size_t index = record_count(); index > first_count_; --index)
+		append_record(record(index - 1));
 	for (std::size_t index = long_count(); index > 0; --index) {
 		const LongCall &kept = long_call(index - 1);
 		FixedText shorter{entry, sizeof(entry)};
 		long_entry(shorter, kept, start_ns_, false);
 		reserved -= std::min(reserved, shorter.size());
 		FixedText made{entry, sizeof(entry)};
-		long_entry(made, kept, start_ns_, true);
-		if (!append(made)) {
+		long_entry(made, kept, start_ns_, true, listed);
+		if (append(made)) {
+			if (kept.stack.taken)
+				listed = &kept.stack;
+		} else {
 			FixedText again{entry, sizeof(entry)};
 			long_entry(again, kept, start_ns_, false);
 			append(again);

@@ -6,6 +6,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 
 namespace uml::runtime::graphics_wait {
 
@@ -31,7 +32,12 @@ namespace uml::runtime::graphics_wait {
 
 inline constexpr std::uint64_t first_record_ns = 3'000'000'000ULL;
 inline constexpr std::uint64_t second_record_ns = 15'000'000'000ULL;
-inline constexpr std::size_t stack_frame_limit = 12;
+/* A Metal compile is some thirty frames of system libraries deep before the
+ * frame that asked for it: the walk goes further than the record keeps. */
+inline constexpr std::size_t stack_walk_limit = 64;
+inline constexpr std::size_t stack_frame_limit = 20;
+/* The innermost frames kept when system frames have to be left out. */
+inline constexpr std::size_t stack_head_frames = 6;
 /* The records of the session's first stall are kept, and the newest of the
  * later ones. */
 inline constexpr std::size_t first_stall_records = 3;
@@ -48,6 +54,8 @@ struct Frame final {
 	std::uint64_t offset{};
 	const char *symbol{};
 	std::uint64_t symbol_offset{};
+	/* In one of the system's libraries, or in no image at all. */
+	bool system{};
 };
 
 struct Stack final {
@@ -57,7 +65,14 @@ struct Stack final {
 	std::size_t count{};
 	/* Innermost first. */
 	std::array<Frame, stack_frame_limit> frames{};
+	/* System frames left out before frames[gap_at]. */
+	std::size_t gap_at{};
+	std::size_t omitted{};
 };
+
+/* Keeps of a walked stack what the record has room for: the innermost
+ * frames, and always the first that is not the system's with its callers. */
+void keep_frames(Stack &stack, std::span<const Frame> walked) noexcept;
 
 /* What the record asks of the host. */
 class Probe {
