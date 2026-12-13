@@ -77,7 +77,8 @@ void keep_frames(Stack &stack, std::span<const Frame> walked) noexcept;
 /* What the record asks of the host. */
 class Probe {
 public:
-	/* Whether the kick descriptor holds a kick nobody has read. */
+	/* Whether the kick descriptor holds what nobody has read: a kick, or
+	 * with in-band kicks any message of the front end. */
 	[[nodiscard]] virtual bool kick_pending(int descriptor) noexcept = 0;
 	/* The host's memory pressure level, as published. */
 	[[nodiscard]] virtual int memory_pressure() noexcept = 0;

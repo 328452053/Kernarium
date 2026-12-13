@@ -17,6 +17,7 @@
 #include <cstring>
 #include <functional>
 #include <memory>
+#include <poll.h>
 #include <string>
 #include <vector>
 
@@ -676,6 +677,49 @@ void theWaitFiguresFollowTheRequestQueue()
             "the figures kept a ring of a connection that ended");
 }
 
+/* A guest that kicks in-band, as Linux on a Darwin host does, gives the
+ * figures no kick descriptor: the watch gets the socket its kicks arrive on,
+ * which holds them while the service thread reads nothing. */
+void theWaitFiguresSeeAnInBandKickNobodyRead()
+{
+    uml::platform::GraphicsWaitFigures figures;
+    auto device = std::make_unique<HoldingDevice>(HoldingDevice::Options {
+        .keepsRequests = true, .figures = &figures});
+    auto* recorder = device.get();
+    VhostUserServer server {std::move(device)};
+    SplitRing ring;
+    TestQueue requests {ring, requestQueue, requestLayout};
+    const auto unread = [&] {
+        pollfd source {.fd = figures.kickDescriptor(), .events = POLLIN};
+        return ::poll(&source, 1, 0) == 1 && (source.revents & POLLIN) != 0;
+    };
+
+    withServerConnection(server, [&](int socket) {
+        auto backend = openBackendChannel(socket, negotiatedInband);
+        configureMemory(socket, ring.descriptor());
+        requests.start(socket, true, false);
+        require(figures.kickDescriptor() >= 0,
+                "in-band kicks left the watch nothing to poll");
+        require(!unread());
+
+        recorder->stallRuns = true;
+        requests.postRequest(1);
+        const protocol::VringState state {.index = requestQueue, .value = 0};
+        sendRequest(socket, protocol::VhostRequest::vringKick, bytesOf(state), {}, false);
+        awaitCondition([&] { return recorder->stalled.load(); });
+        require(!unread());
+        sendRequest(socket, protocol::VhostRequest::vringKick, bytesOf(state), {}, false);
+        require(unread(), "a kick the service thread had not read was not seen");
+        recorder->stallRuns = false;
+        (void)readConfig(socket, 0, 1);
+        require(!unread() && figures.snapshot().queue.kicks == 2);
+        recorder->finish(1);
+        requests.awaitCall();
+    });
+    require(figures.kickDescriptor() == -1,
+            "the figures kept a socket of a connection that ended");
+}
+
 } // namespace
 
 /* With a case's name as its argument, runs that case alone. */
@@ -714,6 +758,7 @@ int main(int argc, char** argv)
     cases.push_back({"features-behind-queued-disables", getFeaturesFollowsDisablesQueuedInAMapWait});
     cases.push_back({"failed-unmap-drops-ranges", failedUnmapDropsEveryRangeOfTheBackend});
     cases.push_back({"wait-figures", theWaitFiguresFollowTheRequestQueue});
+    cases.push_back({"wait-figures-in-band", theWaitFiguresSeeAnInBandKickNobodyRead});
     try {
         for (const auto& test : cases) {
             if (argc > 1 && std::string {argv[1]} != test.name)

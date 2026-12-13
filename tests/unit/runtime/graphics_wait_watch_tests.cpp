@@ -172,7 +172,7 @@ void the_watch_records_a_stall_sleeps_and_wakes()
 		require(within(3s,
 			[&] { return written.holds("\nstall 3, 3 s "); }),
 			"an unread kick did not wake the watch");
-		require(written.holds("; a kick unread now: yes\n"));
+		require(written.holds("; a kick or message from the guest unread now: yes\n"));
 		figures.setKickDescriptor(-1);
 		(void)close(ends[0]);
 		(void)close(ends[1]);

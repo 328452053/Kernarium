@@ -241,7 +241,7 @@ void record_entry(FixedText &text, const Record &record,
 	count(text, figures.queue.written)
 		.text(", skipped because the guest had them off ");
 	count(text, figures.queue.suppressed).text(", delayed ");
-	count(text, figures.queue.blocked).text("; a kick unread now: ")
+	count(text, figures.queue.blocked).text("; a kick or message from the guest unread now: ")
 		.text(record.kick_pending ? "yes" : "no").text("\n");
 
 	const GraphicsCall &call = figures.call;

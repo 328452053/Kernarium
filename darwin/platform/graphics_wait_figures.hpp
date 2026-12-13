@@ -276,11 +276,15 @@ public:
         }
     }
 
-    /* The kick descriptor the watch may poll to see a kick the service thread
-     * has not read; -1 when there is none. */
+    /* The descriptor the watch may poll to see a kick the service thread has
+     * not read: the kick's own, or the socket in-band kicks arrive on; -1
+     * when there is none. A change wakes a parked watch, to watch the new
+     * one. */
     void setKickDescriptor(int descriptor) noexcept
     {
-        kickDescriptor_.store(descriptor, std::memory_order_relaxed);
+        if (kickDescriptor_.exchange(descriptor, std::memory_order_relaxed) !=
+            descriptor)
+            noteActivity();
     }
 
     [[nodiscard]] int kickDescriptor() const noexcept
@@ -598,12 +602,12 @@ private:
             std::memory_order_relaxed);
     }
 
-    /* One store and one load with sequential consistency, so that a watch
-     * that parks either sees this activity or is woken by it. */
+    /* One write and one read with sequential consistency, so that a watch
+     * that parks either sees this activity or is woken by it. The service
+     * thread and the application's both come here. */
     void noteActivity() noexcept
     {
-        activity_.store(activity_.load(std::memory_order_relaxed) + 1U,
-            std::memory_order_seq_cst);
+        activity_.fetch_add(1U, std::memory_order_seq_cst);
         if (!parked_.load(std::memory_order_seq_cst))
             return;
         if (!parked_.exchange(false, std::memory_order_seq_cst))

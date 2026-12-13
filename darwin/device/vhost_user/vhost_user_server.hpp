@@ -162,6 +162,7 @@ private:
      * queue is first run, and withdrawn before the ring memory or its
      * addresses change. */
     void withdrawRing() noexcept;
+    void publishKickSource() noexcept;
     void resetConnection() noexcept;
     void resetDeviceState() noexcept;
     /* Drops every shared-memory range this backend published from the host

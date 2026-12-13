@@ -608,10 +608,25 @@ bool VhostUserServer::everyConfiguredRingIsEnabled() const noexcept {
 
 void VhostUserServer::resetQueues() noexcept {
     withdrawRing();
+    /* The watch lets go of a descriptor before it closes. */
     if (figures_ != nullptr)
         figures_->setKickDescriptor(-1);
     for (auto& queue : queues_)
         queue = Queue{};
+    publishKickSource();
+}
+
+/* What the graphics wait watch polls for a kick nobody has read: queue 0's
+ * kick descriptor, or with in-band kicks the connection's socket, which every
+ * message of the front end arrives on. */
+void VhostUserServer::publishKickSource() noexcept {
+    if (figures_ == nullptr)
+        return;
+    int descriptor = queues_[0].kickDescriptor.get();
+    if (descriptor < 0 &&
+        (negotiatedProtocolFeatures_ & protocol::protocolFeatureInbandNotifications) != 0)
+        descriptor = frontendDescriptor_;
+    figures_->setKickDescriptor(descriptor);
 }
 
 void VhostUserServer::clearMappings() noexcept {
@@ -746,6 +761,9 @@ void VhostUserServer::configureKick(VhostUserMessage& message) {
     }
 
     auto& queue = queues_[index];
+    /* The watch lets go of a descriptor before it closes. */
+    if (figures_ != nullptr && index == 0)
+        figures_->setKickDescriptor(-1);
     if (noDescriptor) {
         queue.kickDescriptor.reset();
         queue.polling = true;
@@ -755,8 +773,7 @@ void VhostUserServer::configureKick(VhostUserMessage& message) {
         queue.polling = false;
     }
     queue.started = true;
-    if (figures_ != nullptr && index == 0)
-        figures_->setKickDescriptor(queue.kickDescriptor.get());
+    publishKickSource();
 }
 
 void VhostUserServer::drainKick(std::uint32_t index) {
@@ -2315,6 +2332,7 @@ void VhostUserServer::handleMessage(int socket, VhostUserMessage& message) {
                 "shared-memory mapping requires backend requests and reply ack");
         }
         negotiatedProtocolFeatures_ = requestedProtocolFeatures;
+        publishKickSource();
         break;
     }
     case protocol::VhostRequest::getQueueNum:
@@ -2814,6 +2832,9 @@ void VhostUserServer::serveConnection(int connection, const std::atomic_bool& st
     }
     // Teardown can still wait on the backend channel; the socket is gone.
     frontendDescriptor_ = -1;
+    /* The socket closes below: the watch lets go of it first. */
+    if (figures_ != nullptr)
+        figures_->setKickDescriptor(-1);
     deferredFrontendMessages_.clear();
     /* The in-process service holds a second descriptor of this socket, for
      * stop(), so closing this one alone would leave the front-end sending to a

@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
@@ -81,6 +82,11 @@ public:
         /* The figures the transport keeps of the request queue. */
         uml::platform::GraphicsWaitFigures* figures {};
     };
+
+    /* While set, a request of the request queue waits on the server's
+     * thread, which then reads nothing more. */
+    std::atomic<bool> stallRuns {false};
+    std::atomic<bool> stalled {false};
 
     explicit HoldingDevice(Options options) : options_(options)
     {
@@ -161,6 +167,11 @@ public:
         std::span<const std::uint8_t> request,
         std::size_t) override
     {
+        for (unsigned waited = 0; index == requestQueue && stallRuns && waited < 10'000;
+             ++waited) {
+            stalled = true;
+            std::this_thread::sleep_for(std::chrono::milliseconds {1});
+        }
         const std::lock_guard lock {mutex_};
         ++runs_[index];
         if (index == requestQueue) {

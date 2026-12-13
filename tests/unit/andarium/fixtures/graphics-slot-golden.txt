@@ -4,7 +4,7 @@ stalls: 1, service calls of 1 s or longer: 2
 
 stall 1, 3 s snapshot: 2023-11-14T22:13:24Z, at 4.500 s, the guest had waited 3.000 s
  control queue: guest posted 1, device returned 0, device took up to 1 (ring positions, they wrap at 65536)
- since the session began: kicks 1, answers 0, interrupts sent 0, skipped because the guest had them off 0, delayed 0; a kick unread now: no
+ since the session began: kicks 1, answers 0, interrupts sent 0, skipped because the guest had them off 0, delayed 0; a kick or message from the guest unread now: no
  service thread: command TRANSFER_TO_HOST_2D (0x105) of context 3, for 3.000 s
  fences the device holds: 0
  fences that left since the wait began: 0 signalled by the GPU, 0 unblocked at 15 s, 0 forced without the GPU, 0 dropped with their context, 0 answered for a pause
@@ -17,7 +17,7 @@ stall 1, 3 s snapshot: 2023-11-14T22:13:24Z, at 4.500 s, the guest had waited 3.
 
 stall 1, 15 s snapshot: 2023-11-14T22:13:37Z, at 17.520 s, the guest had waited 16.020 s
  control queue: guest posted 1, device returned 0, device took up to 1 (ring positions, they wrap at 65536)
- since the session began: kicks 1, answers 0, interrupts sent 0, skipped because the guest had them off 0, delayed 0; a kick unread now: no
+ since the session began: kicks 1, answers 0, interrupts sent 0, skipped because the guest had them off 0, delayed 0; a kick or message from the guest unread now: no
  service thread: idle, waiting for work
  fences the device holds: 1, the oldest held for 13.000 s (context 3 ring 0, SUBMIT_3D (0x207), checked 40 times)
  fences that left since the wait began: 0 signalled by the GPU, 0 unblocked at 15 s, 0 forced without the GPU, 0 dropped with their context, 0 answered for a pause
@@ -28,7 +28,7 @@ stall 1, 15 s snapshot: 2023-11-14T22:13:37Z, at 17.520 s, the guest had waited 
 
 stall 1, recovered: 2023-11-14T22:13:38Z, at 18.020 s, the guest had waited 16.520 s
  control queue: guest posted 1, device returned 1, device took up to 1 (ring positions, they wrap at 65536)
- since the session began: kicks 1, answers 1, interrupts sent 1, skipped because the guest had them off 0, delayed 0; a kick unread now: no
+ since the session began: kicks 1, answers 1, interrupts sent 1, skipped because the guest had them off 0, delayed 0; a kick or message from the guest unread now: no
  service thread: idle, waiting for work
  fences the device holds: 0
  fences that left since the wait began: 1 signalled by the GPU, 0 unblocked at 15 s, 0 forced without the GPU, 0 dropped with their context, 0 answered for a pause
