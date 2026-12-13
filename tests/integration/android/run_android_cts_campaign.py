@@ -13,7 +13,8 @@ any guest illegal instruction stops the campaign (cts/cts_verdict.py).
 
 --output is the campaign folder. It holds every job and result: the same
 command resumes a campaign that stopped, and refuses one whose release,
-launcher, suite or settings differ. --shard K/N runs one of N balanced shares,
+launcher, suite or settings differ. --place restricts it to the modules of one
+place. --shard K/N runs one of N balanced shares,
 each in its own folder on any host, and --merge DIR... gives the one verdict of
 several folders. The exit status is 0 for PASS, 1 for FAIL, 3 for INCOMPLETE
 and 2 for a usage error.
@@ -226,7 +227,7 @@ def inputs_of(identities: Sequence[dict[str, Any]]) -> dict[str, str]:
         "release": f"{first['release_id']} (manifest {first['release_manifest_sha256'][:12]})",
         "suite": f"{first['suite']}, build {first['cts_build']}",
         "ahead-of-time component": "on" if first["aot"] else "OFF (not as a product runs it)",
-        "modules": f"{first['set']} set",
+        "modules": f"{first['set']} set" + (", restricted (--module, --place or --shard)" if first["restricted"] else ""),
         "launchers": ", ".join(sorted({i["emulator_sha256"][:12] for i in identities})),
         "guests": ", ".join(sorted({f"{i['platform']} {i['cpus']} vCPUs {i['memory']}" for i in identities})),
     }
@@ -370,6 +371,7 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
     parser.add_argument("--media", type=pathlib.Path, default=env.get("UML_ANDROID_CTS_MEDIA") or None)
     parser.add_argument("--set", choices=(*cts_list.SETS, "all"), default="release")
     parser.add_argument("--module", action="append", default=[], help="only this module (repeatable)")
+    parser.add_argument("--place", choices=cts_list.PLACES, help="only the modules of one place (not qualifying)")
     parser.add_argument("--shard", type=shard_option, help="K/N: the K-th of N balanced shares of the modules")
     parser.add_argument("--guests", type=int, default=1, help="guests at once on this host")
     parser.add_argument("--cpus", type=int, default=10, help="vCPUs of each guest")
@@ -398,6 +400,8 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
 
 def chosen_modules(options: argparse.Namespace, suite: cts_list.Suite) -> tuple[cts_list.Module, ...]:
     modules = cts_list.select(suite.modules, options.set, options.module)
+    if options.place:
+        modules = tuple(m for m in modules if m.where == options.place)
     if options.shard:
         modules = cts_plan.shard(modules, *options.shard)
     return modules
@@ -418,7 +422,7 @@ def identity_of(options: argparse.Namespace, suite: cts_list.Suite, modules: Seq
         "cpus": options.cpus,
         "memory": options.memory,
         "set": options.set,
-        "restricted": bool(options.module or options.shard),
+        "restricted": bool(options.module or options.shard or options.place),
         "modules": [module.key for module in modules],
     }
 
@@ -466,7 +470,9 @@ def merge(options: argparse.Namespace, suite: cts_list.Suite, known: cts_list.Kn
         folders.append((identity["platform"], state["jobs"], records))
     # A verdict over folders covers the whole set, so a missing share shows.
     modules = cts_list.select(suite.modules, options.set, options.module)
-    first = {**identities[0], "set": options.set, "restricted": bool(options.module)}
+    if options.place:
+        modules = tuple(m for m in modules if m.where == options.place)
+    first = {**identities[0], "set": options.set, "restricted": bool(options.module or options.place)}
     result = write_verdict(
         options.output, cts_verdict.evaluate(modules, folders, known), [first, *identities[1:]]
     )
