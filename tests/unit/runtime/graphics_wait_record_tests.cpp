@@ -758,6 +758,33 @@ void an_interrupt_the_guest_did_not_take_is_a_wait()
 	require(scene.log.record(1).kind == Freeze::recovered);
 }
 
+/* A queue that is never idle after a stall still counts the next stall's
+ * fences from just before it. */
+void a_busy_queue_does_not_carry_an_earlier_stalls_fences()
+{
+	Scene scene;
+	scene.post();
+	(void)scene.look();
+	require(scene.after(3 * second));
+	scene.figures.noteRetirement(GraphicsRetirement::relaxed);
+	scene.post();
+	scene.answer();
+	require(scene.after(millisecond));
+	/* Always a request in the ring, and always answered in turn. */
+	for (int round = 0; round < 20; ++round) {
+		scene.post();
+		scene.answer();
+		(void)scene.after(250 * millisecond);
+	}
+	require(scene.after(3 * second));
+	const Record &second_stall =
+		scene.log.record(scene.log.record_count() - 1);
+	require(second_stall.stall == 2 &&
+		second_stall.retired[static_cast<std::size_t>(
+			GraphicsRetirement::relaxed)] == 0,
+		"an earlier stall's fence was counted again");
+}
+
 void the_slot_matches_the_golden_file(const char *path)
 {
 	const std::string text = golden_text();
@@ -832,6 +859,7 @@ int main(int argc, char **argv)
 		the_figures_wake_a_parked_watch();
 		a_look_never_mixes_two_writes();
 		an_interrupt_the_guest_did_not_take_is_a_wait();
+		a_busy_queue_does_not_carry_an_earlier_stalls_fences();
 		require(argc == 2, "the golden slot file is not given");
 		the_slot_matches_the_golden_file(argv[1]);
 	} catch (const std::exception &error) {

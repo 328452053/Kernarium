@@ -22,6 +22,8 @@ using ::uml::platform::GraphicsWaitSnapshot;
 
 /* The longest entry the record writes. */
 constexpr std::size_t entry_bytes = 5120;
+/* A wait shorter than this is the ordinary run of the queue. */
+constexpr std::uint64_t settled_wait_ns = 500'000'000ULL;
 /* The most a function name takes in a line. */
 constexpr std::size_t symbol_chars = 72;
 
@@ -486,7 +488,8 @@ bool Log::look(std::uint64_t now_ns, const GraphicsWaitFigures &figures,
 		untold ? since(now_ns, seen.interruptBlockedNs) : 0});
 
 	if (!open_) {
-		if (queue_since_ == 0 && !fenced && !untold)
+		/* A queue that is busy without a pause moves this along too. */
+		if (waited < settled_wait_ns)
 			idle_retired_ = seen.fences.retirements;
 		if (waited >= first_record_ns) {
 			open_ = true;
@@ -499,6 +502,7 @@ bool Log::look(std::uint64_t now_ns, const GraphicsWaitFigures &figures,
 	} else if (waited < first_record_ns) {
 		add(seen.held ? Freeze::held : Freeze::recovered, now_ns,
 			since(now_ns, onset_ns_), seen, figures, probe);
+		idle_retired_ = seen.fences.retirements;
 		open_ = false;
 		changed = true;
 	} else if (!second_taken_ && waited >= second_record_ns) {
