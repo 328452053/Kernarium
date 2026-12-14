@@ -28,12 +28,12 @@ encoder were dropped in silence.
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  src/kosmickrisp/vulkan/kk_cmd_buffer.c        | 275 +++++++++++++++---
- src/kosmickrisp/vulkan/kk_cmd_buffer.h        |  94 +++++-
- src/kosmickrisp/vulkan/kk_cmd_draw.c          | 140 ++++++++-
+ src/kosmickrisp/vulkan/kk_cmd_buffer.h        |  97 +++++-
+ src/kosmickrisp/vulkan/kk_cmd_draw.c          | 141 ++++++++-
  src/kosmickrisp/vulkan/kk_queue.c             |  20 +-
  .../tests/test_command_buffer_consolidation.c |   2 +-
  .../vulkan/tests/test_commit_accounting.m     |  14 +-
- 6 files changed, 466 insertions(+), 79 deletions(-)
+ 6 files changed, 471 insertions(+), 78 deletions(-)
 
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 index f54689ce41c20054c2d5b3e8759127477eca41e8..228d587bf8c601868016a896704e527e58ece67a 100644
@@ -438,7 +438,7 @@ index f54689ce41c20054c2d5b3e8759127477eca41e8..228d587bf8c601868016a896704e527e
        mtl_dispatch_threads(encoder, grid.size, local_size);
     else
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
-index c3652ac94cd5d978f5b109a79b83bf0c392c2979..46708fa98b52f22a6071efc49c9af8e32cfc495b 100644
+index c3652ac94cd5d978f5b109a79b83bf0c392c2979..e1fabf10785b1f115e60f30ead2f569b7f18a738 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 @@ -365,6 +365,36 @@ struct kk_ts_stage_entry {
@@ -546,7 +546,17 @@ index c3652ac94cd5d978f5b109a79b83bf0c392c2979..46708fa98b52f22a6071efc49c9af8e3
     } metal;
     /* The most recent commit of this command buffer, which a replay waits for
      * (the commit record is reference counted). */
-@@ -521,6 +584,21 @@ void kk_cmd_buffer_set_vertex_amplification(struct kk_cmd_buffer *cmd,
+@@ -464,6 +527,9 @@ struct kk_cmd_buffer {
+     * heap_demand_B is what the segment's draws are known to reserve. */
+    struct kk_geometry_heap *heap;
+    bool heap_in_segment;
++   /* Whether a stage of the draw being recorded has taken the heap's address,
++    * which kk_heap() alone hands out. */
++   bool draw_takes_heap;
+    uint64_t heap_demand_B;
+    /* Every geometry heap this recording reserved from. Each holds a
+     * reference until the recording is reset, re-recorded or freed. */
+@@ -521,6 +587,21 @@ void kk_cmd_buffer_set_vertex_amplification(struct kk_cmd_buffer *cmd,
                                              uint32_t count);
  mtl_compute_encoder *cs_get_compute(struct kk_cmd_buffer *cmd);
  void cs_end(struct kk_cmd_buffer *cmd);
@@ -569,7 +579,7 @@ index c3652ac94cd5d978f5b109a79b83bf0c392c2979..46708fa98b52f22a6071efc49c9af8e3
                                         mtl_counter_heap *heap,
                                         uint32_t heap_size);
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index dcb973f803f23439c9a30a394d30582d685b36a1..6568192ff9c3de54c5601f7451880ccf173a017f 100644
+index dcb973f803f23439c9a30a394d30582d685b36a1..18db05ff797139100c4f62c2f3c168de36d44016 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
 @@ -418,6 +418,7 @@ kk_CmdBeginRendering(VkCommandBuffer commandBuffer,
@@ -589,7 +599,15 @@ index dcb973f803f23439c9a30a394d30582d685b36a1..6568192ff9c3de54c5601f7451880ccf
   *   and tessellation at the largest level its TCS can write, grows it before
   *   it is recorded and renders on its first submission. A bound past the cap
   *   grows the heap to the cap, and the GPU reports the rest.
-@@ -4213,7 +4214,7 @@ build_draw_data(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
+@@ -1751,6 +1752,7 @@ kk_heap(struct kk_cmd_buffer *cmd)
+    if (!cmd->heap_in_segment && !kk_heap_prepare(cmd, 0))
+       return 0;
+ 
++   cmd->draw_takes_heap = true;
+    return cmd->heap->bo->gpu;
+ }
+ 
+@@ -4213,7 +4215,7 @@ build_draw_data(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
     return draw;
  }
  
@@ -598,7 +616,7 @@ index dcb973f803f23439c9a30a394d30582d685b36a1..6568192ff9c3de54c5601f7451880ccf
   * poly_setup_unroll_for_draw() reserves for each of its draws, as if none had
   * a restart, summed over the entries or, when each is unrolled in a segment of
   * its own, for the largest one. */
-@@ -4287,18 +4288,102 @@ kk_tess_heap_bound(struct kk_cmd_buffer *cmd, const struct kk_draw_data *draw)
+@@ -4287,17 +4289,103 @@ kk_tess_heap_bound(struct kk_cmd_buffer *cmd, const struct kk_draw_data *draw)
            align64(patches * points * 8u, 16);
  }
  
@@ -705,11 +723,11 @@ index dcb973f803f23439c9a30a394d30582d685b36a1..6568192ff9c3de54c5601f7451880ccf
 -   data->restart_index = dyn->ia.primitive_restart_index;
 -   data->flatshade_first =
 -      dyn->rs.provoking_vertex == VK_PROVOKING_VERTEX_MODE_FIRST_VERTEX_EXT;
--
++   cmd->draw_takes_heap = false;
+ 
     /* Convert to indirect and process predicates. Skip draw if we fail. */
     if (data->predicate_count > 0 && !kk_predicate_draws(cmd, data))
-       return;
-@@ -4352,8 +4437,18 @@ kk_draw_flushed(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
+@@ -4352,8 +4440,18 @@ kk_draw_flushed(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
     }
     const uint64_t unroll_bound_B =
        unroll ? kk_unroll_heap_bound(data, discard_adjacency, unroll_each) : 0u;
@@ -730,7 +748,7 @@ index dcb973f803f23439c9a30a394d30582d685b36a1..6568192ff9c3de54c5601f7451880ccf
        if (!kk_convert_to_indirect_draw(cmd, data))
           return;
     } else {
-@@ -4473,6 +4568,12 @@ kk_draw_flushed(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
+@@ -4473,6 +4571,12 @@ kk_draw_flushed(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
           kk_flush_gfx_state(cmd);
  
        kk_dispatch_draw(cmd, draw_data);
@@ -738,12 +756,12 @@ index dcb973f803f23439c9a30a394d30582d685b36a1..6568192ff9c3de54c5601f7451880ccf
 +      /* Only a draw whose unroll still waits to go ahead of current is safe
 +       * from the heap reset of a later one. The flush above may have started
 +       * the encoder in a new command buffer, after the unroll was placed. */
-+      if (needs_heap && cmd->metal.current != unrolled_before)
++      if (cmd->draw_takes_heap && cmd->metal.current != unrolled_before)
 +         cmd->metal.current_reads_heap = true;
     }
  }
  
-@@ -4492,6 +4593,13 @@ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
+@@ -4492,6 +4596,13 @@ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
     kk_cmd_select_line_raster_variant(cmd);
     data->upload_mask = build_per_draw_upload_mask(cmd);
  
@@ -757,7 +775,7 @@ index dcb973f803f23439c9a30a394d30582d685b36a1..6568192ff9c3de54c5601f7451880ccf
     /* The state of a draw that runs compute before its render draw is flushed
      * to no encoder for that compute to read: the encoder that starts after the
      * compute marks all of it dirty and receives it again before the render
-@@ -4503,10 +4611,14 @@ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
+@@ -4503,10 +4614,14 @@ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
        .render_encoder_open = cmd->metal.render != NULL,
        .emulation = &emulation,
     };

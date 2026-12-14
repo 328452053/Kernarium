@@ -239,7 +239,7 @@ index 228d587bf8c601868016a896704e527e58ece67a..d28a3d23ba15ea80b1892c7a1bf4cb37
  kk_cmd_buffer_begin_ordered(struct kk_cmd_buffer *cmd)
  {
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
-index 46708fa98b52f22a6071efc49c9af8e32cfc495b..f0cab2d5ae233089834e588ff729054e91d8f341 100644
+index e1fabf10785b1f115e60f30ead2f569b7f18a738..aa5db1fe4ed9d8f170eb046b5275e38cadfa74ee 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 @@ -368,6 +368,8 @@ struct kk_ts_stage_entry {

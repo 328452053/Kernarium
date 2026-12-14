@@ -16,6 +16,7 @@ def main() -> None:
         [
             Shader("pre_render_heap_upload_vertex", "pre_render_heap_upload.vert"),
             Shader("pre_render_heap_views_vertex", "pre_render_heap_views.vert"),
+            Shader("pre_render_heap_store_vertex", "pre_render_heap_store.vert"),
             Shader("pre_render_heap_upload_fragment", "pre_render_heap_upload.frag"),
             Shader("pre_render_heap_sample_vertex", "pre_render_heap_sample.vert"),
             Shader("pre_render_heap_sample_fragment", "pre_render_heap_sample.frag"),

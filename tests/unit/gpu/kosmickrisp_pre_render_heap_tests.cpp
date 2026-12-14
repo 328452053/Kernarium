@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-// A layered or multiview pass whose strip draw needs the last provoking vertex:
-// the driver unrolls its indices into the geometry heap and the draw reads them
+// A layered or multiview pass whose draw reads from the geometry heap: a strip
+// that needs the last provoking vertex has its indices unrolled there, and an
+// indirect draw of a vertex stage the driver runs as compute has its vertices
 // there. A later draw of the same Vulkan command buffer whose unroll may run
 // ahead of its encoder resets that heap in a command buffer it places in front
 // of the current one, which must not be the one that still holds the layered
@@ -45,7 +46,10 @@ struct Scenario {
     bool layeredUnrolls = true;
     bool laterUnrolls = true;
     bool multiview = false;
+    // Two entries in one multi-draw, over the two halves of the target.
     bool multiDraw = false;
+    // An indirect draw of a list, by a vertex stage that writes memory.
+    bool indirectStore = false;
     // A pass before the layered one, so that the command buffer it begins in
     // already has an encoder.
     bool behindPass = false;
@@ -98,6 +102,11 @@ struct Device {
     Buffer layeredRead;
     Buffer outputRead;
     Buffer indices;
+    Buffer indirect;
+    Buffer sums;
+    VkDescriptorSetLayout storeSetLayout{};
+    VkDescriptorSet storeSet{};
+    VkPipelineLayout storeLayout{};
 
     template <typename T> T function(const char* name) const {
         const auto result = reinterpret_cast<T>(getDevice(device, name));
@@ -127,11 +136,16 @@ struct Device {
         createSet();
         layeredRead = createBuffer(layeredPixels * sizeof(std::uint16_t));
         outputRead = createBuffer(pixels * sizeof(std::uint32_t));
-        // A fan over the whole target, then its two halves: {0, 1, 2} and
-        // {0, 2, 3}.
-        constexpr std::array<std::uint16_t, 7> fan{0, 1, 2, 3, 0, 2, 3};
+        // A fan over the whole target, then its two halves. The halves name the
+        // repeated corners, so that a layered draw that reads their indices in
+        // place of its own, which count from its first vertex, picks others.
+        constexpr std::array<std::uint16_t, 10> fan{0, 1, 2, 3, 4, 1, 5, 4, 5, 3};
         indices = createBuffer(sizeof(fan), VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
         std::memcpy(indices.mapped, fan.data(), sizeof(fan));
+        constexpr VkDrawIndirectCommand list{6, layers, 0, 0};
+        indirect = createBuffer(sizeof(list), VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT);
+        std::memcpy(indirect.mapped, &list, sizeof(list));
+        createStoreSet();
 
         auto poolInfo =
             structure<VkCommandPoolCreateInfo>(VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO);
@@ -175,7 +189,10 @@ struct Device {
         queueInfo.queueCount = 1;
         queueInfo.pQueuePriorities = &priority;
         auto info = structure<VkDeviceCreateInfo>(VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO);
+        VkPhysicalDeviceFeatures features{};
+        features.vertexPipelineStoresAndAtomics = VK_TRUE;
         info.pNext = &vulkan13;
+        info.pEnabledFeatures = &features;
         info.queueCreateInfoCount = 1;
         info.pQueueCreateInfos = &queueInfo;
         info.enabledExtensionCount = std::uint32_t(extensions.size());
@@ -283,6 +300,43 @@ struct Device {
         plain.setLayoutCount = 1;
         plain.pSetLayouts = &setLayout;
         CHECK(CreatePipelineLayout, device, &plain, nullptr, &sampleLayout);
+    }
+
+    void createStoreSet() {
+        sums = createBuffer(64 * sizeof(std::uint32_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+        const VkDescriptorSetLayoutBinding binding{
+            0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr};
+        auto layout = structure<VkDescriptorSetLayoutCreateInfo>(
+            VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO);
+        layout.bindingCount = 1;
+        layout.pBindings = &binding;
+        CHECK(CreateDescriptorSetLayout, device, &layout, nullptr, &storeSetLayout);
+        const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1};
+        auto poolInfo =
+            structure<VkDescriptorPoolCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO);
+        poolInfo.maxSets = 1;
+        poolInfo.poolSizeCount = 1;
+        poolInfo.pPoolSizes = &size;
+        VkDescriptorPool descriptors{};
+        CHECK(CreateDescriptorPool, device, &poolInfo, nullptr, &descriptors);
+        auto allocate =
+            structure<VkDescriptorSetAllocateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO);
+        allocate.descriptorPool = descriptors;
+        allocate.descriptorSetCount = 1;
+        allocate.pSetLayouts = &storeSetLayout;
+        CHECK(AllocateDescriptorSets, device, &allocate, &storeSet);
+        const VkDescriptorBufferInfo buffer{sums.buffer, 0, VK_WHOLE_SIZE};
+        auto write = structure<VkWriteDescriptorSet>(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET);
+        write.dstSet = storeSet;
+        write.descriptorCount = 1;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        write.pBufferInfo = &buffer;
+        CALL(UpdateDescriptorSets, device, 1, &write, 0, nullptr);
+        auto plain =
+            structure<VkPipelineLayoutCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO);
+        plain.setLayoutCount = 1;
+        plain.pSetLayouts = &storeSetLayout;
+        CHECK(CreatePipelineLayout, device, &plain, nullptr, &storeLayout);
     }
 
     template <std::size_t VertexWords, std::size_t FragmentWords>
@@ -415,8 +469,15 @@ struct Device {
         const std::uint32_t vertices = scenario.layeredUnrolls ? 4 : 6;
         beginPass(layered, scenario.multiview ? 1 : layers, scenario.multiview ? viewMask : 0,
             scenario.layeredLoad, pipeline);
-        if (scenario.multiDraw) {
-            const std::array<VkMultiDrawInfoEXT, 2> entries{{{0, vertices}, {0, vertices}}};
+        if (scenario.indirectStore) {
+            CALL(CmdBindDescriptorSets, commands, VK_PIPELINE_BIND_POINT_GRAPHICS, storeLayout, 0,
+                1, &storeSet, 0, nullptr);
+            CALL(CmdDrawIndirect, commands, indirect.buffer, 0, 1, sizeof(VkDrawIndirectCommand));
+        } else if (scenario.multiDraw) {
+            // The strip's two triangles. The second starts at the first vertex,
+            // so that the later pass's indices, read in its place, would pick
+            // other corners.
+            const std::array<VkMultiDrawInfoEXT, 2> entries{{{1, 3}, {0, 3}}};
             CALL(CmdDrawMultiEXT, commands, std::uint32_t(entries.size()), entries.data(),
                 instances, 0, sizeof(VkMultiDrawInfoEXT));
         } else {
@@ -436,7 +497,7 @@ struct Device {
                 CALL(CmdDrawIndexed, commands, 4, 1, 0, 0, 0);
             else
                 for (std::uint32_t i = 0; i < scenario.laterDraws; ++i)
-                    CALL(CmdDrawIndexed, commands, 3, 1, i % 2 != 0 ? 4 : 0, 0, 0);
+                    CALL(CmdDrawIndexed, commands, 3, 1, i % 2 != 0 ? 7 : 4, 0, 0);
         } else {
             CALL(CmdDraw, commands, 6, 1, 0, 0);
         }
@@ -458,7 +519,10 @@ struct Device {
         const auto provokingMode = scenario.layeredUnrolls
             ? VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT
             : VK_PROVOKING_VERTEX_MODE_FIRST_VERTEX_EXT;
-        const auto first = scenario.multiview
+        const auto first = scenario.indirectStore
+            ? createPipeline(pre_render_heap_store_vertex, pre_render_heap_upload_fragment,
+                  storeLayout, VK_FORMAT_R16_UINT, topology, provokingMode)
+            : scenario.multiview
             ? createPipeline(pre_render_heap_views_vertex, pre_render_heap_upload_fragment,
                   uploadLayout, VK_FORMAT_R16_UINT, topology, provokingMode, viewMask)
             : createPipeline(pre_render_heap_upload_vertex, pre_render_heap_upload_fragment,
@@ -530,7 +594,7 @@ int main() {
     try {
         constexpr auto load = VK_ATTACHMENT_LOAD_OP_LOAD;
         constexpr auto discard = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-        constexpr std::array<Scenario, 12> scenarios{{
+        constexpr std::array<Scenario, 13> scenarios{{
             {.name = "both unroll"},
             {.name = "both unroll, the later pass loads", .laterLoad = load},
             {.name = "only the layered pass unrolls", .laterUnrolls = false},
@@ -541,9 +605,9 @@ int main() {
                 .layeredUnrolls = false,
                 .laterDraws = 2,
                 .laterLoad = load},
-            {.name = "a layered multi-draw, then two loading draws",
+            {.name = "a layered multi-draw over two halves, then loading draws",
                 .multiDraw = true,
-                .laterDraws = 2,
+                .laterDraws = 8,
                 .laterLoad = load},
             {.name = "enough loading draws to split", .laterDraws = 30, .laterLoad = load},
             {.name = "both unroll, multiview", .multiview = true},
@@ -551,6 +615,9 @@ int main() {
             {.name = "a loading layered pass behind another pass",
                 .behindPass = true,
                 .layeredLoad = load},
+            {.name = "an indirect layered draw of a stage that writes memory",
+                .layeredUnrolls = false,
+                .indirectStore = true},
         }};
         Device device;
         std::uint32_t wrong = 0;
