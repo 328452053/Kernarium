@@ -1023,6 +1023,15 @@ class Resume(unittest.TestCase):
                     runner.parse_arguments(bad)
 
 
+def free_port():
+    """A free port the harness accepts for a guest (below 65000)."""
+    while True:
+        with socket.create_server(("127.0.0.1", 0)) as probe:
+            port = probe.getsockname()[1]
+        if port < 65000:
+            return port
+
+
 class Quick(threading.Event):
     """A stop event whose waits are short, so that no test waits out a poll."""
 
@@ -1454,8 +1463,7 @@ exit 0""",
         self.write("report.xml", xml_report(xml_module("Cam", [("c#a", "pass")])))
         self.patch(cts_tradefed, "END_SECONDS", 0.2)
         self.patch(cts_guest, "POWER_OFF_SECONDS", 0.3)
-        with socket.create_server(("127.0.0.1", 0)) as probe:
-            port = probe.getsockname()[1]
+        port = free_port()
         self.spec = cts_device.DeviceSpec(
             device="device",
             app=state / "Andarium.app",
