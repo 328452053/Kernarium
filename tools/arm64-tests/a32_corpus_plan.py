@@ -328,6 +328,16 @@ def always(form: tm.FormModel) -> bool:
     return form.cond_low == 28 and form.conditional
 
 
+def beyond_the_xml(form: tm.FormModel, operands: dict) -> bool:
+    """An encoding the XML calls UNPREDICTABLE that executes (decode.cpp says why). No draw takes
+    one, so that each suite's cases stay as drawn; the suites add theirs by name."""
+    if form.name == "CMP_r_T2":
+        return operands["n"] < 8 and operands["m"] < 8
+    if form.name in ("STM_T2", "STMDB_T1", "LDM_T2", "LDMDB_T1"):
+        return bin(operands["registers"]).count("1") == 1
+    return False
+
+
 def usable(context: Context, form: tm.FormModel, word: int, allow_pc_write: bool = False):
     """The word with an always-true condition and its operands, or None."""
     isa = form.encoding.isa
@@ -335,6 +345,8 @@ def usable(context: Context, form: tm.FormModel, word: int, allow_pc_write: bool
         word = set_field(word, 28, 4, 14)
     result, operands = decode(context, isa, word)
     if result.status == "undefined" or result.form != form.name:
+        return None
+    if beyond_the_xml(form, operands):
         return None
     if not allow_pc_write and writes_pc(operands, form):
         return None
@@ -388,12 +400,6 @@ def alu_forms(context: Context):
         yield form
 
 
-def low_compare(form: tm.FormModel, operands: dict) -> bool:
-    """CMP (register) T2 of two low registers: UNPREDICTABLE in the XML, run as
-    the compare (decode.cpp says why)."""
-    return form.name == "CMP_r_T2" and operands["n"] < 8 and operands["m"] < 8
-
-
 def suite_alu(context: Context) -> list[Case]:
     cases = []
     for form in alu_forms(context):
@@ -401,8 +407,6 @@ def suite_alu(context: Context) -> list[Case]:
         chosen = []
         for word in candidate_words(context, form, 8):
             found = usable(context, form, word)
-            if found is not None and low_compare(form, found[1]):
-                continue  # low_compares() has these
             if found is not None and found[0] not in [w for w, _ in chosen]:
                 chosen.append(found)
             if len(chosen) == 8:

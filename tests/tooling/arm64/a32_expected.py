@@ -116,15 +116,9 @@ class Reference:
         try:
             ev.execute(self.program_ast(form))
         except evaluator.Outcome as outcome:
-            # CMP (register) T2 of two low registers executes although the XML
-            # calls it UNPREDICTABLE (decode.cpp says why).
-            executed = (
-                outcome.kind == "unpredictable"
-                and form.name == "CMP_r_T2"
-                and evaluator.to_int(ev.locals["n"]) < 8
-                and evaluator.to_int(ev.locals["m"]) < 8
-            )
-            if not executed:
+            if not (
+                outcome.kind == "unpredictable" and executes_although_unpredictable(form.name, ev)
+            ):
                 mapped = {
                     "nop": ("nop", "none"),
                     "unpredictable": ("undefined", "unpredictable"),
@@ -194,6 +188,24 @@ class Reference:
             result.cond = word >> form.cond_low & 0xF
         elif thumb and it_state & 0xF:
             result.cond = it_state >> 4
+
+
+def executes_although_unpredictable(form: str, ev) -> bool:
+    """The UNPREDICTABLE encodings that execute; decode.cpp says why."""
+    if form == "CMP_r_T2":
+        return all(evaluator.to_int(ev.locals[name]) < 8 for name in ("n", "m"))
+    if form not in ("STM_T2", "STMDB_T1", "LDM_T2", "LDMDB_T1"):
+        return False
+    n = evaluator.to_int(ev.locals["n"])
+    registers = evaluator.to_int(ev.locals["registers"])
+    if registers.bit_count() != 1 or n == 15 or registers >> 13 & 1:
+        return False
+    if ev.locals["wback"] and registers >> n & 1:
+        return False
+    pc = registers >> 15 & 1
+    if form.startswith("STM"):
+        return not pc
+    return not (pc and ev.it_active and not ev.it_last)
 
 
 def reserved_hint_violation(isa: str, word: int) -> bool:
