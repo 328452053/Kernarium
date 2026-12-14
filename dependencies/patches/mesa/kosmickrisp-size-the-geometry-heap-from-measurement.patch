@@ -175,7 +175,7 @@ index b16501d89a4447da46c9765cd87e54e8add420a8..bc56afd6293d53a6e3add7fea93f1906
  libkk_increment_ia(global uint32_t *ia_vertices,
                     global uint32_t *ia_primitives,
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
-index 8b120bb60ab863dce457f1dce010fda365d63db9..d32e393eee57a061371fba3ab25019416310d680 100644
+index b04be78d3290b40ea83708f175f97c540ab6fcd7..f54689ce41c20054c2d5b3e8759127477eca41e8 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 @@ -90,6 +90,8 @@ kk_cmd_release_resources(struct kk_device *dev, struct kk_cmd_buffer *cmd)
@@ -187,7 +187,7 @@ index 8b120bb60ab863dce457f1dce010fda365d63db9..d32e393eee57a061371fba3ab2501941
  }
  
  /* Ends Metal command buffer recording. The allocator stays with the recording
-@@ -215,6 +217,7 @@ kk_destroy_cmd_buffer(struct vk_command_buffer *vk_cmd_buffer)
+@@ -214,6 +216,7 @@ kk_destroy_cmd_buffer(struct vk_command_buffer *vk_cmd_buffer)
     }
     util_dynarray_fini(&cmd->ts_resolves);
     util_dynarray_fini(&cmd->ts_stage_map);
@@ -195,7 +195,7 @@ index 8b120bb60ab863dce457f1dce010fda365d63db9..d32e393eee57a061371fba3ab2501941
  
     vk_free(&pool->vk.alloc, cmd);
  }
-@@ -272,6 +275,7 @@ kk_create_cmd_buffer(struct vk_command_pool *vk_pool,
+@@ -271,6 +274,7 @@ kk_create_cmd_buffer(struct vk_command_pool *vk_pool,
  
     cmd->statistics_queries = UTIL_DYNARRAY_INIT;
     cmd->large_bos = UTIL_DYNARRAY_INIT;
@@ -203,7 +203,7 @@ index 8b120bb60ab863dce457f1dce010fda365d63db9..d32e393eee57a061371fba3ab2501941
  
     cmd->vk.dynamic_graphics_state.vi = &cmd->state.gfx._dynamic_vi;
     cmd->vk.dynamic_graphics_state.ms.sample_locations =
-@@ -302,7 +306,8 @@ kk_reset_cmd_buffer_internal(struct kk_cmd_buffer *cmd)
+@@ -301,7 +305,8 @@ kk_reset_cmd_buffer_internal(struct kk_cmd_buffer *cmd)
     cmd->uploader.offset = 0;
  
     memset(&cmd->state, 0, sizeof(cmd->state));
@@ -214,10 +214,10 @@ index 8b120bb60ab863dce457f1dce010fda365d63db9..d32e393eee57a061371fba3ab2501941
  
  static void
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
-index b336511725d2ef11c0ef2360bfa5c975a29c0ead..a22973ec793a1c35ae45c17e1292272c86535f21 100644
+index 05de93987b95165948361a652913c67846d7fc1c..c3652ac94cd5d978f5b109a79b83bf0c392c2979 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
-@@ -460,8 +460,17 @@ struct kk_cmd_buffer {
+@@ -457,8 +457,17 @@ struct kk_cmd_buffer {
     /* Owned large BOs */
     struct util_dynarray large_bos;
  
@@ -237,7 +237,7 @@ index b336511725d2ef11c0ef2360bfa5c975a29c0ead..a22973ec793a1c35ae45c17e1292272c
     /* Set at vkBeginCommandBuffer. One-time-submit buffers skip command
      * enqueueing in the trampolines since they can never be replayed. */
     bool one_time_submit;
-@@ -505,6 +514,9 @@ kk_get_descriptors_state(struct kk_cmd_buffer *cmd,
+@@ -502,6 +511,9 @@ kk_get_descriptors_state(struct kk_cmd_buffer *cmd,
   * failure the recording is in error and every encoder getter answers NULL; the
   * callers return at once. */
  bool kk_cmd_buffer_open(struct kk_cmd_buffer *cmd);
@@ -247,7 +247,7 @@ index b336511725d2ef11c0ef2360bfa5c975a29c0ead..a22973ec793a1c35ae45c17e1292272c
  void cs_start_render(struct kk_cmd_buffer *cmd);
  mtl_render_encoder *cs_get_render(struct kk_cmd_buffer *cmd);
  void kk_cmd_buffer_set_vertex_amplification(struct kk_cmd_buffer *cmd,
-@@ -527,10 +539,10 @@ kk_cmd_buffer_dirty_all_gfx(struct kk_cmd_buffer *cmd)
+@@ -524,10 +536,10 @@ kk_cmd_buffer_dirty_all_gfx(struct kk_cmd_buffer *cmd)
     cmd->state.gfx.dirty = ~0u;
     cmd->state.gfx.descriptors.root_dirty = true;
  

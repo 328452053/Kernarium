@@ -21,11 +21,11 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  src/kosmickrisp/vulkan/kk_cmd_buffer.h        | 17 +++-
  src/kosmickrisp/vulkan/kk_device.h            |  9 ++
  src/kosmickrisp/vulkan/kk_queue.c             | 67 +++++++++++---
- .../tests/test_command_buffer_consolidation.c | 82 ++++++++++++++++-
- 6 files changed, 242 insertions(+), 38 deletions(-)
+ .../tests/test_command_buffer_consolidation.c | 81 +++++++++++++++-
+ 6 files changed, 241 insertions(+), 38 deletions(-)
 
 diff --git a/docs/drivers/kosmickrisp/workarounds.rst b/docs/drivers/kosmickrisp/workarounds.rst
-index 30dcde0c221f0f7f2c40bef8226885bcbaee7410..254918b0cfdef0f0cd93c3575d79fcf098ef40e9 100644
+index fe33fa37ebb2097d0b9fa507df97bcde278c3cc1..6781c38b5e51ad9b3817c1345dec8ff2995201f0 100644
 --- a/docs/drivers/kosmickrisp/workarounds.rst
 +++ b/docs/drivers/kosmickrisp/workarounds.rst
 @@ -177,6 +177,14 @@ workaround, and ``kosmickrisp_layered_draw_multi_draw`` and
@@ -53,10 +53,10 @@ index 30dcde0c221f0f7f2c40bef8226885bcbaee7410..254918b0cfdef0f0cd93c3575d79fcf0
 +once the current one is full (see ``KK_WORKAROUND_26``). The command buffers
 +run in recording order.
  
- Nor does that command buffer take another encoder after it. With the layered
- encoder first and a render pass that is not layered following it there, the
+ The restart in a command buffer of its own does not remove the loss either. An
+ encoder whose command buffer starts while the one before it is still running
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
-index b393e8abc5dd8881c8eb57e9410a0acc299761f9..e5bf20dc85b758a1ebcd974ce7e28c8b4cc4a3b0 100644
+index 8be788f87ea0995ffd3a97ec0f30820d088658aa..47a37cadc8784072f074c674ea0b2f1b2fed1832 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 @@ -113,7 +113,11 @@ static void
@@ -120,7 +120,7 @@ index b393e8abc5dd8881c8eb57e9410a0acc299761f9..e5bf20dc85b758a1ebcd974ce7e28c8b
     cmd->metal.current = NULL;
     cmd->metal.begun = false;
     cmd->metal.current_has_encoder = false;
-@@ -262,6 +274,28 @@ release_uncommitted_metal(struct kk_cmd_buffer *cmd)
+@@ -261,6 +273,28 @@ release_uncommitted_metal(struct kk_cmd_buffer *cmd)
     cmd->last_submission = NULL;
  }
  
@@ -149,7 +149,7 @@ index b393e8abc5dd8881c8eb57e9410a0acc299761f9..e5bf20dc85b758a1ebcd974ce7e28c8b
  bool
  kk_cmd_buffer_open(struct kk_cmd_buffer *cmd)
  {
-@@ -280,14 +314,13 @@ kk_cmd_buffer_open(struct kk_cmd_buffer *cmd)
+@@ -279,14 +313,13 @@ kk_cmd_buffer_open(struct kk_cmd_buffer *cmd)
     if (primary == NULL)
        goto fail;
  
@@ -167,7 +167,7 @@ index b393e8abc5dd8881c8eb57e9410a0acc299761f9..e5bf20dc85b758a1ebcd974ce7e28c8b
  
     if (cmd->vk.base.object_name)
        mtl_command_buffer_set_label(primary, cmd->vk.base.object_name);
-@@ -296,6 +329,7 @@ kk_cmd_buffer_open(struct kk_cmd_buffer *cmd)
+@@ -295,6 +328,7 @@ kk_cmd_buffer_open(struct kk_cmd_buffer *cmd)
     cmd->metal.cmd_buf = primary;
     cmd->metal.current = primary;
     cmd->metal.allocator = allocator;
@@ -175,7 +175,7 @@ index b393e8abc5dd8881c8eb57e9410a0acc299761f9..e5bf20dc85b758a1ebcd974ce7e28c8b
     cmd->metal.begun = true;
     return true;
  
-@@ -477,9 +511,9 @@ kk_EndCommandBuffer(VkCommandBuffer commandBuffer)
+@@ -476,9 +510,9 @@ kk_EndCommandBuffer(VkCommandBuffer commandBuffer)
  }
  
  /* Ends current, encodes the compute recorded for it ahead of it, and makes a
@@ -188,7 +188,7 @@ index b393e8abc5dd8881c8eb57e9410a0acc299761f9..e5bf20dc85b758a1ebcd974ce7e28c8b
  static bool
  kk_cmd_buffer_new_part(struct kk_cmd_buffer *cmd, bool ordered)
  {
-@@ -496,13 +530,35 @@ kk_cmd_buffer_new_part(struct kk_cmd_buffer *cmd, bool ordered)
+@@ -495,13 +529,35 @@ kk_cmd_buffer_new_part(struct kk_cmd_buffer *cmd, bool ordered)
        return false;
     }
  
@@ -225,7 +225,7 @@ index b393e8abc5dd8881c8eb57e9410a0acc299761f9..e5bf20dc85b758a1ebcd974ce7e28c8b
     util_dynarray_append(&cmd->metal.extras, extra);
     cmd->metal.current = next;
     cmd->metal.current_has_encoder = false;
-@@ -527,9 +583,9 @@ kk_cmd_buffer_pre_render_split(struct kk_cmd_buffer *cmd)
+@@ -525,9 +581,9 @@ kk_cmd_buffer_pre_render_split(struct kk_cmd_buffer *cmd)
   * only once everything committed before it has completed, for the layered or
   * multiview render encoder about to open on it. A command buffer with no
   * encoder yet becomes that command buffer, and one that has encoders ends and
@@ -239,7 +239,7 @@ index b393e8abc5dd8881c8eb57e9410a0acc299761f9..e5bf20dc85b758a1ebcd974ce7e28c8b
  kk_cmd_buffer_begin_ordered(struct kk_cmd_buffer *cmd)
  {
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
-index 356a7c7ee5a7966caa2a1ea51cabd6d169bd40f4..9a064b275b1cbd9045654df1787709255ee1a923 100644
+index 390ca948fcee3c8e84b622bc9f763e76980c449a..c6efa8983492a885635798901dcd96ccae0bb3c3 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 @@ -368,6 +368,8 @@ struct kk_ts_stage_entry {
@@ -302,7 +302,7 @@ index 7bb8ebe609d109cd034f38c4bd885e7c0c19c468..9d7778258ddf64fe165c1e397af7aea3
  /* A take returns the newest allocator, so a workload that records fewer
   * submissions at once than the cache holds never takes the oldest, and their
 diff --git a/src/kosmickrisp/vulkan/kk_queue.c b/src/kosmickrisp/vulkan/kk_queue.c
-index e5d2ba8037a483a37e1e67c8f32f0edc522858a3..8640189b02173e7260893ee746d8c2d6f124df7e 100644
+index 75ab166176665c5ec09f41acfeee2239dc27ff12..0d03f4617a09449d5817b7b946cb6564334dad50 100644
 --- a/src/kosmickrisp/vulkan/kk_queue.c
 +++ b/src/kosmickrisp/vulkan/kk_queue.c
 @@ -52,7 +52,7 @@ struct kk_commit;
@@ -425,7 +425,7 @@ index e5d2ba8037a483a37e1e67c8f32f0edc522858a3..8640189b02173e7260893ee746d8c2d6
     recording->metal.cmd_buf = NULL;
     util_dynarray_clear(&recording->metal.extras);
     recording->metal.current = NULL;
-@@ -841,6 +878,9 @@ kk_queue_commit_recording(struct kk_queue *queue, struct kk_cmd_buffer *origin,
+@@ -840,6 +877,9 @@ kk_queue_commit_recording(struct kk_queue *queue, struct kk_cmd_buffer *origin,
                                  part->options);
        mtl_release(part->options);
        part->options = NULL;
@@ -435,7 +435,7 @@ index e5d2ba8037a483a37e1e67c8f32f0edc522858a3..8640189b02173e7260893ee746d8c2d6
     }
  
     *commit_out = commit;
-@@ -912,12 +952,15 @@ kk_queue_probe(struct kk_queue *queue)
+@@ -911,12 +951,15 @@ kk_queue_probe(struct kk_queue *queue)
     commit->feedback = kk_queue_feedback_ref(feedback);
     commit->allocator_cache =
        kk_command_allocator_cache_ref(dev->allocator_cache);
@@ -453,12 +453,12 @@ index e5d2ba8037a483a37e1e67c8f32f0edc522858a3..8640189b02173e7260893ee746d8c2d6
     mtl_begin_command_buffer(primary, allocator);
     mtl_end_command_buffer(primary);
 diff --git a/src/kosmickrisp/vulkan/tests/test_command_buffer_consolidation.c b/src/kosmickrisp/vulkan/tests/test_command_buffer_consolidation.c
-index ad5ba1fab027f02b66d82aa25312576962d1c896..9bb2b6c4b56ddff5fd28c544f6ad057732ce2e71 100644
+index 6682f6e3cf9b65ad368c17a33557a0afcc8e58d5..6c40ba3b4f67462c9cd799b20587820c815e7237 100644
 --- a/src/kosmickrisp/vulkan/tests/test_command_buffer_consolidation.c
 +++ b/src/kosmickrisp/vulkan/tests/test_command_buffer_consolidation.c
-@@ -24,7 +24,9 @@
-  * and an encoder of a pass that is not layered takes none otherwise. Each is
-  * committed as a part, a serial each, and the
+@@ -23,7 +23,9 @@
+  * a command buffer needs none, and an encoder of a pass that is not layered
+  * never does. Each is committed as a part of its own, a serial each, and the
   * recording lands in every layer, in the first submission and in the replay
 - * of the second one.
 + * of the second one. A recording with many such parts spreads them over
@@ -467,7 +467,7 @@ index ad5ba1fab027f02b66d82aa25312576962d1c896..9bb2b6c4b56ddff5fd28c544f6ad0577
   *
   * A single-view multiview pass is no layered draw to restart for: the
   * multiview lowering writes the one view's layer, so all its draws are one
-@@ -35,6 +37,7 @@
+@@ -34,6 +36,7 @@
  #include "kosmickrisp/vulkan/kk_cmd_buffer.h"
  #include "kosmickrisp/vulkan/kk_device.h"
  #include "kosmickrisp/vulkan/kk_queue.h"
@@ -475,7 +475,7 @@ index ad5ba1fab027f02b66d82aa25312576962d1c896..9bb2b6c4b56ddff5fd28c544f6ad0577
  
  #include <stdio.h>
  #include <stdlib.h>
-@@ -82,6 +85,8 @@ static const uint32_t quad_fragment_spirv[] =
+@@ -81,6 +84,8 @@ static const uint32_t quad_fragment_spirv[] =
  #define LAYERED_EXTENT 16u
  #define LAYERS         3u
  #define LAYERED_TEXEL  16u
@@ -484,7 +484,7 @@ index ad5ba1fab027f02b66d82aa25312576962d1c896..9bb2b6c4b56ddff5fd28c544f6ad0577
  
  struct points_push {
     int32_t layer;
-@@ -105,6 +110,28 @@ primary_ordered(VkCommandBuffer commands)
+@@ -104,6 +109,28 @@ primary_ordered(VkCommandBuffer commands)
     return kk_cmd_buffer_from_handle(commands)->metal.primary_ordered;
  }
  
@@ -513,7 +513,7 @@ index ad5ba1fab027f02b66d82aa25312576962d1c896..9bb2b6c4b56ddff5fd28c544f6ad0577
  static void
  serials(struct kk_device *dev, uint64_t *last, uint64_t *reported)
  {
-@@ -446,8 +473,8 @@ main(void)
+@@ -445,8 +472,8 @@ main(void)
        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
        .commandPool = pool,
        .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
@@ -524,7 +524,7 @@ index ad5ba1fab027f02b66d82aa25312576962d1c896..9bb2b6c4b56ddff5fd28c544f6ad0577
     CHECK(vkAllocateCommandBuffers(device, &command_info, commands) ==
           VK_SUCCESS);
     VkCommandBufferBeginInfo begin = {
-@@ -1019,6 +1046,55 @@ main(void)
+@@ -1014,6 +1041,54 @@ main(void)
     vkDestroyImage(device, view_image, NULL);
     vkFreeMemory(device, view_image_memory, NULL);
  
@@ -550,8 +550,7 @@ index ad5ba1fab027f02b66d82aa25312576962d1c896..9bb2b6c4b56ddff5fd28c544f6ad0577
 +   printf("a pass of %u layered draws recorded into %u Metal command buffers "
 +          "on %u allocators\n",
 +          MANY_DRAWS, many, many_allocators);
-+   /* One per draw and one for the copy after the pass. */
-+   CHECK(many == MANY_DRAWS + 1u && many_allocators >= 3u);
++   CHECK(many == MANY_DRAWS && many_allocators >= 3u);
 +   for (unsigned replay = 0; replay < 2u; replay++) {
 +      memset(layered_mapped, 0, layer_bytes * LAYERS);
 +      uint64_t before, reported;

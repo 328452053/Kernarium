@@ -426,10 +426,10 @@ index 0b96df9bcd249b7b3d7799d99e3e7b9004fe0730..e5e06a9d41edf68c10493dea8de630fc
        P_IND(ctx, "FragmentIn in [[stage_in]],\n");
        break;
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
-index 07616af575e5013e38f15bc32ef577b6b286e12d..8b120bb60ab863dce457f1dce010fda365d63db9 100644
+index 6ee0c66e84906d578a459137995554b8ab5b8340..b04be78d3290b40ea83708f175f97c540ab6fcd7 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
-@@ -254,7 +254,17 @@ kk_create_cmd_buffer(struct vk_command_pool *vk_pool,
+@@ -253,7 +253,17 @@ kk_create_cmd_buffer(struct vk_command_pool *vk_pool,
     {
        mtl_argument_table_descriptor *desc = mtl_new_argument_table_descriptor();
        /* Root at 0, samplers at 1 and per draw data at 2 */

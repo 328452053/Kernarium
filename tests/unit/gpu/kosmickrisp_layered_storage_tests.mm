@@ -37,8 +37,6 @@
  *  - the draws of a multiview pass with a single view all go to the same
  *    layer, so they restart nothing, though the multiview lowering writes that
  *    layer;
- *  - a layered or multiview pass's encoder is the last of its command buffer,
- *    so the work after the pass takes another;
  *  - vkCmdClearAttachments in such a pass still restarts, because its shader
  *    selects the layer;
  *  - a recording that Metal refuses an allocator late in the pass fails, gives
@@ -663,11 +661,10 @@ uint32_t single_view(Fixture& fixture) {
                 "allocators of at most %llu KiB\n",
         kSingleViewDraws, recording.command_buffers, recording.allocators,
         static_cast<unsigned long long>(recording.largest_allocator >> 10));
-    /* The recording's own, the one a multiview pass begins, and the one the
-     * copy after that pass begins. */
-    expect(recording.command_buffers == 3,
-        "a single-view multiview pass and the copy after it took " +
-            std::to_string(recording.command_buffers) + " command buffers, not 3");
+    /* The recording's own, and the one a multiview pass begins. */
+    expect(recording.command_buffers <= 2,
+        "a single-view multiview pass restarts per draw: " +
+            std::to_string(recording.command_buffers) + " command buffers");
     /* The driver keeps allocators of the pass before, with their storage; a
      * recording uses that storage and moves on only once it has grown one. */
     expect(recording.allocators == 1,

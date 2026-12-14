@@ -100,7 +100,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  create mode 100644 src/kosmickrisp/vulkan/tests/test_early_sample_mask_count.cpp
 
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
-index b9a47ced63b89c2d574c98d3047d497fe9c5c6c7..b336511725d2ef11c0ef2360bfa5c975a29c0ead 100644
+index 6a0ec042b1ca2c50e0aab23f6d614e929c815ae2..05de93987b95165948361a652913c67846d7fc1c 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 @@ -57,6 +57,13 @@ struct kk_root_descriptor_table {

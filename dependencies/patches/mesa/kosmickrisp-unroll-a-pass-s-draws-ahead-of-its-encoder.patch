@@ -30,11 +30,11 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  src/kosmickrisp/vulkan/kk_cmd_draw.c          | 129 ++++++++-
  src/kosmickrisp/vulkan/kk_queue.c             |  19 +-
  .../tests/test_command_buffer_consolidation.c |   2 +-
- .../vulkan/tests/test_commit_accounting.m     |  16 +-
- 6 files changed, 443 insertions(+), 83 deletions(-)
+ .../vulkan/tests/test_commit_accounting.m     |  14 +-
+ 6 files changed, 445 insertions(+), 79 deletions(-)
 
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
-index d32e393eee57a061371fba3ab25019416310d680..b393e8abc5dd8881c8eb57e9410a0acc299761f9 100644
+index f54689ce41c20054c2d5b3e8759127477eca41e8..8be788f87ea0995ffd3a97ec0f30820d088658aa 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 @@ -94,18 +94,129 @@ kk_cmd_release_resources(struct kk_device *dev, struct kk_cmd_buffer *cmd)
@@ -188,16 +188,16 @@ index d32e393eee57a061371fba3ab25019416310d680..b393e8abc5dd8881c8eb57e9410a0acc
     if (cmd->metal.allocator) {
        kk_command_allocator_cache_give(dev->allocator_cache,
                                        cmd->metal.allocator);
-@@ -137,6 +254,8 @@ release_uncommitted_metal(struct kk_cmd_buffer *cmd)
+@@ -136,6 +253,8 @@ release_uncommitted_metal(struct kk_cmd_buffer *cmd)
+    cmd->metal.current = NULL;
     cmd->metal.begun = false;
     cmd->metal.current_has_encoder = false;
-    cmd->metal.current_has_layered = false;
 +   cmd->metal.current_has_compute = false;
 +   cmd->metal.current_input_barrier = false;
     cmd->metal.primary_ordered = false;
  
     kk_commit_unref(cmd->last_submission);
-@@ -196,9 +315,10 @@ kk_destroy_cmd_buffer(struct vk_command_buffer *vk_cmd_buffer)
+@@ -195,9 +314,10 @@ kk_destroy_cmd_buffer(struct vk_command_buffer *vk_cmd_buffer)
        mtl_release(cmd->drawable);
  
     /* Ensure closed command buffer for safe returns to pool */
@@ -209,7 +209,7 @@ index d32e393eee57a061371fba3ab25019416310d680..b393e8abc5dd8881c8eb57e9410a0acc
  
     mtl_release(cmd->argument_table);
  
-@@ -248,6 +368,7 @@ kk_create_cmd_buffer(struct vk_command_pool *vk_pool,
+@@ -247,6 +367,7 @@ kk_create_cmd_buffer(struct vk_command_pool *vk_pool,
        goto alloc_fail;
  
     cmd->metal.extras = UTIL_DYNARRAY_INIT;
@@ -217,7 +217,7 @@ index d32e393eee57a061371fba3ab25019416310d680..b393e8abc5dd8881c8eb57e9410a0acc
     cmd->ts_resolves = UTIL_DYNARRAY_INIT;
     cmd->statistics_ends = UTIL_DYNARRAY_INIT;
     cmd->ts_stage_map = UTIL_DYNARRAY_INIT;
-@@ -298,7 +419,7 @@ kk_reset_cmd_buffer_internal(struct kk_cmd_buffer *cmd)
+@@ -297,7 +418,7 @@ kk_reset_cmd_buffer_internal(struct kk_cmd_buffer *cmd)
     struct kk_device *dev = kk_cmd_buffer_device(cmd);
  
     /* Ensure closed command buffer so we can start it again */
@@ -226,7 +226,7 @@ index d32e393eee57a061371fba3ab25019416310d680..b393e8abc5dd8881c8eb57e9410a0acc
     release_uncommitted_metal(cmd);
     kk_cmd_release_resources(dev, cmd);
  
-@@ -350,49 +471,55 @@ kk_EndCommandBuffer(VkCommandBuffer commandBuffer)
+@@ -349,22 +470,55 @@ kk_EndCommandBuffer(VkCommandBuffer commandBuffer)
  {
     VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
  
@@ -238,35 +238,17 @@ index d32e393eee57a061371fba3ab25019416310d680..b393e8abc5dd8881c8eb57e9410a0acc
  
 -static void
 -kk_encoder_update_debug(struct kk_cmd_buffer *cmd, mtl_command_encoder *encoder)
--{
--   /* Since there are many Metal command buffers and encoders for each Vulkan
--    * command buffer, we need to copy debug state from Vulkan to Metal when
--    * new Metal objects are created. */
--   if (cmd->vk.base.object_name)
--      mtl_encoder_set_label(encoder, cmd->vk.base.object_name);
--
--   util_dynarray_foreach(&cmd->vk.labels, VkDebugUtilsLabelEXT, label)
--      mtl_encoder_push_debug_group(encoder, label->pLabelName);
--}
--
--/* Ends current and makes a new Metal command buffer current. Returns false,
-- * with the recording failed, when Metal or memory refuses. */
 +/* Ends current, encodes the compute recorded for it ahead of it, and makes a
 + * new command buffer on the same allocator current, ordered behind the
 + * committed work when asked. Returns false, with the recording failed, when
 + * Metal or memory refuses. */
- static bool
--kk_cmd_buffer_new_part(struct kk_cmd_buffer *cmd)
++static bool
 +kk_cmd_buffer_new_part(struct kk_cmd_buffer *cmd, bool ordered)
  {
-    struct kk_cmd_pool *pool = kk_cmd_buffer_pool(cmd);
--   mtl_command_buffer *extra = kk_cmd_pool_get_cmd_buf(pool);
--   mtl_command_buffer **slot =
--      extra ? util_dynarray_grow(&cmd->metal.extras, mtl_command_buffer *, 1)
--            : NULL;
--   if (!slot) {
--      if (extra)
--         kk_cmd_pool_return_cmd_buf(pool, extra);
+-   /* Since there are many Metal command buffers and encoders for each Vulkan
+-    * command buffer, we need to copy debug state from Vulkan to Metal when
+-    * new Metal objects are created. */
++   struct kk_cmd_pool *pool = kk_cmd_buffer_pool(cmd);
 +   mtl_command_buffer *next = kk_cmd_pool_get_cmd_buf(pool);
 +   /* Room for the new one and for the compute that goes ahead of current. */
 +   if (next == NULL ||
@@ -275,30 +257,28 @@ index d32e393eee57a061371fba3ab25019416310d680..b393e8abc5dd8881c8eb57e9410a0acc
 +                                    2u * sizeof(struct kk_metal_extra))) {
 +      if (next)
 +         kk_cmd_pool_return_cmd_buf(pool, next);
-       vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
-       return false;
-    }
- 
-    mtl_end_command_buffer(cmd->metal.current);
++      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
++      return false;
++   }
++
++   mtl_end_command_buffer(cmd->metal.current);
 +   kk_cmd_buffer_encode_pre_render(cmd);
 +
     if (cmd->vk.base.object_name)
--      mtl_command_buffer_set_label(extra, cmd->vk.base.object_name);
--   mtl_begin_command_buffer(extra, cmd->metal.allocator);
--   *slot = extra;
--   cmd->metal.current = extra;
+-      mtl_encoder_set_label(encoder, cmd->vk.base.object_name);
 +      mtl_command_buffer_set_label(next, cmd->vk.base.object_name);
 +   mtl_begin_command_buffer(next, cmd->metal.allocator);
 +   const struct kk_metal_extra extra = {.cmd_buf = next, .ordered = ordered};
 +   util_dynarray_append(&cmd->metal.extras, extra);
 +   cmd->metal.current = next;
-    cmd->metal.current_has_encoder = false;
-    cmd->metal.current_has_layered = false;
++   cmd->metal.current_has_encoder = false;
 +   cmd->metal.current_has_compute = false;
 +   cmd->metal.current_input_barrier = false;
 +   return !vk_command_buffer_has_error(&cmd->vk);
 +}
-+
+ 
+-   util_dynarray_foreach(&cmd->vk.labels, VkDebugUtilsLabelEXT, label)
+-      mtl_encoder_push_debug_group(encoder, label->pLabelName);
 +bool
 +kk_cmd_buffer_pre_render_split(struct kk_cmd_buffer *cmd)
 +{
@@ -307,33 +287,39 @@ index d32e393eee57a061371fba3ab25019416310d680..b393e8abc5dd8881c8eb57e9410a0acc
 +      return false;
 +   cmd->metal.pre_render.splits++;
 +   cmd->metal.pre_render.pass_unrolls = 0u;
-    return true;
++   return true;
  }
  
-@@ -412,16 +539,18 @@ kk_cmd_buffer_begin_ordered(struct kk_cmd_buffer *cmd)
+ /* KK_WORKAROUND_21: makes `current` a Metal command buffer the queue starts
+@@ -383,26 +537,7 @@ kk_cmd_buffer_begin_ordered(struct kk_cmd_buffer *cmd)
        return true;
     }
  
--   return kk_cmd_buffer_new_part(cmd);
+-   struct kk_cmd_pool *pool = kk_cmd_buffer_pool(cmd);
+-   mtl_command_buffer *extra = kk_cmd_pool_get_cmd_buf(pool);
+-   mtl_command_buffer **slot =
+-      extra ? util_dynarray_grow(&cmd->metal.extras, mtl_command_buffer *, 1)
+-            : NULL;
+-   if (!slot) {
+-      if (extra)
+-         kk_cmd_pool_return_cmd_buf(pool, extra);
+-      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+-      return false;
+-   }
+-
+-   mtl_end_command_buffer(cmd->metal.current);
+-   if (cmd->vk.base.object_name)
+-      mtl_command_buffer_set_label(extra, cmd->vk.base.object_name);
+-   mtl_begin_command_buffer(extra, cmd->metal.allocator);
+-   *slot = extra;
+-   cmd->metal.current = extra;
+-   cmd->metal.current_has_encoder = false;
+-   return true;
 +   return kk_cmd_buffer_new_part(cmd, true);
  }
  
- /* KK_WORKAROUND_21: leaves a command buffer that holds a layered or multiview
-- * render encoder to it, for any other encoder about to open. Returns false,
-- * with the recording failed, when Metal or memory refuses. */
-+ * render encoder to it, for any other encoder about to open. The one that
-+ * follows waits for nothing: the layered encoder's closing barrier orders it.
-+ * Returns false, with the recording failed, when Metal or memory refuses. */
- static bool
- kk_cmd_buffer_leave_layered(struct kk_cmd_buffer *cmd)
- {
--   return !cmd->metal.current_has_layered || kk_cmd_buffer_new_part(cmd);
-+   return !cmd->metal.current_has_layered ||
-+          kk_cmd_buffer_new_part(cmd, false);
- }
- 
  void
-@@ -445,7 +574,11 @@ cs_start_render(struct kk_cmd_buffer *cmd)
+@@ -425,7 +560,11 @@ cs_start_render(struct kk_cmd_buffer *cmd)
  
     cmd->metal.render = mtl_new_render_command_encoder_with_descriptor(
        cmd->metal.current, state->render_pass_descriptor);
@@ -343,10 +329,10 @@ index d32e393eee57a061371fba3ab25019416310d680..b393e8abc5dd8881c8eb57e9410a0acc
 +   if (cmd->metal.render == NULL)
 +      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
 +   cmd->metal.current_has_encoder |= cmd->metal.render != NULL;
-    cmd->metal.current_has_layered = layered && cmd->metal.render != NULL;
     cmd->render_draws = 0;
     cmd->post_render_timestamps_latched = false;
-@@ -539,6 +672,7 @@ cs_get_compute(struct kk_cmd_buffer *cmd)
+ 
+@@ -518,6 +657,7 @@ cs_get_compute(struct kk_cmd_buffer *cmd)
        mtl_compute_encoder *compute =
           mtl_new_compute_command_encoder(cmd->metal.current);
        cmd->metal.current_has_encoder |= compute != NULL;
@@ -354,7 +340,7 @@ index d32e393eee57a061371fba3ab25019416310d680..b393e8abc5dd8881c8eb57e9410a0acc
        if (compute == NULL) {
           /* Metal may refuse an encoder, and work recorded without one is
            * lost: the recording fails, which is also what keeps a timestamp
-@@ -642,6 +776,7 @@ end_encoder(struct kk_cmd_buffer *cmd, mtl_command_encoder *encoder)
+@@ -621,6 +761,7 @@ end_encoder(struct kk_cmd_buffer *cmd, mtl_command_encoder *encoder)
        mtl_compute_encoder *publish =
           mtl_new_compute_command_encoder(cmd->metal.current);
        cmd->metal.current_has_encoder |= publish != NULL;
@@ -362,7 +348,7 @@ index d32e393eee57a061371fba3ab25019416310d680..b393e8abc5dd8881c8eb57e9410a0acc
        if (!publish) {
           vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
        } else {
-@@ -835,12 +970,38 @@ kk_cmd_resolve_address(struct kk_cmd_buffer *cmd, VkDeviceAddressRangeKHR range,
+@@ -814,12 +955,38 @@ kk_cmd_resolve_address(struct kk_cmd_buffer *cmd, VkDeviceAddressRangeKHR range,
     return false;
  }
  
@@ -401,7 +387,7 @@ index d32e393eee57a061371fba3ab25019416310d680..b393e8abc5dd8881c8eb57e9410a0acc
     /* TODO_KOSMICKRISP Lighten barriers according to the actual requested
      * barrier. To take advantage of this we need to remove the chaining of
      * encoders. */
-@@ -1186,6 +1347,32 @@ kk_dispatch_precomp(struct kk_cmd_buffer *cmd, struct kk_grid grid,
+@@ -1165,6 +1332,32 @@ kk_dispatch_precomp(struct kk_cmd_buffer *cmd, struct kk_grid grid,
     struct kk_device *dev = kk_cmd_buffer_device(cmd);
     struct kk_precompiled_shader *prog = &dev->precompiled_cache.shaders[idx];
  
@@ -434,7 +420,7 @@ index d32e393eee57a061371fba3ab25019416310d680..b393e8abc5dd8881c8eb57e9410a0acc
     mtl_compute_encoder *encoder = cs_get_compute(cmd);
     if (!encoder)
        return;
-@@ -1199,12 +1386,6 @@ kk_dispatch_precomp(struct kk_cmd_buffer *cmd, struct kk_grid grid,
+@@ -1178,12 +1371,6 @@ kk_dispatch_precomp(struct kk_cmd_buffer *cmd, struct kk_grid grid,
     mtl_set_address(cmd->argument_table, data_gpu.gpu, 0u);
     mtl_compute_set_pipeline_state(encoder, prog->pipeline);
  
@@ -448,7 +434,7 @@ index d32e393eee57a061371fba3ab25019416310d680..b393e8abc5dd8881c8eb57e9410a0acc
        mtl_dispatch_threads(encoder, grid.size, local_size);
     else
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
-index a22973ec793a1c35ae45c17e1292272c86535f21..356a7c7ee5a7966caa2a1ea51cabd6d169bd40f4 100644
+index c3652ac94cd5d978f5b109a79b83bf0c392c2979..390ca948fcee3c8e84b622bc9f763e76980c449a 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 @@ -365,6 +365,36 @@ struct kk_ts_stage_entry {
@@ -513,9 +499,9 @@ index a22973ec793a1c35ae45c17e1292272c86535f21..356a7c7ee5a7966caa2a1ea51cabd6d1
     struct {
        mtl_command_allocator *allocator;
        /* The primary Metal command buffer. Only open, commit, reset and
-@@ -394,13 +430,35 @@ struct kk_cmd_buffer {
-        * so current takes no other. */
-       bool current_has_layered;
+@@ -391,13 +427,35 @@ struct kk_cmd_buffer {
+       /* Whether current has had an encoder opened on it. */
+       bool current_has_encoder;
        /* The primary begins a layered or multiview encoder, so the queue
 -       * orders it behind everything committed before. Every extra does. */
 +       * orders it behind everything committed before. An extra says so for
@@ -551,7 +537,7 @@ index a22973ec793a1c35ae45c17e1292272c86535f21..356a7c7ee5a7966caa2a1ea51cabd6d1
     } metal;
     /* The most recent commit of this command buffer, which a replay waits for
      * (the commit record is reference counted). */
-@@ -524,6 +582,19 @@ void kk_cmd_buffer_set_vertex_amplification(struct kk_cmd_buffer *cmd,
+@@ -521,6 +579,19 @@ void kk_cmd_buffer_set_vertex_amplification(struct kk_cmd_buffer *cmd,
                                              uint32_t count);
  mtl_compute_encoder *cs_get_compute(struct kk_cmd_buffer *cmd);
  void cs_end(struct kk_cmd_buffer *cmd);
@@ -760,7 +746,7 @@ index dcb973f803f23439c9a30a394d30582d685b36a1..d5b7b9761141248b683bd4757d2067ba
  }
  
 diff --git a/src/kosmickrisp/vulkan/kk_queue.c b/src/kosmickrisp/vulkan/kk_queue.c
-index bc79189b5176631453a5177e3e7e2977c63a765a..e5d2ba8037a483a37e1e67c8f32f0edc522858a3 100644
+index 3fb873965e201f5677546135701b1044d04f522e..75ab166176665c5ec09f41acfeee2239dc27ff12 100644
 --- a/src/kosmickrisp/vulkan/kk_queue.c
 +++ b/src/kosmickrisp/vulkan/kk_queue.c
 @@ -745,12 +745,14 @@ kk_queue_commit_recording(struct kk_queue *queue, struct kk_cmd_buffer *origin,
@@ -795,10 +781,10 @@ index bc79189b5176631453a5177e3e7e2977c63a765a..e5d2ba8037a483a37e1e67c8f32f0edc
     }
  
     recording->metal.allocator = NULL;
-@@ -801,7 +805,10 @@ kk_queue_commit_recording(struct kk_queue *queue, struct kk_cmd_buffer *origin,
+@@ -800,7 +804,10 @@ kk_queue_commit_recording(struct kk_queue *queue, struct kk_cmd_buffer *origin,
+    recording->metal.current = NULL;
     recording->metal.begun = false;
     recording->metal.current_has_encoder = false;
-    recording->metal.current_has_layered = false;
 +   recording->metal.current_has_compute = false;
 +   recording->metal.current_input_barrier = false;
     recording->metal.primary_ordered = false;
@@ -807,10 +793,10 @@ index bc79189b5176631453a5177e3e7e2977c63a765a..e5d2ba8037a483a37e1e67c8f32f0edc
     /* The previous submission of this command buffer is done with, or a replay
      * would not have been recorded (see kk_wait_for_last_submission). */
 diff --git a/src/kosmickrisp/vulkan/tests/test_command_buffer_consolidation.c b/src/kosmickrisp/vulkan/tests/test_command_buffer_consolidation.c
-index c067199079b5f593f8cdbf7584e442f1e70615aa..ad5ba1fab027f02b66d82aa25312576962d1c896 100644
+index 204050ede7da816008dddac51ce97207fc233662..6682f6e3cf9b65ad368c17a33557a0afcc8e58d5 100644
 --- a/src/kosmickrisp/vulkan/tests/test_command_buffer_consolidation.c
 +++ b/src/kosmickrisp/vulkan/tests/test_command_buffer_consolidation.c
-@@ -95,7 +95,7 @@ metal_command_buffers(VkCommandBuffer commands)
+@@ -94,7 +94,7 @@ metal_command_buffers(VkCommandBuffer commands)
     struct kk_cmd_buffer *cmd = kk_cmd_buffer_from_handle(commands);
     return cmd->metal.begun
               ? 1u + util_dynarray_num_elements(&cmd->metal.extras,
@@ -820,7 +806,7 @@ index c067199079b5f593f8cdbf7584e442f1e70615aa..ad5ba1fab027f02b66d82aa253125769
  }
  
 diff --git a/src/kosmickrisp/vulkan/tests/test_commit_accounting.m b/src/kosmickrisp/vulkan/tests/test_commit_accounting.m
-index a9b87c616f024b376fbffe8610311bcc09455aaa..293603d3a861da51513276488c9962c8d090b4ce 100644
+index 3119210e1290529c6cefd8d8bc705b94a969ccb5..da21e79f6334836f25515898a9b2b069b80d5509 100644
 --- a/src/kosmickrisp/vulkan/tests/test_commit_accounting.m
 +++ b/src/kosmickrisp/vulkan/tests/test_commit_accounting.m
 @@ -668,7 +668,7 @@ - (CFTimeInterval)GPUEndTime
@@ -859,22 +845,16 @@ index a9b87c616f024b376fbffe8610311bcc09455aaa..293603d3a861da51513276488c9962c8
        layered_submit(&f, 2);
        CHECK(atomic_load(&call_count) == 4);
        CHECK(calls[0].kind == CALL_COMMIT);
-@@ -752,12 +752,12 @@ - (CFTimeInterval)GPUEndTime
+@@ -751,7 +751,7 @@ - (CFTimeInterval)GPUEndTime
        layered_record(&scene, &scene.rendering, false, 2, true);
        CHECK(!cmd->metal.primary_ordered);
        CHECK(util_dynarray_num_elements(&cmd->metal.extras,
--                                       mtl_command_buffer *) == 3);
-+                                       struct kk_metal_extra) == 3);
-       layered_submit(&f, 4);
+-                                       mtl_command_buffer *) == 2);
++                                       struct kk_metal_extra) == 2);
+       layered_submit(&f, 3);
        kk_serials(feedback, &last, &reported);
-       CHECK(last == 12);
-       CHECK(p_atomic_read(&query_pool->stats.retire_serial[0]) == 12);
--      CHECK(queue->layer_order_value == 8);
-+      CHECK(queue->layer_order_value == 7);
-       for (unsigned p = 0; p < 4; p++)
-          deliver_report(p, false);
-       wait_released(created_buffers, "Metal command buffers of a commit");
-@@ -768,11 +768,11 @@ - (CFTimeInterval)GPUEndTime
+       CHECK(last == 11);
+@@ -767,11 +767,11 @@ - (CFTimeInterval)GPUEndTime
         * command buffers its layered passes began. */
        layered_record(&scene, &scene.rendering, false, 3, false);
        CHECK(util_dynarray_num_elements(&cmd->metal.extras,
