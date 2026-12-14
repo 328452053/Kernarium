@@ -21,7 +21,9 @@ import argparse
 import contextlib
 import dataclasses
 import json
+import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -45,7 +47,11 @@ import ios_device_reports  # noqa: E402
 import andarium  # noqa: E402
 
 # The state a thermal command prints as `thermal=STATE`.
-THERMAL_TOKEN = re.compile(r"\bthermal=(nominal|fair|serious|critical)\b")
+THERMAL_TOKEN = re.compile(r"\bthermal=(\S*)")
+THERMAL_STATES = ("nominal", "fair", "serious", "critical")
+LSOF = shutil.which("lsof") or "/usr/sbin/lsof"
+# How often an erase of a test guest is tried before it is left for the next run.
+ERASE_ATTEMPTS = 3
 # The line the Android runtime prints when it has composed the guest's cameras;
 # a switch that is off, and an iOS access that is denied, both say "blocked".
 CAMERA_LINE = re.compile(
@@ -109,6 +115,10 @@ class DeviceSpec:
     heartbeat_seconds: float = 120
     heartbeats: int = 5
     poll_seconds: float = 2.0
+    # How long a guest that the device's heat ends may take to power off before
+    # the application is ended, and the pause between two tries of an erase.
+    hot_off_seconds: float = 45
+    erase_retry_seconds: float = 10
     lock_poll_seconds: float = 60
     cool_poll_seconds: float = 30
     # How long a guest serves jobs: then it is ended, and the row it was on
@@ -138,6 +148,16 @@ def guest_record(camera: bool, cpus: int, memory_mib: int) -> dict[str, Any]:
     }
 
 
+def describe(error: BaseException) -> str:
+    """A tool's failure by its exit status or kind alone: its own words can hold
+    the device's selector or a path of this Mac, which no report may."""
+    if isinstance(error, subprocess.CalledProcessError):
+        return f"exit {error.returncode}"
+    if isinstance(error, subprocess.TimeoutExpired):
+        return "timed out"
+    return type(error).__name__
+
+
 def run(command: Sequence[str], timeout: float) -> subprocess.CompletedProcess[str]:
     """A bounded command; a timeout is returncode 124."""
     try:
@@ -160,11 +180,13 @@ class Lease:
     """The device lease, held while the worker runs. The command is run as
     `COMMAND... acquire LABEL SECONDS WAIT`, `renew LABEL SECONDS` and
     `release LABEL`; acquire exits 75 when the lease is not obtained in WAIT
-    seconds. A thread renews it; one that cannot is lost, and from then on the
-    worker touches nothing on the device."""
+    seconds, and renew and release refuse a label that does not hold it. A
+    thread renews it, and `check` renews it before a device command; a renewal
+    that fails means the lease is lost, and from then on the worker gives the
+    device no command."""
 
     SECONDS = 3600
-    RENEW_SECONDS = 1200
+    RENEW_SECONDS = 60
 
     def __init__(
         self,
@@ -184,51 +206,67 @@ class Lease:
 
     def acquire(self, stop: threading.Event) -> None:
         if not self.command:
-            return
-        # What the command says goes to a file, which is read when it fails.
-        with tempfile.TemporaryFile("w+") as output:
-            process = subprocess.Popen(
-                [
-                    *self.command,
-                    "acquire",
-                    self.label,
-                    str(self.SECONDS),
-                    str(int(self.wait_seconds)),
-                ],
-                stdin=subprocess.DEVNULL,
-                stdout=output,
-                stderr=subprocess.STDOUT,
-                text=True,
-            )
-            deadline = time.monotonic() + self.wait_seconds + 120
-            try:
-                while process.poll() is None:
-                    if stop.wait(2) or time.monotonic() > deadline:
-                        raise DeviceUnavailable(
-                            "the device lease was not obtained: interrupted or late"
-                        )
-            finally:
-                if process.poll() is None:
+            raise DeviceUnavailable("there is no device lease command", fatal=True)
+        self.lost.clear()
+        self.ended.clear()
+        process = subprocess.Popen(
+            [*self.command, "acquire", self.label, str(self.SECONDS), str(int(self.wait_seconds))],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        deadline = time.monotonic() + self.wait_seconds + 120
+        given_up = False
+        try:
+            while process.poll() is None:
+                if stop.wait(2) or time.monotonic() > deadline:
+                    given_up = True
+                    break
+        finally:
+            if process.poll() is None:
+                # Asked first, so the command can give up its place in a queue.
+                process.terminate()
+                try:
+                    process.wait(15)
+                except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait(30)
+        # A grant stands even if the run was told to stop meanwhile: it is held
+        # here, so that release gives it back.
+        if process.returncode == 0:
+            self.held = True
+            self.renewer = threading.Thread(target=self.renew, name="lease", daemon=True)
+            self.renewer.start()
+        if given_up:
             if process.returncode != 0:
-                output.seek(0)
-                said = " ".join(output.read().split())[-200:]
-                raise DeviceUnavailable(
-                    f"the device lease was not obtained in {int(self.wait_seconds / 60)} min "
-                    f"(exit {process.returncode}{': ' + said if said else ''})"
-                )
-        self.held = True
-        self.renewer = threading.Thread(target=self.renew, name="lease", daemon=True)
-        self.renewer.start()
+                # The command may have been granted the lease as it was ended.
+                run([*self.command, "release", self.label], 120)
+            raise DeviceUnavailable("the device lease was not obtained: interrupted or late")
+        if process.returncode != 0:
+            raise DeviceUnavailable(
+                f"the device lease was not obtained in {int(self.wait_seconds / 60)} min "
+                f"(exit {process.returncode})"
+            )
+
+    def renew_once(self) -> None:
+        result = run([*self.command, "renew", self.label, str(self.SECONDS)], 120)
+        if result.returncode != 0 and not self.ended.is_set():
+            self.note(f"the device lease could not be renewed (exit {result.returncode})")
+            self.lost.set()
 
     def renew(self) -> None:
-        while not self.ended.wait(self.renew_seconds):
-            result = run([*self.command, "renew", self.label, str(self.SECONDS)], 120)
-            if result.returncode != 0:
-                self.note(f"the device lease could not be renewed (exit {result.returncode})")
-                self.lost.set()
-                return
+        while not self.ended.wait(self.renew_seconds) and not self.lost.is_set():
+            self.renew_once()
+
+    def check(self) -> None:
+        """Raises unless the lease is still this run's, which renewing it asks
+        of its owner."""
+        if self.held and not self.lost.is_set():
+            self.renew_once()
+        if self.lost.is_set():
+            raise DeviceUnavailable("the device lease was lost", fatal=True)
+        if not self.held:
+            raise DeviceUnavailable("the device lease is not held", fatal=True)
 
     def release(self) -> None:
         """Always safe to call: it gives the lease back when it is held."""
@@ -246,6 +284,8 @@ class Tunnel:
     """The loopback tunnel from a port of this Mac to the guest's forward on the
     device, which iproxy keeps while the block runs."""
 
+    LISTEN_SECONDS = 15
+
     def __init__(self, program: str, device: str, port: int, log: Path, redact: Any) -> None:
         self.command = [program, "-u", device, f"{port}:{port}"]
         self.port, self.log, self.redact = port, log, redact
@@ -257,6 +297,18 @@ class Tunnel:
             probe.settimeout(1)
             return probe.connect_ex(("127.0.0.1", port)) == 0
 
+    def owns(self) -> bool:
+        """Whether the port's listener is this tunnel's own process. An open port
+        alone says nothing: another process may have taken it since it was
+        looked at."""
+        assert self.process is not None
+        pid = str(self.process.pid)
+        found = run([LSOF, "-nP", "-a", "-p", pid, f"-iTCP:{self.port}", "-sTCP:LISTEN", "-t"], 20)
+        return pid in found.stdout.split()
+
+    def running(self) -> bool:
+        return self.process is not None and self.process.poll() is None
+
     def __enter__(self) -> Tunnel:
         if self.open(self.port):
             raise cts_guest.GuestError(f"port {self.port} on this Mac is already in use")
@@ -264,8 +316,8 @@ class Tunnel:
         self.capture = ios_device.DeviceLog(self.output, self.redact)
         try:
             self.process = self.capture.start(self.command)
-            deadline = time.monotonic() + 15
-            while not self.open(self.port):
+            deadline = time.monotonic() + self.LISTEN_SECONDS
+            while not (self.open(self.port) and self.owns()):
                 if self.process.poll() is not None:
                     raise cts_guest.GuestError(
                         f"iproxy ended with status {self.process.returncode}"
@@ -318,13 +370,15 @@ class DeviceControl:
     def lock_state(self) -> str:
         return ios_device.device_lock_state(self.spec.device)
 
-    def thermal(self) -> str | None:
-        """The device's thermal state from the thermal command, "unknown" when
-        it prints none; None when the campaign has no such command."""
+    def thermal(self) -> str:
+        """The device's thermal state from the thermal command: "unknown" unless
+        there is one, it ends cleanly and all it prints agrees on one state."""
         if not self.spec.thermal:
-            return None
-        found = THERMAL_TOKEN.search(run([*self.spec.thermal], 120).stdout)
-        return found.group(1) if found else "unknown"
+            return "unknown"
+        result = run([*self.spec.thermal], 120)
+        found = set(THERMAL_TOKEN.findall(result.stdout))
+        state = found.pop() if result.returncode == 0 and len(found) == 1 else ""
+        return state if state in THERMAL_STATES else "unknown"
 
     def report_slots(self) -> None:
         """Counts the device's diagnostic reports against the slots a run needs
@@ -345,15 +399,22 @@ class DeviceControl:
                 status=ios_device_reports.EXIT_REPORTS_SHORT,
             ) from None
         except (ios_device.DeviceError, OSError, subprocess.SubprocessError) as error:
-            raise DeviceUnavailable(f"the device's reports could not be counted: {error}") from None
+            raise DeviceUnavailable(
+                f"the device's reports could not be counted ({describe(error)})"
+            ) from None
 
     def install(self) -> None:
+        stage = "the application is not one this run installs"
         try:
             andarium.require_automation_app(self.spec.app)
             andarium.require_launched_identifier(self.spec.app)
+            stage = "the application was not installed"
             ios_device.install_app(self.spec.device, self.spec.app, 900)
         except (ios_device.DeviceError, OSError, subprocess.SubprocessError) as error:
-            raise DeviceUnavailable(f"the application was not installed: {error}") from None
+            if isinstance(error, andarium.AndariumError):
+                # What the check of the local application says, for its operator.
+                self.note(str(error))
+            raise DeviceUnavailable(f"{stage} ({describe(error)})") from None
 
     def copy_to_device(self, local: Path, remote: str) -> None:
         result = run(
@@ -398,6 +459,8 @@ class DeviceControl:
             120,
         )
         try:
+            if result.returncode != 0:
+                raise ValueError
             files = json.loads(result.stdout)["result"]["files"]
             paths = [str(entry["relativePath"]).split("/") for entry in files]
             return {path[0] for path in paths if len(path) == 2 and path[1] in GUEST_FILES}
@@ -523,8 +586,32 @@ class DeviceGuest(cts_guest.Guest):
             raise cts_guest.GuestError("interrupted")
 
     def check_lease(self) -> None:
-        if self.control.lease.lost.is_set():
-            raise DeviceUnavailable("the device lease was lost", fatal=True)
+        self.control.lease.check()
+
+    def owned(self) -> bool:
+        """Whether the lease is still this run's, asked of its owner."""
+        try:
+            self.check_lease()
+        except DeviceUnavailable:
+            return False
+        return True
+
+    def cut(self) -> None:
+        """Ends this Mac's way to the guest without touching the device: the
+        tunnel and adb's entry for it."""
+        tunnel, self.tunnel = self.tunnel, None
+        if tunnel is None:
+            return
+        tunnel.__exit__()
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            run([self.spec.adb, "disconnect", self.serial], 20)
+
+    def adb(self, *words: str, timeout: float = 60) -> tuple[int, str]:
+        """adb reaches a guest only through the tunnel this guest owns, and only
+        under the lease."""
+        if self.control.lease.lost.is_set() or self.tunnel is None or not self.tunnel.running():
+            return 125, "no way to the guest"
+        return super().adb(*words, timeout=timeout)
 
     def wait_unlocked(self, stop: threading.Event) -> None:
         wait_unlocked(self.control, self.spec, stop)
@@ -553,19 +640,29 @@ class DeviceGuest(cts_guest.Guest):
         """The console since the last watch: what it says of the guest's end and
         of the device's thermal state."""
         data = self.log_bytes(self.watched)
+        # Whole lines only: a line the console is still writing is read next time.
+        data = data[: data.rfind(b"\n") + 1]
         self.watched += len(data)
         text = data.decode("utf-8", "replace")
+        self.scan(text)
         if andarium.runtime_result(text) is not None:
             self.returned = True
         for sample in andarium.thermal_samples(text):
-            if sample.phase == "change" and sample.state != "nominal" and not self.thermal_stop:
+            if sample.state != "nominal" and not self.thermal_stop:
                 self.thermal_stop = sample.state
                 self.note(f"{self.spec.label}: the device reached thermal state {sample.state}")
         return text
 
     def alive(self) -> bool:
         console = self.console
-        if console is None or not console.running():
+        if console is None:
+            return False
+        if self.control.lease.lost.is_set():
+            self.cut()
+            return False
+        if not console.running() or (self.serial and self.tunnel is None):
+            return False
+        if self.tunnel is not None and not self.tunnel.running():
             return False
         self.watch()
         if self.returned or self.thermal_stop:
@@ -589,19 +686,64 @@ class DeviceGuest(cts_guest.Guest):
         return True
 
     def power_down(self) -> None:
-        """Powers a guest the worker has decided to end, one that still runs,
-        off at once: tradefed finds its device gone, ends, and writes the
-        report of what it ran. Left running, the guest would go on serving
-        tests, on a device that is too warm, until tradefed was cut off
-        without a report."""
+        """Ends a guest the worker has decided to end, one that still runs, at
+        once: its crash records are read, it is powered off and seen to be, and
+        tradefed finds its device gone and writes the report of what it ran.
+        Left running, the guest would go on serving tests, on a device that is
+        too warm, until tradefed was cut off without a report."""
         if self.powering or self.returned or not self.serial:
             return
+        if not self.owned():
+            self.cut()
+            return
         self.powering = True
-        self.adb("shell", "reboot", "-p", timeout=cts_guest.HURRY_SECONDS if self.hurried() else 30)
+        self.last_records()
+        self.power_off(
+            self.spec.hot_off_seconds if self.thermal_stop else cts_guest.POWER_OFF_SECONDS
+        )
+
+    def power_off(self, bound: float) -> None:
+        """Asks the guest to power off and sees that it did. An application that
+        still runs after `bound` is ended, under the lease, and one that even
+        then runs loses its tunnel: no test goes on."""
+        hurried = self.hurried()
+        self.adb("shell", "reboot", "-p", timeout=cts_guest.HURRY_SECONDS if hurried else 30)
+        if self.await_end(cts_guest.HURRY_SECONDS if hurried else bound):
+            return
+        self.note(f"{self.spec.label}: the guest did not power off; ending the application")
+        self.end_application()
+        if not self.await_end(cts_guest.HURRY_SECONDS):
+            self.note(f"{self.spec.label}: the application still runs")
+            self.cut()
+
+    def await_end(self, seconds: float) -> bool:
+        """Whether the launch ended, or its guest returned, within `seconds`."""
+        deadline = time.monotonic() + seconds
+        while self.console.running() and not self.returned:
+            if time.monotonic() >= deadline:
+                return False
+            self.watch()
+            time.sleep(self.spec.poll_seconds / 4)
+        self.watch()
+        return True
+
+    def end_application(self) -> None:
+        """Ends the application this guest launched."""
+        if not self.owned():
+            return
+        pid = self.pid if self.pid is not None else self.launch_pid()
+        if pid is not None:
+            self.control.terminate(pid)
 
     def guard(self) -> None:
         """Stops a start whose application ended, or could not start the guest."""
         text = self.watch()
+        if self.control.lease.lost.is_set():
+            raise DeviceUnavailable("the device lease was lost", fatal=True)
+        if self.thermal_stop:
+            raise cts_guest.GuestError(
+                f"the device reached thermal state {self.thermal_stop} during the start"
+            )
         failure = START_FAILURE.search(text) or START_FAILURE.search(self.log_text())
         if failure:
             raise cts_guest.GuestError(failure.group())
@@ -629,6 +771,7 @@ class DeviceGuest(cts_guest.Guest):
             self.check_lease()
             self.wait_unlocked(stop)
             self.wait_cool(stop)
+            self.check_lease()
             self.control.report_slots()
             self.check_lease()
             self.bring_up(stop)
@@ -640,19 +783,24 @@ class DeviceGuest(cts_guest.Guest):
     def bring_up(self, stop: threading.Event) -> None:
         control, spec = self.control, self.spec
         port = cts_guest.session_ports(0, spec.port_base, 2)[0]
-        self.serial = f"127.0.0.1:{port}"
+        self.check_lease()
         remember(self.guests_file, self.name)
+        # From here a guest may exist on the device, until an erase shows none.
+        self.seeded = True
         control.seed(
             self.name, guest_record(CAMERA_SWITCH[self.camera], spec.cpus, spec.memory_mib)
         )
-        self.seeded = True
         settings = control.settings(self.aot, self.name, port)
+        self.check_lease()
         self.launched = control.pids()
         control.last_boot = time.monotonic()
-        self.console = control.run_device_console(settings, self.log_path)
-        self.console.__enter__()
-        self.tunnel = control.tunnel(port, self.directory / "iproxy.log")
-        self.tunnel.__enter__()
+        console = control.run_device_console(settings, self.log_path)
+        console.__enter__()
+        self.console = console
+        tunnel = control.tunnel(port, self.directory / "iproxy.log")
+        tunnel.__enter__()
+        # The port is this guest's only now: before this no adb command names it.
+        self.tunnel, self.serial = tunnel, f"127.0.0.1:{port}"
         self.wait_for(
             lambda: any(s.phase == "start" for s in andarium.thermal_samples(self.log_text())),
             spec.launch_seconds, stop, "the application did not report the start of its run",
@@ -770,40 +918,32 @@ class DeviceGuest(cts_guest.Guest):
         deadline = time.monotonic() + self.spec.quiet_seconds
         while time.monotonic() < deadline:
             self.guard()
-            if self.thermal_stop:
-                raise cts_guest.GuestError(
-                    f"the device reached thermal state {self.thermal_stop} after the boot"
-                )
             self.wait(stop, self.spec.poll_seconds)
 
     # -- end --------------------------------------------------------------
 
     def stop(self) -> None:
-        """Powers the guest off, ends the application this lease launched, the
-        tunnel and the console, and erases the test guest. With the lease lost
-        nothing is done on the device."""
+        """Reads the guest's crash records, powers it off, ends the application
+        this lease launched, the tunnel and the console, and erases the test
+        guest. With the lease lost nothing is done on the device."""
         console, tunnel = self.console, self.tunnel
-        lost = self.control.lease.lost.is_set()
-        hurried = self.hurried()
+        lost = (console is not None or self.seeded) and not self.owned()
         try:
             if console is not None and not lost:
                 if self.serial and console.running() and not self.returned:
-                    self.adb(
-                        "shell", "reboot", "-p", timeout=cts_guest.HURRY_SECONDS if hurried else 30
-                    )
-                    deadline = time.monotonic() + (
-                        cts_guest.HURRY_SECONDS if hurried else cts_guest.POWER_OFF_SECONDS
-                    )
-                    while console.running() and not self.returned and time.monotonic() < deadline:
-                        self.watch()
-                        time.sleep(self.spec.poll_seconds / 4)
-                    self.watch()
-                if self.pid is not None and console.running():
-                    self.control.terminate(self.pid)
+                    self.last_records()
+                    self.power_off(cts_guest.POWER_OFF_SECONDS)
+                if console.running():
+                    self.end_application()
         finally:
+            tunnel = self.tunnel or tunnel
             self.console = self.tunnel = None
             with contextlib.suppress(ios_device.DeviceError, OSError):
                 if console is not None:
+                    # Interrupting devicectl ends the application, which is
+                    # left to whoever holds the device now.
+                    if lost:
+                        console.detach()
                     console.__exit__(None, None, None)
             if tunnel is not None:
                 tunnel.__exit__()
@@ -816,30 +956,69 @@ class DeviceGuest(cts_guest.Guest):
 
     def erase(self) -> None:
         """Erases the test guest and forgets its name once the device no longer
-        lists it; a failure leaves the name for the next worker's sweep."""
+        lists it; a failure leaves the name, which keeps the campaign from
+        passing until a later worker's sweep erased the guest."""
+        attempts = 1 if self.hurried() else ERASE_ATTEMPTS
+        log = self.directory / "erase.log"
+        if erase_guest(self.control, self.spec, self.name, log, self.note, attempts):
+            forget(self.guests_file, self.name)
+            self.seeded = False
+
+
+def erase_guest(
+    control: DeviceControl,
+    spec: DeviceSpec,
+    name: str,
+    log: Path,
+    note: Callable[[str], None],
+    attempts: int,
+) -> bool:
+    """Erases a test guest while the lease is held, trying `attempts` times:
+    True once the device no longer lists it."""
+    for attempt in range(1, attempts + 1):
         try:
-            if self.control.erase(self.name, self.directory / "erase.log"):
-                forget(self.guests_file, self.name)
-                self.seeded = False
-            else:
-                self.note(f"{self.spec.label}: the test guest {self.name} was not erased")
-        except (
-            cts_guest.GuestError,
-            ios_device.DeviceError,
-            OSError,
-            subprocess.SubprocessError,
-        ) as error:
-            self.note(f"{self.spec.label}: the test guest {self.name} was not erased: {error}")
+            control.lease.check()
+            if control.erase(name, log):
+                return True
+            why = "the device still lists it"
+        except DeviceUnavailable as error:
+            note(f"{spec.label}: the test guest {name} was not erased: {error.reason}")
+            return False
+        except (cts_guest.GuestError, ios_device.DeviceError) as error:
+            why = str(error)
+        except (OSError, subprocess.SubprocessError) as error:
+            why = describe(error)
+        note(f"{spec.label}: the test guest {name} was not erased (try {attempt}): {why}")
+        if attempt < attempts:
+            time.sleep(spec.erase_retry_seconds)
+    return False
 
 
 def remember(path: Path, name: str) -> None:
     names = recorded(path)
     if name not in names:
-        path.write_text(json.dumps(sorted([*names, name])) + "\n")
+        keep(path, sorted([*names, name]))
 
 
 def forget(path: Path, name: str) -> None:
-    path.write_text(json.dumps(sorted(set(recorded(path)) - {name})) + "\n")
+    keep(path, sorted(set(recorded(path)) - {name}))
+
+
+def keep(path: Path, names: list[str]) -> None:
+    temporary = path.with_name(path.name + ".new")
+    temporary.write_text(json.dumps(names) + "\n")
+    os.replace(temporary, path)
+
+
+def unerased(path: Path) -> list[str]:
+    """The test guests a campaign folder's runs may have left on the device; a
+    list that cannot be read counts as one."""
+    try:
+        return [str(name) for name in json.loads(path.read_text())]
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError, TypeError):
+        return ["(the folder's list of test guests cannot be read)"]
 
 
 def recorded(path: Path) -> list[str]:
@@ -882,12 +1061,16 @@ def open_device(
     erases the test guests an earlier run of this folder left. It raises
     DeviceUnavailable, with the lease still held for `close_device`."""
     control.lease.acquire(stop)
+    control.lease.check()
     wait_unlocked(control, spec, stop)
+    control.lease.check()
     control.report_slots()
+    control.lease.check()
     control.install()
     for name in recorded(guests_file):
         note(f"{spec.label}: erasing the test guest {name} an earlier run left")
-        if control.erase(name, directory / f"erase-{name}.log"):
+        log = directory / f"erase-{name}.log"
+        if erase_guest(control, spec, name, log, note, ERASE_ATTEMPTS):
             forget(guests_file, name)
 
 

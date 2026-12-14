@@ -428,6 +428,14 @@ class Console:
             raise
         return self
 
+    def detach(self) -> None:
+        """Ends devicectl without interrupting it, which would end the
+        application."""
+        assert self._process is not None
+        if self._process.poll() is None:
+            self._process.kill()
+            self._process.wait(10)
+
     def __exit__(self, *_exception: object) -> None:
         assert self._capture is not None and self._process is not None
         assert self._output is not None

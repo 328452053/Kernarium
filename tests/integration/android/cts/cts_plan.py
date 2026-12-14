@@ -47,6 +47,25 @@ ROUNDS = 2
 NOT_RUN = "not-run"
 
 
+def observed(entry: Mapping[str, Any]) -> list[dict[str, str]]:
+    """The failures any attempt at a job saw, those of attempts that did not
+    count included: a later attempt does not take one back."""
+    found = [*entry.get("observed", ())]
+    for attempt in entry.get("attempts", ()):
+        found += cts_results.failures(attempt["modules"])
+    return list({(item["module"], item["abi"], item["test"]): item for item in found}.values())
+
+
+def record_of(entry: Mapping[str, Any]) -> dict[str, Any] | None:
+    """A job's final result as the plan and the verdict read it, None without
+    one: it carries the failures every attempt saw."""
+    final = entry.get("final")
+    if not final:
+        return None
+    seen = observed(entry)
+    return {**final, "observed": seen} if seen else dict(final)
+
+
 def invocation_minutes(job: Job) -> int:
     return min(720, max(30, math.ceil(3 * job["minutes"])))
 
@@ -258,6 +277,10 @@ class Finished:
                 if record is None:
                     self.open.setdefault(key, []).append(job["id"])
                     continue
+                for item in record.get("observed", ()):
+                    if base_name(item["module"]) == entry["module"] and item["abi"] == job["abi"]:
+                        union = self.unions[key].setdefault(item["module"], cts_results.Union())
+                        union.note_failure(item["test"], item["message"])
                 if record["status"] == NOT_RUN:
                     self.refused.setdefault(key, []).append(record.get("error", NOT_RUN))
                     continue
@@ -330,8 +353,16 @@ def rounds(jobs: Sequence[Job]) -> dict[tuple[int, str, str, str, str], Job]:
 
 
 def recorded(record: Mapping[str, Any] | None, abi: str, module: str, test: str) -> str | None:
-    """The outcome a job has for a test, None when it did not run it."""
-    if record is None or record["status"] != "ok":
+    """The outcome a job has for a test, None when it did not run it. A failure
+    any attempt at the job saw is the outcome, whatever a later one showed."""
+    if record is None:
+        return None
+    wanted = (module, abi, test)
+    if any(
+        (item["module"], item["abi"], item["test"]) == wanted for item in record.get("observed", ())
+    ):
+        return cts_results.FAIL
+    if record["status"] != "ok":
         return None
     for found in record["modules"]:
         if found["module"] == module and found["abi"] == abi:

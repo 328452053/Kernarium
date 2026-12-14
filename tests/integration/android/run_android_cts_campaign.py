@@ -34,7 +34,7 @@ wrapper (--guest-wrapper or UML_ANDROID_CTS_GUEST_WRAPPER) is a command run as
 directly, on the ports from --port-base. A device run takes its device from
 --device (UML_ANDROID_CTS_DEVICE) and the Andarium build to install from
 --device-app, and its lease and thermal commands from --device-lease and
---device-thermal.
+--device-thermal, without which it does not run.
 
 usage: run_android_cts_campaign.py --output DIR --cts DIR [--release DIR] [--guests N]
 """
@@ -42,6 +42,7 @@ usage: run_android_cts_campaign.py --output DIR --cts DIR [--release DIR] [--gue
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
 import json
 import os
@@ -79,6 +80,8 @@ SCHEMA = 1
 PLATFORM = "macos"
 # The place whose jobs a run's guests carry when --place names none.
 PLACE = "mac"
+# In a device campaign's folder: the test guests it made and has not erased.
+GUESTS_FILE = "device-guests.json"
 # The place a platform's folder holds the results of.
 PLACE_OF = {platform: place for place, platform in cts_verdict.PLATFORMS.items()}
 # How a job ends when the device could not take it: the job has its final
@@ -204,7 +207,11 @@ class Campaign:
 
     @property
     def records(self) -> dict[str, Any]:
-        return {name: entry["final"] for name, entry in self.results.items() if entry["final"]}
+        return {
+            name: record
+            for name, entry in self.results.items()
+            if (record := cts_plan.record_of(entry))
+        }
 
     def queue_followups(self) -> None:
         new = cts_plan.followups(self.jobs, self.records, self.known)
@@ -215,6 +222,8 @@ class Campaign:
     def retry_errors(self) -> None:
         for name, entry in self.results.items():
             if entry["final"] and entry["final"]["status"] != "ok" and not entry["final"]["sigill"]:
+                if seen := cts_plan.observed(entry):
+                    entry["observed"] = seen
                 entry["attempts"], entry["final"] = [], None
                 write_json(self.result_path(name), entry)
 
@@ -245,7 +254,8 @@ class Campaign:
             released = True
 
     def add_sigill(self, identifier: str, lines: Sequence[str]) -> None:
-        """Lines a guest showed after its last job's result was stored."""
+        """Lines a guest showed, stored as soon as it showed them: a result
+        stored for its job, before or after, keeps them."""
         with self.lock:
             entry = self.results.setdefault(identifier, {"attempts": [], "final": None})
             final = entry["final"] or {"status": "sigill", "modules": [], "sigill": []}
@@ -258,7 +268,7 @@ class Campaign:
     def finish(self, job: cts_plan.Job, attempt: dict[str, Any]) -> None:
         with self.lock:
             self.running.discard(job["id"])
-            # An interrupted run is not an attempt.
+            # An interrupted run is not an attempt, but what it saw fail stays.
             if attempt["status"] != "interrupted" or attempt["sigill"]:
                 entry = self.results.setdefault(job["id"], {"attempts": [], "final": None})
                 entry["attempts"].append(attempt)
@@ -267,7 +277,8 @@ class Campaign:
                     or attempt["sigill"]
                     or len(entry["attempts"]) >= ATTEMPTS
                 ):
-                    seen = [line for item in entry["attempts"] for line in item["sigill"]]
+                    seen = list((entry["final"] or {}).get("sigill", ()))
+                    seen += [line for item in entry["attempts"] for line in item["sigill"]]
                     entry["final"] = {**attempt, "sigill": list(dict.fromkeys(seen))}
                 write_json(self.result_path(job["id"]), entry)
                 if attempt["sigill"]:
@@ -275,6 +286,11 @@ class Campaign:
                     self.stop.set()
                 if entry["final"]:
                     self.queue_followups()
+            elif cts_results.failures(attempt["modules"]):
+                entry = self.results.setdefault(job["id"], {"attempts": [], "final": None})
+                attempts = [*entry["attempts"], attempt]
+                entry["observed"] = cts_plan.observed({**entry, "attempts": attempts})
+                write_json(self.result_path(job["id"]), entry)
             self.write_report()
             self.lock.notify_all()
 
@@ -286,7 +302,10 @@ class Campaign:
 
     def evaluate(self) -> dict[str, Any]:
         return cts_verdict.evaluate(
-            self.modules, [(self.identity["platform"], self.jobs, self.records)], self.known
+            self.modules,
+            [(self.identity["platform"], self.jobs, self.records)],
+            self.known,
+            cts_device.unerased(self.directory / GUESTS_FILE),
         )
 
     def write_report(self) -> dict[str, Any]:
@@ -342,9 +361,8 @@ class Worker(threading.Thread):
         super().__init__(name=f"w{number}")
         self.campaign, self.spec, self.options = campaign, spec, options
         self.guest: cts_guest.Guest | None = None
-        # The guest being started, and the job the current guest ran last.
+        # The guest being started.
         self.starting: cts_guest.Guest | None = None
-        self.last_job = ""
         self.used = 0
         self.sessions = 0
         self.environment = cts_tradefed.environment(
@@ -357,10 +375,21 @@ class Worker(threading.Thread):
             return
         guest.stop()
         self.guest = None
-        seen = len(guest.sigill)
+        # What the console still held; the guest tells of a new line itself.
         guest.scan_console()
-        if guest.sigill[seen:] and self.last_job:
-            self.campaign.add_sigill(self.last_job, guest.sigill[seen:])
+
+    def publish(self, guest: cts_guest.Guest, lines: Sequence[str]) -> None:
+        """A guest's new illegal-instruction lines stop the campaign at once,
+        whenever it shows them, under the job it is starting for or ran last."""
+        self.campaign.add_sigill(guest.job, lines)
+
+    def aborted(self) -> bool:
+        """Whether the running job must be cut at once."""
+        return False
+
+    def describe(self, error: Exception) -> str:
+        """What a campaign folder may say of a failure."""
+        return str(error)
 
     def fits(self, guest: cts_guest.Guest, job: cts_plan.Job) -> bool:
         """Whether a running guest is one the job can use as it is."""
@@ -395,10 +424,12 @@ class Worker(threading.Thread):
             )
             self.sessions += 1
             guest = self.new_guest(directory, job)
+            guest.job, guest.on_sigill = job["id"], functools.partial(self.publish, guest)
             self.campaign.note(f"{self.name}: starting a guest ({directory.name})")
             self.starting = guest
             guest.start(self.campaign.stop)
             self.guest, self.used = guest, 0
+        self.guest.job = job["id"]
         return self.guest
 
     def attempt(self, job: cts_plan.Job) -> dict[str, Any]:
@@ -406,10 +437,14 @@ class Worker(threading.Thread):
         try:
             guest = self.guest_for(job)
         except (cts_guest.GuestError, OSError, subprocess.SubprocessError) as error:
+            sigill = self.starting.sigill[:50] if self.starting else []
             if (not_run := self.refused(error)) is not None:
-                return not_run
-            status = "interrupted" if self.campaign.stop.is_set() else "boot-failed"
-            self.campaign.note(f"{self.name}: {status}: {error}")
+                return {**not_run, "sigill": sigill}
+            # A start that showed an illegal instruction stops the campaign
+            # itself, and failed all the same.
+            status = "interrupted" if self.campaign.stop.is_set() and not sigill else "boot-failed"
+            why = self.describe(error)
+            self.campaign.note(f"{self.name}: {status}: {why}")
             if status == "boot-failed":
                 self.campaign.boot_failures += 1
                 if self.campaign.boot_failures >= BOOT_FAILURES:
@@ -417,14 +452,12 @@ class Worker(threading.Thread):
                         f"{BOOT_FAILURES} guests in a row did not come up; the campaign stops"
                     )
                     self.campaign.stop.set()
-            sigill = self.starting.sigill[:50] if self.starting else []
-            return {"status": status, "modules": [], "sigill": sigill, "error": str(error)}
+            return {"status": status, "modules": [], "sigill": sigill, "error": why}
         self.campaign.boot_failures = 0
         self.used += 1
         number = self.campaign.attempts(job["id"]) + 1
         directory = self.campaign.directory / "runs" / job["id"] / f"attempt-{number}"
         directory.mkdir(parents=True, exist_ok=True)
-        self.last_job = job["id"]
         crashes = directory / "crash.txt"
         # What the guest did while it booted, or since its last job.
         guest.scan_console()
@@ -456,12 +489,13 @@ class Worker(threading.Thread):
                 power_off=power_off,
                 stop=self.campaign.stop,
                 note=self.campaign.note,
+                abort=self.aborted,
             )
             status = self.ended(guest, status)
             modules = cts_tradefed.collect(directory / "tradefed.log", directory)
         except (OSError, ValueError, SyntaxError) as error:
             status, modules = "runner-error", []
-            self.campaign.note(f"{self.name}: {job['id']}: {error}")
+            self.campaign.note(f"{self.name}: {job['id']}: {self.describe(error)}")
         if guest.alive():
             guest.collect_crashes(crashes)
         (directory / "console.log").write_text(guest.scan_console())
@@ -522,7 +556,29 @@ class DeviceWorker(Worker):
         self.control, self.unavailable = control, ""
         # The status the device tools share for the reason the device refused.
         self.status: int | None = None
-        self.guests_file = campaign.directory / "device-guests.json"
+        self.guests_file = campaign.directory / GUESTS_FILE
+
+    def aborted(self) -> bool:
+        return self.control.lease.lost.is_set()
+
+    def describe(self, error: Exception) -> str:
+        """A guest's failure is in the worker's words; a tool's can hold the
+        device's selector or a path of this Mac."""
+        return str(error) if isinstance(error, cts_guest.GuestError) else cts_device.describe(error)
+
+    def attempt(self, job: cts_plan.Job) -> dict[str, Any]:
+        attempt = super().attempt(job)
+        if attempt["status"] == NOT_RUN:
+            return attempt
+        try:
+            self.control.lease.check()
+        except cts_device.DeviceUnavailable as error:
+            # What ran while the lease went says nothing of the row; what it
+            # saw fail stays.
+            self.unavailable = error.reason
+            self.campaign.note(f"{self.name}: NOT RUN: {error.reason}")
+            return {**attempt, "status": NOT_RUN, "error": error.reason}
+        return attempt
 
     def fits(self, guest: cts_guest.Guest, job: cts_plan.Job) -> bool:
         return getattr(guest, "camera", None) == job["camera"]
@@ -747,6 +803,9 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
         if not options.dry_run and not options.merge:
             if options.device_app is None or (options.device is None and not options.report):
                 parser.error("--place device:camera needs --device and --device-app")
+            commands = (options.device_lease, options.device_thermal)
+            if not options.report and not all(command.strip() for command in commands):
+                parser.error("a run on the device needs --device-lease and --device-thermal")
     return options
 
 
@@ -760,6 +819,13 @@ def chosen_modules(
         indices, count = options.shard
         mine = {m.key for k in indices for m in cts_plan.shard(modules, k, count)}
         modules = tuple(m for m in modules if m.key in mine)
+    return selected(modules)
+
+
+def selected(modules: tuple[cts_list.Module, ...]) -> tuple[cts_list.Module, ...]:
+    """A run or a verdict over no module row would pass without a test."""
+    if not modules:
+        raise CampaignError("no module row is selected")
     return modules
 
 
@@ -855,6 +921,7 @@ def merge(options: argparse.Namespace, suite: cts_list.Suite, known: cts_list.Kn
     identities, folders = [], []
     platforms = {module.key: cts_verdict.PLATFORMS[module.where] for module in suite.modules}
     ran: dict[str, str] = {}
+    unerased: list[str] = []
     for directory in options.merge:
         state = json.loads((directory / "campaign.json").read_text())
         identity = state["identity"]
@@ -865,8 +932,9 @@ def merge(options: argparse.Namespace, suite: cts_list.Suite, known: cts_list.Kn
         records = {}
         for job in state["jobs"]:
             path = directory / "results" / f"{job['id']}.json"
-            if path.is_file() and (final := json.loads(path.read_text())["final"]):
-                records[job["id"]] = final
+            if path.is_file() and (record := cts_plan.record_of(json.loads(path.read_text()))):
+                records[job["id"]] = record
+        unerased += cts_device.unerased(directory / GUESTS_FILE)
         # A row counts once: two folders' halves of it must not make one whole.
         for key in identity["modules"]:
             if platforms.get(key) != identity["platform"]:
@@ -880,13 +948,16 @@ def merge(options: argparse.Namespace, suite: cts_list.Suite, known: cts_list.Kn
     modules = cts_list.select(suite.modules, options.set, options.module)
     if options.place:
         modules = tuple(m for m in modules if m.where == options.place)
+    modules = selected(modules)
     first = {
         **identities[0],
         "set": options.set,
         "restricted": bool(options.module or options.place),
     }
     result = write_verdict(
-        options.output, cts_verdict.evaluate(modules, folders, known), [first, *identities[1:]]
+        options.output,
+        cts_verdict.evaluate(modules, folders, known, unerased),
+        [first, *identities[1:]],
     )
     print(f"{result['verdict']}: {options.output / 'report.md'}")
     return EXIT[result["verdict"]]

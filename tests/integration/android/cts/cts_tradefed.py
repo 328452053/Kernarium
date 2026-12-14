@@ -287,10 +287,12 @@ def run(
     power_off: Callable[[], None],
     stop: threading.Event,
     note: Callable[[str], None],
+    abort: Callable[[], bool] = lambda: False,
     poll: float = 5.0,
 ) -> str:
     """Runs a job's tradefed and returns how it ended: "ok" (it ended by itself),
     UNCLEAN (by itself, with an error), "guest-lost", "timeout" or "interrupted".
+    It is interrupted, and tradefed killed, once `stop` is set or `abort` says so.
     Its log is `attempt`/tradefed.log."""
     log_path = attempt / "tradefed.log"
     deadline = time.monotonic() + 60 * cts_plan.invocation_minutes(job) + OVERRUN_SECONDS
@@ -311,7 +313,7 @@ def run(
         )
         try:
             while process.poll() is None:
-                if stop.wait(poll):
+                if stop.wait(poll) or abort():
                     ending = "interrupted"
                     break
                 now = time.monotonic()

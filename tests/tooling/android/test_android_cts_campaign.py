@@ -11,9 +11,11 @@ import contextlib
 import dataclasses
 import gc
 import io
+import json
 import os
 import pathlib
 import re
+import shlex
 import socket
 import struct
 import subprocess
@@ -45,6 +47,7 @@ import cts_plan  # noqa: E402
 import cts_results  # noqa: E402
 import cts_tradefed  # noqa: E402
 import cts_verdict  # noqa: E402
+import ios_device  # noqa: E402
 import ios_device_reports  # noqa: E402
 import run_android_cts_campaign as runner  # noqa: E402
 
@@ -902,6 +905,16 @@ class Verdict(unittest.TestCase):
         short[jobs[0]["id"]] = ok(report("M", {"c#a": "P"}, total=2))
         self.assertEqual(verdict(self.modules, jobs, short)["verdict"], "INCOMPLETE")
 
+    def test_a_single_test_a_row_asks_for_and_no_report_holds_is_incomplete(self):
+        modules = (module("M", filters=("c#a", "c#b")),)
+        jobs, records = settle(modules, {"M": {"c#a": {}}})
+        result = verdict(modules, jobs, records)
+        self.assertEqual(result["verdict"], "INCOMPLETE")
+        self.assertIn("asked for, not reported: c#b", result["modules"][0]["unfinished"])
+        # A parameterized method is reported under its parameters.
+        jobs, records = settle(modules, {"M": {"c#a": {}, "c#b[x]": {}}})
+        self.assertEqual(verdict(modules, jobs, records)["verdict"], "PASS")
+
     def test_a_device_module_is_not_run_and_a_mac_result_does_not_count(self):
         modules = (module("M"), module("Cam", where="device:camera", flags=("camera",)))
         jobs, records = settle(modules, {"M": {"c#a": {}}})
@@ -984,6 +997,57 @@ class Resume(unittest.TestCase):
             self.assertNotEqual(campaign.claim()["id"], job["id"])
             campaign.retry_errors()
             self.assertNotIn(job["id"], campaign.records)
+
+    def merged(self, directory, **changes):
+        folder = pathlib.Path(directory)
+        options = types.SimpleNamespace(
+            merge=[folder], output=folder / "merged", set="release", module=[], place=None
+        )
+        vars(options).update(changes)
+        status = runner.merge(options, types.SimpleNamespace(modules=self.modules), {})
+        return status, json.loads((options.output / "result.json").read_text())
+
+    def test_a_failure_of_a_lost_attempt_is_run_alone_after_a_retry_passed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            campaign = self.campaign(directory)
+            job = campaign.claim()
+            campaign.finish(job, self.attempt(status="guest-lost", tests={"c#a": "F"}))
+            campaign.finish(campaign.claim(), self.attempt())
+            campaign.finish(campaign.claim(), self.attempt(name="N"))
+            self.assertEqual([j["kind"] for j in campaign.jobs[2:]], ["solo"])
+            self.assertEqual(campaign.evaluate()["verdict"], "INCOMPLETE")
+            again = self.campaign(directory)
+            self.assertEqual(again.evaluate()["verdict"], "INCOMPLETE")
+            status, result = self.merged(directory)
+            self.assertEqual((status, result["verdict"]), (3, "INCOMPLETE"))
+            again.finish(again.claim(), self.attempt())
+            result = again.evaluate()
+            self.assertEqual(result["verdict"], "PASS")
+            self.assertEqual([item["test"] for item in result["flaky"]], ["c#a"])
+
+    def test_a_failure_of_an_interrupted_or_retried_job_is_kept(self):
+        with tempfile.TemporaryDirectory() as directory:
+            campaign = self.campaign(directory)
+            job = campaign.claim()
+            campaign.finish(job, self.attempt(status="interrupted", tests={"c#a": "F"}))
+            # Still not an attempt.
+            self.assertEqual(campaign.attempts(job["id"]), 0)
+            campaign.finish(campaign.claim(), self.attempt(status="guest-lost", tests={"c#b": "F"}))
+            campaign.finish(campaign.claim(), self.attempt(status="guest-lost"))
+            campaign.retry_errors()
+            again = self.campaign(directory)
+            again.finish(again.claim(), self.attempt())
+            seen = again.records[job["id"]]["observed"]
+            self.assertEqual(sorted(item["test"] for item in seen), ["c#a", "c#b"])
+
+    def test_a_line_a_guest_showed_is_kept_when_its_job_ends_afterwards(self):
+        with tempfile.TemporaryDirectory() as directory:
+            campaign = self.campaign(directory)
+            job = campaign.claim()
+            campaign.add_sigill(job["id"], ["signal 4 (SIGILL)"])
+            campaign.finish(job, self.attempt())
+            self.assertEqual(campaign.records[job["id"]]["sigill"], ["signal 4 (SIGILL)"])
+            self.assertEqual(campaign.evaluate()["verdict"], "FAIL")
 
     def test_an_illegal_instruction_stops_the_campaign_and_is_kept(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1109,10 +1173,12 @@ exit 0""",
 [ -f {state}/hook ] && . {state}/hook
 [ -f {state}/says ] && cat {state}/says
 if [ -f {state}/ends-with-guest ] && [ -f {state}/hang ]; then
-  # The guest the worker ends is powered off, and tradefed ends with it.
+  # The guest the worker ends is gone, and tradefed ends with it.
   n=0
-  while [ ! -f {state}/poweroff ] && [ "$n" -lt 200 ]; do sleep 0.1; n=$((n+1)); done
-  [ -f {state}/poweroff ] || exit 7
+  while [ ! -f {state}/poweroff ] && [ ! -f {state}/app-gone ] && [ "$n" -lt 200 ]; do
+    sleep 0.1; n=$((n+1))
+  done
+  [ -f {state}/poweroff ] || [ -f {state}/app-gone ] || exit 7
   rm -f {state}/hang
 fi
 mkdir -p results
@@ -1226,8 +1292,11 @@ class Host(StandIns):
         self.patch(cts_plan, "invocation_minutes", lambda job: 0)
         self.patch(cts_tradefed, "OVERRUN_SECONDS", 1)
         self.patch(cts_tradefed, "END_SECONDS", 0.2)
-        found = self.attempt()
-        self.assertEqual(found["status"], "timeout")
+        worker = self.worker()
+        found = worker.attempt(worker.campaign.claim())
+        # The line stops the campaign where it is read: the run is cut there.
+        self.assertEqual(found["status"], "interrupted")
+        self.assertTrue(worker.campaign.stop.is_set())
         self.assertTrue(found["sigill"])
 
     def test_a_crash_the_log_buffer_lost_is_read_from_the_dropbox(self):
@@ -1271,6 +1340,8 @@ class Host(StandIns):
             self.assertTrue(worker.is_alive())
         finally:
             campaign.stop.set()
+            with campaign.lock:
+                campaign.lock.notify_all()
             worker.join(20)
 
     def test_a_start_that_fails_in_any_way_leaves_no_guest(self):
@@ -1339,7 +1410,8 @@ class StandInConsole:
 
     def __enter__(self):
         state = self.device.state
-        for name in ("app-gone", "poweroff"):
+        # A new boot: its crash buffer is empty.
+        for name in ("app-gone", "poweroff", "crash"):
             (state / name).unlink(missing_ok=True)
         self.device.launches.append(self.settings)
         self.device.live = {100, 200 + len(self.device.launches)}
@@ -1349,6 +1421,12 @@ class StandInConsole:
 
     def __exit__(self, *_exception):
         self.device.live = {100}
+        if self.device.flag("late-sigill"):
+            with self.log.open("a") as log:
+                log.write("Fatal signal 4 (SIGILL)\n")
+
+    def detach(self):
+        self.device.detached.append(self.settings)
 
     def running(self):
         if self.device.flag("poweroff") and not self.returned:
@@ -1369,11 +1447,17 @@ class StandInTunnel:
         self.device, self.port = device, port
 
     def __enter__(self):
+        if self.device.flag("tunnel-refused"):
+            raise cts_guest.GuestError(f"port {self.port} on this Mac is already in use")
         self.device.tunnels.append(self.port)
         return self
 
     def __exit__(self, *_exception):
-        self.device.tunnels.remove(self.port)
+        if self.port in self.device.tunnels:
+            self.device.tunnels.remove(self.port)
+
+    def running(self):
+        return not self.device.flag("tunnel-ends")
 
 
 class StandInDevice(cts_device.DeviceControl):
@@ -1385,7 +1469,7 @@ class StandInDevice(cts_device.DeviceControl):
         super().__init__(spec, note)
         self.state = state
         self.calls, self.launches, self.seeded, self.terminated = [], [], [], []
-        self.tunnels = []
+        self.tunnels, self.detached = [], []
         self.guests = {}
         self.live = {100}
 
@@ -1398,6 +1482,8 @@ class StandInDevice(cts_device.DeviceControl):
 
     def report_slots(self):
         self.calls.append("report_slots")
+        if self.flag("lost-at-count"):
+            (self.state / "renew-fails").touch()
         if self.flag("reports-short"):
             raise cts_device.DeviceUnavailable(
                 ios_device_reports.refusal_line("the device's report store is short"),
@@ -1430,6 +1516,8 @@ class StandInDevice(cts_device.DeviceControl):
             lines.insert(2, "Darwin AOT: entered release r (blob 1 bytes, 1 libraries)")
         if self.flag("alert"):
             lines.append("Andarium: application inactive")
+        if self.flag("warms-at-start"):
+            lines.append("Andarium thermal state: phase=change state=fair uptime=2.0")
         return "\n".join(lines) + "\n"
 
     def run_device_console(self, settings, log):
@@ -1444,6 +1532,7 @@ class StandInDevice(cts_device.DeviceControl):
     def terminate(self, pid):
         self.terminated.append(pid)
         self.live.discard(pid)
+        (self.state / "app-gone").touch()
 
     def erase(self, instance, log):
         self.calls.append(f"erase {instance}")
@@ -1476,7 +1565,9 @@ exit 0""",
         )
         self.script(
             "thermal",
-            f"""[ -f {state}/thermal-state ] && {{ echo "thermal=$(cat {state}/thermal-state)"; exit 0; }}
+            f"""[ -f {state}/thermal-output ] &&
+  {{ cat {state}/thermal-output; exit "$(cat {state}/thermal-status)"; }}
+[ -f {state}/thermal-state ] && {{ echo "thermal=$(cat {state}/thermal-state)"; exit 0; }}
 n=$(cat {state}/fair-reads 2>/dev/null || echo 0)
 if [ "$n" -gt 0 ]; then echo $((n-1)) > {state}/fair-reads; echo thermal=fair
 else echo thermal=nominal; fi""",
@@ -1497,8 +1588,9 @@ case "$1 $2" in
   "shell cmd package resolve-activity"*) printf 'priority=0\\ncom.android.launcher3/.Launcher\\n' ;;
   "shell echo alive") [ -f {state}/silent ] || echo alive ;;
   "shell reboot") [ -f {state}/ignore-end ] || touch {state}/poweroff ;;
-  "shell dumpsys dropbox --print") cat {state}/dropbox 2>/dev/null ;;
-  "logcat -b") case "$*" in *-d) cat {state}/crash 2>/dev/null ;; *) : > {state}/crash ;; esac ;;
+  "shell dumpsys dropbox --print") [ -f {state}/poweroff ] || cat {state}/dropbox 2>/dev/null ;;
+  "logcat -b") case "$*" in *-d) [ -f {state}/poweroff ] || cat {state}/crash 2>/dev/null ;;
+    *) : > {state}/crash ;; esac ;;
 esac
 exit 0""",
         )
@@ -1531,6 +1623,8 @@ exit 0""",
             poll_seconds=0.02,
             lock_poll_seconds=0.01,
             cool_poll_seconds=0.02,
+            hot_off_seconds=0.3,
+            erase_retry_seconds=0.01,
         )
         self.device = StandInDevice(self.spec, lambda text: None, state)
 
@@ -1724,11 +1818,8 @@ exit 0""",
         self.assertEqual(self.device.thermal(), "unknown")
         self.write("thermal-state", "serious")
         self.assertEqual(self.device.thermal(), "serious")
-        self.assertIsNone(
-            StandInDevice(
-                dataclasses.replace(self.spec, thermal=()), lambda text: None, self.state
-            ).thermal()
-        )
+        without = dataclasses.replace(self.spec, thermal=())
+        self.assertEqual(StandInDevice(without, lambda text: None, self.state).thermal(), "unknown")
 
     def test_a_device_that_cools_before_the_bound_runs_the_row(self):
         self.write("fair-reads", "3")
@@ -1737,7 +1828,7 @@ exit 0""",
         self.assertEqual(campaign.evaluate()["verdict"], "PASS")
         self.assert_given_back()
 
-    def thermal_stop(self, reads):
+    def thermal_stop(self, reads, also=":"):
         """A row whose guest the device's heat ends: the console says the
         device went to fair, and tradefed ends with the guest."""
         self.write("ends-with-guest")
@@ -1754,6 +1845,7 @@ else
   touch {self.state}/tripped {self.state}/hang
   echo "Andarium thermal state: phase=change state=fair uptime=100.0" >> "$(cat {self.state}/console-path)"
   echo {reads} > {self.state}/fair-reads
+  {also}
 fi""",
         )
 
@@ -1857,6 +1949,7 @@ fi""",
     def test_an_application_that_ignores_its_power_off_is_ended_by_its_process(self):
         self.write("ignore-end")
         worker = self.worker()
+        self.device.lease.acquire(Quick())
         guest = worker.new_guest(self.state / "session", worker.campaign.jobs[0])
         guest.start(Quick())
         launched = guest.pid
@@ -1891,6 +1984,7 @@ fi""",
 
     def test_a_lost_lease_means_nothing_more_is_done_to_the_device(self):
         worker = self.worker()
+        self.device.lease.acquire(Quick())
         guest = worker.new_guest(self.state / "session", worker.campaign.jobs[0])
         guest.start(Quick())
         self.device.calls.clear()
@@ -1906,6 +2000,211 @@ fi""",
         self.device.lease.lost.clear()
         self.device.live = {100}
         self.device.guests.clear()
+
+    def adb_calls(self):
+        path = self.state / "adb.calls"
+        return path.read_text() if path.exists() else ""
+
+    def test_a_line_the_console_gives_as_the_guest_ends_fails_the_campaign(self):
+        self.write("late-sigill")
+        campaign = self.run_campaign()
+        result = campaign.evaluate()
+        self.assertEqual(result["verdict"], "FAIL")
+        self.assertTrue(result["sigill"])
+        self.assert_given_back()
+
+    def test_a_crash_record_is_read_before_the_heat_powers_the_guest_off(self):
+        self.thermal_stop(2, also=f'echo "Fatal signal 4 (SIGILL)" > {self.state}/crash')
+        campaign = self.run_campaign()
+        self.assertEqual(campaign.evaluate()["verdict"], "FAIL")
+        self.assert_given_back()
+
+    def test_a_start_the_device_refused_keeps_the_crash_it_showed(self):
+        self.write("alert")
+        self.write("dropbox", "Fatal signal 4 (SIGILL)\n")
+        campaign = self.run_campaign()
+        self.assertTrue(self.final(campaign)["sigill"])
+        self.assertEqual(campaign.evaluate()["verdict"], "FAIL")
+        self.assert_given_back()
+
+    def test_without_a_thermal_command_no_guest_starts(self):
+        self.configure(thermal=(), cooldown_seconds=0.1)
+        campaign = self.run_campaign()
+        self.assertEqual(self.final(campaign)["status"], "not-run")
+        self.assertEqual((self.device.launches, self.device.seeded), ([], []))
+        self.assert_given_back()
+
+    def test_a_thermal_command_that_fails_or_disagrees_gives_no_state(self):
+        for output, status in (
+            ("thermal=nominal", 1),
+            ("thermal=nominal\nthermal=fair", 0),
+            ("thermal=nominal\nthermal=", 0),
+        ):
+            self.write("thermal-output", output + "\n")
+            self.write("thermal-status", str(status))
+            self.assertEqual(self.device.thermal(), "unknown", (output, status))
+
+    def test_heat_during_a_start_ends_it_before_the_guest_is_used(self):
+        self.write("warms-at-start")
+        campaign = self.run_campaign()
+        self.assertIn("thermal state fair during the start", self.final(campaign)["error"])
+        self.assertNotIn("device_provisioned", self.adb_calls())
+        self.assert_given_back()
+
+    def test_a_warm_guest_that_ignores_its_power_off_is_ended_while_tradefed_waits(self):
+        self.write("ignore-end")
+        self.thermal_stop(2)
+        campaign = self.run_campaign()
+        # Tradefed outlived the application, and so wrote what had run.
+        attempts = campaign.results[campaign.jobs[0]["id"]]["attempts"]
+        self.assertTrue(attempts[0]["modules"])
+        self.assertTrue(self.device.terminated)
+        self.assertEqual(campaign.evaluate()["verdict"], "PASS")
+        self.assert_given_back()
+
+    def test_a_lease_lost_while_tradefed_runs_cuts_it_and_leaves_the_row_incomplete(self):
+        self.write("hook", f"touch {self.state}/renew-fails {self.state}/hang")
+        self.device.lease.renew_seconds = 0.05
+        campaign = self.run_campaign()
+        final = self.final(campaign)
+        self.assertEqual(
+            (final["status"], final["error"]), ("not-run", "the device lease was lost")
+        )
+        result = campaign.evaluate()
+        self.assertEqual(result["verdict"], "INCOMPLETE")
+        # Nothing more was done to the device: the guest is the next holder's.
+        self.assertEqual(self.device.terminated, [])
+        self.assertEqual([c for c in self.device.calls if c.startswith("erase")], [])
+        self.assertEqual(result["unerased"], list(self.device.guests))
+        self.assertEqual(self.device.tunnels, [])
+        self.assertEqual(self.lease_calls()[-1], "release")
+
+    def test_a_lease_lost_while_the_reports_are_counted_installs_nothing(self):
+        self.write("lost-at-count")
+        campaign = self.run_campaign()
+        self.assertEqual(self.device.calls, ["report_slots"])
+        self.assertEqual(self.final(campaign)["status"], "not-run")
+
+    def test_a_lease_granted_as_the_run_is_told_to_stop_is_given_back(self):
+        state = self.state
+
+        class Told(threading.Event):
+            """Set once the lease command has run as far as `asked`."""
+
+            def wait(self, timeout=None):
+                deadline = time.monotonic() + 10
+                while not (state / "asked").exists() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                time.sleep(0.2)
+                return True
+
+        # One that was granted, and one still waiting, which may be granted as
+        # it is ended.
+        for after in ("exit 0", "exec sleep 30"):
+            for name in ("lease.calls", "asked"):
+                (state / name).unlink(missing_ok=True)
+            self.script(
+                "granting",
+                f"""echo "$*" >> {state}/lease.calls
+[ "$1" = acquire ] || exit 0
+touch {state}/asked
+{after}""",
+            )
+            lease = cts_device.Lease([str(state / "granting")], "t", 1, lambda text: None)
+            with self.assertRaises(cts_device.DeviceUnavailable):
+                lease.acquire(Told())
+            lease.release()
+            self.assertEqual(self.lease_calls(), ["acquire", "release"], after)
+
+    def test_a_tunnel_that_did_not_come_up_gets_the_guest_no_adb_command(self):
+        self.write("tunnel-refused")
+        campaign = self.run_campaign()
+        self.assertEqual(self.final(campaign)["status"], "boot-failed")
+        self.assertNotIn("reboot", self.adb_calls())
+        self.assertNotIn("disconnect", self.adb_calls())
+        self.assert_given_back()
+
+    def tunnel(self, program, port):
+        redact = ios_device.device_pattern("d")
+        return cts_device.Tunnel(str(program), "d", port, self.state / "tunnel.log", redact)
+
+    def test_a_port_another_process_listens_on_is_not_the_tunnels(self):
+        self.script("iproxy", "exec sleep 30")
+        real, asked = cts_device.Tunnel.open, []
+
+        def open_port(number):
+            asked.append(number)
+            # Free when it was looked at, taken by another process since.
+            return len(asked) > 1 and real(number)
+
+        self.patch(cts_device.Tunnel, "open", staticmethod(open_port))
+        patcher = unittest.mock.patch.object(cts_device.Tunnel, "LISTEN_SECONDS", 0.5, create=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        with socket.create_server(("127.0.0.1", 0)) as taken:
+            with self.assertRaises(cts_guest.GuestError):
+                with self.tunnel(self.state / "iproxy", taken.getsockname()[1]):
+                    pass
+
+    def test_a_tunnel_whose_own_process_listens_is_taken(self):
+        listen = (
+            "import socket, sys, time; "
+            's = socket.create_server(("127.0.0.1", int(sys.argv[1].split(":")[0]))); '
+            "time.sleep(30)"
+        )
+        self.script("iproxy", f'exec {shlex.quote(sys.executable)} -c {shlex.quote(listen)} "$3"')
+        with self.tunnel(self.state / "iproxy", free_port()) as tunnel:
+            process = tunnel.process
+        self.assertIsNotNone(process.poll())
+
+    def test_a_guest_left_on_the_device_keeps_the_verdict_from_passing(self):
+        self.write("erase-fails")
+        campaign = self.run_campaign()
+        (name,) = self.device.guests
+        result = campaign.evaluate()
+        self.assertEqual((result["verdict"], result["unerased"]), ("INCOMPLETE", [name]))
+        self.assertEqual(result["by_place"]["device:camera"], "INCOMPLETE")
+        self.assertEqual(self.device.calls.count(f"erase {name}"), cts_device.ERASE_ATTEMPTS)
+        campaign.write_report()
+        self.assertIn(name, (campaign.directory / "report.md").read_text())
+        # A list that cannot be read is not a list of none.
+        (campaign.directory / "device-guests.json").write_text("{")
+        self.assertEqual(campaign.evaluate()["verdict"], "INCOMPLETE")
+
+    def test_a_listing_that_failed_does_not_say_the_guest_is_gone(self):
+        answer = subprocess.CompletedProcess([], 1, '{"result":{"files":[]}}', "failed")
+        self.patch(cts_device, "run", lambda *_: answer)
+        with self.assertRaises(cts_guest.GuestError):
+            cts_device.DeviceControl.instances(self.device)
+
+    def test_a_failed_tool_puts_no_device_selector_in_a_reason(self):
+        self.spec = dataclasses.replace(self.spec, device="SELECTOR-1")
+
+        def fail(*_args):
+            raise subprocess.CalledProcessError(7, ["devicectl", "--device", "SELECTOR-1"])
+
+        self.patch(andarium, "require_automation_app", lambda app: None)
+        self.patch(andarium, "require_launched_identifier", lambda app: None)
+        self.patch(ios_device, "install_app", fail)
+        with self.assertRaises(cts_device.DeviceUnavailable) as raised:
+            cts_device.DeviceControl(self.spec, lambda text: None).install()
+        self.assertEqual(raised.exception.reason, "the application was not installed (exit 7)")
+        self.script("refusing", "echo SELECTOR-1; echo SELECTOR-1 >&2; exit 75")
+        lease = cts_device.Lease([str(self.state / "refusing")], "t", 60, lambda text: None)
+        with self.assertRaises(cts_device.DeviceUnavailable) as raised:
+            lease.acquire(Quick())
+        self.assertNotIn("SELECTOR", raised.exception.reason)
+        failed = subprocess.CalledProcessError(7, ["devicectl", "SELECTOR-1"])
+        self.assertEqual(self.worker().describe(failed), "exit 7")
+
+    def test_rows_in_which_no_test_ran_are_listed_with_why(self):
+        self.write("no-boot")
+        rows = (camera_module(), camera_module("Other"), camera_module("Third"))
+        campaign = self.run_campaign(*rows)
+        reasons = {item["key"]: item.get("reason") for item in campaign.evaluate()["not_run"]}
+        self.assertEqual(sorted(reasons), sorted(row.key for row in rows))
+        self.assertEqual(reasons[rows[0].key], "every attempt at it failed (boot-failed)")
+        self.assertTrue(all(reasons.values()), reasons)
 
     def test_a_lease_that_cannot_be_renewed_is_lost(self):
         self.write("renew-fails")
@@ -1930,6 +2229,7 @@ class DeviceRun(unittest.TestCase):
 
     def test_the_options_of_a_device_run_name_its_device_and_application(self):
         base = ["--place", "device:camera", "--output", "x"]
+        base += ["--device-lease", "lease", "--device-thermal", "thermal"]
         full = [*base, "--device", "d", "--device-app", "A.app"]
         options = runner.parse_arguments(full)
         self.assertEqual(runner.place_of(options), "device:camera")
@@ -1949,6 +2249,33 @@ class DeviceRun(unittest.TestCase):
         runner.parse_arguments(["--place", "device:camera", "--dry-run"])
         runner.parse_arguments([*base, "--merge", "a", "b"])
         runner.parse_arguments([*base, "--report", "--device-app", "A.app"])
+
+    def test_a_run_on_the_device_needs_a_lease_and_a_thermal_command(self):
+        asked = ["--place", "device:camera", "--output", "x", "--device", "d"]
+        asked += ["--device-app", "A.app"]
+        with unittest.mock.patch.dict(os.environ):
+            for name in ("UML_ANDROID_CTS_DEVICE_LEASE", "UML_ANDROID_CTS_DEVICE_THERMAL"):
+                os.environ.pop(name, None)
+            with contextlib.redirect_stderr(io.StringIO()):
+                for given in ([], ["--device-lease", "l"], ["--device-thermal", "t"]):
+                    with self.assertRaises(SystemExit):
+                        runner.parse_arguments([*asked, *given])
+        with self.assertRaises(cts_device.DeviceUnavailable):
+            cts_device.Lease([], "t", 1, lambda text: None).acquire(threading.Event())
+
+    def test_a_selection_of_no_row_is_refused(self):
+        suite = cts_list.load_modules()
+        asked = ["--place", "mac", "--module", "CtsCameraTestCases"]
+        with self.assertRaises(runner.CampaignError):
+            runner.chosen_modules(runner.parse_arguments(["--dry-run", *asked]), suite)
+        with tempfile.TemporaryDirectory() as directory:
+            folder = pathlib.Path(directory)
+            runner.Campaign(folder, self.identity("macos"), self.modules, {})
+            options = types.SimpleNamespace(
+                merge=[folder], output=folder / "merged", set="release", module=["Cam"], place="mac"
+            )
+            with self.assertRaises(runner.CampaignError):
+                runner.merge(options, types.SimpleNamespace(modules=self.modules), {})
 
     def test_the_plan_of_a_device_run_is_the_devices_jobs(self):
         suite = cts_list.load_modules()
@@ -1994,6 +2321,10 @@ class DeviceRun(unittest.TestCase):
                     "d",
                     "--device-app",
                     str(app),
+                    "--device-lease",
+                    "lease",
+                    "--device-thermal",
+                    "thermal",
                 ]
             )
             options.emulator = None
