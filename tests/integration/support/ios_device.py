@@ -316,13 +316,22 @@ def device_lock_state(device: str, timeout: int = 60) -> str:
     return "unknown"
 
 
-def install_app(device: str, app: pathlib.Path, timeout: int) -> None:
+def install_app(
+    device: str,
+    app: pathlib.Path,
+    timeout: int,
+    before_install: Callable[[], None] | None = None,
+) -> None:
+    """Verifies the application's signature and installs it. `before_install`
+    is asked between the two, and what it raises installs nothing."""
     subprocess.run(
         ["codesign", "--verify", "--deep", "--strict", str(app)],
         check=True,
         stdin=subprocess.DEVNULL,
         timeout=timeout,
     )
+    if before_install is not None:
+        before_install()
     subprocess.run(
         device_command(
             "device",

@@ -288,11 +288,13 @@ def run(
     stop: threading.Event,
     note: Callable[[str], None],
     abort: Callable[[], bool] = lambda: False,
+    ready: Callable[[], bool] = lambda: True,
     poll: float = 5.0,
 ) -> str:
     """Runs a job's tradefed and returns how it ended: "ok" (it ended by itself),
     UNCLEAN (by itself, with an error), "guest-lost", "timeout" or "interrupted".
     It is interrupted, and tradefed killed, once `stop` is set or `abort` says so.
+    When `ready` says no, tradefed is not started and the guest is lost.
     Its log is `attempt`/tradefed.log."""
     log_path = attempt / "tradefed.log"
     deadline = time.monotonic() + 60 * cts_plan.invocation_minutes(job) + OVERRUN_SECONDS
@@ -300,6 +302,8 @@ def run(
     end_deadline = None
     size, changed, stalled = 0, time.monotonic(), False
     with open(log_path, "wb") as log:
+        if not ready():
+            return "guest-lost"
         argv = command(cts, job, serial, media)
         note(f"{job['id']}: {shlex.join(argv)}")
         process = subprocess.Popen(

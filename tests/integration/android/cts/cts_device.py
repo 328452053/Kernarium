@@ -12,7 +12,8 @@ shared adb server, and ends the guest with its test guest erased on every path.
 A row the device cannot take is NOT RUN, with the reason (DeviceUnavailable).
 
 Everything the worker does to the device itself goes through DeviceControl,
-which the tests replace with a stand-in device.
+which the tests replace with a stand-in device, and every command through
+DeviceControl.command.
 """
 
 from __future__ import annotations
@@ -367,6 +368,24 @@ class DeviceControl:
                 raise cts_guest.GuestError(str(error)) from None
         return self._redact
 
+    def command(self, call: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        """The one way a command reaches the device. Whatever ran since the
+        lease was last asked about may have taken long enough to lose it, so
+        its owner is asked again, right before `call` is made."""
+        self.lease.check()
+        return call(*args, **kwargs)
+
+    def leave(self, console: Any) -> None:
+        """Ends a console. Interrupting devicectl ends the application, a
+        command to the device like any other: without the lease, devicectl is
+        only detached, and the application is left to whoever holds the device
+        now."""
+        try:
+            self.lease.check()
+        except DeviceUnavailable:
+            console.detach()
+        console.__exit__(None, None, None)
+
     def lock_state(self) -> str:
         return ios_device.device_lock_state(self.spec.device)
 
@@ -391,7 +410,12 @@ class DeviceControl:
             move_device_reports=getattr(chosen, "move_device_reports", False),
         )
         try:
-            ios_device_reports.preflight(options, [andarium.APPLICATION], emit=self.note)
+            ios_device_reports.preflight(
+                options,
+                [andarium.APPLICATION],
+                emit=self.note,
+                before_command=self.lease.check,
+            )
         except ios_device_reports.ReportsShort as error:
             raise DeviceUnavailable(
                 ios_device_reports.refusal_line(error),
@@ -409,7 +433,7 @@ class DeviceControl:
             andarium.require_automation_app(self.spec.app)
             andarium.require_launched_identifier(self.spec.app)
             stage = "the application was not installed"
-            ios_device.install_app(self.spec.device, self.spec.app, 900)
+            ios_device.install_app(self.spec.device, self.spec.app, 900, self.lease.check)
         except (ios_device.DeviceError, OSError, subprocess.SubprocessError) as error:
             if isinstance(error, andarium.AndariumError):
                 # What the check of the local application says, for its operator.
@@ -523,12 +547,14 @@ class DeviceControl:
             andarium.ERASE_SETTING: "1",
             andarium.HAPTICS_SETTING: andarium.HAPTICS_OFF,
         }
-        before = self.pids()
-        with self.run_device_console(settings, log) as console:
+        before = self.command(self.pids)
+        console = self.command(self.run_device_console, settings, log)
+        self.command(console.__enter__)
+        try:
             pid = None
             deadline = time.monotonic() + 120
             while time.monotonic() < deadline and console.running():
-                new = self.pids() - before
+                new = self.command(self.pids) - before
                 if new:
                     pid = max(new)
                     break
@@ -536,14 +562,18 @@ class DeviceControl:
             gone = False
             for _ in range(30):
                 try:
-                    gone = instance not in self.instances()
+                    gone = instance not in self.command(self.instances)
+                except DeviceUnavailable:
+                    raise
                 except cts_guest.GuestError:
                     gone = False
                 if gone:
                     break
                 time.sleep(2)
             if pid is not None:
-                self.terminate(pid)
+                self.command(self.terminate, pid)
+        finally:
+            self.leave(console)
         return gone
 
 
@@ -578,6 +608,8 @@ class DeviceGuest(cts_guest.Guest):
         self.misses = 0
         self.seeded = False
         self.erased = False
+        # While the guest starts, heat and a start that failed end every command.
+        self.starting = False
 
     # -- before the guest -------------------------------------------------
 
@@ -587,6 +619,18 @@ class DeviceGuest(cts_guest.Guest):
 
     def check_lease(self) -> None:
         self.control.lease.check()
+
+    def command(self, call: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        """`DeviceControl.command` for this guest's commands. While the guest
+        starts, the console is read after the lease and right before `call`: a
+        device that warmed while the last command ran is asked nothing more."""
+
+        def judged() -> Any:
+            if self.starting and self.console is not None:
+                self.guard()
+            return call(*args, **kwargs)
+
+        return self.control.command(judged)
 
     def owned(self) -> bool:
         """Whether the lease is still this run's, asked of its owner."""
@@ -608,10 +652,21 @@ class DeviceGuest(cts_guest.Guest):
 
     def adb(self, *words: str, timeout: float = 60) -> tuple[int, str]:
         """adb reaches a guest only through the tunnel this guest owns, and only
-        under the lease."""
-        if self.control.lease.lost.is_set() or self.tunnel is None or not self.tunnel.running():
+        under the lease. A lost lease fails a guest that is starting; one that
+        is being ended only loses the command."""
+        if self.tunnel is None or not self.tunnel.running():
             return 125, "no way to the guest"
-        return super().adb(*words, timeout=timeout)
+        try:
+            return self.command(super().adb, *words, timeout=timeout)
+        except DeviceUnavailable:
+            if self.starting:
+                raise
+            return 125, "no way to the guest"
+
+    def usable(self) -> bool:
+        """Whether tests may be started now: the lease is asked of its owner and
+        the console read, after whatever took time since the guest started."""
+        return self.owned() and self.alive()
 
     def wait_unlocked(self, stop: threading.Event) -> None:
         wait_unlocked(self.control, self.spec, stop)
@@ -623,7 +678,7 @@ class DeviceGuest(cts_guest.Guest):
         if last is not None:
             self.wait(stop, max(0.0, last + self.spec.boot_gap_seconds - time.monotonic()))
         deadline = time.monotonic() + self.spec.cooldown_seconds
-        state = self.control.thermal()
+        state = self.command(self.control.thermal)
         while state is not None and state != "nominal":
             if time.monotonic() >= deadline:
                 raise DeviceUnavailable(
@@ -632,7 +687,7 @@ class DeviceGuest(cts_guest.Guest):
                 )
             self.check_lease()
             self.wait(stop, self.spec.cool_poll_seconds)
-            state = self.control.thermal()
+            state = self.command(self.control.thermal)
 
     # -- the console ------------------------------------------------------
 
@@ -728,12 +783,11 @@ class DeviceGuest(cts_guest.Guest):
         return True
 
     def end_application(self) -> None:
-        """Ends the application this guest launched."""
-        if not self.owned():
-            return
-        pid = self.pid if self.pid is not None else self.launch_pid()
-        if pid is not None:
-            self.control.terminate(pid)
+        """Ends the application this guest launched, while the lease is held."""
+        with contextlib.suppress(DeviceUnavailable):
+            pid = self.pid if self.pid is not None else self.launch_pid()
+            if pid is not None:
+                self.command(self.control.terminate, pid)
 
     def guard(self) -> None:
         """Stops a start whose application ended, or could not start the guest."""
@@ -771,10 +825,12 @@ class DeviceGuest(cts_guest.Guest):
             self.check_lease()
             self.wait_unlocked(stop)
             self.wait_cool(stop)
-            self.check_lease()
-            self.control.report_slots()
-            self.check_lease()
-            self.bring_up(stop)
+            self.command(self.control.report_slots)
+            self.starting = True
+            try:
+                self.bring_up(stop)
+            finally:
+                self.starting = False
             self.ready = time.monotonic()
         except BaseException:
             self.abandon()
@@ -787,18 +843,22 @@ class DeviceGuest(cts_guest.Guest):
         remember(self.guests_file, self.name)
         # From here a guest may exist on the device, until an erase shows none.
         self.seeded = True
-        control.seed(
-            self.name, guest_record(CAMERA_SWITCH[self.camera], spec.cpus, spec.memory_mib)
+        self.command(
+            control.seed,
+            self.name,
+            guest_record(CAMERA_SWITCH[self.camera], spec.cpus, spec.memory_mib),
         )
         settings = control.settings(self.aot, self.name, port)
-        self.check_lease()
-        self.launched = control.pids()
+        self.launched = self.command(control.pids)
+        console = self.command(control.run_device_console, settings, self.log_path)
+        # All that takes time before the launch is done: the device is asked
+        # once more that it is at nominal.
+        self.wait_cool(stop)
         control.last_boot = time.monotonic()
-        console = control.run_device_console(settings, self.log_path)
-        console.__enter__()
+        self.command(console.__enter__)
         self.console = console
-        tunnel = control.tunnel(port, self.directory / "iproxy.log")
-        tunnel.__enter__()
+        tunnel = self.command(control.tunnel, port, self.directory / "iproxy.log")
+        self.command(tunnel.__enter__)
         # The port is this guest's only now: before this no adb command names it.
         self.tunnel, self.serial = tunnel, f"127.0.0.1:{port}"
         self.wait_for(
@@ -830,7 +890,7 @@ class DeviceGuest(cts_guest.Guest):
         self.started = self.heartbeat = time.monotonic()
 
     def launch_pid(self) -> int | None:
-        new = self.control.pids() - self.launched
+        new = self.command(self.control.pids) - self.launched
         return max(new) if new else None
 
     def wait_boot(self, stop: threading.Event) -> None:
@@ -839,12 +899,14 @@ class DeviceGuest(cts_guest.Guest):
         state = "not polled"
         while True:
             self.guard()
-            run([self.spec.adb, "connect", self.serial], 20)
+            self.command(run, [self.spec.adb, "connect", self.serial], 20)
             code, output = self.adb("get-state", timeout=20)
             state = output.strip() or "unreachable"
             if code == 0 and state == "device":
                 code, output = self.shell("getprop sys.boot_completed", timeout=30)
                 if code == 0 and output.strip() == "1":
+                    # The query took time: the device may have warmed meanwhile.
+                    self.guard()
                     return
             if time.monotonic() >= deadline:
                 raise cts_guest.GuestError(
@@ -940,11 +1002,7 @@ class DeviceGuest(cts_guest.Guest):
             self.console = self.tunnel = None
             with contextlib.suppress(ios_device.DeviceError, OSError):
                 if console is not None:
-                    # Interrupting devicectl ends the application, which is
-                    # left to whoever holds the device now.
-                    if lost:
-                        console.detach()
-                    console.__exit__(None, None, None)
+                    self.control.leave(console)
             if tunnel is not None:
                 tunnel.__exit__()
             if self.serial:
@@ -978,7 +1036,10 @@ def erase_guest(
     for attempt in range(1, attempts + 1):
         try:
             control.lease.check()
-            if control.erase(name, log):
+            gone = control.erase(name, log)
+            # What was listed while the lease went is not accepted.
+            control.lease.check()
+            if gone:
                 return True
             why = "the device still lists it"
         except DeviceUnavailable as error:
@@ -1033,9 +1094,7 @@ def wait_unlocked(control: DeviceControl, spec: DeviceSpec, stop: threading.Even
     """Until the device is unlocked, for a bounded time: only its owner unlocks it."""
     deadline = time.monotonic() + spec.lock_wait_seconds
     while True:
-        if control.lease.lost.is_set():
-            raise DeviceUnavailable("the device lease was lost", fatal=True)
-        state = control.lock_state()
+        state = control.command(control.lock_state)
         if state == "unlocked":
             return
         if time.monotonic() >= deadline:
@@ -1061,12 +1120,9 @@ def open_device(
     erases the test guests an earlier run of this folder left. It raises
     DeviceUnavailable, with the lease still held for `close_device`."""
     control.lease.acquire(stop)
-    control.lease.check()
     wait_unlocked(control, spec, stop)
-    control.lease.check()
-    control.report_slots()
-    control.lease.check()
-    control.install()
+    control.command(control.report_slots)
+    control.command(control.install)
     for name in recorded(guests_file):
         note(f"{spec.label}: erasing the test guest {name} an earlier run left")
         log = directory / f"erase-{name}.log"

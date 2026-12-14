@@ -313,6 +313,10 @@ class Guest:
     def alive(self) -> bool:
         return self.process is not None and self.process.poll() is None
 
+    def usable(self) -> bool:
+        """Whether tests may be started on this guest now."""
+        return True
+
     def collect_crashes(self, destination: Path, bound: float = RECORDS_SECONDS) -> None:
         """Appends the guest's crash log since the last call to `destination`,
         and searches it and the dropbox. The dropbox keeps a native crash's

@@ -490,6 +490,7 @@ class Worker(threading.Thread):
                 stop=self.campaign.stop,
                 note=self.campaign.note,
                 abort=self.aborted,
+                ready=guest.usable,
             )
             status = self.ended(guest, status)
             modules = cts_tradefed.collect(directory / "tradefed.log", directory)

@@ -2206,6 +2206,196 @@ touch {state}/asked
         self.assertEqual(reasons[rows[0].key], "every attempt at it failed (boot-failed)")
         self.assertTrue(all(reasons.values()), reasons)
 
+    def after(self, command, act):
+        """Runs `act` once the guest has answered `command`: the device does
+        what it does while the worker waits for an answer."""
+        shell = cts_device.DeviceGuest.shell
+
+        def answered(guest, words, **kwargs):
+            result = shell(guest, words, **kwargs)
+            if words == command:
+                act(guest)
+            return result
+
+        self.patch(cts_device.DeviceGuest, "shell", answered)
+
+    @staticmethod
+    def warm(guest):
+        with guest.log_path.open("a") as log:
+            log.write("Andarium thermal state: phase=change state=fair uptime=3.0\n")
+
+    def lose_lease(self, *_):
+        """The lease is gone from here on, which only asking its owner shows:
+        its renewal thread is a minute away."""
+        self.write("renew-fails")
+
+    def during(self, name, act):
+        """Runs `act` while the stand-in device answers the query `name`."""
+        query = getattr(self.device, name)
+
+        def answered(*args):
+            act()
+            return query(*args)
+
+        setattr(self.device, name, answered)
+
+    def test_a_lease_lost_while_the_processes_are_listed_launches_nothing(self):
+        self.during("pids", self.lose_lease)
+        campaign = self.run_campaign()
+        self.assertEqual(self.device.launches, [])
+        self.assertEqual(self.final(campaign)["status"], "not-run")
+        self.assertEqual(self.lease_calls()[-1], "release")
+
+    def erasing(self, events, listed, *, process):
+        """The real erase, whose application shows a `process` or none, and
+        whose listing answers `listed` as the lease goes."""
+        device = self.device
+        launch = device.run_device_console
+
+        class Erasing:
+            def __enter__(inner):
+                device.live = {100, 999} if process else {100}
+                return inner
+
+            def running(inner):
+                return process
+
+            def detach(inner):
+                events.append("detach")
+
+            def __exit__(inner, *_exception):
+                events.append("exit")
+
+        device.run_device_console = lambda settings, log: (
+            Erasing() if andarium.ERASE_SETTING in settings else launch(settings, log)
+        )
+        device.erase = cts_device.DeviceControl.erase.__get__(device)
+
+        def listing():
+            events.append("list")
+            self.lose_lease()
+            return listed(device)
+
+        device.instances = listing
+        device.terminate = lambda _pid: events.append("terminate")
+
+    def assert_left_recorded(self, campaign):
+        (name,) = self.device.guests
+        self.assertEqual(cts_device.recorded(self.state / "campaign/device-guests.json"), [name])
+        self.assertEqual(campaign.evaluate()["verdict"], "INCOMPLETE")
+
+    def test_a_lease_lost_while_an_erase_lists_the_guests_stops_the_erase(self):
+        events = []
+        self.erasing(events, lambda device: set(device.guests), process=True)
+        campaign = self.run_campaign()
+        # No second listing and no termination: the console is only let go.
+        self.assertEqual(events, ["list", "detach", "exit"])
+        self.assert_left_recorded(campaign)
+
+    def test_an_erase_listed_as_the_lease_went_is_not_accepted(self):
+        events = []
+        self.erasing(events, lambda device: set(), process=False)
+        campaign = self.run_campaign()
+        self.assertEqual(events, ["list", "detach", "exit"])
+        self.assert_left_recorded(campaign)
+
+    def test_a_lease_lost_while_the_application_is_looked_up_ends_nothing(self):
+        self.write("ignore-end")
+        self.patch(cts_guest, "HURRY_SECONDS", 0.2)
+        worker = self.worker()
+        self.device.lease.acquire(Quick())
+        guest = worker.new_guest(self.state / "session", worker.campaign.jobs[0])
+        guest.start(Quick())
+        self.during("pids", self.lose_lease)
+        guest.pid = None
+        guest.stop()
+        self.assertEqual(self.device.terminated, [])
+        self.assertEqual(len(self.device.detached), 1)
+        self.assertEqual(len(cts_device.recorded(worker.guests_file)), 1)
+        self.device.lease.release()
+
+    def test_a_lease_lost_while_the_guest_is_read_starts_no_tradefed(self):
+        self.write("hook", f"touch {self.state}/tradefed-ran")
+        self.after("logcat -b all -c", self.lose_lease)
+        campaign = self.run_campaign()
+        self.assertFalse((self.state / "tradefed-ran").exists())
+        self.assertEqual(self.final(campaign)["status"], "not-run")
+
+    def test_a_lease_lost_while_the_application_is_verified_installs_nothing(self):
+        ran = []
+
+        def tool(command, **_):
+            ran.append("codesign" if command[0] == "codesign" else "devicectl")
+            self.lose_lease()
+            return subprocess.CompletedProcess(command, 0)
+
+        self.patch(andarium, "require_automation_app", lambda app: None)
+        self.patch(andarium, "require_launched_identifier", lambda app: None)
+        self.patch(
+            ios_device,
+            "subprocess",
+            types.SimpleNamespace(run=tool, DEVNULL=subprocess.DEVNULL),
+        )
+        self.device.lease.acquire(Quick())
+        with self.assertRaises(cts_device.DeviceUnavailable):
+            cts_device.DeviceControl.install(self.device)
+        self.assertEqual(ran, ["codesign"])
+        self.device.lease.release()
+
+    def test_a_lost_lease_gives_the_report_store_no_command(self):
+        ran = []
+
+        def tool(command, timeout, what):
+            ran.append(what)
+            raise ios_device.DeviceError("there is no device")
+
+        self.patch(ios_device_reports, "run_tool", tool)
+        self.device.lease.acquire(Quick())
+        self.lose_lease()
+        with self.assertRaises(cts_device.DeviceUnavailable):
+            cts_device.DeviceControl.report_slots(self.device)
+        self.assertEqual(ran, [])
+        self.device.lease.release()
+
+    def test_heat_during_the_last_boot_query_provisions_nothing(self):
+        self.after("getprop sys.boot_completed", self.warm)
+        campaign = self.run_campaign()
+        self.assertNotIn("device_provisioned", self.adb_calls())
+        self.assertNotIn("stayon", self.adb_calls())
+        self.assertIn("thermal state fair during the start", self.final(campaign)["error"])
+        self.assert_given_back()
+
+    def test_heat_between_the_provisioning_commands_ends_them(self):
+        self.after("settings get global device_provisioned", self.warm)
+        campaign = self.run_campaign()
+        self.assertNotIn("user_setup_complete", self.adb_calls())
+        self.assertNotIn("stayon", self.adb_calls())
+        self.assertIn("thermal state fair during the start", self.final(campaign)["error"])
+        self.assert_given_back()
+
+    def test_heat_while_the_boot_records_are_read_applies_no_settings(self):
+        self.after("dumpsys dropbox --print", self.warm)
+        campaign = self.run_campaign()
+        self.assertNotIn("stayon", self.adb_calls())
+        self.assertIn("thermal state fair during the start", self.final(campaign)["error"])
+        self.assert_given_back()
+
+    def test_a_device_that_warmed_as_the_launch_was_prepared_gets_no_launch(self):
+        self.configure(cooldown_seconds=0.1)
+        self.during("pids", lambda: self.write("thermal-state", "fair"))
+        campaign = self.run_campaign()
+        self.assertEqual(self.device.launches, [])
+        self.assertEqual(self.final(campaign)["status"], "not-run")
+        self.assert_given_back()
+
+    def test_heat_while_the_guest_is_read_before_a_job_starts_no_tradefed(self):
+        self.write("hook", f"touch {self.state}/tradefed-ran")
+        self.after("logcat -b all -c", self.warm)
+        campaign = self.run_campaign()
+        self.assertFalse((self.state / "tradefed-ran").exists())
+        self.assertEqual(campaign.evaluate()["verdict"], "INCOMPLETE")
+        self.assert_given_back()
+
     def test_a_lease_that_cannot_be_renewed_is_lost(self):
         self.write("renew-fails")
         lease = cts_device.Lease(
