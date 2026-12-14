@@ -16,16 +16,16 @@ completed.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- docs/drivers/kosmickrisp/workarounds.rst      |  8 ++
- src/kosmickrisp/vulkan/kk_cmd_buffer.c        | 86 +++++++++++++++----
+ docs/drivers/kosmickrisp/workarounds.rst      | 13 ++-
+ src/kosmickrisp/vulkan/kk_cmd_buffer.c        | 92 +++++++++++++++----
  src/kosmickrisp/vulkan/kk_cmd_buffer.h        | 17 +++-
  src/kosmickrisp/vulkan/kk_device.h            |  9 ++
- src/kosmickrisp/vulkan/kk_queue.c             | 67 ++++++++++++---
- .../tests/test_command_buffer_consolidation.c | 81 ++++++++++++++++-
- 6 files changed, 235 insertions(+), 33 deletions(-)
+ src/kosmickrisp/vulkan/kk_queue.c             | 67 +++++++++++---
+ .../tests/test_command_buffer_consolidation.c | 81 +++++++++++++++-
+ 6 files changed, 241 insertions(+), 38 deletions(-)
 
 diff --git a/docs/drivers/kosmickrisp/workarounds.rst b/docs/drivers/kosmickrisp/workarounds.rst
-index fe33fa37ebb2097d0b9fa507df97bcde278c3cc1..85ff37cc8a689adca45d7dcb5599698dae7d6885 100644
+index fe33fa37ebb2097d0b9fa507df97bcde278c3cc1..6781c38b5e51ad9b3817c1345dec8ff2995201f0 100644
 --- a/docs/drivers/kosmickrisp/workarounds.rst
 +++ b/docs/drivers/kosmickrisp/workarounds.rst
 @@ -177,6 +177,14 @@ workaround, and ``kosmickrisp_layered_draw_multi_draw`` and
@@ -43,8 +43,20 @@ index fe33fa37ebb2097d0b9fa507df97bcde278c3cc1..85ff37cc8a689adca45d7dcb5599698d
  Restarting an encoder mid-pass has to preserve everything the open encoder
  was carrying. Vertex amplification was the one piece that did not survive:
  ``vkCmdClearAttachments`` turns amplification off because the meta clear
+@@ -377,8 +385,9 @@ encoder in its command buffer drops another layer's primitives just as a later
+ draw does, so every render encoder of a layered or multiview pass begins a
+ Metal command buffer of its own. A recording opens one Metal command buffer on
+ one allocator, and an encoder of such a pass takes that one when it has no
+-encoder yet and otherwise ends it and begins the next on the same allocator.
+-The command buffers run in recording order.
++encoder yet and otherwise ends it and begins the next, on another allocator
++once the current one is full (see ``KK_WORKAROUND_26``). The command buffers
++run in recording order.
+ 
+ The restart in a command buffer of its own does not remove the loss either. An
+ encoder whose command buffer starts while the one before it is still running
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
-index 8be788f87ea0995ffd3a97ec0f30820d088658aa..3a1b617ecd33a1263415a46edad001fea27e87cf 100644
+index 8be788f87ea0995ffd3a97ec0f30820d088658aa..47a37cadc8784072f074c674ea0b2f1b2fed1832 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 @@ -113,7 +113,11 @@ static void
@@ -213,6 +225,19 @@ index 8be788f87ea0995ffd3a97ec0f30820d088658aa..3a1b617ecd33a1263415a46edad001fe
     util_dynarray_append(&cmd->metal.extras, extra);
     cmd->metal.current = next;
     cmd->metal.current_has_encoder = false;
+@@ -525,9 +581,9 @@ kk_cmd_buffer_pre_render_split(struct kk_cmd_buffer *cmd)
+  * only once everything committed before it has completed, for the layered or
+  * multiview render encoder about to open on it. A command buffer with no
+  * encoder yet becomes that command buffer, and one that has encoders ends and
+- * is followed by a new one on the same allocator, which is committed as a part
+- * of its own (see kk_queue_commit_recording). Returns false, with the
+- * recording failed, when Metal or memory refuses. */
++ * is followed by a new one, which is committed as a part of its own (see
++ * kk_queue_commit_recording). Returns false, with the recording failed, when
++ * Metal or memory refuses. */
+ static bool
+ kk_cmd_buffer_begin_ordered(struct kk_cmd_buffer *cmd)
+ {
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 index 390ca948fcee3c8e84b622bc9f763e76980c449a..c6efa8983492a885635798901dcd96ccae0bb3c3 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
