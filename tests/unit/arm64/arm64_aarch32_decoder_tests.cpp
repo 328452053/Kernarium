@@ -244,6 +244,15 @@ void test_forms()
 		/* An exception return through a data-processing instruction. */
 		{Isa::a32, 0xe25ef004, "SUBS_i_A1", bad, Reason::unpredictable},
 		{Isa::a32, 0xe24ef004, "SUB_i_A1", ok, Reason::none},
+		/* CMP (register) T2 with two low registers executes as the compare
+		 * (cmp r0,r1; cmp r0,r0; cmp r7,r7); with the PC as an operand
+		 * (cmp r0,pc; cmp pc,r0; cmp pc,pc) it stays UNPREDICTABLE. */
+		{Isa::t16, 0x45080000, "CMP_r_T2", ok, Reason::none},
+		{Isa::t16, 0x45000000, "CMP_r_T2", ok, Reason::none},
+		{Isa::t16, 0x453f0000, "CMP_r_T2", ok, Reason::none},
+		{Isa::t16, 0x45780000, "CMP_r_T2", bad, Reason::unpredictable},
+		{Isa::t16, 0x45870000, "CMP_r_T2", bad, Reason::unpredictable},
+		{Isa::t16, 0x45ff0000, "CMP_r_T2", bad, Reason::unpredictable},
 		/* VMRS and VMSR reach FPSCR only. */
 		{Isa::a32, 0xeef10a10, "VMRS_A1_AS", ok, Reason::none},
 		{Isa::a32, 0xeef1fa10, "VMRS_A1_AS", ok, Reason::none},
@@ -363,6 +372,10 @@ void test_operands()
 	/* ldrex r0, [r1] */
 	i = decode_a32(0xe1910f9f, complete);
 	require(i.operands.t == 0 && i.operands.n == 1);
+	/* cmp r0, r1 in CMP (register) T2 */
+	i = decode_thumb(0x45080000, ItState{}, complete);
+	require(i.status == Status::ok && i.operands.n == 0 && i.operands.m == 1 && i.length == 2);
+	require(i.operands.shift_t == SRType::LSL && i.operands.shift_n == 0);
 	/* mrs r0, apsr */
 	i = decode_a32(0xe10f0000, complete);
 	require(i.operands.d == 0 && !i.operands.read_spsr);

@@ -388,6 +388,12 @@ def alu_forms(context: Context):
         yield form
 
 
+def low_compare(form: tm.FormModel, operands: dict) -> bool:
+    """CMP (register) T2 of two low registers: UNPREDICTABLE in the XML, run as
+    the compare (decode.cpp says why)."""
+    return form.name == "CMP_r_T2" and operands["n"] < 8 and operands["m"] < 8
+
+
 def suite_alu(context: Context) -> list[Case]:
     cases = []
     for form in alu_forms(context):
@@ -395,6 +401,8 @@ def suite_alu(context: Context) -> list[Case]:
         chosen = []
         for word in candidate_words(context, form, 8):
             found = usable(context, form, word)
+            if found is not None and low_compare(form, found[1]):
+                continue  # low_compares() has these
             if found is not None and found[0] not in [w for w, _ in chosen]:
                 chosen.append(found)
             if len(chosen) == 8:
@@ -419,7 +427,40 @@ def suite_alu(context: Context) -> list[Case]:
                         {"apsr": flags},
                     )
                 )
-    return cases + move_pairs(context)
+    return cases + move_pairs(context) + low_compares()
+
+
+# The compares of two low registers, listed after every other case so that the draw
+# above keeps to what the XML defines and its cases keep their numbers: of r0 and r1
+# across the outcomes, of a register with itself, and in an IT block.
+def low_compares() -> list[Case]:
+    stale = 0xF80F0000  # every flag, Q and GE: the compare sets NZCV alone
+    zero_set, zero_clear = 0x40000000, 0x00000000
+    rows = (
+        # name, program, registers, flags
+        ("equal", (0x4508,), {"r0": 40, "r1": 40}, stale),
+        ("above", (0x4508,), {"r0": 99, "r1": 40}, stale),
+        ("below", (0x4508,), {"r0": 7, "r1": 40}, stale),
+        ("overflow", (0x4508,), {"r0": 0x80000000, "r1": 1}, stale),
+        ("overflow-negative", (0x4508,), {"r0": 0x7FFFFFFF, "r1": 0xFFFFFFFF}, stale),
+        ("self-r0", (0x4500,), {"r0": 0x80000000}, stale),
+        ("self-r7", (0x453F,), {"r7": 0x80000000}, stale),
+        ("it-taken", (0xBF08, 0x4508), {"r0": 99, "r1": 40}, zero_set),
+        ("it-skipped", (0xBF08, 0x4508), {"r0": 99, "r1": 40}, zero_clear),
+    )
+    return [
+        Case(
+            "alu",
+            f"CMP_r_T2/low.{name}",
+            "CMP_r_T2",
+            "T",
+            program,
+            len(program) - 1,
+            "pattern-t",
+            {**registers, "apsr": flags},
+        )
+        for name, program, registers, flags in rows
+    ]
 
 
 # MOVW then MOVT: of one register and of two, apart, twice, under a condition and in

@@ -116,16 +116,25 @@ class Reference:
         try:
             ev.execute(self.program_ast(form))
         except evaluator.Outcome as outcome:
-            mapped = {
-                "nop": ("nop", "none"),
-                "unpredictable": ("undefined", "unpredictable"),
-                "feature": ("undefined", "feature"),
-                "undefined": ("undefined", "unallocated"),
-                "see": ("undefined", "unallocated"),
-            }[outcome.kind]
-            result.status, result.reason = mapped
-            self.conditioned(result, form, word, it_state, thumb)
-            return result
+            # CMP (register) T2 of two low registers executes although the XML
+            # calls it UNPREDICTABLE (decode.cpp says why).
+            executed = (
+                outcome.kind == "unpredictable"
+                and form.name == "CMP_r_T2"
+                and evaluator.to_int(ev.locals["n"]) < 8
+                and evaluator.to_int(ev.locals["m"]) < 8
+            )
+            if not executed:
+                mapped = {
+                    "nop": ("nop", "none"),
+                    "unpredictable": ("undefined", "unpredictable"),
+                    "feature": ("undefined", "feature"),
+                    "undefined": ("undefined", "unallocated"),
+                    "see": ("undefined", "unallocated"),
+                }[outcome.kind]
+                result.status, result.reason = mapped
+                self.conditioned(result, form, word, it_state, thumb)
+                return result
         sysreg = "none"
         if form.check == "coprocessor":
             sysreg = coprocessor_register(form.name, word)

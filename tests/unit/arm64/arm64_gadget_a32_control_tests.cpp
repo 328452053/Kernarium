@@ -800,6 +800,79 @@ void exclusive_loops_complete_and_store_once()
 	}
 }
 
+/* The compare-and-swap loop unoptimized Clang emits, with CMP (register) T2
+ * of two low registers (0x4508, cmp r0,r1): UNPREDICTABLE in the XML, and
+ * executed as the compare.
+ *   add.w r12,r1,r0 ; 1: ldrex r0,[r3] ; cmp r0,r1 ; bne.n 2f ;
+ *   strex r2,r12,[r3] ; cmp r2,#0 ; bne.n 1b ; 2: svc
+ * Entered at the start and at the retry target. */
+void a_low_register_compare_of_cmp_t2_runs()
+{
+	struct Case {
+		std::uint32_t memory, expected, nzcv;
+	};
+	/* Equal (the store runs), greater and less (the branch leaves). */
+	const Case cases[] = {
+		{40, 40, 0x6000'0000U}, {99, 40, 0x2000'0000U}, {7, 40, 0x8000'0000U}};
+	for (const std::uint32_t entry : {0U, 4U}) {
+		for (const Case &c : cases) {
+			Guest guest{3900};
+			guest.t32(0, {0xeb01, 0x0c00, 0xe853, 0x0f00, 0x4508, 0xd103,
+				      0xe843, 0xc200, 0x2a00, 0xd1f7, t::svc});
+			guest.data32(0x20, c.memory);
+			auto cpu = t32_state(code_base + entry);
+			cpu.registers[0] = 2; /* the addend of the add.w */
+			cpu.registers[1] = c.expected;
+			cpu.registers[2] = 5;
+			cpu.registers[3] = data_base + 0x20;
+			cpu.registers[12] = entry == 0 ? 0 : 42;
+			const auto result = guest.run(cpu);
+			const bool stored = c.memory == c.expected;
+			require(result.reason == ExitReason::system_call);
+			require(reg(cpu, 0) == c.memory);
+			require(reg(cpu, 1) == c.expected);
+			require(reg(cpu, 2) == (stored ? 0U : 5U));
+			require(reg(cpu, 12) == 42);
+			require(guest.data32(0x20) == (stored ? 42U : c.memory));
+			require((cpu.nzcv & 0xf000'0000U) == c.nzcv);
+		}
+	}
+
+	/* it eq; cmpeq r0,r1: the compare runs only under its condition. */
+	for (const bool passes : {false, true}) {
+		Guest guest{3901};
+		guest.t32(0, {t::it_eq, 0x4508, t::svc});
+		auto cpu = t32_state();
+		cpu.registers[0] = 5;
+		cpu.registers[1] = 10;
+		cpu.nzcv = passes ? 0x4000'0000U : 0U;
+		require(guest.run(cpu).reason == ExitReason::system_call);
+		require((cpu.nzcv & 0xf000'0000U) == (passes ? 0x8000'0000U : 0U));
+	}
+
+	/* Every encoding of the class, 0x4500..0x453f. */
+	constexpr std::array<std::uint32_t, 8> values{
+		0, 1, 0x7fff'ffffU, 0x8000'0000U, 0xffff'ffffU, 5, 100, 0x8000'0001U};
+	for (std::uint32_t halfword = 0x4500; halfword <= 0x453f; ++halfword) {
+		Guest guest{3902};
+		guest.t32(0, {static_cast<std::uint16_t>(halfword), t::svc});
+		auto cpu = t32_state();
+		for (unsigned r = 0; r < values.size(); ++r)
+			cpu.registers[r] = values[r];
+		require(guest.run(cpu).reason == ExitReason::system_call);
+		const std::uint32_t a = values[halfword & 7U];
+		const std::uint32_t b = values[(halfword >> 3) & 7U];
+		const std::uint32_t difference = a - b;
+		const std::uint32_t nzcv = (difference & 0x8000'0000U)
+			| (difference == 0U ? 0x4000'0000U : 0U)
+			| (a >= b ? 0x2000'0000U : 0U)
+			| ((((a ^ b) & (a ^ difference)) >> 31) != 0U ? 0x1000'0000U : 0U);
+		require((cpu.nzcv & 0xf000'0000U) == nzcv);
+		for (unsigned r = 0; r < values.size(); ++r)
+			require(reg(cpu, r) == values[r]);
+	}
+}
+
 void a_store_without_a_reservation_fails()
 {
 	/* No load, a cleared reservation, and a load of another address:
@@ -3176,6 +3249,7 @@ int main()
 	changed_code_is_translated_again();
 	a_a32_block_and_a_t32_block_at_one_address_are_distinct();
 	exclusive_loops_complete_and_store_once();
+	a_low_register_compare_of_cmp_t2_runs();
 	a_store_without_a_reservation_fails();
 	exclusive_loops_progress_with_colliding_pages();
 	a_misaligned_exclusive_faults_as_an_alignment_fault();

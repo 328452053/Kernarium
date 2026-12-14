@@ -148,8 +148,16 @@ void decode_form(Instruction &result, const Row &row, std::uint32_t word, ItStat
 		result.reason = Reason::none;
 		return;
 	case Outcome::unpredictable:
-		undefine(result, Reason::unpredictable);
-		return;
+		/* CMP (register) T2 of two low registers (0x4500..0x453f) is
+		 * UNPREDICTABLE in the XML, but Arm cores run it as the compare and
+		 * unoptimized Clang emits it, so it executes. Its program sets the
+		 * operands before that check. */
+		if (result.form != Form::CMP_r_T2 || result.operands.n >= 8
+			|| result.operands.m >= 8) {
+			undefine(result, Reason::unpredictable);
+			return;
+		}
+		break;
 	case Outcome::feature:
 		undefine(result, Reason::feature);
 		return;
