@@ -129,15 +129,15 @@ void counted_add_handler(id receiver, SEL command, void (^handler)(id)) {
         index = ++feedback_handlers;
     }
     void (^counted)(id) = ^(id feedback) {
-        {
-            std::lock_guard lock(counter_mutex);
-            if (index > latest_handler) {
-                latest_handler = index;
-                resets_at_latest_handler = allocator_resets.load();
-            }
-        }
-        handler(feedback);
-        handlers_run.fetch_add(1);
+      {
+          std::lock_guard lock(counter_mutex);
+          if (index > latest_handler) {
+              latest_handler = index;
+              resets_at_latest_handler = allocator_resets.load();
+          }
+      }
+      handler(feedback);
+      handlers_run.fetch_add(1);
     };
     reinterpret_cast<void (*)(id, SEL, id)>(add_handler_implementation)(receiver, command, counted);
 }
@@ -185,8 +185,8 @@ void await_handlers() {
 uint64_t footprint() {
     task_vm_info_data_t info{};
     mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
-    require(task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&info), &count) ==
-            KERN_SUCCESS,
+    require(task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&info),
+                &count) == KERN_SUCCESS,
         "footprint");
     return info.phys_footprint;
 }
@@ -194,12 +194,13 @@ uint64_t footprint() {
 /* The growth of the footprint's peak while it is in scope, sampled. */
 class Footprint {
 public:
-    Footprint() : before_(footprint()), peak_(before_), sampler_([this] {
-        while (!done_.load()) {
-            peak_ = std::max(peak_, footprint());
-            std::this_thread::sleep_for(std::chrono::microseconds(500));
-        }
-    }) {}
+    Footprint()
+        : before_(footprint()), peak_(before_), sampler_([this] {
+              while (!done_.load()) {
+                  peak_ = std::max(peak_, footprint());
+                  std::this_thread::sleep_for(std::chrono::microseconds(500));
+              }
+          }) {}
     uint64_t finish() {
         done_ = true;
         sampler_.join();
@@ -242,7 +243,9 @@ public:
     Recording record(const Scene& scene);
     /* Runs what record() recorded and returns the layers' pixels. */
     std::vector<uint32_t> run(uint64_t* footprint_growth = nullptr);
-    void discard() { check(DEVICE_CALL(vkResetCommandPool)(device_, pool_, 0), "reset pool"); }
+    void discard() {
+        check(DEVICE_CALL(vkResetCommandPool)(device_, pool_, 0), "reset pool");
+    }
 
 private:
     template <typename Function> Function device_function(const char* name) const {
@@ -334,13 +337,13 @@ VkPipeline Fixture::pipeline(std::span<const uint32_t> vertex, uint32_t view_mas
     blend.attachmentCount = 1;
     blend.pAttachments = &attachment;
     const VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
-    auto rendering = structure<VkPipelineRenderingCreateInfo>(
-        VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO);
+    auto rendering =
+        structure<VkPipelineRenderingCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO);
     rendering.viewMask = view_mask;
     rendering.colorAttachmentCount = 1;
     rendering.pColorAttachmentFormats = &format;
-    auto info = structure<VkGraphicsPipelineCreateInfo>(
-        VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO);
+    auto info =
+        structure<VkGraphicsPipelineCreateInfo>(VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO);
     info.pNext = &rendering;
     info.stageCount = uint32_t(stages.size());
     info.pStages = stages.data();
@@ -428,8 +431,8 @@ Fixture::Fixture() {
     buffer_info.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     check(DEVICE_CALL(vkCreateBuffer)(device_, &buffer_info, nullptr, &readback_), "buffer");
     DEVICE_CALL(vkGetBufferMemoryRequirements)(device_, readback_, &requirements);
-    readback_memory_ = allocate(requirements,
-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    readback_memory_ = allocate(
+        requirements, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
     check(DEVICE_CALL(vkBindBufferMemory)(device_, readback_, readback_memory_, 0), "bind buffer");
     void* mapped = nullptr;
     check(DEVICE_CALL(vkMapMemory)(device_, readback_memory_, 0, VK_WHOLE_SIZE, 0, &mapped), "map");
@@ -441,8 +444,7 @@ Fixture::Fixture() {
     layer_pipeline_ = pipeline(layered_storage_layer_vertex, 0);
     view_pipeline_ = pipeline(layered_storage_vertex, kSingleView);
 
-    auto pool_info =
-        structure<VkCommandPoolCreateInfo>(VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO);
+    auto pool_info = structure<VkCommandPoolCreateInfo>(VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO);
     check(DEVICE_CALL(vkCreateCommandPool)(device_, &pool_info, nullptr, &pool_), "pool");
     auto command_info =
         structure<VkCommandBufferAllocateInfo>(VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO);
@@ -523,8 +525,7 @@ Recording Fixture::record(const Scene& scene) {
         red.clearValue.color = {{1.0f, 0.0f, 0.0f, 1.0f}};
         const VkClearRect rectangle{{{0, int32_t(kClearRow)}, {kWidth, kClearRows}}, 0, 1};
         DEVICE_CALL(vkCmdClearAttachments)(command_, 1, &red, 1, &rectangle);
-        DEVICE_CALL(vkCmdBindPipeline)(
-            command_, VK_PIPELINE_BIND_POINT_GRAPHICS, view_pipeline_);
+        DEVICE_CALL(vkCmdBindPipeline)(command_, VK_PIPELINE_BIND_POINT_GRAPHICS, view_pipeline_);
         for (uint32_t i = 0; i < scene.draws; ++i)
             draw(command_, 3, 1, 0, scene.draws + i);
     }
