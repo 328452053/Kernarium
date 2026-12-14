@@ -1073,6 +1073,13 @@ exit 0""",
             f"""[ -f {state}/during ] && cat {state}/during >> {state}/dropbox
 [ -f {state}/hook ] && . {state}/hook
 [ -f {state}/says ] && cat {state}/says
+if [ -f {state}/ends-with-guest ] && [ -f {state}/hang ]; then
+  # The guest the worker ends is powered off, and tradefed ends with it.
+  n=0
+  while [ ! -f {state}/poweroff ] && [ "$n" -lt 200 ]; do sleep 0.1; n=$((n+1)); done
+  [ -f {state}/poweroff ] || exit 7
+  rm -f {state}/hang
+fi
 mkdir -p results
 if [ -f {state}/report.xml ]; then
   cp {state}/report.xml results/test_result.xml
@@ -1697,7 +1704,9 @@ exit 0""",
 
     def thermal_stop(self, reads):
         """A row whose guest the device's heat ends: the console says the
-        device went to fair, and tradefed is cut off with the guest."""
+        device went to fair, and tradefed ends with the guest."""
+        self.write("ends-with-guest")
+        self.patch(cts_tradefed, "END_SECONDS", 10)
         self.write(
             "report.xml", xml_report(xml_module("Cam", [("c#a", "pass")], done=False, total=2))
         )
@@ -1726,8 +1735,10 @@ fi""",
         self.assert_given_back()
 
     def test_a_guest_past_its_time_continues_the_row_in_a_new_guest(self):
-        """The guest serves its time and no longer: tradefed is cut off with
-        it, and the rest of the row has a guest of its own."""
+        """The guest serves its time and no longer: it is powered off, tradefed
+        ends with it, and the rest of the row has a guest of its own."""
+        self.write("ends-with-guest")
+        self.patch(cts_tradefed, "END_SECONDS", 10)
         self.configure(guest_seconds=0.5)
         self.thermal_stop(0)
         self.write(

@@ -509,6 +509,7 @@ class DeviceGuest(cts_guest.Guest):
         self.thermal_stop = ""
         self.ready = 0.0
         self.time_stop = False
+        self.powering = False
         self.returned = False
         self.heartbeat = 0.0
         self.misses = 0
@@ -568,6 +569,7 @@ class DeviceGuest(cts_guest.Guest):
             return False
         self.watch()
         if self.returned or self.thermal_stop:
+            self.power_down()
             return False
         if self.ready and time.monotonic() - self.ready > self.spec.guest_seconds:
             if not self.time_stop:
@@ -575,6 +577,7 @@ class DeviceGuest(cts_guest.Guest):
                 self.note(
                     f"{self.spec.label}: the guest served {int(self.spec.guest_seconds / 60)} min"
                 )
+            self.power_down()
             return False
         if self.serial and time.monotonic() - self.heartbeat > self.spec.heartbeat_seconds:
             self.heartbeat = time.monotonic()
@@ -584,6 +587,17 @@ class DeviceGuest(cts_guest.Guest):
                 self.note(f"{self.spec.label}: the guest has not answered adb {self.misses} times")
                 return False
         return True
+
+    def power_down(self) -> None:
+        """Powers a guest the worker has decided to end, one that still runs,
+        off at once: tradefed finds its device gone, ends, and writes the
+        report of what it ran. Left running, the guest would go on serving
+        tests, on a device that is too warm, until tradefed was cut off
+        without a report."""
+        if self.powering or self.returned or not self.serial:
+            return
+        self.powering = True
+        self.adb("shell", "reboot", "-p", timeout=cts_guest.HURRY_SECONDS if self.hurried() else 30)
 
     def guard(self) -> None:
         """Stops a start whose application ended, or could not start the guest."""
