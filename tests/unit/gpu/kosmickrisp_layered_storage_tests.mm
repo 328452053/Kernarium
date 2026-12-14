@@ -241,7 +241,9 @@ public:
     Fixture(const Fixture&) = delete;
 
     Recording record(const Scene& scene);
-    /* Runs what record() recorded and returns the layers' pixels. */
+    /* Runs what record() recorded and returns the layers' pixels, with every
+     * commit's feedback handled: a late handler would give allocators back
+     * during the next check, or run after main has returned. */
     std::vector<uint32_t> run(uint64_t* footprint_growth = nullptr);
     void discard() {
         check(DEVICE_CALL(vkResetCommandPool)(device_, pool_, 0), "reset pool");
@@ -567,6 +569,7 @@ std::vector<uint32_t> Fixture::run(uint64_t* footprint_growth) {
         : DEVICE_CALL(vkWaitForFences)(device_, 1, &fence_, VK_TRUE, kTimeoutNanoseconds);
     const uint64_t growth = sample.finish();
     check(waited, "submit");
+    await_handlers();
     if (footprint_growth != nullptr)
         *footprint_growth = growth;
     return {pixels_, pixels_ + kWidth * kHeight * kLayers};
@@ -626,7 +629,6 @@ void layer_selecting(Fixture& fixture) {
     }
     uint64_t growth = 0;
     const auto pixels = fixture.run(&growth);
-    await_handlers();
     uint32_t handed_back = 0;
     {
         std::lock_guard lock(counter_mutex);
@@ -655,12 +657,19 @@ uint32_t single_view(Fixture& fixture) {
     const Scene scene{kSingleView, kSingleViewDraws, false};
     const Recording recording = fixture.record(scene);
     check(recording.result, "record");
-    std::printf("layered storage: %u single-view multiview draws took %u command buffers\n",
-        kSingleViewDraws, recording.command_buffers);
+    std::printf("layered storage: %u single-view multiview draws took %u command buffers on %u "
+                "allocators of at most %llu KiB\n",
+        kSingleViewDraws, recording.command_buffers, recording.allocators,
+        static_cast<unsigned long long>(recording.largest_allocator >> 10));
     /* The recording's own, and the one a multiview pass begins. */
     expect(recording.command_buffers <= 2,
         "a single-view multiview pass restarts per draw: " +
             std::to_string(recording.command_buffers) + " command buffers");
+    /* The driver keeps allocators of the pass before, with their storage; a
+     * recording uses that storage and moves on only once it has grown one. */
+    expect(recording.allocators == 1,
+        "a small recording left a kept allocator: " + std::to_string(recording.allocators) +
+            " allocators");
     image("single-view draws", fixture.run(), scene);
     return recording.command_buffers;
 }
