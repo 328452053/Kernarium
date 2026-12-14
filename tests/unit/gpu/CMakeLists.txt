@@ -1079,6 +1079,19 @@ if(TARGET uml_gpu_service)
         UNIT_DIRECTORY
     )
 
+    # A context's socket reaches the renderer in a control message, where
+    # Darwin's socket garbage collector can break it: the context's first blob
+    # resource must still be made.
+    uml_add_gpu_unit_test(
+        gpu-venus-context-socket-handoff
+        uml_gpu_venus_context_socket_tests
+        venus_context_socket_tests.cpp
+        LIBRARIES UML::ThirdPartyVirglrenderer
+        VULKAN
+        UNIT_DIRECTORY
+        TIMEOUT 120
+    )
+
     uml_add_gpu_unit_test(
         gpu-transport-wire-ownership
         uml_gpu_transport_wire_tests
