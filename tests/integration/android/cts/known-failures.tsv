@@ -642,11 +642,11 @@ armeabi-v7a	CtsNativeMediaAAudioTestCases	android.nativemedia.aaudio.AAudioTests
 armeabi-v7a	CtsNativeMediaAAudioTestCases	android.nativemedia.aaudio.AAudioTests#CommonComb_AAudioStreamBuilderCommonCombinationTest_openStream_INPUT_SHARED_POWER_SAVING_sampleRate_96000_format_0x1_channelMask_0x3	no audio input path
 armeabi-v7a	CtsNativeMediaAAudioTestCases	android.nativemedia.aaudio.AAudioTests#CommonComb_AAudioStreamBuilderCommonCombinationTest_openStream_INPUT_SHARED_POWER_SAVING_sampleRate_96000_format_0x2_channelMask_0x1	no audio input path
 armeabi-v7a	CtsNativeMediaAAudioTestCases	android.nativemedia.aaudio.AAudioTests#CommonComb_AAudioStreamBuilderCommonCombinationTest_openStream_INPUT_SHARED_POWER_SAVING_sampleRate_96000_format_0x2_channelMask_0x3	no audio input path
-arm64-v8a	CtsNetTestCases	android.net.cts.ApfIntegrationTest#testDropPingReply	no packet filter on the virtual network interface
-arm64-v8a	CtsNetTestCases	android.net.cts.ApfIntegrationTest#testFilterAge16384thsIncreasesBetweenPackets	no packet filter on the virtual network interface
-arm64-v8a	CtsNetTestCases	android.net.cts.ApfIntegrationTest#testFilterAgeIncreasesBetweenPackets	no packet filter on the virtual network interface
-arm64-v8a	CtsNetTestCases	android.net.cts.ApfIntegrationTest#testPrefilledMemorySlotsV4	no packet filter on the virtual network interface
-arm64-v8a	CtsNetTestCases	android.net.cts.ApfIntegrationTest#testReplyPing	no packet filter on the virtual network interface
+arm64-v8a	CtsNetTestCases	android.net.cts.ApfIntegrationTest#testDropPingReply	the test's ping finds no route on the default network
+arm64-v8a	CtsNetTestCases	android.net.cts.ApfIntegrationTest#testFilterAge16384thsIncreasesBetweenPackets	the test's ping finds no route on the default network
+arm64-v8a	CtsNetTestCases	android.net.cts.ApfIntegrationTest#testFilterAgeIncreasesBetweenPackets	the test's ping finds no route on the default network
+arm64-v8a	CtsNetTestCases	android.net.cts.ApfIntegrationTest#testPrefilledMemorySlotsV4	the test's ping finds no route on the default network
+arm64-v8a	CtsNetTestCases	android.net.cts.ApfIntegrationTest#testReplyPing	the test's ping finds no route on the default network
 arm64-v8a	CtsNetTestCases	android.net.cts.DnsResolverTest#testRawQueryNXDomain	the resolver answers a query for a non-existent name with another response code than the test expects
 arm64-v8a	CtsNetTestCases	android.net.cts.DnsResolverTest#testRawQueryNXDomainInline	the resolver answers a query for a non-existent name with another response code than the test expects
 arm64-v8a	CtsNetTestCases	android.net.cts.DnsTest#testDnsWorks	no IPv6 connectivity on the default network
