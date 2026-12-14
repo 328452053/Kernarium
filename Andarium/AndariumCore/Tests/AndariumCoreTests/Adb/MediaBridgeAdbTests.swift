@@ -590,10 +590,11 @@ struct MediaBridgeAdbTests {
         let chunks = FrameBox()
         let adbd = FakeAdbd(services: [Self.service: { stream in
             while let chunk = try stream.receive() { chunks.add(chunk) }
-        }], limit: nil)
+        }])
         defer { adbd.shutdown() }
         let shell = try AdbInteractiveShell(
             connection: connect(adbd), command: MediaBridgeProtocol.startCommand(), clock: { clock.value })
+        adbd.disarm()
         // The first write's acknowledgement is not taken in until the reader runs: the second waits.
         try shell.writeStdin(Data([1]), wait: .seconds(2))
         let wanted = Switch(true)
@@ -783,10 +784,11 @@ struct MediaBridgeAdbTests {
         let adbd = FakeAdbd(services: [Self.service: { stream in
             release.wait()
             while let chunk = try stream.receive() { taken.add(chunk) }
-        }], limit: nil)
+        }])
         defer { adbd.shutdown() }
         let shell = try AdbInteractiveShell(
             connection: connect(adbd), command: MediaBridgeProtocol.startCommand(), clock: { clock.value })
+        adbd.disarm()
         let reader = Thread { while (try? shell.readStdout()) != nil {} }
         reader.start()
         // The first write is not taken in until the service says: its acknowledgement is owed.
@@ -826,7 +828,7 @@ struct MediaBridgeAdbTests {
         let adbd = FakeAdbd(services: [Self.service: { stream in
             release.wait()
             while let chunk = try stream.receive() { taken.add(chunk) }
-        }], limit: nil)
+        }])
         let transport = OkayWatcher(adbd.client)
         defer { transport.shutdown(); adbd.shutdown() }
         let connection = AdbConnection(transport: transport)
@@ -834,6 +836,7 @@ struct MediaBridgeAdbTests {
         let shell = try AdbInteractiveShell(
             connection: connection, command: MediaBridgeProtocol.startCommand(),
             clock: { Thread.current.name == "test-reader" ? 1 : clock.value })
+        adbd.disarm()
         let reader = Thread { while (try? shell.readStdout()) != nil {} }
         reader.name = "test-reader"
         reader.start()
