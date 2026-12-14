@@ -14,9 +14,10 @@ Since the tessellation control stage's inputs and outputs are scalarized,
 its per-component output stores and the reads between them took different
 types, and vertex arrays in per-vertex output blocks lost components.
 
-Every cast to a writable address space now names a may_alias typedef of the
-type, declared in the shader that uses it; the attribute counts only on a
-typedef. Constant address space loads are unchanged.
+Every non-atomic cast to a writable address space now names a may_alias
+typedef of the type, declared in the shader that uses it; the attribute
+counts only on a typedef. Atomic casts keep their atomic types, which such
+an access aliases too, and constant address space loads are unchanged.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
