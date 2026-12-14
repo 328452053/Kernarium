@@ -69,6 +69,18 @@ arm64-v8a	CtsInstantAppsHostTestCases	android.appsecurity.cts.EphemeralTest#test
 arm64-v8a	CtsInstantAppsHostTestCases	android.appsecurity.cts.EphemeralTest#testRecordAudioPermission	no audio input path
 arm64-v8a	CtsJobSchedulerTestCases	android.jobscheduler.cts.JobSchedulingTest#testAnr_onStartJob	the product's hardware timeout multiplier
 arm64-v8a	CtsJobSchedulerTestCases	android.jobscheduler.cts.JobSchedulingTest#testAnr_onStopJob	the product's hardware timeout multiplier
+arm64-v8a	CtsKeystoreTestCases	android.keystore.cts.AttestKeyTest#testEcAttestKey	the image inherits remote-provisioning-only attestation, so a device the server refuses gets no local key
+arm64-v8a	CtsKeystoreTestCases	android.keystore.cts.AttestKeyTest#testRsaAttestKey	the image inherits remote-provisioning-only attestation, so a device the server refuses gets no local key
+arm64-v8a	CtsKeystoreTestCases	android.keystore.cts.DeviceOwnerKeyManagementTest#testAllVariationsOfDeviceIdAttestation	the image inherits remote-provisioning-only attestation, so a device the server refuses gets no local key
+arm64-v8a	CtsKeystoreTestCases	android.keystore.cts.KeyAttestationTest#testAttestationKmVersionMatchesFeatureVersion	the image inherits remote-provisioning-only attestation, so a device the server refuses gets no local key
+arm64-v8a	CtsKeystoreTestCases	android.keystore.cts.KeyAttestationTest#testCurve25519Attestation	the image inherits remote-provisioning-only attestation, so a device the server refuses gets no local key
+arm64-v8a	CtsKeystoreTestCases	android.keystore.cts.KeyAttestationTest#testEcAttestation	the image inherits remote-provisioning-only attestation, so a device the server refuses gets no local key
+arm64-v8a	CtsKeystoreTestCases	android.keystore.cts.KeyAttestationTest#testEcAttestation_KeyStoreExceptionWhenRequestingUniqueId	the image inherits remote-provisioning-only attestation, so a device the server refuses gets no local key
+arm64-v8a	CtsKeystoreTestCases	android.keystore.cts.KeyAttestationTest#testEcAttestation_TooLargeChallenge	the image inherits remote-provisioning-only attestation, so a device the server refuses gets no local key
+arm64-v8a	CtsKeystoreTestCases	android.keystore.cts.KeyAttestationTest#testEcAttestation_UniqueIdWorksWithCorrectPermission	the image inherits remote-provisioning-only attestation, so a device the server refuses gets no local key
+arm64-v8a	CtsKeystoreTestCases	android.keystore.cts.KeyAttestationTest#testMlDsaAttestation	the image inherits remote-provisioning-only attestation, so a device the server refuses gets no local key
+arm64-v8a	CtsKeystoreTestCases	android.keystore.cts.KeyAttestationTest#testRsaAttestation	the image inherits remote-provisioning-only attestation, so a device the server refuses gets no local key
+arm64-v8a	CtsKeystoreTestCases	android.keystore.cts.KeyAttestationTest#testRsaAttestation_TooLargeChallenge	the image inherits remote-provisioning-only attestation, so a device the server refuses gets no local key
 arm64-v8a	CtsKeystoreTestCases	android.keystore.cts.KeyAttestationTest#testEcAttestation_DeviceLocked	accepted product deviation (userdebug build and its features)
 arm64-v8a	CtsKeystoreTestCases	android.keystore.cts.KeyAttestationTest#testRsaAttestation_DeviceLocked	accepted product deviation (userdebug build and its features)
 armeabi-v7a	CtsLibcoreOjTestCases	tck.java.time.TCKLocalDateTime#test_plusWeeks_maximum	unclassified
