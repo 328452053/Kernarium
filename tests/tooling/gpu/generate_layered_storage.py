@@ -4,10 +4,11 @@
 
 __import__("sys").dont_write_bytecode = True
 
-from spirv_header import Shader, generate
-
 
 def main() -> None:
+    # Imported here, so that it leaves no bytecode beside the sources.
+    from spirv_header import Shader, generate
+
     generate(
         "generate_layered_storage.py",
         __doc__,
