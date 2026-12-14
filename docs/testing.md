@@ -541,7 +541,8 @@ test device. A release is qualified with every row of the list except the
 - The release boots with its ahead-of-time component, as a product runs it.
 - A module runs only in its place. `--place device:camera` runs the device rows
   on one connected test device, a fresh test guest at a time on the installed
-  Andarium build, under the device lease and at thermal state nominal; a Mac
+  Andarium build, under the device lease and at thermal state nominal; a guest
+  serves a bounded time and the rest of its row continues in a new one. A Mac
   folder and a device folder merge into the release verdict. A row the device
   cannot take (lease, locked, too warm, a system alert, a camera that is not
   shared, a report store without free slots) is reported NOT RUN with the

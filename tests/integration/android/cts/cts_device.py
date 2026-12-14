@@ -111,6 +111,9 @@ class DeviceSpec:
     poll_seconds: float = 2.0
     lock_poll_seconds: float = 60
     cool_poll_seconds: float = 30
+    # How long a guest serves jobs: then it is ended, and the row it was on
+    # continues in a new guest, so that a long row loses at most this much.
+    guest_seconds: float = 2 * 3600
     # The campaign's options, which carry the device-report ones; a spec with
     # none counts the report slots and moves no report.
     reports: Any = None
@@ -504,6 +507,8 @@ class DeviceGuest(cts_guest.Guest):
         self.pid: int | None = None
         self.watched = 0
         self.thermal_stop = ""
+        self.ready = 0.0
+        self.time_stop = False
         self.returned = False
         self.heartbeat = 0.0
         self.misses = 0
@@ -564,6 +569,13 @@ class DeviceGuest(cts_guest.Guest):
         self.watch()
         if self.returned or self.thermal_stop:
             return False
+        if self.ready and time.monotonic() - self.ready > self.spec.guest_seconds:
+            if not self.time_stop:
+                self.time_stop = True
+                self.note(
+                    f"{self.spec.label}: the guest served {int(self.spec.guest_seconds / 60)} min"
+                )
+            return False
         if self.serial and time.monotonic() - self.heartbeat > self.spec.heartbeat_seconds:
             self.heartbeat = time.monotonic()
             code, out = self.shell("echo alive", timeout=30)
@@ -606,6 +618,7 @@ class DeviceGuest(cts_guest.Guest):
             self.control.report_slots()
             self.check_lease()
             self.bring_up(stop)
+            self.ready = time.monotonic()
         except BaseException:
             self.abandon()
             raise

@@ -552,13 +552,17 @@ class DeviceWorker(Worker):
         return self.not_run(error.reason)
 
     def ended(self, guest: cts_guest.Guest, status: str) -> str:
-        """A guest ended for the device's heat leaves the rest of the row to a
-        continuation, which waits for the device to cool."""
-        if status == "guest-lost" and getattr(guest, "thermal_stop", ""):
-            self.campaign.note(
-                f"{self.name}: the guest was ended at thermal state {guest.thermal_stop}"
-            )  # type: ignore[attr-defined]
-            return cts_tradefed.UNCLEAN
+        """A guest ended for the device's heat, or for its time, leaves the rest
+        of the row to a continuation: in a new guest, once the device is cool."""
+        if status == "guest-lost":
+            if getattr(guest, "thermal_stop", ""):
+                self.campaign.note(
+                    f"{self.name}: the guest was ended at thermal state {guest.thermal_stop}"
+                )  # type: ignore[attr-defined]
+                return cts_tradefed.UNCLEAN
+            if getattr(guest, "time_stop", False):
+                self.campaign.note(f"{self.name}: the guest was ended at its time limit")
+                return cts_tradefed.UNCLEAN
         return status
 
     def run(self) -> None:
@@ -721,6 +725,12 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
         default=15,
         help="how long a device above thermal nominal is waited for before a guest",
     )
+    device.add_argument(
+        "--device-guest-minutes",
+        type=int,
+        default=120,
+        help="how long one guest serves before the rest of its row continues in a new one",
+    )
     cts_device.add_report_options(parser)
     options = parser.parse_args(arguments)
     if not options.dry_run and options.output is None:
@@ -732,6 +742,8 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
             parser.error("the device runs one guest at a time: --guests is 1")
         if options.device_cpus < 1 or options.device_memory_mib < 1024:
             parser.error("--device-cpus is positive and --device-memory-mib at least 1024")
+        if options.device_guest_minutes < 1:
+            parser.error("--device-guest-minutes is positive")
         if not options.dry_run and not options.merge:
             if options.device_app is None or (options.device is None and not options.report):
                 parser.error("--place device:camera needs --device and --device-app")
@@ -907,6 +919,7 @@ def device_worker(
         thermal=tuple(shlex.split(options.device_thermal)),
         lock_wait_seconds=60 * options.device_lock_minutes,
         cooldown_seconds=60 * options.device_cooldown_minutes,
+        guest_seconds=60 * options.device_guest_minutes,
         reports=options,
     )
     return DeviceWorker(

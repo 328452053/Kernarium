@@ -1725,6 +1725,27 @@ fi""",
         self.assertEqual(len(self.device.launches), 2)
         self.assert_given_back()
 
+    def test_a_guest_past_its_time_continues_the_row_in_a_new_guest(self):
+        """The guest serves its time and no longer: tradefed is cut off with
+        it, and the rest of the row has a guest of its own."""
+        self.configure(guest_seconds=0.5)
+        self.thermal_stop(0)
+        self.write(
+            "hook",
+            f"""if [ -f {self.state}/tripped ]; then
+  rm -f {self.state}/hang; cp {self.state}/second.xml {self.state}/report.xml
+else
+  touch {self.state}/tripped {self.state}/hang
+fi""",
+        )
+        campaign = self.run_campaign()
+        first, second = (self.final(campaign, n) for n in (0, 1))
+        self.assertEqual((first["status"], first["modules"][0]["done"]), ("ok", False))
+        self.assertEqual(second["status"], "ok")
+        self.assertEqual(campaign.evaluate()["verdict"], "PASS")
+        self.assertEqual(len(self.device.launches), 2)
+        self.assert_given_back()
+
     def test_a_device_that_stays_warm_leaves_the_rest_of_the_row_not_run(self):
         self.configure(cooldown_seconds=0.3)
         self.thermal_stop(10**6)
@@ -1867,6 +1888,9 @@ class DeviceRun(unittest.TestCase):
         options = runner.parse_arguments(full)
         self.assertEqual(runner.place_of(options), "device:camera")
         self.assertEqual((options.device, options.device_cpus), ("d", 6))
+        self.assertEqual(options.device_guest_minutes, 120)
+        with self.assertRaises(SystemExit):
+            runner.parse_arguments([*full, "--device-guest-minutes", "0"])
         with unittest.mock.patch.dict(os.environ, {"UML_ANDROID_CTS_DEVICE": "from-env"}):
             from_env = runner.parse_arguments([*base, "--device-app", "A.app"])
             self.assertEqual(from_env.device, "from-env")
