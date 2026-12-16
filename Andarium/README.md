@@ -637,8 +637,10 @@ Apple's own iOS, addresses no one by gender (a verbal noun or an impersonal
 form, never a command), has the six plural categories and a count in words
 for zero, one and two, writes Western digits and « » quotes, starts a line
 that opens with Latin, a digit or an argument with a right-to-left mark and
-isolates every `%@` with U+2068 and U+2069 so names, versions and paths read
-in order; Apple's capability names (Increased Memory Limit,
+isolates every `%@` with U+2068 and U+2069 (a Latin name with its argument,
+"iOS %@", as one piece) so names, versions and paths read in order, and keeps
+a number with its Latin unit by a no-break space (U+00A0, which the check
+requires); Apple's capability names (Increased Memory Limit,
 Extended Virtual Addressing), the unit "dpi" and the label "Root" stay English
 in every language (`required` in `Localization/english-only.json`; the check
 fails a value that translates them, or holds one only inside a longer word);

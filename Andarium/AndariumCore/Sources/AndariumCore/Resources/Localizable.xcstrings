@@ -253,37 +253,37 @@
               "zero" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "%lld vCPU"
+                  "value" : "%lld vCPU"
                 }
               },
               "one" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "%lld vCPU"
+                  "value" : "%lld vCPU"
                 }
               },
               "two" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "%lld vCPU"
+                  "value" : "%lld vCPU"
                 }
               },
               "few" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "%lld vCPU"
+                  "value" : "%lld vCPU"
                 }
               },
               "many" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "%lld vCPU"
+                  "value" : "%lld vCPU"
                 }
               },
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "%lld vCPU"
+                  "value" : "%lld vCPU"
                 }
               }
             }
@@ -1204,7 +1204,7 @@
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "‏arm64، صفحات بحجم ⁨%lld KiB⁩"
+            "value" : "‏arm64، صفحات بحجم ⁨%lld KiB⁩"
           }
         },
         "es" : {

@@ -90,7 +90,7 @@ def tagged(language: str, word: str) -> str:
     return f"{word} ({language})" if language == "ar" else f"{language}: {word}"
 
 
-def arabic_plural(text: str = "%lld X", **forms: str) -> dict:
+def arabic_plural(text: str = "%lld\u00a0X", **forms: str) -> dict:
     """An Arabic plural: its six categories, each `text` but the forms given."""
     cases = {case: unit(forms.get(case, text)) for case in ARABIC_CATEGORIES}
     return {"variations": {"plural": cases}}
@@ -504,7 +504,7 @@ class CheckTests(unittest.TestCase):
             {"catalog": "Localizable", "key": "Root", "reason": "a name"}
         )
 
-    def put_dpi(self, es: str, ar: str = "%lld dpi") -> None:
+    def put_dpi(self, es: str, ar: str = "%lld\u00a0dpi") -> None:
         self.keep(
             "%lld dpi",
             "dpi",
@@ -810,8 +810,8 @@ class CheckTests(unittest.TestCase):
                     ipad=pair(f"%lld aplicaciones con {self.CAPABILITY}"),
                 ),
                 "ar": self.by_device(
-                    iphone=arabic_plural(f"%lld X {self.CAPABILITY}"),
-                    ipad=arabic_plural(f"%lld X {self.CAPABILITY}"),
+                    iphone=arabic_plural(f"%lld\u00a0X {self.CAPABILITY}"),
+                    ipad=arabic_plural(f"%lld\u00a0X {self.CAPABILITY}"),
                 ),
             }
         }
@@ -824,7 +824,7 @@ class CheckTests(unittest.TestCase):
         )
         self.tree.string("Localizable", "%lld apps")["localizations"]["ar"]["variations"]["device"][
             "ipad"
-        ] = arabic_plural("%lld X")
+        ] = arabic_plural("%lld\u00a0X")
         self.assertFinds(
             "(ar/device ipad/plural other): does not keep 'Increased Memory Limit' as the English writes it"
         )
@@ -840,7 +840,7 @@ class CheckTests(unittest.TestCase):
                     one=unit(f"%lld archivo necesita {self.CAPABILITY}"),
                     other=unit(f"%lld archivos necesitan {self.CAPABILITY}"),
                 ),
-                "ar": arabic_plural(f"%lld X {self.CAPABILITY}"),
+                "ar": arabic_plural(f"%lld\u00a0X {self.CAPABILITY}"),
             }
         }
         self.assertEqual(self.problems(), [])
@@ -852,7 +852,7 @@ class CheckTests(unittest.TestCase):
         )
         self.tree.string("Localizable", "files.note")["localizations"]["ar"]["variations"][
             "plural"
-        ]["few"] = unit("%lld X")
+        ]["few"] = unit("%lld\u00a0X")
         self.assertFinds(
             "(ar/plural few): does not keep 'Increased Memory Limit' as the English writes it"
         )
@@ -1781,11 +1781,11 @@ class CheckTests(unittest.TestCase):
                 self.put_arabic(text)
                 self.assertFinds("(ar): ", unordered)
         for text in (
-            f"الرسائل التي يتجاوز حجمها {FSI}20 MiB{PDI}.",
+            f"الرسائل التي يتجاوز حجمها {FSI}20\u00a0MiB{PDI}.",
             "الحد 20 ميغابايت",
             "نظام iOS 27 beta في الجهاز",
             "الإصدار Android 17 GiB",
-            f"{FSI}20{PDI} ثم {FSI}4 GiB{PDI}",
+            f"{FSI}20{PDI} ثم {FSI}4\u00a0GiB{PDI}",
         ):
             with self.subTest(text=text):
                 self.setUp()
@@ -1799,7 +1799,7 @@ class CheckTests(unittest.TestCase):
             "plural"
         ]["other"] = unit(f"{RLM}%lld GiB من لقطة")
         self.assertFinds("(ar/plural other): has a number and then a Latin unit")
-        self.arabic_cases()["other"] = unit(f"{RLM}{FSI}%lld GiB{PDI} من لقطة")
+        self.arabic_cases()["other"] = unit(f"{RLM}{FSI}%lld\u00a0GiB{PDI} من لقطة")
         self.assertEqual(self.problems(), [])
 
     def test_a_number_and_a_latin_unit_in_a_whats_new_note_are_held_to_it_too(self) -> None:
@@ -1816,13 +1816,67 @@ class CheckTests(unittest.TestCase):
             zh_Hans="最多快100%。",
             zh_Hant="最多快100%。",
             es="Hasta un 100% más rápido.",
-            ar=f"يعمل بمعدل {FSI}120 Hz{PDI} بسلاسة.",
+            ar=f"يعمل بمعدل {FSI}120\u00a0Hz{PDI} بسلاسة.",
         )
         self.assertEqual(self.problems(), [])
 
+    def test_a_number_and_its_latin_unit_are_kept_together_by_a_no_break_space(self) -> None:
+        apart = "has a number and its Latin unit apart by a space that a line can break at"
+        # An ordinary space between a number and its unit lets a line end after the number, in an isolate or not,
+        # and in a value with no Arabic letter or with an argument for the number.
+        for text in (
+            f"الرسائل التي يتجاوز حجمها {FSI}20 MiB{PDI}.",
+            "100 MB",
+        ):
+            with self.subTest(text=text):
+                self.setUp()
+                self.put_arabic(text)
+                self.assertFinds("(ar): ", apart)
+        self.setUp()
+        self.arabic_cases()["other"] = unit(f"{RLM}{FSI}%lld GiB{PDI} من لقطة")
+        self.assertFinds("(ar/plural other): ", apart)
+        self.arabic_cases()["other"] = unit(f"{RLM}{FSI}%lld\u00a0GiB{PDI} من لقطة")
+        self.assertEqual(self.problems(), [])
+        for text in (
+            f"الرسائل التي يتجاوز حجمها {FSI}20\u00a0MiB{PDI}.",
+            "100\u00a0MB",
+            # A number that follows Latin text is part of it, as in "iOS 27 beta".
+            "نظام iOS 27 beta في الجهاز",
+            "الإصدار Android 17 GiB",
+            # A number and an Arabic word or a number alone need no mark.
+            "الحد 20 ميغابايت",
+            "100",
+        ):
+            with self.subTest(text=text):
+                self.setUp()
+                self.put_arabic(text)
+                self.assertEqual(self.problems(), [])
+
+    def test_a_latin_name_and_its_argument_are_one_isolated_piece(self) -> None:
+        # "iOS" and then an argument: the right-to-left line would show the version before the name, unless the
+        # two stand between one pair of isolates.
+        together = "has a Latin name and then an argument that are not isolated together"
+        for text in (
+            f"{RLM}iOS {FSI}%@{PDI} أو أحدث",
+            f"{RLM}iOS\u00a0{FSI}%@{PDI} أو أحدث",
+        ):
+            with self.subTest(text=text):
+                self.setUp()
+                self.put_arabic(text, "Follow developer on %@", "FollowX")
+                self.assertFinds("(ar): ", together)
+        for text in (
+            f"{RLM}{FSI}iOS\u00a0{FSI}%@{PDI}{PDI} أو أحدث",
+            f"{RLM}{FSI}iOS {FSI}%@{PDI}{PDI} أو أحدث",
+            f"متابعة المطوّر على {FSI}%@{PDI}",
+        ):
+            with self.subTest(text=text):
+                self.setUp()
+                self.put_arabic(text, "Follow developer on %@", "FollowX")
+                self.assertEqual(self.problems(), [])
+
     def test_an_arabic_value_with_no_arabic_letter_is_left_as_it_is(self) -> None:
         # A name or a unit kept as the English writes it: no mark, no isolate and no punctuation rule applies.
-        for text in ("Android", 'iOS "17"', "100 MB, 200 MB", "JIT; USB?"):
+        for text in ("Android", 'iOS "17"', "100\u00a0MB, 200\u00a0MB", "JIT; USB?"):
             with self.subTest(text=text):
                 self.setUp()
                 self.put_arabic(text)

@@ -1040,7 +1040,7 @@
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%lld dpi"
+            "value" : "%lld dpi"
           }
         },
         "es" : {
@@ -2086,7 +2086,7 @@
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "120 Hz"
+            "value" : "120 Hz"
           }
         },
         "es" : {
@@ -12793,7 +12793,7 @@
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "الحد من معدل الإطارات"
+            "value" : "خفض معدل الإطارات"
           }
         },
         "es" : {
@@ -24484,7 +24484,7 @@
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "لا يمكن لهذا الإصدار من التطبيق استخدام قرصها بسعة ⁨%lld GiB⁩. يمكن حذفها فقط."
+            "value" : "لا يمكن لهذا الإصدار من التطبيق استخدام قرصها بسعة ⁨%lld GiB⁩. يمكن حذفها فقط."
           }
         },
         "es" : {

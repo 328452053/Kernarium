@@ -276,6 +276,12 @@ ARGUMENT_OBJECT = re.compile(r"%(?:\d+\$)?@")
 # and the space between the two takes the line's direction, so the line shows the unit before the number. Inside an
 # isolate, or after Latin text (a number that follows Latin is Latin), the order is the written one.
 NUMBER_THEN_LATIN = re.compile(r"[0-9][0-9.,:]*\s*[A-Za-z]")
+# The same two, apart by an ordinary space, which a line can break at: "120" ends a line and "Hz" starts the next.
+# A no-break space (U+00A0) keeps a number with its unit.
+NUMBER_SPACE_LATIN = re.compile(r"[0-9][0-9.,:]* +(?=[A-Za-z])")
+# A Latin name and then an argument ("iOS 26.0"): the pair is one isolated piece, so that the right-to-left line
+# does not set the argument before the name.
+LATIN_NAME_THEN_PLACEHOLDER = re.compile("[A-Za-z][A-Za-z0-9._+-]*[ \u00a0]\u25cc")
 CJK_LATIN_SPACE = re.compile(rf"[{CJK}] +[A-Za-z0-9%]|[A-Za-z0-9%@] +[{CJK}]")
 CJK_ASCII_PUNCTUATION = re.compile(rf"[{CJK}][?!,;]")
 
@@ -542,15 +548,35 @@ def first_strong_direction(text: str) -> str | None:
     return None
 
 
-def number_before_latin(value: str, unformatted: bool) -> bool:
-    """Whether `value` has a number (or a number's placeholder) and then a Latin word outside every isolate, after
-    anything but Latin text."""
-    bare = re.sub(f"{FIRST_STRONG_ISOLATE}[^{POP_ISOLATE}]*{POP_ISOLATE}", "\u25cc", value)
-    if not unformatted:
-        bare = SPECIFIER.sub(
-            lambda match: "0" if match["conversion"][-1] in "diuoxXfFeEgGaA" else "\u25cc", bare
-        )
-    for match in NUMBER_THEN_LATIN.finditer(bare):
+def without_isolates(value: str) -> str:
+    """`value` with each outermost isolate, whatever it holds, replaced by one placeholder character."""
+    bare, depth = [], 0
+    for character in value:
+        if character == FIRST_STRONG_ISOLATE:
+            if not depth:
+                bare.append("\u25cc")
+            depth += 1
+        elif character == POP_ISOLATE and depth:
+            depth -= 1
+        elif not depth:
+            bare.append(character)
+    return "".join(bare)
+
+
+def with_numbers(value: str, unformatted: bool) -> str:
+    """`value` with each numeric format specifier written as the digit 0 and each other one as a placeholder
+    character, which is what the line shows at its place."""
+    if unformatted:
+        return value
+    return SPECIFIER.sub(
+        lambda match: "0" if match["conversion"][-1] in "diuoxXfFeEgGaA" else "\u25cc", value
+    )
+
+
+def number_before_latin(bare: str, pattern: re.Pattern[str]) -> bool:
+    """Whether `bare` has a number (or a number's placeholder) and then a Latin word, as `pattern` finds them,
+    after anything but Latin text: a number that follows Latin text is part of that Latin text."""
+    for match in pattern.finditer(bare):
         letters = [character for character in bare[: match.start()] if character.isalpha()]
         if letters and letters[-1].isascii():
             continue
@@ -560,10 +586,15 @@ def number_before_latin(value: str, unformatted: bool) -> bool:
 
 def arabic_reading_problems(value: str, unformatted: bool = False) -> list[str]:
     """What keeps an Arabic value from reading right to left, in order and with Arabic's own marks. A value with
-    no Arabic letter (a Latin name or unit kept as it is) has none."""
-    if not ARABIC_TEXT.search(value):
-        return []
+    no Arabic letter (a Latin name or unit kept as it is) has only a number apart from its unit by a space."""
     found: list[str] = []
+    if number_before_latin(with_numbers(value, unformatted), NUMBER_SPACE_LATIN):
+        found.append(
+            "has a number and its Latin unit apart by a space that a line can break at; "
+            "write a no-break space (U+00A0)"
+        )
+    if not ARABIC_TEXT.search(value):
+        return found
     if ARABIC_LEGACY_BIDI.search(value):
         found.append(
             "uses a bidi embedding or override; isolate an argument between U+2068 and U+2069 instead"
@@ -595,10 +626,15 @@ def arabic_reading_problems(value: str, unformatted: bool = False) -> list[str]:
                     "a name, version or address in it would be set in the wrong order"
                 )
                 break
-    if number_before_latin(value, unformatted):
+    if number_before_latin(with_numbers(without_isolates(value), unformatted), NUMBER_THEN_LATIN):
         found.append(
             "has a number and then a Latin unit that is not isolated between U+2068 and U+2069; "
             "the line would show the unit before the number"
+        )
+    if LATIN_NAME_THEN_PLACEHOLDER.search(with_numbers(without_isolates(value), unformatted)):
+        found.append(
+            "has a Latin name and then an argument that are not isolated together between U+2068 and U+2069; "
+            "the line would show the argument before the name"
         )
     if ARABIC_INDIC_DIGITS.search(value):
         found.append(

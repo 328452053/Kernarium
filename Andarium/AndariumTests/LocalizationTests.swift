@@ -269,7 +269,10 @@ struct LocalizationTests {
             let kept = Self.notesEveryLanguageKeeps.contains(note)
                 || (language == "ja" && Self.notesJapaneseKeeps.contains(note))
             if kept {
-                #expect(translated == note, "\(language) shows \"\(translated)\" for \"\(note)\"")
+                // Arabic holds a number and its Latin unit together with a no-break space, which is the English's
+                // note otherwise.
+                let shown = language == "ar" ? translated.replacingOccurrences(of: "\u{00A0}", with: " ") : translated
+                #expect(shown == note, "\(language) shows \"\(translated)\" for \"\(note)\"")
             } else {
                 #expect(translated != note, "\(language) shows \"\(note)\" in English")
             }
