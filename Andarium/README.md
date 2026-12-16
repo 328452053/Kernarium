@@ -654,7 +654,10 @@ sets its text back to the reading direction with `readingDirection(_:)`; a
 graph with time (`Sparkline`) and a number line (`GuestRuler`) run left to
 right, and a license text starts at the left. A symbol that points the way
 (`chevron.forward`, `arrow.up.forward`) follows the language; `chevron.right`
-and `arrow.up.right` do not.
+and `arrow.up.right` do not. A line the code builds from Arabic words and a
+figure with its Latin unit goes through `MixedDirectionText.line`, which
+isolates each piece and starts the line right to left in such a language and
+changes nothing in another.
 
 Validation gate: `scripts/localization.py check` and, after building `Andarium`
 and `AndariumPreview` with `SWIFT_EMIT_LOC_STRINGS=YES
