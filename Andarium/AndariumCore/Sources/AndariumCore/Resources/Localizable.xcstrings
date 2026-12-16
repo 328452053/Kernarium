@@ -89,37 +89,37 @@
               "zero" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "‏%lld لا تعمل"
+                  "value" : "لا منافذ متعطلة"
                 }
               },
               "one" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "واحدة لا تعمل"
+                  "value" : "منفذ واحد لا يعمل"
                 }
               },
               "two" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "اثنتان لا تعملان"
+                  "value" : "منفذان لا يعملان"
                 }
               },
               "few" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "‏%lld لا تعمل"
+                  "value" : "‏%lld منافذ لا تعمل"
                 }
               },
               "many" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "‏%lld لا تعمل"
+                  "value" : "‏%lld منفذًا لا يعمل"
                 }
               },
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "‏%lld لا تعمل"
+                  "value" : "‏%lld منفذ لا يعمل"
                 }
               }
             }
@@ -171,37 +171,37 @@
               "zero" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "‏%lld قيد التشغيل"
+                  "value" : "لا منافذ قيد التشغيل"
                 }
               },
               "one" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "واحدة قيد التشغيل"
+                  "value" : "منفذ واحد قيد التشغيل"
                 }
               },
               "two" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "اثنتان قيد التشغيل"
+                  "value" : "منفذان قيد التشغيل"
                 }
               },
               "few" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "‏%lld قيد التشغيل"
+                  "value" : "‏%lld منافذ قيد التشغيل"
                 }
               },
               "many" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "‏%lld قيد التشغيل"
+                  "value" : "‏%lld منفذًا قيد التشغيل"
                 }
               },
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "‏%lld قيد التشغيل"
+                  "value" : "‏%lld منفذ قيد التشغيل"
                 }
               }
             }
@@ -681,7 +681,7 @@
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "يحصل Android على ذاكرة أقل، وقد يغلق iOS تطبيق Andarium بشكل أكثر تكرارًا. يمكن لحساب Apple المجاني الحفاظ على هذه الإمكانية."
+            "value" : "يحصل Android على ذاكرة أقل، وقد يغلق iOS تطبيق Andarium بشكل متكرر أكثر. يمكن لحساب Apple المجاني الاحتفاظ بهذه الإمكانية."
           }
         },
         "es" : {
@@ -785,7 +785,7 @@
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "يحتاج Android إلى ⁨%@⁩ من المساحة الفارغة، والمتاح حاليًا ⁨%@⁩. يمكن إفراغ مساحة في Android أو زيادة التخزين باستخدام «تغيير الحجم»."
+            "value" : "يحتاج Android إلى ⁨%@⁩ من المساحة المتوفرة، والمتوفر حاليًا ⁨%@⁩. يمكن تحرير مساحة في Android أو زيادة التخزين باستخدام «تغيير الحجم»."
           }
         },
         "es" : {
@@ -2471,7 +2471,7 @@
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "‏TCP و UDP"
+            "value" : "‏TCP وUDP"
           }
         },
         "es" : {
@@ -2505,7 +2505,7 @@
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "‏TCP و UDP، من المنفذ ⁨%1$@⁩ إلى المنفذ ⁨%2$@⁩"
+            "value" : "‏TCP وUDP، من المنفذ ⁨%1$@⁩ إلى المنفذ ⁨%2$@⁩"
           }
         },
         "en" : {
@@ -2974,7 +2974,7 @@
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "يحتاج التثبيت إلى ⁨%2$@⁩ من المساحة الفارغة، والمتاح على هذا الـ ⁨%1$@⁩ هو ⁨%3$@⁩. يمكن إفراغ مساحة من الإعدادات › عام › مساحة تخزين ⁨%4$@⁩."
+            "value" : "يحتاج التثبيت إلى ⁨%2$@⁩ من المساحة المتوفرة، والمتوفر على هذا الـ ⁨%1$@⁩ هو ⁨%3$@⁩. يمكن تحرير مساحة من الإعدادات › عام › مساحة تخزين ⁨%4$@⁩."
           }
         },
         "en" : {
@@ -3356,7 +3356,7 @@
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "تم إنشاء هذا الجهاز الافتراضي بإصدار سابق ولا يمكن لهذا الإصدار بدءه. يمكن مسحه لإعداد جهاز جديد، أو نسخه أولًا إلى مكان آخر عبر تطبيق «الملفات»."
+            "value" : "تم إنشاء هذا الجهاز الافتراضي بإصدار سابق ولا يمكن لهذا الإصدار بدؤه. يمكن مسحه لإعداد جهاز جديد، أو نسخه أولًا إلى مكان آخر عبر تطبيق «الملفات»."
           }
         },
         "es" : {
@@ -3818,7 +3818,7 @@
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "‏VRAM هي ذاكرة الرسومات، منفصلة عن RAM الجهاز الافتراضي."
+            "value" : "‏VRAM هي ذاكرة الرسومات، وهي منفصلة عن ذاكرة RAM الخاصة بالجهاز الافتراضي."
           }
         },
         "es" : {

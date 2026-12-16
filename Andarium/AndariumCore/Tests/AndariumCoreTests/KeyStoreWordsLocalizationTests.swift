@@ -131,7 +131,7 @@ private struct Word: Sendable {
                  hans: "此虚拟机由较早版本创建，此版本无法启动。请将其抹掉以设置新虚拟机，或先使用“文件”App拷贝到其他位置。",
                  hant: "此虛擬機器由較早版本建立，此版本無法啟動。請將其清除以設定新虛擬機器，或先使用「檔案」App拷貝到其他位置。",
                  es: "Esta máquina virtual se creó con una versión anterior y esta versión no puede iniciarla. Bórrala para configurar una nueva o cópiala antes a otro lugar con la app Archivos.",
-                 ar: "تم إنشاء هذا الجهاز الافتراضي بإصدار سابق ولا يمكن لهذا الإصدار بدءه. يمكن مسحه لإعداد جهاز جديد، أو نسخه أولًا إلى مكان آخر عبر تطبيق «الملفات»."),
+                 ar: "تم إنشاء هذا الجهاز الافتراضي بإصدار سابق ولا يمكن لهذا الإصدار بدؤه. يمكن مسحه لإعداد جهاز جديد، أو نسخه أولًا إلى مكان آخر عبر تطبيق «الملفات»."),
             Word("repairingTitle", KeyStoreWords.repairingTitle,
                  "Repairing virtual machine",
                  ja: "仮想マシンを修復中",
