@@ -164,9 +164,10 @@ struct OptionRow<Control: View>: View {
 /// control's own label. iOS 26 reads it as the note alone and keeps the title
 /// only as a custom action, so there the label says what iOS 27 says: the note,
 /// the joint SwiftUI puts between two labels (an ideographic comma in Japanese
-/// and Chinese, the Arabic comma in Arabic) and the title. A note that is a
-/// button takes the row's node on both versions and stays as it is, as does a
-/// row without a note, which iOS 26 reads as its title.
+/// and Chinese, a right-to-left mark and the Arabic comma in Arabic) and the
+/// title. A note that is a button takes the row's node on both versions and
+/// stays as it is, as does a row without a note, which iOS 26 reads as its
+/// title.
 private struct SpokenTitleAfterNote: ViewModifier {
     let title: String
     let note: String?
@@ -179,7 +180,7 @@ private struct SpokenTitleAfterNote: ViewModifier {
             let joint =
                 switch locale.language.languageCode?.identifier {
                 case "ja", "zh": "\u{3001}"
-                case "ar": "\u{060C} "
+                case "ar": "\u{200F}\u{060C} "
                 default: ", "
                 }
             // A String, so that no catalog key is extracted from it.
