@@ -618,20 +618,27 @@ embedded) and their digest is verified at archive time.
 ## Languages
 
 Supported in English, Simplified Chinese, Traditional Chinese (Taiwan),
-Japanese and Spanish (Spain) via String Catalogs (`Localization/`,
+Japanese, Spanish (Spain) and Arabic via String Catalogs (`Localization/`,
 `AndariumCore`, and conditional `JIT`, `Feedback`, `FollowX` tables excluded
 when their feature is absent). The language set belongs to the application:
-`scripts/localization.py` holds Andarium's catalogs and project to these five
-(a sixth language, or a catalog the script does not list, fails the check), and
+`scripts/localization.py` holds Andarium's catalogs and project to these six
+(a seventh language, or a catalog the script does not list, fails the check), and
 another application's catalogs keep their own; the shared GuestHostCore catalog
-follows Andarium's five.
+follows Andarium's six.
 Terminology rules: "virtual machine" = 虚拟机 / 虛擬機器 / 仮想マシン /
-máquina virtual; "profile" = 环境 / 環境 / プロファイル / perfil (not 配置文件,
-設定檔 or 个人资料, which read as a settings file or as personal data);
+máquina virtual / الجهاز الافتراضي; "profile" = 环境 / 環境 / プロファイル /
+perfil / بيئة (not 配置文件, 設定檔 or 个人资料, which read as a settings file
+or as personal data, nor ملف شخصي);
 Simplified Chinese uses 存储空间 for guest storage (keeping
 Apple's 储存空间 for iOS Settings), uses 你, omits spaces around Latin text, and
 keeps spaces before numeric units; Spanish uses the informal tú and says ordenador
-and instantánea (snapshot); Apple's capability names (Increased Memory Limit,
+and instantánea (snapshot); Arabic is Modern Standard Arabic in the words of
+Apple's own iOS, addresses no one by gender (a verbal noun or an impersonal
+form, never a command), has the six plural categories and a count in words
+for zero, one and two, writes Western digits and « » quotes, starts a line
+that opens with Latin, a digit or an argument with a right-to-left mark and
+isolates every `%@` with U+2068 and U+2069 so names, versions and paths read
+in order; Apple's capability names (Increased Memory Limit,
 Extended Virtual Addressing), the unit "dpi" and the label "Root" stay English
 in every language (`required` in `Localization/english-only.json`; the check
 fails a value that translates them, or holds one only inside a longer word);

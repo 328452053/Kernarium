@@ -16,7 +16,7 @@ from each image.
     capture-screens.py --list
 
 `--language` runs the Preview in one of Andarium's languages (en, zh-Hans,
-zh-Hant, ja, es): the launch carries `-AppleLanguages` and `-AppleLocale`, the
+zh-Hant, ja, es, ar): the launch carries `-AppleLanguages` and `-AppleLocale`, the
 file names and the manifest name the language, and the Simulator's own
 language stays as it is. Without it the Simulator's language decides.
 
@@ -90,8 +90,9 @@ SETTLED_FRACTION = 0.003
 # How long the Preview has, after a launch, to report that it is the app in front.
 FRONT_SECONDS = 10
 STATE_FILE = "capture-state.json"
-# The languages of the application and the locale each is shown with.
-LANGUAGES = {"en": "en_US", "zh-Hans": "zh_CN", "zh-Hant": "zh_TW", "ja": "ja_JP", "es": "es_ES"}
+# The languages of the application and the locale each is shown with (Arabic with the locale whose numbers
+# are Western digits, as the catalog writes them).
+LANGUAGES = {"en": "en_US", "zh-Hans": "zh_CN", "zh-Hant": "zh_TW", "ja": "ja_JP", "es": "es_ES", "ar": "ar_AE"}
 LOCK_FILE = ".capture.lock"
 
 
