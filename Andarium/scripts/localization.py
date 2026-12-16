@@ -351,10 +351,11 @@ def format_problem(source: str, translation: str, may_leave_out_count: bool = Fa
         return None
 
     found = problem(want)
-    if found and may_leave_out_count:
-        for index, conversion in enumerate(want):
-            if conversion[-1] in "diuoxX" and problem(want[:index] + want[index + 1 :]) is None:
-                return None
+    # The number may be left out only where nothing after it is read as it: the last argument. A `%@` that stands
+    # where the number was would be handed the integer.
+    if found and may_leave_out_count and want and want[-1][-1] in "diuoxX":
+        if problem(want[:-1]) is None:
+            return None
     return found
 
 
