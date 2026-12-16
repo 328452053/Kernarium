@@ -646,6 +646,14 @@ logs, bug reports and technical identifiers stay English.
 Cards/alerts and the failure screen's headline and text pass
 `String.keepingTogether` (`LineBreaksTests`).
 
+Right-to-left languages mirror the interface (navigation, rows, chevrons,
+menus, progress), but not the Android picture and its touch mapping, nor the
+side keys and fold hinge, whose sides are physical edges of the device. A view
+that belongs to the guest applies `physicalSides()` (`PhysicalLayout.swift`) and
+sets its text back to the reading direction with `readingDirection(_:)`; a
+graph with time (`Sparkline`) and a number line (`GuestRuler`) run left to
+right.
+
 Validation gate: `scripts/localization.py check` and, after building `Andarium`
 and `AndariumPreview` with `SWIFT_EMIT_LOC_STRINGS=YES
 FEEDBACK_ADDRESS=feedback@example.com FOLLOW_X_HANDLE=example_handle`,

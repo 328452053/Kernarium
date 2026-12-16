@@ -133,6 +133,10 @@ struct GuestRuler: View {
             )
         }
         .frame(height: 52)
+        // A scale of numbers runs from low to high from the left in every
+        // language, as the number line does in Arabic; its drawing and its
+        // drag are in the screen's own coordinates.
+        .environment(\.layoutDirection, .leftToRight)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .accessibilityElement()
         .accessibilityLabel(accessibilityName)
