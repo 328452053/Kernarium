@@ -53,7 +53,8 @@ computador or computadora, tú, never usted, and never calls the guest invitado
 or huésped; Arabic says الجهاز الافتراضي, never ضيف, آلة افتراضية or ملف شخصي, and
 never أنت); an Arabic value that does not read right to left: one that begins with
 Latin text, a digit or a placeholder without U+200F, a `%@` that is not isolated
-between U+2068 and U+2069, an unbalanced isolate or a legacy bidi embedding, an
+between U+2068 and U+2069, a number and then a Latin unit outside an isolate, an
+unbalanced isolate or a legacy bidi embedding, an
 Arabic-Indic digit, a quotation mark that is not « », or a half-width comma,
 semicolon or question mark beside Arabic text; a space between Chinese or Japanese text and a Latin word or
 number (iOS writes none);
@@ -268,6 +269,10 @@ ARABIC_INDIC_DIGITS = re.compile("[\u0660-\u0669\u06f0-\u06f9]")
 ARABIC_LATIN_QUOTES = re.compile("[\"\u201c\u201d\u2018\u2019]")
 ARABIC_ASCII_PUNCTUATION = re.compile("[\u0600-\u06ff][,;?]|[,;?]\\s*[\u0600-\u06ff]")
 ARGUMENT_OBJECT = re.compile(r"%(?:\d+\$)?@")
+# A number and then a Latin unit ("20 MiB"): after Arabic letters the number stays a number of the right-to-left line
+# and the space between the two takes the line's direction, so the line shows the unit before the number. Inside an
+# isolate, or after Latin text (a number that follows Latin is Latin), the order is the written one.
+NUMBER_THEN_LATIN = re.compile(r"[0-9][0-9.,:]*\s*[A-Za-z]")
 CJK_LATIN_SPACE = re.compile(rf"[{CJK}] +[A-Za-z0-9%]|[A-Za-z0-9%@] +[{CJK}]")
 CJK_ASCII_PUNCTUATION = re.compile(rf"[{CJK}][?!,;]")
 
@@ -534,6 +539,20 @@ def first_strong_direction(text: str) -> str | None:
     return None
 
 
+def number_before_latin(value: str, unformatted: bool) -> bool:
+    """Whether `value` has a number (or a number's placeholder) and then a Latin word outside every isolate, after
+    anything but Latin text."""
+    bare = re.sub(f"{FIRST_STRONG_ISOLATE}[^{POP_ISOLATE}]*{POP_ISOLATE}", "\u25cc", value)
+    if not unformatted:
+        bare = SPECIFIER.sub(lambda match: "0" if match["conversion"][-1] in "diuoxXfFeEgGaA" else "\u25cc", bare)
+    for match in NUMBER_THEN_LATIN.finditer(bare):
+        letters = [character for character in bare[: match.start()] if character.isalpha()]
+        if letters and letters[-1].isascii():
+            continue
+        return True
+    return False
+
+
 def arabic_reading_problems(value: str, unformatted: bool = False) -> list[str]:
     """What keeps an Arabic value from reading right to left, in order and with Arabic's own marks. A value with
     no Arabic letter (a Latin name or unit kept as it is) has none."""
@@ -569,6 +588,11 @@ def arabic_reading_problems(value: str, unformatted: bool = False) -> list[str]:
                     "a name, version or address in it would be set in the wrong order"
                 )
                 break
+    if number_before_latin(value, unformatted):
+        found.append(
+            "has a number and then a Latin unit that is not isolated between U+2068 and U+2069; "
+            "the line would show the unit before the number"
+        )
     if ARABIC_INDIC_DIGITS.search(value):
         found.append("has an Arabic-Indic digit; the numbers of the text stay as the English writes them")
     if ARABIC_LATIN_QUOTES.search(value):

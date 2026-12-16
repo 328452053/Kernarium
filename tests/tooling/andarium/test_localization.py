@@ -1713,7 +1713,7 @@ class CheckTests(unittest.TestCase):
         self,
     ) -> None:
         begins = "(ar): begins with Latin text, a digit or a placeholder, so the line would run"
-        for text in ("JIT جاهز", "Android متصل", "10 MB متاح"):
+        for text in ("JIT جاهز", "Android متصل", "10 · Android متاح"):
             with self.subTest(text=text):
                 self.setUp()
                 self.put_arabic(text)
@@ -1766,6 +1766,57 @@ class CheckTests(unittest.TestCase):
                 self.setUp()
                 self.put_arabic(text, "Follow developer on %@", "FollowX")
                 self.assertEqual(self.problems(), [])
+
+    def test_a_number_and_a_latin_unit_in_an_arabic_value_must_be_isolated(self) -> None:
+        unordered = "has a number and then a Latin unit that is not isolated between U+2068 and U+2069"
+        # After Arabic letters the line would show the unit before its number ("MiB 20").
+        for text in (
+            "الرسائل التي يتجاوز حجمها 20 MiB.",
+            "أكثر من 4GiB من الذاكرة",
+            f"{RLM}الحد 1.5 GiB أو أكثر",
+            f"{FSI}20{PDI} ثم 4 GiB",
+        ):
+            with self.subTest(text=text):
+                self.setUp()
+                self.put_arabic(text)
+                self.assertFinds("(ar): ", unordered)
+        for text in (
+            f"الرسائل التي يتجاوز حجمها {FSI}20 MiB{PDI}.",
+            "الحد 20 ميغابايت",
+            "نظام iOS 27 beta في الجهاز",
+            "الإصدار Android 17 GiB",
+            f"{FSI}20{PDI} ثم {FSI}4 GiB{PDI}",
+        ):
+            with self.subTest(text=text):
+                self.setUp()
+                self.put_arabic(text)
+                self.assertEqual(self.problems(), [])
+
+    def test_a_number_placeholder_and_a_latin_unit_in_an_arabic_value_must_be_isolated(self) -> None:
+        self.tree.string("Localizable", "%lld snapshots")["localizations"]["ar"]["variations"][
+            "plural"
+        ]["other"] = unit(f"{RLM}%lld GiB من لقطة")
+        self.assertFinds("(ar/plural other): has a number and then a Latin unit")
+        self.arabic_cases()["other"] = unit(f"{RLM}{FSI}%lld GiB{PDI} من لقطة")
+        self.assertEqual(self.problems(), [])
+
+    def test_a_number_and_a_latin_unit_in_a_whats_new_note_are_held_to_it_too(self) -> None:
+        self.put_percent_note(
+            ja="最大100%高速です。",
+            zh_Hans="最多快100%。",
+            zh_Hant="最多快100%。",
+            es="Hasta un 100% más rápido.",
+            ar="يعمل بمعدل 120 Hz بسلاسة.",
+        )
+        self.assertFinds("(ar): has a number and then a Latin unit")
+        self.put_percent_note(
+            ja="最大100%高速です。",
+            zh_Hans="最多快100%。",
+            zh_Hant="最多快100%。",
+            es="Hasta un 100% más rápido.",
+            ar=f"يعمل بمعدل {FSI}120 Hz{PDI} بسلاسة.",
+        )
+        self.assertEqual(self.problems(), [])
 
     def test_an_arabic_value_with_no_arabic_letter_is_left_as_it_is(self) -> None:
         # A name or a unit kept as the English writes it: no mark, no isolate and no punctuation rule applies.
