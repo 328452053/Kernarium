@@ -552,6 +552,9 @@ struct SendFeedbackSheet: View {
                 .font(.caption.monospaced())
                 .foregroundStyle(.secondary)
                 .lineLimit(model.showsInformation ? nil : 2)
+                // The block is English in every language, as it ends the mail: it starts at the left.
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .environment(\.layoutDirection, .leftToRight)
             Button(model.showsInformation ? Words.hide : Words.show) {
                 withAnimation(.snappy) { model.showsInformation.toggle() }
             }

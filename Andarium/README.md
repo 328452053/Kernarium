@@ -653,15 +653,18 @@ menus, progress), but not the Android picture and its touch mapping, nor the
 side keys and fold hinge, whose sides are physical edges of the device. A view
 that belongs to the guest applies `physicalSides()` (`PhysicalLayout.swift`) and
 sets its text back to the reading direction with `readingDirection(_:)`; a
-graph with time (`Sparkline`) and a number line (`GuestRuler`) run left to
-right, and a license text starts at the left. A symbol that points the way
+graph with time (`Sparkline`) runs left to right, and a license text and the
+details block of a feedback mail start at the left. The ruler (`GuestRuler`)
+mirrors as a slider does: its values rise from right to left, and its drawing,
+drag, taps and VoiceOver's adjust agree; the rail of a profile tree
+(`RailCanvas`) stands where the text starts. A symbol that points the way
 (`chevron.forward`, `arrow.up.forward`) follows the language; `chevron.right`
 and `arrow.up.right` do not. A line the code builds from Arabic words and a
 figure with its Latin unit goes through `MixedDirectionText.line`, which
 isolates each piece and starts the line right to left in such a language and
 changes nothing in another.
-`RightToLeftUITests` compares the Android picture and the side keys in English
-and Arabic.
+`RightToLeftUITests` compares the Android picture, the side keys, the ruler and
+the profiles' rails in English and Arabic.
 
 Validation gate: `scripts/localization.py check` and, after building `Andarium`
 and `AndariumPreview` with `SWIFT_EMIT_LOC_STRINGS=YES
