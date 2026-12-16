@@ -652,7 +652,9 @@ side keys and fold hinge, whose sides are physical edges of the device. A view
 that belongs to the guest applies `physicalSides()` (`PhysicalLayout.swift`) and
 sets its text back to the reading direction with `readingDirection(_:)`; a
 graph with time (`Sparkline`) and a number line (`GuestRuler`) run left to
-right.
+right, and a license text starts at the left. A symbol that points the way
+(`chevron.forward`, `arrow.up.forward`) follows the language; `chevron.right`
+and `arrow.up.right` do not.
 
 Validation gate: `scripts/localization.py check` and, after building `Andarium`
 and `AndariumPreview` with `SWIFT_EMIT_LOC_STRINGS=YES
