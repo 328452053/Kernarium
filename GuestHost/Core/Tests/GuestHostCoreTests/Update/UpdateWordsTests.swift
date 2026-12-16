@@ -240,7 +240,8 @@ struct UpdateWordsTests {
         let version = text("Version \("1.1 (16)")", in: language)
         #expect(withoutBidiMarks(version).contains("1.1 (16)"))
         let ios = text("iOS \("26.0") or later", in: language)
-        #expect(withoutBidiMarks(ios).contains("iOS 26.0"))
+        // Arabic keeps the name and the version on one line with a no-break space.
+        #expect(withoutBidiMarks(ios).contains(language == "ar" ? "iOS\u{00A0}26.0" : "iOS 26.0"))
         let tool = text("Update with \("AltStore")", in: language)
         #expect(withoutBidiMarks(tool).contains("AltStore"))
         let footnote = text("Checks once a day. Sends no account, identifier or usage data.", in: language)

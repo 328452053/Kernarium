@@ -75,10 +75,11 @@ private enum Say {
         #expect(Say.text("\(6) vCPUs", in: "es") == "6 vCPU")
     }
 
-    /// Every one of Arabic's six forms keeps the unit and the digits: no form says the number in words.
+    /// Every one of Arabic's six forms keeps the unit and the digits: no form says the number in words. A
+    /// no-break space (U+00A0) keeps the two on one line.
     @Test func arabicCountsVcpusInEveryFormWithTheUnitUnchanged() {
         for count in [0, 1, 2, 3, 11, 100] {
-            #expect(Say.text("\(count) vCPUs", in: "ar") == "\(count) vCPU", "\(count)")
+            #expect(Say.text("\(count) vCPUs", in: "ar") == "\(count)\u{00A0}vCPU", "\(count)")
         }
     }
 
