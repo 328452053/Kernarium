@@ -208,7 +208,9 @@ class CaptureLanguageTests(unittest.TestCase):
         )
 
     def test_every_language_of_the_application_is_offered(self):
-        self.assertEqual(sorted(self.script.LANGUAGES), ["ar", "en", "es", "ja", "zh-Hans", "zh-Hant"])
+        self.assertEqual(
+            sorted(self.script.LANGUAGES), ["ar", "en", "es", "ja", "zh-Hans", "zh-Hant"]
+        )
 
     def test_spanish_is_shown_with_the_locale_of_spain(self):
         self.assertEqual(

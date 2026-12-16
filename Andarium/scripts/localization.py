@@ -249,7 +249,10 @@ ARABIC_LETTERS = r"\u0621-\u064a\u0671-\u06d3"
 ARABIC_PREFIX = r"(?:[وف]?(?:لل|[بلك]?(?:ال)?))"
 ARABIC_RETIRED = (
     ("ضيف", re.compile(rf"(?<![{ARABIC_LETTERS}]){ARABIC_PREFIX}ضي(?:ف|وف)(?![{ARABIC_LETTERS}])")),
-    ("آلة افتراضية", re.compile(r"آل(?:ة|ات)\s+(?:ال)?افتراضي(?:ة|ات)|الآل(?:ة|ات)\s+الافتراضي(?:ة|ات)")),
+    (
+        "آلة افتراضية",
+        re.compile(r"آل(?:ة|ات)\s+(?:ال)?افتراضي(?:ة|ات)|الآل(?:ة|ات)\s+الافتراضي(?:ة|ات)"),
+    ),
     ("ملف شخصي", re.compile(r"(?:ال)?مل(?:ف|فات)\s+(?:ال)?شخصي(?:ة)?")),
     ("أنت", re.compile(rf"(?<![{ARABIC_LETTERS}])أنت(?:م|ما|ن)?(?![{ARABIC_LETTERS}])")),
 )
@@ -266,7 +269,7 @@ FIRST_STRONG_ISOLATE, POP_ISOLATE, RIGHT_TO_LEFT_MARK = "\u2068", "\u2069", "\u2
 ARABIC_TEXT = re.compile("[\u0600-\u06ff]")
 ARABIC_LEGACY_BIDI = re.compile("[\u202a-\u202e\u2066\u2067]")
 ARABIC_INDIC_DIGITS = re.compile("[\u0660-\u0669\u06f0-\u06f9]")
-ARABIC_LATIN_QUOTES = re.compile("[\"\u201c\u201d\u2018\u2019]")
+ARABIC_LATIN_QUOTES = re.compile('["\u201c\u201d\u2018\u2019]')
 ARABIC_ASCII_PUNCTUATION = re.compile("[\u0600-\u06ff][,;?]|[,;?]\\s*[\u0600-\u06ff]")
 ARGUMENT_OBJECT = re.compile(r"%(?:\d+\$)?@")
 # A number and then a Latin unit ("20 MiB"): after Arabic letters the number stays a number of the right-to-left line
@@ -336,7 +339,7 @@ def format_problem(source: str, translation: str, may_leave_out_count: bool = Fa
                 kept = [slot for slot in range(1, len(want) + 1) if slot != index + 1]
                 if conversion[-1] in "diuoxX" and sorted(positions) == kept:
                     slots = [""] * len(want)
-                    for slot, name in zip(positions, have):
+                    for slot, name in zip(positions, have, strict=True):
                         slots[slot - 1] = name
                     if slots == want[:index] + [""] + want[index + 1 :]:
                         return None
@@ -544,7 +547,9 @@ def number_before_latin(value: str, unformatted: bool) -> bool:
     anything but Latin text."""
     bare = re.sub(f"{FIRST_STRONG_ISOLATE}[^{POP_ISOLATE}]*{POP_ISOLATE}", "\u25cc", value)
     if not unformatted:
-        bare = SPECIFIER.sub(lambda match: "0" if match["conversion"][-1] in "diuoxXfFeEgGaA" else "\u25cc", bare)
+        bare = SPECIFIER.sub(
+            lambda match: "0" if match["conversion"][-1] in "diuoxXfFeEgGaA" else "\u25cc", bare
+        )
     for match in NUMBER_THEN_LATIN.finditer(bare):
         letters = [character for character in bare[: match.start()] if character.isalpha()]
         if letters and letters[-1].isascii():
@@ -581,7 +586,9 @@ def arabic_reading_problems(value: str, unformatted: bool = False) -> list[str]:
                 value[argument.start() - 1 : argument.start()] == FIRST_STRONG_ISOLATE
                 and value[argument.end() : argument.end() + 1] == POP_ISOLATE
             )
-            alone = value.strip(FIRST_STRONG_ISOLATE + POP_ISOLATE + RIGHT_TO_LEFT_MARK) == argument[0]
+            alone = (
+                value.strip(FIRST_STRONG_ISOLATE + POP_ISOLATE + RIGHT_TO_LEFT_MARK) == argument[0]
+            )
             if not isolated and not alone:
                 found.append(
                     f"has {argument[0]} that is not isolated between U+2068 and U+2069; "
@@ -594,7 +601,9 @@ def arabic_reading_problems(value: str, unformatted: bool = False) -> list[str]:
             "the line would show the unit before the number"
         )
     if ARABIC_INDIC_DIGITS.search(value):
-        found.append("has an Arabic-Indic digit; the numbers of the text stay as the English writes them")
+        found.append(
+            "has an Arabic-Indic digit; the numbers of the text stay as the English writes them"
+        )
     if ARABIC_LATIN_QUOTES.search(value):
         found.append("has a Latin quotation mark or apostrophe; Arabic text uses « »")
     if ARABIC_ASCII_PUNCTUATION.search(value):

@@ -213,7 +213,9 @@ struct RefusedStartNoticeTests {
     /// the device nor a "guest".
     @Test(arguments: Say.languages)
     func theTextPointsAtTheButtonAndNeverBlamesTheDevice(language: String) {
-        let device = ["en": "device", "ja": "デバイス", "zh-Hans": "设备", "zh-Hant": "裝置", "es": "dispositivo", "ar": "جهاز"]
+        let device = [
+            "en": "device", "ja": "デバイス", "zh-Hans": "设备", "zh-Hant": "裝置", "es": "dispositivo", "ar": "جهاز",
+        ]
         // Arabic names the virtual machine "الجهاز الافتراضي", which holds the word for a device: the name is not
         // the device.
         let machine = "الجهاز الافتراضي"
@@ -223,7 +225,9 @@ struct RefusedStartNoticeTests {
                 #expect(text == Say.refusalText(canLowerMemory: canLower, in: "en"))
                 let said = Say.refusalText(canLowerMemory: canLower, in: language)
                 #expect(said.contains(Say.label(in: language)), "\(language) does not name \(Say.label(in: language)): \(said)")
-                #expect(!said.replacingOccurrences(of: machine, with: "").localizedCaseInsensitiveContains(device[language]!), "\(said)")
+                #expect(
+                    !said.replacingOccurrences(of: machine, with: "").localizedCaseInsensitiveContains(
+                        device[language]!), "\(said)")
                 if language != "en" {
                     #expect(said != Say.refusalText(canLowerMemory: canLower, in: "en"), "\(language) is not translated")
                 }

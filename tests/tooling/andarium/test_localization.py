@@ -400,9 +400,7 @@ class CheckTests(unittest.TestCase):
         self.assertFinds("has no ja translation")
 
     def test_andarium_has_the_five_languages_and_the_check_asks_for_each(self) -> None:
-        self.assertEqual(
-            self.script.ANDARIUM_LANGUAGES, ("ja", "zh-Hans", "zh-Hant", "es", "ar")
-        )
+        self.assertEqual(self.script.ANDARIUM_LANGUAGES, ("ja", "zh-Hans", "zh-Hant", "es", "ar"))
         self.assertEqual(
             set(self.script.PLURAL_CATEGORIES), {"en", *self.script.ANDARIUM_LANGUAGES}
         )
@@ -824,9 +822,9 @@ class CheckTests(unittest.TestCase):
         self.assertFinds(
             "(es/device ipad/plural other): does not keep 'Increased Memory Limit' as the English writes it"
         )
-        self.tree.string("Localizable", "%lld apps")["localizations"]["ar"]["variations"][
-            "device"
-        ]["ipad"] = arabic_plural("%lld X")
+        self.tree.string("Localizable", "%lld apps")["localizations"]["ar"]["variations"]["device"][
+            "ipad"
+        ] = arabic_plural("%lld X")
         self.assertFinds(
             "(ar/device ipad/plural other): does not keep 'Increased Memory Limit' as the English writes it"
         )
@@ -1417,7 +1415,9 @@ class CheckTests(unittest.TestCase):
         self,
     ) -> None:
         spanish_text = "Hasta un 100% más rápido."
-        chinese_and_japanese = dict(ja="最大100%高速です。", zh_Hans="最多快100%。", zh_Hant="最多快100%。")
+        chinese_and_japanese = dict(
+            ja="最大100%高速です。", zh_Hans="最多快100%。", zh_Hant="最多快100%。"
+        )
         self.put_percent_note(**chinese_and_japanese, es=spanish_text, ar="أسرع بنسبة 100%.")
         self.assertEqual(self.problems(), [])
         self.put_percent_note(**chinese_and_japanese, es=spanish_text, ar="أسرع بنسبة 100%%.")
@@ -1605,9 +1605,7 @@ class CheckTests(unittest.TestCase):
                 self.put_files_everywhere()
                 localization = self.tree.string("Localizable", "files.in")["localizations"]["ar"]
                 del localization["substitutions"]["files"]["variations"]["plural"][case]
-                self.assertFinds(
-                    f"(ar/substitution files): has plural variations without {case!r}"
-                )
+                self.assertFinds(f"(ar/substitution files): has plural variations without {case!r}")
         self.setUp()
         self.put_files_everywhere()
         self.tree.string("Localizable", "files.in")["localizations"]["ar"] = unit(
@@ -1768,7 +1766,9 @@ class CheckTests(unittest.TestCase):
                 self.assertEqual(self.problems(), [])
 
     def test_a_number_and_a_latin_unit_in_an_arabic_value_must_be_isolated(self) -> None:
-        unordered = "has a number and then a Latin unit that is not isolated between U+2068 and U+2069"
+        unordered = (
+            "has a number and then a Latin unit that is not isolated between U+2068 and U+2069"
+        )
         # After Arabic letters the line would show the unit before its number ("MiB 20").
         for text in (
             "الرسائل التي يتجاوز حجمها 20 MiB.",
@@ -1792,7 +1792,9 @@ class CheckTests(unittest.TestCase):
                 self.put_arabic(text)
                 self.assertEqual(self.problems(), [])
 
-    def test_a_number_placeholder_and_a_latin_unit_in_an_arabic_value_must_be_isolated(self) -> None:
+    def test_a_number_placeholder_and_a_latin_unit_in_an_arabic_value_must_be_isolated(
+        self,
+    ) -> None:
         self.tree.string("Localizable", "%lld snapshots")["localizations"]["ar"]["variations"][
             "plural"
         ]["other"] = unit(f"{RLM}%lld GiB من لقطة")
@@ -2603,7 +2605,11 @@ class CheckTests(unittest.TestCase):
 
     def test_an_english_text_that_a_catalog_translates(self) -> None:
         self.tree.files["Localizable"]["strings"]["JIT"] = entry(
-            ja="JIT", zh_Hans="即时编译", zh_Hant="即時編譯", es="compilación JIT", ar="التجميع الفوري JIT"
+            ja="JIT",
+            zh_Hans="即时编译",
+            zh_Hant="即時編譯",
+            es="compilación JIT",
+            ar="التجميع الفوري JIT",
         )
         self.assertFinds("a catalog translates it")
 

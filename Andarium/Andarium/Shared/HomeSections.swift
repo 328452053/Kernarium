@@ -176,11 +176,12 @@ private struct SpokenTitleAfterNote: ViewModifier {
         if #available(iOS 27, *) {
             content
         } else if let note {
-            let joint = switch locale.language.languageCode?.identifier {
-            case "ja", "zh": "\u{3001}"
-            case "ar": "\u{060C} "
-            default: ", "
-            }
+            let joint =
+                switch locale.language.languageCode?.identifier {
+                case "ja", "zh": "\u{3001}"
+                case "ar": "\u{060C} "
+                default: ", "
+                }
             // A String, so that no catalog key is extracted from it.
             let spoken: String = "\(note)\(joint)\(title)"
             content.accessibilityLabel(spoken)

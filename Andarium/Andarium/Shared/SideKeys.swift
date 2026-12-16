@@ -236,8 +236,9 @@ struct SideKeysOverlay: View {
                     ) {
                         SideKeysTipCard(
                             tip: tip, maxHeight: SideKeysTipCard.maxHeight(in: size.height),
-                            width: SideKeysTipCard.width(in: size.width))
-                            .readingDirection(readingDirection)
+                            width: SideKeysTipCard.width(in: size.width)
+                        )
+                        .readingDirection(readingDirection)
                     }
                     .task {
                         for await shows in tip.shouldDisplayUpdates { tipShown = shows }

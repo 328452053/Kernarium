@@ -133,7 +133,8 @@ struct LocalizationTests {
             let sentence = text(String.LocalizationValue(title), in: language)
             // Arabic isolates each sentence from the other and opens the line with the right-to-left mark. Foundation
             // isolates each argument of the joining string too, so a sentence stands between two pairs of isolates.
-            let joined = language == "ar"
+            let joined =
+                language == "ar"
                 ? "\u{200F}\u{2068}\(sentence)\u{2069} \u{2068}\(reason)\u{2069}" : sentence + space + reason
             let once = said.replacingOccurrences(of: "\u{2068}\u{2068}", with: "\u{2068}")
                 .replacingOccurrences(of: "\u{2069}\u{2069}", with: "\u{2069}")
@@ -350,7 +351,7 @@ struct LocalizationTests {
     @MainActor @Test(arguments: ["es", "ar"])
     func theBluetoothPromptTextInTheLanguagesWithoutApprovedCellsNamesTheRow(language: String) throws {
         let path = try #require(Bundle.main.path(
-            forResource: "InfoPlist", ofType: "strings", inDirectory: nil, forLocalization: language))
+                forResource: "InfoPlist", ofType: "strings", inDirectory: nil, forLocalization: language))
         let strings = try #require(NSDictionary(contentsOfFile: path) as? [String: String])
         let text = try #require(strings[Self.bluetoothKey])
         #expect(text.contains("Bluetooth LE") && text != Self.bluetoothPermissionText["en"], "\(text)")

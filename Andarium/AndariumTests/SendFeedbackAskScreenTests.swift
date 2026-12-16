@@ -472,7 +472,10 @@ struct SendFeedbackAskScreenTests {
 
     /// The archive is "أرشيف" in Arabic wherever it is named.
     @Test func theArchiveIsOneTermInArabic() {
-        for string in [said("Archive", in: "ar"), said("Archive, not shown", in: "ar"), said("This archive has no files.", in: "ar")] {
+        for string in [
+            said("Archive", in: "ar"), said("Archive, not shown", in: "ar"),
+            said("This archive has no files.", in: "ar"),
+        ] {
             #expect(string.contains("أرشيف"), "ar: \(string)")
         }
     }

@@ -80,8 +80,9 @@ struct SessionView: View {
                         .offset(x: plan.guest.minX - origin.x, y: plan.guest.minY - origin.y)
                     FoldSessionOverlay(
                         plan: plan, mode: mode, lit: screen != .off, actions: keyActions,
-                        keysLeading: model.sessionPreset.leftEdge)
-                        .readingDirection(readingDirection)
+                        keysLeading: model.sessionPreset.leftEdge
+                    )
+                    .readingDirection(readingDirection)
                 }
                 .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
                 // The plan's frames are the screen's own.

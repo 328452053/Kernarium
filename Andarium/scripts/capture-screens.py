@@ -92,7 +92,14 @@ FRONT_SECONDS = 10
 STATE_FILE = "capture-state.json"
 # The languages of the application and the locale each is shown with (Arabic with the locale whose numbers
 # are Western digits, as the catalog writes them).
-LANGUAGES = {"en": "en_US", "zh-Hans": "zh_CN", "zh-Hant": "zh_TW", "ja": "ja_JP", "es": "es_ES", "ar": "ar_AE"}
+LANGUAGES = {
+    "en": "en_US",
+    "zh-Hans": "zh_CN",
+    "zh-Hant": "zh_TW",
+    "ja": "ja_JP",
+    "es": "es_ES",
+    "ar": "ar_AE",
+}
 LOCK_FILE = ".capture.lock"
 
 

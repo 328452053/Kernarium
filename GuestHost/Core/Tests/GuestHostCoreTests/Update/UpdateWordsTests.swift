@@ -217,7 +217,10 @@ struct UpdateWordsTests {
         // Arabic isolates each value, so that Latin text and digits keep their order inside a right-to-left line.
         // Foundation isolates each argument of a string it formats for such a language too, so the value stands
         // between two pairs of isolates, which read as one.
-        #expect(isolatedOnce(line("ar")) == "صدر \u{2068}Andarium\u{2069} \u{2068}1.1 (16)\u{2069}. الإصدار المثبت لديك هو \u{2068}1.0 (15)\u{2069}.")
+        #expect(
+            isolatedOnce(line("ar"))
+                == "صدر \u{2068}Andarium\u{2069} \u{2068}1.1 (16)\u{2069}. الإصدار المثبت لديك هو \u{2068}1.0 (15)\u{2069}."
+        )
     }
 
     private func isolatedOnce(_ sentence: String) -> String {

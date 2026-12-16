@@ -217,8 +217,10 @@ struct SendFeedbackFolderPage: View {
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
                         .truncationMode(.middle)
-                    Text(verbatim: MixedDirectionText.line(
-                        [size, SendFeedbackViewerWords.files(facts.fileCount), unpacked]))
+                    Text(
+                        verbatim: MixedDirectionText.line(
+                            [size, SendFeedbackViewerWords.files(facts.fileCount), unpacked])
+                    )
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .monospacedDigit()

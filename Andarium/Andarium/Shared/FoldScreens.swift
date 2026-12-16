@@ -68,7 +68,8 @@ private struct OnCardHalf: ViewModifier {
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(
-                    Self.padding(halves?.insets(for: screen, in: (measured ?? fold?.safeArea) ?? .zero), direction))
+                    Self.padding(halves?.insets(for: screen, in: (measured ?? fold?.safeArea) ?? .zero), direction)
+                )
                 .frame(width: geo.size.width, height: geo.size.height, alignment: bent ? .topLeading : .center)
         }
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
